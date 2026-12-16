@@ -1083,6 +1083,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PATH_RESOLVE_WAIT_WINDOW_SECS,
         _UNC_PREFIX_RE,
         _WIN_DEFAULT_STREAM_RE,
+        _WIN_DEVICE_NS_RE,
         _WIN_LOCAL_NS_RE,
         StallCause,
         StallStage,

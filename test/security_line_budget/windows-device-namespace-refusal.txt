@@ -1,4 +1,4 @@
-+21
++22
 `paths_resolver._is_device_namespace` reads a Windows volume-GUID, `GLOBALROOT` or other
 device-namespace spelling, and `paths._matches_gate_rows` and
 `paths.path_contains_sensitive` refuse it as written (#52284). Such a spelling can name a
