@@ -16,7 +16,6 @@ FABRIC_GATED_KEYS: dict[str, str] = {
     "agent.chat_runtime_sharing_isolate_people": "acp/chat_runtime_sharing.py share_principal_of",
     "agent.chat_runtime_sharing_max_sessions": "acp/chat_runtime_sharing.py (sharing_enabled)",
     "agent.chat_runtime_sharing_harnesses": "acp/chat_runtime_sharing.py (sharing_enabled)",
-    "agent.learned_throttle_cap": "learned_throttle_cap.py enabled_now",
     "agent.workflow_default_width": "workflows/runner.py run_width",
     "dashboard.idle_slot_sweep_days": "dashboard/slot_retention.py (worker tabs not counted)",
     "dashboard.session_create_rate": "dashboard/create_rate_limit.py session_create_budget",

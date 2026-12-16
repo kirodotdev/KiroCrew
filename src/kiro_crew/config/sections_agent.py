@@ -1449,19 +1449,6 @@ class AgentConfig:
             "never earns doubling or relaxes the initialization gate.",
         ),
     )
-    learned_throttle_cap: bool = field(
-        default=True,
-        metadata=_meta(
-            "Learned Throttle Cap",
-            "After the model account's per-account rate throttle, cap how many agent "
-            "turns (sub-agents, workers, background) run at once, learned from the "
-            "throttles; agent work past it waits in the queue. A person's and a "
-            "conductor's turns never wait for it. No cap until the first throttle. "
-            "false = only the fixed hold after a throttle. Only with the "
-            "runtime_fabric feature preview on, on Kiro CLI and Kiro Agent; with it "
-            "off there is no cap.",
-        ),
-    )
     controller_sample_secs: int = field(
         default=5,
         metadata=_meta(

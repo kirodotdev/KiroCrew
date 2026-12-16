@@ -4231,7 +4231,6 @@ class AgentConfig:
     adaptive_concurrency_mode: str = "aimd"  # "aimd" | "fixed" ("fixed" pins both caps at their initial values, the execution cap at its ceiling -- the one-flip reversal). Live
     adaptive_floor: int = 1                  # lowest execution cap under sustained work pressure. Load-time clamped to [1, 64]. Live
     adaptive_initial: int = 4                # Inert (not flagged deprecated: every save writes it): the execution cap starts at its ceiling. Load-time clamped to [1, 64] and preserved on save
-    learned_throttle_cap: bool = True         # after a per-account rate throttle, cap concurrent agent turns at a count learned from the throttles (agent_budget + learned_throttle_cap.py); a person's and a conductor's turns never wait for it; no cap before the first throttle. Live. See modules/adaptive-concurrency.md "Learned throttle cap"
     adaptive_slow_start: bool = True          # before the first corroborated pressure, double a cap below its ceiling per clear 5 s window instead of +1 per 30 s, bounded by max_subagents. Live
     # AIMD tuning uses fixed constants in adaptive/policy.py.
     controller_sample_secs: int = 5          # adaptive controller sampling interval. Load-time clamped to [1, 300]. Live
