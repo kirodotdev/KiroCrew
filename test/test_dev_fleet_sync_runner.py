@@ -20,6 +20,7 @@ import pytest
 from conftest import make_dir_link
 from kiro_crew import platform_compat
 from kiro_crew.apps.builtins.dev_fleet import npm_preflight, sync_runner
+from kiro_crew.testing.clock import ManualClock
 
 _BACKUP = sync_runner._BACKUP_SUFFIX
 _AMBIGUOUS = npm_preflight.EXIT_TREE_AMBIGUOUS
@@ -30,6 +31,31 @@ def _tree(path: Path, marker: str = "x") -> None:
     """Make a directory that stands in for a node_modules tree."""
     path.mkdir(parents=True, exist_ok=True)
     (path / "sentinel").write_text(marker, encoding="utf-8")
+
+
+def _hold_the_tree(monkeypatch, stash: Path, times: int, *, windows: bool = True):
+    """Refuse the move-aside of *stash* *times* times (-1: always), as Windows does.
+
+    This host cannot hold a Windows handle, so ``os.rename`` raises the sharing
+    violation for that one source path and ``_IS_WINDOWS`` is set. The runner's
+    clock is a ``ManualClock``, so no test waits on the wall clock. Returns the
+    clock and the attempt counter.
+    """
+    monkeypatch.setattr(sync_runner, "_IS_WINDOWS", windows)
+    clock = ManualClock()
+    clock.install(monkeypatch, sync_runner)
+    real = os.rename
+    seen = {"n": 0}
+
+    def _rename(src, dst):
+        if str(src) == str(stash):
+            seen["n"] += 1
+            if times < 0 or seen["n"] <= times:
+                raise PermissionError(13, "Access is denied", str(src), 5)
+        real(src, dst)
+
+    monkeypatch.setattr(os, "rename", _rename)
+    return clock, seen
 
 
 # --- reconcile_leftovers -----------------------------------------------------
@@ -150,6 +176,57 @@ class TestNodeModulesTransaction:
         with sync_runner.NodeModulesTransaction(None, 47) as txn:
             txn.rc = 0
         assert txn.rc == 0
+
+    def test_enter_moves_the_tree_aside_once_a_short_windows_hold_ends(
+        self, tmp_path, monkeypatch
+    ):
+        """A hold that ends inside the retry window does not end the sync."""
+        stash = tmp_path / "node_modules"
+        backup = tmp_path / ("node_modules" + _BACKUP)
+        _tree(stash, "good")
+        clock, seen = _hold_the_tree(monkeypatch, stash, times=2)
+
+        with sync_runner.NodeModulesTransaction(str(stash), 47) as txn:
+            assert (backup / "sentinel").read_text() == "good"
+            assert not stash.exists()
+            txn.rc = 1
+
+        assert seen["n"] == 3
+        assert clock.sleeps == (sync_runner._RENAME_BACKOFF_SECONDS,) * 2
+        # The failed step put the tree back, as with no hold.
+        assert (stash / "sentinel").read_text() == "good"
+
+    def test_enter_raises_and_leaves_the_tree_when_the_hold_outlasts_the_window(
+        self, tmp_path, monkeypatch
+    ):
+        """A hold past the bound still raises, with the tree where it was."""
+        stash = tmp_path / "node_modules"
+        backup = tmp_path / ("node_modules" + _BACKUP)
+        _tree(stash, "good")
+        clock, seen = _hold_the_tree(monkeypatch, stash, times=-1)
+
+        with pytest.raises(PermissionError):
+            sync_runner.NodeModulesTransaction(str(stash), 47).__enter__()
+
+        attempts = sync_runner._RENAME_MAX_ATTEMPTS
+        assert attempts == 10
+        assert seen["n"] == attempts
+        assert clock.sleeps == (0.05,) * (attempts - 1)
+        assert (stash / "sentinel").read_text() == "good"
+        assert not backup.exists()
+
+    def test_enter_does_not_retry_a_refused_rename_off_windows(self, tmp_path, monkeypatch):
+        """On POSIX a ``PermissionError`` is a real denial: one rename, no wait."""
+        stash = tmp_path / "node_modules"
+        _tree(stash, "good")
+        clock, seen = _hold_the_tree(monkeypatch, stash, times=-1, windows=False)
+
+        with pytest.raises(PermissionError):
+            sync_runner.NodeModulesTransaction(str(stash), 47).__enter__()
+
+        assert seen["n"] == 1
+        assert clock.sleeps == ()
+        assert (stash / "sentinel").read_text() == "good"
 
 
 # --- demote_reserved ---------------------------------------------------------
