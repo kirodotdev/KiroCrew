@@ -128,9 +128,7 @@ def count(source: str) -> int:
 def _sites_at(
     root: Path, base: str | None, rel: str | None
 ) -> tuple[Counter[_Site], Counter[_Site]]:
-    # The base side reads every Python file, counted or not, so a function that
-    # moves out of an uncounted file (an app's own tests) keeps its sites.
-    if rel is None or not (rel.endswith(".py") if base is not None else _counted(rel)):
+    if rel is None or not rel.endswith(".py"):
         return Counter(), Counter()
     if base is not None:
         text = ratchet_scope.show_at(base, rel, cwd=root)
@@ -152,6 +150,13 @@ def change_risen(root: Path, base: str) -> dict[str, tuple[int, int]]:
     for old, new in sorted(pairs, key=lambda pair: str(pair[1] or pair[0])):
         before, _ = _sites_at(root, base, old)
         now, now_present = _sites_at(root, None, new)
+        if old is not None and not _counted(old) and (new is None or not _counted(new)):
+            # An uncounted file holds no count of its own; it only lends the sites
+            # it gave up, so a function moved out of an app's own tests keeps them
+            # and one it still holds lends nothing.
+            before, now, now_present = before - now_present, Counter(), Counter()
+        elif new is not None and not _counted(new):
+            now = Counter()
         paths.append(new)
         befores.append(before)
         nows.append(now)
@@ -294,6 +299,20 @@ def test_a_site_moved_out_of_an_uncounted_file_is_not_new(git_repo) -> None:
     (git_repo / "test").mkdir()
     (git_repo / "test" / "helpers_m.py").write_text(_WRITER.format(name="m"), encoding="utf-8")
     assert change_risen(git_repo, _base(git_repo)) == {}
+
+
+def test_a_site_copied_out_of_an_uncounted_file_is_new(git_repo) -> None:
+    scripts = git_repo / "scripts"
+    scripts.mkdir()
+    (scripts / "tool.py").write_text(_WRITER.format(name="m"), encoding="utf-8")
+    _run_git(git_repo, "checkout", "-q", "main")
+    _run_git(git_repo, "add", "-A")
+    _run_git(git_repo, "commit", "-q", "-m", "script on main")
+    _run_git(git_repo, "checkout", "-q", "-b", "copy")
+    (scripts / "tool.py").write_text(_WRITER.format(name="m") + "\nX = 1\n", encoding="utf-8")
+    (git_repo / "test").mkdir()
+    (git_repo / "test" / "helpers_m.py").write_text(_WRITER.format(name="m"), encoding="utf-8")
+    assert change_risen(git_repo, _base(git_repo)) == {"test/helpers_m.py": (1, 0)}
 
 
 def test_a_legacy_site_and_a_converted_one_keep_the_change_green(git_repo) -> None:
