@@ -3230,6 +3230,16 @@ control with the host-surface PROFILE control using the model's own
 `{version, has_policy, profile, surface, other_bound_surfaces, fallback_profiles,
 unknown_profile_scopes, distribution, unavailable}`.
 
+**A policy-only scope reads no profile.** For a scope in
+`edition_locks.POLICY_ONLY_SCOPES` (the scopes `policy_permits` answers from the
+installed ceiling alone, such as `capabilities.computer_use`, `bind_address` and
+`dashboard_origins`) the snapshot skips the host profile's control, so the row
+reports the policy control or `ungoverned`, which is what is enforced. A host
+profile row for such a scope still loads and changes nothing.
+`test_governance_policy_viewer_policy_only.py` fails when a scope passed to
+`policy_permits` in `src/` is missing from the set (`network.egress` is exempt:
+the host gate also resolves it with the profile).
+
 **A row describes ONE surface, and must say which.** The host profile governs
 in-process host actions, so it legitimately pins capabilities the host process
 never performs — `cron`, `messaging`, `spawn` — OFF, while the surfaces that do

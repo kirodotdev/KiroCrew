@@ -244,6 +244,25 @@ def policy_governs(scope: str) -> bool:
     return ceiling is not None and ceiling.get(scope) is not None
 
 
+#: The scopes :func:`policy_permits` answers, each from the ceiling alone: no
+#: enforcing call reads a profile row for one, so the governance viewer reports
+#: the policy control for them, never a profile's. A new scope passed to
+#: :func:`policy_permits` joins this set;
+#: ``test_governance_policy_viewer_policy_only.py`` fails until it does.
+POLICY_ONLY_SCOPES = frozenset(
+    {
+        "bind_address",
+        "capabilities.computer_use",
+        "capabilities.keep_screen_awake",
+        "capabilities.milestones",
+        "capabilities.tailnet_origin",
+        "dashboard_origins",
+        "memory.embedding_sources",
+        "unattended_web_tools",
+    }
+)
+
+
 def policy_permits(scope: str, item: str = "", *, audit_tool: str = "") -> bool:
     """Whether the POLICY layer permits *item* in *scope*, for a process-wide switch.
 
