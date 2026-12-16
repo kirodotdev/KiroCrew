@@ -39,6 +39,7 @@ from hook_root_helpers import (  # noqa: F401
 
 import kiro_crew.config.paths as paths_mod
 from kiro_crew import agent, agent_state, crewmate_prompts
+from kiro_crew.agent_materialization import kiro_hooks
 from kiro_crew.agent_spec_format import parse_markdown_spec
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
 
@@ -243,8 +244,10 @@ class _Rig:
         Roots appear as-is or JSON-escaped once or twice; separators under a root fold
         to ``/``. ``<PKG>`` is the installed package (the prompt names its docs index).
         A root under ``$HOME`` is also spelled ``~/...`` (``skill://`` resources, and the
-        Windows scratch home), and both forms fold to one label.
+        Windows scratch home), and both forms fold to one label. The PowerShell exit
+        line a Windows spec hook command ends with is dropped, as off Windows.
         """
+        text = text.replace(json.dumps(kiro_hooks._WINDOWS_EXIT_CODE_LINE)[1:-1], "")
         package = Path(agent.__file__).resolve().parent
         bases = {
             self.tmp: "<TMP>",

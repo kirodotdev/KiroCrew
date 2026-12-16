@@ -139,6 +139,7 @@ def test_the_command_is_quoted_on_posix_and_handed_to_cmd_quoted_on_windows(
     # spelling stays literal, as the recorded decision on a script that is both a
     # saved hook and a spec hook says.
     assert kiro_hooks._spec_hook_script(_line(spaced)) == str(spaced)
+    assert kiro_hooks._spec_hook_script(_written(spaced)) == str(spaced)
     assert kiro_hooks._spec_hook_script(plain) == plain
     assert kiro_hooks._spec_hook_script(f'"{spaced}"') == f'"{spaced}"'
     assert (

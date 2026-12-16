@@ -1333,8 +1333,9 @@ def _spec_hook_script(command: str) -> str:
     Applied to an agent spec's own hooks only, so a ``~/.kiro/hooks/*.json`` file or a
     Hooks-page hook that names an autoimported script by exactly its path still matches
     the spec's copy when that absolute path, an existing file, has a space or is a ``.sh``
-    script. Every other command comes back as it is.
+    script. Every other command comes back as :func:`_spec_hook_line` reads it.
     """
+    command = _spec_hook_line(command)
     if platform_compat.IS_WINDOWS and command.endswith('"'):
         bash_prefix = _windows_bash_prefix()
         for prefix in (_windows_cmd_prefix(), bash_prefix):
@@ -1407,8 +1408,15 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
             )
             continue
         existing = list(merged.get(event, []))
+        # Keyed by the line cmd.exe runs, so a bundled entry written without the
+        # PowerShell exit line still dedups the same hook.
         existing_keys = {
-            (e.get("command"), e.get("matcher")) for e in existing if isinstance(e, dict)
+            (
+                _spec_hook_line(e["command"]) if isinstance(e.get("command"), str) else None,
+                e.get("matcher"),
+            )
+            for e in existing
+            if isinstance(e, dict)
         }
         added = 0
         for entry in entries:
@@ -1484,7 +1492,7 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
                 agent_mod._sel_hook_rejected(event, entry["command"], "invalid matcher")
                 continue
             command = _spec_hook_command(resolved)
-            key = (command, matcher)
+            key = (_spec_hook_line(command), matcher)
             if key not in existing_keys:
                 sanitized = {"command": command}
                 if isinstance(matcher, str):

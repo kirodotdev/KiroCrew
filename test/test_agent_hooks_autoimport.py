@@ -14,6 +14,7 @@ from hook_root_helpers import (  # noqa: F401
 )
 
 from conftest import requires_symlinks
+from kiro_crew.agent import _spec_hook_line
 
 
 class TestKiroHooksAutoimport:
@@ -145,7 +146,7 @@ class TestKiroHooksAutoimport:
 
         entries = config["hooks"]["preToolUse"]
         assert len(entries) == 1
-        assert entries[0]["command"] == str(script)
+        assert _spec_hook_line(entries[0]["command"]) == str(script)
 
     @pytest.mark.skipif(sys.platform != "win32", reason="the Windows hook-path class")
     def test_kiro_hooks_autoimport_loads_a_script_under_a_folder_with_a_space(self, tmp_path: Path):
@@ -166,7 +167,7 @@ class TestKiroHooksAutoimport:
         _apply_user_kiro_hooks(config, mc_cfg)
 
         (entry,) = config["hooks"]["preToolUse"]
-        assert entry["command"].endswith(f' /c "{script.resolve()}"')
+        assert _spec_hook_line(entry["command"]).endswith(f' /c "{script.resolve()}"')
 
     def test_kiro_hooks_autoimport_respects_disable_flag(self, tmp_path: Path):
         """``agent.kiro_hooks_autoimport=False`` skips the scan even when scripts exist."""
@@ -200,7 +201,7 @@ class TestKiroHooksAutoimport:
         _apply_user_kiro_hooks(config, mc_cfg)
 
         assert len(config["hooks"]["preToolUse"]) == 1
-        assert Path(config["hooks"]["preToolUse"][0]["command"]).name == "only.sh"
+        assert Path(_spec_hook_line(config["hooks"]["preToolUse"][0]["command"])).name == "only.sh"
 
     def test_kiro_hooks_autoimport_respects_total_limit(self, tmp_path: Path, caplog):
         """More scripts than ``_MAX_TOTAL_USER_HOOKS`` get capped; one WARNING logged."""
