@@ -71,7 +71,6 @@ PREFERENCES_FILE = "preferences.md"
 PROJECTS_FILE = "projects.md"
 
 _DEFAULT_PREFERENCES = "# User Preferences\n\n<!-- Learned from conversations -->\n"
-_ADD_PREFERENCE_ATTEMPTS = 5
 _DEFAULT_PROJECTS = "# Active Projects\n\n<!-- Current work context -->\n"
 
 
@@ -477,23 +476,10 @@ class MemoryStore:
     @named_store_operation
     def add_preference(self, preference: str) -> None:
         """Append a preference line, avoiding duplicates."""
-        # One line per preference: strip the ends and fold inner line breaks to spaces.
-        preference = " ".join(part.strip() for part in preference.splitlines() if part.strip())
-        if not preference:
-            return
-        line = f"- {preference}"
-        # Compare-and-swap: a writer that lands between our read and write makes the
-        # write return False, and we merge into the new content instead of over it.
-        for _ in range(_ADD_PREFERENCE_ATTEMPTS):
-            # V2 reads keep CRLF but the compare-and-swap reads with universal newlines,
-            # so fold to "\n" here or the baseline never matches.
-            content = self.read_preferences().replace("\r\n", "\n").replace("\r", "\n")
-            if line in (raw.strip() for raw in content.splitlines()):
-                return
-            updated = content if not content or content.endswith("\n") else content + "\n"
-            if self.write_preferences(updated + f"{line}\n", expected_baseline=content):
-                return
-        raise RuntimeError("preferences kept changing; preference not added")
+        content = self.read_preferences()
+        if preference not in content:
+            content += f"- {preference}\n"
+            self.write_preferences(content)
 
     # ── Projects ──
 
