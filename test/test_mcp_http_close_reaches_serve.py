@@ -35,13 +35,22 @@ def _note(i: int) -> dict[str, Any]:
 class _Daemon:
     """The daemon's side: answers the register handshake, then records what it reads."""
 
-    def __init__(self, ignore_eof: bool = False, gate: Any = None, keep_open: bool = False) -> None:
+    def __init__(
+        self,
+        ignore_eof: bool = False,
+        gate: Any = None,
+        keep_open: bool = False,
+        hold_ready: bool = False,
+    ) -> None:
         self.forwarded: list[dict[str, Any]] = []
         self.torn_down = False
         self.writer: Any = None
         self.ignore_eof = ignore_eof
         #: Serve ends but leaves its end of the socket open, as a hung daemon would.
         self.keep_open = keep_open
+        #: Never answers ``ensure_backend``: ``open`` waits in its readline.
+        self.hold_ready = hold_ready
+        self.asked = False
         #: Held, serve stops reading after the handshake (a forward that is stuck).
         self.gate: Any = gate
 
@@ -51,6 +60,11 @@ class _Daemon:
             await reader.readuntil(b"\n")
             writer.write(b'{"type":"registered"}\n')
             await reader.readuntil(b"\n")
+            self.asked = True
+            if self.hold_ready:
+                with contextlib.suppress(asyncio.IncompleteReadError, ConnectionError):
+                    await reader.readuntil(b"\n")  # to the front's EOF
+                return
             writer.write(b'{"type":"ready"}\n')
             if self.gate is not None:
                 await self.gate.wait()
@@ -204,6 +218,101 @@ async def test_a_close_ends_at_the_bound_when_the_daemons_end_stays_open(
     await _an_hour_on()  # only the close's own bound is left to end the read
     await _settled(session)
     assert session.writer is not None and session.writer.is_closing()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rst", [False, True])
+async def test_an_idle_session_closed_from_outside_reads_to_the_daemons_eof(
+    monkeypatch: pytest.MonkeyPatch, rst: bool
+) -> None:
+    """The pump sits in ``readline`` holding the reader; the read to EOF waits for it."""
+    wire.install(monkeypatch, http_front, rst_drops_unread=rst)
+    gate = asyncio.Event()
+    daemon = _Daemon(gate=gate)  # serve reads nothing until the test lets it
+    session = await _opened(daemon)
+    await asyncio.sleep(0)  # a yield: the pump reaches its readline
+    session.events.put_nowait(_REQ)
+    session.close()
+    reading = session.tasks[-1]
+    await asyncio.sleep(0)  # a yield: the read to EOF takes its first steps
+    await asyncio.sleep(0)
+    assert not reading.done()
+    assert not session.writer.transport.is_closing()  # type: ignore[union-attr]
+    daemon.writer.write(json.dumps(_note(1)).encode() + b"\n")  # sent after the close
+    gate.set()
+    await _settled(session)
+    assert reading.exception() is None
+    assert _answers(daemon) == ["srv-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_close_while_open_waits_for_ready_ends_the_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No pump yet: ``open`` holds the reader, and the close ends it as before."""
+    wire.install(monkeypatch, http_front)
+    daemon = _Daemon(hold_ready=True)
+    grant = SimpleNamespace(
+        caller=None,
+        pid=UNALLOCATABLE_PID,
+        stub_session_token="t",
+        pid_start_id=None,
+        registers={"srv": {"type": "register"}},
+        sessions={},
+    )
+    session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
+    opening = asyncio.ensure_future(session.open(daemon.serve))
+    await async_wait_until(lambda: daemon.asked)
+    session.close()
+    with pytest.raises(ConnectionError):
+        await opening
+    assert len(session.tasks) == 1  # serve only: no read to EOF beside open's readline
+    await _settled(session)
+
+
+@pytest.mark.asyncio
+async def test_a_pump_ended_by_a_reader_error_closes_and_reads_to_eof(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pump's own close, from its ``finally`` after the reader raised."""
+    wire.install(monkeypatch, http_front)
+    monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)
+    daemon = _Daemon()
+    session = await _opened(daemon)
+    pump = session.tasks[1]
+    daemon.writer.write(b"x" * 10_000 + b"\n")  # past the reader's limit: readline raises
+    await async_wait_until(lambda: session.closed)
+    await _settled(session)
+    assert isinstance(pump.exception(), ValueError)
+    assert session.tasks[-1].exception() is None
+    assert session.writer is not None and session.writer.is_closing()
+
+
+@pytest.mark.asyncio
+async def test_a_register_refused_closes_with_no_pump(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``open`` fails part way and closes; no read to EOF is started without a pump."""
+    wire.install(monkeypatch, http_front)
+
+    async def refuse(reader: Any, writer: Any, identity: Any) -> None:
+        await reader.readuntil(b"\n")
+        writer.write(b'{"type":"refused","reason":"no"}\n')
+        with contextlib.suppress(asyncio.IncompleteReadError, ConnectionError):
+            await reader.readuntil(b"\n")
+        writer.close()
+
+    grant = SimpleNamespace(
+        caller=None,
+        pid=UNALLOCATABLE_PID,
+        stub_session_token="t",
+        pid_start_id=None,
+        registers={"srv": {"type": "register"}},
+        sessions={},
+    )
+    session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
+    with pytest.raises(ConnectionError):
+        await session.open(refuse)
+    assert len(session.tasks) == 1  # serve only
+    await _settled(session)
 
 
 @pytest.mark.asyncio

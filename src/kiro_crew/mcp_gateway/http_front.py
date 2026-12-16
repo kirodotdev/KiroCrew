@@ -942,9 +942,11 @@ class _VirtualSession:
             writer = self.writer
             try:
                 loop = asyncio.get_running_loop()
-                loop.call_soon(self._end_writer, writer, self.reader is not None)
-                if self.reader is not None:
-                    draining = loop.create_task(_read_to_eof(self.reader, writer))
+                # Only the pump reads after open: no pump, and open holds the reader.
+                pump = next((t for t in self.tasks if t is not self.serve_task), None)
+                loop.call_soon(self._end_writer, writer, pump is not None)
+                if pump is not None and self.reader is not None:
+                    draining = loop.create_task(_read_to_eof(self.reader, writer, pump))
             except RuntimeError:
                 self._end_writer(writer)
         for task in self.tasks:
@@ -979,15 +981,19 @@ class _VirtualSession:
             writer.write_eof() if half else writer.close()
 
 
-async def _read_to_eof(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def _read_to_eof(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, pump: asyncio.Task[Any]
+) -> None:
     """Drop what the daemon sends to its EOF or the bound, then close (a close with unread bytes resets)."""
 
     async def drop() -> None:
+        await asyncio.wait([pump])  # it holds the reader until it ends
+        pump.cancelled() or pump.exception()  # retrieved: the close stands for it
         while await reader.read(65536):
             pass
 
     try:
-        with contextlib.suppress(OSError, asyncio.TimeoutError):
+        with contextlib.suppress(Exception):  # the bound, or the socket gone
             await asyncio.wait_for(drop(), _SERVE_END_SECS)
     finally:
         writer.close()
