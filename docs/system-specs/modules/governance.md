@@ -631,8 +631,10 @@ When `kiro_crew.edition.is_lts()` is true, neither channel above applies:
 - The first load of a signed-in process fetches even when a fresh cache exists
   (`_lts_boot_fetches_first`), and serves the cache only when that fetch fails. The
   cache is in the account-writable data home and nothing authenticates it, so on LTS it
-  is the outage fallback, not the boot answer (#52298). Later loads keep the
-  fresh-cache shortcut.
+  is the outage fallback, not the boot answer (#52298). That fetch sends no cached
+  validators, so an "unchanged" answer cannot install the cached bytes, and a copy
+  another process writes during it is discarded rather than adopted. Later loads keep
+  the fresh-cache shortcut.
 - A cache-only child refuses a cache recorded against any other source.
 - `KIROCREW_POLICY_HEADERS` is still read but not sent: the LTS transport
   carries the sign-in's own credential.
