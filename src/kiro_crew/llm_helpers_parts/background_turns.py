@@ -299,7 +299,10 @@ async def run_bg_oneliner(
         # Work on one chat's behalf runs on that chat's own person's KAS process, in a
         # fresh session destroyed below; everything else, and any refusal, takes ``_bg``.
         session = await _open_person_background(
-            crew_log_session_key, start_priority, _background_spawn_backend(sessions)
+            crew_log_session_key,
+            start_priority,
+            _background_spawn_backend(sessions),
+            getattr(sessions, "_cfg", None),
         ) or await sessions.get_bg_session(start_priority=start_priority)
     else:
         session = await sessions.get_bg_session(start_priority=start_priority)
@@ -527,7 +530,10 @@ async def run_bg_oneliner(
 
 
 async def _open_person_background(
-    owner_session_key: str, start_priority: StartPriority, background_backend: str | None
+    owner_session_key: str,
+    start_priority: StartPriority,
+    background_backend: str | None,
+    config: Any,
 ) -> Any:
     """A fresh background-agent session on *owner_session_key*'s own KAS process, or None.
 
@@ -544,6 +550,7 @@ async def _open_person_background(
             owner_session_key,
             agent=BACKGROUND_AGENT,
             background_backend=background_backend,
+            config=config,
             start_priority=start_priority,
         )
     except Exception:
@@ -959,6 +966,7 @@ async def background_turn(
             agent=agent,
             memory_store=memory_store,
             spawn_backend=_background_spawn_backend(sessions),
+            config=getattr(sessions, "_cfg", None),
             open_person=_open_person_background,
         )
         if person is not None:
