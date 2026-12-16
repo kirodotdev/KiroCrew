@@ -20,6 +20,7 @@ from typing import Any
 
 from kiro_crew.llm_helpers import (
     _billing_stats,
+    _close_cut_turn,
     _provider_label,
     provider_last_turn_usage,
     record_interaction_event,
@@ -94,6 +95,13 @@ async def person_background_turn(
         block_completed = True
     finally:
         turn_elapsed_ms = int((time.monotonic() - turn_started) * 1000)
+        # As main's ``background_turn``: a cut turn is billed only as it ends, and a
+        # cancel during that close is raised once the turn is destroyed and accounted.
+        close_cancelled: asyncio.CancelledError | None = None
+        try:
+            await _close_cut_turn(client, task)
+        except asyncio.CancelledError as exc:
+            close_cancelled = exc
         usage = provider_last_turn_usage(client, since=stats_before)
         if block_completed and usage_has_billing(usage):
             record_interaction_event(client, usage_key, "background")
@@ -128,3 +136,5 @@ async def person_background_turn(
                 )
         except Exception:
             logger.debug("person background accounting failed task=%s", task, exc_info=True)
+        if close_cancelled is not None:
+            raise close_cancelled
