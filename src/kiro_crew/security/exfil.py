@@ -1071,11 +1071,14 @@ _IMDS_IPV6 = "fd00:ec2::254"
 #
 # This gate refuses ONLY what it can resolve STATICALLY, without running anything: an
 # octet made of literal digits and pure-ARITHMETIC expansions (``$((..))`` / ``$[..]``,
-# evaluated by ``_safe_arith`` -- ``+ - * / %`` over PLAIN-DECIMAL and ``0x``-HEX int
-# constants only, via a Python ``ast``, size-bounded). If the four octets resolve to
-# exactly ``169.254.169.254`` the token is refused. Any octet whose value is UNKNOWN
-# without running the shell -- a ``$VAR``, ``${..}``, a ``$(..)`` command substitution,
-# a backtick -- does not resolve and is LEFT ALONE. Unknown value means allow: a benign
+# and a PowerShell ``$(..)`` subexpression whose body is arithmetic, such as ``$(254)``
+# or ``$(250+4)``; evaluated by ``_safe_arith`` -- ``+ - * / %`` over PLAIN-DECIMAL and
+# ``0x``-HEX int constants only, via a Python ``ast``, size-bounded). If the four octets
+# resolve to exactly ``169.254.169.254`` the token is refused. Any octet whose value is
+# UNKNOWN without running the shell -- a ``$VAR``, ``${..}``, a non-arithmetic ``$(..)``
+# command substitution, a backtick -- does not resolve and is LEFT ALONE. PowerShell
+# string building (``'169.254.'+'169.254'``, ``-f``, ``-join``) is a residual of the same
+# kind as ``$VAR``: resolving it needs a PowerShell parser. Unknown value means allow: a benign
 # ``for o in 123 253; do ping 169.254.169.$o; done`` reachability check, a subnet
 # gateway (``${A}.${B}.${C}.254``), a version string (``${MAJOR}.${MINOR}.${PATCH}``)
 # and a regex end-anchor (``grep '^nameserver 169.254.169.253$'``) all pass.
@@ -1103,12 +1106,13 @@ _ARITH_MAX_LEN = 256
 
 
 def _arith_span(command: str, i: int) -> "tuple[int, str] | None":
-    """If a bash arithmetic expansion starts at *i*, return ``(end, expr)``, else None.
+    """If an arithmetic expansion starts at *i*, return ``(end, expr)``, else None.
 
     Handles ``$((expr))`` (balanced parens, so a nested ``$((100+(154)))`` is spanned
-    whole) and the older ``$[expr]`` form. *end* is the index just past the span;
-    *expr* is the inner text handed to the safe evaluator. A command substitution
-    ``$(..)`` (single paren) is NOT arithmetic and returns None.
+    whole), the older ``$[expr]`` form, and a PowerShell ``$(expr)`` subexpression
+    whose body is pure integer arithmetic. *end* is the index just past the span;
+    *expr* is the inner text handed to the safe evaluator. Any other single-paren
+    ``$(..)`` is a command substitution with an unknown value and returns None.
     """
     n = len(command)
     if i + 1 >= n or command[i] != "$":
@@ -1133,6 +1137,21 @@ def _arith_span(command: str, i: int) -> "tuple[int, str] | None":
         if close == -1:
             return None
         return (close + 1, command[i + 2 : close])
+    if command[i + 1] == "(":
+        # PowerShell ``$(254)`` / ``$(250+4)``: a subexpression evaluates to its value,
+        # so a single-paren span counts ONLY when its body is pure integer arithmetic.
+        # Anything else (``$(printf 4)``, ``$(Get-Octet)``) stays an unknown value.
+        depth = 0
+        j = i + 1
+        while j < limit:
+            if command[j] == "(":
+                depth += 1
+            elif command[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    expr = command[i + 2 : j]
+                    return (j + 1, expr) if _safe_arith(expr) is not None else None
+            j += 1
     return None
 
 
@@ -1245,14 +1264,15 @@ def _imds_access_via_expansion(command: str) -> str | None:
     """Refuse a dotted token that STATICALLY resolves to ``169.254.169.254``.
 
     See the module note above. Only literals and pure-arithmetic ``$((..))`` / ``$[..]``
-    expansions resolve; a ``$VAR`` / ``${..}`` / ``$(..)`` / backtick octet has an
+    / ``$(..)`` expansions resolve; a ``$VAR`` / ``${..}`` / non-arithmetic ``$(..)`` /
+    backtick octet has an
     unknown value and is LEFT ALONE (unknown -> allow). The denial names the
     UNEXPANDED token, never any expanded bytes. Returns the reason or None.
 
     Scope: the four-part dotted form, per GHSA-x2m8-5ff9-f479. The 2-/3-part inet_aton
     short forms are outside this check.
     """
-    if "$((" not in command and "$[" not in command:
+    if "$(" not in command and "$[" not in command:
         return None  # nothing statically resolvable here -> the canonicalizer owns it
     for token in _arith_ip_tokens(command):
         octets = token.split(".")  # arithmetic spans carry no dot, so this is safe

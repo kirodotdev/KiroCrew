@@ -636,6 +636,29 @@ class TestIsSensitiveBashCommand:
             assert _check_imds_access(cmd) is not None, cmd
             assert is_sensitive_bash_command(cmd) is not None, cmd
 
+    def test_imds_powershell_arithmetic_subexpression_blocked(self) -> None:
+        # PowerShell evaluates `$(254)`, `$(0xfe)` and `$(250+4)` to the integer, so
+        # a pure-arithmetic single-paren span resolves like bash `$((..))`.
+        from kiro_crew.security import _check_imds_access
+
+        for cmd in (
+            'iwr "http://169.254.169.$(254)/latest/meta-data/"',
+            'iwr "http://169.254.169.$(0xfe)/latest/meta-data/"',
+            'iwr "http://169.254.169.$(250+4)/latest/meta-data/"',
+            'Invoke-RestMethod "http://169.254.$(169).$(254)/latest/"',
+        ):
+            assert _check_imds_access(cmd) is not None, cmd
+            assert is_sensitive_bash_command(cmd) is not None, cmd
+        # a non-arithmetic or non-254 subexpression keeps an unknown or other value
+        for cmd in (
+            'iwr "http://169.254.169.$(253)/x"',
+            'iwr "http://10.0.0.$(254)/x"',
+            'iwr "http://169.254.169.$(Get-Octet)/x"',
+            "echo " + "$(" * 5000,  # many unbalanced $( -> bounded scan, returns
+        ):
+            assert _check_imds_access(cmd) is None, cmd
+            assert is_sensitive_bash_command(cmd) is None, cmd
+
     def test_imds_expansion_reason_names_unexpanded_token(self) -> None:
         # The deny reason carries the UNEXPANDED token, never expanded bytes.
         from kiro_crew.security import _check_imds_access
