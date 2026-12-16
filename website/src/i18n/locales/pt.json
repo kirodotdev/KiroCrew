@@ -3792,6 +3792,7 @@
       "office_preview_truncated": "A pré-visualização mostra apenas o início deste documento. Baixe o original para ver o conteúdo completo.",
       "open_in_new_tab": "Abrir em nova aba",
       "pdf_preview": "Pré-visualização de PDF",
+      "pdf_no_inline_viewer": "Este navegador não pode mostrar PDFs aqui.",
       "pptx_outline_notice": "Apenas o texto em tópicos. O layout dos slides, imagens e gráficos não são exibidos neste painel; abra a apresentação no seu aplicativo de apresentações para ver os slides.",
       "pptx_slide_label": "Slide {{n}}",
       "scroll_for_more_count": "Role para ver mais… ({{count}} restantes)",

@@ -1835,6 +1835,7 @@
       "office_preview_truncated": "Preview shows only the beginning of this document. Download the original for the full contents.",
       "open_in_new_tab": "Open in new tab",
       "pdf_preview": "PDF Preview",
+      "pdf_no_inline_viewer": "This browser can't show PDFs here.",
       "showing_first_rows_one": "Showing {{shown}} of {{total}} row",
       "showing_first_rows_other": "Showing {{shown}} of {{total}} rows",
       "items_count_one": "{{n}} item",

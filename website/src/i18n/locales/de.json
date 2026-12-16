@@ -3715,6 +3715,7 @@
       "office_preview_truncated": "Die Vorschau zeigt nur den Anfang dieses Dokuments. Lade das Original herunter, um den vollständigen Inhalt zu sehen.",
       "open_in_new_tab": "In neuem Tab öffnen",
       "pdf_preview": "PDF-Vorschau",
+      "pdf_no_inline_viewer": "Dieser Browser kann hier keine PDFs anzeigen.",
       "pptx_outline_notice": "Nur Textgliederung. Folienlayouts, Bilder und Diagramme werden in diesem Bereich nicht dargestellt; öffne die Präsentation in deinem Präsentationsprogramm, um die Folien zu sehen.",
       "pptx_slide_label": "Folie {{n}}",
       "scroll_for_more_count": "Scrollen für mehr… (noch {{count}})",
