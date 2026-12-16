@@ -182,9 +182,14 @@ def _schedule_pinned_memory(turn: _ChatTurn, event) -> bool:
     """Start :func:`_steer_pinned_memory` after a real ``completed`` compaction terminal.
 
     A synthesized terminal is made once the turn has ended, so there is no running
-    turn to steer into. The task is held by the gateway's task set.
+    turn to steer into. A person's own ``/compact`` has none either: the turn is
+    the compaction, so the steer waits in the backend and reaches the next prompt
+    as a message from the person. That prompt sends the block anyway. The task is
+    held by the gateway's task set.
     """
     if event.text != "completed" or event.synthesized:
+        return False
+    if getattr(getattr(turn, "slot", None), "_compact_command_turn", False) is True:
         return False
     task = asyncio.create_task(_steer_pinned_memory(turn))
     tasks = getattr(turn.state, "_background_tasks", None)
