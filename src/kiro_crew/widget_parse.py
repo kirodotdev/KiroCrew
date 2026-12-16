@@ -21,6 +21,8 @@ than using a simpler regex:
   does with ``GLUED_CLOSE`` / ``isGluedProse``. Text that starts with an ASCII
   letter or ``_`` (```Summary) has an info string's shape and closes nothing, on
   both sides.
+- A CRLF, a lone CR and an LF each end a line, and a body is joined with LF, as
+  ``parseBlocks`` splits its input. Spans still index ``raw`` as written.
 - An unterminated widget at end of input **is** emitted. This mirrors
   ``parseBlocks``'s ``flushWidget(!streaming)``: on final text the frontend marks
   such a widget ``complete: true`` and renders a real ``WidgetFrame`` for it (only
@@ -99,6 +101,8 @@ def _js_trim(s: str) -> str:
 _WIDGET_OPEN_RE = re.compile(rf'<mcwidget((?:{_JS_SPACE}+{_ASCII_WORD}+="[^"]*")*){_JS_SPACE}*>')
 _WIDGET_ATTR_RE = re.compile(rf'({_ASCII_WORD}+)="([^"]*)"')
 _WIDGET_CLOSE_RE = re.compile(r"</mcwidget>")
+#: The line endings ``parseBlocks`` splits on: a CRLF once, a lone CR, an LF.
+_LINE_END_RE = re.compile(r"\r\n|\r|\n")
 #: Mirrors ``FENCE_OPEN`` in ``useBlockAssembler.ts``: leading info-string
 #: whitespace is skipped, group 2 is the tag (first non-space, non-backtick
 #: run), and the rest of the info string may be anything but a backtick.
@@ -235,7 +239,9 @@ def parse_widgets(raw: str) -> List[ParsedWidget]:
     if not raw or "<mcwidget" not in raw:
         return []
 
-    lines = raw.split("\n")
+    lines = _LINE_END_RE.split(raw)
+    # Offset in ``raw`` of each line, so spans index the text as written.
+    starts = [0] + [m.end() for m in _LINE_END_RE.finditer(raw)]
     widgets: List[ParsedWidget] = []
     state = "outside"
     widget_buf: List[str] = []
@@ -246,8 +252,7 @@ def parse_widgets(raw: str) -> List[ParsedWidget]:
     fence_len = 0
     fence_nestable = False
     inner_fence_depth = 0
-    # Offset in ``raw`` of the line being read, and of the open widget's tag.
-    line_at = 0
+    # Offset in ``raw`` of the open widget's tag.
     widget_at = 0
 
     def flush_widget(end: int, truncated: bool = False) -> None:
@@ -279,10 +284,8 @@ def parse_widgets(raw: str) -> List[ParsedWidget]:
             line, here = reread
             reread = None
         else:
-            line = lines[i]
+            line, here = lines[i], starts[i]
             i += 1
-            here = line_at
-            line_at += len(line) + 1
         if state == "outside":
             masked = mask_inline_code(line)
             w_open = _WIDGET_OPEN_RE.search(masked)

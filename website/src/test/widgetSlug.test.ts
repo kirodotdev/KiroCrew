@@ -119,6 +119,12 @@ const PARSER_PARITY_FIXTURES: [string, string, [number, string, string, string][
   ['code punctuation glued to a closing run closes nothing', '```python\ns = """\n```"""\n<mcwidget title="Inert">x</mcwidget>\n"""\n```', []],
   ['a tag with a brace block glued to a closing run is an info string', '```python\nx = 1\n```js{1,3}\n<mcwidget title="Inert">x</mcwidget>', []],
   ['an underscore-first glued run is an info string', '```python\nx = 1\n```_x\n<mcwidget title="Inert">x</mcwidget>', []],
+  // A CRLF, a lone CR and an LF each end a line, and a body is joined with LF.
+  ['CRLF line endings give the body the chat draws', '<mcwidget title="Report">\r\n<div>a</div>\r\n<div>b</div>\r\n</mcwidget>\r\nDone.', [[0, '<div>a</div>\n<div>b</div>', 'Report', '']]],
+  ['a lone CR ends a line', '<mcwidget title="A">a</mcwidget>\r<mcwidget title="B">b</mcwidget>', [[0, 'a', 'A', ''], [1, 'b', 'B', '']]],
+  ['a fence ended by lone CRs keeps its example inert', '```html\r<mcwidget title="Doc">ex</mcwidget>\r```\r<mcwidget title="Real">real</mcwidget>', [[0, 'real', 'Real', '']]],
+  ['a fence closed after a lone CR ends there', '```html\nx\r```\n<mcwidget title="Real">real</mcwidget>', [[0, 'real', 'Real', '']]],
+  ['a closing fence glued to prose closes a CRLF fence', '```python\r\nx = 1\r\n```**Summary**\r\n<mcwidget title="S">s</mcwidget>', [[0, 's', 'S', '']]],
 ]
 
 describe('parseBlocks — backend parse_widgets parity', () => {

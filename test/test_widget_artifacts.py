@@ -139,6 +139,18 @@ class TestRegisterWidgets:
         assert [store.get(s).content for s in slugs] == bodies
         assert sorted(a.slug for a in store.list(session_key="chat-1")) == sorted(slugs)
 
+    def test_widgets_with_carriage_returns_get_the_slugs_the_chat_probes(
+        self, store: ArtifactStore
+    ) -> None:
+        """The chat ends a line on a CRLF or a lone CR and joins a body with LF."""
+        text = (
+            '<mcwidget title="Report">\r\n<div>a</div>\r\n<div>b</div>\r\n</mcwidget>\r\n'
+            '<mcwidget title="A">a</mcwidget>\r<mcwidget title="B">b</mcwidget>'
+        )
+        slugs = widget_artifacts.register_widgets(text, "ts-cr", "chat-1")
+        bodies = ["<div>a</div>\n<div>b</div>", "a", "b"]
+        assert slugs == [derive_widget_body_slug("ts-cr", b) for b in bodies]
+
     def test_store_failure_does_not_raise(
         self, store: ArtifactStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:

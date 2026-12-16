@@ -174,6 +174,33 @@ SHARED_FIXTURES = [
         '```python\nx = 1\n```_x\n<mcwidget title="Inert">x</mcwidget>',
         [],
     ),
+    # A CRLF, a lone CR and an LF each end a line, and a body is joined with LF,
+    # as parseBlocks splits its input.
+    (
+        "CRLF line endings give the body the chat draws",
+        '<mcwidget title="Report">\r\n<div>a</div>\r\n<div>b</div>\r\n</mcwidget>\r\nDone.',
+        [(0, "<div>a</div>\n<div>b</div>", "Report", "")],
+    ),
+    (
+        "a lone CR ends a line",
+        '<mcwidget title="A">a</mcwidget>\r<mcwidget title="B">b</mcwidget>',
+        [(0, "a", "A", ""), (1, "b", "B", "")],
+    ),
+    (
+        "a fence ended by lone CRs keeps its example inert",
+        '```html\r<mcwidget title="Doc">ex</mcwidget>\r```\r<mcwidget title="Real">real</mcwidget>',
+        [(0, "real", "Real", "")],
+    ),
+    (
+        "a fence closed after a lone CR ends there",
+        '```html\nx\r```\n<mcwidget title="Real">real</mcwidget>',
+        [(0, "real", "Real", "")],
+    ),
+    (
+        "a closing fence glued to prose closes a CRLF fence",
+        '```python\r\nx = 1\r\n```**Summary**\r\n<mcwidget title="S">s</mcwidget>',
+        [(0, "s", "S", "")],
+    ),
 ]
 
 
@@ -340,3 +367,9 @@ def test_a_widget_span_covers_the_tag_through_its_close(raw):
     assert widget.truncated or raw[:end].endswith("</mcwidget>")
     assert raw[:start].startswith("lead") and "<mcwidget" not in raw[:start]
     assert "<mcwidget" not in raw[end:] and "</mcwidget>" not in raw[end:]
+
+
+def test_spans_index_the_raw_text_across_every_line_ending():
+    raw = 'x\r\n<mcwidget title="A">a</mcwidget>\r<mcwidget title="B">\r\nb\r\n</mcwidget>\ry'
+    spans = [raw[start:end] for start, end in (w.span for w in parse_widgets(raw))]
+    assert spans == ['<mcwidget title="A">a</mcwidget>', '<mcwidget title="B">\r\nb\r\n</mcwidget>']
