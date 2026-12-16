@@ -256,6 +256,57 @@ def test_a_deleted_record_does_not_come_back(cfg_home):
     assert "gone" not in cfg.to_dict()["agents"]
 
 
+def test_unknown_keys_inside_a_slack_channel_record_survive_save(cfg_home):
+    """slack.channels.<id> is a map of dataclass records rebuilt with asdict, so
+    a key a newer build wrote there (a per-channel override) was erased by the
+    first save()."""
+    _write(
+        cfg_home,
+        {"slack": {"channels": {"C0123": {"activation": "observe", "future_field": "x"}}}},
+    )
+    cfg = KiroCrewConfig.load()
+    assert cfg._extra_keys.get("slack.channels") == {"C0123": {"future_field": "x"}}
+
+    cfg.save()
+    channel = json.loads(cfg_home.read_text(encoding="utf-8"))["slack"]["channels"]["C0123"]
+    assert channel.get("future_field") == "x"
+    assert channel["activation"] == "observe"
+
+
+def test_a_slack_channel_unknown_key_never_overwrites_a_live_value(cfg_home):
+    _write(
+        cfg_home,
+        {"slack": {"channels": {"C0123": {"activation": "observe", "future_field": "x"}}}},
+    )
+    cfg = KiroCrewConfig.load()
+    cfg.slack_channels["C0123"].activation = "always"
+    emitted = cfg.to_dict()["slack"]["channels"]["C0123"]
+    assert emitted["activation"] == "always"
+    assert emitted.get("future_field") == "x"
+
+
+def test_a_deleted_slack_channel_does_not_come_back(cfg_home):
+    _write(
+        cfg_home,
+        {"slack": {"channels": {"C0123": {"activation": "observe", "future_field": "x"}}}},
+    )
+    cfg = KiroCrewConfig.load()
+    cfg.slack_channels.pop("C0123")
+    assert "C0123" not in cfg.to_dict().get("slack", {}).get("channels", {})
+
+
+def test_slack_channel_unknown_keys_are_not_shipped_to_the_browser(cfg_home):
+    from kiro_crew.dashboard.handlers.core import _masked_config_dict
+
+    _write(
+        cfg_home,
+        {"slack": {"channels": {"C0123": {"activation": "observe", "legacy_secret": "xoxb-S"}}}},
+    )
+    cfg = KiroCrewConfig.load()
+    assert cfg.to_dict()["slack"]["channels"]["C0123"].get("legacy_secret") == "xoxb-S"
+    assert "xoxb-S" not in json.dumps(_masked_config_dict(cfg))
+
+
 def test_record_unknown_keys_are_not_shipped_to_the_browser(cfg_home):
     from kiro_crew.dashboard.handlers.core import _masked_config_dict
 
