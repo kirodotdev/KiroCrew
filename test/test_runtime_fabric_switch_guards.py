@@ -1058,3 +1058,36 @@ def test_main_projection_finds_a_byte_moved_function_through_git_grep() -> None:
 def test_main_projection_raises_on_a_git_grep_error() -> None:
     with pytest.raises(RuntimeError, match="git grep at"):
         g.main_projection("0" * 40, "kiro_crew.no_such_module", "no_such_function")
+
+
+def _gate_tiers_off(src: str) -> list[str]:
+    """``hooks.GATE_TIERS`` row by row, each ``lambda *a: runtime_fabric_tier(f, ...)``
+    folded back to ``f`` (the switch off); any other lambda is kept, so it differs."""
+
+    class _Off(ast.NodeTransformer):
+        def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
+            call = node.body
+            named = isinstance(call, ast.Call) and getattr(call.func, "id", "")
+            return call.args[0] if named == "runtime_fabric_tier" and call.args else node
+
+    table = next(
+        n.value
+        for n in ast.parse(src).body
+        if isinstance(n, (ast.Assign, ast.AnnAssign))
+        and "GATE_TIERS"
+        in {getattr(t, "id", "") for t in (n.targets if isinstance(n, ast.Assign) else [n.target])}
+    )
+    assert isinstance(table, ast.Tuple)
+    return [ast.dump(_Off().visit(row)) for row in table.elts]
+
+
+def test_off_the_gate_tier_table_is_mains_row_by_row() -> None:
+    """Our seam in ``hooks.GATE_TIERS`` is a module-level lambda no other guard reads:
+    folded off, the table equals main's at MAIN_BASE, same rows in the same order."""
+    _need_main()
+    found = g._source_at(None, DATA.MAIN_BASE, "kiro_crew.hooks")
+    assert found is not None, f"main {DATA.MAIN_BASE} has no kiro_crew.hooks"
+    ours = _gate_tiers_off((REPO / "src/kiro_crew/hooks.py").read_text(encoding="utf-8"))
+    mains = _gate_tiers_off(found[0])
+    assert len(ours) == len(mains), (len(ours), len(mains))
+    assert [i for i, (a, b) in enumerate(zip(ours, mains)) if a != b] == []
