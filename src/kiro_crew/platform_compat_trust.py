@@ -896,8 +896,11 @@ def desktop_launcher_available() -> bool:
     ``ssh -L`` tunnel lands while still counting as direct-local. The dashboard asks
     this first so it does not offer a "Show in file manager" that can only copy.
 
-    The launcher must be present, and off macOS and Windows it must also have a
-    desktop session to open into: ``xdg-open`` hands the folder to whatever the
+    The launcher must be present, and off macOS it must also have a desktop
+    session to open into. On Windows that is a session other than Session 0, where
+    a service or a task run while nobody is signed in has no desktop
+    (:func:`kiro_crew.computer_use.windows_desktop.refusal_reason` decides it, as it
+    does for computer use). ``xdg-open`` hands the folder to whatever the
     running session registered, which shows nothing unless the environment the
     spawn inherits (:func:`_reveal_env` builds it) names a display server. The
     gateway's own environment answers first. When it names no display server, as
@@ -922,7 +925,11 @@ def desktop_launcher_available() -> bool:
     if sys.platform == "darwin":
         return os.path.isfile("/usr/bin/open")
     if IS_WINDOWS:
-        return os.path.isfile(r"C:\Windows\explorer.exe")
+        from kiro_crew.computer_use import windows_desktop
+
+        return os.path.isfile(r"C:\Windows\explorer.exe") and (
+            windows_desktop.refusal_reason(windows_desktop.session_id()) is None
+        )
     if not os.path.isfile("/usr/bin/xdg-open"):
         return False
     # The display servers a launcher reaches a desktop session through, X11 and
