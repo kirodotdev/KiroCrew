@@ -57,10 +57,10 @@ Endpoints an app calls with a credential the user granted it.
 | [`PATCH /v1/crew/schedules/{schedule_id}`](public-schedules.md#patch-v1crewschedulesschedule_id) | Change, pause or resume | Planned | stable |
 | [`DELETE /v1/crew/schedules/{schedule_id}`](public-schedules.md#delete-v1crewschedulesschedule_id) | Delete a schedule | Planned | stable |
 | [`POST /v1/crew/schedules/{schedule_id}/run`](public-schedules.md#post-v1crewschedulesschedule_idrun) | Trigger once now | Planned | stable |
-| [`GET /v1/crew/workflows/runs`](public-workflows.md#get-v1crewworkflowsruns) | List workflow runs started by this grant | Planned | stable |
-| [`POST /v1/crew/workflows/runs`](public-workflows.md#post-v1crewworkflowsruns) | Start a workflow run | Planned | stable |
-| [`GET /v1/crew/workflows/runs/{run_id}`](public-workflows.md#get-v1crewworkflowsrunsrun_id) | Read status and result | Planned | stable |
-| [`POST /v1/crew/workflows/runs/{run_id}/cancel`](public-workflows.md#post-v1crewworkflowsrunsrun_idcancel) | Cancel a workflow run | Planned | stable |
+| [`GET /v1/crew/workflows/runs`](public-workflows.md#get-v1crewworkflowsruns) | List workflow runs started by this grant | Available now: owner and apps | preview |
+| [`POST /v1/crew/workflows/runs`](public-workflows.md#post-v1crewworkflowsruns) | Start a workflow run | Available now: owner and apps | preview |
+| [`GET /v1/crew/workflows/runs/{run_id}`](public-workflows.md#get-v1crewworkflowsrunsrun_id) | Read status and result | Available now: owner and apps | preview |
+| [`POST /v1/crew/workflows/runs/{run_id}/cancel`](public-workflows.md#post-v1crewworkflowsrunsrun_idcancel) | Cancel a workflow run | Available now: owner and apps | preview |
 | [`POST /v1/crew/memory/recall`](public-memory.md#post-v1crewmemoryrecall) | Memory recall (off by default) | Planned | stable |
 | [`POST /v1/crew/knowledge/search`](public-knowledge.md#post-v1crewknowledgesearch) | Knowledge base search (off by default) | Available now: owner and apps | preview |
 | [`GET /v1/crew/webhooks`](public-webhooks.md#get-v1crewwebhooks) | List this grant's webhook subscriptions | Planned | stable |

@@ -110,6 +110,7 @@ components:
       - token_revoked
       - stale_session_reauth
       - third_party_disabled
+      - app_disabled
       - entitlement_required
       - insufficient_scope
       - owner_only
@@ -2190,7 +2191,7 @@ components:
           type: string
         budget_total:
           type: integer
-          description: Token ceiling; cannot exceed the grant quota.
+          description: "Not served yet: a request that sends it is 400 invalid_request."
     RecallResult:
       type: object
       required:

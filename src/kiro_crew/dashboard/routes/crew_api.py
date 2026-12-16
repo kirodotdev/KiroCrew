@@ -58,6 +58,9 @@ puts a note in the user's bell for the machine owner and for an app credential t
 ``/v1/files`` keeps a file for its uploader's own turns, the machine owner's or an app
 credential's that holds ``responses:write``, and ``/v1/files/{file_id}`` deletes it
 (``crew_api_files``).
+``/v1/crew/workflows/runs`` lists, starts, reads and cancels saved-workflow runs for the
+machine owner and for an app credential that holds ``workflows.run`` and
+``workflows:run``, each app only its own runs (``crew_api_workflows``).
 """
 
 from __future__ import annotations
@@ -121,6 +124,12 @@ from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
 from kiro_crew.dashboard.crew_api_response_reads import api_response_input_items, api_response_read
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY, ResponseStore
 from kiro_crew.dashboard.crew_api_responses import api_responses
+from kiro_crew.dashboard.crew_api_workflows import (
+    api_workflow_run_cancel,
+    api_workflow_run_read,
+    api_workflow_runs_list,
+    api_workflow_runs_start,
+)
 
 
 def register(app: web.Application) -> None:
@@ -294,3 +303,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/v1/crew/notifications", api_notification_send)
     # POST /v1/files and DELETE /v1/files/{file_id}, their store and its hourly sweep.
     crew_api_files.register(app)
+    app.router.add_get("/v1/crew/workflows/runs", api_workflow_runs_list)
+    app.router.add_post("/v1/crew/workflows/runs", api_workflow_runs_start)
+    app.router.add_get("/v1/crew/workflows/runs/{run_id}", api_workflow_run_read)
+    app.router.add_post("/v1/crew/workflows/runs/{run_id}/cancel", api_workflow_run_cancel)
