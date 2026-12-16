@@ -3608,6 +3608,13 @@ the loop would read and decode the whole transcript. Both go through one counter
    `_locked` caller acquires that lock blocking and would otherwise wait out the
    whole count.
 
+Neither reads the config on the loop either: a config load stats the config files,
+and on a slow disk one stat can hold the loop. The turn-end check and the session-end
+check (`consolidate_session`) read the memory write switch in a worker thread before
+they read the transcript, and the pass reads its settings (the write and lesson
+switches; the deferral, selection, routing, tier, origin and lesson-dedup modes; the
+extraction guidance; the shared-access list) in worker threads too.
+
 `_read_messages_locked`, which every `_read_messages` caller shares (the
 consolidation pass's off-loop snapshot among them), reads one
 `_TRANSCRIPT_READ_CHUNK` (2^20 characters) at a time and splits lines across chunks into
