@@ -48,9 +48,9 @@ from aiohttp import web
 from kiro_crew.agent_sdk import fits_tool_result
 from kiro_crew.dashboard.app_token_refusal import app_token_refusal
 from kiro_crew.dashboard.body_numbers import body_int
-from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
-from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.dashboard.slot_ownership import own_session_key
+from kiro_crew.dashboard.state import DashboardState, _displaying_slot
 from kiro_crew.member_memory_auth import session_key_is_attested
 from kiro_crew.sel import sel
 from kiro_crew.session_directive import MAX_TOOL_RESULT_CHARS
@@ -70,16 +70,30 @@ _ASK_ID_RE = re.compile(r"[0-9a-f]{32}")
 _ASK_SEND_REASONS = frozenset({"composer", "queued"})
 
 
-def _slot_key_from_session(session_key: str) -> str:
-    """The slot key of the tab displaying *session_key*, or ``""`` if none.
+def _slot_key_from_session(state: Any, session_key: str) -> str:
+    """The slot key of the open tab showing *session_key*, or ``""`` if none.
 
     The question card is addressed by slot key — what the frontend compares
-    against ``activeSlot`` — while MCP callers hold a session key. The slot name
-    is looked up rather than derived by stripping a prefix: a channel-born
+    against ``activeSlot`` — while MCP callers hold a session key. The tab is
+    looked up (``_displaying_slot``), never derived from the key: a channel-born
     conversation runs under its own channel key while its tab is open, so
-    ``slack:<ts>`` must resolve to the ``slack_<ts>`` the frontend matches.
+    ``slack:<ts>`` must resolve to the ``slack_<ts>`` the frontend matches, and a
+    Task Runner result chat (``task-review-<token>``) and a workflow result tab
+    (``workflow-<run>``) are named apart from the key their turns run on.
     """
-    return dashboard_slot_key(session_key)
+    slot = _displaying_slot(state, session_key)
+    return slot.key if slot is not None else ""
+
+
+def _runs_on_its_own_session(state: Any, slot_key: str, session_key: str) -> bool:
+    """Whether *session_key* is the session the gateway minted for the tab *slot_key*.
+
+    True for a Task Runner result chat, the one tab whose own session is not a
+    ``dashboard:`` key (``slot_ownership.own_session_key``). False for a tab linked
+    to a conversation that began elsewhere, a channel's thread or a cron job.
+    """
+    slot = (getattr(state, "_slots", None) or {}).get(slot_key) if slot_key else None
+    return slot is not None and own_session_key(slot) == session_key
 
 
 def _deny_app_token(request: web.Request, operation: str) -> web.Response | None:
@@ -289,7 +303,7 @@ async def api_ask_question(request: web.Request) -> web.Response:
             {"error": "session_key is required", "code": "missing_session_key"},
             status=400,
         )
-    slot_key = _slot_key_from_session(session_key)
+    slot_key = _slot_key_from_session(state, session_key)
     # Refuse to address a slot that does not exist: otherwise the caller blocks
     # for the full window on a card no client will ever render. An empty slot key
     # is the same dead end — the conversation has no open tab to render into.
@@ -358,7 +372,7 @@ def _answer_reaches_turn(state: Any, session_key: str) -> None:
     """
     from kiro_crew.slack.turn_requester import forget_turn_requester
 
-    slot = (getattr(state, "_slots", None) or {}).get(_slot_key_from_session(session_key))
+    slot = (getattr(state, "_slots", None) or {}).get(_slot_key_from_session(state, session_key))
     if slot is not None:
         forget_turn_requester(slot)
 
@@ -762,8 +776,13 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "body must be a JSON object", "code": "invalid_body"}, status=400
         )
+    slot_key = _slot_key_from_session(state, session_key)
     # A surfaced channel session answers to its channel, so the owner's card must not feed it.
-    if not session_key.startswith("dashboard:"):
+    # A Task Runner result chat is the owner's own tab, on a session minted for it.
+    if not (
+        session_key.startswith("dashboard:")
+        or _runs_on_its_own_session(state, slot_key, session_key)
+    ):
         message = "only dashboard sessions can ask the owner"
         return _denied(
             request,
@@ -772,7 +791,6 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
             web.json_response({"error": message, "code": "not_dashboard_session"}, status=403),
             session_key=session_key,
         )
-    slot_key = _slot_key_from_session(session_key)
     if not slot_key or slot_key not in state._slots:
         return web.json_response(
             {"error": "no dashboard tab for this session", "code": "slot_not_found"},
