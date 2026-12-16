@@ -420,9 +420,10 @@ def test_the_paging_deferral_stops_at_the_grace_cap(monkeypatch: pytest.MonkeyPa
         fx.wd.stop()
 
 
-def test_a_paging_deferral_after_a_resume_keeps_the_resume_grace() -> None:
-    """A managed gateway that wakes and then pages: the paging re-arm must not
-    replace the resume's longer deadline with a bare ``exit_after``."""
+def test_a_resume_moves_nothing_on_a_managed_budget() -> None:
+    """On a managed budget the daemon thread makes the exit and the alarm is
+    its backstop: a resume is logged, arms nothing, and a beat or a paging
+    deferral after it arms what it arms with no resume."""
     fx = _PagingFixture()
     suspend = _Clock()
     fx.wd._suspend_clock = suspend
@@ -430,10 +431,13 @@ def test_a_paging_deferral_after_a_resume_keeps_the_resume_grace() -> None:
         fx.poll_at(5.0)  # baseline for both clocks
         suspend.t += 5.0 + 600.0  # a 10-minute sleep ended since that poll
         fx.poll_at(10.0)  # resume seen; also the paging baseline
-        assert fx.arms == [_MANAGED_BUDGET + RESUME_GRACE_SECS]
+        assert fx.arms == []
+        assert [m for m in fx.handler.messages if "suspended" in m and "nothing exits" in m]
         suspend.t += 5.0
-        fx.poll_at(15.0, add_faults=3)  # 5 s into the grace, still paging
-        assert fx.arms[-1] == pytest.approx(_MANAGED_BUDGET + RESUME_GRACE_SECS - 5.0)
+        fx.poll_at(15.0, add_faults=3)  # still paging right after the wake
+        assert fx.arms == [_MANAGED_BACKSTOP]
+        fx.wd.beat()
+        assert fx.arms[-1] == _MANAGED_BACKSTOP
     finally:
         fx.wd.stop()
 
@@ -1048,6 +1052,24 @@ def test_a_resume_grants_the_exit_a_bounded_grace() -> None:
         fx.mono.advance(RESUME_GRACE_SECS)
         fx.wd.beat()  # past the grace
         assert fx.arms[-1] == 25.0
+    finally:
+        fx.wd.stop()
+
+
+def test_a_resume_does_not_shorten_a_later_alarm() -> None:
+    """A host-stall hold leaves the alarm later than the grace would: the
+    resume poll keeps it, and the grace still starts for the beats after."""
+    fx = _SuspendFixture(exit_after=25.0)
+    fx.wd.start()
+    try:
+        fx.wd.beat()
+        fx.tick(5.0)
+        fx.wd._rearm_alarm(25.0 + loop_watchdog.HOST_STALL_GRACE_MAX_SECS)  # as the hold arms it
+        fx.arms.clear()
+        fx.tick(5.0, suspend=7 * 60.0)
+        assert fx.arms == []
+        fx.wd.beat()
+        assert fx.arms == [25.0 + RESUME_GRACE_SECS]
     finally:
         fx.wd.stop()
 
