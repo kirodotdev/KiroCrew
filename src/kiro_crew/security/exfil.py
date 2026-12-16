@@ -1138,7 +1138,7 @@ def _arith_span(command: str, i: int) -> "tuple[int, str] | None":
     # computes exactly as the shell evaluator does (see ``_eval_arith``). Anything
     # else (``$(printf 4)``, ``$(Get-Octet)``, ``$(509/2)``) stays an unknown value.
     expr = command[i + 2 : paren]
-    return (paren + 1, expr) if _safe_arith(expr, powershell=True) is not None else None
+    return (paren + 1, expr) if _safe_arith(expr, pwsh=True) is not None else None
 
 
 def _balanced_close(command: str, start: int, limit: int) -> "int | None":
@@ -1159,22 +1159,22 @@ def _balanced_close(command: str, start: int, limit: int) -> "int | None":
 _POWERSHELL_INT_LIMIT = 2**31
 
 
-def _eval_arith(node: ast.AST, powershell: bool = False) -> "int | None":
+def _eval_arith(node: ast.AST, pwsh: bool = False) -> "int | None":
     """Evaluate a parsed arithmetic node to an int, or None if it is not pure integer
     arithmetic over ``+ - * / %`` (shell ``$((..))`` is integer, truncating).
 
-    With *powershell*, only what PowerShell computes to the same int resolves: every
+    With *pwsh*, only what PowerShell computes to the same int resolves: every
     value stays inside Int32 and a ``/`` divides exactly, because PowerShell turns
     ``509/2`` into the Double ``254.5`` where the shell truncates to ``254``. Inside
     those bounds both dialects give the same value, so a span that resolves here
     resolves identically under the shell rules ``_resolve_octet`` applies."""
-    value = _eval_arith_node(node, powershell)
-    if powershell and value is not None and abs(value) >= _POWERSHELL_INT_LIMIT:
+    value = _eval_arith_node(node, pwsh)
+    if pwsh and value is not None and abs(value) >= _POWERSHELL_INT_LIMIT:
         return None
     return value
 
 
-def _eval_arith_node(node: ast.AST, powershell: bool) -> "int | None":
+def _eval_arith_node(node: ast.AST, pwsh: bool) -> "int | None":
     if (
         isinstance(node, ast.Constant)
         and isinstance(node.value, int)
@@ -1182,17 +1182,17 @@ def _eval_arith_node(node: ast.AST, powershell: bool) -> "int | None":
     ):
         return node.value
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-        v = _eval_arith(node.operand, powershell)
+        v = _eval_arith(node.operand, pwsh)
         if v is None:
             return None
         return v if isinstance(node.op, ast.UAdd) else -v
     if isinstance(node, ast.BinOp) and isinstance(
         node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod)
     ):
-        if powershell and isinstance(node.op, ast.FloorDiv):
+        if pwsh and isinstance(node.op, ast.FloorDiv):
             return None  # ``//`` is not a PowerShell operator
-        left = _eval_arith(node.left, powershell)
-        right = _eval_arith(node.right, powershell)
+        left = _eval_arith(node.left, pwsh)
+        right = _eval_arith(node.right, pwsh)
         if left is None or right is None:
             return None
         if isinstance(node.op, ast.Add):
@@ -1203,7 +1203,7 @@ def _eval_arith_node(node: ast.AST, powershell: bool) -> "int | None":
             return left * right
         if right == 0:
             return None  # shell errors on /0; treat as unresolvable
-        if powershell and isinstance(node.op, ast.Div) and left % right:
+        if pwsh and isinstance(node.op, ast.Div) and left % right:
             return None  # shortcut: fractional intermediates need a Double evaluator
         # Truncate toward zero in INTEGERS only. ``int(left / right)`` goes through a
         # float and loses precision above 2**53, so a large plain-decimal expression
@@ -1218,7 +1218,7 @@ def _eval_arith_node(node: ast.AST, powershell: bool) -> "int | None":
     return None
 
 
-def _safe_arith(expr: str, *, powershell: bool = False) -> "int | None":
+def _safe_arith(expr: str, *, pwsh: bool = False) -> "int | None":
     """Value of a plain-decimal / ``0x``-hex integer expression over ``+ - * / %``, or
     None otherwise. This is a Python ``ast``, NOT a bash arithmetic emulator: a leading-
     zero octal literal, a base-N (``N#..``) literal and 64-bit wraparound are NOT read
@@ -1231,7 +1231,7 @@ def _safe_arith(expr: str, *, powershell: bool = False) -> "int | None":
         tree = ast.parse(expr, mode="eval")
     except (SyntaxError, ValueError):
         return None
-    return _eval_arith(tree.body, powershell)
+    return _eval_arith(tree.body, pwsh)
 
 
 def _resolve_octet(octet: str) -> "int | None":

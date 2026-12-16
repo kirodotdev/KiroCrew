@@ -681,7 +681,7 @@ class TestIsSensitiveBashCommand:
             ("-2147483647+2147483647+254", 254),
         ):
             expansion = f"$({expr})"
-            assert _safe_arith(expr, powershell=True) == expected, expr
+            assert _safe_arith(expr, pwsh=True) == expected, expr
             assert _safe_arith(expr) == expected, expr
             assert _arith_span(expansion, 0) == (len(expansion), expr)
             assert _resolve_octet(expansion) == expected, expr
@@ -697,7 +697,7 @@ class TestIsSensitiveBashCommand:
             "65536*65536%255+253",  # multiplication promotes too
             "-2147483647-1+2147483647+255",  # conservative negative bound
         ):
-            assert _safe_arith(expr, powershell=True) is None, expr
+            assert _safe_arith(expr, pwsh=True) is None, expr
             assert _arith_span(f"$({expr})", 0) is None, expr
             assert _resolve_octet(f"$({expr})") is None, expr
 
