@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.acp import claude_strict_fabric as strict_fabric
 from kiro_crew.mcp_gateway.crew_placement import crew_spec_side_of, drop_crew_spec_side
 from kiro_crew.worker_mcp_selection import guard_scope, narrowed_spec, without_selection_withheld
 
@@ -25,6 +26,7 @@ def compose_scope(client: Any) -> None:
     halves of the assembly (:func:`without_spec_side`).
     """
     client._mcp_ref_scope = guard_scope(getattr(client, "_session_key", None) or "")
+    strict_fabric.arm(client)
     setattr(client, SPEC_SIDE_ATTR, crew_spec_side_of(client))
 
 

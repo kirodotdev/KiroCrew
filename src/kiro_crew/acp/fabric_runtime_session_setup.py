@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp import child_spawn_record
+from kiro_crew.acp import claude_strict_fabric as strict_fabric
 from kiro_crew.acp.joined_session_folder import _ensure_joined_session_folder, _may_be_crew_folder
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_HTTP_CREW_MCP
 from kiro_crew.mcp_gateway import http_listener
@@ -62,6 +63,7 @@ def note_ref_scope(harness_state: Any, scope: Any) -> None:
         # Its envelope reads it as the per-session client's compose writes it. Only
         # Claude's state declares the field: Goose's and DeepSeek's are slotted.
         harness_state._mcp_ref_scope = scope
+        strict_fabric.arm(harness_state)
 
 
 async def served_over_http(

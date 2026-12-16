@@ -94,6 +94,30 @@ def test_off_the_same_record_keeps_mains_envelope(tmp_path, monkeypatch) -> None
     assert worker.keys() == _options(tmp_path, "dashboard:plain-chat").keys()
 
 
+def test_the_switch_is_read_when_the_envelope_is_built(tmp_path, monkeypatch) -> None:
+    """Armed with the switch on, a client built later with it off sends main's envelope;
+    a client composed with the switch off stores nothing."""
+    from kiro_crew.acp.claude_strict_fabric import STRICT_ATTR
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    _bind(_WORKER, ())
+    work_dir = tmp_path / "armed"
+    work_dir.mkdir()
+    client = AcpClient(
+        work_dir=work_dir, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE, session_key=_WORKER
+    )
+    client._write_settings_seed()
+    client._resolve_session_mcp_servers()
+    assert client._claude_session_meta()["claudeCode"]["options"]["strictMcpConfig"] is True
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    assert "strictMcpConfig" not in client._claude_session_meta()["claudeCode"]["options"]
+    off = AcpClient(
+        work_dir=work_dir, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE, session_key=_WORKER
+    )
+    off._resolve_session_mcp_servers()
+    assert not hasattr(off, STRICT_ATTR)
+
+
 def test_the_shared_runtime_hop_hands_the_scope_to_the_session_state(
     runtime_fabric_on, tmp_path, monkeypatch
 ) -> None:

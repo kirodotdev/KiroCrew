@@ -20,9 +20,8 @@ Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 ``_claude_code_pinned``, ``_claude_credential_asks``, ``_claude_keeps_commands_in_own_sandbox``,
 ``_claude_project_settings_hold``, ``_claude_project_settings_seed``,
-``_claude_stdin_settings_refused``, ``_claude_write_asks``,
-``_include_memory``, ``_launch_mcp_servers``, ``_mcp_mount_servers``, ``_mcp_ref_scope``,
-``_permission_mode``,
+``_claude_stdin_settings_refused``, ``_claude_write_asks``, ``_mcp_strict``,
+``_include_memory``, ``_launch_mcp_servers``, ``_mcp_mount_servers``, ``_permission_mode``,
 ``_session_agent_spec``, ``_session_id``, ``_session_key``,
 ``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``, ``_side_read_only``,
 ``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_zero_tools``, ``_work_dir``,
@@ -88,7 +87,6 @@ from kiro_crew.agent_sdk.held_project_refusal import (
     ClaudeHeldProjectServersUnroutable,
     ClaudeHeldProjectSettingsUnroutable,
 )
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.security import (
     redact_credentials,
@@ -1055,9 +1053,8 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     :data:`_CLAUDE_TOOL_LESS_PROMPT`.
 
     A Bot's worker session (``members.is_crewmate_worker_session``) gets
-    ``strictMcpConfig`` too, so a worker runs only the servers its spec grants, and
-    so does a worker whose record carries an MCP selection (``_mcp_ref_scope``, not
-    bare; Runtime Fabric on). One whose crewmate file excludes a native tool, and a named agent whose spec
+    ``strictMcpConfig`` too, so a worker runs only the servers its spec grants.
+    One whose crewmate file excludes a native tool, and a named agent whose spec
     ``tools`` list leaves out a built-in, gets ``tools`` limited to the built-ins
     of the native tools it keeps (``SessionProjection.builtin_tools``).
 
@@ -1239,12 +1236,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         # the harness also adds the user's, the project's and plugins' servers,
         # including ones the spec leaves out.
         options["strictMcpConfig"] = True
-    if runtime_fabric_on():
-        selection, bare = getattr(self, "_mcp_ref_scope", (None, False))
-        if selection is not None and not bare:
-            # A dispatched worker narrowed to a selection runs only the servers the
-            # wire array carries, not Claude Code's own user or project ones.
-            options["strictMcpConfig"] = True
+    options.update({"strictMcpConfig": True} if getattr(self, "_mcp_strict", bool)() else {})
     from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 
     if getattr(self, "_agent", None) in (MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES):
