@@ -2762,7 +2762,8 @@
       "no_longer_showing": "此产物已不再显示",
       "rendering": "渲染中…",
       "retry": "重试",
-      "show_artifact": "显示产物"
+      "show_artifact": "显示产物",
+      "too_large": "此产物太大，无法在此显示。请下载后查看。"
     },
     "artifactChatPanel": {
       "agent_chat": "智能体对话",

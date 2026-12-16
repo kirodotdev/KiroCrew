@@ -2466,7 +2466,8 @@
       "rendering": "İşleniyor…",
       "retry": "Yeniden dene",
       "show_artifact": "Yapıtı göster",
-      "view_full_size": "Tam boyutta görüntüle"
+      "view_full_size": "Tam boyutta görüntüle",
+      "too_large": "Bu yapıt burada gösterilemeyecek kadar büyük. Görüntülemek için indirin."
     },
     "artifactChatPanel": {
       "agent_chat": "Ajan sohbeti",
