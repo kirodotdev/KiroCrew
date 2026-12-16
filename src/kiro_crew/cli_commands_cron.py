@@ -863,6 +863,25 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         svc.raise_if_store_unreadable()
         if want_folder is not None:
             jobs = [j for j in jobs if (j.folder_id or "") == want_folder]
+        if getattr(args, "json", False):
+            # Imported here: a module-level name would be served by the cli_commands facade.
+            from dataclasses import asdict
+
+            # The job store is readable inside an agent's sandbox, where the run
+            # history is not, so this is how a script cron sees each job's last run.
+            rows = [
+                {
+                    "id": j.id,
+                    "name": j.name,
+                    "enabled": j.enabled,
+                    "schedule": asdict(j.schedule),
+                    "last_run_ts": j.last_run_ts,
+                    "last_status": j.last_status,
+                }
+                for j in jobs
+            ]
+            print(json.dumps({"jobs": rows}, indent=2))
+            return
         if not jobs:
             print("No cron jobs." if want_folder is None else "No cron jobs in that folder.")
             return
