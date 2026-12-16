@@ -677,7 +677,7 @@ data only and the line cannot be written twice.
 | Reason | When | `<next>` |
 |---|---|---|
 | `no readback for this action` | no fact, or a read through another handle | check the refreshed state below |
-| `web content echoes writes` | the element sits under an `AXWebArea`: a web field's accessibility value echoes a write whether or not the page's script took it | the page can show a value it did not take, so look for its response in a screenshot |
+| `web content echoes writes` | the element sits under an `AXWebArea`, or on Linux is or sits under an AT-SPI `document web`: a web field's accessibility value echoes a write whether or not the page's script took it | the page can show a value it did not take, so look for its response in a screenshot |
 | `the document edit is not registered` | the element's window holds an `AXDocument`: the readback shows whether the value changed, but an accessibility write leaves the edit outside the app's undo and save | the refreshed state below can show a change the app does not save |
 | `the value cannot be read back` | a read failed, ran past its budget, or answered neither the old state nor the written one | check the refreshed state below |
 | `the app did not answer in time; the action may have landed` | `timed_out`: the action itself got no answer before its timeout, so nothing was read back and the app may still have done it. On Windows, where the system's client supports it, a pattern call or `SetValue` that returns `UIA_E_TIMEOUT` (see [A call into a window that does not answer](#a-call-into-a-window-that-does-not-answer)); on macOS a click-ladder action the timeout classifier calls timed out (see "A macOS click that times out" below) | check the refreshed state below before you repeat it |
@@ -790,6 +790,24 @@ instead (see [A call into a window that does not answer](#a-call-into-a-window-t
 The text gives what was sent and the positions, never the verdict.
 `test_computer_use_windows_scroll.py` pins each reading's fact and that no text
 repeats an Effect word.
+
+**The Linux readbacks** run over AT-SPI through the element the action addressed, on
+the surface its walk recorded (`WalkRefs.surfaces`, from `snapshot_linux.build_snapshot`:
+web when the node or an ancestor is a `document web`, native otherwise). A text
+`set_value` that reads back exactly the text written reports `matched`; one that reads
+back anything else already refuses. A numeric `set_value` reads `CurrentValue` back:
+the number written reports `matched`, and any other number (an app that clamped or
+rounded it) `inconclusive`, while the text still gives the number read. Typing through
+`EditableText` reports `matched` when the field's character count grew by exactly the
+typed text; a short or miscounted insert already refuses. A scroll-bar `scroll` reports
+`matched` when the bar's value moved toward the requested end and `inconclusive` when it
+moved the other way (`atspi_actions.ScrollResult.readback`), on a web surface when a
+`document web` lies on the path from the element down to the bar it wrote
+(`ScrollResult.web`). A named scroll action, a press, a posted or `global` click or
+drag, XTest typing and a key press read nothing back and report no fact, so a posted
+event's line is `could not confirm (no readback for this action)` and its note
+(`POSTED_NOTE`) says only that the pointer did not move and that some apps ignore
+posted clicks. `test_computer_use_linux_driver.py` pins each route's fact.
 
 **A macOS click that times out.** Every action of the accessibility click ladder
 (the press rungs `AXPress`, `AXConfirm` and `AXOpen`, the primary press sent blind
@@ -6460,9 +6478,10 @@ uses is Pillow, for the JPEG).
   takes keyboard focus instead, which can also raise its window, and the result
   says so. A point click or drag is a posted `SendEvent` to the app's own window,
   or to a menu or popup its client put over it (an override-redirect window),
-  inside its bounds, and the result says the pointer did not move and the click is
-  unconfirmed. A point outside the X coordinate range (signed 16 bits), or not a
-  finite number, refuses (`_ERR_POINT_RANGE`). A drag has no accessibility action,
+  inside its bounds, and the result says the pointer did not move and that some
+  apps ignore posted clicks; its Effect line says it could not be confirmed. A
+  point outside the X coordinate range (signed 16 bits), or not a finite number,
+  refuses (`_ERR_POINT_RANGE`). A drag has no accessibility action,
   so `click_method: "accessibility"` refuses it by name. Only `global`
   (`moves_pointer`) moves the real pointer through XTEST, and only onto a point
   the X server's own hit test (`TranslateCoordinates`, which honours input shapes
