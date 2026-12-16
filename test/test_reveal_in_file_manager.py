@@ -155,6 +155,29 @@ class TestRevealInFileManager:
             assert platform_compat.reveal_in_file_manager("bare-name") is False
         popen.assert_not_called()
 
+    @pytest.mark.parametrize("target", ["/w/dir/x.md/", "/w/dir/x.md/.", "/w/dir/x.md//./"])
+    def test_a_trailing_separator_or_dot_still_opens_the_folder(self, target: str) -> None:
+        # `dirname` of these spellings is the file itself, which explorer.exe
+        # would launch with its associated application.
+        for platform, windows, expected_bin in (
+                ("linux", False, "/usr/bin/xdg-open"),
+                ("win32", True, r"C:\Windows\explorer.exe")):
+            with patch("sys.platform", platform), \
+                 patch.object(platform_compat, "IS_WINDOWS", windows), \
+                 patch("os.path.isfile", return_value=True), \
+                 patch("subprocess.Popen") as popen:
+                assert platform_compat.reveal_in_file_manager(target) is True
+            assert popen.call_args.args[0] == [expected_bin, "/w/dir"]
+
+    @pytest.mark.parametrize("target", ["/w/dir/x.md/..", "/w/dir/x.md/../", "x.md/"])
+    def test_a_trailing_parent_segment_or_no_folder_is_declined(self, target: str) -> None:
+        with patch("sys.platform", "linux"), \
+             patch.object(platform_compat, "IS_WINDOWS", False), \
+             patch("os.path.isfile", return_value=True), \
+             patch("subprocess.Popen") as popen:
+            assert platform_compat.reveal_in_file_manager(target) is False
+        popen.assert_not_called()
+
     def test_linux_uses_an_absolute_xdg_open(self) -> None:
         with patch("sys.platform", "linux"), \
              patch.object(platform_compat, "IS_WINDOWS", False), \
