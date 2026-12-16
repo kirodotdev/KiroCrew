@@ -325,12 +325,15 @@ class AttestedHandler(Handler):  # type: ignore[misc,valid-type]
 
 
 class LoopbackServer(ThreadingHTTPServer):
-    # http.server turns SO_REUSEADDR on. On POSIX that only waives TIME_WAIT, but
-    # on Windows it also lets another socket bind and listen on this port while
-    # the server is live, after the gateway has attested it.
+    # On POSIX SO_REUSEADDR only waives TIME_WAIT. On Windows another process can
+    # bind this live port with its own SO_REUSEADDR unless this socket holds
+    # SO_EXCLUSIVEADDRUSE, and Windows refuses the two options together, so
+    # Windows binds exclusively instead of reusing.
     allow_reuse_address = not sys.platform.startswith("win")
 
     def server_bind(self) -> None:
+        if sys.platform.startswith("win") and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         # http.server resolves socket.getfqdn(host) on bind, a system-resolver
         # lookup that can stall for a long time on some macOS hosts while the
         # socket sits bound but not listening. The gateway attests this server
