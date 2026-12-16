@@ -20,11 +20,13 @@ from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
 )
 from opentelemetry.proto.metrics.v1 import metrics_pb2
 
+from kiro_crew import _ssl_compat
 from kiro_crew.metrics import kiro_export, provider, signin_event
 
 _ACCESS = "aoaTestAccessToken0123456789"
 _DEVICE = "a1b2c3d4-e5f6-7890-abcd-ef0123456789R"
 _MACHINE = "f" * 64
+_CA_FILE = "/pinned/test-ca.pem"
 _PROFILE = "arn:aws:codewhisperer:us-east-1:111111111111:profile/TESTPROFILE"
 
 
@@ -171,6 +173,9 @@ def wire(monkeypatch):
         return session
 
     monkeypatch.setattr(signin_event, "_session", _session)
+    # The session verifies against the host's CA file when one exists; pin it so the
+    # asserted ``verify`` does not depend on the machine.
+    monkeypatch.setattr(_ssl_compat, "requests_trust_file", lambda: _CA_FILE)
     monkeypatch.setattr(signin_event, "enabled", lambda: True)
     monkeypatch.setattr(kiro_export, "machine_id_hash", lambda: _MACHINE)
     # A platform context with no policy: the real governance check runs and permits.
@@ -256,7 +261,7 @@ def test_it_posts_the_token_and_the_device_id_to_the_kiro_endpoint(wire):
     assert points[signin_event.IDENTIFIED]["machineId"] == _MACHINE
     [kwargs] = wire.kwargs
     assert kwargs["timeout"] == signin_event.TIMEOUT_SECS
-    assert kwargs["verify"] is True
+    assert kwargs["verify"] == _CA_FILE
 
 
 def test_a_netrc_login_for_the_host_cannot_replace_the_bearer(wire, tmp_path, monkeypatch):
