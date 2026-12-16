@@ -1913,7 +1913,9 @@ authenticates and validates the body, then calls it; an app's `PagePort`
 (`apps/browser_page_port.py`, handed out by `ctx.browser.page(slot)`) calls the same function with the slot's own
 runtime key (`dashboard:<slot>`), so the Bot and an app share every gate from one
 copy (all but the gateway's own origins, which only the route's request carries),
-in this order: the `capabilities.browse` check for that key; the navigate gate
+in this order: the `capabilities.browse` check for that key, then for each agent
+the key runs as that has a `task` profile, under that profile alone (it can refuse,
+never permit; [governance.md](governance.md) "Profile resolution + binding"); the navigate gate
 on the address the op asks to open (`navigate`, and `tabs new` with a URL), which
 answers `url_blocked` before the browser starts, so a refused address is never
 requested even by a caller inside the gateway that skips the shim; an app slot's
@@ -2289,7 +2291,7 @@ installs the browser (`browser_harness/governance.py`, refusals shaped by
 
 | Entry point | Where it is checked |
 |---|---|
-| `POST /api/browser/op` and every op, reflex loops included | the route, then `HarnessSupervisor.call` before each helper |
+| `POST /api/browser/op` and every op, reflex loops included | the route (the key, then each agent it runs as that has a `task` profile), then `HarnessSupervisor.call` before each helper |
 | the engine starting (browser, relay, daemon, credential apply) | `HarnessSupervisor._start` |
 | hand-back and quick-ask polls of a parked tool call | the two poll routes; the tool ends its wait on `policy_denied` |
 | takeover claim and input, visibility, frame acks, "Open in browser", "Open live" | `handlers/browser_live._run` |
@@ -2300,7 +2302,8 @@ installs the browser (`browser_harness/governance.py`, refusals shaped by
 
 Hand back, Close and Disconnect stay open, because each only ends something. A
 refusal is 403 `policy_denied`, and the first one also stops a browser that is
-still running. The engine itself reads the ceiling with no surface (the policy);
+still running. An agent's own `task` profile is the one exception: the route asks
+it once, at the op's start, and its refusal ends that op only, with no stop. The engine itself reads the ceiling with no surface (the policy);
 a surface-bound profile is enforced where the caller is known (the shim, the op
 route with the shim's session key, and the owner routes on `dashboard:ui`). The op
 route asks for that session key again once it holds the browser lock (before the

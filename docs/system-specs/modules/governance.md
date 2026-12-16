@@ -2207,7 +2207,8 @@ with no app or surface fallback (an unloaded store denies). A caller that alread
 resolved the active profile uses it to narrow that by a second agent's own
 profile without re-applying the surface default; its callers are a Bot stub's
 app callback (`mcp_gateway/app_call.py`) and a workflow step's tool gate
-(`kas_workflows/policy.py`).
+(`kas_workflows/policy.py`); the messaging and browse asks below also call it, to
+find the agents that have a `task` profile.
 
 `capabilities.messaging` at the gateway's send and edit routes combines the two
 differently. The first ask resolves the caller's app or surface profile as above;
@@ -2218,7 +2219,11 @@ agent's task profile can turn messaging off for that agent but cannot turn it on
 where the surface or app profile turns it off. The agent comes from the gateway:
 `_spawning_agents` for a `subagent:` or `cron:` key, else the agent of the open tab
 whose turns run on the key (`_displaying_slot`). A key with neither, such as a Slack
-thread's with no tab open, gets no second ask.
+thread's with no tab open, gets no second ask. `capabilities.browse` at the start of
+every browser op (`browser_ops.run_browser_op`) asks the same agents the same way
+(`browser_harness.governance.agents_deny_browse`, fail-closed like every gateway
+browse check); a refusal there ends that op only, and the browser goes on serving other
+chats.
 
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
@@ -3470,7 +3475,9 @@ the running browser. Only the routes that end something stay open under a deny
 (`input/release`, `live/close`, `browser/disconnect`). Every refusal is 403
 `policy_denied`; `GET /api/dashboard/config` reports the answer as
 `browse_enabled`, and Settings → Browser and the live card then show one policy
-line with no install or takeover control),
+line with no install or takeover control. An agent's own `task` profile is asked
+once, at an op's start, and its refusal ends that op only, with no stop; see
+"Profile resolution + binding"),
 `capabilities.publish` (artifact publish chokepoint — see below),
 `capabilities.agentcore` (opt-in agent workload identity + Gateway MCP —
 see below),

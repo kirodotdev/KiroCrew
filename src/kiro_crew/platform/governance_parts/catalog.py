@@ -232,7 +232,8 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # that is available unless a policy explicitly sets
     # ``{"capabilities": {"browse": {"enabled": false}}}``. One deny turns the whole
     # browser off: the gateway asks this row again at every browser route and in the
-    # engine itself (``browser_harness/governance.py``), and
+    # engine itself (``browser_harness/governance.py``; an agent's own ``task``
+    # profile only at an op's start, ending that op), and
     # ``GET /api/dashboard/config`` reports it as ``browse_enabled``.
     "capabilities.browse": ScopeSpec(CAPABILITY, capability_default=True),
     # Inner ``events`` ruleset (``identifier`` matcher): which hook trigger events

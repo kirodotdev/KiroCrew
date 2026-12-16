@@ -19,7 +19,7 @@ Module map, in the order a first run touches them:
 * :mod:`.supervisor` -- browser, relay and daemon lifecycle; the ``status()`` the
   Settings page and the live card read.
 * :mod:`.governance` -- ``capabilities.browse`` on the gateway: one deny turns all
-  of the above off.
+  of the above off (an agent's own ``task`` profile ends only that agent's op).
 
 Design: ``docs/request-for-change/rfc-browser-live-harness.md``.
 """

@@ -115,6 +115,7 @@ from kiro_crew.browser_harness.governance import (
     DENIED_TEXT,
     HOST_KEY,
     BrowsingDenied,
+    agents_deny_browse,
     browse_denied_async,
     stop_running_harness,
 )
@@ -1291,7 +1292,8 @@ async def run_browser_op(
     The one door every browser op goes through: the ``/api/browser/op`` route (the
     Bot's ``browser`` tool) and an app's ``PagePort`` (``apps/browser_page_port.py``)
     both call it, so no gate has two copies. In order: the ``capabilities.browse``
-    check for *session_key*; the navigate gate on the address the op asks to open
+    check for *session_key*, then for each agent it runs as that has a ``task``
+    profile; the navigate gate on the address the op asks to open
     (before the browser starts, so a refused address is never requested); an app
     slot's approved ``browserSites``; the takeover hold; the chat's window (a slot
     under the cap, then its lock: :func:`browser_windows.enter`); the second browse
@@ -1321,6 +1323,14 @@ async def run_browser_op(
     if denied is not None:
         _audit(request, "denied", DENIED_CODE)
         return {"error": DENIED_TEXT, "code": DENIED_CODE}, denied.status
+    from kiro_crew.dashboard.handlers.messaging import _caller_agents
+
+    # The shim knows no agent: an agent's own profile is asked here. A refusal ends
+    # only this op; the browser goes on serving every other chat.
+    agents = _caller_agents(state, session_key) if state is not None else ()
+    if bool(agents) and await asyncio.to_thread(agents_deny_browse, session_key, agents):
+        _audit(request, "denied", DENIED_CODE)
+        return {"error": DENIED_TEXT, "code": DENIED_CODE}, 403
     # The shim gates the requested address too, and answers sooner; this copy is the
     # one an in-gateway caller cannot skip. Without it a request to an internal
     # address leaves before the landing check (``_refuse_committed_url``) can refuse.

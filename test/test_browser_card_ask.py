@@ -65,6 +65,10 @@ class _State:
         question = ask["questions"][0]["question"]
         ask["future"].set_result({question: label} if label else None)
 
+    def get_slot(self, name: str) -> None:
+        """No open tab runs as an agent here, so no agent's own profile is asked."""
+        return None
+
 
 def _raw(sup: _Supervisor) -> list[str]:
     return [h for h, _kw in sup.calls if h == "cdp"]

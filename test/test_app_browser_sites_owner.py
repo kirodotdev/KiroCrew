@@ -351,7 +351,9 @@ def _fresh_hub(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 def _op_request(body: dict[str, Any]) -> Any:
     app = web.Application()
-    app["state"] = SimpleNamespace(_slots={"app-tunes-1": SimpleNamespace(_app="tunes")})
+    app["state"] = SimpleNamespace(
+        _slots={"app-tunes-1": SimpleNamespace(_app="tunes")}, get_slot=lambda _name: None
+    )
     req = make_mocked_request("POST", "/api/browser/op", app=app)
     req["internal_auth"] = True
     req._read_bytes = json.dumps(body).encode()
