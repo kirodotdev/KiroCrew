@@ -125,6 +125,12 @@ export default function CommandBarOverlay({
   const settingsGovernance = useSettingsSearchGovernance({ fetch: false })
   const [actionError, setActionError] = useState<string | null>(null)
   /**
+   * Why Enter in the argument field sent nothing. Held apart from `actionError`:
+   * nothing failed, so it is the field's own text, not an `ErrorNotice`. `invalid`
+   * marks the one case where the typed value itself was rejected.
+   */
+  const [argumentHint, setArgumentHint] = useState<{ text: string; invalid: boolean } | null>(null)
+  /**
    * What the last copy did, held until the reader moves.
    *
    * A copy is the one action on this surface with NO observable result: the bar looks
@@ -250,6 +256,7 @@ export default function CommandBarOverlay({
     setSelected(0)
     setUsage(loadUsage())
     setActionError(null)
+    setArgumentHint(null)
     setPendingRow(null)
     setAttentionExpanded(false)
   }, [open])
@@ -294,6 +301,7 @@ export default function CommandBarOverlay({
     dialogRunRef.current += 1
     setArgCommand(null)
     setActionError(null)
+    setArgumentHint(null)
     setSelected(0)
     // Revoking is what makes the in-flight run stale, and a stale run no longer clears
     // its own guard, so the guard has to be released here or a revoked activation would
@@ -311,6 +319,7 @@ export default function CommandBarOverlay({
   // typing while work is resolving must not re-arm a second activation of it.
   useEffect(() => {
     setActionError(null)
+    setArgumentHint(null)
   }, [query])
 
   /**
@@ -447,6 +456,8 @@ export default function CommandBarOverlay({
 
   const submitArgument = useCallback(() => {
     if (!argCommand || pendingRow) return
+    setActionError(null)
+    setArgumentHint(null)
     // Re-resolved from the CURRENT contributions rather than trusting the snapshot
     // taken when the field opened. The field stays open across an arbitrary pause --
     // the reader is pasting a link -- and `apps` can change underneath it: the app can
@@ -460,11 +471,11 @@ export default function CommandBarOverlay({
       // Revokes too: the app is gone, so anything already in flight from this field
       // must not land either.
       exitArgumentState()
-      setActionError(i18nT('apps.commandBar.argument_withdrawn'))
+      setArgumentHint({ text: i18nT('apps.commandBar.argument_withdrawn'), invalid: false })
       return
     }
     if (!argumentIsValid(live, query)) {
-      setActionError(live.argument?.patternError || i18nT('apps.commandBar.argument_invalid'))
+      setArgumentHint({ text: live.argument?.patternError || i18nT('apps.commandBar.argument_invalid'), invalid: true })
       return
     }
     // The DISPLAYED command's matcher has to accept as well, not just the live one. The
@@ -475,7 +486,7 @@ export default function CommandBarOverlay({
     // comparison below cannot catch it: what changed is whether anything was shown.
     if (!argumentIsValid(argCommand, query)) {
       setArgCommand(live)
-      setActionError(i18nT('apps.commandBar.argument_changed'))
+      setArgumentHint({ text: i18nT('apps.commandBar.argument_changed'), invalid: false })
       return
     }
     // What was SHOWN has to be what is sent. Re-resolving above fixed a stale snapshot
@@ -495,10 +506,9 @@ export default function CommandBarOverlay({
     const now = resolvePrompt(live, query)
     if (now !== shown || live.autoSend !== argCommand.autoSend) {
       setArgCommand(live)
-      setActionError(i18nT('apps.commandBar.argument_changed'))
+      setArgumentHint({ text: i18nT('apps.commandBar.argument_changed'), invalid: false })
       return
     }
-    setActionError(null)
     seedNewSession(live.id, now, live.title, live.autoSend, live.agent, live.appName)
   }, [argCommand, commandById, exitArgumentState, pendingRow, query, seedNewSession])
 
@@ -639,6 +649,7 @@ export default function CommandBarOverlay({
    */
   const artifactOverflow = Math.max(0, (artifactRows?.length ?? 0) - ARTIFACTS_ROW_LIMIT)
   const listId = 'command-bar-list'
+  const argumentHintId = 'command-bar-argument-hint'
   const rowId = (i: number) => `command-bar-row-${i}`
 
   const renderSlot = commandBarOverlaySlotRenderer({
@@ -786,6 +797,8 @@ export default function CommandBarOverlay({
             aria-controls={listId}
             aria-autocomplete="list"
             aria-activedescendant={rowCount > 0 ? rowId(selected) : undefined}
+            aria-describedby={argumentHint ? argumentHintId : undefined}
+            aria-invalid={argumentHint?.invalid || undefined}
             // The cue belongs on the active OPTION -- it says what Enter will do,
             // which a box round the field does not -- and this input is focused for
             // the whole life of the dialog, so an unconditional `focus-visible`
@@ -807,6 +820,12 @@ export default function CommandBarOverlay({
             }`}
           />
         </div>
+
+        {/* A validation hint, not an error: nothing was sent. Plain text tied to
+            the field, no alert role; an always-mounted polite region, so it is spoken. */}
+        <p id={argumentHintId} aria-live="polite" className="m-0 px-3 py-2 border-t border-border text-[12px] text-warn-text [overflow-wrap:anywhere] empty:hidden">
+          {argumentHint?.text}
+        </p>
 
         {/* No hand-off: the query typed into the bar above is unsaved — the
             navigation would close the bar and take it along. */}

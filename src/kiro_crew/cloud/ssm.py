@@ -18,6 +18,7 @@ launcher prerequisites); #1 needs only the ``aws`` CLI.
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import logging
@@ -25,6 +26,7 @@ import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -1115,13 +1117,66 @@ def port_is_free(port: int, host: str = "127.0.0.1") -> bool:
     the SSM child will fail to bind, but a probe against the port would still
     succeed against that foreign listener — so we must refuse before minting a
     token or spawning, rather than send the dashboard JWT to a stranger.
-    """
-    import socket
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+    The socket family follows *host* (``AF_INET6`` for an address with a
+    ``:``), so ``host="::1"`` probes the IPv6 loopback. A host with no IPv6
+    stack has nothing listening there, so it reads as free.
+    """
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    try:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+    except OSError as exc:
+        if family == socket.AF_INET6 and exc.errno in _NO_IPV6_ERRNOS:
+            return True
+        raise
+    with sock:
         sock.settimeout(1.0)
         # connect_ex == 0 means something already accepted -> port is occupied.
         return sock.connect_ex((host, port)) != 0
+
+
+#: Errnos that mean this host has no usable IPv6 loopback, so nothing can
+#: listen on ``[::1]`` and there is nothing to guard there.
+#: Windows reports the WSA spellings of the same errors.
+_NO_IPV6_ERRNOS = frozenset(
+    code
+    for name in ("EAFNOSUPPORT", "EPROTONOSUPPORT", "EADDRNOTAVAIL")
+    for code in (getattr(errno, name, None), getattr(errno, "WSA" + name, None))
+    if code is not None
+)
+
+
+def hold_loopback_port(port: int, host: str = "::1") -> socket.socket | None:
+    """Bind *host*:*port* WITHOUT listening, so no other process can bind it.
+
+    The sign-in callback URL says ``localhost``, which a client may try on
+    ``[::1]`` before ``127.0.0.1``, while the SSM tunnel binds IPv4 only. This
+    hold keeps a stranger off ``[::1]`` at that port. It never listens, so a
+    client that tries ``[::1]`` first is refused and falls back to IPv4.
+
+    Returns the bound socket (the caller closes it), or ``None`` when the host
+    has no IPv6 loopback. Raises ``OSError`` (``EADDRINUSE``) when another
+    process already holds the address.
+    """
+    try:
+        sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    except OSError as exc:
+        if exc.errno in _NO_IPV6_ERRNOS:
+            return None
+        raise
+    try:
+        # No SO_REUSEADDR: without it on both sockets, nobody can bind beside us.
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:  # Windows: stop a SO_REUSEADDR bind taking it
+            sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        sock.bind((host, port))
+    except OSError as exc:
+        sock.close()
+        if exc.errno in _NO_IPV6_ERRNOS:
+            return None
+        raise
+    return sock
 
 
 def wait_for_local_port(

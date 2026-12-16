@@ -21,9 +21,11 @@ superseded-by: []
 classification (`dashboard/instance_pane_route_class.py`), a server-side rewrite of
 the remote's shell so the pane boots under the prefix
 (`dashboard/instance_pane_shell_rewrite.py`) where Phases 2a-2c proposed SPA changes, and the
-parent's mint and renew in `InstancesViewport.tsx`. Not built: the MessagePort
-channel (Phase 3; the pane still talks over `postMessage`) and the `auto` default
-(Phase 4). The text below is the design as proposed. It was the
+parent's mint and renew in `InstancesViewport.tsx`. Phase 3 is partly built: a pane,
+direct or relayed, that says hello gets a MessagePort (`website/src/lib/panePort.ts`),
+and only the host model, the host's replies, the unread count and drag gaps use it so
+far. Not built: the rest of Phase 3 and the `auto` default (Phase 4). The text below
+is the design as proposed. It was the
 request for change that maintainer iamwhatever asked for when closing
 [#15720](https://github.com/kirodotdev/KiroCrew/pull/15720) ("an RFC for the
 same-origin relay (capability format, auth, what the remote pane can reach),

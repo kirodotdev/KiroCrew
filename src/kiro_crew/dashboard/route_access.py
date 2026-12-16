@@ -59,6 +59,9 @@ class RouteAccess:
 # Who may call a route is decided by its handler; the comment beside an entry only
 # records it.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    # Owner dashboard only (handlers/strands_provider_check.py): one tool-call
+    # request to a saved Strands provider entry's base URL, with the owner's key.
+    ("POST", "/api/strands-providers/test"): RouteAccess("strands_providers.test", UNSTABLE),
     # Owner dashboard only (handlers/job_deny_rules.py): allow a deny rule for one
     # cron job, remove it, or allow it once and run the job now.
     ("PUT", "/api/crons/{job_id}/deny-rules"): RouteAccess("crons.deny_rules.write", UNSTABLE),
@@ -568,6 +571,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # gate and then the machine owner alone; no app. Reads only.
     # Contract test: test_crew_api_chat_items.py.
     ("GET", crew_api_chat_names.ITEMS_PATH): RouteAccess("crew_api.chats.items.list", PREVIEW),
+    # The running turn of one of those chats as Responses stream events
+    # (crew_api_chat_stream_route): the machine owner only, never an app credential.
+    # Reads only. Contract test: test_crew_api_chat_stream.py.
+    ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): RouteAccess(
+        "crew_api.chats.stream.read", PREVIEW
+    ),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.

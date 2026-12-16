@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         _TOOL_GROUP_ROLES,
         _cleared_segment_text,
         _flush_segment,
+        _redact_segment_unkept,
         _reset_segment_text,
     )
     from kiro_crew.dashboard.chat_turn.turn_admission import (
@@ -324,6 +325,10 @@ async def _keep_cleared_turns(turn: _ChatTurn) -> None:
     slot._disk_older_count += foreign
     slot._disk_older_durable_count += foreign
     _drop_wire_tail(turn)
+    # Imported here: this function runs on chat_runner's globals.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    _live_stream.drop(state, slot.key)
     _reset_segment_text(turn)
     turn._produced_visible_output = True
     # slot_clear FIRST: it wipes the client's message list, so the
@@ -565,6 +570,10 @@ async def _on_agent_switched(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | N
         selected_binding = _rebased[:1] + selected_binding[1:2] + _rebased[2:]
         turn.selected_binding = selected_binding
         _drop_wire_tail(turn)
+        # Imported here: this function runs on chat_runner's globals.
+        from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+        _live_stream.drop(state, slot.key)
         _reset_segment_text(turn)
         turn._produced_visible_output = True
         slot.append(
@@ -634,6 +643,10 @@ def _on_model_fallback(turn: _ChatTurn, event) -> None:
     slot = turn.slot
     slot.purge_chunks()
     _drop_wire_tail(turn)
+    # Imported here: this function runs on chat_runner's globals.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    _live_stream.drop(turn.state, slot.key)
     if turn.assistant_text.strip():
         # Kept, so a refusal nothing recovered still shows the provider's own words.
         turn._refused_segment = (
@@ -659,6 +672,17 @@ def _restore_refused_text(turn: _ChatTurn) -> None:
         slot.segment_shown_sha,
         slot.segment_removed,
     ) = turn._refused_segment
+    # The hop withdrew it from the Crew API chat stream too; it is the reply again,
+    # redacted as one text as its saved row will be: per-delta redaction can leave a
+    # value split across two deltas whole. That pass empties the segment's raw copy,
+    # which the turn's final flush still redacts from, so the copy is put back, and
+    # its reveal handles go to a map nobody keeps: the flush mints the row's own.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    copy = slot.segment_raw_text, slot.segment_shown_sha, slot.segment_removed
+    shown, _ = _redact_segment_unkept(slot, turn.assistant_text, _reveal_pending={})
+    slot.segment_raw_text, slot.segment_shown_sha, slot.segment_removed = copy
+    _live_stream.note_text(turn.state, slot.key, shown)
 
 
 #: Harness notice rows a turn holds while a reply segment is open. A notice past it

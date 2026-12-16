@@ -33,6 +33,7 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP,
     KAS_WORKFLOWS_HELP,
     OPTIMIZER_INSTRUCTIONS_HELP,
+    PROVIDER_LIST_META,
     YOLO_UNTIL_SHUTDOWN,
     _chat_runtime_sharing_harness_defaults,
     coerce_model_context_tokens,
@@ -618,6 +619,7 @@ class AgentConfig:
             "the provider's CLI default runs. Ignored by every other backend.",
         ),
     )
+    strands_providers: list[dict] = field(default_factory=list, metadata=PROVIDER_LIST_META)
     sweep_agents_backups: bool = field(
         default=False,
         metadata=_meta(

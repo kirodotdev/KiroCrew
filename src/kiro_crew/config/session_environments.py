@@ -217,25 +217,29 @@ def names_retired_profile(raw: object) -> bool:
     default = raw.get("default_profile")
     if not isinstance(default, str) or default not in _retired_ids(raw):
         return False
-    _coder_url, coder = load_session_environments(raw)
-    active = {p["id"] for p in (*coder, *load_sprites_profiles(raw), *load_boxd_profiles(raw))}
-    return default not in active
+    return default not in _kept_profile_ids(raw)
 
 
 def load_default_profile(raw: object) -> str:
     """Lenient load: the saved id, or "" (this machine) when absent, invalid, or
-    naming only a profile of a retired list (:func:`names_retired_profile`)."""
+    naming no profile the loader keeps in any provider's list: one only a
+    retired list holds (:func:`names_retired_profile`), say, or one
+    ``kirocrew config set`` removed."""
     if not isinstance(raw, dict) or "default_profile" not in raw:
         return ""
-    if names_retired_profile(raw):
-        return ""
     try:
-        return validate_default_profile(raw["default_profile"])
+        default = validate_default_profile(raw["default_profile"])
     except SessionEnvironmentsError as exc:
         from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
 
         _warn_agent_field_once("session_environments: %s; new sessions run on this machine", exc)
         return ""
+    if default and default not in _kept_profile_ids(raw):
+        # No profile to start on, so new chats run on this machine: show that.
+        # Shown as the default, the missing id would also go back in the next
+        # Settings save, which refuses it.
+        return ""
+    return default
 
 
 def validate_profile(value: object, index: int = 0, *, where: str = "") -> dict[str, Any]:
@@ -489,6 +493,25 @@ def _load_list(
         seen.add(profile["id"])
         out.append(profile)
     return out
+
+
+#: Each :data:`PROFILE_LISTS` list's entry validator, one per key: a test holds
+#: the two together, so a provider added without one fails there, not in a load.
+_LIST_VALIDATORS: dict[str, Callable[[object, int], dict[str, Any]]] = {
+    "profiles": validate_profile,
+    "sprites_profiles": validate_sprites_profile,
+    "boxd_profiles": validate_boxd_profile,
+}
+
+
+def _kept_profile_ids(raw: dict[str, Any]) -> set[str]:
+    """Every profile id the loader keeps across all providers' lists. A load reads the
+    lists first, so their warnings here are ones the warn-once set already holds."""
+    return {
+        p["id"]
+        for key, _label in PROFILE_LISTS
+        for p in _load_list(raw, key, _LIST_VALIDATORS[key])
+    }
 
 
 def validate_sprites_profiles(value: object) -> list[dict[str, Any]]:
