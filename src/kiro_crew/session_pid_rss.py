@@ -253,17 +253,20 @@ def _session_member_pids(sid: int) -> set[int] | None:
     return None
 
 
-def _live_tree(root: int) -> set[int] | None:
+def _live_tree(root: int, child_map: dict[int, list[int]] | None = None) -> set[int] | None:
     """*root* and the descendants its parent edges reach right now.
 
-    On Windows the lineage-validated tree, None when that walk cannot be read.
+    On Linux the walk follows *child_map* when the caller already read one, and a
+    fresh ``/proc`` pass otherwise. On Windows the lineage-validated tree, None when
+    that walk cannot be read.
     """
     if platform_compat.IS_WINDOWS and not (platform_compat.IS_LINUX or platform_compat.IS_MACOS):
         with platform_compat.windows_lineage_tree_pids(root) as tree:
             return tree
     seen: set[int] = set()
     frontier = [root]
-    child_map = _build_child_map() if platform_compat.IS_LINUX else None
+    if child_map is None and platform_compat.IS_LINUX:
+        child_map = _build_child_map()
     while frontier:
         current = frontier.pop()
         if current in seen:
@@ -274,6 +277,31 @@ def _live_tree(root: int) -> set[int] | None:
         else:
             frontier.extend(platform_compat.darwin_child_pids(current) or ())
     return seen
+
+
+def _session_and_tree(root: int) -> tuple[set[int], set[int]] | None:
+    """Session *root*'s running members and *root*'s live tree, or None when either is unreadable.
+
+    On Linux both come from ONE pass over ``/proc``
+    (``platform_compat.linux_session_snapshot``) instead of one pass each. A
+    runtime kill reads them before its SIGTERM, and on a gateway whose threads keep
+    the GIL busy each file of a pass waits to retake it, so one pass there takes
+    seconds.
+    """
+    child_map: dict[int, list[int]] | None = None
+    if platform_compat.IS_LINUX:
+        snapshot = platform_compat.linux_session_snapshot(root)
+        if snapshot is None:
+            return None
+        members = set(snapshot[0])
+        child_map = snapshot[1]
+    else:
+        read = _session_member_pids(root)
+        if read is None:
+            return None
+        members = read
+    tree = _live_tree(root, child_map)
+    return None if tree is None else (members, tree)
 
 
 def _process_mb(pid: int) -> int:
@@ -321,6 +349,8 @@ def find_session_leftovers(root: int) -> SessionLeftovers | None:
     outside both trees, and only when *root* is still the process it was. A pid
     that exited and was reused in between can then only be a new process in the
     same session and outside the tree, which is a leftover in its own right.
+    When the first reading finds nothing outside the tree, the second is skipped:
+    it can only remove processes, so the answer is already empty.
 
     None when *root* cannot be identified or the session or the tree cannot be
     read (on Windows: a root no admitted tree pins, or one whose tree keeps no
@@ -331,18 +361,20 @@ def find_session_leftovers(root: int) -> SessionLeftovers | None:
     root_start = platform_compat.get_process_start_id(root)
     if root_start is None:
         return None
-    members = _session_member_pids(root)
-    if members is None:
+    first = _session_and_tree(root)
+    if first is None:
         return None
-    tree = _live_tree(root)
-    if tree is None:
-        return None
+    members, tree = first
     outside = sorted(members - tree - {root, os.getpid()})
+    if not outside:
+        if platform_compat.get_process_start_id(root) != root_start:
+            return None
+        return SessionLeftovers(root_start, [])
     starts = {pid: platform_compat.get_process_start_id(pid) for pid in outside}
-    again = _session_member_pids(root) or set()
-    tree_after = _live_tree(root)
-    if tree_after is None or platform_compat.get_process_start_id(root) != root_start:
+    second = _session_and_tree(root)
+    if second is None or platform_compat.get_process_start_id(root) != root_start:
         return None
+    again, tree_after = second
     items = [
         Leftover(pid, start, _process_mb(pid), _process_label(pid))
         for pid, start in starts.items()

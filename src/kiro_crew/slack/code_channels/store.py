@@ -49,7 +49,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Callable
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 
 logger = logging.getLogger(__name__)
 
@@ -630,10 +630,12 @@ class CodeChannelStore:
         }
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(self.path, json.dumps(payload, indent=2, ensure_ascii=False))
+            atomic_write(self.path, json.dumps(payload, indent=2, ensure_ascii=False), fsync=True)
         except Exception as exc:
             logger.warning("code channel store write failed: %s", exc)
             raise StoreWriteError(str(exc)) from exc
+        # Best effort: the rename above has already published this write.
+        fsync_dir(self.path.parent, best_effort=True)
         # Revocations, retired keys and worker records first: a lock-free reader
         # that sees a binding gone must already see the channel as revoked and its
         # session's key as retired, or a dropped conductor's key would be in neither.
