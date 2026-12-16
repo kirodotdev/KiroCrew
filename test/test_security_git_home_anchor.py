@@ -1,0 +1,103 @@
+"""The folder Git for Windows takes as home is a root of the credential floor and mask.
+
+``Path.home()`` reads ``USERPROFILE`` on Windows, while Git for Windows reads
+``HOME`` first and then ``HOMEDRIVE`` plus ``HOMEPATH``. These tests stand
+``Path.home()`` on one folder (the profile) and Git's home on another, then ask the
+read gate and the sandbox mask about Git's copy of the credential files.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from kiro_crew import security
+from kiro_crew.security import paths, paths_git_home
+
+_LEAVES = (".git-credentials", ".ssh/id_ed25519", ".netrc")
+
+
+@pytest.fixture
+def homes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    profile = tmp_path / "up"
+    git_home = tmp_path / "githome"
+    for root in (profile, git_home):
+        (root / ".ssh").mkdir(parents=True)
+        for leaf in _LEAVES:
+            (root / leaf).write_text("dummy", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: profile))
+    monkeypatch.setattr(paths_git_home, "_is_windows", lambda: True)
+    for name in ("HOME", "HOMEDRIVE", "HOMEPATH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+    security._home_targets_cache.clear()
+    yield profile, git_home
+    security._home_targets_cache.clear()
+
+
+def _covered(root: Path) -> list[bool]:
+    """Per leaf: the read gate refuses it AND the mask lists it or a parent folder."""
+    masked = set(paths.sandbox_credential_targets())
+    out = []
+    for leaf in _LEAVES:
+        path = root.joinpath(*leaf.split("/"))
+        in_mask = any(str(p) in masked for p in (path, *path.parents))
+        out.append(security.is_sensitive_path(str(path)) and in_mask)
+    return out
+
+
+def _set_homedrive(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Split *folder* the way Windows does (``H:`` plus ``\\home``), on any OS."""
+    monkeypatch.setenv("HOMEDRIVE", str(folder.parent))
+    monkeypatch.setenv("HOMEPATH", os.sep + folder.name)
+
+
+def test_home_is_a_root(homes, monkeypatch) -> None:
+    profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    assert _covered(git_home) == [True, True, True]
+    assert _covered(profile) == [True, True, True]
+
+
+def test_homedrive_homepath_is_a_root_when_home_is_unset(homes, monkeypatch) -> None:
+    _profile, git_home = homes
+    _set_homedrive(monkeypatch, git_home)
+    assert _covered(git_home) == [True, True, True]
+
+
+def test_home_wins_over_homedrive_homepath(homes, monkeypatch, tmp_path) -> None:
+    _profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    _set_homedrive(monkeypatch, tmp_path / "elsewhere")
+    assert paths_git_home.git_home_root(str(Path.home())) == str(git_home)
+
+
+def test_the_profile_folder_adds_no_root(homes, monkeypatch) -> None:
+    profile, _git_home = homes
+    monkeypatch.setenv("HOME", str(profile) + os.sep)
+    assert paths_git_home.git_home_root(str(profile)) is None
+    assert paths._resolve_root_anchors(str(profile)).git_home is None
+
+
+@pytest.mark.parametrize("leaf", ["nope", ".netrc"])
+def test_a_value_naming_no_folder_adds_no_mask_target(homes, monkeypatch, leaf) -> None:
+    """The mask labels real files, so a stale value must give it no new root."""
+    _profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home / leaf))
+    assert not any(t.startswith(str(git_home)) for t in paths.sandbox_credential_targets())
+
+
+def test_unset_keeps_the_roots_and_targets_unchanged(homes) -> None:
+    profile, git_home = homes
+    roots = paths._resolve_root_anchors(str(profile))
+    assert roots.git_home is None
+    assert _covered(git_home) == [False, False, False]
+
+
+def test_not_windows_adds_no_root(homes, monkeypatch) -> None:
+    _profile, git_home = homes
+    monkeypatch.setattr(paths_git_home, "_is_windows", lambda: False)
+    monkeypatch.setenv("HOME", str(git_home))
+    assert paths_git_home.git_home_root(str(Path.home())) is None

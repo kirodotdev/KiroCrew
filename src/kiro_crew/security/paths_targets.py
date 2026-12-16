@@ -32,6 +32,7 @@ from typing import Generic, NamedTuple, TypeVar
 from kiro_crew import identity_stores
 from kiro_crew.agent_sdk import host_auth, native_allow_stores
 
+from .paths_git_home import git_home_root
 from .paths_lists import (
     _CREW_HOME_PREFIXES,
     _KAS_KEYS_DIR,
@@ -459,6 +460,8 @@ def _anchor_targets(
     # ``/home/x -> /local/home/x`` could not be followed in time.
     if logical_home.casefold() != home.casefold():
         sensitive_targets |= {_anchor(logical_home, d) for d in home_dirs}
+    if resolved.git_home:
+        sensitive_targets |= {_anchor(resolved.git_home, d) for d in home_dirs}
     # When KIROCREW_HOME points to a non-default path, the keystone secrets
     # (token_signing.key, refresh_chains.json, .local_secret, sel_hmac.key,
     # security_policy.json etc.) live directly under it — NOT under either of
@@ -998,6 +1001,8 @@ class _ResolvedRoots(NamedTuple):
     # at the pod-path spelling while the identical bytes at ``~/.aws`` are
     # refused.
     os_home: str | None
+    #: Git for Windows' home when it is not ``Path.home()`` (``paths_git_home``).
+    git_home: str | None = None
 
 
 #: Sensitive leaf -> the ``$HOME``-override VARIABLES that move it, and the
@@ -1103,7 +1108,8 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     """
     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
     adapters = tuple((env, _expanded_env_root(env)) for env in _ADAPTER_ROOT_ENVS)
-    wanted = [logical_home, *overrides.values(), *(root for _env, root in adapters)]
+    git_home = git_home_root(logical_home)
+    wanted = [logical_home, *overrides.values(), *(root for _env, root in adapters), git_home]
     distinct = list(dict.fromkeys(p for p in wanted if p is not None))
     answers = dict(zip(distinct, _realpaths_or_none(distinct)))
 
@@ -1116,6 +1122,7 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
         home=answers[logical_home] or logical_home,
         logical_home=logical_home,
         adapter_roots=tuple((env, _root(root)) for env, root in adapters),
+        git_home=_root(git_home),
         **{field: _root(root) for field, root in overrides.items()},
     )
 
