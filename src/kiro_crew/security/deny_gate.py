@@ -55,6 +55,10 @@ if TYPE_CHECKING:
 
 #: Set while :func:`would_deny` decides, so the audit emitters write nothing.
 _AUDIT_MUTED: "ContextVar[bool]" = ContextVar("deny_gate_audit_muted", default=False)
+#: The submitted command while :func:`is_denied` judges its PowerShell statements: the
+#: deny and push-allow emitters write nothing, and a granted exception is recorded
+#: against the submitted command.
+_STATEMENT_OF: "ContextVar[str | None]" = ContextVar("deny_gate_statement_of", default=None)
 
 
 def _audit_clip(text: str) -> str:
@@ -76,7 +80,7 @@ def _schedule_push_allow_audit(command: str) -> None:
     no-blocking-call-on-event-loop guideline).  Falls back to an inline
     synchronous write when no event loop is running (sync/test contexts).
     """
-    if _AUDIT_MUTED.get():
+    if _AUDIT_MUTED.get() or _STATEMENT_OF.get() is not None:
         return
     try:
         loop = asyncio.get_running_loop()
@@ -892,9 +896,9 @@ def is_denied(
         return _reason(_DEPTH_REFUSAL, _DEPTH_NOTE)
     # On Windows PowerShell ends a statement at a lone carriage return; each statement
     # is judged alone too, which can only add a refusal. A POSIX shell joins them. The
-    # statements are judged unaudited, so the audit names only the command as submitted.
+    # audit names only the command as submitted (``_STATEMENT_OF``).
     if "\r" in tool_name and not posix_shell:
-        refused, muted = None, _AUDIT_MUTED.set(True)
+        refused, judging = None, _STATEMENT_OF.set(tool_name)
         try:
             for statement in _submodule("shell_normalizer_line_ends")._powershell_statements(
                 tool_name
@@ -910,7 +914,7 @@ def is_denied(
                 if refused is not None:
                     break
         finally:
-            _AUDIT_MUTED.reset(muted)
+            _STATEMENT_OF.reset(judging)
         if refused is not None:
             _emit_deny_event(tool_name, refused.splitlines()[0], lower)
             return refused
@@ -1558,7 +1562,7 @@ def _emit_deny_event(
     affect the deny decision (denials are inherently fail-closed; the
     block stands regardless of audit success).
     """
-    if _AUDIT_MUTED.get():
+    if _AUDIT_MUTED.get() or _STATEMENT_OF.get() is not None:
         return
     try:
         sel = SecurityEventLog()
@@ -1639,7 +1643,7 @@ def _emit_deny_exception_event(
                 caller_identity="",
                 agent="kirocrew",
                 source="security",
-                operation=tool_name,
+                operation=_STATEMENT_OF.get() or tool_name,
                 outcome="allowed",
                 resources=resources,
                 metadata=metadata,
