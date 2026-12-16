@@ -58,6 +58,12 @@ describe('ScheduleHostSignInRow', () => {
     expect(kirocrewConfig).not.toHaveBeenCalled()
   })
 
+  it('says so when the schema cannot be read', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('down', { status: 503 })))
+    renderWithProviders(<ScheduleHostSignInRow />)
+    expect(await screen.findByTestId('schedule-host-sign-in-error', {}, { timeout: 15000 })).toBeTruthy()
+  })
+
   it('draws a locked key read-only', async () => {
     serveSchema([{ ...LISTED, allSettings: { mode: 'readonly', reason: 'locked' } }])
     renderWithProviders(<ScheduleHostSignInRow />)

@@ -15,7 +15,7 @@ import { api } from '../api/client'
 import { saveFailureText } from '../api/apiError'
 import ErrorNotice from '../components/ErrorNotice'
 import { SettingsCard, SettingsToggle } from '../components/settings'
-import { useConfigSchema } from '../components/settingRef/useConfigSchema'
+import { useConfigSchemaQuery } from '../components/settingRef/useConfigSchema'
 import { i18nT } from '../i18n/t'
 
 export const HOST_SIGN_IN_KEY = 'cron.wait_for_host_sign_in'
@@ -26,7 +26,8 @@ interface CronConfigBody { cron?: { wait_for_host_sign_in?: boolean } }
 
 export default function ScheduleHostSignInRow() {
   const queryClient = useQueryClient()
-  const entry = useConfigSchema()?.get(HOST_SIGN_IN_KEY)
+  const { schema, error: schemaError } = useConfigSchemaQuery()
+  const entry = schema?.get(HOST_SIGN_IN_KEY)
   const label = entry?.allSettings ? entry.label : undefined
   const cfg = useQuery<CronConfigBody>({ queryKey: CONFIG_QUERY_KEY, queryFn: () => api.kirocrewConfig(), enabled: !!label })
   const save = useMutation({
@@ -36,6 +37,11 @@ export default function ScheduleHostSignInRow() {
         old ? { ...old, cron: { ...old.cron, wait_for_host_sign_in: want } } : old)
     },
   })
+  // A failed schema read cannot tell whether this edition has the switch, so say
+  // so instead of drawing nothing as an edition without it does.
+  if (!schema && schemaError) {
+    return <ErrorNotice className="mb-3" message={i18nT('settings.advanced.load_error')} askAgent testId="schedule-host-sign-in-error" />
+  }
   if (!entry || !label) return null
   const editable = entry.allSettings?.mode === 'edit'
   const read = cfg.data?.cron?.wait_for_host_sign_in
