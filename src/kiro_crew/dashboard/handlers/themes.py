@@ -41,6 +41,7 @@ from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.dashboard.conditional_get import conditional_response, weak_content_etag
 from kiro_crew.dashboard.theme_install_snapshot import (
     _diff_theme_files,
+    _selected_theme_json,
     _staged_theme_identity,
     _theme_tree_digest,
 )
@@ -1247,9 +1248,7 @@ def selected_theme_label(theme_id: str) -> str:
     safe = _safe_theme_slug(slug)
     if safe is None:
         return ""
-    data = _read_listed_theme(_installed_theme_dir(safe) / _THEME_MANIFEST_NAME, safe)
-    if not isinstance(data, dict):
-        data = _read_listed_theme(_themes_dir() / f"{safe}.json", safe)
+    data = _selected_theme_json(_installed_theme_dir(safe), _themes_dir(), safe)
     if isinstance(data, dict):
         name = data.get("name")
         if isinstance(name, str) and name.strip():

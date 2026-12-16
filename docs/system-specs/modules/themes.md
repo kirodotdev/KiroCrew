@@ -338,8 +338,12 @@ route `400`.
   malformed installed pack cannot make preview or apply allocate an unbounded file or
   record a partial identity. The card then shows the pack name and the slug it installs
   under, source, level, variable counts, size, whether it replaces that destination (with a
-  short file diff), and the chat slot's selected theme. Nothing is written to the themes
-  directory.
+  short file diff), and the chat slot's selected theme. That theme's name comes from its
+  installed `theme.json`, else its editor `<slug>.json`, each read through the no-link
+  reader (`theme_install_snapshot._selected_theme_json`) under the manifest cap and the
+  generic JSON cap; a link, a non-regular file, a file over its cap or one that does not
+  parse shows the slug instead, so a theme file an agent swapped cannot make the build
+  read without bound. Nothing is written to the themes directory.
 - **The card names the installed slug**: the preview's Theme row, the card's result line
   and the outcome the proposing agent reads all name the context's `destination_slug`
   (falling back to `slug` in a context that has none). The two differ for a legacy pack

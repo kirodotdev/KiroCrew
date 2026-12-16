@@ -10,12 +10,15 @@ from typing import Any
 
 from kiro_crew.dashboard.theme_validate import (
     _THEME_FILE_CAPS,
+    _THEME_MANIFEST_NAME,
     _THEME_MAX_FILE_BYTES,
     _THEME_TOTAL_BYTES_BY_LEVEL,
     _classify_theme_file,
 )
+from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.jsonl_util import open_regular_nofollow
 from kiro_crew.platform_compat import is_link_or_junction
+from kiro_crew.user_json import loads_user_json
 
 
 def _theme_tree_digests(root: Path) -> dict[str, str]:
@@ -94,3 +97,35 @@ def _diff_theme_files(installed: Path, staged: Path) -> dict[str, Any]:
         "changed_count": len(changed),
         "removed_count": len(removed),
     }
+
+
+def _read_theme_json_nolink(path: Path, root: Path, max_bytes: int) -> Any:
+    """Parse one theme JSON file through the no-link, size-capped reader, or ``None``.
+
+    A link at the final component, a hardlink, a non-regular file such as
+    ``/dev/zero``, a file whose opened path lies outside *root*, a file over
+    *max_bytes*, non-UTF-8 bytes and malformed JSON all read as ``None``, so no
+    theme file an agent can replace makes the gateway read without bound.
+    """
+    try:
+        raw = safe_read_file_bytes_nolink(
+            str(path), within_root=str(root), max_bytes=max_bytes, canonical_gate=True
+        )
+    except (FileTooLargeError, OSError, ValueError):
+        return None
+    if raw is None:
+        return None
+    try:
+        return loads_user_json(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+
+
+def _selected_theme_json(installed_dir: Path, themes_dir: Path, slug: str) -> Any:
+    """The selected custom theme's installed manifest, else its editor file, read bounded."""
+    data = _read_theme_json_nolink(
+        installed_dir / _THEME_MANIFEST_NAME, installed_dir, _THEME_FILE_CAPS["manifest"]
+    )
+    if isinstance(data, dict):
+        return data
+    return _read_theme_json_nolink(themes_dir / f"{slug}.json", themes_dir, _THEME_MAX_FILE_BYTES)

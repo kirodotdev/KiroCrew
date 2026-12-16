@@ -231,7 +231,7 @@ def test_selected_theme_unsafe_slug_never_opens_a_path(tmp_path, monkeypatch, un
     def fail_reader(*_args):
         raise AssertionError("unsafe selected theme reached the filesystem reader")
 
-    monkeypatch.setattr(theme_handlers, "_read_listed_theme", fail_reader)
+    monkeypatch.setattr(theme_handlers, "_selected_theme_json", fail_reader)
     ctx = asyncio.run(
         readers.read_context(
             KIND,
@@ -252,6 +252,44 @@ def test_selected_theme_unsafe_slug_never_opens_a_path(tmp_path, monkeypatch, un
     )
     rows = {row["label"]: row for row in preview["changes"]}
     assert rows["Current theme"]["after"] == "built-in default (unchanged)"
+
+
+def _symlink_or_skip(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except OSError as exc:  # Windows without the symlink privilege
+        pytest.skip(f"symlinks are not available here: {exc}")
+
+
+def test_selected_theme_label_reads_the_manifest_then_the_editor_file(tmp_path, monkeypatch):
+    root = _isolate_themes(tmp_path, monkeypatch)
+    (root / "matrix").mkdir()
+    (root / "matrix" / "theme.json").write_text(json.dumps({"name": "Matrix Pack"}), "utf-8")
+    (root / "lcars.json").write_text(json.dumps({"name": "LCARS Editor"}), "utf-8")
+
+    assert theme_handlers.selected_theme_label("custom-matrix") == "Matrix Pack"
+    assert theme_handlers.selected_theme_label("custom-lcars") == "LCARS Editor"
+
+
+def test_selected_theme_label_never_follows_a_linked_theme_file(tmp_path, monkeypatch):
+    """A selected theme's manifest an agent swapped for a link is never read through."""
+    root = _isolate_themes(tmp_path, monkeypatch)
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"name": "Outside"}), "utf-8")
+    (root / "matrix").mkdir()
+    _symlink_or_skip(root / "matrix" / "theme.json", outside)
+    _symlink_or_skip(root / "matrix.json", outside)
+
+    assert theme_handlers.selected_theme_label("custom-matrix") == "matrix"
+
+
+def test_selected_theme_label_reads_no_manifest_over_its_cap(tmp_path, monkeypatch):
+    root = _isolate_themes(tmp_path, monkeypatch)
+    (root / "matrix").mkdir()
+    pad = "x" * (theme_handlers._THEME_FILE_CAPS["manifest"] + 1)
+    (root / "matrix" / "theme.json").write_text(json.dumps({"name": "Big", "pad": pad}), "utf-8")
+
+    assert theme_handlers.selected_theme_label("custom-matrix") == "matrix"
 
 
 def test_read_context_refuses_an_invalid_pack(tmp_path, monkeypatch):
