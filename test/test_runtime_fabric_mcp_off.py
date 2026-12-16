@@ -692,9 +692,8 @@ async def _flip_sharing(orch, monkeypatch) -> list[Any]:
     monkeypatch.setattr(orch, "_init_mcp_gateway", _init)
     monkeypatch.setattr(orch, "_stop_mcp_broker", _stop)
     monkeypatch.setattr(orch, "_keep_mcp_handshakes", lambda restarting: _noop())
-    monkeypatch.setattr(
-        "kiro_crew.config.loader.KiroCrewConfig.load", staticmethod(lambda: orch._cfg)
-    )
+    # The broker's applies read through main's #54191 last-valid load.
+    monkeypatch.setattr("kiro_crew.config.live.load_last_valid", lambda prev: orch._cfg)
     await orch._apply_mcp_gateway_enabled(False)
     return calls
 
