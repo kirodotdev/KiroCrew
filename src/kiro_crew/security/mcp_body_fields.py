@@ -63,7 +63,11 @@ from kiro_crew.security.redaction import (
     redact_credentials_with_records,
 )
 from kiro_crew.security.redaction_structured import armour, compat, known_key
-from kiro_crew.security.redaction_structured.checks import BODY_PLACEHOLDER_PARTS, EXAMPLE_WORDS
+from kiro_crew.security.redaction_structured.checks import (
+    BODY_PLACEHOLDER_PARTS,
+    EXAMPLE_WORDS,
+    reads_as_words,
+)
 from kiro_crew.security.redaction_structured.table import TABLE
 
 logger = logging.getLogger(__name__)
@@ -361,28 +365,54 @@ def body_field_keys(tool_name: str | None, mcp_server_name: str | None) -> froze
     return frozenset(r.field for r in rows if r.server == mcp_server_name and r.tool in names)
 
 
+#: The rule table's provider token rows the credential check names only
+#: ``credential_pattern``, its catch-all; a match one of them read is judged as
+#: that row (:func:`_credential_matches`).
+_CATCH_ALL_TOKEN_ROWS = frozenset(
+    {
+        "huggingface.token",
+        "docker.pat",
+        "openai.legacy_key",
+        "shopify.token",
+        "hashicorp.vault",
+        "slack.app_token",
+    }
+)
+#: The provider token kinds with a prefix of their own that are judged by their
+#: runs (:func:`_is_hard_token`): Slack, Stripe, Anthropic, Google OAuth, GitLab,
+#: SendGrid, Telegram, OpenAI and PyPI by the rule names the credential check gives
+#: them, and :data:`_CATCH_ALL_TOKEN_ROWS` by their row ids.
+_RUN_TOKEN_RULES = _CATCH_ALL_TOKEN_ROWS | {
+    "slack_token",
+    "stripe_key",
+    "anthropic_key",
+    "google_oauth_secret",
+    "gitlab_token",
+    "sendgrid_key",
+    "telegram_bot_token",
+    "openai_key",
+    "pypi_token",
+}
 #: Rule ids of the credential check (:class:`CredentialMatch` ``rule``, the names
 #: ``redaction_structured.compat`` gives the rule table's rows) whose detector shape tells a
 #: token from ordinary mail text: an alphanumeric-only body of a fixed minimum
-#: length (GitHub, npm, DigitalOcean), a labelled AWS secret, and a whole private
+#: length (GitHub, npm, DigitalOcean), a provider token with a prefix of its own
+#: (:data:`_RUN_TOKEN_RULES`), a labelled AWS secret, and a whole private
 #: key block (see :func:`_record_is_hard`). The generic kinds are left out (a JWT,
 #: a generic ``credential_pattern``, an encoded
-#: blob, a ``?token=`` value, URL userinfo, an AWS key id), and so is every
-#: provider rule whose body also takes ``-`` or ``.`` so that a hyphenated word or
-#: an AWS ARN matches it, or that names a key which is not a live secret:
-#: ``telegram_bot_token``, ``pypi_token``, ``sendgrid_key``, ``stripe_key``,
-#: ``slack_token``, ``discord_bot_token``, ``gitlab_token``, ``openai_key``,
-#: ``anthropic_key``, ``google_oauth_secret`` and the labelled
-#: ``aws_session_token`` (``SessionToken: expired`` matches it).
-_HARD_CREDENTIAL_RULES = frozenset(
-    {
-        "aws_secret_access_key",
-        "private_key",
-        "github_token",
-        "npm_token",
-        "digitalocean_token",
-    }
-)
+#: blob, a ``?token=`` value, URL userinfo, an AWS key id), and so are
+#: ``discord_bot_token`` (its prefix is one letter, so a dotted name in a stack
+#: trace matches it) and the labelled ``aws_session_token`` (``SessionToken:
+#: expired`` matches it).
+_HARD_CREDENTIAL_RULES = _RUN_TOKEN_RULES | {
+    "aws_secret_access_key",
+    "private_key",
+    "github_token",
+    "npm_token",
+    "digitalocean_token",
+}
+#: Stripe's test-mode key prefixes: Stripe's docs publish such keys as examples.
+_TEST_KEY_PREFIXES = ("sk_test_", "rk_test_")
 #: The rule table's row that reads an unlabelled 40-character run beside an AWS
 #: key ID. Its match inside a decoded link is not hard.
 _PAIRED_AWS_ROW = "aws.secret_access_key"
@@ -452,7 +482,9 @@ def _credential_matches(text: str, in_link: bool = False) -> Iterator[tuple[str,
     ``aws_secret_access_key``. When *text* is a decoded link (*in_link*), a match
     the pairing row read is yielded as that row's id (:data:`_PAIRED_AWS_ROW`),
     which is not a hard kind, so a 40-character run of a percent-split session
-    token beside an ``ASIA`` key ID in a presigned link is not refused."""
+    token beside an ``ASIA`` key ID in a presigned link is not refused. A
+    ``credential_pattern`` match a :data:`_CATCH_ALL_TOKEN_ROWS` row read is yielded
+    as that row's id."""
     records = redact_credentials_with_records(text)[2]
     rows: dict[int, str] | None = None
     cursor = 0
@@ -461,11 +493,14 @@ def _credential_matches(text: str, in_link: bool = False) -> Iterator[tuple[str,
         if at != -1:
             cursor = at + len(rec.value)
         rule = rec.rule
-        if in_link and rule == "aws_secret_access_key":
+        if rule == "credential_pattern" or (in_link and rule == "aws_secret_access_key"):
             if rows is None:
                 rows = {h.start: h.rule_id for h in compat.secret_hits(text)}
-            if rows.get(at) == _PAIRED_AWS_ROW:
-                rule = _PAIRED_AWS_ROW
+            row = rows.get(at)
+            if row in _CATCH_ALL_TOKEN_ROWS or (
+                rule != "credential_pattern" and row == _PAIRED_AWS_ROW
+            ):
+                rule = row
         yield rule, rec.value, at <= 0 or text[at - 1] != "-"
 
 
@@ -527,6 +562,11 @@ def _holds_key_material(text: str) -> bool:
 
 #: The fewest different characters a random token body or key line holds.
 _MIN_DISTINCT_CHARS = 8
+#: The fewest characters a letters-only run of a provider token holds to count
+#: (:func:`_is_hard_token`): a Hugging Face token's body is 34 letters and a Slack bot
+#: token's last part or a Stripe key 24 or more, while a word or a name after a prefix
+#: (``xoxo-Christopher``) is shorter.
+_LETTER_RUN_MIN = 20
 
 
 def _looks_random(text: str) -> bool:
@@ -548,12 +588,35 @@ def _is_hard_token(rule: str, value: str, starts_word: bool) -> bool:
     invisible characters between them, and turn away a placeholder, so an AWS
     secret counts unless it holds ``EXAMPLE`` anywhere once those are removed, the
     word a how-to's made-up secret spells. A token counts
-    only when the part after its last ``_`` is a token body (:func:`_is_token_body`), so
-    a placeholder such as ``ghp_xxxx...`` in a how-to is sent, as on main, and only
-    when it *starts_word*."""
+    only when it *starts_word*. A GitHub, npm or DigitalOcean token counts only when
+    the part after its last ``_`` is a token body (:func:`_is_token_body`), so
+    a placeholder such as ``ghp_xxxx...`` in a how-to is sent, as on main. A
+    :data:`_RUN_TOKEN_RULES` token counts only when one of its runs of ASCII letters
+    and digits looks random (:func:`_looks_random`) or is a letters-only token body
+    (:func:`_is_token_body`) of at least :data:`_LETTER_RUN_MIN` characters, as a
+    Hugging Face token's 34 letters are, so a hyphenated word, a name or a placeholder
+    (``glpat-rotation-policy-update-2026``, ``xoxb-your-bot-token-here``,
+    ``xoxo-Christopher``) is sent, and never when it is a Stripe test key
+    (:data:`_TEST_KEY_PREFIXES`). Nor does one with no upper-case letter one of whose
+    runs after the first reads as a word (:func:`reads_as_words`): a lower-case slug or
+    a name with an id (``pypi-proxy-7d9f8c6b5-x2k4p``) is sent. A real token's random
+    body holds an upper-case letter; the lower-case-only kinds, Shopify's hex and
+    Slack's legacy ``xoxp-`` digits and hex, have no word run after the prefix.
+    shortcut: a token none of whose runs counts (a base64url token whose separators
+    cut it into short runs) is sent, and a provider prefix glued to words and a number
+    (``xoxb-WeeklyNotesV2...``), to capitalised words of 20 letters or more, or to an
+    alphabet-and-digits placeholder is refused; revisit if one is reported."""
     if rule == "aws_secret_access_key":
         return "EXAMPLE" not in DEFAULT_IGNORABLE_RUN_RE.sub("", value)
-    return rule in _TOKEN_RULES and starts_word and _is_token_body(value.rsplit("_", 1)[-1])
+    if not starts_word or rule not in _TOKEN_RULES:
+        return False
+    if rule in _RUN_TOKEN_RULES:
+        runs = "".join(c if c.isascii() and c.isalnum() else " " for c in value).split()
+        slug = not any(c.isupper() for c in value) and any(map(reads_as_words, runs[1:]))
+        return not (slug or value.startswith(_TEST_KEY_PREFIXES)) and any(
+            _looks_random(r) or (len(r) >= _LETTER_RUN_MIN and _is_token_body(r)) for r in runs
+        )
+    return _is_token_body(value.rsplit("_", 1)[-1])
 
 
 #: Words a placeholder token body spells (``npm_dummyDUMMY...``, ``ABCDEF...``),

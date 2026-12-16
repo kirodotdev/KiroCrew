@@ -18646,7 +18646,7 @@
           "allow": "Permitir este campo a partir de ahora",
           "allow_hint": "Permite que este campo llegue a 256 KB. Siguen las comprobaciones de rutas sensibles, y una credencial conocida en un campo de más de 20 KB se sigue rechazando. El mensaje rechazado no se vuelve a enviar.",
           "defaults_title": "Integrados",
-          "desc": "Se rechaza un argumento de herramienta de más de 20 KB. Un campo de esta lista es el cuerpo de un mensaje o documento para el servidor y la herramienta exactos que indica su fila. Puede tener hasta 256 KB, y se rechaza una ruta sensible en él. Por encima de 20 KB, también rechaza una credencial conocida, en texto plano o en un enlace. Las credenciales conocidas son tokens de GitHub, npm y DigitalOcean, claves secretas de AWS etiquetadas y claves privadas. Los demás hallazgos solo se registran como advertencia.",
+          "desc": "Se rechaza un argumento de herramienta de más de 20 KB. Un campo de esta lista es el cuerpo de un mensaje o documento para el servidor y la herramienta exactos que indica su fila. Puede tener hasta 256 KB, y se rechaza una ruta sensible en él. Por encima de 20 KB, también rechaza una credencial conocida, en texto plano o en un enlace. Las credenciales conocidas son tokens de acceso de servicios como GitHub, Slack, Stripe o Anthropic, claves secretas de AWS etiquetadas y claves privadas. Los demás hallazgos solo se registran como advertencia.",
           "field_name": "Campo: {{field}}",
           "load_failed": "No se pudieron cargar los campos de cuerpo de mensaje.",
           "owner_only": "Solo el propietario del panel puede ver y cambiar los campos de cuerpo de mensaje.",

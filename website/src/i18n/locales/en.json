@@ -8684,7 +8684,7 @@
           "allow": "Allow this field from now on",
           "allow_hint": "Lets this field reach 256 KB. Sensitive-path checks still run, and a known credential in a field over 20 KB is still refused. The refused message is not sent again.",
           "defaults_title": "Built in",
-          "desc": "A tool argument over 20 KB is refused. A field listed here is a message or document body for the exact server and tool its row names. It can be up to 256 KB, and a sensitive path in it is refused. Over 20 KB, it also refuses a known credential, in plain text or in a link. Known credentials are GitHub, npm and DigitalOcean tokens, labelled AWS secret keys and private keys. Other findings are only logged as a warning.",
+          "desc": "A tool argument over 20 KB is refused. A field listed here is a message or document body for the exact server and tool its row names. It can be up to 256 KB, and a sensitive path in it is refused. Over 20 KB, it also refuses a known credential, in plain text or in a link. Known credentials are access tokens of services such as GitHub, Slack, Stripe or Anthropic, labelled AWS secret keys and private keys. Other findings are only logged as a warning.",
           "field_name": "Field: {{field}}",
           "load_failed": "Could not load the message body fields.",
           "owner_only": "Only the dashboard owner can view and change message body fields.",

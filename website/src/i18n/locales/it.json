@@ -18646,7 +18646,7 @@
           "allow": "Consenti questo campo d’ora in poi",
           "allow_hint": "Consente a questo campo di arrivare a 256 KB. I controlli sui percorsi sensibili restano, e una credenziale nota in un campo oltre 20 KB viene ancora rifiutata. Il messaggio rifiutato non viene reinviato.",
           "defaults_title": "Integrati",
-          "desc": "Un argomento di strumento oltre 20 KB viene rifiutato. Un campo in questo elenco è il corpo di un messaggio o di un documento per il server e lo strumento esatti che la sua riga indica. Può arrivare a 256 KB, e un percorso sensibile al suo interno viene rifiutato. Oltre 20 KB rifiuta anche una credenziale nota, in chiaro o in un link. Le credenziali note sono token di GitHub, npm e DigitalOcean, chiavi segrete AWS etichettate e chiavi private. Gli altri rilevamenti vengono solo registrati come avviso.",
+          "desc": "Un argomento di strumento oltre 20 KB viene rifiutato. Un campo in questo elenco è il corpo di un messaggio o di un documento per il server e lo strumento esatti che la sua riga indica. Può arrivare a 256 KB, e un percorso sensibile al suo interno viene rifiutato. Oltre 20 KB rifiuta anche una credenziale nota, in chiaro o in un link. Le credenziali note sono token di accesso di servizi come GitHub, Slack, Stripe o Anthropic, chiavi segrete AWS etichettate e chiavi private. Gli altri rilevamenti vengono solo registrati come avviso.",
           "field_name": "Campo: {{field}}",
           "load_failed": "Impossibile caricare i campi del corpo del messaggio.",
           "owner_only": "Solo il proprietario della dashboard può vedere e modificare i campi del corpo del messaggio.",

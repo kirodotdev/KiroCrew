@@ -18185,7 +18185,7 @@
           "allow": "Dieses Feld ab jetzt erlauben",
           "allow_hint": "Erlaubt diesem Feld bis zu 256 KB. Prüfungen auf sensible Pfade laufen weiter, und ein bekanntes Anmeldedatum in einem Feld über 20 KB wird weiterhin abgelehnt. Die abgelehnte Nachricht wird nicht erneut gesendet.",
           "defaults_title": "Integriert",
-          "desc": "Ein Tool-Argument über 20 KB wird abgelehnt. Ein hier gelistetes Feld ist der Text einer Nachricht oder eines Dokuments für genau den Server und das Tool, die seine Zeile nennt. Es darf bis zu 256 KB groß sein, und ein sensibler Pfad darin wird abgelehnt. Über 20 KB lehnt es auch bekannte Zugangsdaten ab, als Klartext oder in einem Link. Bekannte Zugangsdaten sind GitHub-, npm- und DigitalOcean-Tokens, gekennzeichnete AWS-Secret-Keys und private Schlüssel. Andere Funde werden nur als Warnung protokolliert.",
+          "desc": "Ein Tool-Argument über 20 KB wird abgelehnt. Ein hier gelistetes Feld ist der Text einer Nachricht oder eines Dokuments für genau den Server und das Tool, die seine Zeile nennt. Es darf bis zu 256 KB groß sein, und ein sensibler Pfad darin wird abgelehnt. Über 20 KB lehnt es auch bekannte Zugangsdaten ab, als Klartext oder in einem Link. Bekannte Zugangsdaten sind Zugriffstokens von Diensten wie GitHub, Slack, Stripe oder Anthropic, gekennzeichnete AWS-Secret-Keys und private Schlüssel. Andere Funde werden nur als Warnung protokolliert.",
           "field_name": "Feld: {{field}}",
           "load_failed": "Die Nachrichtentext-Felder konnten nicht geladen werden.",
           "owner_only": "Nur der Dashboard-Besitzer kann Nachrichtentext-Felder sehen und ändern.",

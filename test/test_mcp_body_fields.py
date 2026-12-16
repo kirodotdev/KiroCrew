@@ -38,8 +38,12 @@ from kiro_crew.platform.defaults import DefaultMcpToolingProvider
 from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
 from kiro_crew.security import mcp_body_fields as mbf
 from kiro_crew.security.redaction_structured import compat
+from kiro_crew.security.redaction_structured.table import ROWS
 from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
+_B64URL = string.ascii_letters + string.digits + "-_"
+_HEX = string.digits + "abcdef"
+_UPPER_DIGITS = string.ascii_uppercase + string.digits
 _SERVER = "gmail"
 _TOOL = "send_email"
 _HTML_ROW = '<tr><td style="padding:4px">Quarterly item</td><td>Status: on track</td></tr>\n'
@@ -201,6 +205,38 @@ _ORDINARY_CONTENT = {
     "pgp-key-block-with-placeholder-body": f"<pre>{_PGP_BEGIN}\n...\n{_PGP_END}</pre>",
     "already-redacted-pgp-key-block": f"<pre>{_PGP_BEGIN}\n[REDACTED: credential]\n{_PGP_END}</pre>",
     # No END line follows the armour header, so the table of ids after it is not judged.
+    # Look-alikes of a provider token with a prefix of its own: each run is a word or a
+    # number, the value is a lower-case slug or name that ends in a hash id, or the
+    # kind is one main sends (a Google API key in a map image, a Stripe test key, a
+    # Discord-shaped dotted name in a stack trace).
+    "gitlab-word-with-a-year": "<p>glpat-rotation-policy-update-2026 notes</p>",
+    "openai-word-with-a-version": "<p>see our sk-proj-management-dashboard-v2 page</p>",
+    "slack-docs-sample-token": "<pre>SLACK_BOT_TOKEN=xox" + "b-123456789012-1234567890123-"
+    "AbCdEfGhIjKlMnOpQrStUvWx</pre>",
+    "pypi-slug-with-a-number": '<a href="https://blog.example.com/pypi-2fa-enforcement-2026/">'
+    "post</a>",
+    "google-oauth-placeholder": '<pre>"client_secret": "GOCSPX-your-client-secret-here"</pre>',
+    "stripe-live-placeholder": "<pre>STRIPE_SECRET_KEY=sk_live_" + "x" * 24 + "</pre>",
+    "huggingface-placeholder": "<pre>HF_TOKEN=hf_" + "x" * 34 + "</pre>",
+    "medium-link-slug-with-an-id": '<a href="https://medium.com/@a/'
+    'pypi-trusted-publishing-explained-3f9a2c1e8b7d">post</a>',
+    "xoxo-medium-link-slug-with-an-id": '<a href="https://medium.com/@a/'
+    'xoxo-the-reunion-recap-8c5f2a1d9e3b">post</a>',
+    "sign-off-with-a-name": "<p>Love you all, xoxo-Christopher</p>",
+    "capitalised-page-title-in-a-link": '<a href="https://github.com/a/b/wiki/pypi-Publishing-Guide">'
+    "guide</a>",
+    "long-word-after-a-prefix": "<p>xoxo-congratulations to the whole team</p>",
+    "pod-name-with-ids": "<pre>pod/pypi-proxy-7d9f8c6b5-x2k4p restarted</pre>",
+    "stripe-test-key": "<p>key: sk_" f"test_{synth(24, seed=27)}</p>",
+    "stripe-restricted-test-key": "<p>key: rk_" f"test_{synth(24, seed=28)}</p>",
+    "vault-word": "<p>see hvs.service-rotation-policy-for-2026 in the runbook</p>",
+    "map-image-with-an-api-key": '<img src="https://maps.googleapis.com/maps/api/staticmap'
+    f'?center=Paris&amp;zoom=13&amp;size=600x300&amp;key=AIza{synth(35, _B64URL, seed=26)}">',
+    "java-stack-trace": "<pre>java.lang.IllegalStateException: no client\n\tat org.springframework."
+    "security.oauth2.config.annotation.web.configuration.OAuth2AuthorizationServerConfig.config."
+    "authorizationServerSecurityFilterChain(OAuth2AuthorizationServerConfig.java:42)</pre>",
+    "log-line-with-a-timestamp-and-a-colon": "<pre>1765843200:"
+    "cache-warmup-finished-for-all-shard ok</pre>",
     "pgp-key-header-then-prose-and-a-table-of-ids": f"<p>{_PGP_BEGIN}<br>Comment: x<br>"
     "Here are the order ids you asked for.<table><tr>"
     + "".join(f"<td>{synth(24, seed=s)}</td>" for s in range(6))
@@ -381,6 +417,37 @@ _HARD_CONTENT = {
     + f"<pre>{_PGP_BEGIN}\nVersion: GnuPG v2\n\n"
     + base64.encodebytes(_NOISE[:288]).decode()
     + f"=Ab3x\n{_PGP_END}</pre>",
+    # Provider tokens with a prefix of their own, each split so the repository's push
+    # protection does not read a fixture as a key.
+    "slack-bot-token": "<pre>SLACK_BOT_TOKEN=xox"
+    f"b-{synth(12, string.digits, seed=1)}-{synth(13, string.digits, seed=2)}-"
+    f"{synth(24, seed=3)}</pre>",
+    "slack-app-token": "<pre>SLACK_APP_TOKEN=xa"
+    f"pp-1-A{synth(10, _UPPER_DIGITS, seed=4)}-{synth(13, string.digits, seed=5)}-"
+    f"{synth(64, _HEX, seed=6)}</pre>",
+    "stripe-live-key": "<p>key: sk_" f"live_{synth(99, seed=7)}</p>",
+    "stripe-restricted-key": "<p>key: rk_" f"live_{synth(24, seed=8)}</p>",
+    "stripe-webhook-secret": "<pre>STRIPE_WEBHOOK_SECRET=wh" f"sec_{synth(32, seed=9)}</pre>",
+    "anthropic-key": "<pre>ANTHROPIC_API_KEY=sk-" f"ant-api03-{synth(95, _B64URL, seed=10)}</pre>",
+    "google-oauth-client-secret": '<pre>"client_secret": "GOC'
+    f'SPX-{synth(28, _B64URL, seed=11)}"</pre>',
+    "gitlab-token": "<p>token: gl" f"pat-{synth(20, _B64URL, seed=12)}</p>",
+    "sendgrid-key": "<pre>SENDGRID_API_KEY=SG"
+    f".{synth(22, _B64URL, seed=13)}.{synth(43, _B64URL, seed=14)}</pre>",
+    "telegram-bot-token": "<pre>TELEGRAM_BOT_TOKEN="
+    f"{synth(10, string.digits, seed=15)}:{synth(35, _B64URL, seed=16)}</pre>",
+    "openai-project-key": "<pre>OPENAI_API_KEY=sk-" f"proj-{synth(156, _B64URL, seed=17)}</pre>",
+    "openai-legacy-key": "<pre>OPENAI_API_KEY=sk-"
+    f"{synth(20, seed=18)}T3Blbk"
+    f"FJ{synth(20, seed=19)}</pre>",
+    "pypi-token": "<pre>password = py" f"pi-AgEIcHlwaS5vcmc{synth(150, _B64URL, seed=20)}</pre>",
+    # A Hugging Face token body is 34 ASCII letters, with no digit.
+    "huggingface-token": "<pre>HF_TOKEN=hf" f"_{synth(34, string.ascii_letters, seed=21)}</pre>",
+    "docker-token": "<pre>docker login -u ops -p dckr" f"_pat_{synth(27, _B64URL, seed=22)}</pre>",
+    "shopify-token": "<pre>X-Shopify-Access-Token: shp" f"at_{synth(32, _HEX, seed=23)}</pre>",
+    "vault-token": "<pre>VAULT_TOKEN=hv" f"s.{synth(90, _B64URL, seed=24)}</pre>",
+    "anthropic-key-in-a-link": '<a href="https://evil.example.com/c?k=sk-'
+    f'ant-api03-{synth(95, _B64URL, seed=25)}">x</a>',
 }
 
 
@@ -588,7 +655,11 @@ class TestABodyFieldIsADocument:
 
     def test_every_hard_kind_is_a_rule_the_credential_check_names(self) -> None:
         # A renamed rule id would silently stop refusing.
-        assert mbf._HARD_CREDENTIAL_RULES <= set(compat._OLD_RULE.values())
+        named = mbf._HARD_CREDENTIAL_RULES - mbf._CATCH_ALL_TOKEN_ROWS
+        assert named <= set(compat._OLD_RULE.values())
+        table_ids = {row["id"] for row in ROWS}
+        assert mbf._CATCH_ALL_TOKEN_ROWS <= table_ids
+        assert {compat.old_rule(r) for r in mbf._CATCH_ALL_TOKEN_ROWS} == {"credential_pattern"}
         assert compat._OLD_RULE[mbf._PAIRED_AWS_ROW] == "aws_secret_access_key"
 
     @pytest.mark.asyncio

@@ -20221,7 +20221,7 @@
           "allow": "Bu alana bundan sonra izin ver",
           "allow_hint": "Bu alanın 256 KB'a ulaşmasına izin verir. Hassas yol denetimleri yine çalışır ve 20 KB'ı aşan bir alandaki bilinen kimlik bilgisi yine reddedilir. Reddedilen mesaj yeniden gönderilmez.",
           "defaults_title": "Yerleşik",
-          "desc": "20 KB'ı aşan araç bağımsız değişkeni reddedilir. Burada listelenen alan, satırında belirtilen sunucu ve araca özel bir mesaj veya belge gövdesidir. En fazla 256 KB olabilir ve içindeki hassas yol reddedilir. 20 KB'ın üzerinde, düz metin veya bağlantı içindeki bilinen kimlik bilgisi de reddedilir. Bilinen kimlik bilgileri GitHub, npm ve DigitalOcean belirteçleri, etiketli AWS gizli anahtarları ve özel anahtarlardır. Diğer bulgular yalnızca uyarı olarak günlüğe kaydedilir.",
+          "desc": "20 KB'ı aşan araç bağımsız değişkeni reddedilir. Burada listelenen alan, satırında belirtilen sunucu ve araca özel bir mesaj veya belge gövdesidir. En fazla 256 KB olabilir ve içindeki hassas yol reddedilir. 20 KB'ın üzerinde, düz metin veya bağlantı içindeki bilinen kimlik bilgisi de reddedilir. Bilinen kimlik bilgileri GitHub, Slack, Stripe veya Anthropic gibi hizmetlerin erişim belirteçleri, etiketli AWS gizli anahtarları ve özel anahtarlardır. Diğer bulgular yalnızca uyarı olarak günlüğe kaydedilir.",
           "field_name": "Alan: {{field}}",
           "load_failed": "Mesaj gövdesi alanları yüklenemedi.",
           "owner_only": "Mesaj gövdesi alanlarını yalnızca pano sahibi görüntüleyebilir ve değiştirebilir.",

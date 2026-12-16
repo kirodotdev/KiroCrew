@@ -18646,7 +18646,7 @@
           "allow": "Autoriser ce champ désormais",
           "allow_hint": "Permet à ce champ d'atteindre 256 Ko. Les contrôles de chemins sensibles continuent, et un identifiant connu dans un champ de plus de 20 Ko reste refusé. Le message refusé n'est pas renvoyé.",
           "defaults_title": "Intégrés",
-          "desc": "Un argument d’outil de plus de 20 Ko est refusé. Un champ listé ici est le corps d’un message ou d’un document pour le serveur et l’outil exacts que sa ligne nomme. Il peut aller jusqu’à 256 Ko, et un chemin sensible dedans est refusé. Au-delà de 20 Ko, il refuse aussi un identifiant connu, en clair ou dans un lien. Les identifiants connus sont les jetons GitHub, npm et DigitalOcean, les clés secrètes AWS étiquetées et les clés privées. Les autres détections sont seulement journalisées comme avertissement.",
+          "desc": "Un argument d’outil de plus de 20 Ko est refusé. Un champ listé ici est le corps d’un message ou d’un document pour le serveur et l’outil exacts que sa ligne nomme. Il peut aller jusqu’à 256 Ko, et un chemin sensible dedans est refusé. Au-delà de 20 Ko, il refuse aussi un identifiant connu, en clair ou dans un lien. Les identifiants connus sont les jetons d’accès de services comme GitHub, Slack, Stripe ou Anthropic, les clés secrètes AWS étiquetées et les clés privées. Les autres détections sont seulement journalisées comme avertissement.",
           "field_name": "Champ : {{field}}",
           "load_failed": "Impossible de charger les champs de corps de message.",
           "owner_only": "Seul le propriétaire du tableau de bord peut voir et modifier les champs de corps de message.",
