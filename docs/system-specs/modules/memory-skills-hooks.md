@@ -4720,7 +4720,8 @@ are allowed; an unreadable declared source or malformed/shadowed template
 fails with its name instead of silently substituting a different persona.
 Template resources cannot import Global V1 memory or another member's state;
 the owner's preferences/projects use the separately validated manual-document reader.
-Declared globs have bounded enumeration and do not follow linked directories.
+Declared globs have bounded enumeration and follow a link only when its target
+stays inside the glob's root (below).
 Wildcard-matched entries classified by the existing managed-source check are
 excluded before descent or content reads. A broad `*/AGENTS.md` resource therefore
 keeps ordinary project guides without scanning the workspace's managed memory or
@@ -4744,9 +4745,9 @@ not exclude an ordinary project outside the configured managed workspaces.
 Containment is judged on resolved paths on both sides: a declared root (the
 project root, or the owner's home for a resource outside it) is normalized the
 same way an admitted document is, so a root reached through a symlink -- a
-symlinked `$HOME` -- admits its documents, while a document that is, or sits
-under, a link below the root is still refused (a declared steering glob leaves out
-such a link instead, below). The managed-state isolation
+symlinked `$HOME` -- admits its documents. A link below the root that a
+non-steering declared glob meets is followed when its target stays inside the
+root (below); a declared steering glob leaves such a link out instead. The managed-state isolation
 (`_refuse_managed_source`) compares its admin and workspace roots in the same
 resolved spelling, so it fires for resolved candidates on symlinked-home hosts
 exactly as it does elsewhere.
@@ -4800,13 +4801,18 @@ unread and not descended into, and names it in one core
 `essential-context#outside-skipped:<template>` note; the KAS document reader skips
 both the same way. Nothing outside the root is opened or listed. A target that is
 managed memory or member state still refuses (`_refuse_managed_source` runs on the
-screened target), and so do a link the screen refuses, a link that stays inside the
-root under an absolute non-steering glob, and any link a relative non-steering
-declaration meets. The launch-record size
-check (`_declared_files_fit`, `projected_launch_paths`) does not opt in: it measures
-what kiro-cli loads and cannot measure a link it does not follow, so a link still
-withholds that record (the size check reports unfit, the path read refuses) and the
-folder sends every guide itself. A steering document (implicit global or project
+screened target), and so does a link the screen refuses. A non-steering declared
+glob, absolute or relative, follows a link whose screened target stays inside its
+root, as kiro-cli does (an installer's `packages/<Pkg>/current` link to the
+newest version folder): the walk goes on at the target in its resolved spelling, so
+the snapshot, the KAS document reader and the launch record all name the document
+by its real path. A link into managed state still refuses, and a relative
+non-steering declaration still refuses a link that leaves its root. The launch-record size
+check (`_declared_files_fit`, `projected_launch_paths`) does not opt in to leaving
+links out: it measures what kiro-cli loads and cannot measure a link it does not
+follow, so a steering link or a link out of the root still withholds that record
+(the size check reports unfit, the path read refuses) and the folder sends every
+guide itself. A steering document (implicit global or project
 scan, or a declared match with a `steering` path component) that passes the path
 screen, containment and the managed-state check but that the no-follow descriptor
 read still refuses -- a hard link an installer placed, a reparse point that is not
