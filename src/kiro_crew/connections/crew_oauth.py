@@ -27,11 +27,13 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import errno
 import hashlib
 import json
 import logging
 import re
 import secrets
+import socket
 import time
 import urllib.parse
 from dataclasses import dataclass
@@ -40,6 +42,19 @@ from typing import Any
 from kiro_crew.connections.callback_timing import _CALLBACK_PAGE_WAIT_SECS
 
 logger = logging.getLogger(__name__)
+
+#: A ``[::1]`` bind failing with one of these means the host has no IPv6
+#: loopback, so the ``127.0.0.1`` listener stands alone.
+_NO_IPV6_ERRNOS = frozenset({errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT})
+
+
+def _names_localhost(redirect: str) -> bool:
+    """Does *redirect* name ``localhost``, which a client may reach on ``[::1]``?"""
+    try:
+        return urllib.parse.urlsplit(redirect).hostname == "localhost"
+    except ValueError:
+        return False
+
 
 #: The switch: the feature preview ``dashboard.feature_previews.crew_oauth``
 #: (Settings > Feature previews), the only key read: a hand-edited
@@ -852,7 +867,7 @@ class SignIn:
             if own is not None:
                 # The owner's app registered its own loopback redirect: bind that
                 # port, for this one consent only.
-                await self._bind(*own)
+                await self._bind(*own, localhost=_names_localhost(self._redirect))
             else:
                 # One port for every DCR sign-in (or the gateway's own public
                 # route); ``state`` routes the callback here.
@@ -871,7 +886,9 @@ class SignIn:
         if not redirect:
             raise CrewOAuthError("client_not_configured")
         auth = provider["auth"]  # type: ignore[index]
-        await self._bind(int(auth["redirect_port"]), CALLBACK_PATH)
+        await self._bind(
+            int(auth["redirect_port"]), CALLBACK_PATH, localhost=_names_localhost(redirect)
+        )
         self._client = client
         self._redirect = redirect
         self.url = authorize_url(
@@ -879,8 +896,12 @@ class SignIn:
         )
         return self.url
 
-    async def _bind(self, port: int, path: str) -> None:
-        """Hold this consent's own callback listener on loopback *port*."""
+    async def _bind(self, port: int, path: str, *, localhost: bool = False) -> None:
+        """Hold this consent's own callback listener on loopback *port*.
+
+        A *localhost* redirect holds ``[::1]:<port>`` as well, since a client may
+        try that address first; with no IPv6 loopback it keeps ``127.0.0.1`` alone.
+        """
         from aiohttp import web
 
         from kiro_crew.connections.crew_oauth_dcr import titled_page
@@ -911,6 +932,35 @@ class SignIn:
             self._runner = None
             raise CrewOAuthError("callback_port_busy") from None
         self.bound_port = int(self._runner.addresses[0][1])
+        if localhost:
+            await self._bind_v6(self.bound_port)
+
+    async def _bind_v6(self, port: int) -> None:
+        """Hold ``[::1]:<port>`` beside the ``127.0.0.1`` listener, or none without IPv6.
+
+        Any other failure, a held port included, stops the sign-in rather than
+        leave ``[::1]:<port>`` to another process.
+        """
+        from aiohttp import web
+
+        try:
+            await web.TCPSite(self._runner, "::1", port).start()
+        except socket.gaierror as exc:
+            logger.info("Crew OAuth: no IPv6 loopback (%s); 127.0.0.1 only", exc)
+        except OSError as exc:
+            if exc.errno in _NO_IPV6_ERRNOS:
+                logger.info("Crew OAuth: no IPv6 loopback (%s); 127.0.0.1 only", exc)
+                return
+            logger.warning(
+                "Crew OAuth loopback bind refused for %s: port %d on ::1, errno=%s",
+                self.slug,
+                port,
+                exc.errno,
+            )
+            await self._runner.cleanup()
+            self._runner = None
+            self.bound_port = 0
+            raise CrewOAuthError("callback_port_busy") from None
 
     def _iss_trusted(self, iss: str | None) -> bool:
         """RFC 9207: does the callback's ``iss`` fit this sign-in's authorization server?"""
