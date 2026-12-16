@@ -1051,7 +1051,8 @@ from another process (`kirocrew config set` in a terminal) both refuses a gatewa
 window it lands in, as before, and drops the gateway's earlier entries until its next save.
 A cron script or command run refused that way runs once more from the start
 (`cron_script_procs._once_more_after_a_config_save`), and so does the launch of the command
-cron shell probe (`cron_script_procs._run_sandboxed_once_more_after_a_config_save`).
+cron shell probe (`cron_script_procs._run_sandboxed_once_more_after_a_config_save`) and an
+`aws` CLI call through either chokepoint (`cloud.aws.run_aws`, `deploy.engine.run_aws`).
 `sandbox.refused_by_config_save` answers
 yes only when the launcher left its mark that it stopped before the exec (one byte on a pipe
 named by `KIROCREW_LAUNCH_REFUSED_FD`, which the exec closes, so a started command cannot write
