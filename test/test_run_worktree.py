@@ -254,6 +254,28 @@ def test_a_flagged_file_past_the_windows_path_limit_keeps_the_worktree(tmp_path,
         assert fh.read() == "unsaved work\n"
 
 
+@pytest.mark.parametrize("reason", ["initializing", "kept by hand", None])
+def test_a_tree_recorded_not_made_is_removed_forced_only_under_gits_add_lock(projects, reason):
+    """An empty base is a record written before an add that never returned.
+
+    Git's own ``initializing`` lock says the add was cut off: the tree goes, forced.
+    Unlocked, or locked for any other reason, it is someone's and is kept.
+    """
+    _root, repo = projects
+    dest = _dest(repo, RUN_A)
+    _git(repo, "worktree", "add", "--no-checkout", "--detach", dest, "HEAD")
+    if reason:
+        _git(repo, "worktree", "lock", "--reason", reason, dest)
+    report = cw.remove_run_worktree(dest, "", RUN_A)
+    if reason == "initializing":
+        assert report.removed and report.kept_because == ""
+        assert not os.path.lexists(dest)
+        assert not lists_worktree(_registered(repo), dest)
+    else:
+        assert not report.removed and report.kept_because
+        assert os.path.isdir(dest) and lists_worktree(_registered(repo), dest)
+
+
 def test_a_path_that_is_not_this_runs_folder_is_never_removed(projects):
     root, repo = projects
     made = cw.make_run_worktree(repo, RUN_A, [root])
