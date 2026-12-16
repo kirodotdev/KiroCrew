@@ -1206,6 +1206,26 @@ class TestWslLaunchers:
         assert refusal is not None
         assert refusal.code == name_grant.DISPATCHER
 
+    def test_a_system_wslg_needs_no_approval_to_be_refused(self, win):
+        # A trusted System32 file skips the resolved-file check, so only the
+        # name as written can refuse it.
+        system_dir, _, _ = win
+        _file(system_dir, "wslg.exe")
+        refusal = name_grant.name_grant_refusal("wslg -d Ubuntu id")
+        assert refusal is not None
+        assert refusal.code == name_grant.DISPATCHER
+
+    def test_an_alias_for_wslg_stays_refused(self, win, tmp_path):
+        _, user_dir, _ = win
+        real = _file(tmp_path / "Program Files" / "WSL", "wslg.exe")
+        try:
+            os.symlink(real, user_dir / "runner.exe")
+        except OSError:
+            pytest.skip("this host cannot create a symlink")
+        refusal = self._refusal_after_approval("runner -d Ubuntu ls", "runner -d Ubuntu id")
+        assert refusal is not None
+        assert refusal.code == name_grant.DISPATCHER
+
     @pytest.mark.parametrize("launcher", ["ubuntu", "ubuntu2204", "debian"])
     def test_a_known_distribution_launcher_stays_refused(self, apps, launcher):
         _file(apps, f"{launcher}.exe")
