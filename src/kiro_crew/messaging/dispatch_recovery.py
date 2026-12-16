@@ -41,18 +41,6 @@ def session_stop_generation(sessions: Any, session_key: str) -> int:
     return value if isinstance(value, int) else 0
 
 
-def turn_moved_on(
-    sessions: Any, session_key: str, stop_gen: int | None, conv_gen: int | None
-) -> str:
-    """``"stopped"`` after a Stop since *stop_gen*, ``"superseded"`` after a ``/new``
-    since *conv_gen* (both read at the claim), else ``""``: a replay is not due."""
-    if session_stop_generation(sessions, session_key) != stop_gen:
-        return "stopped"
-    return (
-        "superseded" if session_conversation_generation(sessions, session_key) != conv_gen else ""
-    )
-
-
 def turn_still_due(
     sessions: Any,
     session_key: str,
@@ -62,7 +50,8 @@ def turn_still_due(
 ) -> Callable[[], bool] | None:
     """``TurnDriver``'s ``still_due``: *gate*, the first send's closing gate without the
     turn ceiling (default ``sessions.begin_turn``, the shutdown and update-pause check),
-    raises as it would have there; then :func:`turn_moved_on` decides.
+    raises as it would have there; then a Stop since *stop_gen* or a ``/new`` since
+    *conv_gen* (both read at the claim) ends it.
 
     ``None`` with the runtime fabric off: the driver then re-sends nothing, as on main.
     The one place that decides for every builder (ChannelTurns, the Slack transport,
@@ -75,7 +64,10 @@ def turn_still_due(
 
     def due() -> bool:
         check()
-        return not turn_moved_on(sessions, session_key, stop_gen, conv_gen)
+        return (
+            session_stop_generation(sessions, session_key) == stop_gen
+            and session_conversation_generation(sessions, session_key) == conv_gen
+        )
 
     return due
 

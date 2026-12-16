@@ -906,9 +906,8 @@ every send of the turn, re-sends included, as it does on the base.
   `sessions.begin_turn`; the Slack transport and
   Telegram: `sessions.begin_turn`, the shutdown and update-pause check), which raises
   as it would have at the first send and ends the turn through the same handler. Then
-  `dispatch_recovery.turn_moved_on`, the compaction replay's "stopped or superseded"
-  rule, compares the Stop count and the conversation generation with their values at
-  the claim. The rule is asked after the wait, before a prompt is opened, and again
+  it applies the compaction replay's "stopped or superseded" rule: it compares the Stop
+  count and the conversation generation with their values at the claim. The rule is asked after the wait, before a prompt is opened, and again
   under the write lock (`_resend_gate`, with the caller's `prompt_gate` first), with no
   await before the prompt is written. The first send carries the caller's
   `prompt_gate` as before. A Stop does not cancel a turn waiting here, because no

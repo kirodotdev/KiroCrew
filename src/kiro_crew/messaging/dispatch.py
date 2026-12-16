@@ -1894,7 +1894,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.messaging.dispatch_recovery import (  # noqa: F401
         _breaker_threshold,
         resent,
-        turn_moved_on,
     )
     from kiro_crew.messaging.dispatch_tools import (  # noqa: F401
         _guest_resets_failed,
