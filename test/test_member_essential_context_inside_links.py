@@ -1,7 +1,7 @@
 """A non-steering glob reads through a link whose target stays inside its root.
 
-An installer such as AIM keeps each package version in its own folder and points a
-``current`` link at the newest one (``~/.aim/packages/<Pkg>/current -> eventId-<n>``).
+An installer keeps each package version in its own folder and points a
+``current`` link at the newest one (``<root>/packages/<Pkg>/current -> eventId-<n>``).
 The agent spec it generates declares resources through that link. kiro-cli follows
 it, so the member snapshot and the KAS reader follow it too, as long as the link's
 target stays inside the same admitted root. A link that leaves the root, or that
@@ -28,23 +28,23 @@ from kiro_crew.member_essential_context import (
 _close_skills_loaders = member_essential_context_helpers._close_skills_loaders
 env = member_essential_context_helpers.env
 
-_TEMPLATE = "aim-agent"
-_PACKAGE = Path(".aim") / "packages" / "Pkg-1.0"
-_GLOB = f"{_PACKAGE.as_posix()}/current/context/aether-dev*"
+_TEMPLATE = "installed-agent"
+_PACKAGE = Path(".installer") / "packages" / "Pkg-1.0"
+_GLOB = f"{_PACKAGE.as_posix()}/current/context/agent-guide*"
 
 
-def _aim_package(*, relative_link: bool) -> Path:
-    """Lay out an AIM package: one version folder and a ``current`` link to it."""
+def _installed_package(*, relative_link: bool) -> Path:
+    """Lay out an installed package: one version folder and a ``current`` link to it."""
     package = Path.home() / _PACKAGE
     context = package / "eventId-6570207563" / "context"
     context.mkdir(parents=True)
-    (context / "aether-dev.md").write_text("AIM_AGENT_BODY", encoding="utf-8")
+    (context / "agent-guide.md").write_text("PACKAGE_BODY", encoding="utf-8")
     link = package / "current"
     if relative_link:
         os.symlink("eventId-6570207563", link, target_is_directory=True)
     else:
         make_dir_link(link, package / "eventId-6570207563")
-    return context / "aether-dev.md"
+    return context / "agent-guide.md"
 
 
 def _write_global_template(resources: list[str]) -> None:
@@ -54,15 +54,15 @@ def _write_global_template(resources: list[str]) -> None:
 
 
 @pytest.mark.parametrize("relative_link", [True, False], ids=["relative-link", "absolute-link"])
-def test_an_aim_current_link_inside_the_package_is_read(env, relative_link):
-    guide = _aim_package(relative_link=relative_link)
+def test_an_installer_current_link_inside_the_package_is_read(env, relative_link):
+    guide = _installed_package(relative_link=relative_link)
     _write_global_template([f"file://{Path.home() / _GLOB}"])
 
     bodies = "\n".join(body for _, body in documents_for_member(_TEMPLATE, None))
 
-    assert "AIM_AGENT_BODY" in bodies
+    assert "PACKAGE_BODY" in bodies
     definition = {"resources": [f"file://{Path.home() / _GLOB}"]}
-    assert "AIM_AGENT_BODY" in projected_resource_documents(definition, str(env.project)).values()
+    assert "PACKAGE_BODY" in projected_resource_documents(definition, str(env.project)).values()
     assert projected_launch_paths(definition, str(env.project)) == [str(guide.resolve())]
 
 
@@ -121,10 +121,10 @@ def test_a_relative_glob_through_a_link_inside_the_project_is_read(env):
     )
 
 
-def test_an_aim_current_link_that_leaves_home_is_not_read(env, tmp_path):
+def test_an_installer_current_link_that_leaves_home_is_not_read(env, tmp_path):
     outside = tmp_path / "other-volume" / "eventId-1" / "context"
     outside.mkdir(parents=True)
-    (outside / "aether-dev.md").write_text("OUTSIDE_BODY", encoding="utf-8")
+    (outside / "agent-guide.md").write_text("OUTSIDE_BODY", encoding="utf-8")
     package = Path.home() / _PACKAGE
     package.mkdir(parents=True)
     make_dir_link(package / "current", outside.parent)

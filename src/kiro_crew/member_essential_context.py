@@ -752,8 +752,8 @@ def _matches(
     out.
 
     With *follow_inside* (a non-steering declared glob), a link that would refuse
-    is followed when its target stays inside *root*, as kiro-cli follows AIM's
-    ``~/.aim/packages/<Pkg>/current``; matches carry the resolved spelling.
+    is followed when its target stays inside *root*, as kiro-cli follows an
+    installer's ``packages/<Pkg>/current``; matches carry the resolved spelling.
 
     A glob-free *pattern* naming a path that does not exist is appended to
     *missing*, when given, and matches nothing -- kiro-cli skips an absent

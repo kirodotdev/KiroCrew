@@ -4803,7 +4803,7 @@ both the same way. Nothing outside the root is opened or listed. A target that i
 managed memory or member state still refuses (`_refuse_managed_source` runs on the
 screened target), and so does a link the screen refuses. A non-steering declared
 glob, absolute or relative, follows a link whose screened target stays inside its
-root, as kiro-cli does (an installer's `~/.aim/packages/<Pkg>/current` link to the
+root, as kiro-cli does (an installer's `packages/<Pkg>/current` link to the
 newest version folder): the walk goes on at the target in its resolved spelling, so
 the snapshot, the KAS document reader and the launch record all name the document
 by its real path. A link into managed state still refuses, and a relative
