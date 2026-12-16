@@ -692,8 +692,8 @@ The design:
   - **Where the hold is checked.** At df290b7, `crew_pause.holds_slot` / `holds_turn`
     have 30 call sites outside `crew_pause.py`, in 17 files. Each is classified, and a
     grep-parity test fails when a call site appears that the list does not name:
-    - **Gain an added `swarm_hold.holds_slot(slot)` check beside the unchanged call**,
-      because a swarm member can reach them: the dispatch gate, the provider boundary
+    - **Gain an added `swarm_hold.holds_slot(slot)` check beside the unchanged call**
+      (20 sites), because a swarm member can reach them: the dispatch gate, the provider boundary
       (`turn_dispatch_gates.py`, two sites; the swarm branch records the owed turn in
       the swarm file); `enqueue_or_run_prompt` (`state_parts/slot_turns.py`); the
       person's typed send (`chat_api/chat_send.py`, five sites); Continue
@@ -919,7 +919,7 @@ entry whose result is unchanged for every chat that is not a Swarm mode chat.
 | Agent picker | additive: the catalog gains `swarm_agents`, and the picker also drops it | none: the facilitator is a new agent, so no list a chat shows today changes |
 | Mode switch, chip, lock, migration | new: `swarmModeSwitch.ts`, Swarm chip, `_swarm_mode_lock_refusal`; never migrated | none: `crewModeSwitch.ts`, `CrewModeChip`, `_crew_mode_lock_refusal`, `crew_mode_migration` not edited; the switch handler gains one added call |
 | Side panel | new: Swarm panel, reusing only the visual session-row component; additive: one branch in the side-panel host | none: `ConductorModeCrewPanel` and the `/crew-workers/` routes not edited |
-| Pause record (`crew_pause`) | new: `swarm_hold` with its own file and owed list; `_hand_back` called as is | none: `crew_pause` and its file not edited; the 20 call sites 5.4 names gain an added check |
+| Pause record (`crew_pause`) | new: `swarm_hold` with its own file and owed list; `_hand_back` called as is | none: `crew_pause` and its file not edited; 20 of the 30 call sites 5.4 classifies gain an added check |
 | Budget | new: the swarm sampler; additive: an admission call in the dispatch gate | none: the ACP layer is not edited; the gate admits every turn of a slot outside a swarm run |
 | Session control (`create_session`, `_dispatch_bypass`, `_conductor_bypass`) | reused as is: the facilitator is an ordinary caller; Start refuses when session control is off (5.3a) | none: no bypass is edited or widened |
 | Approvals | reused as is: the generic `POST /api/chat/slots/{slot}/approve` on the member's slot; member approvals follow the person's rules | none: `_CONDUCTOR_OWN_CHILD_AGENTS` and `_conductor_own_child_call` not edited; the facilitator has no `session_send` / `session_close` |
@@ -984,7 +984,12 @@ deadline it settles, under the board lock, only the attempt whose id and verific
 number match: that attempt is recorded as timed out and counts as a failed check, and
 the dispatcher opens the next checker slot with a new deadline. A `check` that arrives
 after its attempt was settled is refused, since that checker is no longer the current
-one.
+one. While the run is in `budget_reached` or the person's Pause holds it, the check
+deadline is suspended: the remaining time is stored, no attempt is settled, and on a
+raise or Resume the deadline is re-armed with that remaining time. During a check a
+quiet-period fire is skipped: the completion rule is not re-run until the run is back
+in `running`. When the run deadline and a check deadline fall at the same moment, the
+run deadline wins: the run expires and no next checker is opened.
 
 **No checks left.** Once all `max_checks` checker slots are used, a failed or
 timed-out check does not mark the proposal `refuted`, since no checker found it wrong:
@@ -1115,6 +1120,9 @@ its own exit tests (section 8) and one real run that also passes a check.
 6. Swarm mode is designed around free mode, the default run style, with research mode
    as the one additional style supported from the start; the facilitator picks the
    style per objective and the person can change it before Start (section 5).
+7. Open question: could the first release ship with the member cap and time limit
+   only, and the best-effort budget machinery (5.4: sampler, reserve, drain, owed-turn
+   hand-back, boot debts) follow in a later release?
 
 ## 13. Implementation status: gap between this design and the prototype
 
