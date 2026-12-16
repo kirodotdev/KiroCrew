@@ -1616,6 +1616,12 @@ with `500` and `"code": "config_unreadable"`; the Discover install and the batch
 apply answer the same two codes, and the store's bytes stay as they were. A file holding
 comments blocks only a toggle that would rewrite it.
 
+Each write of a server's `disabled` flag is audited. `POST /api/mcp/toggle` logs one
+`mcp_toggle` security event per file it sets the flag in, and `POST /api/mcp/toggle-all`
+one `mcp_toggle_all` event per server, each as `<name> file=<path> enabled=<before>-><after>`.
+The `mcp_scope_apply` event of `POST /api/mcp/apply` gives each scope's new state and
+what its write did, for example `kiro=off(removed)` or `mc=on(noop)`.
+
 Listing and probe rows say why a server is off. `disabledIn` is `"kirocrew"` for a
 disable in Kiro Crew's own store, which the Kiro Crew badge plus Apply lifts, and
 `"shared"` for a disable in a config this panel does not write, such as the Kiro

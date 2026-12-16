@@ -756,8 +756,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
       // KiroCrew-managed scope. mcpToggle would write the GLOBAL mcp.json
       // (creating an empty stub for kirocrew-scoped names), so use the
       // scope-preserving apply instead: kirocrew on, every observed global
-      // scope passed through unchanged (the backend defaults kiroGlobal to
-      // false when omitted).
+      // scope passed through unchanged (an omitted one is left as it is too).
       if (!existing.enabled) {
         const reenable: McpApplyChange = { name: existing.name, kirocrew: true }
         for (const [scope, present] of Object.entries(existing.presence ?? {})) {

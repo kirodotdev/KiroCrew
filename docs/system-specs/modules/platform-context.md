@@ -1878,18 +1878,16 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   per returned scope — so a companion re-surfaces its Claude toggle with no core
   edit, and the public build (empty list) shows Kiro only.
   - **`/api/mcp/apply` omitted-field semantics (contract).** A per-server change
-    object carries a presence boolean per scope. The two scope families
-    deliberately differ on an **omitted** key: the core `kiroGlobal` key is
-    `omit → delete` (defaults to `False` — the bundled SPA always sends it
-    explicitly, so an omission means "not present"), while every seam scope
-    `f"{id}Global"` is `omit → preserve` (defaults to the scope's *current*
-    on-disk presence via `_scope_has_entry`). The asymmetry is intentional and
-    load-bearing: the OSS SPA does not know a companion's scope keys, so it omits
-    them, and omit-preserve prevents an unrelated apply from silently deleting a
-    companion-managed server from its provider global (e.g. `~/.claude.json`).
-    A companion frontend that toggles a seam scope MUST send that scope's boolean
-    explicitly to change it. (Equivalent alternative, not chosen: unify all scopes
-    on preserve-on-omit and have every client always send explicit booleans.)
+    object carries a presence boolean per scope. Every scope key, the core
+    `kiroGlobal` and each seam scope `f"{id}Global"`, is `omit → preserve`: an
+    omitted key leaves that file as it is, the entry and its `disabled` flag,
+    and only an explicit `false` removes the server. The
+    OSS SPA does not know a companion's scope keys, so it omits them, and
+    omit-preserve keeps an unrelated apply from silently deleting a
+    companion-managed server from its provider global (e.g. `~/.claude.json`); a
+    direct caller that leaves out `kiroGlobal` likewise keeps the server in
+    `~/.kiro/settings/mcp.json`. A frontend that toggles a scope MUST send that
+    scope's boolean explicitly to change it.
 - `PromptSourceProvider.prompt_source_roots() -> List[Path]` — WIRED: the dashboard
   prompt listing (`handlers/__init__._list_aim_prompts`) walks each returned root
   generically (`rglob('*.sop.md')`) for prompt/SOP markdown. Default
