@@ -211,6 +211,38 @@ def covered(patterns: Iterable[str], path: str, *, windows: bool = ON_WINDOWS) -
     return any(matches(p, form, windows=windows) for p in patterns)
 
 
+def ntfs_fold(text: str) -> str:
+    """*text* with each non-ASCII letter replaced by its simple upper case.
+
+    NTFS compares names by simple upper-casing, so ``ä`` and ``Ä`` name one file.
+    A character whose upper case is ASCII (``ſ``, ``ı``) or more than one code
+    point (``ß``) is kept, because NTFS keeps those apart from ``s``, ``i``, ``ss``.
+    ASCII is kept as is: :func:`to_glob_path` already folds it.
+    """
+    out = []
+    for char in text:
+        upper = char.upper()
+        folds = not char.isascii() and len(upper) == 1 and not upper.isascii()
+        out.append(upper if folds else char)
+    return "".join(out)
+
+
+def deny_covered(patterns: Iterable[str], path: str, *, windows: bool = ON_WINDOWS) -> bool:
+    """Whether any anchored deny in *patterns* covers the native *path*.
+
+    :func:`covered`, and on Windows also with both sides in :func:`ntfs_fold`, so a
+    deny holds for a name that differs only in the case of a non-ASCII letter. For
+    the deny side only: an allow keeps :func:`covered`'s ASCII fold.
+    """
+    patterns = list(patterns)
+    if covered(patterns, path, windows=windows):
+        return True
+    if not windows:
+        return False
+    form = ntfs_fold(to_glob_path(path, windows=True))
+    return any(matches(ntfs_fold(p), form, windows=True) for p in patterns)
+
+
 def _split_at_wildcard(pattern: str) -> tuple[str, bool, str]:
     """``(head, has_wildcard, rest)``: *pattern* cut at the start of the first
     ``/``-segment that holds a wildcard; ``(pattern, False, "")`` when none does."""

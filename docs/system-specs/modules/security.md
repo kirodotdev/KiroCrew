@@ -5897,7 +5897,10 @@ The `spec-denies` deny row refuses a call a deny names: a shell command one
 `deniedCommands` entry matches whole or in a leading piece that ends at a word
 (`make clean` refuses `make clean now`, not `make cleanup`), while the grant check
 reads every leading piece, so a mid-word match only asks, or a write whose target, in any spelling, a deny
-covers. A chain is judged one command at a time with the grant side's splitter
+covers. On Windows that includes a name differing from the deny only in the case of a
+non-ASCII letter, existing or not (`allowed_paths.deny_covered`: both sides also in
+`ntfs_fold`, NTFS's simple upper case, so `ſ`, `ı` and `ß` stay apart from `s`, `i` and
+`ss`); an allow keeps the ASCII-only fold. A chain is judged one command at a time with the grant side's splitter
 (`allowed_commands.chain_commands`: `&&`, `||`, `;`, `|`), its plain redirects taken
 off first as the grant check takes them (`allowed_commands.split_redirects`; what a
 redirect opens is `redirect_floor`'s to judge, never a deny's), so `docker push x && true`,
