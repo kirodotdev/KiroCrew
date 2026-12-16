@@ -518,6 +518,9 @@ from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and
     _forget_discord_component_registries,
     _forget_discord_intent_answers,
 )
+from conftest_resets_essential_delivery import (  # noqa: E402,F401 -- bound for pytest
+    _forget_retained_essential_receipts,
+)
 from conftest_resets_feature_days import _reset_feature_days  # noqa: E402,F401
 
 # MCP-gateway per-test resets, split from conftest_resets for the file-line cap.

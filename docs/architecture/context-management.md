@@ -429,7 +429,7 @@ after the client is ready.
 
 | What happens | Why the next prompt carries the block again |
 |---|---|
-| the turn that carried it did not complete (cancelled, failed, no answer) | no acknowledgment; the delivery voids the attempt, except that a `cancelled` turn on KAS or Claude Code (`keeps_history_on_cancel`) keeps the earlier acknowledgments |
+| the turn that carried it did not complete (cancelled, failed, no answer) | no acknowledgment; the delivery voids the attempt, except that a `cancelled` turn on KAS or Claude Code (`keeps_history_on_cancel`) keeps the earlier acknowledgments and, once the model had answered, acknowledges its own, and a turn that failed before any model output keeps the earlier ones on KAS and kiro-cli (`keeps_history_on_unanswered_failure`); every other harness voids them on any failed turn |
 | a start, a reload, a new provider | the provider's `start` invalidates; a new provider has a new delivery |
 | a new engine session, a fresh conversation on a warm process, a replaced client or process | the acknowledgment names another `context_incarnation` |
 | `/clear`, `/compact`, a compaction Kiro Crew starts, a cancel (not on KAS or Claude Code) | invalidated before the send (`prepare_command`, `invalidate`) |
@@ -705,7 +705,13 @@ re-adds, once:
 
 If that turn does not land (cancelled, stalled, refused, errored, no completion),
 `rearm_reinjection` puts the flag back, so the context is never lost to a failed
-turn. A turn the backend cut at its token or step cap (`max_tokens`,
+turn. A dashboard turn cancelled after the model answered, on a harness that keeps
+a cancelled turn (`keeps_history_on_cancel`: KAS, Claude Code), is landed for this
+verdict (`prompt_assembly._copy_landed`): its copy is in the conversation. That
+cancel is what a Bot's responsive steer sends once its grace runs out
+(`responsive_chat.STEER_GRACE_SECONDS`); before, it re-armed the flag, and the
+steer's own turn re-sent the whole post-compaction set into a conversation that
+held it (133,473 characters on 2026-12-14 18:58:51). A turn the backend cut at its token or step cap (`max_tokens`,
 `max_turn_requests`) did land: the backend keeps it, so the channel, cron and
 heartbeat loops pass `reinjection_landed` (or `driver_reinjection_landed`) to the
 re-arm, and no second copy goes out. The dashboard re-arms on the same verdict
