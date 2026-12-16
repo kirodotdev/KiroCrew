@@ -9,6 +9,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -593,12 +594,18 @@ class TestWhatsAppSection:
         monkeypatch.setattr("kiro_crew.whatsapp.client.neonize_available", lambda: present)
 
     @staticmethod
-    def _pair(home: Path) -> Path:
+    def _pair(home: Path, *, device: bool = True) -> Path:
+        """A session store as the gateway leaves it: the schema from its first
+        start, and a device row once a pairing succeeded."""
         from kiro_crew.whatsapp.client import default_db_path
 
         store = default_db_path(home)
         store.parent.mkdir(parents=True, exist_ok=True)
-        store.write_bytes(b"sqlite")
+        with sqlite3.connect(store) as conn:
+            conn.execute("CREATE TABLE whatsmeow_device (jid TEXT PRIMARY KEY)")
+            if device:
+                conn.execute("INSERT INTO whatsmeow_device VALUES ('1.0:1@s.whatsapp.net')")
+        conn.close()
         return store
 
     def test_a_disabled_channel_names_the_two_ways_to_enable_it(
@@ -667,6 +674,39 @@ class TestWhatsAppSection:
         assert "not paired yet" in out
         assert "Settings → Messaging Channels" in out
         assert issues == [], "an unpaired channel must not fail the preflight"
+
+    def test_a_store_with_no_paired_device_is_not_reported_as_paired(
+        self, home: Path, monkeypatch, capsys
+    ) -> None:
+        """The gateway creates the store on its first start, before any pairing."""
+        self._extra(monkeypatch, True)
+        self._pair(home, device=False)
+        issues: list[str] = []
+
+        cli_doctor._doctor_whatsapp(self._cfg(), issues)
+
+        out = capsys.readouterr().out
+        assert "paired session store" not in out
+        assert "not paired yet" in out
+        assert issues == []
+
+    def test_a_store_sqlite_cannot_read_is_named_not_called_paired(
+        self, home: Path, monkeypatch, capsys
+    ) -> None:
+        from kiro_crew.whatsapp.client import default_db_path
+
+        self._extra(monkeypatch, True)
+        store = default_db_path(home)
+        store.parent.mkdir(parents=True)
+        store.write_bytes(b"not a database")
+        issues: list[str] = []
+
+        cli_doctor._doctor_whatsapp(self._cfg(), issues)
+
+        out = capsys.readouterr().out
+        assert "could not read the session store" in out
+        assert "paired session store" not in out
+        assert issues == []
 
     def test_the_reported_store_is_the_path_the_gateway_opens(
         self, home: Path, monkeypatch, capsys

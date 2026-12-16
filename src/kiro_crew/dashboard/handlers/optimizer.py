@@ -395,10 +395,16 @@ async def handle_optimize(request: web.Request) -> web.Response:
         logger.warning(
             "Optimizer timed out (30s) — kirocrew-lite may be unresponsive or overloaded"
         )
-        return web.json_response({"optimized": prompt, "changed": False})
+        # An error, not "nothing to rewrite": the composer shows its failure
+        # notice only on a non-OK answer, and keeps the draft for the next Send.
+        return web.json_response(
+            {"error": "the optimizer timed out", "code": "optimizer_timeout"}, status=504
+        )
     except Exception:
         logger.warning("Optimizer failed, returning original", exc_info=True)
-        return web.json_response({"optimized": prompt, "changed": False})
+        return web.json_response(
+            {"error": "the optimizer failed", "code": "optimizer_failed"}, status=502
+        )
     finally:
         # Throw away the dedicated session's conversation after every call. Each
         # optimize is independent and needs no continuity, but a persistent

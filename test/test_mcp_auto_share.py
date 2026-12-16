@@ -1294,6 +1294,43 @@ def test_a_spec_another_program_keeps_rewriting_never_restarts_the_broker(tmp_pa
     assert orch.refreshed == 6
 
 
+@pytest.mark.parametrize("where", ["agent spec", "settings mcp.json"])
+def test_a_tools_edit_rewrites_the_overlays_in_place(tmp_path, toggle_home, where):
+    """A stub carries its spec's per-tool grant, so a ``tools`` edit rewrites only the overlays.
+
+    An edit to the same spec that leaves ``tools`` as it was refreshes nothing.
+    """
+    _declare(toggle_home, where, _APPROVED_CMD, [])
+    (tmp_path / "config.json").write_text(
+        json.dumps({"mcp_gateway": {"stub_overrides": {"srv": True}}})
+    )
+    spec = toggle_home / "a.json"
+    applied: list[bool] = []
+    orch = _watch_orch(applied)
+    polls = {"n": 0}
+
+    def _edit(**fields) -> None:
+        spec.write_text(json.dumps({**json.loads(spec.read_text()), **fields}))
+
+    async def _wait(_secs):
+        polls["n"] += 1
+        if polls["n"] == 1:
+            _edit(tools=["@srv/a"])
+        elif polls["n"] == 2:
+            assert (orch.refreshed, orch.marked) == (1, [True])
+            _edit(description="unrelated")
+        elif polls["n"] == 3:
+            assert orch.refreshed == 1
+            _edit(tools=["@srv/b", "@srv/c"])
+        elif polls["n"] == 4:
+            raise _StopWatch
+
+    _run_watch(orch, _wait)
+
+    assert applied == [False, False]
+    assert (orch.refreshed, orch.marked) == (2, [True, True])
+
+
 @pytest.mark.parametrize(
     "answer",
     [

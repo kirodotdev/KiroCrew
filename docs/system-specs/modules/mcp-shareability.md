@@ -192,7 +192,11 @@ the one per-caller hook on the forward path):
   never names it. Only an absolute path is kept.
 - **Tool scopes** are learned from the backend's own complete `tools/list`
   answers. A tool is confinable when its schema is readable and it has no
-  command or URL argument. A server is confinable when every tool is.
+  command or URL argument. A server is confinable when every tool is. A stub
+  whose agent's `tools` grants this server one tool at a time narrows the
+  answer to those tools after the daemon has read it (`--granted-tools`;
+  `docs/architecture/mcp.md`, "A stub lists the tools `tools` grants"), so the
+  scopes and this verdict still read every tool the backend publishes.
 - **`tools/call`** of a third-party server: a relative folder argument
   (`repo_path`, `cwd`, ...) becomes absolute against the caller's folder, and a
   missing required one is filled with it. Other path arguments (`path`,
@@ -610,7 +614,10 @@ review dialog or folder question for such a server.
   files that declare a routed server moved and its launch did not
   (`auto_share.edited_launch_names` names no routed server), the daemon already
   holds the launch, so the watch rewrites the agent overlays in place
-  (`_refresh_mcp_overlays`) and resets no chat. A reserved `kirocrew-*` name
+  (`_refresh_mcp_overlays`) and resets no chat. A changed per-tool grant (a spec's
+  `tools` naming the server one tool at a time, the stub's `--granted-tools`) is keyed
+  with the declaring file the same way, so a `tools` edit also rewrites the overlays in
+  place and restarts nothing. A reserved `kirocrew-*` name
   is keyed by the managed invocation the rewriter launches in place of its
   declared `command` and `args`, and by only the `env` keys its ownership rule
   lets through (`folder_use._launch_digest`), so a spec that

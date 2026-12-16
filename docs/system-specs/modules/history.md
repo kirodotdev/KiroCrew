@@ -1885,7 +1885,7 @@ no longer destroy older turns.
   rather than minting an in-memory-only identity that full-history operations cannot
   resolve. The index and the cut count only user and assistant rows; an ordinary fork also copies, in place with its stored `cls`,
   each row `chat_regenerate.opens_turn_without_person` names (a sub-agent report, a wake, a turn-opening `inject` row; past the
-  slot's row cap the oldest give way, counted as the fork's `openers_omitted`). The child's first cold start replays the copied `inject` rows, as the source's does; neither replays a `subagent` or `nudge` row.
+  slot's row cap the oldest give way, counted as the fork's `openers_omitted`). The child's first cold start replays the copied openers in place, as the source's does.
 - **Fork point record**: the child keeps where it was cut on its own metadata line:
   `fork_point_mid` and `fork_point_ts` (the `meta.mid` and `ts` of the parent row the
   cut sits after — the selected row, or the last user or assistant row of a whole-transcript fork that is
@@ -3607,6 +3607,13 @@ the loop would read and decode the whole transcript. Both go through one counter
    fills no cache. It never takes the per-file writer lock, because an on-loop
    `_locked` caller acquires that lock blocking and would otherwise wait out the
    whole count.
+
+Neither reads the config on the loop either: a config load stats the config files,
+and on a slow disk one stat can hold the loop. The turn-end check and the session-end
+check (`consolidate_session`) read the memory write switch in a worker thread before
+they read the transcript, and the pass reads its settings (the write and lesson
+switches; the deferral, selection, routing, tier, origin and lesson-dedup modes; the
+extraction guidance; the shared-access list) in worker threads too.
 
 `_read_messages_locked`, which every `_read_messages` caller shares (the
 consolidation pass's off-loop snapshot among them), reads one

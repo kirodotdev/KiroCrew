@@ -1035,6 +1035,10 @@ names that test; every other report-only row gives its plain reason:
 | `memory.lesson_origin_gate` | "off" -> "enforce", #48470 | reports | `off` is the gate's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test: `refresh_config_meta_stamp` restamps `config.json` on every gateway start and holds only for an auto-adopting row, so a stamp-gated report would end before anyone answered it. A stored `off` is reported until `--keep` acknowledges it or the value changes. Its `note` names the rollback and what `off` lets through |
 | `memory.fact_origin_gate` | "off" -> "enforce", #53167 | reports | `off` is the gate's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` lets through |
 | `memory.member_lesson_dedup` | "off" -> "enforce", #53167 | reports | `off` is the dedup's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
+| `memory.kind_routing` | "off" -> "enforce", #40085 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
+| `memory.lesson_fold` | "off" -> "enforce", #40085 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
+| `memory.rule_authority_order` | "off" -> "enforce", #40085 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
+| `memory.relevance_rule` | "off" -> "enforce", #43098 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
 
 A row whose old value is a supported configuration is not stale noise, whatever
 its type. `test_only_unpinned_broken_budgets_adopt_themselves` pins both sets by
@@ -3807,8 +3811,8 @@ takes a restart, and a dashboard re-reads the catalog when its socket reconnects
 `agent.model`, `agent.role_models.background`, `agent.log_level`
 (→ `handlers/updates_streams.py::apply_log_level_from_config`),
 `dashboard.dynamic_dashboard_cards` (→ `DashboardState.set_dynamic_cards_enabled`),
-`dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `overnight_update`,
-`dashboard.update_reminders` and the
+`dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `dashboard.schedule_enabled`,
+`dashboard.bots_enabled`, `overnight_update`, `dashboard.update_reminders` and the
 sidebar's view settings (`dashboard.folder_sort`, `dashboard.session_sort`,
 `dashboard.show_unread_dot`, `dashboard.recent_tint_count`, `dashboard.expand_linked_items`,
 `dashboard.unfiled_sessions_above_folders`) (→ a `config` refresh frame, since the shell,
@@ -3976,7 +3980,7 @@ flip could resume a stale session persisted under the other namespace),
 `memory.ollama_aws_region`, `memory.ollama_aws_service`,
 `memory.ollama_aws_profile`, `memory.embed_model_path`,
 `memory.embed_model_id`,
-`knowledge.extraction_effort`, most of `mcp_gateway.*` (every field except
+`knowledge.extraction_effort`, `channel_servers.*` ([channel-host.md](channel-host.md)), most of `mcp_gateway.*` (every field except
 `enabled`, `apps_enabled` and `resolve_once_refresh_hours`),
 `mcp.extra_path_dirs`, `mcp.honour_auto_approve`, `hooks.confirm_tools` (the gate
 follows it live, but the static grants it withholds are written when the agent
@@ -4326,6 +4330,8 @@ class DashboardConfig:
     expand_linked_items: bool = False  # session cards start with their linked pull requests and issues open (Settings → Display, Session Cards section); only a literal true opens it, and pressing a card's count still folds that card. PATCH-able via /api/config/kirocrew
     command_bar_enabled: bool = True  # what the quick-search shortcut opens (Settings → General → Controls): the Command Bar launcher, or with a literal false the search palette. Replaced the former `command-bar` app's enabled state; the boot cleanup carries a record's opt-out here (apps/builtin_fold.py). PATCH-able via /api/config/kirocrew
     channels_enabled: bool = False  # whether Channels (/channels) has a sidebar row and a Search Everywhere result; only a literal true shows them. Replaced the former hidden `channels` app's enabled state; the boot cleanup carries a record's opt-in here (apps/builtin_fold.py), and `kirocrew app enable/disable channels` writes it. The page and /api/channels are served either way. PATCH-able via /api/config/kirocrew
+    schedule_enabled: bool = True  # whether Schedule (/schedule) has a sidebar row and a Search Everywhere result; only a literal false hides them. Scheduled jobs run and the page is served either way. PATCH-able via /api/config/kirocrew
+    bots_enabled: bool = True  # whether Bots (/members) has a sidebar row and a Search Everywhere result; only a literal false hides them. Bots run and the page is served either way. PATCH-able via /api/config/kirocrew
     folder_sort: str = "custom"    # sidebar folder order: "custom" (stored positions) | "name" (natural, 01. < 02. < 10.) | "created" (newest first). A view preference; never rewrites a folder's stored order. See "Sidebar folder order" below.
     session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity). A view preference; pinned rows keep their own order. See "Sidebar session order" below.
     unfiled_sessions_above_folders: bool = False  # draw the sessions filed in no folder above the folder list (true) or below it (false), in the list view's folder tree and in each board column. A view preference; the drop that removes a session from its folder works in both layouts. See "Unfiled sessions above folders" below.

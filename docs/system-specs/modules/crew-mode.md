@@ -4520,7 +4520,8 @@ in one frame).
 SidePanel's resting width on this page is 60% of the row after the live navigation
 rail, clamped so `CHAT_PANE_MIN_W` remains; a persisted user drag wins. The shared
 `SidePanel.defaultWidth` prop changes only the no-preference fallback, leaving the
-chat page at 460 px. The Profile hover card uses 34% of the row and never inherits
+chat page at its own resting width (`sidePanelDefaultWidth`, see learn-cron-dashboard,
+"Side panel width storage"). The Profile hover card uses 34% of the row and never inherits
 that width.
 
 The remaining settings — built-from template, memory binding, cloud, routing —
@@ -7038,8 +7039,9 @@ It never widens a record, and a Bot whose old agent cannot be read keeps its rec
 and is tried again. A dashboard card a held limit raised carries a notice naming
 the limit (`mate_held_rules.card_notice`, with each complete text redacted at the
 call site before truncation, and the final notice redacted too), so
-a person under Trust can tell why it asked; it points to no list, since no dashboard
-surface shows held limits yet (#40596). The governance ceiling still
+a person under Trust can tell why it asked, and names the "Asks you first" section
+of the Bot's Profile tab, which lists its held limits and ends them (left out while
+the record cannot be read, since that section cannot load then). The governance ceiling still
 governs the merged worker spec. A Bot an earlier release moved without its old
 agent's restrictions gets the same carry at startup
 (`mate_policy_repair.restore_dropped_policy`, run from `migrate_existing_crewmates`

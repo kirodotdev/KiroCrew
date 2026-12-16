@@ -26,6 +26,10 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # Coder lifecycle: resolved operator CLI, fixed verbs, saved template/preset
         # and validated generated names; cwd the data home, stdin DEVNULL, no shell.
         "coder/client.py::_run",
+        # Channel server: the argv is `channel_servers.servers.<name>.command` from
+        # config.json, which the operator writes and the agent cannot (a READONLY
+        # leaf). No shell, stdin DEVNULL, env built from that same entry.
+        "channel_host/host.py::_start",
         # Embedding child: this interpreter, -P, a fixed module; requests travel
         # on its pipes as data, never as argv. No agent input reaches the spawn.
         "embeddings_child.py::spawn",
@@ -965,6 +969,16 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # keep serving kiro-cli's existing pipe, which is the whole fix, and a
         # scrubbed env would drop the credentials the sidecar exists to restore.
         "mcp_gateway/stub_fallback.py::_fallback_spawn_child",
+        # The degrade path of a stub told the tools its agent spec grants one at a
+        # time (``--granted-tools``), on every OS. The same target command, args
+        # and sidecar env as the two entries above, from the operator's own agent
+        # spec through the rewriter; nothing agent-supplied. A child rather than an
+        # exec only so the stub can stay between kiro-cli and the server and
+        # narrow the server's ``tools/list`` answers to that grant; it is not
+        # sandboxed for the same reason as ``_fallback_spawn_child``: the stub
+        # already runs in the session's own sandbox, and the server must keep the
+        # sidecar's env.
+        "mcp_gateway/stub_fallback.py::_fallback_filtered_child",
         # The KAS MCP launcher's Windows branch, the same shape as the entry above:
         # the KAS engine (already inside Crew's sandbox) starts the launcher, which
         # runs the command and env the gateway recorded in an owner-only snapshot

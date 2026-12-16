@@ -1450,6 +1450,7 @@
       "image_could_not_be_loaded": "Image couldn't be loaded",
       "rendering": "Rendering…",
       "retry": "Retry",
+      "too_large": "This artifact is too large to show here. Download it to view it.",
       "view_full_size": "View full size"
     },
     "artifactFolderDeleteDialog": {
@@ -5865,6 +5866,28 @@
         "wire_label": "API format",
         "wire_openai_chat": "OpenAI Chat Completions",
         "wire_openai_responses": "OpenAI Responses"
+      },
+      "strandsPythonEnv": {
+        "behind": "{{productName}} now pins newer releases: {{packages}}. Upgrade to install them.",
+        "details": "Details",
+        "duration_hint": "Takes a few minutes.",
+        "error_no_release": "The package index does not have the releases {{productName}} needs. Clear Package index to use PyPI, or try another mirror.",
+        "error_other": "Setup did not finish. Open Details, then try again or use another mirror.",
+        "error_timeout": "Setup took longer than 15 minutes. Check the network, or try a mirror closer to this computer.",
+        "error_unreachable": "Could not reach the package index. Check this computer's network or proxy, or try another mirror.",
+        "index_desc": "An https mirror for pip, for a computer that cannot reach PyPI. Leave empty to use PyPI.",
+        "index_invalid": "Enter an address that starts with https://.",
+        "index_invalid_credential": "Remove the user name and password from the address.",
+        "index_label": "Package index (optional)",
+        "install": "Set up Python environment",
+        "installing": "Setting up the Python environment.",
+        "not_ready": "Installs {{packages}} into {{productName}}'s own folder. Your system Python is not changed.",
+        "read_failed": "Could not read the Python environment",
+        "ready": "Python environment ready: {{packages}}.",
+        "retry": "Retry",
+        "start_failed": "Could not start the setup",
+        "title": "Python environment",
+        "upgrade": "Upgrade Python environment"
       },
       "kiroAccountCredits": {
         "title": "Credits"

@@ -39,6 +39,11 @@ from test_sandbox_launcher_program import program_on_disk, rendered_payload
 from kiro_crew import sandbox, sandbox_launcher, sandbox_plan, supervised_tree
 from kiro_crew.apps import credential_masks
 
+try:
+    from kiro_crew import sandbox_tmux
+except ImportError:  # prove.py runs this file against the base, which has no helper
+    sandbox_tmux = None
+
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
     reason="both programs are POSIX-only: the launcher reads os.getuid and the paths are POSIX",
@@ -157,6 +162,14 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     # machine-independent one (the volatile /run/user/$UID leads where it is coherent);
     # test_sandbox_plan covers the no-manager order.
     monkeypatch.setattr(sandbox, "_runtime_dir_is_durable", lambda _root: True)
+    # A tmux socket directory the gateway could make, named under the pinned root; the
+    # helper itself is driven in test_sandbox_tmux_socket_dir.
+    if sandbox_tmux is not None:
+        monkeypatch.setattr(
+            sandbox_tmux,
+            "_tmux_socket_dir",
+            lambda uid, base="/tmp": f"{pinned.root}/kirocrew-{uid}",
+        )
     # The checkout running the tests is a git checkout whose layout varies by host.
     from kiro_crew import sandbox_git_control
 
@@ -486,6 +499,7 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
     "unreadable_masks": ["live_target.json"],
     "strict_host_key_opt": " -o StrictHostKeyChecking=accept-new",
     "stand_in_roots": ["/run/user/4242", "/dev/shm"],
+    "tmux_tmpdir": "<ROOT>/kirocrew-4242",
 }
 
 #: The Seatbelt profile for ``_private_windows`` at the cc tier.

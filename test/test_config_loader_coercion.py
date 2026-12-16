@@ -587,6 +587,17 @@ class TestDashboardMcpProbeTimeout:
         assert cfg.dashboard.mcp_probe_timeout_secs == 15
 
 
+class TestDashboardSurfaceSwitches:
+    """The Schedule and Bots rail switches load on unless config.json holds a literal false."""
+
+    @pytest.mark.parametrize("key", ["schedule_enabled", "bots_enabled"])
+    def test_on_unless_a_literal_false(self, key: str) -> None:
+        assert getattr(_load_absent_config().dashboard, key) is True
+        for stored, loaded in ((False, False), (True, True), ("false", True), (0, True)):
+            cfg = _load_from_raw_string(json.dumps({"dashboard": {key: stored}}))
+            assert getattr(cfg.dashboard, key) is loaded
+
+
 class TestArchiveRetentionDays:
     """session.archive_retention_days parsing and disable sentinel."""
 

@@ -1806,7 +1806,10 @@ owner's `oauth.redirectUri`) it holds `[::1]` on the same port as well, because 
 client may try that address first. A taken `[::1]` port fails the sign-in with
 `callback_port_busy` and frees `127.0.0.1`; a host with no IPv6 loopback
 (`EADDRNOTAVAIL`, `EAFNOSUPPORT`, `EPROTONOSUPPORT`, or a resolver error) keeps
-`127.0.0.1` alone. A gateway with a public
+`127.0.0.1` alone. Each `callback_port_busy` failure carries the port that would not
+bind; the failed mint row keeps it as `port`, which the `GET /api/connections/mint`
+payload and the status feed's `mintFailurePort` pass on, so the Connections card names
+the port. A gateway with a public
 HTTPS `dashboard.url` (never the request's `Host`) registers
 `https://<that host>/api/connections/oauth/callback` instead, so a pod's browser lands back on the gateway with no paste
 (`crew_oauth_dcr.gateway_callback`). That route answers `GET` only, without a

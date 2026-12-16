@@ -41,6 +41,15 @@ def scrub_env(launch):
     if not launch.keep_session_bus:
         environ["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
         environ["AT_SPI_BUS_ADDRESS"] = "disabled:"
+    # /tmp is the host's, so a tmux run here would otherwise use the user's own socket
+    # directory (/tmp/tmux-<uid>) and the server $TMUX names: it would join the user's
+    # servers, and the user's later tmux would join one started here. The planned
+    # directory gives it one of its own; without one, it keeps the TMUX_TMPDIR it was
+    # handed.
+    environ.pop("TMUX", None)
+    environ.pop("TMUX_PANE", None)
+    if launch.tmux_tmpdir:
+        environ["TMUX_TMPDIR"] = launch.tmux_tmpdir
     # Mark the sandboxed tree so an in-sandbox wrap_argv knows OS isolation is already
     # active (a nested unshare is seccomp-denied), and record WHICH tier it was built
     # at, so a passthrough can detect a requested-vs-active tier downgrade.

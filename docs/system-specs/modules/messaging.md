@@ -8,6 +8,8 @@
 
 **Dependency direction is one-way:** `slack` / `dashboard` → `messaging`, never the reverse. The `kiro_crew.messaging` package imports nothing from `kiro_crew.slack` or `kiro_crew.dashboard`; its first-party dependencies are shared lower-level modules, among them `acp.types` event constants, the `security` redactors (`redact_credentials` / `redact_exfiltration_urls`), `sel` for audit, `running_bot_turns` (the table of Bots with a turn running, which `ChannelTurns` notes a channel turn in), and, function-locally from `privacy_mode`, `session_map` (the durable flag) and `history` (the transcript header the mode is stamped into). The one pinned exception: `messaging/dispatch.py` imports `kiro_crew.dashboard.session_directive_apply` function-locally, allowlisted in `test_messaging_import_purity.py`.
 
+A chat app can also be served as a channel MCP server for bots, off by default and beside these transports, which it does not change: [channel-host.md](channel-host.md).
+
 Slack's transport path is gated behind the `messaging.use_transport` config flag (default `true` in Kiro Crew, so the abstraction is the canonical path); when off, Slack's native `handle_message` path runs instead.
 
 A resumed or linked member conversation retains its canonical execution record
@@ -5624,7 +5626,7 @@ for the operator's own writers — and the bot token rides device registration, 
 value from a mistaken or coerced `config set` would otherwise POST the token
 wherever it named. An
 outbound proxy belongs in `HTTPS_PROXY`, which the client honours separately. The
-Discord, Webex, WeCom and WeChat (Weixin) channel clients pick their one proxy with
+Discord, Telegram, Webex, WeCom and WeChat (Weixin) channel clients pick their one proxy with
 `kiro_crew.http_proxy.env_or_system_proxy`: the first set `HTTPS_PROXY`,
 `HTTP_PROXY` or `ALL_PROXY` (upper then lower case), else the OS proxy settings
 (Windows registry, macOS System Settings). That OS read blocks, so the gateway
@@ -5637,9 +5639,10 @@ destination against `NO_PROXY` through `kiro_crew.http_proxy.proxy_for_url`
 there; for any other host, a proxy whose scheme is not HTTP or HTTPS raises the
 credential-redacted `ProxyUnavailable` instead of connecting around it. WeCom's media download (`wecom.media.download_media`, handed
 `WeComClient.proxy` by the attachment ingest) checks the media URL the same way and
-fetches a `NO_PROXY` host on its address-pinned session. The dashboard's Discord and
-Webex credential checks and the Discord intent probe check their one URL the same
-way. The OS fallback reads the platform's own settings reader, never `getproxies()`,
+fetches a `NO_PROXY` host on its address-pinned session. The dashboard's Discord,
+Telegram and Webex credential checks and the Discord intent probe check their one URL the same
+way. Telegram's rule (`TelegramClient._proxy_for`) first keeps a loopback Bot API base
+off every proxy, because its URL carries the bot token. The OS fallback reads the platform's own settings reader, never `getproxies()`,
 which returns the environment mapping as soon as a lone `NO_PROXY` makes it
 non-empty. `WeixinClient` uses that one proxy for the QR sign-in, the long-poll and
 every send; its attachment transfers (`weixin/media.py`, `weixin/media_upload.py`)

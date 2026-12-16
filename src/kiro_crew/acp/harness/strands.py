@@ -320,8 +320,14 @@ def strands_python_env_issue(project_dir: str) -> str:
             f"with Python {need} or newer, in a terminal on the gateway host. "
             f"{HOST_TERMINAL_NOTE} Then run: {_pip_install_command(python)}"
         )
+    if strands_venv_base_missing(project_dir):
+        return (
+            f"the Python environment at {venv} was made with a Python that is no longer "
+            f"installed. Delete {venv} and create it again, in a terminal on the gateway "
+            f"host. {HOST_TERMINAL_NOTE} Run: {strands_python_setup_command(project_dir)}"
+        )
     sites = [site for site in _site_packages(project_dir) if (site / "strands_harness").is_dir()]
-    releases = _strands_harness_releases(sites)
+    releases = strands_dist_releases(sites)
     if not sites or (
         _STRANDS_HARNESS_RELEASE and releases and _STRANDS_HARNESS_RELEASE not in releases
     ):
@@ -343,6 +349,18 @@ def strands_venv_too_old(project_dir: str) -> tuple[int, int] | None:
     :data:`STRANDS_PYTHON_FLOOR`, else ``None`` (also when ``pyvenv.cfg`` is unreadable)."""
     found = _venv_python_version(os.path.join(project_dir, ".venv"))
     return found if found is not None and found < STRANDS_PYTHON_FLOOR else None
+
+
+def strands_venv_base_missing(project_dir: str) -> bool:
+    """Whether the project ``.venv``'s base Python is gone: Windows only, where the
+    venv's ``python.exe`` is a launcher for the interpreter ``pyvenv.cfg`` names as
+    ``home``. The rule is the browser-harness installer's own
+    (``venv_home_python_present``). A file read."""
+    if not platform_compat.IS_WINDOWS:
+        return False
+    from kiro_crew.browser_harness.install import venv_home_python_present
+
+    return not venv_home_python_present(Path(project_dir, ".venv"))
 
 
 def _venv_python_version(venv: str) -> tuple[int, int] | None:
@@ -373,8 +391,8 @@ _STRANDS_HARNESS_RELEASE = (
 )
 
 
-def _strands_harness_releases(sites: list[Path]) -> set[str]:
-    """The strands-harness releases the ``dist-info`` metadata in *sites* names.
+def strands_dist_releases(sites: list[Path], name: str = "strands-harness") -> set[str]:
+    """The releases of distribution *name* the ``dist-info`` metadata in *sites* names.
 
     Read from the metadata files, never by running the environment's Python. Empty
     when none is readable, which is no issue, as for the CLI check
@@ -386,7 +404,7 @@ def _strands_harness_releases(sites: list[Path]) -> set[str]:
     releases: set[str] = set()
     for site in sites:
         try:
-            dists = list(importlib_metadata.distributions(name="strands-harness", path=[str(site)]))
+            dists = list(importlib_metadata.distributions(name=name, path=[str(site)]))
         except (OSError, ValueError):
             continue
         for dist in dists:

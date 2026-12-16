@@ -53,7 +53,7 @@ import InstanceTabBar, { visibleInstanceTabs, chainRows, useCrewPins, toggleCrew
 import { crewIconOf, useCrewIcons } from './crewIcons'
 import { PanePorts, isPanePortHello } from '../lib/panePort'
 import { isEmbeddableLoopbackOrigin, resolvePaneBySource, resolveTunnelOrigin } from '../lib/tunnelOrigin'
-import { usePaneRelayCapability } from './usePaneRelayCapability'
+import { paneTimeoutMessage, usePaneRelayCapability, useSignInFront } from './usePaneRelayCapability'
 // Lazy: these cards show only for a pane the relay serves or refuses, which most
 // dashboards never open, so they stay out of the first-load chunk.
 const NonLoopbackCard = lazy(() => import('./PaneRelayCards').then(m => ({ default: m.NonLoopbackCard })))
@@ -330,6 +330,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     dispatch,
     instancesQuery.data?.instances,
   )
+  const signInFront = useSignInFront(nonLoopbackOrigin && activeId !== null) // can the relay work at this address?
 
   // Read inside the message listener rather than closed over: the listener is
   // registered once, and only the ACTIVE pane may speak for the window's chrome.
@@ -1865,7 +1866,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         <Suspense fallback={null}><RelayMintErrorCard name={nameFor(activeId)} error={activeRelayMintError} onRetry={() => retryRelayMint(activeId)} onHandoff={() => dispatch(setActiveId(null))} dragStrip={overlayDragStrip} stripInsetStyle={stripInsetStyle} /></Suspense>
       )}
       {showNonLoopbackCard && activeId && (
-        <Suspense fallback={null}><NonLoopbackCard name={nameFor(activeId)} dragStrip={overlayDragStrip} stripInsetStyle={stripInsetStyle} /></Suspense>
+        <Suspense fallback={null}><NonLoopbackCard name={nameFor(activeId)} front={signInFront} dragStrip={overlayDragStrip} stripInsetStyle={stripInsetStyle} /></Suspense>
       )}
       {activeHasRelayPane && activeId && warm[activeId]?.relayReconnectNeeded && (
         <Suspense fallback={null}><RelayReconnectBar key={activeId} onReconnect={() => reconnectRelayPane(activeId)} /></Suspense>
@@ -1928,7 +1929,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
                   className="w-full text-left text-xs"
                   message={panePortUnreachable && activeWarmPort !== undefined
                     ? panePortUnreachableMessage(activeWarmPort, forwardPorts)
-                    : i18nT('components.instancesViewport.the_tunnel_looks_connected_but_the_remote_dashbo')}
+                    : paneTimeoutMessage(activeHasRelayPane, signInFront)}
                   report={panelReport ?? undefined}
                   askAgent={!!panelReport}
                   onHandoff={() => dispatch(setActiveId(null))}

@@ -110,9 +110,12 @@ def read_lessons(db_path: Path) -> list[dict[str, Any]]:
         item = lesson_item(str(key), value, source=str(source or ""))
         if item is None:
             continue
-        group = (
-            FINDING if item.tier == TIER_FINDINGS else (TAUGHT if item.user_taught else INFERRED)
-        )
+        if item.tier == TIER_FINDINGS:
+            group = FINDING
+        elif item.user_taught:
+            group = TAUGHT
+        else:
+            group = INFERRED
         out.append({"key": item.key, "group": group, "rule": item.text, "created_at": created_at})
     return out
 

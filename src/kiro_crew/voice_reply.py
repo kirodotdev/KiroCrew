@@ -713,6 +713,8 @@ async def _run_tts_subprocess(
             mode="standard",
             first_party_fixed_argv=first_party_fixed_argv,
         )
+        if IS_WINDOWS:  # the engine there is Windows PowerShell 5.1 (resolve_system_tts)
+            child_env = platform_compat.windows_powershell_env(child_env)
         cmd = await asyncio.to_thread(cgroup_scope_argv, cmd)  # cgroup DoS ceiling
         proc = await create_subprocess_limited(
             *cmd,
@@ -998,6 +1000,8 @@ async def list_system_voices() -> list[dict[str, str]]:
         scoped, probe_env = await asyncio.to_thread(
             lambda: (cgroup_scope_argv(cmd), scrub_env()),
         )
+        if engine == SYSTEM_ENGINE_SAPI:
+            probe_env = platform_compat.windows_powershell_env(probe_env)
         proc = await create_subprocess_limited(
             *scoped,
             env=probe_env,

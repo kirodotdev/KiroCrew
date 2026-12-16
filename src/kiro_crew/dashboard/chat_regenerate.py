@@ -8,6 +8,7 @@ import logging
 
 from aiohttp import web
 
+from kiro_crew.context_assembly.replay import _opens_wake_turn
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.chat_delivery import (
     COMMANDS_OFF_META_KEY,
@@ -184,18 +185,6 @@ def _turn_opening_inject_kind(row: dict) -> str | None:
         return None
     kind = meta.get("injectKind")
     return kind if isinstance(kind, str) and kind in TURN_OPENING_INJECT_KINDS else None
-
-
-def _opens_wake_turn(row: dict) -> bool:
-    """Whether *row* is a monitor or AutoNudge wake (``nudge``) or a drained
-    sub-agent result (``subagent``) that opened a turn with no ``user`` row.
-
-    A wake steered into a running turn carries ``meta.steer`` and opens none, as
-    ``context_assembly.replay._is_steer_row`` reads it.
-    """
-    meta = row.get("meta")
-    steered = isinstance(meta, dict) and meta.get("steer") is True
-    return row.get("role") in ("nudge", "subagent") and not steered
 
 
 def opens_turn_without_person(row: object) -> bool:

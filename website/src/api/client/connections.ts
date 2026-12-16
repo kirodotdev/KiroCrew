@@ -24,6 +24,9 @@ export interface ConnectionMintState {
    *  the backend could reduce the URL to a string the oauth_endpoints.json
    *  loader would accept (query, fragment, port and userinfo are never sent). */
   rejected_endpoint?: string
+  /** The loopback port a Kiro Crew sign-in could not bind. Present only beside
+   *  reason === 'crew_oauth_callback_port_busy'. */
+  port?: number
   /** Opaque id of the backend row, unique across gateway restarts as well as
    *  within one process. Reported so a row can be told apart from its
    *  successor for the same provider. */
@@ -101,6 +104,8 @@ export interface ConnectionStatus {
    *  files a failed check left on disk too. A tab that reloaded during the
    *  Connect reads it here, since its own wait for the mint is gone. */
   mintFailure?: string
+  /** The mint's `port`, beside `mintFailure` 'crew_oauth_callback_port_busy'. */
+  mintFailurePort?: number
   /** True while this provider's mint is `minting` or `waiting`, whatever `status`
    *  says: over grant files already on disk the row reads `connected` while it
    *  runs. Present only when true. */
