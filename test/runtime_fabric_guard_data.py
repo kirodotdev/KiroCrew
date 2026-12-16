@@ -183,7 +183,8 @@ OFF_LOAD_ALLOWED: frozenset[str] = frozenset(
 SWITCH_PROXIES: dict[str, str] = {
     "_fabric_on": "kiro_crew.crew_log.session_tree_projection_seed",
     # Returns kiro_crew.hooks_fabric on, None off: ``(gate := runtime_fabric_gate()) is
-    # not None`` folds to False (ruled 17:28 PST; its callers moved to hooks.py in round 20).
+    # not None`` folds to False. Its caller is edition_locks.runtime_fabric_tier, which
+    # the two path rows of hooks.GATE_TIERS call.
     "runtime_fabric_gate": "kiro_crew.edition_locks",
 }
 
@@ -788,11 +789,11 @@ SWITCH_COPIES: dict[str, frozenset[str]] = {
 OFF_PINNED: frozenset[tuple[str, str]] = frozenset(
     {
         # L5a, check item S4 (ruled: default-valued plumbing, inert off).
-        # L4: main's send_message body, moved verbatim into _send (its caller's row,
-        # _WorkflowSessionWorker.send_message, reads only the call).
+        # L4: _send holds main's send_message body after its provider check (its
+        # caller's row, _WorkflowSessionWorker.send_message, reads only the call).
         ("kiro_crew.workflows.agent_pool", "_WorkflowSessionWorker._send"),
-        # gate_tiers is main's file again (round 20); the seam moved to hooks.GATE_TIERS.
-        # Pinned so its two former seams stay main's functions.
+        # gate_tiers.py equals main's file and the tool-gate seam is hooks.GATE_TIERS;
+        # these two rows keep its two path tiers pinned as main's functions.
         ("kiro_crew.hook_runtime.gate_tiers", "_rule_sensitive_path"),
         ("kiro_crew.hook_runtime.gate_tiers", "_tier_param_paths"),
         ("kiro_crew.mcp_gateway.abort", "RuntimeAbortTarget.build"),
