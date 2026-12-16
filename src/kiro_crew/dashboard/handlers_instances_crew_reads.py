@@ -327,8 +327,9 @@ async def _authorize_crew_read(request: web.Request, operation: str) -> "web.Res
 
     # The feature flag comes first: default off, and an install that has not
     # turned it on resolves nothing for the caller and reaches no peer. Its own
-    # code, so the tool can tell "disabled here" from a refused identity.
-    if not KiroCrewConfig.load().instances.crew_reads_enabled:
+    # code, so the tool can tell "disabled here" from a refused identity. Loaded
+    # in a thread: a load stats the config files, which can block on a slow disk.
+    if not (await asyncio.to_thread(KiroCrewConfig.load)).instances.crew_reads_enabled:
         _audit_crew(request, operation, "denied", error=CREW_READS_DISABLED_CODE)
         return web.json_response(
             {

@@ -5975,9 +5975,10 @@ uses is Pillow, for the JPEG).
   listens there either, the refusal says the abstract socket belongs to another user
   (`x11_wire.X11ForeignSocket`, `linux_session.R_FOREIGN_SOCKET`), or why it was not
   used (`x11_wire.X11RefusedSocket`, `linux_session.R_REFUSED_SOCKET`). The path is
-  not checked: the root-owned sticky `/tmp/.X11-unix` keeps another user from
+  not checked here: the root-owned sticky `/tmp/.X11-unix` keeps another user from
   replacing a running display's socket, and a server another account runs, or one a
-  container's backend cannot read the namespace of, stays reachable there.
+  container's backend cannot read the namespace of, stays reachable there. A Flatpak
+  launch on an X11 session checks it before the app starts (**Launching** below).
   A display with a peer guard (`x11_wire.register_peer_guard`, which only the
   [private desktop](#private-desktop-linux-no-desktop-session) registers) is decided by
   its guard alone: each socket that connects for it goes to the guard before its
@@ -6399,7 +6400,23 @@ uses is Pillow, for the JPEG).
   app nor reported as "already running". After the window appears, the launch
   waits up to 5 s (`LAUNCH_TREE_WAIT_SECS`) for its accessibility frame, because
   a GTK 4 app maps its window before it publishes its tree; the result is the
-  same either way.
+  same either way. Flatpak hands its app the display's socket file in
+  `/tmp/.X11-unix`, not the abstract name every other X client reaches first, so a
+  Flatpak target on an X11 session (not Wayland, by `desktop_session.env_facts`) is
+  checked before `spawn_detached` starts it (`launch_linux._flatpak_display_refusal`):
+  when the abstract name answers and something listens at the file, that listener's
+  `SO_PEERCRED` pid and uid must be the abstract name's, or the launch refuses with
+  `ERR_FLATPAK_DISPLAY`. Each connect sends nothing and never waits. The file is asked
+  first, so with nothing listening there the abstract name is not connected to: an X
+  server with no other client resets when that connection closes. Both pids are the
+  kernel's record of each `listen()`, so another process's matches only if the number
+  was reused between the two; a pid the kernel does not give (a server outside this
+  pid namespace) and any other failed connect, such as to a listener whose queue is
+  full, refuse as one that cannot be identified. With no abstract name every client
+  reaches the file, and with nothing listening at the file the app reaches no one
+  through it, so both launches go ahead as before; a Wayland session is not checked.
+  The check covers a file that is not the X server's when the launch starts, not one
+  replaced between the check and Flatpak's start.
 - **The secure rule** (`atspi_tree.secure_verdict`). Role `PASSWORD_TEXT` is
   `password text`. `unproven text` is an unreadable role, or a text-bearing node
   (a text-input role, an editable combo box or spin button, or an editable role
@@ -8291,7 +8308,7 @@ runner's display.
 | `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled. Also which privileges the token holds |
 | `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn that asks for its window without activation; `installed_program_verdict`, the one owner of "is this a program file this account cannot change", shared with the allowed-apps identity check |
 | `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -g -a` (pinned absolute, launched without coming forward) with no document and no arguments |
-| `computer_use/launch_linux.py` | The Linux launch catalog, under either driver: root-owned system desktop entries only, the launched app's environment (`spawn_env`), the detached spawn, the program file and Flatpak id a running pid is named by, and whether a target runs in a Flatpak or Snap sandbox of its own (`runs_own_sandbox`) |
+| `computer_use/launch_linux.py` | The Linux launch catalog, under either driver: root-owned system desktop entries only, the launched app's environment (`spawn_env`), the detached spawn, the program file and Flatpak id a running pid is named by, whether a target runs in a Flatpak or Snap sandbox of its own (`runs_own_sandbox`), and the display check before a Flatpak launch on an X11 session (`_flatpak_display_refusal`) |
 | `computer_use/desktop_env.py` | The environment a launched desktop app may inherit (`desktop_env`): display, session bus, locale, accessibility switches and the GTK renderer, by an allowlist that never holds `NO_AT_BRIDGE` and copies a switch that can also turn the bridge off only with the value that keeps it on (`BRIDGE_ON_VALUES`) |
 | `computer_use/desktop_session.py` | The desktop session facts every driver shares: `SessionInfo` and its kinds, the five named capabilities a session claims (`capability_flags`), the Linux session's kind from the environment (`env_facts`), the macOS session through `session_macos`, the Windows session check over `windows_desktop`'s facts (`detect_windows`), and `detect`, which asks the driver in use for its Linux claim |
 | `computer_use/linux_driver.py` | `LinuxBackend`: the X11 and AT-SPI driver behind `driver: auto` and `native`. The import path and patch surface (a `_facade_mirror` facade over the five owners below) and the one class body, which binds the owners' members by name and keeps the session and AT-SPI client plumbing, the lane it picks by route, the X connection a raw-input verb must open (`_input_session`), `status`, `probe_permissions`, `snapshot`, `window_bounds` and `close` |

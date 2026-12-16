@@ -868,7 +868,7 @@ def _print_token_url(port: int) -> None:
     to ``gateway.log``, where a reader could redeem the link for a dashboard session.
     That run mints nothing and names ``kirocrew token`` instead.
     """
-    from kiro_crew.dashboard.urls import login_link_may_print
+    from kiro_crew.dashboard.urls import login_link_host, login_link_may_print
 
     if not login_link_may_print():
         print("\n🔑 Sign in: run kirocrew token for a sign-in link")
@@ -907,8 +907,10 @@ def _print_token_url(port: int) -> None:
                 # so the post-restart URL doesn't land the browser on a different
                 # origin and split the SPA's per-origin localStorage settings.
                 # (The /api/token/local call above stays localhost: it's a loopback
-                # API request, not a browser URL.)
-                host = resolve_dashboard_host(local_only=True)
+                # API request, not a browser URL.) While the gateway cannot hold
+                # the other loopback family, the link names the literal it holds
+                # (login_link_host).
+                host = login_link_host(resolve_dashboard_host(local_only=True), port)
                 print(f"\n🔑 http://{host}:{port}?token={token}")
                 origin = dashboard_origin(KiroCrewConfig.load().dashboard.url)
                 if origin and "localhost" not in origin:

@@ -453,9 +453,7 @@ class TestResolveSystemTts:
             patch("kiro_crew.voice_reply.IS_MACOS", False),
             patch("kiro_crew.voice_reply.IS_WINDOWS", True),
             patch("kiro_crew.voice_reply.trusted_system_bin", return_value=ps) as probe,
-            patch(
-                "kiro_crew.voice_reply._powershell_full_language", return_value=True, create=True
-            ) as mode,
+            patch("kiro_crew.powershell_language_mode.full_language", return_value=True) as mode,
         ):
             assert resolve_system_tts() == (SYSTEM_ENGINE_SAPI, ps)
         probe.assert_called_once_with("powershell")

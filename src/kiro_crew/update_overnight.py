@@ -491,11 +491,14 @@ def _desktop_installs() -> bool:
     overridden one needs the host's own ``kirocrew update``), where the policy
     allows unattended applies and the install's own checks pass
     (``local_checks``: an all-users install under an account that is not an
-    administrator, for one, could never install it). Its next start verifies the
-    signed installer and runs it silently (``update_boot_apply``), the path a
-    person's restart takes.
+    administrator, for one, could never install it), and where the Windows
+    PowerShell the next start's signature check runs is found and runs in
+    FullLanguage (``powershell_language_mode.full_language``). Its next start
+    verifies the signed installer and runs it silently (``update_boot_apply``),
+    the path a person's restart takes.
     """
     import kiro_crew
+    from kiro_crew import powershell_language_mode
     from kiro_crew.platform import desktop_installer_update as desktop
     from kiro_crew.platform.update_governance import unattended_apply_allowed
     from kiro_crew.update_boot_apply import _headless_desktop
@@ -504,8 +507,12 @@ def _desktop_installs() -> bool:
         return False
     try:
         desktop.local_checks(kiro_crew.__version__)
+        powershell = desktop._powershell()
     except desktop.DesktopUpdateError as exc:
         logger.debug("overnight update: this desktop install cannot update unattended: %s", exc)
+        return False
+    if not powershell_language_mode.full_language(powershell):
+        logger.debug("overnight update: Windows PowerShell does not run in FullLanguage here")
         return False
     return True
 

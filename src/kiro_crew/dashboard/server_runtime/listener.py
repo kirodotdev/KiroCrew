@@ -39,6 +39,7 @@ if TYPE_CHECKING:
         reclaim_stale_gateway_port,
         register_agent_site_cleanup,
         release_site,
+        run_marker,
         start_agent_site,
         subprocess_executor,
     )
@@ -467,6 +468,15 @@ async def _start_secondary_loopback_site(
     send its secret, and falls through to the token prompt. That is one explicit
     sign-in, and it is the same cost a single-family gateway already pays.
 
+    A login link sends a credential to the name too, and it is the one sender
+    that cannot read the sidecars first. So when this gateway does not end up
+    holding the address -- the bind fails for any reason but this host lacking
+    the family, or the bound site cannot start -- it records the literal it does
+    hold (``run_marker.write_login_host``), every login link names that literal
+    instead of ``localhost`` (``urls.login_link_host``), and the failure is a
+    WARNING. A family the host does not have reaches nobody, so its links stay
+    ``localhost``.
+
     Deliberately NOT using the reclaim/retry ladder that guards the primary bind.
     A process already holding the other family's socket is precisely the threat
     this exists to exclude; reclaiming it would terminate a stranger's listener,
@@ -491,6 +501,9 @@ async def _start_secondary_loopback_site(
     :func:`_arm_secondary_listener_guard`.
     """
     secondary = SECONDARY_LOOPBACK_FOR.get(primary_host)
+    # A record a crashed generation left must not outlive it; only an outcome below
+    # that leaves the other family unheld writes one.
+    await asyncio.to_thread(run_marker.write_login_host, port, "")
     if secondary is None:
         return None
     try:
@@ -498,13 +511,28 @@ async def _start_secondary_loopback_site(
         # and bind are blocking syscalls (no-blocking-call-on-event-loop).
         sock = await asyncio.to_thread(_bind_once, secondary, port)
     except OSError as exc:
-        logger.info(
-            "second loopback listener on [%s]:%d unavailable (%s); clients dialling a "
-            "name that resolves there will sign in explicitly",
+        if isinstance(exc, socket.gaierror) or exc.errno in (
+            errno.EADDRNOTAVAIL,
+            errno.EAFNOSUPPORT,
+        ):
+            logger.info(
+                "second loopback listener on [%s]:%d unavailable (%s); clients dialling a "
+                "name that resolves there will sign in explicitly",
+                secondary,
+                port,
+                exc,
+            )
+            return None
+        held = "127.0.0.1" if secondary == "::1" else "::1"
+        logger.warning(
+            "second loopback listener on [%s]:%d unavailable (%s), so login links name %s "
+            "instead of localhost",
             secondary,
             port,
             exc,
+            held,
         )
+        await asyncio.to_thread(run_marker.write_login_host, port, held)
         return None
     try:
         site = web.SockSite(runner, sock, **agent_ipc.fabric_backlog())
@@ -512,13 +540,18 @@ async def _start_secondary_loopback_site(
     except Exception as exc:
         with contextlib.suppress(OSError):
             sock.close()
-        logger.info(
+        # The address exists and this gateway does not hold it: the same outcome as
+        # a refused bind.
+        held = "127.0.0.1" if secondary == "::1" else "::1"
+        logger.warning(
             "second loopback listener on [%s]:%d could not start (%s); the primary "
-            "listener is unaffected",
+            "listener is unaffected, and login links name %s instead of localhost",
             secondary,
             port,
             exc,
+            held,
         )
+        await asyncio.to_thread(run_marker.write_login_host, port, held)
         return None
     logger.info("dashboard also listening on [%s]:%d", secondary, port)
     return SecondaryLoopback(secondary, site)
