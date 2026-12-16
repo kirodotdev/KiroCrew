@@ -1608,10 +1608,14 @@ all matter more to the operator than a pointer -- and those flags reach the stac
 - **No unverified remote scripts in bootstrap.** Node.js comes from the AL2023
   `dnf` repo when that meets the `NODE_MIN` floor (22.12.0, the build's
   compatibility floor). Otherwise the bootstrap installs a pinned official
-  nodejs.org tarball (`NODE_V`, currently v22.23.5) over pinned TLS and checks
+  nodejs.org tarball (`NODE_V`, currently v22.24.0) over pinned TLS and checks
   its per-arch SHA-256 before extracting it as root. `NODE_V` tracks the newest
   security release of the 22.x line, because host vulnerability scanners flag
-  an older patch release (for example v22.12.0) as an outdated Node.js. kiro-cli is the musl zip of the
+  an older patch release (for example v22.12.0) as an outdated Node.js. The
+  weekly `.github/workflows/kas-node-watch.yml` keeps one issue open while
+  nodejs.org lists a newer 22.x release than `NODE_V`; a person moves the pin
+  and both sums, after the release's `SHASUMS256.txt.asc` verifies against the
+  Node release keys. kiro-cli is the musl zip of the
   `packaging/kiro-cli-version` release, fetched from `prod.download.cli.kiro.dev`
   over `--proto '=https' --tlsv1.2` and checked against its
   `packaging/kiro-cli-sha256` SHA-256 before it is unzipped; the binary presence

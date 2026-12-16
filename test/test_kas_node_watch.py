@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -24,6 +25,7 @@ from skill_script_helpers import load_skill_script
 
 from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
 from kiro_crew.agent_sdk.backends import BASELINE_SELECTABLE_BACKENDS
+from kiro_crew.cloud import ec2
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -187,6 +189,36 @@ def test_the_real_pin_file_parses_to_its_bundled_node(tmp_path: Path) -> None:
     assert body.exists()
 
 
+@pytest.mark.parametrize(
+    ("listed", "title"),
+    [
+        (
+            ["v24.12.0", "v22.25.0", "v22.24.0"],
+            "Run on AWS bootstrap pins Node 22.24.0; Node 22.25.0 is out",
+        ),
+        (["v24.12.0", "v22.24.0", "v22.23.5"], ""),
+    ],
+    ids=["behind", "current"],
+)
+def test_the_ec2_bootstrap_node_row_files_one_issue_while_its_pin_is_behind(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], listed: list[str], title: str
+) -> None:
+    template = tmp_path / _WATCH._EC2
+    template.parent.mkdir(parents=True)
+    template.write_text("      if ! node_floor_ok; then\n        NODE_V=v22.24.0\n", "utf-8")
+
+    code, out, err, body, _ = _run(tmp_path, capsys, [_release(v) for v in listed], row="ec2-node")
+
+    assert code == 0, err
+    assert out == (title and title + "\n")
+    assert body.exists() == bool(title)
+    if title:
+        text = body.read_text(encoding="utf-8")
+        assert "Node 22.25.0 as the newest 22.x release" in text and "24.12.0" not in text
+        assert f"`NODE_V` in `{_WATCH._EC2}`" in text and "`SHASUMS256.txt.asc`" in text
+        assert "`test/test_cloud_ec2.py`" in text and "`docs/system-specs/modules/cloud.md`" in text
+
+
 def test_a_harness_behind_files_one_issue_named_for_its_pin(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -326,6 +358,9 @@ def _product_pin(pin_file: str, pin_key: str) -> str:
     """The pin as the product, the lane or the build reads it."""
     if pin_file.endswith(".json"):
         return pinned_version(pin_key)
+    if pin_file.endswith(".yaml"):  # the bootstrap's shell assigns it on one line
+        (value,) = re.findall(rf"^ *{pin_key}=v(\S+)$", ec2.load_template(), re.MULTILINE)
+        return value
     if not pin_key:
         return "".join((_REPO_ROOT / pin_file).read_text(encoding="utf-8").split())
     module = pin_file.removeprefix("src/").removesuffix(".py").replace("/", ".")
@@ -443,7 +478,7 @@ def test_an_unread_list_of_issues_or_open_pull_requests_is_an_error_not_no_bump(
 
 def test_every_row_is_either_bumped_by_itself_or_left_out_by_name() -> None:
     # A new row has to choose: its recordings re-take with no sign-in, or it is listed here.
-    left_out = {"node", "copilot", "mimocode", "antigravity", "kiro-cli"}
+    left_out = {"node", "ec2-node", "copilot", "mimocode", "antigravity", "kiro-cli"}
 
     assert set(_WATCH.AUTO) | left_out == set(_WATCH.ROWS)
     assert not set(_WATCH.AUTO) & left_out
