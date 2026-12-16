@@ -159,6 +159,7 @@ from kiro_crew.snapshot import (
     _merge_notifications,
     _refuse_corrupt_source_databases,
     _staging_is_pinned,
+    _windows_cannot_write,
     adopt_archive_crons_name,
     host_local_installable,
 )
