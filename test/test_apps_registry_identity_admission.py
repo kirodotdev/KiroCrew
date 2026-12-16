@@ -19,7 +19,7 @@ from apps_registry_helpers import _catalog_absent  # noqa: F401 - fixture
 from apps_registry_helpers import _explicit_registry_execution_admission  # noqa: F401 - fixture
 from apps_registry_helpers import _install_script_runs_on_this_host  # noqa: F401 - fixture
 from apps_registry_helpers import unsandboxed_spawn  # noqa: F401 - fixture
-from apps_registry_helpers import _identity_harness, git_words
+from apps_registry_helpers import CommunicatedProc, _identity_harness, git_words
 
 from kiro_crew import platform_compat
 from kiro_crew.apps import registry
@@ -551,7 +551,7 @@ async def test_reused_checkout_update_reclones_without_repointing_origin(monkeyp
 
     spawned: list[list[str]] = []
 
-    class _Proc:
+    class _Proc(CommunicatedProc):
         returncode = 0
         pid = 4242
 
@@ -669,7 +669,7 @@ async def test_failed_reclone_aborts_and_restores_the_old_checkout(monkeypatch, 
 
     monkeypatch.setattr(registry, "_read_clone_branch", lambda clone_dir: "main")
 
-    class _Proc:
+    class _Proc(CommunicatedProc):
         pid = 4242
 
         def __init__(self, rc):

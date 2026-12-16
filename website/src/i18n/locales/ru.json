@@ -11463,6 +11463,9 @@
         "events_count_many": "{{n}} событий",
         "events_count_other": "{{n}} события"
       },
+      "unreadMark": {
+        "unread": "Не прочитано"
+      },
       "pins": {
         "pinned_messages": "Закреплённые сообщения",
         "loading": "Загрузка…",

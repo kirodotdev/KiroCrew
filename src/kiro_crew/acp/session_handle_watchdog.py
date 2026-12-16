@@ -341,7 +341,7 @@ def parked_for_secs(self: AcpSessionHandle) -> float:
         return 0.0
     # Clamped: a monotonic clock cannot go backwards, but a negative duration
     # leaking into a caller's threshold comparison would read as "not parked".
-    return max(0.0, time.monotonic() - since)
+    return max(0.0, platform_compat.awake_now() - since)
 
 
 def first_event_wait_secs(self: AcpSessionHandle) -> float:
@@ -357,7 +357,7 @@ def first_event_wait_secs(self: AcpSessionHandle) -> float:
     since = getattr(self, "_first_event_due_since", None)
     if since is None:
         return 0.0
-    return max(0.0, time.monotonic() - since)
+    return max(0.0, platform_compat.awake_now() - since)
 
 
 def _end_human_wait(self: AcpSessionHandle) -> None:
@@ -377,7 +377,7 @@ def _end_human_wait(self: AcpSessionHandle) -> None:
     """
     self._awaiting_permission = False
     if self._parked_since is not None:
-        now = time.monotonic()
+        now = platform_compat.awake_now()
         self._parked_total += max(0.0, now - self._parked_since)
         self._parked_since = now
 
@@ -391,11 +391,11 @@ def note_keepalive(self: AcpSessionHandle) -> None:
     deliberately ignore it (a co-tenant's traffic must not defer this
     session's stall), so the touch is stamped here, where the clocks read it.
     """
-    now = time.monotonic()
+    # On the idle clocks' own clock, which a host sleep does not advance, as the
+    # park baseline beside it is.
+    now = platform_compat.awake_now()
     since = self._parked_since
-    # On the idle clocks' own clock, which a host sleep does not advance; the
-    # park baseline beside it is a duration on the park's ``time.monotonic()``.
-    self._keepalive_ts = platform_compat.awake_now()
+    self._keepalive_ts = now
     # The park baseline at the touch, including a park still in progress:
     # a touch can land while the consumer holds an event, and
     # `_parked_total` banks a park only when it ends.

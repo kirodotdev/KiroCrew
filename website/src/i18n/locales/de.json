@@ -10975,6 +10975,9 @@
         "events_count_one": "{{n}} Ereignis",
         "events_count_other": "{{n}} Ereignisse"
       },
+      "unreadMark": {
+        "unread": "Ungelesen"
+      },
       "pins": {
         "pinned_messages": "Angeheftete Nachrichten",
         "loading": "Wird geladen…",

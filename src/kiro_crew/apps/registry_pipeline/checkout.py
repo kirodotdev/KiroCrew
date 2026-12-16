@@ -52,6 +52,7 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _same_git_url_text,
     _strip_git_target_userinfo,
 )
+from kiro_crew.apps.registry_pipeline.process_wait import _communicate_while_progressing
 from kiro_crew.apps.registry_pipeline.recovery import (
     _app_sources_dir,
     _move_checkout_aside,
@@ -260,39 +261,6 @@ async def _mkdtemp_settled(prefix: str) -> str:
         # A failed mkdtemp made no dir; the cancel is what propagates either way.
         if not worker.cancelled() and worker.exception() is None:
             await _rmtree_force_settled(worker.result())
-        raise
-
-
-async def _communicate_with_timeout(
-    proc: asyncio.subprocess.Process,
-    timeout: float,
-) -> tuple[bytes, bytes]:
-    """Communicate with a subprocess, killing its whole process tree on timeout.
-
-    A timed-out ``git clone`` or ``/bin/sh -c <probe>`` can have descendants
-    (SSH, a version-probe binary, ...). Killing only the immediate child with
-    ``proc.kill()`` re-parents those grandchildren, so repeated timeouts leak
-    processes. We instead signal the child's entire process group via
-    ``platform_compat.kill_process_tree_async`` (killpg on POSIX, ``taskkill
-    /T`` on Windows) and then reap the direct child. Callers MUST spawn the
-    child with ``start_new_session`` (POSIX) / ``CREATE_NEW_PROCESS_GROUP``
-    (Windows) so the group signal targets the child's own group and not the
-    gateway's — every registry caller does. If the group kill fails
-    (e.g. the child already exited, or it was never made a group leader) we
-    fall back to a pid-scoped ``proc.kill()`` so the child is never left
-    un-reaped. The reap itself goes through the shared
-    ``platform_compat.kill_and_reap``, which drains the pipes via
-    ``communicate()`` under a bound so a killed child blocked writing into a
-    full pipe cannot hang the caller.
-
-    A cancelled wait abandons the child exactly as a timeout does, and the
-    child leads its own session, so nothing else stops it: the cancel arm
-    kills and reaps the tree too before re-raising.
-    """
-    try:
-        return await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except (asyncio.TimeoutError, asyncio.CancelledError):
-        await platform_compat.kill_and_reap(proc)
         raise
 
 
@@ -767,6 +735,7 @@ async def _git_fetch_ref(
     forward_ssh_auth_sock: bool = False,
     index_originated: bool = True,
     gh_path: str = "",
+    wait_on_progress: bool = False,
 ) -> dict[str, Any] | None:
     """Materialise *dest* from one remote ref. Returns None on success.
 
@@ -822,6 +791,13 @@ async def _git_fetch_ref(
     step, not only the network one, runs the git :func:`_resolve_gh_git` validated,
     and none runs without it. It never combines with embedded credentials or an
     index-originated fetch.
+
+    *wait_on_progress* runs the network step with ``--progress`` and keeps it going
+    while git reports progress (:func:`_communicate_while_progressing`) instead of
+    stopping it ``_CLONE_TIMEOUT`` after it started. It also keeps the fetched pack,
+    as a clone does: git unpacks a pack of under 100 objects instead, and reports
+    nothing until a whole object is in. :func:`_git_clone_or_pull`, which fills an
+    app's checkout, sets it; every other caller keeps the fixed wait.
     """
     transport_target = credential_target or git_url
     if _git_target_is_unsupported(transport_target):
@@ -973,7 +949,10 @@ async def _git_fetch_ref(
                 env=process_env,
             )
             try:
-                out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                if network and wait_on_progress:
+                    out = await _communicate_while_progressing(proc, timeout)
+                else:
+                    out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             except asyncio.TimeoutError:
                 await _kill_process_group(proc)
                 return 124, "timed out"
@@ -1072,9 +1051,11 @@ async def _git_fetch_ref(
                 [
                     "git",
                     *hardening,
+                    *(["-c", "fetch.unpackLimit=1"] if wait_on_progress else []),
                     "fetch",
                     "--no-auto-maintenance",
                     "--no-tags",
+                    *(["--progress"] if wait_on_progress else []),
                     "--depth",
                     "1",
                     git_url,
@@ -1229,11 +1210,12 @@ async def _git_fetch_commit(
     forward_ssh_auth_sock: bool = False,
     index_originated: bool = True,
     gh_path: str = "",
+    wait_on_progress: bool = False,
 ) -> dict[str, Any] | None:
     """Materialise *dest* at exactly *commit*. Returns None on success.
 
-    *index_originated* and *gh_path* are forwarded to :func:`_git_fetch_ref`; see
-    there.
+    *index_originated*, *gh_path* and *wait_on_progress* are forwarded to
+    :func:`_git_fetch_ref`; see there.
     """
     return await _git_fetch_ref(
         git_url,
@@ -1246,6 +1228,7 @@ async def _git_fetch_commit(
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         index_originated=index_originated,
         gh_path=gh_path,
+        wait_on_progress=wait_on_progress,
     )
 
 
@@ -1262,6 +1245,7 @@ async def _git_fetch_branch(
     forward_ssh_auth_sock: bool = False,
     index_originated: bool = True,
     gh_path: str = "",
+    wait_on_progress: bool = False,
 ) -> dict[str, Any] | None:
     """Fetch and check out *branch* without exposing credentials to checkout.
 
@@ -1269,7 +1253,8 @@ async def _git_fetch_branch(
     is for the pre-install store-art prewarm only and stays off for installs.
     *forward_ssh_auth_sock* is forwarded the same way and reaches the network step
     only; a caller sets it when the owner designated *git_url*. *index_originated*
-    is forwarded too; an owner-designated caller passes ``False``.
+    is forwarded too; an owner-designated caller passes ``False``. So is
+    *wait_on_progress*.
     """
     return await _git_fetch_ref(
         git_url,
@@ -1284,6 +1269,7 @@ async def _git_fetch_branch(
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         index_originated=index_originated,
         gh_path=gh_path,
+        wait_on_progress=wait_on_progress,
     )
 
 
@@ -1668,6 +1654,7 @@ async def _git_clone_or_pull(
                 forward_ssh_auth_sock=forward_sock,
                 index_originated=index_originated,
                 gh_path=gh_path,
+                wait_on_progress=True,
             )
             if result is not None:
                 return result
@@ -1685,6 +1672,7 @@ async def _git_clone_or_pull(
                 sandbox_mode=sandbox_mode,
                 index_originated=index_originated,
                 gh_path=gh_path,
+                wait_on_progress=True,
             )
             if result is not None:
                 return result
@@ -1709,6 +1697,7 @@ async def _git_clone_or_pull(
             *_HOOKS_NEUTRALIZER_ARGV,
             "clone",
             "--no-checkout",
+            "--progress",
             "--depth",
             "1",
             "--branch",
@@ -1771,7 +1760,7 @@ async def _git_clone_or_pull(
                 env=transport_env,
             )
             try:
-                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=_CLONE_TIMEOUT)
+                stdout = await _communicate_while_progressing(proc, _CLONE_TIMEOUT)
                 clone_output = _loggable_git_transport_output(
                     stdout.decode(errors="replace").strip(),
                     credentialed=credentialed_transport,
@@ -1780,7 +1769,11 @@ async def _git_clone_or_pull(
             except asyncio.TimeoutError:
                 await _kill_process_group(proc)
                 await _rmtree_force_settled(dest)
-                return {"ok": False, "name": dest.name, "error": "git clone timed out"}
+                return {
+                    "ok": False,
+                    "name": dest.name,
+                    "error": _with_network_hint("git clone failed", "timed out"),
+                }
             except asyncio.CancelledError:
                 await _kill_process_group(proc)
                 await _rmtree_force_settled(dest)

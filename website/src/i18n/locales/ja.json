@@ -10731,6 +10731,9 @@
         "could_not_load_snapshot": "スナップショットを読み込めませんでした:",
         "events_count_other": "{{n}} 件のイベント"
       },
+      "unreadMark": {
+        "unread": "未読"
+      },
       "pins": {
         "pinned_messages": "ピン留めされたメッセージ",
         "loading": "読み込み中…",

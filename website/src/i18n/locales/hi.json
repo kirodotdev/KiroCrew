@@ -10975,6 +10975,9 @@
         "events_count_one": "{{n}} इवेंट",
         "events_count_other": "{{n}} इवेंट"
       },
+      "unreadMark": {
+        "unread": "अपठित"
+      },
       "pins": {
         "pinned_messages": "पिन किए गए संदेश",
         "loading": "लोड हो रहा है…",

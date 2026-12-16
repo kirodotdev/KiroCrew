@@ -10731,6 +10731,9 @@
         "could_not_load_snapshot": "스냅샷을 불러올 수 없습니다:",
         "events_count_other": "이벤트 {{n}}개"
       },
+      "unreadMark": {
+        "unread": "읽지 않음"
+      },
       "pins": {
         "pinned_messages": "Pinned messages",
         "loading": "Loading pins…",

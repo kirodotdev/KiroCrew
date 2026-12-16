@@ -43,6 +43,7 @@ import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import (
     batch_guard,
     kas_approve_for_me,
@@ -1161,7 +1162,7 @@ async def _run_turn(
                         _method, _params, before_write=prompt_gate
                     )
                 self._prompt_written = True
-                self._first_event_due_since = time.monotonic()
+                self._first_event_due_since = platform_compat.awake_now()
                 # getattr: a handle built with ``__new__`` has no count of its own yet.
                 self.prompts_written = getattr(self, "prompts_written", 0) + 1
             else:
@@ -1324,7 +1325,7 @@ async def _run_turn(
                 # charge a consumer-side await to the runtime. Measured at this
                 # single choke point because `_dispatch_events` yields from 15
                 # places and every one of them funnels through this `async for`.
-                self._parked_since = time.monotonic()
+                self._parked_since = platform_compat.awake_now()
                 if event.kind == EVENT_COMPLETE:
                     if not _yielded_terminal:
                         record_turn_ended(
@@ -1371,7 +1372,7 @@ async def _run_turn(
                     # a turn boundary (line ~517) may reset _parked_since before
                     # a lingering generator's finally fires on GC.
                     if self._parked_since is not None:
-                        self._parked_total += time.monotonic() - self._parked_since
+                        self._parked_total += platform_compat.awake_now() - self._parked_since
                         self._parked_since = None
             if _failure is not None:
                 await _dispatch.aclose()
