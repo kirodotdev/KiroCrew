@@ -1884,7 +1884,7 @@ peers is explicitly out of scope (it would break warm-pool and cron callers).
 TCP requests never engage the branch — browser cookies, Windows, and remote
 `local_only=False` deployments are untouched.
 
-**TCP declarations are logged, not judged.** On an internal-secret grant over
+**TCP declarations are logged, not judged, except on the ledger routes.** On an internal-secret grant over
 TCP loopback (not the Unix socket, not the agent socket), a non-blank
 `X-Session-Key` other than `dashboard:ui` is checked with
 `member_memory_auth.session_key_is_attested`. When nothing attests it, token auth
@@ -1910,6 +1910,18 @@ a later change, once the log shows which callers it would refuse
 `config.live.current`, so before the config watcher is primed at boot the on-disk
 value applies, not the default; only a config that cannot be read at all yields
 `"log"`.
+
+Two route families judge the declaration per route, in either mode. Token auth
+keeps the verdict on the request (`request["unattested_session_key"]`, true exactly
+for the requests the would-refuse WARNING counts), and the session ledger
+(`session_ledger._resolve_ledger_key`) and the work ledger
+(`work_ledger_caller._refuse_unattested`, from `_caller_key` and, on the record and
+report writes, before `session_control_replay.once`) refuse a marked request with
+403 `session_unattested` before session recognition, writing one `denied` SEL row
+(`resources="unattested_session_block"`). That is what makes their documented rule,
+that a session reads and writes only its own ledger, hold for a TCP caller. The
+switch is unchanged: its default, its values and what it does on every other route
+(`test_ledger_routes_session_attestation.py`).
 
 Client side, `loopback_http.loopback_urlopen` accepts a `unix_socket_path`
 and `mcp_core` prefers the socket for every `_API` request when the file
