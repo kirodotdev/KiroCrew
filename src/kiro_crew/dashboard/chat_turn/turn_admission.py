@@ -1165,6 +1165,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             # The eager spawn skips an app-bound slot, so this turn started the
             # app agent's MCP servers; its prompt waits (bounded) for them.
             await wait_for_declared_mcp(client, APP_CHAT_MCP_WAIT_SECS, run="App chat turn")
+            turn_timing.lap("prompt", "wait_for_declared_mcp")
         _fallback = await _fallback_turn_project(
             _turn_project,
             getattr(client, "cwd", None),
