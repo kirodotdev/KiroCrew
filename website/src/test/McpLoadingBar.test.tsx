@@ -9,6 +9,13 @@ import { mcpSessionLoading } from '../lib/mcpSessionReport'
 import type { ChatSlot, McpSessionReport } from '../types'
 import { i18next } from '../i18n/all'
 
+// The system "reduce motion" setting, as Framer Motion reads it.
+const motionPref = vi.hoisted(() => ({ reduced: false }))
+vi.mock('framer-motion', async orig => ({
+  ...(await orig<typeof import('framer-motion')>()),
+  useReducedMotion: () => motionPref.reduced,
+}))
+
 const report = (over: Partial<McpSessionReport> = {}): McpSessionReport => ({
   configured: [],
   ready: [],
@@ -249,13 +256,27 @@ describe('McpLoadingBar: the list', () => {
 })
 
 describe('McpLoadingBar: motion and announcements', () => {
-  it('leaves without motion when motion is reduced', () => {
+  it('shrinks away when its wait is over', () => {
     vi.useFakeTimers()
     const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+    expect(screen.getByTestId('mcp-loading-motion').dataset.leaving).toBe('false')
     update(report({ ready: ['a', 'b'], states: {} }))
-    const glass = screen.getByTestId('mcp-loading-bar').parentElement!
-    expect(glass.className).toContain('animate-pill-leave')
-    expect(glass.className).toContain('motion-reduce:animate-none')
+    expect(screen.getByTestId('mcp-loading-motion').dataset.leaving).toBe('true')
+  })
+
+  it('leaves without motion when motion is reduced', () => {
+    vi.useFakeTimers()
+    motionPref.reduced = true
+    try {
+      const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+      update(report({ ready: ['a', 'b'], states: {} }))
+      expect(finishing()).toBe('true')
+      expect(screen.getByTestId('mcp-loading-motion').dataset.leaving).toBe('false')
+      act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
+      expect(pill()).toBeNull()
+    } finally {
+      motionPref.reduced = false
+    }
   })
 
   it('keeps the count out of every live region, so each connect is not read out', () => {

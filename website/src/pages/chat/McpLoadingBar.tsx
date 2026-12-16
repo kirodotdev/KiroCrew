@@ -1,4 +1,5 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { motion, useReducedMotion } from 'framer-motion'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useAppSelector } from '../../store'
 import { slotRowByKey } from '../../store/slotIndex'
@@ -12,8 +13,10 @@ import { mcpSessionLoading } from '../../lib/mcpSessionReport'
 import { SESSION_DOT_CLASS } from './McpToolsPanel'
 
 /** How long a finished ring stays full before it is gone: long enough to see
- *  the last segment light, as `animate-pill-leave`'s delay plus its length. */
+ *  the last segment light, then the leave (LEAVE_DELAY_S + LEAVE_S). */
 export const MCP_RING_FINISH_MS = 700
+const LEAVE_DELAY_S = 0.45
+const LEAVE_S = 0.25
 
 const RING_SIZE = 16
 const RING_R = 6
@@ -113,6 +116,8 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
   }, [loading, slot, total, report, ready.length])
 
   const finishing = !loading && finished !== null && finished.slot === slot
+  // Reduced motion: no shrink and no fade; the full ring shows, then is gone.
+  const still = useReducedMotion() === true
   if (!slot || (!loading && !finishing)) return null
 
   const readyCount = finishing ? finished.total : ready.length
@@ -123,11 +128,18 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
   return (
     // `relative z-[2]` clears the transcript's bottom mask, as the task pill does.
     <div className="px-4 mx-auto w-full relative z-[2]" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+      <motion.div
+        data-testid="mcp-loading-motion"
+        data-leaving={finishing && !still ? 'true' : 'false'}
+        className={`origin-left ${expanded ? '' : 'inline-flex max-w-full'}`}
+        animate={finishing && !still ? { opacity: 0, scale: 0.92 } : { opacity: 1, scale: 1 }}
+        transition={finishing && !still ? { delay: LEAVE_DELAY_S, duration: LEAVE_S, ease: 'easeIn' } : { duration: 0 }}
+      >
       <Glass
         variant="chip"
         thickness="thick"
         radius={expanded ? 8 : 16}
-        className={`mb-1 ${finishing ? 'animate-pill-leave motion-reduce:animate-none' : 'animate-slide-up'} ${expanded ? '' : 'inline-flex max-w-full'}`}
+        className={`mb-1 ${finishing ? '' : 'animate-slide-up'} ${expanded ? '' : 'inline-flex max-w-full'}`}
       >
         <div className="min-w-0 overflow-hidden rounded-[inherit]" data-testid="mcp-loading-bar" data-finishing={finishing ? 'true' : 'false'}>
           <button
@@ -176,6 +188,7 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
           )}
         </div>
       </Glass>
+      </motion.div>
     </div>
   )
 })
