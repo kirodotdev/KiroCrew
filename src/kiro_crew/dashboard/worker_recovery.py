@@ -49,6 +49,7 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 from kiro_crew import session_ledger, work_ledger
+from kiro_crew.dashboard.chat_utils_injected_rows import SESSION_START_FAILED_KIND
 from kiro_crew.remote_dispatch_mailbox import bound_mailbox, is_mailbox
 
 logger = logging.getLogger(__name__)
@@ -933,6 +934,19 @@ def _last_error_text(slot: Any) -> str:
     return ""
 
 
+def _ended_on_kinded_card(slot: Any) -> bool:
+    """Whether the turn's error card names a kind a re-send repeats (a usage limit, ...).
+
+    A start that failed on a live client is retried as before."""
+    for row in reversed(getattr(slot, "messages", None) or []):
+        if row.get("role") == "error":
+            kind = (row.get("meta") or {}).get("kind")
+            return bool(kind) and kind != SESSION_START_FAILED_KIND
+        if row.get("role") in ("user", "assistant"):
+            break
+    return False
+
+
 def takes_dead_turn(turn: Any, note: str) -> bool:
     """Whether a bound worker's dead turn is this module's to carry on (no bell).
 
@@ -961,6 +975,8 @@ def takes_dead_turn(turn: Any, note: str) -> bool:
             return False
         rec.starts_taken.discard(name)
         return True
+    if reason == "error" and _ended_on_kinded_card(turn.slot):
+        return False  # a re-send is refused again: the bell, as on main
     try:
         task = asyncio.get_running_loop().create_task(
             recovery(turn.state).on_dead_turn(turn, reason, _last_error_text(turn.slot), note)
