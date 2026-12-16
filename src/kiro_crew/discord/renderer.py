@@ -1216,7 +1216,7 @@ class DiscordRenderer(Renderer):
         #   * NOT from ``on_done`` -- finalize seals with its own markers/footer;
         #   * NOT while a table is mid-stream (``_table_pending``) -- that would
         #     sever the table and strand header-less continuation rows, the same
-        #     state ``_stream_live``/``_rotate`` refuse;
+        #     state ``_stream_live`` refuses and ``on_text_chunk`` skips length rotation for;
         #   * NOT when the segment carries a protected local-image ref -- the seal
         #     with ``extract_uploads=False`` would ship the raw absolute path and
         #     lose the upload, the hold every other landing path applies.

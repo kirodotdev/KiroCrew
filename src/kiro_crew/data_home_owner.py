@@ -16,7 +16,9 @@ far from the cause. Two helpers cover it:
 POSIX only. Windows has no root run of this shape, and its ACLs are reported
 elsewhere, so both helpers answer "nothing wrong" there. ``kirocrew doctor``
 asks :func:`unopenable_entries` there instead, which tries to open the same
-entries, so its owner row does not pass without a check.
+entries, so its owner row does not pass without a check. On Windows the gateway
+start asks :func:`foreign_owner_refusal` whether the home folder itself is
+another account's.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from kiro_crew.platform_compat import IS_POSIX
+from kiro_crew.platform_compat import IS_POSIX, IS_WINDOWS
 
 logger = logging.getLogger(__name__)
 
@@ -233,4 +235,54 @@ def root_run_refusal(home: Path, command: str | None, argv: list[str]) -> str:
     return (
         f"Kiro Crew is running as root, but {home} belongs to {_account_name(owner)}. "
         f"Run it without sudo: {again}"
+    )
+
+
+#: ``Everyone``. Windows answers a security query on a volume with no access control
+#: (FAT, exFAT) with this owner and no DACL; on NTFS a standard account cannot make it
+#: a folder's owner.
+_WORLD_SID = "S-1-1-0"
+
+
+def foreign_owner_refusal(home: Path) -> str:
+    """The sentence that stops a Windows gateway on a data home another account owns, or ``""``.
+
+    The owner-only lock grants whoever owns the folder full control, so a relocated
+    home another account created stays in that account's hands. Judges only a folder
+    that is not the default ``~/.kiro/crew`` and sits on a local volume, and refuses it
+    when its owner is neither this account nor the local Administrators group (a folder
+    an elevated session of this account made), the trust rule the relocated scratch
+    root uses, or when this account cannot read its owner at all. A FAT/exFAT volume,
+    which reports the owner Everyone and no access list, and a network share, where
+    the owner names the file server's account, start as before.
+    """
+    if not IS_WINDOWS:
+        return ""
+    from kiro_crew import platform_compat, windows_acl
+    from kiro_crew.config.paths import CONFIG_DIR_LEAF, KIRO_BASE_DIR_NAME
+
+    if home.resolve() == (Path.home() / KIRO_BASE_DIR_NAME / CONFIG_DIR_LEAF).resolve():
+        return ""
+    if not windows_acl.volume_is_local(home):
+        return ""
+    remedy = (
+        "Move your data to a new folder your own account created, copying only files "
+        "you trust, then start again."
+    )
+    try:
+        security = windows_acl.describe(home)
+    except windows_acl.AclUnavailable:
+        return (
+            f"Kiro Crew will not start on {home}: this account can't read who owns the "
+            f"folder. {remedy}"
+        )
+    if security.owner_sid == _WORLD_SID and security.null_dacl:
+        return ""
+    me = platform_compat.current_user_sid() or ""
+    if windows_acl.owner_is_trusted_allocator(security.owner_sid, True, me):
+        return ""
+    owner = security.owner_sid if security.owner_name.startswith("<") else security.owner_name
+    return (
+        f"Kiro Crew will not start on {home}: the folder belongs to another account "
+        f"({owner}). {remedy}"
     )

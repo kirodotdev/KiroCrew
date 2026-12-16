@@ -19,6 +19,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
 from kiro_crew.dashboard.handlers.prompts_caller_gates import (
     _audit_unread,
     _prompt_local_project,
@@ -199,7 +200,9 @@ def _gated_sop_description(path: Path, root_real: Path) -> str:
     description the by-name read gave it, and would make one oversized file the
     listing's problem rather than that prompt's.
     """
-    raw = safe_read_file_bytes_nolink(str(path), within_root=str(root_real), allow_truncate=True)
+    raw = safe_read_file_bytes_nolink(
+        _share_as_drive(str(path)), within_root=str(root_real), allow_truncate=True
+    )
     if raw is None:
         _audit_unread("api_prompts", "prompt", "error", {"path": str(path)})
         return ""

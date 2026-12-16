@@ -208,6 +208,18 @@ def _resolve_project_dir(raw: str) -> tuple[str, str | None]:
     return resolved, None
 
 
+def _share_as_drive(raw: str) -> str:
+    """*raw* in its drive letter's spelling when the file gate would refuse it as a share.
+
+    A mapped drive's files resolve to the share the drive is linked to, and the gate
+    refuses that spelling; :func:`_drive_spelling` names the same file over the
+    connection the drive letter holds. Any other path is returned as given.
+    """
+    if os.name == "nt" and is_unc_shape(raw) and not unc_probe_allowed(raw):
+        return _drive_spelling(raw) or raw
+    return raw
+
+
 def _with_hint(refusal: str, hint: str) -> str:
     """*refusal*, followed by *hint* as its own sentence when there is one."""
     return f"{refusal}. {hint}" if hint else refusal

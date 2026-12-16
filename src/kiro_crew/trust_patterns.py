@@ -311,14 +311,19 @@ def _tool_matches(pattern: str, tool_name: str) -> bool:
 
 
 def _mask_quoted_separators(
-    text: str, *, mask_escaped: bool = False, backslash_escapes: bool = True
+    text: str,
+    *,
+    mask_escaped: bool = False,
+    backslash_escapes: bool = True,
+    mask_paren: bool = False,
 ) -> tuple[str, dict[str, str]]:
     """Mask separators inside quotes before command segmentation.
 
     An escaped ``>`` is masked too: it is text for the splitter as well, so the
     redirect mask never reads it as the start of ``>&``, and the ``&`` after it
     separates commands. ``backslash_escapes=False`` reads a backslash as
-    PowerShell does: as plain text.
+    PowerShell does: as plain text. ``mask_paren=True`` masks a ``(`` inside
+    quotes as well, so one left in the text is outside quotes.
     """
     out: list[str] = []
     restore: dict[str, str] = {}
@@ -328,7 +333,11 @@ def _mask_quoted_separators(
     for ch in text:
         if escaped:
             escaped = False
-            if (mask_escaped and ch in "|&;\n") or ch == ">":
+            if (
+                (mask_escaped and ch in "|&;\n")
+                or ch == ">"
+                or (mask_paren and quote and ch == "(")
+            ):
                 placeholder = f"\x00SEP{n}\x00"
                 n += 1
                 restore[placeholder] = ch
@@ -343,7 +352,7 @@ def _mask_quoted_separators(
         if quote:
             if ch == quote:
                 quote = None
-            elif ch in "|&;\n":
+            elif ch in "|&;\n" or (mask_paren and ch == "("):
                 placeholder = f"\x00SEP{n}\x00"
                 n += 1
                 restore[placeholder] = ch
@@ -403,12 +412,27 @@ def split_command_segments(
     return normalized, segments
 
 
+def _paren_outside_quotes(command: str) -> bool:
+    """Whether ``command`` has a ``(`` outside quotes in either backslash reading.
+
+    The readings are those :func:`split_command_segments` compares: a backslash
+    escapes a quote (bash) or is text (PowerShell). PowerShell runs the command
+    inside such a ``(`` before the program it is given to, so a grant naming
+    that program does not cover the line.
+    """
+    return any(
+        "(" in _mask_quoted_separators(command, backslash_escapes=b, mask_paren=True)[0]
+        for b in (True, False)
+    )
+
+
 def matches_trusted_pattern(command: str, patterns: set[str]) -> str | None:
     """Return the trusted fnmatch pattern covering ``command``, if any.
 
     The input is the canonical command from ``tool_input``.  Presentation
     prefixes are never stripped here: they are ordinary executable text at this
-    boundary, not UI decoration.
+    boundary, not UI decoration. On Windows no grant covers a command with a
+    ``(`` outside quotes (:func:`_paren_outside_quotes`).
     """
     from kiro_crew import platform_compat
 
@@ -416,7 +440,10 @@ def matches_trusted_pattern(command: str, patterns: set[str]) -> str | None:
     # A typographic quote can end a PowerShell string the splitter reads as open,
     # so on Windows no grant covers it. Checked here: the confirm patterns keep the split.
     if split is None or (
-        platform_compat.IS_WINDOWS and not _POWERSHELL_TYPOGRAPHIC_QUOTES.isdisjoint(command)
+        platform_compat.IS_WINDOWS
+        and (
+            not _POWERSHELL_TYPOGRAPHIC_QUOTES.isdisjoint(command) or _paren_outside_quotes(command)
+        )
     ):
         return None
     normalized, segments = split

@@ -41,6 +41,7 @@ import pytest
 from platform_compat_coverage_helpers import (
     _LINUX_ONLY,
     _POSIX_ONLY,
+    _code_units,
     _const,
     _fake_windows,
     _FakeMsvcrt,
@@ -1130,19 +1131,20 @@ class TestProcessCommandLine:
         assert pc.process_command_line(5) == ""
 
     def test_windows_queries_wmi_through_powershell(self, monkeypatch):
+        command_line = "C:\\Users\\Zo\u00eb\\python.exe -m kiro_crew \u5f35 \U0001f600"
         seen: dict[str, Any] = {}
 
         def _check_output(argv: Any, **kwargs: Any) -> str:
             seen["argv"] = argv
             seen["kwargs"] = kwargs
-            return "python.exe -m kiro_crew gateway\n"
+            return _code_units(command_line)
 
         monkeypatch.setattr(pc, "IS_WINDOWS", True)
         monkeypatch.setattr(pc.sys, "platform", "win32")
         monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: r"C:\ps.exe")
         monkeypatch.setattr(pc.subprocess, "check_output", _check_output)
 
-        assert pc.process_command_line(7) == "python.exe -m kiro_crew gateway"
+        assert pc.process_command_line(7) == command_line
         assert "-NoProfile" in seen["argv"]
         assert "ProcessId=7" in " ".join(seen["argv"])
         # A console-less parent must not flash a window per poll.
@@ -1233,7 +1235,7 @@ class TestWindowsCommandLineUnreadLog:
     def test_a_successful_read_logs_nothing(self, monkeypatch, caplog):
         caplog.set_level(logging.DEBUG, logger="kiro_crew.platform_compat")
         monkeypatch.setattr(
-            pc.subprocess, "check_output", lambda *_a, **_k: "python.exe -m kiro_crew\n"
+            pc.subprocess, "check_output", lambda *_a, **_k: _code_units("python.exe -m kiro_crew")
         )
         assert pc.process_command_line(4120) == "python.exe -m kiro_crew"
         assert self._unread(caplog) == []
