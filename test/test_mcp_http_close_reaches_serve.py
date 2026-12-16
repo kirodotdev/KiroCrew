@@ -12,6 +12,7 @@ task, ``CancelledError`` not caught, teardown in ``finally``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import random
 from types import SimpleNamespace
@@ -53,7 +54,8 @@ class _Daemon:
             while True:
                 try:
                     line = await reader.readuntil(b"\n")
-                except asyncio.IncompleteReadError:
+                except (asyncio.IncompleteReadError, ConnectionError):
+                    # EOF, or the front's socket dropped (a close's bound passed).
                     if self.ignore_eof:
                         await asyncio.Event().wait()  # a forward that never returns
                     return
@@ -249,24 +251,61 @@ async def test_a_serve_that_stops_reading_stops_the_pump(
     transport = session.writer.transport  # type: ignore[union-attr]
     high = transport.get_write_buffer_limits()[1]
     parked = asyncio.Event()
+    #: Set when a drain at the high-water mark ended with the session open and no room.
+    gave_up = asyncio.Event()
     drain = session.writer.drain  # type: ignore[union-attr]
 
     async def watched() -> None:
-        if transport.get_write_buffer_size() >= high:
+        if transport.get_write_buffer_size() > high:
             parked.set()  # this drain waits until serve reads
-        await drain()
+        try:
+            await drain()
+        except asyncio.CancelledError:
+            if not session.closed:
+                gave_up.set()
+            raise
 
     session.writer.drain = watched  # type: ignore[method-assign, union-attr]
     # About 2 MB of refusals, far past the socket's and serve's buffers.
     ids = [f"srv-{i}" for i in range(20_000)]
-    daemon.writer.write(b"".join(json.dumps(dict(_REQ, id=i)).encode() + b"\n" for i in ids))
-    daemon.writer.write_eof()
+
+    async def flood() -> None:
+        # The backend's stdout as the daemon forwards it: each line waits for room.
+        with contextlib.suppress(ConnectionError):
+            for i in ids:
+                daemon.writer.write(json.dumps(dict(_REQ, id=i)).encode() + b"\n")
+                await daemon.writer.drain()
+            daemon.writer.write_eof()
+
+    flooding = asyncio.ensure_future(flood())
+    theirs = daemon.writer.transport
+    their_high = theirs.get_write_buffer_limits()[1]
     bound = 4 * high
-    await async_wait_until(lambda: parked.is_set() or transport.get_write_buffer_size() > bound)
+    # The pump stopped: its drain waits, so it reads no more and the daemon's own
+    # write buffer fills past its mark. A drain that gives up lets the pump go on.
+    await async_wait_until(
+        lambda: (parked.is_set() and theirs.get_write_buffer_size() > their_high)
+        or transport.get_write_buffer_size() > bound
+        or gave_up.is_set()
+    )
+    # A drain bounded by a timer would end here: move the loop's clock an hour on, and
+    # wait for a timer of ours due before it, so every timer due sooner has fired.
+    loop = asyncio.get_running_loop()
+    passed = asyncio.Event()
+    loop.call_later(60, passed.set)
+    real_time = loop.time
+    loop.time = lambda: real_time() + 3600  # type: ignore[method-assign]
+    try:
+        await passed.wait()
+        await asyncio.sleep(0)  # a yield: a cancel that timer made reaches the pump
+    finally:
+        del loop.time
+    assert not gave_up.is_set()
     assert transport.get_write_buffer_size() <= bound
     if end == "close while parked":
         session.close()
     gate.set()
+    await asyncio.wait_for(flooding, 30)
     await _settled(session)
     answers = _answers(daemon)
     assert len(answers) == len(set(answers))
