@@ -11,9 +11,9 @@ from __future__ import annotations
 import ast
 import dataclasses
 import json
-from pathlib import Path
 
 import pytest
+from source_corpus import parsed_candidates
 
 from kiro_crew.dashboard.handlers.security import build_governance_policy_snapshot
 from kiro_crew.edition_locks import POLICY_ONLY_SCOPES
@@ -21,8 +21,6 @@ from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
 from kiro_crew.platform.bootstrap import build_default_context
 from kiro_crew.platform.governance import SCOPE_CATALOG, parse_policy
-
-_SRC = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
 
 #: Scopes ``policy_permits`` is asked about that a session gate ALSO resolves
 #: with the profile, so the viewer keeps composing them. ``network.egress``:
@@ -113,8 +111,7 @@ def _module_constants(tree: ast.Module) -> dict[str, str]:
 
 def _scopes_passed_to_policy_permits() -> set[str]:
     scopes: set[str] = set()
-    for path in sorted(_SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+    for path, _text, tree in parsed_candidates(require_all=("policy_permits",)):
         constants = _module_constants(tree)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not node.args:

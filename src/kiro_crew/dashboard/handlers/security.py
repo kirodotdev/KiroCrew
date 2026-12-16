@@ -1126,6 +1126,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         read_endorsed_config_text,
         update_config_locked,
     )
+    from kiro_crew.edition_locks import (  # noqa: F401
+        POLICY_ONLY_SCOPES,
+    )
     from kiro_crew.executors import (  # noqa: F401
         governance_executor,
     )
