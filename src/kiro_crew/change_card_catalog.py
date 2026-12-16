@@ -888,8 +888,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _refuse_non_ascii_code,
         _str_list,
         _template_clear,
-        _theme_source,
-        _theme_text,
         _workflow_source,
         check_editable,
         escape_hidden_characters,
@@ -960,6 +958,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import change_card_hook as _hook_kind  # noqa: F401
     from kiro_crew import change_card_project_mcp as _project_mcp_kind  # noqa: F401
+    from kiro_crew import change_card_theme_install as _theme_install_kind  # noqa: F401
     from kiro_crew import mate_capability_catalog as _mate_catalog  # noqa: F401
     from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES  # noqa: F401
     from kiro_crew.config.sections import (  # noqa: F401
