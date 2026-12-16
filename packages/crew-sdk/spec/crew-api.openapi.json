@@ -5862,7 +5862,7 @@
     }
   },
   "info": {
-    "description": "The 48 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 49 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -8649,6 +8649,174 @@
         "x-crew-phase": "1b",
         "x-crew-scope": [],
         "x-crew-spec-operation-id": "get_v1_crew_chats_chat_id_items",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/chats/{chat_id}/stream": {
+      "get": {
+        "description": "Amendment, 2026-12-15, proposed: The running turn of one of the user's dashboard chats, as Server-Sent Events of the Responses subset, for the machine owner only; no scope reads it yet. Nothing is stored. The stream starts with response.created and response.in_progress; the Response's id names this run of the turn, and its metadata carries chat and turn, the crew-log turn number of chat.turn.started and chat.turn.completed. Each text segment of the reply (the text between two tool calls or approvals) is one message output item. sequence_number counts within the run and is the same for every reader; with response_id and starting_after=N a reader gets the events after N of that run. A regenerate reruns a turn under its turn number with a new response id, so a cursor of the first run is 410 response_ended. The stream ends with the turn's terminal event, by its result, and closes; a stopped turn ends response.incomplete with status cancelled. It also closes, with no event, when the chat leaves the list or the credential fails its check. A run whose text passes 8 MiB, the most one event stream keeps, ends response.incomplete there and the turn runs on. When no turn runs the answer is 404 turn_not_running and the chat's items hold the reply. Known limit: a tab whose turns the scheduler runs on its own cron session opens no turn in the chat, so its stream is 404 turn_not_running while the list may say running (#53358). A client reads the stream once and resumes with response_id and starting_after itself; in the TypeScript SDK that is streamChat, while the generated getChatStream retries a refused or ended stream on its own (#53488).",
+        "operationId": "getChatStream",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "A chat id from GET /v1/crew/chats.",
+            "in": "path",
+            "name": "chat_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The id of the Response in this stream's response.created. With starting_after, resumes that run of the turn. An id that is not the chat's running turn is 410 response_ended.",
+            "in": "query",
+            "name": "response_id",
+            "required": false,
+            "schema": {
+              "pattern": "^resp_[0-9a-f]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Leave out the events up to this sequence_number. Needs response_id.",
+            "in": "query",
+            "name": "starting_after",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "example": "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_0123456789abcdef0123456789abcdef\",\"object\":\"response\",\"status\":\"in_progress\",\"metadata\":{\"chat\":\"chat_0123456789abcdef0123456789abcdef\",\"turn\":\"3\"}}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":4,\"item_id\":\"msg_0123456789abcdef0123456789abcdef_0\",\"output_index\":0,\"content_index\":0,\"delta\":\"Done\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":9,\"response\":{\"id\":\"resp_0123456789abcdef0123456789abcdef\",\"object\":\"response\",\"status\":\"completed\"}}\n",
+                "schema": {
+                  "description": "SSE. Each data: line is one ResponseStreamEvent JSON object.",
+                  "type": "string"
+                },
+                "x-crew-sse-data": {
+                  "$ref": "#/components/schemas/ResponseStreamEvent"
+                },
+                "x-crew-sse-events": [
+                  "response.created",
+                  "response.in_progress",
+                  "response.output_item.added",
+                  "response.content_part.added",
+                  "response.output_text.delta",
+                  "response.output_text.done",
+                  "response.content_part.done",
+                  "response.output_item.done",
+                  "response.completed",
+                  "response.failed",
+                  "response.incomplete"
+                ]
+              }
+            },
+            "description": "The running turn as SSE, from its first event (or after starting_after), live until the turn ends. The stream closes after the terminal event. An item whose text the turn withdraws (a model fallback after a refusal, a clear, an agent switch) ends incomplete and is left out of the Response's output.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "not_found: no chat the list shows the caller has this id, the same answer for an unknown id and one the list leaves out. turn_not_running: no turn runs in the chat now; its items hold the reply.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "response_ended: response_id is not the chat's running turn. It ended, or a regenerate reran the turn under a new id. Open the stream without response_id, or read the chat's items.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "concurrency_limit with limit: chat_streams and Retry-After: 1: the machine owner already holds 64 open chat streams. Not counted among the event streams.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Follow the running turn of one of the user's chats",
+        "tags": [
+          "chats"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "get_v1_crew_chats_chat_id_stream",
         "x-crew-stability": "preview",
         "x-crew-status": "available",
         "x-crew-tier": "public"

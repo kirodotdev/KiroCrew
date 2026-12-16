@@ -995,6 +995,11 @@ async def _end_turn_tail(
     # The turn's rows are in the slot and its successor has not started, so a read
     # made on this frame returns the reply and turn N's frame precedes turn N+1's.
     result = announce_turn_end(state, slot, turn_exit)
+    if turn_exit.turn_no is not None:
+        # The live turn stream ends with the turn's own result, after its rows.
+        from kiro_crew.dashboard import crew_api_chat_stream
+
+        crew_api_chat_stream.close_turn(state, slot.key, turn_exit.turn_no, result)
     if result is not None and turn_exit.turn_no is not None:
         # Queued here, in turn order, and written off the loop: turn N's event is
         # on the Crew API's streams before turn N+1's, and nothing here can stop

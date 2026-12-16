@@ -46,7 +46,9 @@ def _path_denied(target: str, patterns: Sequence[str], cwd: str) -> bool | None:
     (``\\?\C:\...``) is also judged as its plain spelling where Win32 opens one file
     for both (:func:`paths_resolver._fold_same_file_alias`), and a spelling outside a
     verbatim ``\\?\`` or ``\??`` prefix also with its names' trailing dots and spaces
-    dropped, as Win32 opens it (:func:`paths_resolver._trim_windows_name_ends`).
+    dropped, as Win32 opens it (:func:`paths_resolver._trim_windows_name_ends`). On
+    Windows a name that differs from a deny only in the case of a non-ASCII letter
+    is covered too, as NTFS opens one file for both (:func:`allowed_paths.deny_covered`).
     """
     from kiro_crew.security.paths_resolver import (
         PathResolutionStalled,
@@ -93,7 +95,7 @@ def _path_denied(target: str, patterns: Sequence[str], cwd: str) -> bool | None:
             twin = allowed_paths.anchor(allowed_paths.join(real, rest) if rest else real, "", "")
             if twin is not None:
                 every.append(twin)
-    return any(allowed_paths.covered(every, form) for form in forms)
+    return any(allowed_paths.deny_covered(every, form) for form in forms)
 
 
 def _write_denied(call: ToolCall, grant: SpecDeniedGrant) -> bool | None:

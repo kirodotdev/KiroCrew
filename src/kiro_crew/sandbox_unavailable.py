@@ -450,9 +450,12 @@ def _no_backend_guidance(include_optout: bool = True) -> str:
     execution, so the opt-out cannot help there, but the profile install (or the
     generic "install a backend" step) still can.
     """
+    from kiro_crew.config.paths import data_home_display
+
+    config_file = data_home_display("config.json")
     optout = (
         "As a last resort, agent.sandbox_allow_unsandboxed_exec=true in "
-        "~/.kiro/crew/config.json allows unsandboxed execution, but that removes "
+        f"{config_file} allows unsandboxed execution, but that removes "
         "the isolation this check exists to protect. "
     )
     if sys.platform == "win32":
@@ -464,7 +467,7 @@ def _no_backend_guidance(include_optout: bool = True) -> str:
         return (
             "Windows has no OS sandbox backend Kiro Crew can use, so "
             "agent.sandbox_allow_unsandboxed_exec is true by default here. Remove a "
-            "false value for it from ~/.kiro/crew/config.json, or set "
+            f"false value for it from {config_file}, or set "
             "agent.sandbox_allow_unsandboxed_exec=true there, then retry. "
         )
     if sys.platform.startswith("linux") and _apparmor_userns_restricted():
@@ -543,7 +546,7 @@ def _no_backend_guidance(include_optout: bool = True) -> str:
     return (
         "If this host genuinely lacks a sandbox backend, set "
         "agent.sandbox_allow_unsandboxed_exec=true in "
-        "~/.kiro/crew/config.json to explicitly allow unsandboxed "
+        f"{config_file} to explicitly allow unsandboxed "
         "execution, or install a supported sandbox backend "
         "(Linux user namespaces, or macOS sandbox-exec). "
     )
