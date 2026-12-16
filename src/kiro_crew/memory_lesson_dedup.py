@@ -12,8 +12,12 @@ standing row each time. ``memory.member_lesson_dedup`` picks the mode:
      steps 1-2) is not written; the stored row is left as it is.
   2. When the embedding backfill gives a lesson this consolidation wrote its vector,
      and no dashboard turn's injection receipt names that lesson yet, a stored
-     vector match (step 3) retires the NEW row with a saved revision. The stored
-     row is untouched.
+     vector match (step 3) retires the NEW row with a saved revision, but only when
+     the leader of the matched group comes first in leader order (a lesson a person
+     taught, or one updated after the new row). A match with an older
+     inferred lesson keeps both: the new row may correct it (a reversed rule, a
+     changed number), and the rule block's fold already shows the newer one. The
+     stored row is untouched.
 
 Any other stored value, a retired ``shadow`` included, reads as the default.
 
@@ -505,6 +509,7 @@ def _resolve_pending(store: "VectorMemoryStore", now: datetime) -> int:
             space = (signature, store._space_generation) if signature is not None else None
             rows = _live_lessons(store)
             stored = {row["key"]: row for row in rows}
+            order = {row["key"]: index for index, row in enumerate(rows)}
             items = {
                 row["key"]: lesson_item(
                     row["key"],
@@ -526,7 +531,9 @@ def _resolve_pending(store: "VectorMemoryStore", now: datetime) -> int:
             # textual copy of the leader stands in for it, so an older member
             # that matches the new row but not that row is never compared with it.
             # Each new row, oldest first, then joins a group or starts one for
-            # the new rows after it.
+            # the new rows after it. A match retires the new row only when the
+            # group's leader comes before it in leader order, the order the rule
+            # block's fold visits rows in.
             pool = [i for k, i in items.items() if i is not None and k not in by_key]
             groups = [[leader, *folded] for leader, folded in leader_fold(pool)]
 
@@ -576,6 +583,12 @@ def _resolve_pending(store: "VectorMemoryStore", now: datetime) -> int:
                     continue
                 leader = leader_of(item, candidates_before(created(item)))
                 if leader is None:
+                    groups.append([item])
+                    continue
+                head = next(group[0] for group in groups if any(m is leader for m in group))
+                if order[head.key] > order[key]:
+                    # An older inferred lesson: the new row may correct it.
+                    log.count("kept_newer")
                     groups.append([item])
                     continue
                 if adds_clause(

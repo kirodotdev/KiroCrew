@@ -826,9 +826,11 @@ class MemoryConfig:
             "stored copy of the same rule (same scope and tier, the same text, or "
             "stored vectors at cosine 0.95 or more). 'enforce' (default) skips a "
             "textual copy and retires a new near-copy with a saved revision before a "
-            "dashboard turn has been given it. 'off' writes every lesson as before, "
-            "and turning the flag off restores the rows it retired. A stored "
-            "'shadow' reads as 'enforce'. Lessons you taught are never folded.",
+            "dashboard turn has been given it, when the stored rule it copies is "
+            "yours or newer; a near-copy of an older inferred rule is kept. 'off' "
+            "writes every lesson as before, and turning the flag off restores the "
+            "rows it retired. A stored 'shadow' reads as 'enforce'. Lessons you "
+            "taught are never folded.",
             enum=list(MEMBER_LESSON_DEDUP_MODES),
         ),
     )
