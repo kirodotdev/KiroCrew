@@ -382,6 +382,11 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "~/.local/share/dbus-1",
             "~/.local/share/systemd",
             "~/.local/share/user-tmpfiles.d",
+            # Flatpak's exports folder also holds the ``.desktop`` files and icons that
+            # ``flatpak install --user`` writes from an agent shell.
+            "~/.local/share/flatpak/exports/share/dbus-1",
+            "~/.local/share/flatpak/exports/share/systemd",
+            "~/.local/share/flatpak/exports/share/user-tmpfiles.d",
             # The gateway checkout's git control files, as ``_plain_gateway_checkout``
             # pins them: they sit in the git directory beside the index, objects and
             # refs that in-sandbox commits write, so no enclosing mask can hold them.

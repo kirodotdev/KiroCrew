@@ -369,9 +369,21 @@ Linux, at every tier: `~/.config/systemd` (the user manager's units and `user.co
 `~/.config/autostart`, `~/.config/environment.d`, and `~/.config/user-tmpfiles.d` and
 `~/.local/share/user-tmpfiles.d` (rules `systemd-tmpfiles --user` applies at login,
 which can write any of the person's files), plus the same folders under the gateway's
-own absolute `XDG_CONFIG_HOME` / `XDG_DATA_HOME`. An absent default folder is created
-(0o700, its missing parents too) before the spawn, like the hooks directory; an empty
-one reads as none. A file a link in one of these folders reaches (`systemctl --user
+own absolute `XDG_CONFIG_HOME` / `XDG_DATA_HOME`, under each absolute entry of the
+gateway's `XDG_CONFIG_DIRS` / `XDG_DATA_DIRS` that is inside the home (the user manager,
+the session bus and the desktop search those lists too), and under Flatpak's exports
+folder `~/.local/share/flatpak/exports/share` by name, and under an absolute
+`XDG_DATA_HOME` (Flatpak's generator adds it to the user manager's `XDG_DATA_DIRS`,
+which the gateway may not share). A home of `/` has no `XDG_*_DIRS` entry inside it.
+Because the links on a sealed folder's way are pinned, an in-sandbox command that
+replaces such a link by rename is refused with `EBUSY`, which can reach a profile
+update such as `flatpak update --user`, or `nix profile install` and `home-manager
+switch` when `XDG_DATA_DIRS` holds `~/.nix-profile/share`; the person runs those in
+their own terminal. An absent default
+folder is created (0o700, its missing parents too) before the spawn, like the hooks
+directory, and so are `systemd/`, `dbus-1/` and `user-tmpfiles.d/` under the exports
+folder of each Flatpak per-user folder that exists (`~/.local/share/flatpak`, and
+`$XDG_DATA_HOME/flatpak` when that is absolute); an empty one reads as none. A file a link in one of these folders reaches (`systemctl --user
 link`, a dotfiles manager) is sealed with the project files
 (`PlanHost.project_mcp_targets`) and the links on its way are pinned, as for a linked
 hook file; a folder link there seals the folder it reaches, when this uid can write it. The X session and PAM files (`~/.pam_environment`,
@@ -393,12 +405,14 @@ not exist yet, which a sandboxed command can still create (the seal stops a chan
 file the person has, not a new one; no empty stand-in is put in the home); files a
 sealed start file sources (`~/.bash_aliases`, `~/.bashrc.d/`, plugin folders); the
 targets a global git config names (`include.path`, `core.hooksPath`); XDG folders that
-are absent; a linked run-later file that does not exist yet, or one with a second hard
+are absent (an `XDG_*_DIRS` entry's folders included, and the Flatpak exports folders
+when Flatpak's per-user folder is absent); an `XDG_*_DIRS` entry the user manager has
+but the gateway's environment lacks, other than Flatpak's; a linked run-later file that does not exist yet, or one with a second hard
 link elsewhere; an operator write exception (`agent.sandbox_readonly_exceptions`) that
 holds a run-later folder, which is ignored with a `SECURITY:` warning as for every
 crew seal; `~/.ssh` at `standard` and `cc`; editor start files; `~/.local/bin` and
 Python's user `site-packages`; the person's other repositories; other desktops'
-autostart folders and `.desktop` launchers; `$XDG_DATA_DIRS` entries under the home;
+autostart folders and `.desktop` launchers;
 developer-tool configs (`~/.npmrc`, `~/.cargo/config.toml`).
 
 The MCP registries are the person's, not the agent's
