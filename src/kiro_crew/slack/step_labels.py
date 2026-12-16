@@ -47,27 +47,34 @@ _ASSIGNMENTS = re.compile(
     r"(?:(?:(?i:export)[ \t]+)?"
     # Adjacent segments include doubled quotes and POSIX quote concatenation.
     # Escapes cannot start an ordinary segment. A quoted span and an escaped
-    # line break run on across lines, as both shells read them, and an
-    # unclosed quote takes the rest of the label.
+    # line break run on across lines, as both shells read them. Only a quote
+    # that opens the value may stay unclosed and take the rest of the label;
+    # a later quote must close, or the value stops before it. Otherwise the
+    # closing quote of an enclosing string (``sh -c "cd a; X=1" && rm x``)
+    # would read as an unclosed quote in ``X=1`` and hide the command after.
     # PowerShell escapes with backtick, POSIX with backslash: combining them
     # would let a PowerShell backslash hide a backtick-escaped quote.
     r"(?:(?:(?i:\$env:)[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*"
-    r"(?:\"(?:[^\"`]|`(?:\r\n|[\s\S]|\Z))*(?:\"|\Z)"
-    r"|'[^']*(?:'|\Z)|`(?:\r\n|[\s\S]|\Z)|[^\s;&|\"'`])*"
+    r"(?:\"(?:[^\"`]|`(?:\r\n|[\s\S]|\Z))*(?:\"|\Z)|'[^']*(?:'|\Z))?"
+    r"(?:\"(?:[^\"`]|`(?:\r\n|[\s\S]|\Z))*\""
+    r"|'[^']*'|`(?:\r\n|[\s\S]|\Z)|[^\s;&|\"'`])*"
     r"|[A-Za-z_][A-Za-z0-9_]*="
-    r"(?:\"(?:[^\"\\]|\\(?:\r\n|[\s\S]|\Z))*(?:\"|\Z)"
-    r"|'[^']*(?:'|\Z)|\\(?:\r\n|[\s\S]|\Z)|[^\s;&|\"'\\])*)[ \t]*)+"
+    r"(?:\"(?:[^\"\\]|\\(?:\r\n|[\s\S]|\Z))*(?:\"|\Z)|'[^']*(?:'|\Z))?"
+    r"(?:\"(?:[^\"\\]|\\(?:\r\n|[\s\S]|\Z))*\""
+    r"|'[^']*'|\\(?:\r\n|[\s\S]|\Z)|[^\s;&|\"'\\])*)[ \t]*)+"
     # cmd values stop only at unquoted, unescaped operators. A backslash is
     # ordinary here, including before a quote; only caret escapes outside it.
     # ``set "X=a ""b"" c"`` opens a quote before the name, and cmd toggles
-    # quoting at each ``"``, so the same segments read the rest.
+    # quoting at each ``"``, so the same segments read the rest. As above,
+    # only the quote that opens the statement or the bare value may run
+    # unclosed to the line end; a later one must close on its line.
     # The keyword is ``set`` or ``SET`` only: ``Set X=1 and rerun`` is prose.
     # An unquoted value also ends at a ``;`` before a space or line end, where
     # another shell's statement or a sentence goes on (``SET a=b; SELECT``);
     # cmd's own ``PATH=C:\a;C:\b`` lists put no space there.
     r"|(?:set|SET)[ \t]+(?:\"[A-Za-z_][A-Za-z0-9_]*=[^\"\n]*(?:\"|(?=\n|$))"
-    r"|[A-Za-z_][A-Za-z0-9_]*=)(?:\"[^\"\n]*(?:\"|(?=\n|$))|\^(?:\r?\n|[^\n])?"
-    r"|;(?=[^ \t\r\n])|[^\"^&|<>;\n])*"
+    r"|[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*(?:\"|(?=\n|$)))?)"
+    r"(?:\"[^\"\n]*\"|\^(?:\r?\n|[^\n])?|;(?=[^ \t\r\n])|[^\"^&|<>;\n])*"
     r"[ \t]*)",
     re.MULTILINE,
 )

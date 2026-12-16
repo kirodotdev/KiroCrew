@@ -211,6 +211,20 @@ class TestSlackStepLabel:
         ):
             assert slack_step_label(raw, "") == want, raw
 
+    def test_a_quote_after_a_value_does_not_hide_the_next_command(self):
+        # The closing quote of an enclosing string is not an unclosed quote in
+        # the value before it: only a quote that opens the value runs on.
+        for raw, want in (
+            ('sh -c "cd a; X=1" && rm -rf build', 'sh -c "cd a; " && rm -rf build'),
+            (
+                'psql -c "BEGIN; SET search_path=app" && dropdb prod',
+                'psql -c "BEGIN; " && dropdb prod',
+            ),
+            ('pwsh -c "cd a; $env:X=1" ; Remove-Item b', 'pwsh -c "cd a; " ; Remove-Item b'),
+            ('cmd /c "cd a & set X=1" & del b', 'cmd /c "cd a & " & del b'),
+        ):
+            assert slack_step_label(raw, "") == want, raw
+
     def test_a_doubled_leading_slash_is_still_shortened(self):
         # POSIX keeps a leading ``//`` as a root of its own; it is still a
         # filesystem location and is shortened like ``/``.
