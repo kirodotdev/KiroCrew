@@ -1292,7 +1292,19 @@ carried inline: a `PreToolUse` hook can also answer `allow`, and `sandbox` carri
 file that sets either therefore refuses the exclusion
 (`_CLAUDE_PROJECT_UNCARRIED_GUARD_KEYS`): its tiers keep loading and the array stays
 withheld, as before this path existed. The startup re-read treats a file that gained
-either key the same way, and stops the harness.
+either key the same way, and stops the harness. One case does not refuse: when
+`settings.local.json` is another open Crew session's seed, a `settings.json` that sets
+either key (or cannot be examined) is left to the folder's settings hold below
+(`_claude_project_tier_by_hold`), exactly as for the first session in that folder. The
+session keeps Crew's tools, sends `settingSources: ["user"]` with that file's deny and ask
+rules inline while the owner has not said yes, and `["user", "project"]` once the yes
+covers its bytes. The `local` tier stays out either way, so a repository root's
+`settings.local.json` that is not held has its rules carried inline too
+(`project_settings_hold(..., tiers_out=("local",))`), and Crew carries `CLAUDE.local.md`.
+The envelope refuses this path when its hold was read for the plain exclusion (a re-seed in
+between set the flag), and records the hold it was built under (`_claude_shipped_hold`):
+the startup re-read checks that file against that record, read as the hold read it
+(`held_project_file_gained`), never against the live flag.
 
 Inside Crew's Linux sandbox launcher the envelope's flag-tier `settings` also carry
 `sandbox: {"enabled": false}`. Claude Code's own Bash sandbox runs each command under
@@ -1500,7 +1512,9 @@ never counts.
 `_prepare_claude_held_asks`, after the seed: a file is held when it sets a key outside the inert set (so a key
 Claude Code adds later is held, not trusted) and the folder's `on` does not cover its bytes, or when it exists but cannot
 be read. Crew's own seed (authored or a validated sibling's) is never held, and a
-session already on the exclusion path has nothing left to hold. Files are read as
+session already on the exclusion path has nothing left to hold, except one that left
+`settings.json` to this hold beside a sibling's seed (above), which counts that seed as
+Crew's. Files are read as
 Claude Code reads them, through a linked file or `.claude` directory. When the work
 dir sits below a repository root (a `.git` entry above it), the root's
 `settings.local.json` is checked too, against the root's own `on`: Claude Code reads
