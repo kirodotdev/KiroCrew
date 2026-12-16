@@ -46,19 +46,24 @@ _PATTERN_CHILD_SRC = (
 )
 
 
-def _bounded_pattern_search(pattern: str, value: str) -> bool | None:
+def _bounded_pattern_search(
+    pattern: str, value: str, *, max_value_len: int = _PATTERN_VALUE_MAX_LEN
+) -> bool | None:
     """``re.search`` with hard input-size caps and a killable wall-clock bound.
 
     Returns True/False for a completed match check, or ``None`` when the
     check could not be performed safely (oversized pattern/value, invalid
-    pattern, or timeout) — callers treat ``None`` as fail-closed. The match
+    pattern, or timeout) — callers treat ``None`` as fail-closed. A value
+    longer than *max_value_len* is oversized; the default is the cap for an
+    app-controlled tool argument, and a caller whose value is a whole message
+    passes its own. The match
     runs in a short-lived subprocess that is KILLED on timeout, so a
     server-supplied ReDoS pattern cannot burn CPU beyond the bound (an
     in-process thread cannot be stopped and would hold the GIL for the whole
     catastrophic match). Pattern checks happen at app-interaction rate, so
     the interpreter-startup cost is acceptable.
     """
-    if len(pattern) > _PATTERN_MAX_LEN or len(value) > _PATTERN_VALUE_MAX_LEN:
+    if len(pattern) > _PATTERN_MAX_LEN or len(value) > max_value_len:
         return None
     try:
         proc = subprocess.run(  # noqa: S603 — fixed argv, own interpreter

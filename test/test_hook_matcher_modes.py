@@ -13,6 +13,11 @@ from kiro_crew.hooks import (
     ScriptHookStore,
     _context_matches,
 )
+from kiro_crew.validation import (
+    _MCP_ARGS_MAX_STRING,
+    _PATTERN_VALUE_MAX_LEN,
+    _bounded_pattern_search,
+)
 
 
 class TestContextMatches:
@@ -57,6 +62,23 @@ class TestContextMatches:
             "Can you fix CI on this branch?",
         )
 
+    # -- regex mode on a long message or final answer --
+
+    @pytest.mark.parametrize("length", [4097, 4351])
+    def test_regex_matches_a_context_past_the_tool_argument_cap(self, length):
+        text = "please deploy this " + "x" * (length - len("please deploy this "))
+        assert len(text) == length
+        assert _context_matches(r"\bdeploy\b", "regex", text)
+
+    def test_regex_context_past_the_hook_cap_fails_closed_with_warning(self, caplog):
+        text = "deploy " + "x" * _MCP_ARGS_MAX_STRING
+        with caplog.at_level("WARNING", logger="kiro_crew.hooks"):
+            assert not _context_matches(r"\bdeploy\b", "regex", text)
+        assert "Hook regex matcher timed out or invalid" in caplog.text
+
+    def test_tool_argument_search_keeps_its_own_cap(self):
+        assert _bounded_pattern_search("a", "a" * (_PATTERN_VALUE_MAX_LEN + 1)) is None
+
     # -- contains mode --
 
     def test_contains_single_term(self):
@@ -89,9 +111,7 @@ class TestScriptHookMatcherMode:
         assert hook.matcher_mode == "glob"
 
     def test_from_dict_regex(self):
-        hook = ScriptHook.from_dict(
-            {"name": "test", "command": "echo hi", "matcher_mode": "regex"}
-        )
+        hook = ScriptHook.from_dict({"name": "test", "command": "echo hi", "matcher_mode": "regex"})
         assert hook.matcher_mode == "regex"
 
     def test_from_dict_contains(self):
@@ -106,7 +126,9 @@ class TestScriptHookMatcherMode:
         assert d["matcher_mode"] == "regex"
 
     def test_to_dict_includes_skills(self):
-        hook = ScriptHook(name="test", skills=["kirocrew-dev/kirocrew-prepare-pr", "dev-fleet/pod-e2e"])
+        hook = ScriptHook(
+            name="test", skills=["kirocrew-dev/kirocrew-prepare-pr", "dev-fleet/pod-e2e"]
+        )
         d = hook.to_dict()
         assert d["skills"] == ["kirocrew-dev/kirocrew-prepare-pr", "dev-fleet/pod-e2e"]
 
@@ -119,9 +141,7 @@ class TestScriptHookSkills:
         assert hook.skills == []
 
     def test_from_dict_with_skills(self):
-        hook = ScriptHook.from_dict(
-            {"name": "test", "skills": ["skill-a", "skill-b"]}
-        )
+        hook = ScriptHook.from_dict({"name": "test", "skills": ["skill-a", "skill-b"]})
         assert hook.skills == ["skill-a", "skill-b"]
 
     def test_from_dict_non_list_skills_defaults_empty(self):
@@ -355,7 +375,11 @@ class TestSkillsOnlyDeadConfigValidation:
 
         with pytest.raises(ValidationError, match="cannot be combined with a command"):
             _validate_hook_has_action(
-                {"command": "echo hi", "skills": ["kirocrew-prepare-pr"], "event": "UserPromptSubmit"}
+                {
+                    "command": "echo hi",
+                    "skills": ["kirocrew-prepare-pr"],
+                    "event": "UserPromptSubmit",
+                }
             )
         # Rejected on Stop too (the command+skills check fires before the event check)
         with pytest.raises(ValidationError, match="cannot be combined with a command"):
@@ -367,6 +391,4 @@ class TestSkillsOnlyDeadConfigValidation:
         """A command-only hook is allowed on any event (no skills to strand)."""
         from kiro_crew.validation import _validate_hook_has_action
 
-        _validate_hook_has_action(
-            {"command": "echo hi", "skills": [], "event": "Stop"}
-        )
+        _validate_hook_has_action({"command": "echo hi", "skills": [], "event": "Stop"})

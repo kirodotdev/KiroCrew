@@ -345,7 +345,7 @@ from kiro_crew.security.readonly_bash import (  # noqa: F401 - the owners read t
 )
 from kiro_crew.sel import sel  # noqa: F401
 from kiro_crew.session_directive import CORE_MCP_SERVER  # noqa: F401
-from kiro_crew.validation import _bounded_pattern_search  # noqa: F401
+from kiro_crew.validation import _MCP_ARGS_MAX_STRING, _bounded_pattern_search  # noqa: F401
 
 logger = logging.getLogger(__name__)
 

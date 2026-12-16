@@ -480,7 +480,9 @@ The form knows this and hides the mode control for those two events. On
 or the final assistant text, and on `SessionLaneChanged` against the lane tokens
 the transition produced (`added:<id>;` and `removed:<id>;`); in all four
 `matcher_mode` decides: `glob`, a case-insensitive `regex`, or `contains` as
-pipe-delimited substrings.
+pipe-delimited substrings. A `regex` matcher reads a text of up to 1,000,000
+characters; a longer text, an invalid pattern or a match that takes over 2 seconds
+counts as no match and logs a warning.
 
 For a lane matcher that means a bare lane id matches NOTHING, because `glob`
 compares the whole string: write `*added:<id>;*` to catch a session entering that

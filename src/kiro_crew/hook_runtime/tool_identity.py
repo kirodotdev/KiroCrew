@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         _GLOBAL_INLINE_FLAGS_RE,
         _HOST_READ_ONLY_BUILTIN_TOOLS,
         _HOST_SEARCH_BUILTIN_TOOLS,
+        _MCP_ARGS_MAX_STRING,
         _TITLE_ONLY_GRANT_NOTED,
         _TITLE_ONLY_GRANT_NOTED_CAP,
         _TITLE_TRUNCATION_MARKER,
@@ -1222,7 +1223,10 @@ def _context_matches(matcher: str, mode: str, context: str) -> bool:
         # still inherit the matcher default. Suppressing the prefix for every
         # scoped group accidentally made the suffix case-sensitive too.
         pattern = matcher if _has_global_inline_flags(matcher) else f"(?i){matcher}"
-        result = _bounded_pattern_search(pattern, context)
+        # The context is a whole message or final answer, so it gets the
+        # per-string cap rather than the tool-argument default; the child's
+        # timeout still bounds a backtracking pattern.
+        result = _bounded_pattern_search(pattern, context, max_value_len=_MCP_ARGS_MAX_STRING)
         if result is None:
             # Timeout, oversized, or invalid pattern — fail closed (no match)
             logger.warning("Hook regex matcher timed out or invalid: %s", matcher[:80])
