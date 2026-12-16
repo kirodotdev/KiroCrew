@@ -7,15 +7,19 @@ nor a teammate (a messaging allow-list link) is refused 403 ``owner_only`` even 
 it is opened in a browser on the gateway's own machine, before the direct-local check.
 
 Each route is walked from the registered route table, so a write added to these
-families later is checked too. The owner, an internal caller and an app token on this
-machine reach the handler as before, and the Teams Bot Framework webhook is not
-judged by this gate.
+families later is checked too. A channel settings module missing from the walk, or a
+write a settings module handles outside it, fails the suite as well. The owner, an
+internal caller and an app token on this machine reach the handler as before, and the
+Teams Bot Framework webhook is not judged by this gate.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
+import pkgutil
 import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -25,6 +29,7 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from shared_crew_host_isolation import host_isolation  # noqa: F401
 
+from kiro_crew.dashboard import messaging_api
 from kiro_crew.dashboard.handlers.weixin_qr import setup_weixin_routes
 from kiro_crew.dashboard.handlers.whatsapp_setup import setup_whatsapp_routes
 from kiro_crew.dashboard.routes import messaging
@@ -98,23 +103,30 @@ def _fresh(tmp_path, _floor_monkeypatch: pytest.MonkeyPatch):
     people.reset_for_tests()
 
 
-def _covered_writes() -> list[tuple[str, str, Any]]:
-    """Every registered write of the channel settings families, plus the owner-claim GET."""
+def _registered_routes() -> list[tuple[str, str, Any]]:
+    """Every route the messaging slice and the WhatsApp and Weixin setups register."""
     app = web.Application()
     messaging.register(app)
     setup_whatsapp_routes(app)
     setup_weixin_routes(app)
+    return [
+        (route.method, route.resource.canonical if route.resource else "", route.handler)
+        for route in app.router.routes()
+    ]
+
+
+def _covered_writes() -> list[tuple[str, str, Any]]:
+    """Every registered write of the channel settings families, plus the owner-claim GET."""
     picked: list[tuple[str, str, Any]] = []
-    for route in app.router.routes():
-        canonical = route.resource.canonical if route.resource else ""
+    for method, canonical, handler in _registered_routes():
         if not _FAMILY.match(canonical) or _OWN_GATE_FAMILY.match(canonical):
             continue
-        if (route.method, canonical) in _OWN_GATE:
+        if (method, canonical) in _OWN_GATE:
             continue
         # ``add_get`` also adds a HEAD for each GET; the GET is the one walked.
-        if route.method == "HEAD" or (route.method == "GET" and canonical not in _GATED_READS):
+        if method == "HEAD" or (method == "GET" and canonical not in _GATED_READS):
             continue
-        picked.append((route.method, canonical, route.handler))
+        picked.append((method, canonical, handler))
     return picked
 
 
@@ -180,6 +192,35 @@ async def _answer(handler, request) -> web.StreamResponse:
 def test_the_walk_finds_every_channel_connection_write() -> None:
     assert {(method, path) for method, path, _ in WRITES} == EXPECTED
     assert len(WRITES) == len(EXPECTED)
+
+
+_SETTINGS_DIR = Path(messaging_api.__file__).resolve().parent
+
+
+def _in_a_settings_module(handler: Any) -> bool:
+    # Every owner function's ``__module__`` names the handlers facade, so read the file
+    # its code comes from, under any route guard that wraps it.
+    source = Path(inspect.unwrap(handler).__code__.co_filename).resolve()
+    return source.parent == _SETTINGS_DIR and source.name.endswith("_settings.py")
+
+
+def test_every_channel_settings_module_is_in_the_walk() -> None:
+    modules = [m.name for m in pkgutil.iter_modules(messaging_api.__path__)]
+    settings = [name for name in modules if name.endswith("_settings")]
+    assert settings
+    channels = set(_CHANNELS.split("|"))
+    assert [name for name in settings if name.removesuffix("_settings") not in channels] == []
+
+
+def test_every_write_a_settings_module_handles_is_walked() -> None:
+    writes = [
+        (method, path)
+        for method, path, handler in _registered_routes()
+        if method not in ("GET", "HEAD") and _in_a_settings_module(handler)
+    ]
+    assert writes
+    walked = {(method, path) for method, path, _ in WRITES} | _OWN_GATE
+    assert [f"{method} {path}" for method, path in writes if (method, path) not in walked] == []
 
 
 @pytest.mark.asyncio
