@@ -13,8 +13,10 @@ The push is live only (``AcpProvider.apply_turn_effort``): the effort picker, a
 respawn and a reset still see the Bot's level.
 
 shortcut: a person's message steered into a running background turn finishes at
-the background level; it gets its own level only on a turn it opens. Upgrade if
-steered human messages turn out to need the Bot's level.
+the background level; it gets its own level only on a turn it opens. A card a
+person clicks runs at the background level too, since ``chat_send`` starts its
+turn with ``_directive_user_origin`` false (``card_origin``). Upgrade if steered
+human messages or card sends turn out to need the Bot's level.
 """
 
 from __future__ import annotations

@@ -277,8 +277,14 @@ def effort_left_unapplied(self: AcpProvider, stored: str) -> tuple[str, str] | N
     """
     if not stored or self.accepts_effort_level(stored):
         return None
-    current = _running_effort(self, effort_config_option_id(self._client.backend))
-    if current:
+    advertised = self._advertised_effort_levels() or []
+    option_id = effort_config_option_id(self._client.backend)
+    current: object = None
+    for opt in self._client.acp_config_options:
+        if isinstance(opt, dict) and opt.get("id") == option_id:
+            current = opt.get("currentValue")
+            break
+    if isinstance(current, str) and current in advertised:
         return stored, current
     return stored, self._resolve_effort() or ""
 

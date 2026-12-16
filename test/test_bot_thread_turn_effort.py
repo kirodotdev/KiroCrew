@@ -635,3 +635,25 @@ class TestTurnEffortUsage:
             if line.strip()
         ]
         assert [row.get("reasoning_effort") for row in rows] == [BACKGROUND_LEVEL, BOT_LEVEL]
+
+
+def test_an_unoffered_level_is_reported_against_the_advertised_levels_only(tmp_path) -> None:
+    """opencode's ``default`` is an option value, not a level, so the resolved level answers.
+
+    ``apply_turn_effort`` reads the option's raw values for the level it puts back;
+    the report of a stored level the session does not offer reads the advertised
+    levels, which leave ``default`` out.
+    """
+    from test_acp_opencode_effort import THINK, _frames, _options, _provider
+
+    options = _options(_frames()[1])
+    for option in options:
+        if option["id"] == "effort":
+            option["currentValue"] = "default"
+    provider = _provider(tmp_path, options)
+    provider._effort_per_model = {THINK: "max"}
+    assert provider._advertised_effort_levels() == ["low", "medium", "high"]
+
+    assert provider.effort_left_unapplied("max") == ("max", "")
+    provider._effort_defaults = {THINK: "high"}
+    assert provider.effort_left_unapplied("max") == ("max", "high")
