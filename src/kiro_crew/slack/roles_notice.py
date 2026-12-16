@@ -8,8 +8,9 @@ small record in the gateway's ``routing`` directory, beside the people record,
 remembers that it went out. With nobody on the list nothing is sent and nothing is
 written.
 
-The three Slack doors call :func:`send_if_due`. A process tries once. A DM that
-fails leaves no record, so the gateway's next start tries again.
+The three Slack doors await :func:`send_if_due` before they build the turn's message,
+so its two Slack calls share one short bound. A process tries once. A DM that fails
+or runs out of time leaves no record, so the gateway's next start tries again.
 """
 
 from __future__ import annotations
@@ -39,6 +40,10 @@ NOTICE_TEXT = (
     "lessons. Nothing is saved until you press Save."
 )
 
+#: How long the DM's two Slack calls may take together: the turn that sends the
+#: notice waits for them.
+_SEND_TIMEOUT_SECS = 5.0
+
 #: The data homes this process already tried the notice for. One try per start: a
 #: Slack call or a record write that keeps failing costs no call on every turn and
 #: sends the owner no second copy.
@@ -56,7 +61,7 @@ async def send_if_due(slack: Any) -> None:
     *slack* is the Slack client of the door that calls. Nothing is sent while the
     list is empty, without an owner id or a client, or when the record says the
     notice went out. A record that cannot be read counts as sent. The record is
-    written only when Slack took the message.
+    written only when Slack took the message within ``_SEND_TIMEOUT_SECS``.
     """
     try:
         from kiro_crew.config.paths import data_home
@@ -73,7 +78,9 @@ async def send_if_due(slack: Any) -> None:
         record = await asyncio.to_thread(people.load_record, NOTICE_RELPATH)
         if record is None or record.get("sent"):
             return
-        if not await slack.post_message(await slack.open_dm(owner), NOTICE_TEXT):
+        async with asyncio.timeout(_SEND_TIMEOUT_SECS):
+            posted = await slack.post_message(await slack.open_dm(owner), NOTICE_TEXT)
+        if not posted:
             return
         if await asyncio.to_thread(people.update_record, NOTICE_RELPATH, _mark_sent) != people.OK:
             logger.warning("the Slack roles notice was sent but could not be recorded")

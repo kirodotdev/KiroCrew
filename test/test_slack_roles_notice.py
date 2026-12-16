@@ -33,7 +33,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir
 from kiro_crew.slack import handler, roles_notice, shared_access, transport_dispatch
 from kiro_crew.slack.handler import handle_message
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ample_host_free_memory")]
 
@@ -130,6 +130,30 @@ class TestTheNotice:
         assert down.post_message.await_count == 1 and _record() is None
 
         monkeypatch.setattr(roles_notice, "_tried", set())  # the gateway starts again
+        slack = _client()
+        await roles_notice.send_if_due(slack)
+        slack.post_message.assert_awaited_once()
+        assert _record() == {"version": 1, "sent": True}
+
+    @pytest.mark.parametrize("hung", ["open_dm", "post_message"])
+    async def test_a_slack_call_that_never_answers_does_not_hold_the_turn(self, monkeypatch, hung):
+        _share_with(monkeypatch, SAM)
+        # Tolerant of a tree without the bound, so such a tree fails on the hang below.
+        monkeypatch.setattr(roles_notice, "_SEND_TIMEOUT_SECS", 0, raising=False)
+        never = asyncio.Event()
+
+        async def _no_answer(*_args: Any) -> str:
+            await never.wait()
+            return ""
+
+        down = _client()
+        getattr(down, hung).side_effect = _no_answer
+
+        await finished(roles_notice.send_if_due(down), "the notice")
+        assert _record() is None
+
+        monkeypatch.setattr(roles_notice, "_tried", set())  # the gateway starts again
+        monkeypatch.setattr(roles_notice, "_SEND_TIMEOUT_SECS", FALLBACK_TIMEOUT_SECS)
         slack = _client()
         await roles_notice.send_if_due(slack)
         slack.post_message.assert_awaited_once()
