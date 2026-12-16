@@ -290,12 +290,12 @@ Filtered by the caller's permissions; a delegated credential sees only the agent
 
 ## ChatItemList
 
-One page of a chat's message items. Amendment, 2026-12-15, proposed.
+One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `object` | `list` | yes |  |
-| `data` | array of [MessageItem](schemas.md#messageitem) | yes |  |
+| `data` | array of [MessageItem](schemas.md#messageitem) or [McpCallItem](schemas.md#mcpcallitem) | yes |  |
 | `first_id` | string or null | no |  |
 | `last_id` | string or null | no |  |
 | `has_more` | boolean | yes |  |
@@ -935,7 +935,7 @@ The user's own credential (Owner) only. A delegated credential and the embed cre
 
 ## McpCallItem
 
-Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool".
+Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
