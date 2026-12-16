@@ -28,7 +28,6 @@ import types
 #: Modules that pass their own docstring to ``argparse`` as the help text.
 KEEP = frozenset(
     {
-        "kiro_crew.apps.builtins.dev_fleet.npm_preflight",
         "kiro_crew.eval.bench.member_v2",
         "kiro_crew.remote_session.worker",
     }
