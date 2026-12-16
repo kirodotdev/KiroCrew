@@ -10,6 +10,7 @@ import logging
 
 import pytest
 
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.config import loader as L
 from kiro_crew.config.loader import KiroCrewConfig
 
@@ -88,3 +89,27 @@ def test_a_stored_switch_frozen_as_the_gateway_freezes_it_turns_the_cap_on(
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert edition_locks.freeze_runtime_fabric(KiroCrewConfig.load()) is True
     assert enabled_now() is True
+
+
+def test_the_deleted_setting_is_not_a_fabric_field():
+    from kiro_crew.config import resolution
+
+    assert ("agent", _KEY) not in resolution._FABRIC_FIELDS
+
+
+@pytest.mark.parametrize(
+    ("backend", "expected"),
+    [(ACP_BACKEND_CLAUDE, False), (ACP_BACKEND_KIRO, True), (ACP_BACKEND_KAS, True)],
+    ids=["claude", "kiro", "kas"],
+)
+def test_truly_on_the_cap_follows_the_harness(backend, expected, monkeypatch):
+    from types import SimpleNamespace
+
+    from kiro_crew.config import live
+    from kiro_crew.learned_throttle_cap import enabled_now
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    monkeypatch.setattr(
+        live, "snapshot", lambda: SimpleNamespace(agent=SimpleNamespace(acp_backend=backend))
+    )
+    assert enabled_now() is expected
