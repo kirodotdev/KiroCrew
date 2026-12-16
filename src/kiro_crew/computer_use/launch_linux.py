@@ -26,14 +26,16 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.bounded_read import bounded_read_regular_file
-from kiro_crew.computer_use import desktop_env
+from kiro_crew.computer_use import desktop_env, desktop_session, x11_wire
 from kiro_crew.computer_use.types import (
     AmbiguousLaunchTarget,
     ComputerUseError,
@@ -78,6 +80,12 @@ ERR_UNSAFE_PROGRAM = (
     "'{name}' cannot be launched: its program is not a root-owned file on the system "
     "path ({detail})"
 )
+ERR_FLATPAK_DISPLAY = (
+    "'{name}' was not started: it is a Flatpak app, which reaches the X display through "
+    "the display's socket file, and {detail}"
+)
+_DISPLAY_FILE_OTHER = "a process other than the X server answers at that file"
+_DISPLAY_FILE_UNKNOWN = "the process that answers at that file cannot be identified from here"
 
 
 @dataclass(frozen=True)
@@ -307,6 +315,21 @@ def executed_name(target: str) -> str:
     return os.path.basename(program)
 
 
+def _named_programs(target: str) -> list[str]:
+    """The programs *target* names: the vetted path, ``argv[0]``, and the program an
+    ``env`` wrapper runs."""
+    program, _, rest = target.partition("\0")
+    argv = rest.split("\0") if rest else []
+    named = [program]
+    if argv:
+        named.append(argv[0])
+        if os.path.basename(argv[0]) == "env":
+            inner = _wrapped(argv, 1)
+            if inner:
+                named.append(inner)
+    return named
+
+
 def runs_own_sandbox(target: str) -> bool:
     """Whether *target* starts its app through Flatpak or Snap.
 
@@ -318,18 +341,9 @@ def runs_own_sandbox(target: str) -> bool:
     program even for a ``/snap/bin`` link, and an entry Snap exports runs its
     ``/snap/bin`` link through ``env``.
     """
-    program, _, rest = target.partition("\0")
-    argv = rest.split("\0") if rest else []
-    named = [program]
-    if argv:
-        named.append(argv[0])
-        if os.path.basename(argv[0]) == "env":
-            inner = _wrapped(argv, 1)
-            if inner:
-                named.append(inner)
     return any(
         os.path.basename(path) in _OWN_SANDBOX_RUNNERS or path.startswith(_SNAP_ROOTS)
-        for path in named
+        for path in _named_programs(target)
     )
 
 
@@ -394,12 +408,73 @@ def spawn_env(base: Mapping[str, str]) -> dict[str, str]:
     return {**desktop_env.desktop_env(base), "PATH": SYSTEM_PATH}
 
 
+def _listener(address: str) -> "tuple[int, int] | None":
+    """``(pid, uid)`` of the process that listens at unix *address*, ``None`` when
+    nothing listens there, and pid ``0`` when the kernel does not say who does or the
+    connect fails any other way, as to a listener whose queue is full. The connect
+    never waits, and nothing is sent."""
+    family = getattr(socket, "AF_UNIX", None)
+    if family is None:
+        return None
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.setblocking(False)
+        try:
+            sock.connect(address)
+        except (FileNotFoundError, ConnectionRefusedError):
+            return None
+        except OSError:
+            return (0, -1)
+        return platform_compat.unix_socket_peer_credentials(sock) or (0, -1)
+
+
+def _flatpak_display_refusal(target: str, env: Mapping[str, str]) -> str:
+    """Why a Flatpak *target* must not start on *env*'s X11 display, or ``""``.
+
+    Flatpak hands its app the display's socket file, not the abstract name every
+    other client reaches first, and the file sits in a directory every account can
+    write. So when the abstract name answers, a listener at the file must be the same
+    process: both numbers are the kernel's record of each ``listen()``, and another
+    process's can match the X server's only if the number was reused between the two.
+    Without an abstract name every client reaches the file, and with nothing listening
+    at the file the app reaches no one through it, so either launch is left as it is;
+    so is a Wayland session, which this does not check.
+    """
+    if not any(os.path.basename(path) == "flatpak" for path in _named_programs(target)):
+        return ""
+    if desktop_session.env_facts(env).wayland:
+        return ""
+    try:
+        number = x11_wire.parse_display(env.get("DISPLAY", "")).number
+    except x11_wire.X11DisplayError:
+        return ""
+    path = os.path.join(x11_wire.X11_UNIX_DIR, f"X{number}")
+    # The file first: with nothing listening there the abstract name is never
+    # connected to, as an X server with no other client resets when that closes.
+    held = _listener(path)
+    if held is None:
+        return ""
+    server = _listener("\0" + path)
+    if server is None:
+        return ""
+    if server[0] <= 0 or held[0] <= 0:
+        detail = _DISPLAY_FILE_UNKNOWN
+    elif held != server:
+        detail = _DISPLAY_FILE_OTHER
+    else:
+        return ""
+    return ERR_FLATPAK_DISPLAY.format(name=launch_key(target.split("\0")[1:]), detail=detail)
+
+
 def spawn_detached(target: str, env: Mapping[str, str]) -> None:
     """Start *target* (from :func:`resolve_target`) detached, with no extra arguments.
 
     *env* is the whole environment the app gets (:func:`spawn_env`); nothing of the
-    gateway's own environment is inherited.
+    gateway's own environment is inherited. A Flatpak app whose X11 display socket
+    file is not the X server's own is refused (:func:`_flatpak_display_refusal`).
     """
+    refusal = _flatpak_display_refusal(target, env)
+    if refusal:
+        raise ComputerUseError(refusal)
     program, *argv = target.split("\0")
     subprocess.Popen(  # noqa: S603 - argv is a vetted, root-owned desktop entry
         argv or [program],

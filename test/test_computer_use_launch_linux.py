@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import os
+import socket
+import subprocess
+import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from kiro_crew.computer_use import desktop_env, launch_linux
+from kiro_crew.computer_use import desktop_env, launch_linux, x11_wire
 from kiro_crew.computer_use.types import (
     AmbiguousLaunchTarget,
     ComputerUseError,
@@ -376,3 +381,96 @@ def test_a_launched_app_starts_in_the_home_folder_with_no_variable_that_loads_co
 )
 def test_flatpak_and_snap_targets_run_in_a_sandbox_of_their_own(target: str, own: bool) -> None:
     assert launch_linux.runs_own_sandbox(target) is own
+
+
+@contextlib.contextmanager
+def _listening(address: str, *, accepting: bool = True) -> Iterator[None]:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.bind(address)
+        sock.listen(1 if accepting else 0)
+        if accepting:
+            yield
+            return
+        # A backlog of 0 queues one connection; the next connect waits for an accept.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as queued:
+            queued.connect(address)
+            yield
+
+
+_LISTEN_IN_A_CHILD = (
+    "import socket, sys\n"
+    "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+    "s.bind(sys.argv[1])\n"
+    "s.listen(1)\n"
+    "sys.stdout.write('ready\\n')\n"
+    "sys.stdout.flush()\n"
+    "sys.stdin.read()\n"
+)
+
+
+@contextlib.contextmanager
+def _listening_in_another_process(address: str) -> Iterator[None]:
+    child = subprocess.Popen(
+        [sys.executable, "-I", "-c", _LISTEN_IN_A_CHILD, address],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        cwd=os.path.dirname(address),
+    )
+    assert child.stdin is not None and child.stdout is not None
+    try:
+        assert child.stdout.readline() == b"ready\n"
+        yield
+    finally:
+        child.stdin.close()
+        try:
+            child.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=30)
+        child.stdout.close()
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="abstract sockets and SO_PEERCRED are Linux-only"
+)
+@pytest.mark.parametrize(
+    "abstract, file_holder, started",
+    [
+        (True, "server", True),
+        (True, "another process", False),
+        (True, "server, not accepting", False),
+        # Nothing at the file: Flatpak hands the app none, and the launch is as before.
+        (True, None, True),
+        # With no abstract name every X client reaches the file, Flatpak or not.
+        (False, "another process", True),
+    ],
+)
+def test_a_flatpak_app_on_x11_starts_only_when_the_x_server_answers_at_the_display_file(
+    monkeypatch: pytest.MonkeyPatch,
+    short_sock_dir: Path,
+    abstract: bool,
+    file_holder: "str | None",
+    started: bool,
+) -> None:
+    monkeypatch.setattr(x11_wire, "X11_UNIX_DIR", str(short_sock_dir))
+    path = os.path.join(str(short_sock_dir), "X5")
+    target = "/usr/bin/flatpak\0flatpak\0run\0org.x.App"
+    spawned: list = []
+    with contextlib.ExitStack() as stack:
+        if abstract:
+            stack.enter_context(_listening("\0" + path))
+        if file_holder == "server":
+            stack.enter_context(_listening(path))
+        elif file_holder == "server, not accepting":
+            stack.enter_context(_listening(path, accepting=False))
+        elif file_holder == "another process":
+            stack.enter_context(_listening_in_another_process(path))
+        monkeypatch.setattr(
+            launch_linux.subprocess, "Popen", lambda argv, **kwargs: spawned.append(argv)
+        )
+        if started:
+            launch_linux.spawn_detached(target, {"DISPLAY": ":5"})
+        else:
+            with pytest.raises(ComputerUseError, match="'org.x.App' was not started"):
+                launch_linux.spawn_detached(target, {"DISPLAY": ":5"})
+    assert spawned == ([["flatpak", "run", "org.x.App"]] if started else [])
