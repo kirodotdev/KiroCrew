@@ -2709,7 +2709,8 @@
       "no_longer_showing": "このアーティファクトは表示されなくなりました",
       "rendering": "レンダリング中…",
       "retry": "再試行",
-      "show_artifact": "アーティファクトを表示"
+      "show_artifact": "アーティファクトを表示",
+      "too_large": "このアーティファクトは大きすぎてここでは表示できません。ダウンロードして表示してください。"
     },
     "kiroAccountModal": {
       "account_details_unavailable": "アカウント詳細を取得できません",

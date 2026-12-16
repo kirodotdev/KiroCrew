@@ -1450,6 +1450,7 @@
       "image_could_not_be_loaded": "Image couldn't be loaded",
       "rendering": "Rendering…",
       "retry": "Retry",
+      "too_large": "This artifact is too large to show here. Download it to view it.",
       "view_full_size": "View full size"
     },
     "artifactFolderDeleteDialog": {

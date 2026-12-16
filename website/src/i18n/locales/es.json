@@ -2866,7 +2866,8 @@
       "no_longer_showing": "Este artefacto ya no se muestra",
       "rendering": "Renderizando…",
       "retry": "Reintentar",
-      "show_artifact": "Mostrar artefacto"
+      "show_artifact": "Mostrar artefacto",
+      "too_large": "Este artefacto es demasiado grande para mostrarse aquí. Descárgalo para verlo."
     },
     "artifactChatPanel": {
       "agent_chat": "Chat del agente",

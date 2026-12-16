@@ -2866,7 +2866,8 @@
       "no_longer_showing": "Cet artefact ne s'affiche plus",
       "rendering": "Rendu en cours…",
       "retry": "Réessayer",
-      "show_artifact": "Afficher l'artefact"
+      "show_artifact": "Afficher l'artefact",
+      "too_large": "Cet artefact est trop volumineux pour s'afficher ici. Télécharge-le pour le consulter."
     },
     "artifactChatPanel": {
       "agent_chat": "Discussion avec l'agent",
