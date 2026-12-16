@@ -554,6 +554,10 @@ class CopilotLaunch(ProcessAdapter):
         return session._copilot_session_mcp_servers()
 
     def apply_spawn_env(self, env: dict[str, str], *, spawned_binary: str | None = None) -> None:
-        """Drop the permission sources Copilot CLI would otherwise read above the session."""
-        for name in COPILOT_DROPPED_ENV:
-            env.pop(name, None)
+        """Drop the permission sources Copilot CLI would otherwise read above the session.
+
+        Matches by the platform env-key convention (exact on POSIX, case-folded on
+        Windows), so a differently-cased Windows spelling cannot reach the child.
+        """
+        for key in [k for k in env if platform_compat.env_key_allowed(k, COPILOT_DROPPED_ENV)]:
+            del env[key]

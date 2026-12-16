@@ -4,7 +4,9 @@
 `.github/workflows/kas-node-watch.yml` runs this weekly. The pinned Node is the
 part of `KAS_PIN_VERSION` after `-node`, read from `kas_pin.py` with `ast`, never
 by importing it. The newest release of the same major in nodejs.org's
-`index.json` is compared as an integer tuple; a newer major does not count.
+`index.json` is compared as an integer tuple; a newer major does not count. The
+`ec2-node` row compares the Node the Run on AWS bootstrap installs, its template's
+`NODE_V=v<x.y.z>` line, the same way.
 
 The same run checks each agent harness's pin, a row of `ROWS` each: behind when a
 release published after the pin is `AGED_DAYS` old, or, for a list with no dates,
@@ -44,8 +46,9 @@ NPM = "https://registry.npmjs.org/"
 class Pin(NamedTuple):
     """One watched pin. Two pins of one harness share a `row`.
 
-    `key` is a top-level Python name, a JSON dependency, or `""` for a one-line file. A
-    Python name holding a pip requirement (`name==X`) pins the release after `==`.
+    `key` is a top-level Python name, a JSON dependency, the `KEY=v<x.y.z>` line of a
+    `.yaml` template's shell, or `""` for a one-line file. A Python name holding a pip
+    requirement (`name==X`) pins the release after `==`.
     `ci` is `bot` when the Real Adapter Contract lane installs the package from its npm
     manifest, `lane` when the lane runs it from another pin, else `""`.
     `url` is the release list: `""` its npm entry, `github:<owner>/<repo>` its GitHub
@@ -72,9 +75,12 @@ _REGISTRY = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.jso
 _KIRO = "https://prod.download.cli.kiro.dev/stable/latest/manifest.json"
 _PYPI = "https://pypi.org/pypi/{}/json"
 _STRANDS_LOCK = "test/real_adapters/strands-requirements"
+_EC2 = "src/kiro_crew/cloud/templates/kirocrew-ec2.yaml"
+_NODEJS = "https://nodejs.org/dist/index.json"
 
 PINS: tuple[Pin, ...] = (
-    Pin("node", "node", PIN_PATH, PIN_NAME, url="https://nodejs.org/dist/index.json"),
+    Pin("node", "node", PIN_PATH, PIN_NAME, url=_NODEJS),
+    Pin("ec2-node", "node", _EC2, "NODE_V", url=_NODEJS),
     Pin("claude", _CLAUDE, _ACP + "client_claude_session.py", "CLAUDE_ACP_TESTED_VERSION", "bot"),
     Pin("codex", "@agentclientprotocol/codex-acp", _TURN, "CODEX_ACP_TESTED_VERSION", "bot"),
     Pin("opencode", "opencode-ai", _LANE, "opencode-ai", "bot"),
@@ -187,19 +193,37 @@ def newest_of_major(index: object, major: int) -> str:
     return ".".join(str(part) for part in best)
 
 
-def issue_title(pinned: str, newest: str) -> str:
-    return f"KAS pin bundles Node {pinned}; Node {newest} is out"
-
-
-def issue_body(pinned: str, newest: str) -> str:
-    major = pinned.split(".", 1)[0]
-    return (
-        f"The KAS pin bundles Node {pinned}, and nodejs.org now lists Node {newest}"
-        f" as the newest {major}.x release.\n"
-        "\n"
+#: Each Node row's issue: what holds the pin, and how a person moves it.
+_NODE_ROWS = {
+    "node": (
+        "KAS pin bundles",
         f"The pin is `{PIN_NAME}` in `{PIN_PATH}`; its `-node<N>` part is the"
         ' bundled Node. To move it, follow the "Node patch release" row of'
-        ' "When to rebuild" in `packaging/kas-al2/README.md`.\n'
+        ' "When to rebuild" in `packaging/kas-al2/README.md`.',
+    ),
+    "ec2-node": (
+        "Run on AWS bootstrap pins",
+        f"The pin is `NODE_V` in `{_EC2}`, beside a `NODE_SHA` for each architecture."
+        " To move it, take both sums from the release's `SHASUMS256.txt` once its"
+        " `SHASUMS256.txt.asc` verifies against the Node release keys, and move the"
+        " same literals in `test/test_cloud_ec2.py` and the version"
+        " `docs/system-specs/modules/cloud.md` names.",
+    ),
+}
+
+
+def issue_title(pinned: str, newest: str, row: str = "node") -> str:
+    return f"{_NODE_ROWS[row][0]} Node {pinned}; Node {newest} is out"
+
+
+def issue_body(pinned: str, newest: str, row: str = "node") -> str:
+    lead, move = _NODE_ROWS[row]
+    major = pinned.split(".", 1)[0]
+    return (
+        f"The {lead} Node {pinned}, and nodejs.org now lists Node {newest}"
+        f" as the newest {major}.x release.\n"
+        "\n"
+        f"{move}\n"
         "\n"
         "This watch closes this issue itself once the pin is current, or when a newer"
         f" {major}.x release supersedes it. Closing it by hand without moving the pin"
@@ -209,13 +233,12 @@ def issue_body(pinned: str, newest: str) -> str:
     )
 
 
-def due(pin_source: str, index: object) -> tuple[str, str] | None:
-    """`(title, body)` of the issue that tracks a pin behind its major, else None."""
-    pinned = pinned_node(pin_source)
+def due(pinned: str, index: object, row: str = "node") -> tuple[str, str] | None:
+    """`(title, body)` of the issue that tracks a Node pin behind its major, else None."""
     newest = newest_of_major(index, parse_version(pinned)[0])
     if parse_version(newest) <= parse_version(pinned):
         return None
-    return issue_title(pinned, newest), issue_body(pinned, newest)
+    return issue_title(pinned, newest, row), issue_body(pinned, newest, row)
 
 
 def read_pin(root: Path, pin: Pin) -> str:
@@ -224,6 +247,12 @@ def read_pin(root: Path, pin: Pin) -> str:
     value: object = text.strip()
     if pin.file.endswith(".json"):
         value = json.loads(text)["dependencies"][pin.key]
+    elif pin.file.endswith(".yaml"):
+        value = next(
+            line.strip().removeprefix(f"{pin.key}=v")
+            for line in text.splitlines()
+            if line.strip().startswith(f"{pin.key}=")
+        )
     elif pin.key:
         value = top_level(text, pin.key)
         if isinstance(value, str) and "==" in value:
@@ -401,7 +430,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--bumps needs --issues and --heads")
     if args.rows:
         for row, pins in ROWS.items():
-            label = "kas-node-watch" if row == "node" else f"harness-watch-{row}"
+            label = {"node": "kas-node-watch", "ec2-node": "ec2-node-watch"}.get(
+                row, f"harness-watch-{row}"
+            )
             urls = [pin.url or NPM + pin.package.replace("/", "%2f") for pin in pins]
             print(row, label, " ".join(urls), sep="\t")
         return 0
@@ -414,7 +445,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(*due_row, sep="\t")
             return 0
         if args.row == "node":
-            result = due((args.root / PIN_PATH).read_text(encoding="utf-8"), docs[0])
+            result = due(pinned_node((args.root / PIN_PATH).read_text(encoding="utf-8")), docs[0])
+        elif args.row in _NODE_ROWS:
+            result = due(read_pin(args.root, ROWS[args.row][0]), docs[0], args.row)
         else:
             now = args.now or datetime.now(timezone.utc)
             result = harness_due(args.row, args.root, docs, now, args.repo)

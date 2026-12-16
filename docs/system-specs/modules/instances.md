@@ -1718,7 +1718,11 @@ every ssh child failed with `ssh exited 255: Error: session-manager-plugin is no
 installed` while the plugin sat in `/usr/local/bin`. Every ssh spawn — tunnel,
 token mint, `restart_remote`, the diagnostics probes — therefore goes through
 `token_mint.ssh_spawn_argv_env`: the `ssh` head is resolved against the inherited
-`PATH` only, and the child gets `deploy.engine.tool_spawn_env`, the env the
+`PATH` only (`resolve_ssh_bin`, which logs the file it found and the `PATH`
+entry that matched by the file's folder (`via=cwd` when Windows searched the current
+directory before `PATH` and found it there), or `via=not_found`, at INFO once per process per distinct
+answer, through `program_resolution.resolution_record` with the home folder
+written `~`), and the child gets `deploy.engine.tool_spawn_env`, the env the
 SSM transport's `aws` child is built from. That helper APPENDS the well-known install dirs
 (`/opt/homebrew/bin`, `/usr/local/bin`; on Windows the plugin installer's
 `%ProgramFiles%\Amazon\SessionManagerPlugin\bin` and the CLI v2 installer's
@@ -2857,7 +2861,11 @@ On import Layer B's **host-naming fields** are rewritten — a fresh `sid`
 (so copy-never-move holds and a repeat send cannot collide), `cwd` and the
 filesystem `allowed_*_paths` cleared (matching the `project` decision below —
 the session arrives unscoped), `agent_name` set to the target-resolved agent —
-while the **conversation payload travels byte-exact**. That distinction is
+and the sender's tool grants (`permissions.trusted_tools`,
+`permissions.allowed_commands`) are emptied, so this host's approval posture
+applies, as the KAS import already does by dropping `autopilot`; the deny-only
+fields (`denied_tools`, the filesystem `denied_*_paths`) are kept. The
+**conversation payload travels byte-exact**. That distinction is
 forced, not stylistic: thinking blocks inside `conversation_metadata` carry a
 provider `signature` over their own content, which is validated when the
 conversation is replayed, so rewriting any covered byte makes the peer's *next
@@ -2920,7 +2928,7 @@ existing session, on either side. Consequences worth stating:
 | Field | Travels? | Why |
 |---|---|---|
 | transcript (`user` / `assistant` turns) | yes | Layer A — the portable display copy. Tool and system frames are dropped from it: they reference local tool state. An `inject` row that opened a turn (`TURN_OPENING_INJECT_KINDS`: `cron`, `mcp_app`, `resource`, `synthesis`, `automation_notice`, `workflow`, `heartbeat`) travels as the `user` prompt the model received, with an additive `injected: <kind>` key, in a sent copy and in both export formats (§14.7). An importer stores it as a `user` turn marked `personAuthorityWithheld`, so a Regenerate there does not lend the cron's or app's text the person's authority over session directives, and `textInjected`, so that Regenerate runs it as injected text, not as the person's words; it also carries `importedInjected`, so a re-export sends it as `injected: "injected"` again and the next import withholds the person's authority too; an older importer drops the key. |
-| **`layer_b`** (kiro-cli context: envelope + events) | **yes (v2)** | Layer B — the real context window, so the session RESUMES rather than replaying a lossy ~8K prefix. Only host-naming fields are rewritten on arrival (fresh `sid`, cleared `cwd`/`allowed_*_paths`, target agent); the conversation payload travels **byte-exact and unredacted**, because its thinking-block signatures are validated on replay. Optional, and best-effort on import. |
+| **`layer_b`** (kiro-cli context: envelope + events) | **yes (v2)** | Layer B — the real context window, so the session RESUMES rather than replaying a lossy ~8K prefix. Only host-naming fields are rewritten on arrival (fresh `sid`, cleared `cwd`/`allowed_*_paths`, target agent), and the sender's tool grants (`trusted_tools`, `allowed_commands`) are emptied so this host's approval posture applies, as for KAS's `autopilot`; deny-only fields are kept. The conversation payload travels **byte-exact and unredacted**, because its thinking-block signatures are validated on replay. Optional, and best-effort on import. |
 | **`layer_b_kas`** (a KAS session: `session.json` + `messages.jsonl`) | **yes (v2)** | The same, for the default engine's session store (§14.1a). `messages.jsonl` is byte-exact; `session.json` drops `_meta` and `description` before it leaves, and gets a fresh `sess_` id, an empty title and this host's default workspace on arrival. |
 | sub-agent conversations | no | Their results are already inside Layer B as injected context. Only `spawn_continue` on one specific sub-agent is lost. |
 | memory (preferences, semantic KV, lessons) | no | A workspace's memory is a per-instance scope, and copying it across hosts is the risky, hard-to-undo part of a transfer. The peer keeps its own. |

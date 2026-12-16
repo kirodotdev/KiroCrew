@@ -44,7 +44,8 @@ if TYPE_CHECKING:
         _is_slack_ts,
         _sel,
         _send_to_channel_target,
-        _vet_app_messaging,
+        _vet_sender_messaging,
+        attributable_session_key,
         body_not_object_error,
         build_options_blocks,
         dashboard_slot_key,
@@ -471,13 +472,13 @@ async def _update_message(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "text or blocks required", "code": "content_required"}, status=400
         )
-    # The calling app's own messaging grant, as every send_message egress leg asks
-    # it: an edit publishes new agent-authored text to the message's audience, so
-    # an app whose messaging is revoked must not reach Slack by editing a post it
+    # The sender's messaging grant, as every send_message egress leg asks it: an
+    # edit publishes new agent-authored text to the message's audience, so a
+    # sender whose messaging is revoked must not reach Slack by editing a post it
     # made earlier. Asked before the owner DM is resolved, because opening a DM is
     # itself visible to the recipient.
-    app_refusal = await asyncio.to_thread(
-        _vet_app_messaging,
+    app_refusal = await _vet_sender_messaging(
+        state,
         effective_request_app(state, request),
         request.headers.get("X-Session-Key", ""),
         tool_name="update_message",
@@ -735,15 +736,27 @@ async def _read_send_message(
         # gate also guards a future reclassification. Absent (a direct operator
         # send naming no session) degrades to the host sentinel inside the leg.
         addressed_caller = body.get("caller_session", "") if request.get("internal_auth") else ""
+        # Off the attested token or the calling session's owner, never the body,
+        # so it is not gated on ``internal_auth`` like the key above.
+        request_app = effective_request_app(state, request)
+        # The leg asks an app's own grant itself (it is shared with the gateway's
+        # own cron delivery), so the route asks the rest: a caller no app owns
+        # under its attested key when it has one, and the agents either one runs as.
+        asked = await asyncio.to_thread(attributable_session_key, request)
+        refusal = await _vet_sender_messaging(
+            state, request_app, asked or addressed_caller, app_grant=False
+        )
+        if refusal:
+            return web.json_response(
+                {"error": refusal, "code": "channel_not_permitted"}, status=403
+            )
         return await _send_to_channel_target(
             state,
             addressed_channel,
             target_id,
             text,
             caller_session=addressed_caller,
-            # Off the attested token or the calling session's owner, never the
-            # body, so it is not gated on ``internal_auth`` like the key above.
-            request_app=effective_request_app(state, request),
+            request_app=request_app,
             markdown=body.get("format") == "markdown",
         )
 
@@ -1058,14 +1071,14 @@ async def _deliver_send_message_fallback(
     source_line = _proactive_source_line(
         state, caller_session, declared_session, is_cron_caller=is_cron_caller
     )
-    # The calling app's own messaging grant, asked once for whichever egress leg
-    # below would run (the route lets at most one of them take a send). A refusal
-    # sends on none of them, and answers 403 like a refused channel DM.
+    # The sender's messaging grant, asked once for whichever egress leg below
+    # would run (the route lets at most one of them take a send). A refusal sends
+    # on none of them, and answers 403 like a refused channel DM.
     if channel_target or channel_type or (send_to_slack and state.slack_client):
-        app_refusal = await asyncio.to_thread(
-            _vet_app_messaging,
+        app_refusal = await _vet_sender_messaging(
+            state,
             request_app,
-            caller_session if is_cron_caller else declared_session,
+            attribution_session or (caller_session if is_cron_caller else declared_session),
         )
         if app_refusal:
             outcome.channel_code = "channel_not_permitted"

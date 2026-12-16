@@ -53,9 +53,9 @@ class TestSubTemplateSyntax:
         assert 'fail "Node.js too old' in text
         assert "sha256sum -c" in text
         # A patched 22.x release: scanners flag v22.12.0 as an outdated Node.js.
-        assert "NODE_V=v22.23.5" in text
-        assert "8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3" in text
-        assert "c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1" in text
+        assert "NODE_V=v22.24.0" in text
+        assert "c43161714546e5d65752727747aa2cec49248b03429bc26d406a8c1b097cee85" in text
+        assert "041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463" in text
 
     @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="POSIX bash + GNU sort")
     @pytest.mark.parametrize(

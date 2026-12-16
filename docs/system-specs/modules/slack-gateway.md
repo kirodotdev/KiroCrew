@@ -1278,7 +1278,13 @@ take the hold in `cli.main` after argument parsing.
   counts as running). The app hosts the gateway then and its own updater owns the
   install, so the arm stays as it is, and `kirocrew update` prints the app's updater
   message and exits 0. The host is asked rather than `KIROCREW_DESKTOP_GATEWAY`,
-  which a terminal's `kirocrew` never carries.
+  which a terminal's `kirocrew` never carries. Each Windows PowerShell child here (the
+  signature read, the running-app probe, the helper) gets its environment without
+  `PSModulePath` (`_powershell_env`): a gateway started from PowerShell 7 carries 7's
+  module path, which makes 5.1 load 7's modules and exit non-zero, so a valid installer
+  read as unreadable. A restarting helper carries the gateway's own value as
+  `KC_GATEWAY_PSMODULEPATH`, and `Restart-Gateway` puts it back (or leaves the
+  variable unset when the gateway had none) before it starts the successor.
   `POST /api/restart` is the user restart that brings an armed update in: the
   boot after its re-exec applies it. It answers `409 work_in_flight` with the counts
   and the named holders for `{"force": false}` and restarts for the default and for `{"force": true}`. The UI asks in ONE place, the client wrapper in
@@ -1374,8 +1380,16 @@ inhibitor. The exit path calls it too, before its `os._exit` (Shutdown Sequence
 step 4), because a graceful shutdown that runs out of time skips those hooks the
 same way. An owner's cleanup hook unregisters its stop only once the hook's own
 stop has returned, so a hook the graceful bound cancels mid-stop leaves it for
-the exit path. Every run writes one INFO line naming the stops it runs, sorted,
-before it starts them
+the exit path. Owners that supervise no child register too when the exec would
+lose what they write or undo: the skill-usage ledger's flush, the loop-stall
+watchdog's stop and the diagnostic recorder's closing `gateway_stop` row
+(`Recorder.stop_before_exec`, at most `STOP_BEFORE_EXEC_SECS`, 2 s; none for a
+recorder whose activation had not finished). The recorder's cleanup hook awaits
+that row's finish shielded, and a repeat stop hands back the finish while it is
+pending. So the registration stays after the hook ran, and when the graceful
+bound cancels the hook mid-wait, the exit path's stop waits on the same finish
+and the row is written once. Every
+run writes one INFO line naming the stops it runs, sorted, before it starts them
 (`pre-exec stops before <restart|exit>: running <n>: <names>`, with `running 0`
 when nothing is registered), so an owner that never registered shows by its
 absence, and one DEBUG line per stop that finished, with its seconds. A stop

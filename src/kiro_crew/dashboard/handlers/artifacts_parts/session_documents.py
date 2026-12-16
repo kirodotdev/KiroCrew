@@ -22,7 +22,10 @@ from kiro_crew.artifacts import (
     get_default_store,
     is_document_path,
 )
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import _serialize
 from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _artifact_source_for_request,
@@ -358,6 +361,9 @@ async def api_artifact_session_docs(request: web.Request) -> web.Response:
     """GET /api/artifacts/session-docs — virtual list of non-code documents
     produced across all chat sessions (the "All" firehose). Read-only; creates
     no artifact records."""
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_session_docs")
+    if denied is not None:
+        return denied
     state = request.app.get("state")
     if state is None or _is_restricted_session(state, request):
         _audit(
