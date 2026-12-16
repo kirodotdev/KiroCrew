@@ -198,8 +198,10 @@ async def _private_session_refusal(request: web.Request) -> web.Response | None:
     state = request.app["state"]
     sk = _read_session_key(request)
     operation = "knowledge.agent_document.add"
+    # ``memory_route=True``: a Bot's terminal run (``cli_chat:<run>``) is a persistent
+    # session known only through its store binding, and it may file a document.
     refusal = await _recognize_session(
-        state, sk, operation, blocks_persisted_mode=is_incognito_transcript
+        state, sk, operation, blocks_persisted_mode=is_incognito_transcript, memory_route=True
     )
     if refusal is not None:
         return refusal
