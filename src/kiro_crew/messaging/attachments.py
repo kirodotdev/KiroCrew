@@ -51,6 +51,7 @@ from kiro_crew.context_assembly.markers import neutralize_attachment_frame
 from kiro_crew.doc_parser import extract_text, is_parseable_document
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime
 from kiro_crew.messaging.split import close_open_fence
+from kiro_crew.messaging.zone_mark import mark_from_internet
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -662,6 +663,9 @@ async def ingest_attachments(
                             )
                             continue
                         dest = neutral
+                    # Kept under the sender's own extension, so Windows must know
+                    # it came from outside. Offloaded: it opens a file.
+                    await asyncio.to_thread(mark_from_internet, dest)
                     out.file_paths.append(dest)
                     # Scrubbed whole: its own ] can complete a closer the name left open.
                     header = neutralize_attachment_frame(f"[Attached file: {shown_name}]")
