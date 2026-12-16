@@ -84,6 +84,7 @@ import { acpBackendName } from '../../../api/acpBackend'
 import { fmtNumber } from '../../../i18n/format'
 import { useSlotRunsHere } from '../../../components/sessionEnvironmentHooks'
 import { stagedProjectTurnKey } from '../../../components/chat-input/stagedProject'
+import { useExternalPrefillReviewDialog } from './externalPrefillGate'
 import type { QueuedMessageActions } from '../../../hooks/useQueuedMessageActions'
 import { lazyRetry } from '../../../components/lazyRetry'
 
@@ -426,6 +427,8 @@ export default function ComposerDockView({
   const crewWorkerView = steerWorker !== undefined && !!steerWorkerRoot
   const { rootClosed: steerRootClosedRaw } = useCrewRoot(crewWorkerView ? steerWorkerRoot : '')
   const steerRootClosed = crewWorkerView && steerRootClosedRaw
+  // Text an external link chose is sent only after this dialog confirms it (see send()).
+  const externalPrefillDialog = useExternalPrefillReviewDialog(activeSlot)
   // A worker's steer is refused past the steer route's limit BEFORE the draft is
   // cleared, so an over-long paste stays in the box with the reason beside it.
   const [steerTooLong, setSteerTooLong] = useState(false)
@@ -908,6 +911,7 @@ export default function ComposerDockView({
               {steerWorker !== undefined && steerTooLong && <p role="alert" className="mt-1 px-4 mx-auto w-full text-[12px] text-danger-text" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="crew-steer-too-long" {...GUIDE_KEEP_CLEAR}>{i18nT('components.crewMode.steer_too_long', { name: steerWorker, max: fmtNumber(CREW_STEER_MAX_CHARS) })}</p>}
               </div>
             </div>
+            {externalPrefillDialog}
             {/* Agent dropdown portal — triggered from input bar */}
             {agentDropdown && agentBtnRect && <OverlayPortal>{
               // The keydown handler routes arrow/Enter navigation to the inner
