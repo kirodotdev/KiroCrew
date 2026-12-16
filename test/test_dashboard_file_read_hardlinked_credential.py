@@ -1,4 +1,4 @@
-"""A dashboard file read refuses a second hard-link name for a crew credential leaf.
+"""A dashboard file read refuses a second hard-link name for a file the name check refuses.
 
 The sensitive-path gate matches names. A hard link gives ``token_signing.key`` an
 ordinary name with the same inode, so the name check passes it. The shared open
@@ -37,10 +37,15 @@ def mock_sel():
 
 
 @pytest.fixture
-def only_the_test_home(monkeypatch):
-    # The helper also walks the default homes under ``Path.home()``, which the suite does
-    # not redirect, so a real hard-linked leaf on the host would leak into the set.
+def only_the_test_home(tmp_path, monkeypatch):
+    # The helpers also walk the default homes under ``Path.home()``, which the suite does
+    # not redirect, so a real credential file on the host would leak into the set.
     monkeypatch.setattr(sandbox, "_masked_crew_home_roots", lambda: [str(config_dir())])
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home
 
 
 @pytest.fixture
@@ -131,3 +136,89 @@ def test_a_symlinked_leaf_contributes_its_referent(tmp_path, only_the_test_home)
     info = os.stat(referent)
 
     assert (info.st_dev, info.st_ino) in sandbox.credential_leaf_identities()
+
+
+async def _read(path) -> tuple[int, str]:
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.get("/api/file-read", params={"path": str(path)})
+        return resp.status, await resp.text()
+
+
+def _link_out(original, tmp_path):
+    original.parent.mkdir(parents=True, exist_ok=True)
+    original.write_text("inert-placeholder-value")
+    alias = tmp_path / "alias"
+    os.link(original, alias)
+    return alias
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("leaf", [".local_secret", "security_policy.json"])
+async def test_a_hard_link_to_a_readable_data_home_leaf_is_refused(
+    tmp_path, mock_sel, only_the_test_home, leaf
+):
+    # Sandboxed code reads these by design, so the spawn-time set leaves them out. The
+    # dashboard refuses a direct read of both, and a second name gets the same answer.
+    alias = _link_out(config_dir() / leaf, tmp_path)
+
+    status, body = await _read(alias)
+
+    assert status == 400, body
+    assert "inert-placeholder" not in body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("leaf", [".npmrc", ".netrc", ".kube/config", ".docker/config.json"])
+async def test_a_hard_link_to_a_home_credential_file_is_refused(
+    tmp_path, mock_sel, only_the_test_home, leaf
+):
+    alias = _link_out(only_the_test_home / leaf, tmp_path)
+
+    status, body = await _read(alias)
+
+    assert status == 400, body
+    assert "inert-placeholder" not in body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("directory", [".ssh", ".aws"])
+async def test_a_hard_link_to_a_file_in_a_refused_directory_is_refused(
+    tmp_path, mock_sel, only_the_test_home, directory
+):
+    alias = _link_out(only_the_test_home / directory / "credentials", tmp_path)
+
+    status, body = await _read(alias)
+
+    assert status == 400, body
+    assert "inert-placeholder" not in body
+
+
+_NAMED_FILES = (
+    ("crew", ".local_secret"),
+    ("crew", "security_policy.json"),
+    ("crew", "token_signing.key"),
+    ("home", ".npmrc"),
+    ("home", ".netrc"),
+    ("home", ".pypirc"),
+    ("home", ".git-credentials"),
+    ("home", ".kube/config"),
+    ("home", ".docker/config.json"),
+)
+
+
+def test_every_file_the_name_check_refuses_is_in_the_identity_set(only_the_test_home):
+    # Fails when one of these files is missing from the descriptor set, or when the name
+    # check stops refusing it (then this list, not the set, is what needs changing).
+    from kiro_crew.security import is_sensitive_path
+
+    made = []
+    for root, leaf in _NAMED_FILES:
+        path = (config_dir() if root == "crew" else only_the_test_home) / leaf
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("inert")
+        assert is_sensitive_path(str(path)), path
+        made.append(path)
+    identities = sandbox.credential_leaf_identities()
+
+    missing = [str(p) for p in made if (p.stat().st_dev, p.stat().st_ino) not in identities]
+    assert missing == []

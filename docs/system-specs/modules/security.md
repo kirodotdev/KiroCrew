@@ -1452,13 +1452,18 @@ rather than by judgement.
 The gateway's own readers sit outside every mask, so the dashboard file API carries the
 same rule on the descriptor it opened. `_open_checked_file`, the open prefix every
 dashboard file endpoint shares, compares the opened file's `(st_dev, st_ino)` with
-`sandbox.credential_leaf_identities()` (the same leaves over the same homes,
-a symlinked leaf such as a dotfile-managed `.env` judged by its referent)
-and refuses a match as a sensitive path. The link count is not a filter on either side:
-an alias unlinked after the open leaves the descriptor readable and the leaf at one link,
-so filtering on `st_nlink > 1` would skip exactly that race. An ordinary hard-linked
-project file shares no inode with a leaf and is still served; the cost is one `stat` per
-leaf on each read. Pinned by
+`sandbox.credential_leaf_identities()` and refuses a match as a sensitive path. The set is
+the spawn-time leaves plus every file the name check refuses (its own list, read through
+`sandbox_credential_targets()`, so `.local_secret`, `security_policy.json`, `~/.npmrc`,
+`~/.kube/config` and any later entry are covered with no second list), a symlinked leaf
+such as a dotfile-managed `.env` judged by its referent. A refused directory (`~/.ssh`,
+`~/.aws`, `whatsapp`, `diag`) is walked by `sandbox.credential_directory_member()` only
+when the opened file has `st_nlink > 1`, and an oversized directory answers yes. The link
+count is not a filter on the file set: an alias unlinked after the open leaves the
+descriptor readable and the leaf at one link, so filtering there would skip that race
+(the directory walk accepts it, noted in its docstring). An ordinary hard-linked project
+file shares no inode with a target and is still served; the cost is one `stat` per target
+on each read. Pinned by
 `test/test_dashboard_file_read_hardlinked_credential.py`.
 
 Nothing here is silent, and that is part of the decision rather than an accident: a

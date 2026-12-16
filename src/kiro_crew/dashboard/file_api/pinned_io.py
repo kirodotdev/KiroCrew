@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         atomic_write,
         bounded_read,
         config_dir,
+        credential_directory_member,
         credential_leaf_identities,
         is_sensitive_path,
         logger,
@@ -387,10 +388,10 @@ def _open_checked_file(
         return _OpenDenied("read_failed", path)
     size = info.st_size
     # A hard link gives a credential leaf an ordinary name the path check cannot see,
-    # so the opened file's identity is compared with the leaves themselves.
-    if (
-        _stat_mod.S_ISREG(info.st_mode)
-        and (info.st_dev, info.st_ino) in credential_leaf_identities()
+    # so the opened file's identity is compared with every file the name check refuses.
+    if _stat_mod.S_ISREG(info.st_mode) and (
+        (info.st_dev, info.st_ino) in credential_leaf_identities()
+        or credential_directory_member(info)
     ):
         fobj.close()
         return _OpenDenied("sensitive_path", path)
