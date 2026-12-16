@@ -52,6 +52,9 @@ def _service(
     svc = HeartbeatService(memory=memory, on_task=None, consolidator=consolidator)
     svc._processing = True
     svc._tick = hb_mod._PRUNE_OFFSET  # the tick the prune branch runs on
+    # A first beat also starts a memory backup pass on the maintenance pool, which
+    # nothing here stops; marked as started so the prune is the only pool work.
+    svc._memory_backup_started = True
 
     monkeypatch.setattr(hb_mod.KiroCrewConfig, "load", classmethod(lambda cls: MagicMock()))
     ran_on: list[str] = []
