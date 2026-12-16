@@ -92,6 +92,10 @@ restart every agent Kiro Crew builds, a Bot's own chat included, loses the whole
 any other. That covers `@kirocrew-core` only: the schedule, guide and Bot tools
 need a pattern of their own.
 
+`workflow_run`, the tool the agent starts a dynamic workflow with, is one of
+those `@kirocrew-core` tools. Once one runs, its agent steps run with automatic
+approval whatever the chat's mode ([Dynamic workflows](workflows.md#starting-one)).
+
 In interactive mode you can approve a call once, trust that exact command, trust
 a command pattern, trust read-only commands, or trust everything for the
 session. An MCP tool's card can also always allow that one tool: that grant is
