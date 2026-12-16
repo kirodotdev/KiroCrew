@@ -356,17 +356,35 @@ def windows_child_command(command: str, env: dict[str, str]) -> str | None:
     name. ``PATHEXT`` still applies. A command with a directory part is used as
     given. ``None`` means nothing was found, and the caller must not start it.
 
-    A copy of ``kas_env_shim.windows_child_command``: this launcher runs as a file
-    with ``-I -S`` and imports nothing of the package, and main's shim must not
-    import this module. Change both together.
+    A copy of ``kas_env_shim.windows_child_command`` and ``windows_child_resolution``,
+    and of ``program_resolution.home_collapsed`` and ``resolution_record`` (the stderr
+    line in ``_Backend``): this launcher runs as a file with ``-I -S`` and imports
+    nothing of the package, and main's shim must not import this module. Change both
+    together.
     """
+    return windows_child_resolution(command, env)[0]
+
+
+def windows_child_resolution(command: str, env: dict[str, str]) -> tuple[str | None, str]:
     if os.path.dirname(command):
-        return shutil.which(command) or command
-    for entry in env.get("PATH", "").split(os.pathsep):
+        return shutil.which(command) or command, "given"
+    for index, entry in enumerate(env.get("PATH", "").split(os.pathsep)):
         found = shutil.which(os.path.join(entry, command)) if os.path.isabs(entry) else None
         if found:
-            return found
-    return None
+            return found, f"path[{index}]"
+    return None, "not_found"
+
+
+def _home_collapsed(path: str) -> str:
+    home = os.path.expanduser("~").rstrip("/\\")
+    if not home or home == "~":
+        return path
+    rest = path[len(home) :]
+    if os.path.normcase(path[: len(home)]) == os.path.normcase(home) and (
+        not rest or rest[0] in "/\\"
+    ):
+        return "~" + rest
+    return path
 
 
 def _key(value: Any) -> str:
@@ -391,7 +409,14 @@ class _Backend:
         kwargs: dict[str, Any] = {}
         if os.name == "nt":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            resolved = windows_child_command(argv[0], dict(os.environ))
+            resolved, via = windows_child_resolution(argv[0], dict(os.environ))
+            shown = "-" if resolved is None else _home_collapsed(resolved)
+            print(
+                f"kirocrew: MCP server resolved program: command={_home_collapsed(argv[0])} "
+                f"path={shown} via={via}",
+                file=sys.stderr,
+                flush=True,
+            )
             if resolved is None:
                 raise FileNotFoundError(f"{argv[0]!r} is not on the server's PATH")
             argv = [resolved, *argv[1:]]
