@@ -1304,6 +1304,20 @@ describe('AgentTemplatesTab — the default custom agent bar (#18411)', () => {
     expect(within(screen.getByTestId('default-template-bar')).queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 
+  it('keeps the read failure line up, and the picker disabled, while the failed read re-reads', async () => {
+    // A re-read of a readout that never loaded clears `error` while it runs
+    // (the failed read re-reads every 30s, and Retry starts one too).
+    mockApi.defaultAgent.mockRejectedValue(new StubApiError(500, 'boom', { code: 'config_unreadable' }))
+    renderTab()
+    await screen.findByTestId('default-template-error', {}, { timeout: 5000 })
+    const calls = mockApi.defaultAgent.mock.calls.length
+    mockApi.defaultAgent.mockImplementation(() => new Promise(() => {}))
+    fireEvent.click(within(screen.getByTestId('default-template-bar')).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(mockApi.defaultAgent).toHaveBeenCalledTimes(calls + 1))
+    expect(screen.getByTestId('default-template-error')).toHaveTextContent(/^Couldn’t read which custom agent new sessions use\.$/)
+    expect(trigger()).toBeDisabled()
+  })
+
   it('says a config.local.json pin up front and disables the picker before any pick', async () => {
     mockApi.defaultAgent.mockResolvedValue({ default_agent: 'default', default_template: 'atlas', overridden: true, override_path: '/home/u/.kiro/crew/config.local.json' })
     renderTab()
