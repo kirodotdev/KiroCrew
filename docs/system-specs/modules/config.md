@@ -4948,9 +4948,10 @@ read by more than one enforcement mechanism, and `0` means
 | `xdist_auto_cap` | — | — | `-1` auto, `0` off, `N` fixed |
 
 With the runtime fabric on, while `limits_off.HOST_MEMORY` is lifted (a gateway whose
-chats share processes), `scope_memory_high_pct` is not read and no scope gets a
-`MemoryHigh`, and `xdist_auto_cap` is not read either; `MemoryMax` stays. The runtime
-fabric off, or a backend whose chats do not share, keeps main's rule
+chats share processes), the automatic values are lifted and stored ones are kept: a
+scope gets a `MemoryHigh` only from a stored `scope_memory_high_pct` (out of range counts
+as unset), and only a stored `xdist_auto_cap` `N > 0` is injected; `MemoryMax` stays. The
+runtime fabric off, or a backend whose chats do not share, keeps main's rule
 ([resource-protection](../../architecture/resource-protection.md#the-aggregate-slice-ceiling-memoryhigh-on-kirocrew-agentsslice)).
 
 On Windows a fourth mechanism applies: a Job object attached to each agent spawn

@@ -51,8 +51,8 @@ anything that survived a gateway crash. No single mechanism is a single point of
 | Config bound clamp | `config/loader_builders.py` | Subagent count, turns, timeouts and pool size at load time | `subagent_auto_max` and `max_subagents` to 64 (`SUBAGENT_AUTO_MAX_CEILING`), `subagent_max_turns` 1..1000, `subagent_timeout_secs` 60..86400 (0 preserved as its "use the default" sentinel), `chat_turn_timeout_secs` 300..86400 (`CHAT_TURN_TIMEOUT_MAX`; 14400 is the default, not the ceiling), `session_start_timeout_secs`, `tool_approval_timeout_secs` 30..7200 and cross-field to 60s under the turn ceiling (`APPROVAL_TURN_MARGIN_SECS`), `loop_stall_exit_after_secs` 10..300, `dashboard.chat_entry_cache_max_entries` and `dashboard.chat_entry_cache_max_bytes`, `pool_size` 0..10, `session.reconcile_max_kills` (floor 0, its off value) (`_SECURITY_BOUNDED_FIELDS`) | No | `_clamp_security_bounds` clamps out-of-range ints, logs a WARNING, emits SEL `config_bounds_clamped` (`outcome=clamped`) |
 
 With the runtime fabric on, where chats share processes (`limits_off.HOST_MEMORY`
-lifted), the soft ceilings in the scope and slice rows are not applied and
-`resource_limits.scope_memory_high_pct` is not read; the hard `MemoryMax` rows still apply
+lifted), the soft ceilings in the scope and slice rows are not applied unless a
+`resource_limits.scope_memory_high_pct` is stored, which a scope keeps; the hard `MemoryMax` rows still apply
 (see [the aggregate slice ceiling](#the-aggregate-slice-ceiling-memoryhigh-on-kirocrew-agentsslice)).
 Then `admission_check` does not refuse background work at a critical posture either
 (`resource_status._host_memory_lifted`): the agent budget admits active work by free memory
@@ -270,8 +270,8 @@ and soft enforcement boundary. Each scope has:
   keeps an anon-heavy single tree (a JVM build) reaching its hard `MemoryMax` at nearly the
   same point as before on a small host. The value is floored at 1 MB and never exceeds
   `MemoryMax`. Not enforced on Windows or macOS.
-  With the runtime fabric on this percentage is not always applied: see the aggregate
-  slice ceiling below for when no scope gets a `MemoryHigh`.
+  With the runtime fabric on only a stored percentage is applied: see the aggregate
+  slice ceiling below for when the automatic 90% is lifted.
 - **`CPUWeight`**, default **50** from `_CGROUP_DEFAULT_CPU_WEIGHT` (systemd's own default is
   100; override via `resource_limits.cpu_weight`), the **CPU fair-share** control, emitted
   only when the `cpu` controller is delegated. It is a proportional share, never a hard
@@ -353,11 +353,12 @@ kernel throttled every KAS engine together, and their `initialize` timed out at 
 The hard `MemoryMax` ceilings, the slice's and each scope's, stay on by default, so
 the slice is OOM-killed before the host and the gateway outside it. They stay at main's value
 or lower (`_with_host_room` lowers them on a host under 15,360 MiB). While
-`limits_off.HOST_MEMORY` is lifted `resource_limits.scope_memory_high_pct` is not read
-(`_scope_memory_high_mb` returns before it reads the percentage), and no setting gives
-either soft ceiling back. The only ways back to one are the runtime fabric off, or a
-gateway whose default backend's chats do not share processes (Claude and Codex among
-them), whose soft ceilings are main's or lower. The ceiling is deliberately **not config-driven**: the slice is
+`limits_off.HOST_MEMORY` is lifted the automatic scope percentage is lifted, and a
+`resource_limits.scope_memory_high_pct` the operator stored is kept (`0` emits none, as
+without the fabric; a value outside 0..100 counts as unset). No setting gives the slice
+ceiling back. The only ways back to it, and to the automatic scope percentage, are the
+runtime fabric off, or a gateway whose default backend's chats do not share processes
+(Claude and Codex among them), whose soft ceilings are main's or lower. The ceiling is deliberately **not config-driven**: the slice is
 UID-global — every gateway instance under the user (live, dev-backend, pods where delegation
 applies) parents scopes into the same slice — so a per-instance config key would let one
 permissively-configured instance lift or lower the ceiling that protects the others.
@@ -776,9 +777,9 @@ value already present in the environment is never overridden. Configured via
 `resource_limits.xdist_auto_cap`: `-1` (default) auto-computes, `0` disables the injection
 entirely, `N > 0` pins a fixed worker cap.
 With the runtime fabric on, where `limits_off.HOST_MEMORY` is lifted for the child's own
-backend, nothing is injected and `resource_limits.xdist_auto_cap` is not read: xdist's own
-`auto` resolution and the scope's `MemoryMax` bound the run, and a value already in the
-environment is still kept.
+backend, the automatic cap (`-1`) is lifted and nothing is injected: xdist's own `auto`
+resolution and the scope's `MemoryMax` bound the run. A stored `N > 0` is still injected
+and `0` still injects nothing, and a value already in the environment is still kept.
 
 In **this repo's own** test suite the variable is read by the worker budget in the
 rootdir `conftest.py` rather than by xdist, and it is honoured as a **ceiling** —
