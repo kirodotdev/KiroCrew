@@ -25,7 +25,6 @@ from typing import Any, cast
 
 from kiro_crew.acp.chat_runtime_sharing import share_principal_of
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-from kiro_crew.background_backend import background_backend_for
 from kiro_crew.runtime_ownership import table
 from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 from kiro_crew.start_priority import StartPriority
@@ -110,33 +109,25 @@ async def _apply_background_model(handle: Any, agent: str) -> None:
         )
 
 
-async def _background_backend() -> str | None:
-    """The backend main runs a background turn on (``_configured_bg_backend_raw``), or None."""
-    from kiro_crew.config import live
-
-    try:
-        agent = (await asyncio.to_thread(live.adopted)).agent
-        backend = getattr(agent, "acp_backend", None)
-    except Exception:
-        logger.warning("person background: agent.acp_backend is unreadable", exc_info=True)
-        return None
-    return background_backend_for(agent, backend) if isinstance(backend, str) else None
-
-
 async def open_person_background(
     owner_session_key: str,
     *,
     agent: str,
+    background_backend: str | None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
 ) -> PersonBackgroundSession | None:
-    """A fresh tool-free session on *owner_session_key*'s own KAS process, or None."""
+    """A fresh tool-free session on *owner_session_key*'s own KAS process, or None.
+
+    *background_backend* is the one main runs this turn on, read by the caller from
+    its session manager (``_background_spawn_backend``); only KAS joins.
+    """
     if not owner_session_key:
         return None
     principal = share_principal_of(owner_session_key)
     if not principal or principal == owner_session_key:
         # Not one known person: shared for nobody, so this is not a person's task.
         return None
-    if await _background_backend() != ACP_BACKEND_KAS:
+    if background_backend != ACP_BACKEND_KAS:
         return None  # main's ``_bg`` path runs it where the background backend says
 
     def accept(key: Hashable, runtime: Any) -> bool:
