@@ -152,10 +152,7 @@ async def test_an_update_holding_back_an_api_entry_rings_one_note(tmp_path, app_
 async def test_an_update_whose_new_entries_it_approves_itself_rings_nothing(tmp_path, app_home):
     _installed_v1(tmp_path)
     before = await note_mod.snapshot(APP)
-    assert update_app(
-        # A path under the approved OLD_API, which the token could already reach.
-        _source(tmp_path, "v2", "1.1.0", api=[OLD_API, f"{OLD_API}/detail"], events=["log"])
-    ).ok
+    assert update_app(_source(tmp_path, "v2", "1.1.0", events=["log"])).ok
     state = _State()
 
     assert await note_mod.publish(state, APP, before=before) is False

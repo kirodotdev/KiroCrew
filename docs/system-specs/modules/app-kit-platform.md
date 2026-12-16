@@ -3735,19 +3735,17 @@ the one-time import first, so the import's lock is the only lock needed.
 - **What an update approves itself.** An installed app's page already runs in the
   dashboard with the owner's session, so an entry that gives the app nothing past
   that needs no approval step (`docs/request-for-change/rfc-app-update-held-grants.md`).
-  `update_held_grants.held_on_update(family, entry, api_reach)` is the one reading, and
+  `update_held_grants.held_on_update(family, entry)` is the one reading, and
   it fails closed: a family not in `ROUTINE_FAMILIES` is held. Held: `pods`, `awsCli`,
   `githubCli`, `pullRequests`, `kiroOperations`, `slack`, `hostData`, `browserSites`,
   `desktopCapabilities`, `workerAutoApprove`, `unattended`, `browserRecipeWatch` (the
   run-by-itself yes of a watch recipe), `bots` and
   `harnessRequirements` (a run may move onto another harness and its sign-in); every
-  `crewApi` entry (it reaches the Crew API, which has its own consent); and every `api`
-  entry the app's token could not already reach, since that token is deny-by-default.
-  `api_reach` is each entry the owner approved that the replaced manifest declared; an
-  added `api` entry is approved only when every path it names is a path an entry of that
-  reach admits (`/api/x/y` under `/api/x`), and a wildcard entry only by the same entry.
-  So an entitlement area, `/v1`, and a route Crew adds later are held unless the app
-  could already call them. A built-in's owner-held entries stay held
+  `crewApi` entry (it reaches the Crew API, which has its own consent); and every added
+  `api` entry, even one under a broader approved entry: the token is deny-by-default,
+  and host gates read the narrower entry (`core_route_grants.entry_grants_route` reads
+  only an entry at or under a core route's namespace, `app_holds_exact_entry` only
+  `=<path>`). A built-in's owner-held entries stay held
   (`builtin_owner_held`). The update approves an added entry only: one the replaced manifest
   declared and the owner never approved keeps waiting, a replaced manifest that
   cannot be read approves nothing new, and an agent tool the owner turned off

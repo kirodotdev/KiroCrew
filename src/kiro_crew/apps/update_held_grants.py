@@ -7,17 +7,15 @@ entry is approved when the update installs it, with no "Approve new permissions"
 (``docs/request-for-change/rfc-app-update-held-grants.md``).
 
 Everything else stays held until the owner approves it on the app's page. That
-includes every ``permissions.api`` entry the app could not already reach: an app
-token is deny-by-default (``dashboard.token_auth_app_scope``), so a new path is new
-reach. An added ``api`` entry is approved only when an entry the owner already
-approved covers every path it names. The held families are code that runs outside
+includes every added ``permissions.api`` entry: an app token is deny-by-default
+(``dashboard.token_auth_app_scope``), so a new entry is new reach. The other held
+families are code that runs outside
 the agent sandbox, the owner's credentials or sign-ins, approvals, the owner's other
 bots, every ``crewApi`` entry (it reaches the Crew API, which has its own consent)
 and ``harnessRequirements``. :func:`held_on_update` is that one reading.
 
 It is fail-closed: a family not named in :data:`ROUTINE_FAMILIES` is held, so a new
-grant family waits for the owner until someone decides otherwise here, and an
-``api`` entry no approved entry covers is held, so a route added later is too.
+grant family waits for the owner until someone decides otherwise here.
 
 Pure, and it imports nothing of Kiro Crew: the MCP listing walks the grant registry
 under an import budget.
@@ -25,7 +23,6 @@ under an import budget.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from typing import Final
 
 #: The families whose new entries an update approves at once. Each gives the app
@@ -68,68 +65,20 @@ ROUTINE_FAMILIES: Final[frozenset[str]] = frozenset(
     }
 )
 
-#: The family whose entries are judged against what the app could already reach.
-API_FAMILY: Final = "api"
 
-_EXACT_MARK = "="
-
-
-def _prefix_base(entry: str) -> str | None:
-    """The base path an approved entry admits with all its children, or ``None``.
-
-    A bare prefix (``/api/x``) and a trailing ``/*`` (``/api/x/*``) admit the base and
-    every path under it (``token_auth_app_scope._api_pattern_matches``). Any other
-    shape (an exact entry, an inner ``*``, a trailing ``*`` with no ``/``) gives no
-    base: it covers only itself.
-    """
-    pattern = entry.strip()
-    if pattern.startswith(_EXACT_MARK) or not pattern.startswith("/"):
-        return None
-    if pattern.endswith("/*"):
-        pattern = pattern[:-2]
-    if "*" in pattern:
-        return None
-    return pattern
-
-
-def _api_entry_covered(entry: str, reach: Iterable[str]) -> bool:
-    """Whether every path *entry* names is a path an entry in *reach* admits.
-
-    shortcut: only a plain path or an exact path is judged; a wildcard entry is
-    covered only by the same entry. Widen when an app's update needs it.
-    """
-    entry = entry.strip()
-    reach = [r.strip() for r in reach]
-    if entry in reach:
-        return True
-    exact = entry.startswith(_EXACT_MARK)
-    path = entry[len(_EXACT_MARK) :] if exact else entry
-    if not path.startswith("/") or "*" in path:
-        return False
-    for approved in reach:
-        if approved.startswith(_EXACT_MARK) and exact:
-            if approved[len(_EXACT_MARK) :] == path:
-                return True
-            continue
-        base = _prefix_base(approved)
-        if base and (path == base or path.startswith(base + "/")):
-            return True
-    return False
-
-
-def held_on_update(family: str, entry: str, api_reach: Iterable[str] = ()) -> bool:
+def held_on_update(family: str, entry: str) -> bool:
     """Whether an update that adds *entry* to *family* holds it for the owner.
 
-    *api_reach* is the ``api`` entries the app could already reach: the ones the
-    owner approved that the replaced manifest declared.
+    Every added ``api`` entry is held: an app token is deny-by-default, and some host
+    gates read a narrower entry than the token allowlist does (a core route's own
+    namespace, an exact ``=<path>`` entry), so no broader approved entry stands in
+    for it.
     """
-    if family == API_FAMILY:
-        return not _api_entry_covered(entry, api_reach)
+    del entry  # the reading is per family
     return family not in ROUTINE_FAMILIES
 
 
 __all__ = [
-    "API_FAMILY",
     "ROUTINE_FAMILIES",
     "held_on_update",
 ]

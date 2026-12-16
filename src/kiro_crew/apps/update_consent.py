@@ -36,7 +36,7 @@ NOT_NEWER_CODE = "app_update_not_newer"
 #: Each added entry is a widening. ``reachableByUserSessions``, ``desktopCapabilities``,
 #: ``browserSites``, ``browser``, ``bots``, ``kiroOperations``, ``githubCli``, ``crewApi``,
 #: ``awsCli`` and ``workflows`` are staged grants: the manual Update holds back the added
-#: entries ``update_held_grants`` holds and approves the rest, as it does a new API path.
+#: entries ``update_held_grants`` holds (every new API path among them) and approves the rest.
 _LIST_FIELDS = (
     "api",
     "events",

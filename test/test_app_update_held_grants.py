@@ -28,10 +28,8 @@ from kiro_crew.dashboard import token_auth
 
 APP = "test-app"
 OLD_API = "/api/sessions"
-# Under the approved OLD_API, so the app's token could already reach it.
-ROUTINE_API = "/api/sessions/search"
-# A path no approved entry covers: an app token is deny-by-default, so it is new reach.
-HELD_API = "/api/chat"
+# Under the approved OLD_API: still a new entry, so still held.
+COVERED_API = "/api/sessions/search"
 
 
 def _source(tmp_path, sub, version="1.0.0", api=(), events=()):
@@ -66,74 +64,84 @@ def _installed_v1(tmp_path):
     assert enable_app(APP).ok
 
 
-def test_an_update_approves_a_covered_api_path_and_an_event_at_once(tmp_path, app_home):
+def test_an_update_approves_an_event_and_holds_every_added_api_entry(tmp_path, app_home):
     _installed_v1(tmp_path)
 
     result = update_app(
-        _source(tmp_path, "v2", "2.0.0", api=[OLD_API, ROUTINE_API], events=["slots:own", "log"])
-    )
-
-    assert result.ok, result.error
-    assert "new permissions" not in result.message
-    info = get_app(APP)
-    assert info["enabled"] is True
-    assert info["approvedGrants"] == {"api": [OLD_API, ROUTINE_API], "events": ["slots:own", "log"]}
-    token_auth._app_perms_cache.clear()
-    assert token_auth._app_api_allowlist(APP) == (OLD_API, ROUTINE_API)
-
-
-def test_an_update_holds_a_new_api_path_no_approved_entry_covers(tmp_path, app_home):
-    _installed_v1(tmp_path)
-
-    result = update_app(
-        _source(tmp_path, "v2", "2.0.0", api=[OLD_API, ROUTINE_API, HELD_API], events=["slots:own"])
+        _source(tmp_path, "v2", "2.0.0", api=[OLD_API, COVERED_API], events=["slots:own", "log"])
     )
 
     assert result.ok, result.error
     assert "requests new permissions" in result.message
-    assert get_app(APP)["approvedGrants"]["api"] == [OLD_API, ROUTINE_API]
+    info = get_app(APP)
+    assert info["enabled"] is True
+    assert info["approvedGrants"] == {"api": [OLD_API], "events": ["slots:own", "log"]}
     token_auth._app_perms_cache.clear()
-    assert HELD_API not in token_auth._app_api_allowlist(APP)
+    assert token_auth._app_api_allowlist(APP) == (OLD_API,)
+
+
+def test_an_update_that_adds_only_events_asks_nothing(tmp_path, app_home):
+    _installed_v1(tmp_path)
+
+    result = update_app(
+        _source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own", "log"])
+    )
+
+    assert result.ok, result.error
+    assert "new permissions" not in result.message
+
+
+def test_a_self_registration_approves_an_event_and_holds_an_added_api_entry(app_home):
+    def _register(api, events, version):
+        perms = {"api": api, "events": events}
+        manifest = {"name": APP, "version": version, "permissions": perms}
+        return register_external_app(APP, version, "Test App", manifest_data=manifest)
+
+    assert _register([OLD_API], [], "1.0.0").ok
+    assert _register([OLD_API, COVERED_API], ["log"], "2.0.0").ok
+
+    assert get_app(APP)["approvedGrants"] == {"api": [OLD_API], "events": ["log"]}
 
 
 def test_an_entry_the_replaced_version_declared_but_was_never_approved_keeps_waiting(
     tmp_path, app_home
 ):
     _installed_v1(tmp_path)
-    # v2 adds a covered path; the owner turns it back off by storing a set without it.
-    assert update_app(_source(tmp_path, "v2", "2.0.0", api=[OLD_API, ROUTINE_API])).ok
-    manager_mod._write_approved_grants(APP, {"api": [OLD_API], "events": []})
+    # v2 adds an event; the owner turns it back off by storing a set without it.
+    assert update_app(
+        _source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own", "log"])
+    ).ok
+    manager_mod._write_approved_grants(APP, {"api": [OLD_API], "events": ["slots:own"]})
 
-    assert update_app(_source(tmp_path, "v3", "3.0.0", api=[OLD_API, ROUTINE_API])).ok
+    assert update_app(
+        _source(tmp_path, "v3", "3.0.0", api=[OLD_API], events=["slots:own", "log"])
+    ).ok
 
-    assert get_app(APP)["approvedGrants"]["api"] == [OLD_API]
-
-
-def test_a_self_registration_approves_a_covered_entry_and_holds_a_new_one(app_home):
-    def _register(api, version):
-        manifest = {"name": APP, "version": version, "permissions": {"api": api, "events": []}}
-        return register_external_app(APP, version, "Test App", manifest_data=manifest)
-
-    assert _register([OLD_API], "1.0.0").ok
-    assert _register([OLD_API, ROUTINE_API, HELD_API], "2.0.0").ok
-
-    assert get_app(APP)["approvedGrants"]["api"] == [OLD_API, ROUTINE_API]
+    assert get_app(APP)["approvedGrants"]["events"] == ["slots:own"]
 
 
-def test_api_reach_is_what_the_owner_approved_and_the_old_manifest_declared():
-    # The stored set names /api/chat, but the replaced manifest does not declare it,
-    # so the token could not reach it and a path under it is new reach.
+@pytest.mark.parametrize(
+    "added",
+    [
+        # A core route's own namespace: ``core_route_grants.entry_grants_route`` reads
+        # only an entry at or under it, not the broad approved one.
+        "/api/pods/host-sign-in",
+        # An exact entry: ``core_route_grants.app_holds_exact_entry`` reads only ``=<path>``.
+        "=/api/gateway/live-target",
+    ],
+)
+def test_an_added_api_entry_under_a_broader_approved_one_is_held(added):
     approved = _approved_grants_after_update(
         APP,
-        existing_approved={"api": [OLD_API, "/api/chat"], "events": []},
-        old_permissions={"api": [OLD_API]},
-        new_permissions={"api": [OLD_API, "/api/chat/slots", ROUTINE_API]},
+        existing_approved={"api": ["/api/*"], "events": []},
+        old_permissions={"api": ["/api/*"]},
+        new_permissions={"api": ["/api/*", added]},
     )
-    assert approved["api"] == [OLD_API, ROUTINE_API]
+    assert approved["api"] == ["/api/*"]
 
 
 def test_an_unreadable_replaced_manifest_approves_nothing_new():
-    declared = {"api": [OLD_API, ROUTINE_API], "events": ["log"]}
+    declared = {"api": [OLD_API, COVERED_API], "events": ["log"]}
     approved = _approved_grants_after_update(
         APP,
         existing_approved={"api": [OLD_API], "events": []},
@@ -231,31 +239,6 @@ def test_crew_api_entitlements_and_bot_scopes_are_held(entry, held):
     assert held_on_update("crewApi", entry) is held
 
 
-@pytest.mark.parametrize(
-    "entry, reach, held",
-    [
-        ("/api/chat", [], True),  # nothing approved covers it
-        ("/api/future-route", [], True),  # a route added later is held too
-        ("/api/chat/slots", ["/api/chat"], False),  # under an approved prefix
-        ("=/api/chat/slots", ["/api/chat"], False),
-        ("/api/chat/slots/x", ["/api/chat/*"], False),
-        ("/api/chat", ["/api/chat/*"], False),
-        ("/api/chatx", ["/api/chat"], True),  # a prefix stops at the path boundary
-        ("/api/chat/slots", ["/api/chat/"], True),  # the token reads "/api/chat/" literally
-        ("=/api/chat/", ["=/api/chat"], True),
-        ("/api/chat", ["/api/chat/slots"], True),  # wider than the approved entry
-        ("=/api/chat", ["=/api/chat"], False),
-        ("/api/chat", ["=/api/chat"], True),  # a prefix reaches children the exact does not
-        ("/api/chat/slots", ["=/api/chat"], True),
-        ("/api/crons/*/enable", ["/api/crons/*/enable"], False),  # the same entry
-        ("/api/crons/*/enable", ["/api/crons"], True),  # shortcut: wildcards need the same entry
-        ("/api/chat/slots", ["/api/c*"], True),
-        ("/api", ["/api/chat"], True),
-        ("/", [], True),
-        ("*", [], True),
-        ("api/chat", ["/api"], True),  # not a path
-        ("/v1/crew/memory/recall", ["/v1/crew/memory/recall"], False),
-    ],
-)
-def test_an_api_entry_is_held_unless_an_approved_entry_covers_it(entry, reach, held):
-    assert held_on_update("api", entry, reach) is held
+@pytest.mark.parametrize("entry", ["/api/chat", "=/api/chat/slots", "/api/*", "/v1/x", "*"])
+def test_every_added_api_entry_is_held(entry):
+    assert held_on_update("api", entry)

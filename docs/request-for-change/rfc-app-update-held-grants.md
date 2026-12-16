@@ -42,34 +42,27 @@ so a path the app could not call before is new reach, whatever area it sits in.
 ## Decision
 
 An update or a re-registration approves each entry its new manifest adds, unless
-`apps/update_held_grants.held_on_update(family, entry, api_reach)` holds it. A held entry
+`apps/update_held_grants.held_on_update(family, entry)` holds it. A held entry
 waits for the owner on the app's page, as today.
 
 Approved by the update: `events`, the chat contribution points (`linkPreview*`,
 `linkOpen*`, `messageActions`, `composerActions`, `selectionActions`), `frameSources`,
 `browser` (the app's own slots), `browserRecipes` (only on sites the owner approved),
-`members` (the app's own bots), `reachableByUserSessions`, `workflows` and `agentTools`;
-and an `api` entry that an approved entry of the replaced manifest already covers, such as
-`/api/x/y` under an approved `/api/x`.
+`members` (the app's own bots), `reachableByUserSessions`, `workflows` and `agentTools`.
 
 Everything else stays held:
 
 | What | Grant |
 |---|---|
-| Any `api` path the app could not already reach | every `api` entry no approved entry of the replaced manifest covers, including every entitlement area and `/v1`, and a route Crew adds later |
+| Every added `api` entry | every entry the new manifest adds, even one under a broader approved entry: host gates read the narrower entry (`core_route_grants.entry_grants_route` reads only an entry at or under a core route's namespace, `app_holds_exact_entry` only `=<path>`) |
 | Code outside the agent sandbox | `pods` |
 | The owner's credentials and sign-ins | `awsCli`, `githubCli`, `pullRequests`, `kiroOperations`, `slack`, `hostData`, `browserSites` (the owner's browser logins), `desktopCapabilities` (the screen), `harnessRequirements` (a run may move onto another harness and its sign-in) |
 | Approvals | `workerAutoApprove`, `unattended`, `browserRecipeWatch` (the run-by-itself yes of a watch recipe) |
 | The owner's other bots | `bots` |
 | The Crew API and every entitlement | every `crewApi` entry (it reaches the Crew API, which has its own consent), among them the bot scopes and the entitlement entries `github:run` and `turns.unattended:<tool>` |
 
-The `api` reach is what the token could call before: each entry the owner approved that the
-replaced manifest declared. An entry is covered when every path it names is a path an entry
-of that reach admits. A wildcard entry is covered only by the same entry.
-
 The reading fails closed: a family that is not in `ROUTINE_FAMILIES` is held, so a grant
-family added later waits for the owner until someone decides otherwise there, and an `api`
-entry nothing covers is held.
+family added later waits for the owner until someone decides otherwise there.
 
 ## What this amends
 
@@ -131,13 +124,12 @@ Grant entries declared today:
 
 Updates since 2026-09-01 (catalog repositories' `app.json` history, and the built-ins'
 history on main): 333 version bumps across 42 apps. 37 of them added at least one grant
-entry against the previous release, across 20 apps. Under this RFC, 7 of those 37 would
-no longer ask the owner anything, and 30 still would, each for a held grant (the `api`
-reach counted as every `api` entry the previous release declared):
+entry against the previous release, across 20 apps. Under this RFC, 5 of those 37 would
+no longer ask the owner anything, and 32 still would, each for a held grant:
 
 | Still asks | Because of |
 |---|---:|
-| a new `api` path | 21 |
+| an added `api` entry | 23 |
 | `githubCli`, `awsCli`, `hostData`, `kiroOperations` or `slack` | 7 |
 | `unattended`, `workerAutoApprove` or `browserRecipeWatch` | 6 |
 | `browserSites` | 2 |

@@ -1387,8 +1387,8 @@ def _approved_grants_after_update(
 
     An entry the new manifest adds, that the replaced one did not declare and that
     ``update_held_grants.held_on_update`` does not hold, is approved with the update:
-    it gives the app nothing it could not already reach (an ``api`` entry only when an
-    approved entry of the replaced manifest covers it). Only an added entry:
+    it gives the app nothing it could not already reach (an added ``api`` entry is
+    always held). Only an added entry:
     one the replaced manifest declared and the owner never approved keeps waiting, as
     does every entry when the replaced manifest cannot be read, and an agent tool the
     owner turned off (or whose revoked list cannot be read) stays off.
@@ -1404,12 +1404,6 @@ def _approved_grants_after_update(
 
     old_declared = _declared_grant_entries(old_permissions)
     declared = _declared_grant_entries(new_permissions)
-    # What the app's token could reach before: approved AND declared by the replaced
-    # manifest (a record from before stored sets approves what that manifest declared).
-    approved_api = (
-        old_declared["api"] if existing_approved is None else existing_approved.get("api", [])
-    )
-    api_reach = [e for e in old_declared["api"] if e in set(approved_api)]
     revoked: frozenset[str] | None = None
     result: dict[str, list[str]] = {}
     for family in STAGED_GRANT_FAMILIES:
@@ -1417,7 +1411,7 @@ def _approved_grants_after_update(
         before = set(old_declared[family])
         added = []
         for entry in declared[family]:
-            if entry in kept or entry in before or held_on_update(family, entry, api_reach):
+            if entry in kept or entry in before or held_on_update(family, entry):
                 continue
             if family == "agentTools":
                 if revoked is None:
