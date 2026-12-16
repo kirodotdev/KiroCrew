@@ -82,6 +82,7 @@ from kiro_crew import __version__, _facade_mirror, platform_compat  # noqa: F401
 from kiro_crew.agent_discovery import list_agents  # noqa: F401
 from kiro_crew.atomic_write import atomic_write, fsync_dir, replace_with_retry  # noqa: F401
 from kiro_crew.config.paths import data_home, kiro_sessions_dir  # noqa: F401
+from kiro_crew.context_assembly.replay import _opens_wake_turn
 
 # The import path's layering note (why chat_handlers is imported function-locally)
 # is in ``session_transfer_install``, beside the code it governs.
@@ -97,7 +98,7 @@ from kiro_crew.dashboard.chat_persistence import (  # noqa: F401
     session_transcript_remains,
     session_was_deleted,
 )
-from kiro_crew.dashboard.chat_regenerate import _opens_wake_turn, _turn_opening_inject_kind
+from kiro_crew.dashboard.chat_regenerate import _turn_opening_inject_kind
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     _sync_dashboard_slots,
     effective_session_key,
