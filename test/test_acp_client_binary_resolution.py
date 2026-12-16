@@ -280,7 +280,7 @@ class TestResolveClaudeAcpBin:
 
 
 class TestSelfServedCommand:
-    """``self_served_command`` maps only an npm ``.cmd`` shim on Windows (#52287)."""
+    """``self_served_command`` maps only an npm ``.cmd`` shim on Windows."""
 
     @staticmethod
     def _shim(tmp_path, entry: str) -> tuple[Path, Path]:

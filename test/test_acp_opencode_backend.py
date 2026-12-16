@@ -784,7 +784,7 @@ def test_the_read_back_child_is_sandbox_wrapped_with_the_adapter_mask(
 
 
 def test_a_windows_npm_shim_is_replaced_by_its_exe_in_every_child(monkeypatch, tmp_path) -> None:
-    """A ``.cmd`` shim starts through ``cmd.exe``, which drops a UNC work dir (#52287).
+    """A ``.cmd`` shim starts through ``cmd.exe``, which drops a UNC work dir.
 
     The version probe, the read-back and the session must all run the ``opencode.exe``
     the shim launches, so all three resolve config out of the session's own folder.

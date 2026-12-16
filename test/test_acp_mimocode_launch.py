@@ -195,7 +195,7 @@ def test_the_launch_reads_back_the_mimocode_seed_and_arms_the_tripwire(
 
 
 def test_a_windows_npm_shim_is_replaced_by_node_and_its_script(monkeypatch, tmp_path) -> None:
-    """A ``.cmd`` shim starts through ``cmd.exe``, which drops a UNC work dir (#52287).
+    """A ``.cmd`` shim starts through ``cmd.exe``, which drops a UNC work dir.
 
     Both children and the session run ``node mimo.js``, the script the shim launches,
     with the ``node.exe`` npm put beside the shim, as the shim itself would.
