@@ -258,7 +258,7 @@ def build_session_context(
         )
         # A minimal run still calls Kiro Crew's tools, so it gets the same
         # naming and loading rule for its harness.
-        parts.append(_tool_names.tool_names_block(provider_type))
+        parts.append(_tool_names.tool_names_block(provider_type, agent))
         # A cron run can be asked which model it is too; nothing when no id came.
         parts.append(_sections.active_model_block(served_model))
         logger.debug(
@@ -332,7 +332,7 @@ def build_session_context(
     # How this harness names and loads an MCP tool; prompts and skills point
     # here instead of naming a loader. Required, not budgeted: without it a
     # worker's first ``work_brief`` call can fail and it never reports.
-    tool_names = _tool_names.tool_names_block(provider_type)
+    tool_names = _tool_names.tool_names_block(provider_type, agent)
     if tool_names and _session_head.holds(held, _session_head.TOOL_NAMES_KEY, tool_names):
         blocks.charge_held(tool_names)
     elif tool_names:

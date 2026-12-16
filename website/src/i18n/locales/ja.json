@@ -7713,6 +7713,7 @@
       "mcp_server_use_now_remove": "開いているチャットを再起動して使うのをやめる",
       "mcp_server_share": "このサーバーを他のチャットや Bots と共有する",
       "mcp_server_learn_more": "詳細",
+      "mcp_server_restart_cost": "このサーバーを共有するか共有をやめるため、再起動のチェックボックスがオフでも、「適用」を押したときに開いているチャットが再起動します。応答中のチャットは応答が終わってから再起動します。",
       "reason_why": "理由",
       "carried_show_code": "コードを表示",
       "kind_workflow_save": "保存するワークフロー",
@@ -10727,6 +10728,9 @@
       "workflowSidebarRow": {
         "could_not_load_snapshot": "スナップショットを読み込めませんでした:",
         "events_count_other": "{{n}} 件のイベント"
+      },
+      "unreadMark": {
+        "unread": "未読"
       },
       "pins": {
         "pinned_messages": "ピン留めされたメッセージ",
@@ -14044,6 +14048,7 @@
       "why_credentials": "認証情報を渡すため、チャットごとに MCP サーバーを個別に起動します。",
       "why_no_stdio": "stdio パイプがないため、各チャットが個別に接続します。",
       "why_session_label": "チャットのセッションラベルを求めますが、共有バックエンドはそれを渡せないため、チャットごとに 1 つずつ動きます。",
+      "why_edition_per_chat": "共有バックエンドが届かないもの（チャットの ssh-agent など）でサインインするため、チャットごとに 1 つずつ動きます。",
       "why_roots": "チャットごとのフォルダーで起動するので、チャットごとに 1 つずつ動きます。",
       "stub_error_cwd_roots": "{{name}} はチャットごとのフォルダーで起動するので、チャットごとに 1 つずつ動きます。フォルダーを使わない場合は「共有を許可（フォルダーは使わない）」を選んでください。",
       "cwd_roots_not_used": "共有を許可（フォルダーは使わない）",
@@ -17884,6 +17889,7 @@
         "pinned_by_policy": "組織のセキュリティポリシーで強制されています",
         "edition_rule_badge": "エディション",
         "edition_rule_tooltip": "このインストールのエディションによって追加されたもので、組み込みカタログのものではありません。デフォルトで有効ですが、オフにできます。",
+        "custom_rule_capped": "コマンドの先頭 2,000 文字の範囲でのみ一致します。",
         "pinned_for_the_host_surface": "ホストサーフェスプロファイルで設定されています。これはインプロセスホストアクション専用の上限です。他のサーフェスは独自のプロファイルを持っており、これを許可する場合があります。",
         "policy": "ポリシー",
         "policy_profile": "ポリシー ∩ プロファイル",
@@ -20777,9 +20783,11 @@
       "copy": "画像をコピー",
       "share": "共有",
       "save_all_other": "{{count}} 枚すべて保存",
+      "save_row": "横に並べて保存",
       "share_text_other": "{{productName}} と過ごした私の {{year}} 年：エージェントの稼働 {{hours}} 時間。あなたもクルーをつくろう：{{url}}",
       "toast_saved": "「{{name}}」を保存しました",
       "toast_saved_all_other": "{{count}} 枚の画像を順番に保存しました。",
+      "toast_saved_zip_other": "{{count}} 枚のカードを保存しました（{{name}}）",
       "toast_copied": "画像をコピーしました。どこにでも貼り付けられます。",
       "toast_copy_unsupported": "このブラウザーは画像をコピーできないため、代わりに保存しました。",
       "toast_shared": "共有しました。",

@@ -138,14 +138,15 @@ def _claims(names: Collection[str] | None = None) -> dict[str, list[_Claim]]:
         # source here, never feeds an install, so the agent-writable cache is
         # trusted no further than it already is for the version beside it.
         coords = official_catalog._coordinates(entry.get("source"))
-        _add(
-            entry.get("name"),
-            _Claim(
-                "",
-                coords["url"] if coords else "",
-                (publishable_version(entry.get("version")), catalog_mtime),
-            ),
-        )
+        published = publishable_version(entry.get("version"))
+        name = entry.get("name")
+        # The same pin the store row and the install take (`inventory`), so the
+        # app's own banner and auto-update agree with the store's Update.
+        if isinstance(name, str) and (
+            pinned := official_catalog.newer_adoption_pin(name, entry.get("source"), published)
+        ):
+            published = pinned.version
+        _add(name, _Claim("", coords["url"] if coords else "", (published, catalog_mtime)))
 
     # Claims only: a seed row describes what this wheel shipped, not what is
     # published, so its own version (when it has one) is no answer to "is a

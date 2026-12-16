@@ -44,9 +44,11 @@ from kiro_crew.sel import sel
 # the request to the endpoint we actually verified.
 #
 # This is ONLY for CLI->gateway requests. The URL *printed* for the browser
-# stays ``resolve_dashboard_host()`` (``localhost``), which must not change: the
-# SPA's per-origin localStorage is keyed on that host, so emitting a different
-# origin would make every dashboard setting appear reset.
+# stays ``resolve_dashboard_host()`` (``localhost``): the SPA's per-origin
+# localStorage is keyed on that host, so emitting a different origin would make
+# every dashboard setting appear reset. The exception is a gateway that could not
+# hold the other loopback family: its login links name the literal it holds
+# (``urls.login_link_host``).
 _CLI_LOOPBACK = "127.0.0.1"
 
 

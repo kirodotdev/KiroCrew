@@ -549,8 +549,8 @@ all of these hold:
 - Kiro Crew runs as a regular user, not root, on Linux 5.3 or later.
 - The agent sandbox is in effect: `agent.sandbox` is a sandbox level,
   `agent.sandbox_allow_unsandboxed_exec` is off, and Linux user namespaces work.
-  Restart the chat sessions after you turn the sandbox on, with Apply & Restart in
-  Settings > Connections; setup offers the same button when it waits on that.
+  If an agent session started while the sandbox was off, restart Kiro Crew after
+  you turn the sandbox on: setup offers that restart when it waits on it.
 - These packages are installed from your system's packages, not copied in by
   hand: `xorg-x11-server-Xvfb`, `dbus-daemon`, `at-spi2-core` and
   `gsettings-desktop-schemas` (on Debian or Ubuntu: `xvfb`, `dbus-daemon`,
@@ -627,6 +627,31 @@ and `kirocrew computer apps` in a terminal are refused while it is on.
 `kirocrew computer doctor` shows whether it is on and which programs it still
 needs, with the command that installs them; its state is shown in Settings >
 Computer Use.
+
+### What an app it starts reads from your home folder
+
+On your own Linux desktop session, an app the agent starts runs outside the
+agent's sandbox and starts in your home folder. From Kiro Crew's environment it
+gets only the desktop basics, such as the display, the session bus, the locale,
+`HOME`, `TMPDIR` and `XDG_DATA_DIRS`, with the system's own program path. No
+variable that points a program at extra code to load reaches it, such as
+`LD_PRELOAD`, `GTK_MODULES` or `PYTHONPATH`, and the program it runs comes from a
+system app entry, never from `~/.local/share/applications`.
+
+The app then reads your home folder as it does when you start it yourself. For
+example, a GTK 3 app loads the modules that `~/.config/gtk-3.0/settings.ini`
+names, the program that opens a file or a link comes from
+`~/.local/share/applications`, `~/.config/mimeapps.list` and any folder inside
+your home that `XDG_DATA_DIRS` lists, and a Python app imports packages from your
+user site folder under `~/.local/lib`. The agent can write those files, so what
+such an app loads can follow a file the agent wrote. Turning Computer Use on
+allows that. To keep the agent's commands from changing such folders, list the
+ones that exist in `agent.sandbox_readonly_paths` (see
+[Read-only paths](configuration.md#read-only-paths)); writes there, such as
+`pip install --user`, then fail.
+
+While the private desktop is on, its apps get a home folder of their own instead
+(see [A Linux computer with no desktop session](#a-linux-computer-with-no-desktop-session)).
 
 ## Watch the window it drives
 

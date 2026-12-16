@@ -162,7 +162,7 @@ _PROBLEM_CODES = frozenset(
     }
 )
 #: ``private_desktop_setup.RESTART_*``: the restart a refusal waits on, or none.
-_PRIVATE_RESTARTS = frozenset({"", "sessions", "gateway"})
+_PRIVATE_RESTARTS = frozenset({"", "gateway"})
 #: ``private_desktop.STATE_*``: what the private desktop is doing.
 _PRIVATE_STATES = frozenset(
     {"off", "unavailable", "idle", "starting", "running", "failed", "latched", "stuck"}

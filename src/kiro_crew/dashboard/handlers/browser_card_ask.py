@@ -469,13 +469,11 @@ async def open_card(
             return preview
         groups = preview
         shown += "\n" + await asyncio.to_thread(upload.card_summary, preview[0])
-    from kiro_crew.dashboard.handlers.ask_question import (
-        _crew_worker_refusal,
-        _slot_key_from_session,
-    )
+    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+    from kiro_crew.dashboard.handlers.ask_question import _crew_worker_refusal
 
     slots = getattr(state, "_slots", None)
-    slot_key = _slot_key_from_session(session_key) if session_key.startswith("dashboard:") else ""
+    slot_key = dashboard_slot_key(session_key) if session_key.startswith("dashboard:") else ""
     if not slot_key or not isinstance(slots, dict) or slot_key not in slots:
         return harness_ops.refusal("needs_person", NOBODY_TEXT)
     if _crew_worker_refusal(state, slot_key, session_key) is not None:
@@ -517,12 +515,12 @@ def approved_upload(state: Any, approval: str) -> tuple[list[Any], int] | None:
 
 def _person_slot(state: Any, session_key: str) -> Any:
     """The caller's own dashboard slot, or ``None`` (no slot, or an app's slot)."""
-    from kiro_crew.dashboard.handlers.ask_question import _slot_key_from_session
+    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 
     if not session_key.startswith("dashboard:"):
         return None
     slots = getattr(state, "_slots", None)
-    slot = slots.get(_slot_key_from_session(session_key)) if isinstance(slots, dict) else None
+    slot = slots.get(dashboard_slot_key(session_key)) if isinstance(slots, dict) else None
     return None if slot is None or getattr(slot, "_app", None) else slot
 
 

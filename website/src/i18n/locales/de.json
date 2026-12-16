@@ -7859,6 +7859,7 @@
       "mcp_server_use_now_remove": "Offene Chats neu starten, um es nicht mehr zu nutzen",
       "mcp_server_share": "Diesen Server mit anderen Chats und Bots teilen",
       "mcp_server_learn_more": "Mehr erfahren",
+      "mcp_server_restart_cost": "Weil dieser Server geteilt oder nicht mehr geteilt wird, starten deine offenen Chats neu, sobald du auf „Anwenden“ klickst, auch wenn das Kästchen zum Neustart nicht angehakt ist. Ein Chat, der gerade antwortet, startet nach seiner Antwort neu.",
       "reason_why": "Warum",
       "carried_show_code": "Code anzeigen",
       "kind_workflow_save": "Zu speichernder Workflow",
@@ -10971,6 +10972,9 @@
         "could_not_load_snapshot": "Snapshot konnte nicht geladen werden:",
         "events_count_one": "{{n}} Ereignis",
         "events_count_other": "{{n}} Ereignisse"
+      },
+      "unreadMark": {
+        "unread": "Ungelesen"
       },
       "pins": {
         "pinned_messages": "Angeheftete Nachrichten",
@@ -14403,6 +14407,7 @@
       "why_credentials": "Gibt Zugangsdaten aus, daher startet jeder Chat seinen eigenen MCP-Server.",
       "why_no_stdio": "Es hat keine stdio-Pipe, daher verbindet sich jeder Chat selbst.",
       "why_session_label": "Er fragt nach dem Sitzungslabel des Chats, das ein gemeinsames Backend nicht weitergeben kann, also läuft in jedem Chat eine eigene Kopie.",
+      "why_edition_per_chat": "Er meldet sich über etwas an, das ein gemeinsames Backend nicht erreicht, etwa den ssh-agent des Chats, also läuft in jedem Chat eine eigene Kopie.",
       "why_roots": "Er startet im Ordner jedes Chats, also läuft in jedem Chat eine eigene Kopie.",
       "stub_error_cwd_roots": "{{name}} startet im Ordner jedes Chats, also läuft in jedem Chat eine eigene Kopie. Wenn er den Ordner nicht nutzt, wähle „Teilen erlauben (nutzt den Ordner nicht)“.",
       "cwd_roots_not_used": "Teilen erlauben (nutzt den Ordner nicht)",
@@ -18345,6 +18350,7 @@
         "pinned_by_policy": "Durch die Sicherheitsrichtlinie deiner Organisation erzwungen",
         "edition_rule_badge": "Edition",
         "edition_rule_tooltip": "Von der Edition dieser Installation hinzugefügt, nicht aus dem integrierten Katalog. Standardmäßig aktiv, und du kannst sie ausschalten.",
+        "custom_rule_capped": "Greift nur innerhalb der ersten 2.000 Zeichen eines Befehls.",
         "pinned_for_the_host_surface": "Vom Profil der Host-Surface gesetzt. Das ist die Obergrenze nur für In-Process-Host-Aktionen — andere Surfaces haben eigene Profile und erlauben dies möglicherweise.",
         "policy": "Richtlinie",
         "policy_profile": "Richtlinie ∩ Profil",
@@ -21288,11 +21294,14 @@
       "share": "Teilen",
       "save_all_one": "{{count}} Bild speichern",
       "save_all_other": "Alle {{count}} speichern",
+      "save_row": "Als Reihe speichern",
       "share_text_one": "Mein {{year}} mit {{productName}}: {{hours}} Stunde Agentenarbeit. Stell deine eigene Crew zusammen: {{url}}",
       "share_text_other": "Mein {{year}} mit {{productName}}: {{hours}} Stunden Agentenarbeit. Stell deine eigene Crew zusammen: {{url}}",
       "toast_saved": "{{name}} gespeichert",
       "toast_saved_all_one": "{{count}} Bild gespeichert.",
       "toast_saved_all_other": "{{count}} Bilder in Reihenfolge gespeichert.",
+      "toast_saved_zip_one": "{{count}} Karte gespeichert ({{name}})",
+      "toast_saved_zip_other": "{{count}} Karten gespeichert ({{name}})",
       "toast_copied": "Bild kopiert. Füge es überall ein.",
       "toast_copy_unsupported": "Dieser Browser kann keine Bilder kopieren, deshalb wurde das Bild gespeichert.",
       "toast_shared": "Geteilt.",

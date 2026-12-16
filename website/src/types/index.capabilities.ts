@@ -315,6 +315,8 @@ export interface DiscoverSkillPreview {
   /** Bundle file manifest (capped at 200 entries). */
   files?: string[]
   file_count?: number
+  /** Digest of a previewed skills.sh bundle; install sends it back so it writes these files. */
+  bundle_sha256?: string
   /** Why the provider could not fetch the skill, when it said (scrubbed server-side). */
   error?: string
 }

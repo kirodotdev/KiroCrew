@@ -415,6 +415,15 @@ worktree build, and pinning a colliding pod's own `PORT=` remains the manual way
 | `KIROCREW_POD_BIN` | (auto) | binary baked into the Linux template unit; `pod up` replaces it with the worktree binary through a per-instance drop-in |
 | `KIROCREW_POD_KIRO_BIN` | (unset) | agent backend pinned into the service definition as `KIROCREW_KIRO_BIN` |
 
+The `KIROCREW_POD_ENV_DIR` folder is made owner-only
+(`PodConfig.make_owner_only_pods_dir`, `restrict_dir_to_owner`) before the env
+file or the Windows wrapper is written into it, and a failed lock stops the write.
+A relocated folder may sit on a volume that grants another account write access,
+and a new Windows file takes its folder's inherited ACL, so without the lock that
+account could edit `APPROVAL` or `CHECKOUT` in the env file, or the `.cmd` and
+`.xml` the scheduled task runs. A pod folder shared on purpose with another
+account is not supported.
+
 Overriding the prefix + roots + base port yields a fully **hermetic pod plane**
 that can't collide with a developer's live pods — used by the test suite.
 

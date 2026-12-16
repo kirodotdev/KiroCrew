@@ -920,9 +920,12 @@ async def test_the_daemon_start_returns_once_the_daemon_answers_its_ping(
     daemon = _Proc()
     pings = [False, True]
     envs: list[dict[str, str]] = []
+    stdins: list[bytes] = []
 
     async def _spawn(argv: list[str], **kw: Any) -> Any:
         envs.append(kw["env"])
+        if kw["stdin"] != subprocess.DEVNULL:
+            stdins.append(os.read(kw["stdin"], 4096))
         return daemon
 
     async def _ping() -> bool:
@@ -934,9 +937,14 @@ async def test_the_daemon_start_returns_once_the_daemon_answers_its_ping(
     sup._spawn = _spawn  # type: ignore[method-assign]
     sup._ipc_ping = _ping  # type: ignore[method-assign]
     sup._shutdown_stray_daemon = _no_stray  # type: ignore[method-assign]
-    sup._daemon_env = lambda url: {"BU_CDP_URL": url}  # type: ignore[method-assign]
+    sup._daemon_env = lambda: {"PATH": "/usr/bin"}  # type: ignore[method-assign]
     assert await sup._start_daemon(Path("python"), "http://relay") is daemon
-    assert envs == [{"BU_CDP_URL": "http://relay"}] and pings == [] and stopped == []
+    if supervisor.platform_compat.IS_LINUX:
+        # The relay URL reaches the daemon on its stdin, never in its environment.
+        assert envs == [{"PATH": "/usr/bin"}] and stdins == [b"http://relay\n"]
+    else:
+        assert envs == [{"PATH": "/usr/bin", "BU_CDP_URL": "http://relay"}] and stdins == []
+    assert pings == [] and stopped == []
 
 
 @pytest.mark.asyncio
@@ -954,7 +962,7 @@ async def test_the_daemon_start_gives_up_past_its_deadline_and_stops_the_daemon(
 
     sup._spawn = _spawn  # type: ignore[method-assign]
     sup._shutdown_stray_daemon = _no_stray  # type: ignore[method-assign]
-    sup._daemon_env = lambda url: {}  # type: ignore[method-assign]
+    sup._daemon_env = lambda: {}  # type: ignore[method-assign]
     monkeypatch.setattr(supervisor, "DAEMON_START_TIMEOUT_SECS", 0)
     with pytest.raises(supervisor.BrowserUnavailable, match="did not start in time"):
         await sup._start_daemon(Path("python"), "http://relay")
@@ -966,7 +974,7 @@ async def test_the_worker_start_checks_install_ping_and_isolation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stopped: list[Any]
 ) -> None:
     sup = HarnessSupervisor(tmp_path, base_env={})
-    sup._daemon_env = lambda url: {"BU_CDP_URL": url}  # type: ignore[method-assign]
+    sup._daemon_env = lambda: {"PATH": "/usr/bin"}  # type: ignore[method-assign]
     states = [_installed(tmp_path, python=None)]
     monkeypatch.setattr(supervisor.install, "install_state", lambda home: states[0])
     with pytest.raises(supervisor.HarnessNotInstalled):
@@ -997,7 +1005,7 @@ async def test_the_worker_start_checks_install_ping_and_isolation(
     assert argv[:2] == [str(Path("/venv/bin/python")), "-I"] and argv[2].endswith(
         "helper_worker.py"
     )
-    assert kw["pipes"] is True and kw["env"] == {"BU_CDP_URL": "http://127.0.0.1:1/s"}
+    assert kw["pipes"] is True and kw["env"] == {"PATH": "/usr/bin"}
 
 
 # ── the one spawn ──
@@ -1539,7 +1547,7 @@ async def test_an_interpreter_gone_at_spawn_reads_as_a_reinstall_not_an_errno(
     monkeypatch.setattr(
         supervisor.install, "install_state", lambda home: _installed(home, python=gone)
     )
-    sup._daemon_env = lambda url: {}  # type: ignore[method-assign]
+    sup._daemon_env = lambda: {}  # type: ignore[method-assign]
 
     async def _no_stray() -> None:
         return None

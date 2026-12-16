@@ -380,8 +380,9 @@ async def _valid_capability(
 
     The setting is read here, not only at the route, because the stream and
     WebSocket watchdogs re-run this check: turning ``instances.pane_relay`` off
-    must close a relay that is already open, not just refuse the next one."""
-    if not KiroCrewConfig.load().instances.pane_relay:
+    must close a relay that is already open, not just refuse the next one. Loaded
+    in a thread: a load stats the config files, which can block on a slow disk."""
+    if not (await asyncio.to_thread(KiroCrewConfig.load)).instances.pane_relay:
         return None, "relay disabled"
     store = get_store(request.app)
     entry = store.lookup(capability)
@@ -429,7 +430,7 @@ async def api_instance_pane_relay(request: web.Request) -> web.StreamResponse:
     forward; an unknown, expired, revoked, other-instance or other-peer
     capability gets a plain 404.
     """
-    cfg = KiroCrewConfig.load()
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     # Read the capability and tail from the ENCODED path: aiohttp decodes
     # match_info, so a traversal check must see the raw bytes (finding below).
     capability, raw_tail = _raw_capability_and_tail(request)

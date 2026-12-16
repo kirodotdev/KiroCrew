@@ -841,6 +841,8 @@ async def _run_local_session(
             }
         )
 
+    # Off the loop like the two checks above: resolving the CUSTOM selection reads config.
+    own_model = (await asyncio.to_thread(stt.resolve_model, cfg.stt.model)).name
     prepare_task = asyncio.create_task(session.prepare())
     try:
         events = await asyncio.wait_for(
@@ -850,6 +852,7 @@ async def _run_local_session(
                     _send,
                     session.pending_load,
                     announced_load,
+                    model_name=own_model,
                 )
             ),
             timeout=_MAX_MODEL_PREPARE_SECS,
@@ -1511,6 +1514,7 @@ async def _relay_download_progress(
     send: Callable[[dict], Awaitable[bool]],
     pending_load: Callable[[], bool] = lambda: False,
     announced: bool = True,
+    model_name: str = "",
 ) -> list[stt.SttEvent]:
     """Await *prepare_task*, republishing the model store's byte count while it runs.
 
@@ -1530,7 +1534,9 @@ async def _relay_download_progress(
     *announced* says whether a `preparing` frame has already gone out, and
     *pending_load* re-asks whether one is owed. Both default to announcing nothing,
     so a caller that does not pass them gets the behaviour this function had before
-    the deferred announce existed.
+    the deferred announce existed. *model_name* is the session's own model: a
+    transfer of another one holds the store's shown status and is never relayed as
+    this session's download. Empty reads the shown status unfiltered.
 
     Sending is best-effort on purpose: a failed send means the peer is gone, and
     the transfer must still be allowed to finish so the bytes are on disk for the
@@ -1541,8 +1547,14 @@ async def _relay_download_progress(
         if done:
             return await prepare_task
         status = stt.model_store().status
-        if status.get("step") != stt.STAGE_DOWNLOADING:
-            # Nothing is transferring, so this is the load half of the wait. The
+        # Another model's transfer (a picker fetch, or one left running after the
+        # selection changed) is not this session's: it loads its own model or queues
+        # its fetch behind that one, so each poll sends `preparing` in place of the bytes.
+        foreign = status.get("step") == stt.STAGE_DOWNLOADING and bool(
+            model_name and status.get("model") not in (model_name, None, "")
+        )
+        if foreign or status.get("step") != stt.STAGE_DOWNLOADING:
+            # No transfer of this model, so this is the load half of the wait. The
             # caller asked `pending_load()` once BEFORE starting `prepare`, and
             # that read is advisory: a model resident at that instant can be
             # evicted before the load looks for it, and then the load happens with
@@ -1552,18 +1564,20 @@ async def _relay_download_progress(
             #
             # Asked again HERE because the answer can only have become true: a load
             # already under way cannot un-need announcing. Gated on `pending_load`
-            # rather than on reaching this branch, so a socket where nothing is
-            # loading announces nothing and keeps the short budget -- which is the
-            # whole reason the two waits are told apart.
+            # rather than on reaching this branch, so a socket where nothing loads and
+            # no other transfer runs announces nothing and keeps the short budget --
+            # which is the whole reason the two waits are told apart.
             #
             # Off the loop, for the reason the caller offloaded its own pre-check
             # (see the announce site): `pending_load` resolves the model, and
             # resolving the CUSTOM selection reads and validates `config.json`
             # synchronously. Guarded by `not announced` so the blocking read is
             # paid at most once per relay, never on the announced steady state.
-            if not announced and await asyncio.to_thread(pending_load):
-                announced = True
+            late = not (announced or foreign) and await asyncio.to_thread(pending_load)
+            if late:
                 logger.info("Local speech model load began after the pre-check saw it resident")
+            if late or foreign:
+                announced = True
                 if not await send(
                     {
                         "type": "status",
@@ -1588,6 +1602,8 @@ async def _relay_download_progress(
         )
         if not delivered:
             return await prepare_task
+        # The load after this transfer is announced again, or the line stays on its bytes.
+        announced = False
 
 
 async def api_ws_stt(request: web.Request) -> web.StreamResponse:

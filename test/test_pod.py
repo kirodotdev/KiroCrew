@@ -1078,6 +1078,43 @@ class TestEnvFileAndPin:
         rt.pin_checkout(c, "x", Path("/abs/co"))
         assert rt.read_env_file(c, "x")["CHECKOUT"] == str(Path("/abs/co"))
 
+    def test_env_file_lands_in_an_owner_only_pods_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A relocated pod folder is locked before the env file is created in it.
+
+        On Windows a new file takes its folder's inherited ACL, so another account
+        with write access to a relocated ``KIROCREW_POD_ENV_DIR`` could edit
+        ``APPROVAL`` or ``CHECKOUT``. The lock must come BEFORE the file exists.
+        """
+        pods = tmp_path / "shared-pods"
+        monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(pods))
+        c = PodConfig.load()
+        seen: list[tuple[Path, bool]] = []
+        monkeypatch.setattr(
+            platform_compat,
+            "restrict_dir_to_owner",
+            lambda p: seen.append((Path(p), c.env_file("x").exists())),
+        )
+        rt.write_env_file(c, "x", {"APPROVAL": "default"})
+        rt.write_env_file(c, "x", {"CHECKOUT": "/a"})
+        assert seen == [(pods, False), (pods, True)]
+        assert rt.read_env_file(c, "x") == {"APPROVAL": "default", "CHECKOUT": "/a"}
+
+    def test_env_file_write_fails_closed_when_the_lock_fails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(tmp_path / "shared-pods"))
+        c = PodConfig.load()
+
+        def refuse(_p: object) -> None:
+            raise OSError("cannot set ACL")
+
+        monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", refuse)
+        with pytest.raises(OSError, match="cannot set ACL"):
+            rt.write_env_file(c, "x", {"CHECKOUT": "/a"})
+        assert not c.env_file("x").exists()
+
 
 class TestWorktreeResolution:
     """Git-native: a friendly name → checkout via pinned CHECKOUT, else git, else
