@@ -13408,6 +13408,8 @@
         "worker_grill_desc": "Vor einer schwer umkehrbaren Entscheidung kann ein conductor zwei oder drei Worker die Fakten prüfen und dir eine kurze Zusammenfassung geben lassen.",
         "usage_limit_windows": "Zeiträume des Nutzungslimits",
         "usage_limit_windows_desc": "Wenn ein Kiro-Nutzungslimit seinen Zeitraum nennt (5 Stunden, wöchentlich oder monatlich), sagt die Fehlerkarte, welches aufgebraucht ist und wann es zurückgesetzt wird, und die Nutzungsanzeige und ihr Pop-up zeigen einen Balken pro Zeitraum.",
+        "usage_limit_pause": "Agentenarbeit pausieren, bis dein Nutzungslimit zurückgesetzt wird",
+        "usage_limit_pause_desc": "Wenn das Nutzungslimit deines Tarifs aufgebraucht ist und nennt, wann es zurückgesetzt wird, warten die eigenen Sub-Agents, geplanten Jobs und Hintergrundaufgaben von {{productName}} darauf, statt fehlzuschlagen. Du erhältst eine Meldung pro Limit.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Fügt unter Einstellungen > Remote-Crew bei „Crew hinzufügen“ von Kiro verwaltete entfernte Rechner hinzu. Solange du deren Firmenanmeldung nutzt, kannst du auf diesem Computer nicht mit dem Agenten chatten.",
         "app_browser_sdk": "App-Browserzugriff",

@@ -101,6 +101,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.acp.usage_limit_window reads it, through
     # usage_limit_contract.usage_limit_windows_on, when a Kiro limit error is raised.
     "usage_limit_windows",
+    # Has server behavior: kiro_crew.usage_limit_pause.usage_limit_pause_on makes a
+    # spent usage limit that names its reset hold sub-agents, crons and background
+    # passes until then.
+    "usage_limit_pause",
     "visual_refresh",
     "webhooks",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on

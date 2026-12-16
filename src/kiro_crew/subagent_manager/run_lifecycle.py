@@ -521,16 +521,16 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         if info.timeout_secs == 0:
             info.timeout_secs = self._manager._default_timeout
         # This run's turns sit under the spawn that admitted it, in the parent's
-        # trace (tracing/subagents.py). ``wait_for`` runs the body in this task.
+        # trace (tracing/subagents.py). ``asyncio.timeout`` runs the body in this task.
         from kiro_crew.tracing import subagents as trace_subagents
         from kiro_crew.tracing import turns as trace_turns
 
         _trace_root = trace_subagents.bind_child(info)
         try:
-            await asyncio.wait_for(
-                self._manager._run_inner(info, session_key), timeout=info.timeout_secs
-            )
+            async with asyncio.timeout(info.timeout_secs) as info._exec_timeout:
+                await self._manager._run_inner(info, session_key)
         finally:
+            info._exec_timeout = None
             trace_turns.release_turn_root(_trace_root)
         if info._reap_started and not info.done:
             # Returned with no ending while a reap is in flight -- the tail

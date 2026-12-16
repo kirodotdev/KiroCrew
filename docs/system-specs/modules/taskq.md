@@ -1654,7 +1654,7 @@ DependencySignal {kind, dependency_scope, source, retry_at: float?, retryable: b
 | `dependency_unavailable` | down or unreachable | yes | HTTP 5xx, `ECONNREFUSED`, `could not resolve host`, model capacity rollout, IAM propagation delay |
 | `rate_limited` | up, asked us to slow down | yes; `retry_at` honoured exactly | GitHub 403/429 with `X-RateLimit-Reset` / `Retry-After`, GraphQL `RATE_LIMITED`, Bedrock `ThrottlingException`, any HTTP 429 |
 | `concurrency_exceeded` | too many in flight from us | yes | Bedrock `ServiceQuotaExceededException` |
-| `quota_exhausted` | an allowance is spent until it resets | only with a known `retry_at` | `monthly usage limit`, `MonthlyLimitError` |
+| `quota_exhausted` | an allowance is spent until it resets | only with a known `retry_at` | `monthly usage limit`, `MonthlyLimitError`; with the `usage_limit_pause` preview on, an `AcpError` tagged `usage_limit` whose reset is known is retryable on the one scope `provider:usage_limit` with `retry_at` at that reset, and the scope's wall-clock deadline counts from the reset (`error-handling.md`, "Usage limit mid-turn") |
 | `auth_failed` | credentials rejected or expired | **never** | 401, 403 (non-rate-limit), `bad credentials`, `AccessDeniedException`, session expired |
 | `permanent_param_error` | the request itself is wrong | **never** | 404, 422, `could not resolve to a repository`, `Improperly formed request` |
 

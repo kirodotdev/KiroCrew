@@ -13744,6 +13744,8 @@
         "worker_grill_desc": "Antes de uma escolha difícil de desfazer, um conductor pode pedir a dois ou três trabalhadores que verifiquem os fatos e entreguem um resumo curto.",
         "usage_limit_windows": "Janelas do limite de uso",
         "usage_limit_windows_desc": "Quando um limite de uso do Kiro informa sua janela (de 5 horas, semanal ou mensal), o cartão de erro diz qual se esgotou e quando é redefinido, e a pílula de uso e seu pop-up mostram uma barra por janela.",
+        "usage_limit_pause": "Pausar o trabalho do agente até a redefinição do seu limite de uso",
+        "usage_limit_pause_desc": "Quando o limite de uso do seu plano se esgota e informa quando será redefinido, os subagentes, os trabalhos agendados e as tarefas em segundo plano do {{productName}} aguardam a redefinição em vez de falhar. Você recebe um aviso por limite.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Adiciona máquinas remotas gerenciadas pelo Kiro a Adicionar Crew em Configurações > Crew remota. Enquanto você usa o login corporativo delas, não pode conversar com o agente neste computador.",
         "app_browser_sdk": "Acesso de apps ao navegador",

@@ -1812,6 +1812,9 @@ async def _call_llm(
     if not self._sessions:
         self._logger.warning("LLM consolidation skipped — no session manager")
         raise _ConsolidationNotDispatched("no session manager")
+    from kiro_crew import usage_limit_pause as _ulp  # lazy: not a facade name
+
+    _ulp.refuse_while_held(_ConsolidationNotDispatched)  # nothing goes out before a reset
 
     # Timing instrumentation measures both dedicated-session acquisition and
     # the LLM turn. Logged at DEBUG:
@@ -1919,6 +1922,7 @@ async def _call_llm(
                 getattr(exc, "usage_limit", None) is True or getattr(exc, "throttle", None) is True
             )
             if refused_for_quota and not reply:
+                _ulp.record_hold(exc)
                 self._logger.warning(
                     "LLM consolidation turn refused by the provider's quota or rate "
                     "limit after %.1fs",
