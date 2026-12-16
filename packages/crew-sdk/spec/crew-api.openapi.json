@@ -5165,6 +5165,80 @@
             ],
             "type": "object"
           },
+          "background_request": {
+            "description": "Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted.",
+            "properties": {
+              "aws_first_use": {
+                "description": "Set when the call is a first use of an AWS account and role, which a person must approve.",
+                "type": "string"
+              },
+              "deny_override_command": {
+                "description": "The refused command, redacted.",
+                "type": "string"
+              },
+              "deny_override_detail": {
+                "description": "More detail on the rule, redacted.",
+                "type": "string"
+              },
+              "deny_override_family": {
+                "description": "The rule's family, which names what it protects.",
+                "type": "string"
+              },
+              "deny_override_reason": {
+                "description": "The rule's reason.",
+                "type": "string"
+              },
+              "deny_override_rule": {
+                "description": "Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.",
+                "type": "string"
+              },
+              "id": {
+                "description": "The id the job gave the request. It can recur; instance names this request.",
+                "type": "string"
+              },
+              "instance": {
+                "type": "string"
+              },
+              "requester": {
+                "description": "Which job asked, in plain text, when the job names itself (a cron job's id, agent and name). Redacted, one line, bounded.",
+                "type": "string"
+              },
+              "run_task_id": {
+                "description": "The task run a task gate belongs to.",
+                "type": "string"
+              },
+              "soft_confirm": {
+                "description": "Names the high-risk row the call matched, set when a person must confirm it.",
+                "type": "string"
+              },
+              "soft_confirm_why": {
+                "description": "That row's reason.",
+                "type": "string"
+              },
+              "source": {
+                "description": "Which kind of job raised it. Open set.",
+                "type": "string"
+              },
+              "task_index": {
+                "description": "The task in that run.",
+                "type": "integer"
+              },
+              "ts": {
+                "description": "When the request was raised, in Unix seconds.",
+                "type": "number"
+              }
+            },
+            "required": [
+              "id",
+              "instance",
+              "source",
+              "ts"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "client_id": {
             "description": "The app that owns that session; null for the owner's own, and null on every record from before a gateway restart, whoever owned the session (the owner is not kept on disk).",
             "type": [

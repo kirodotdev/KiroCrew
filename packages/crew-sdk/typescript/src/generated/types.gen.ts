@@ -1323,6 +1323,68 @@ export type OwnerApproval = {
         truncated: boolean;
     };
     /**
+     * Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted.
+     */
+    background_request?: {
+        /**
+         * Set when the call is a first use of an AWS account and role, which a person must approve.
+         */
+        aws_first_use?: string;
+        /**
+         * The refused command, redacted.
+         */
+        deny_override_command?: string;
+        /**
+         * More detail on the rule, redacted.
+         */
+        deny_override_detail?: string;
+        /**
+         * The rule's family, which names what it protects.
+         */
+        deny_override_family?: string;
+        /**
+         * The rule's reason.
+         */
+        deny_override_reason?: string;
+        /**
+         * Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
+         */
+        deny_override_rule?: string;
+        /**
+         * The id the job gave the request. It can recur; instance names this request.
+         */
+        id: string;
+        instance: string;
+        /**
+         * Which job asked, in plain text, when the job names itself (a cron job's id, agent and name). Redacted, one line, bounded.
+         */
+        requester?: string;
+        /**
+         * The task run a task gate belongs to.
+         */
+        run_task_id?: string;
+        /**
+         * Names the high-risk row the call matched, set when a person must confirm it.
+         */
+        soft_confirm?: string;
+        /**
+         * That row's reason.
+         */
+        soft_confirm_why?: string;
+        /**
+         * Which kind of job raised it. Open set.
+         */
+        source: string;
+        /**
+         * The task in that run.
+         */
+        task_index?: number;
+        /**
+         * When the request was raised, in Unix seconds.
+         */
+        ts: number;
+    } | null;
+    /**
      * The app that owns that session; null for the owner's own, and null on every record from before a gateway restart, whoever owned the session (the owner is not kept on disk).
      */
     client_id?: string | null;
