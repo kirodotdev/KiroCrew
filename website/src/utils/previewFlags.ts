@@ -373,10 +373,11 @@ export const PREVIEW_CREW_REPLY_STATUS = `${PREVIEW_FLAG_PREFIX}crew-reply-statu
  * data from the Crew API's Owner route instead of its `/api/*` route, and falls
  * back to the `/api/*` route when the Owner route refuses the caller
  * (`owner_only`, a Shared Crew teammate). Today it covers the artifact library
- * list (`api.artifacts`), an artifact's version list (`api.artifactVersions`) and
- * its comments (`api.artifactComments`). Each Owner route serves the same handler,
- * so the page shows the same thing. Default OFF, and OFF is every page reading `/api/*`
- * as it does on `main`.
+ * list (`api.artifacts`), an artifact's version list (`api.artifactVersions`), its
+ * comments (`api.artifactComments`) and a Bot's Goals tab, its record and its goal
+ * and key-result writes (`api.memberGoals`, all but `setSchedules` and `usage`).
+ * Each Owner route serves the same handler, so the page shows and saves the same
+ * thing. Default OFF, and OFF is every page calling `/api/*` as it does on `main`.
  */
 export const PREVIEW_CREW_API_DATA = `${PREVIEW_FLAG_PREFIX}crew-api-data`
 

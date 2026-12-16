@@ -372,6 +372,76 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "get_owner_bot_goals": Operation(
+        "getOwnerBotGoals",
+        "get_v1_crew_owner_bots_slug_goals",
+        "GET",
+        "/v1/crew/owner/bots/{slug}/goals",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
+    "delete_owner_bot_goal": Operation(
+        "deleteOwnerBotGoal",
+        "delete_v1_crew_owner_bots_slug_goals_items_goal_id",
+        "DELETE",
+        "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
+    "cancel_owner_bot_goal_removal": Operation(
+        "cancelOwnerBotGoalRemoval",
+        "post_v1_crew_owner_bots_slug_goals_items_goal_id_restore",
+        "POST",
+        "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
+    "update_owner_bot_key_results": Operation(
+        "updateOwnerBotKeyResults",
+        "put_v1_crew_owner_bots_slug_goals_key_results",
+        "PUT",
+        "/v1/crew/owner/bots/{slug}/goals/key-results",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
+    "delete_owner_bot_key_result": Operation(
+        "deleteOwnerBotKeyResult",
+        "delete_v1_crew_owner_bots_slug_goals_key_results_kr_id",
+        "DELETE",
+        "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
+    "cancel_owner_bot_key_result_removal": Operation(
+        "cancelOwnerBotKeyResultRemoval",
+        "post_v1_crew_owner_bots_slug_goals_key_results_kr_id_restore",
+        "POST",
+        "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
+    "update_owner_bot_goal": Operation(
+        "updateOwnerBotGoal",
+        "put_v1_crew_owner_bots_slug_goals_long_term",
+        "PUT",
+        "/v1/crew/owner/bots/{slug}/goals/long-term",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
     "list_owner_grant_requests": Operation(
         "listOwnerGrantRequests",
         "get_v1_crew_owner_grant_requests",
@@ -1761,6 +1831,251 @@ def list_owner_bots(
         auth=["bearer"],
         ok={200: m.BotRoster},
         errors={401: m.Error, 403: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+def get_owner_bot_goals(
+    t: Transport,
+    slug: str,
+    member: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.OwnerBotGoals:
+    """A Bot's goal record (Owner view)
+
+    Proposed amendment, 2026-12-16. The whole goal record of one Bot: its goals, its key results with their readings, its check-in switches and reports, and the credits its work used. It returns the same body as GET /api/members/{slug}/goals, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The Public GET /v1/crew/bots/{bot_id}/goals is the cut-down view apps get. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
+    """
+    result: m.OwnerBotGoals = t.call(
+        "GET",
+        "/v1/crew/owner/bots/{slug}/goals",
+        path_params={"slug": slug},
+        query={"member": member},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerBotGoals},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 404: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+def delete_owner_bot_goal(
+    t: Transport,
+    slug: str,
+    goal_id: str,
+    member: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.OwnerBotGoals:
+    """Remove one of a Bot's goals (Owner view)
+
+    Proposed amendment, 2026-12-16. Removes one goal and keeps it for one undo. It returns the same body as DELETE /api/members/{slug}/goals/items/{goal_id}, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
+    """
+    result: m.OwnerBotGoals = t.call(
+        "DELETE",
+        "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}",
+        path_params={"slug": slug, "goal_id": goal_id},
+        query={"member": member},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerBotGoals},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def cancel_owner_bot_goal_removal(
+    t: Transport,
+    slug: str,
+    goal_id: str,
+    body: m.OwnerGoalMember | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.OwnerBotGoals:
+    """Put back the goal removed last (Owner view)
+
+    Proposed amendment, 2026-12-16. Puts back the goal removed last, with its key-result links. It returns the same body as POST /api/members/{slug}/goals/items/{goal_id}/restore, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
+    """
+    result: m.OwnerBotGoals = t.call(
+        "POST",
+        "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore",
+        path_params={"slug": slug, "goal_id": goal_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.OwnerBotGoals},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            410: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def update_owner_bot_key_results(
+    t: Transport,
+    slug: str,
+    body: m.OwnerKeyResultsWrite | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.OwnerBotGoals:
+    """Replace a Bot's key results (Owner view)
+
+    Proposed amendment, 2026-12-16. Replaces the whole set of key results; an item may carry a reading (current) and name the goals it serves (goal_ids); expected makes it a compare-and-set. It returns the same body as PUT /api/members/{slug}/goals/key-results, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
+    """
+    result: m.OwnerBotGoals = t.call(
+        "PUT",
+        "/v1/crew/owner/bots/{slug}/goals/key-results",
+        path_params={"slug": slug},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.OwnerBotGoals},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def delete_owner_bot_key_result(
+    t: Transport,
+    slug: str,
+    kr_id: str,
+    member: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.OwnerBotGoals:
+    """Remove one of a Bot's key results (Owner view)
+
+    Proposed amendment, 2026-12-16. Removes one key result and keeps it, with its readings, for one undo. It returns the same body as DELETE /api/members/{slug}/goals/key-results/{kr_id}, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
+    """
+    result: m.OwnerBotGoals = t.call(
+        "DELETE",
+        "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}",
+        path_params={"slug": slug, "kr_id": kr_id},
+        query={"member": member},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerBotGoals},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def cancel_owner_bot_key_result_removal(
+    t: Transport,
+    slug: str,
+    kr_id: str,
+    body: m.OwnerGoalMember | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.OwnerBotGoals:
+    """Put back the key result removed last (Owner view)
+
+    Proposed amendment, 2026-12-16. Puts back the key result removed last, with its readings. It returns the same body as POST /api/members/{slug}/goals/key-results/{kr_id}/restore, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
+    """
+    result: m.OwnerBotGoals = t.call(
+        "POST",
+        "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore",
+        path_params={"slug": slug, "kr_id": kr_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.OwnerBotGoals},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            410: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def update_owner_bot_goal(
+    t: Transport,
+    slug: str,
+    body: m.OwnerGoalWrite | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.OwnerBotGoals:
+    """Add or change one of a Bot's goals (Owner view)
+
+    Proposed amendment, 2026-12-16. Adds a goal (no goal_id) or replaces the text of goal goal_id (an empty text removes it); expected makes it a compare-and-set, 409 changed_meanwhile when the shown text is no longer the stored one. It returns the same body as PUT /api/members/{slug}/goals/long-term, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
+    """
+    result: m.OwnerBotGoals = t.call(
+        "PUT",
+        "/v1/crew/owner/bots/{slug}/goals/long-term",
+        path_params={"slug": slug},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.OwnerBotGoals},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
     )
     return result
 

@@ -18,6 +18,9 @@ info:
       /v1/crew/owner/artifacts/{artifact_id}/versions and GET
       /v1/crew/owner/artifacts/{artifact_id}/comments wrap GET /api/artifacts, GET
       /api/artifacts/{slug}/versions and GET /api/artifacts/{slug}/comments.
+      Seven more do the same for a Bot's goals (proposed amendment, 2026-12-16): GET, PUT,
+      DELETE and POST routes under /v1/crew/owner/bots/{slug}/goals wrap the Goals tab's
+      routes under /api/members/{slug}/goals.
     - x-crew-reused-routes lists the 96 existing routes the inventory assigns to the Owner tier (98
       registrations, 96 distinct method+path once 2 duplicates are removed), with only path, method,
       summary and source, no full schema; all are x-crew-stability: experimental. They are candidates,
@@ -51,7 +54,7 @@ tags:
 - name: bundles
   description: Capability bundles
 - name: bots
-  description: Bot roster (Owner view)
+  description: Bot roster and a Bot's goals (Owner view)
 - name: approvals
   description: Tool approvals without a dashboard (amendment, 2026-11-20)
 - name: artifacts
@@ -110,6 +113,506 @@ paths:
         view apps get: only id, name, description, avatar, status and has_goal, only the grant''s Bot range, and never private
         chat, briefing or rules. While the gateway is still tidying the Bot roster it answers 503 prune_in_progress.
         The response keeps the members field because it wraps the body of the existing GET /api/members unchanged.'
+  /v1/crew/owner/bots/{slug}/goals:
+    get:
+      operationId: get_v1_crew_owner_bots_slug_goals
+      summary: A Bot's goal record (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: true
+        description: The Bot's exact name, the name field of the same row (slugs are lossy).
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The goal record (goals, key results with their readings, check-in switches, reports)
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotGoals'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: GET /api/members/{slug}/goals
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/member_goals.py (api_member_goals_get)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-16. The whole goal record of one Bot: its goals, its key results with their
+        readings, its check-in switches and reports, and the credits its work used. It returns the same body as GET
+        /api/members/{slug}/goals, from the same handler, with the same query and body; the dashboard''s Goals tab
+        calls it while the crew_api_data feature preview is on. The Public GET /v1/crew/bots/{bot_id}/goals is the
+        cut-down view apps get. The host owner''s credential is required; authenticated remote access is allowed.
+        Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is
+        read or written.'
+  /v1/crew/owner/bots/{slug}/goals/long-term:
+    put:
+      operationId: put_v1_crew_owner_bots_slug_goals_long_term
+      summary: Add or change one of a Bot's goals (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerGoalWrite'
+      responses:
+        '200':
+          description: The goal record after the write
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotGoals'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: PUT /api/members/{slug}/goals/long-term
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/member_goals.py (api_member_goals_long_term)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-16. Adds a goal (no goal_id) or replaces the text of goal goal_id (an empty text
+        removes it); expected makes it a compare-and-set, 409 changed_meanwhile when the shown text is no longer the
+        stored one. It returns the same body as PUT /api/members/{slug}/goals/long-term, from the same handler, with
+        the same query and body; the dashboard''s Goals tab calls it while the crew_api_data feature preview is on.
+        The host owner''s credential is required; authenticated remote access is allowed. Shared Crew teammates, app
+        tokens and loopback internal callers receive 403 owner_only, before anything is read or written.'
+  /v1/crew/owner/bots/{slug}/goals/items/{goal_id}:
+    delete:
+      operationId: delete_v1_crew_owner_bots_slug_goals_items_goal_id
+      summary: Remove one of a Bot's goals (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: goal_id
+        in: path
+        required: true
+        description: A goal's id, the id of an entry of goals in the record.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: true
+        description: The Bot's exact name, the name field of the same row (slugs are lossy).
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The goal record after the removal
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotGoals'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: DELETE /api/members/{slug}/goals/items/{goal_id}
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/member_goals.py (api_member_goals_goal_delete)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-16. Removes one goal and keeps it for one undo. It returns the same body as DELETE
+        /api/members/{slug}/goals/items/{goal_id}, from the same handler, with the same query and body; the
+        dashboard''s Goals tab calls it while the crew_api_data feature preview is on. The host owner''s credential is
+        required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal
+        callers receive 403 owner_only, before anything is read or written.'
+  /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore:
+    post:
+      operationId: post_v1_crew_owner_bots_slug_goals_items_goal_id_restore
+      summary: Put back the goal removed last (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: goal_id
+        in: path
+        required: true
+        description: A goal's id, the id of an entry of goals in the record.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerGoalMember'
+      responses:
+        '200':
+          description: The goal record after the undo
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotGoals'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '410':
+          description: 'undo_unavailable: the removed item can no longer be put back'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: POST /api/members/{slug}/goals/items/{goal_id}/restore
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/member_goals.py (api_member_goals_goal_restore)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-16. Puts back the goal removed last, with its key-result links. It returns the
+        same body as POST /api/members/{slug}/goals/items/{goal_id}/restore, from the same handler, with the same
+        query and body; the dashboard''s Goals tab calls it while the crew_api_data feature preview is on. The host
+        owner''s credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and
+        loopback internal callers receive 403 owner_only, before anything is read or written.'
+  /v1/crew/owner/bots/{slug}/goals/key-results:
+    put:
+      operationId: put_v1_crew_owner_bots_slug_goals_key_results
+      summary: Replace a Bot's key results (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerKeyResultsWrite'
+      responses:
+        '200':
+          description: The goal record after the write
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotGoals'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: PUT /api/members/{slug}/goals/key-results
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/member_goals.py (api_member_goals_key_results)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-16. Replaces the whole set of key results; an item may carry a reading (current)
+        and name the goals it serves (goal_ids); expected makes it a compare-and-set. It returns the same body as PUT
+        /api/members/{slug}/goals/key-results, from the same handler, with the same query and body; the dashboard''s
+        Goals tab calls it while the crew_api_data feature preview is on. The host owner''s credential is required;
+        authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers
+        receive 403 owner_only, before anything is read or written.'
+  /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}:
+    delete:
+      operationId: delete_v1_crew_owner_bots_slug_goals_key_results_kr_id
+      summary: Remove one of a Bot's key results (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: kr_id
+        in: path
+        required: true
+        description: A key result's id, the id of an entry of key_results in the record.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: true
+        description: The Bot's exact name, the name field of the same row (slugs are lossy).
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The goal record after the removal
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotGoals'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: DELETE /api/members/{slug}/goals/key-results/{kr_id}
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/member_goals.py (api_member_goals_key_result_delete)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-16. Removes one key result and keeps it, with its readings, for one undo. It
+        returns the same body as DELETE /api/members/{slug}/goals/key-results/{kr_id}, from the same handler, with the
+        same query and body; the dashboard''s Goals tab calls it while the crew_api_data feature preview is on. The
+        host owner''s credential is required; authenticated remote access is allowed. Shared Crew teammates, app
+        tokens and loopback internal callers receive 403 owner_only, before anything is read or written.'
+  /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore:
+    post:
+      operationId: post_v1_crew_owner_bots_slug_goals_key_results_kr_id_restore
+      summary: Put back the key result removed last (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: kr_id
+        in: path
+        required: true
+        description: A key result's id, the id of an entry of key_results in the record.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerGoalMember'
+      responses:
+        '200':
+          description: The goal record after the undo
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotGoals'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '410':
+          description: 'undo_unavailable: the removed item can no longer be put back'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: POST /api/members/{slug}/goals/key-results/{kr_id}/restore
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/member_goals.py (api_member_goals_key_result_restore)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-16. Puts back the key result removed last, with its readings. It returns the same
+        body as POST /api/members/{slug}/goals/key-results/{kr_id}/restore, from the same handler, with the same query
+        and body; the dashboard''s Goals tab calls it while the crew_api_data feature preview is on. The host owner''s
+        credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback
+        internal callers receive 403 owner_only, before anything is read or written.'
   /v1/crew/owner/grants:
     get:
       operationId: get_v1_crew_owner_grants
@@ -2037,6 +2540,126 @@ components:
           type: array
           items:
             type: integer
+    OwnerBotGoals:
+      type: object
+      required:
+      - slug
+      - member
+      - goals
+      - key_results
+      - schedules
+      - reports
+      - removed_key_result
+      - removed_goal
+      - limits
+      description: A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write
+        answers ok, and may add goal_id and dropped_characters; only the read carries spend.
+      properties:
+        ok:
+          type: boolean
+        slug:
+          type: string
+        member:
+          type: string
+        goals:
+          type: array
+          items:
+            type: object
+        key_results:
+          type: array
+          items:
+            type: object
+        schedules:
+          type: object
+        reports:
+          type: array
+          items:
+            type: object
+        removed_key_result:
+          type:
+          - object
+          - 'null'
+        removed_goal:
+          type:
+          - object
+          - 'null'
+        goal_id:
+          type: string
+        dropped_characters:
+          type: array
+          items:
+            type: string
+        spend:
+          type:
+          - object
+          - 'null'
+        limits:
+          type: object
+    OwnerGoalMember:
+      type: object
+      required:
+      - member
+      description: The Bot's exact name, as an undo of the Goals tab sends it.
+      properties:
+        member:
+          type: string
+    OwnerGoalWrite:
+      type: object
+      required:
+      - member
+      - long_term
+      description: One goal's new text (PUT /api/members/{slug}/goals/long-term).
+      properties:
+        member:
+          type: string
+        long_term:
+          type: string
+        goal_id:
+          type: string
+        expected:
+          type: string
+        heartbeat_offer:
+          enum:
+          - accepted
+          - declined
+    OwnerKeyResultsWrite:
+      type: object
+      required:
+      - member
+      - items
+      description: The whole set of key results (PUT /api/members/{slug}/goals/key-results).
+      properties:
+        member:
+          type: string
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - text
+            - target
+            properties:
+              id:
+                type: string
+              text:
+                type: string
+              target:
+                type: string
+              current:
+                type: string
+              goal_ids:
+                type: array
+                items:
+                  type: string
+        expected:
+          type: array
+          items:
+            type: object
+            properties:
+              text:
+                type: string
+              target:
+                type: string
     GrantStatus:
       enum:
       - active
@@ -3229,6 +3852,7 @@ x-crew-reused-routes:
   streaming: 'no'
   x-crew-source: src/kiro_crew/dashboard/server_runtime/mcp_routes.py:343
   x-crew-stability: experimental
+  x-crew-wrapped-by: GET /v1/crew/owner/bots/{slug}/goals
 - method: get
   path: /api/lessons
   summary: 'View and write lessons: owner'
@@ -3257,6 +3881,7 @@ x-crew-reused-routes:
   streaming: 'no'
   x-crew-source: src/kiro_crew/dashboard/server_runtime/mcp_routes.py:373
   x-crew-stability: experimental
+  x-crew-wrapped-by: PUT /v1/crew/owner/bots/{slug}/goals/long-term
 - method: put
   path: /api/members/{slug}/goals/key-results
   summary: 'Bot thread, goals, key results, check-ins: the owner manages a Bot'
@@ -3264,6 +3889,7 @@ x-crew-reused-routes:
   streaming: 'no'
   x-crew-source: src/kiro_crew/dashboard/server_runtime/mcp_routes.py:377
   x-crew-stability: experimental
+  x-crew-wrapped-by: PUT /v1/crew/owner/bots/{slug}/goals/key-results
 - method: put
   path: /api/members/{slug}/goals/schedules
   summary: 'Bot thread, goals, key results, check-ins: the owner manages a Bot'
