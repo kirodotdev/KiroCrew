@@ -60,6 +60,18 @@ class TestSlackStepLabel:
         assert slack_step_label("PYTHONPATH=src FOO='a b' pytest -q", "") == "pytest -q"
         assert slack_step_label("export TOKEN_DIR=/x/y && make", "") == "make"
         assert slack_step_label("cd src; X=1 make test", "") == "cd src; make test"
+        for raw in (
+            'A=x"a b"y make',
+            r"A='it'\''s' make",
+            r'A="a \"b\" c" make',
+            r"A=a\ b\;c make",
+            'A="internal\nconfidential" make',
+            "A='internal\nconfidential' make",
+            "A=internal\\\nconfidential make",
+        ):
+            assert slack_step_label(raw, "") == "make", raw
+        # An unclosed quote holds the rest of the label as the shell reads it.
+        assert slack_step_label('A="unfinished value\nmake', "") == FALLBACK_LABEL
 
     def test_arguments_that_look_like_assignments_are_kept(self):
         assert slack_step_label("git config user.name=bob", "") == "git config user.name=bob"
@@ -148,6 +160,30 @@ class TestSlackStepLabel:
             ("SET API_KEY=dummy && python run.py", "python run.py"),
             ('set "API_KEY=dummy value" && python run.py', "python run.py"),
             ("set NOTE=internal project name && python run.py", "python run.py"),
+            ('set NOTE="internal & confidential" && python run.py', "python run.py"),
+            ('set "NOTE=internal ""confidential"" data" && python run.py', "python run.py"),
+            ('set "NOTE=a & b" & python run.py', "& python run.py"),
+            ('set NOTE=a"b & | < > c"d && python run.py', "python run.py"),
+            ("set NOTE=a^&b^|c^<d^>e && python run.py", "python run.py"),
+            ('set NOTE=a^"b & python run.py', "& python run.py"),
+            ("set NOTE=a^^& python run.py", "& python run.py"),
+            ('set NOTE="a^" & python run.py', "& python run.py"),
+            (r'set A="C:\dir\" & x', "& x"),
+            ("set NOTE=a|python run.py", "|python run.py"),
+            ("set NOTE=a>out.txt", ">out.txt"),
+            ("set NOTE=a<input.txt", "<input.txt"),
+            ('set NOTE="unfinished & value\npython run.py', "python run.py"),
+            ('set NOTE="unfinished & value', FALLBACK_LABEL),
+            ("$env:NOTE='internal ''confidential'' data'; python run.py", "python run.py"),
+            ('$env:NOTE="internal ""confidential"" data"; python run.py', "python run.py"),
+            ('$env:NOTE="a `"b`" c"; python run.py', "python run.py"),
+            (r'$env:NOTE="a\`"b c"; python run.py', "python run.py"),
+            (r'$env:NOTE="C:\dir\"; python run.py', "python run.py"),
+            ("$env:NOTE=a` b`;c; python run.py", "python run.py"),
+            ("$env:NOTE='internal\nconfidential'; python run.py", "python run.py"),
+            ('$env:NOTE="internal\nconfidential"; python run.py', "python run.py"),
+            ("$env:NOTE='unfinished value\npython run.py", FALLBACK_LABEL),
+            ('$env:NOTE="unfinished value', FALLBACK_LABEL),
         ):
             assert slack_step_label(raw, "") == want, raw
 
