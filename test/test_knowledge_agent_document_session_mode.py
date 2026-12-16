@@ -25,14 +25,16 @@ def _slot(mode: str) -> SimpleNamespace:
     return SimpleNamespace(memory_mode=mode, is_restricted=mode != "persistent")
 
 
-def _make_app(slots: dict) -> web.Application:
+def _make_app(slots: dict, live: dict | None = None) -> web.Application:
+    """*live* maps a headless session key the gateway runs to its admitted mode."""
+    live = live or {}
     app = web.Application()
     state = MagicMock()
     state._slots = slots
     state._restricted_keys = {f"dashboard:{n}" for n, s in slots.items() if s.is_restricted}
-    state.sessions = None
+    state.sessions = SimpleNamespace(has_session=lambda key: key in live)
     state.subagents = None
-    state.context_builder = None
+    state.context_builder = SimpleNamespace(_session_memory_modes=dict(live))
     app["state"] = state
     app["knowledge_pipeline"] = MagicMock()
     app.router.add_post(ROUTE, kh.add_agent_document_route)
@@ -79,6 +81,30 @@ async def test_a_plain_terminal_chat_stores_the_document(add_doc):
     status, body = await _post(_make_app({}), "cli_chat")
     assert (status, body["status"]) == (200, "added")
     add_doc.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["cron:job1", "cron:job1:run7"])
+async def test_a_live_persistent_cron_run_stores_the_document(key, add_doc):
+    status, body = await _post(_make_app({}, live={key: "persistent"}), key)
+    assert (status, body["status"]) == (200, "added")
+    add_doc.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["incognito", "temporary"])
+async def test_a_live_private_cron_run_is_refused(mode, add_doc):
+    key = "cron:job1:run7"
+    status, body = await _post(_make_app({}, live={key: mode}), key)
+    assert (status, body["code"]) == (403, "restricted_session")
+    add_doc.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_cron_key_with_no_live_run_is_unknown(add_doc):
+    status, body = await _post(_make_app({}), "cron:job1:run7")
+    assert (status, body["code"]) == (400, "unknown_session")
+    add_doc.assert_not_awaited()
 
 
 @pytest.mark.asyncio

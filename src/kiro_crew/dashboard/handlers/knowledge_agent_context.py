@@ -24,7 +24,7 @@ from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_for_dashboard_caller,
 )
-from kiro_crew.dashboard.handlers.cron import _recognize_session
+from kiro_crew.dashboard.handlers.cron import _headless_mode_refusal, _recognize_session
 from kiro_crew.dashboard.handlers.knowledge_access import _pipeline, _sel_log, _store
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.history import is_incognito_transcript
@@ -211,13 +211,28 @@ async def _private_session_refusal(request: web.Request) -> web.Response | None:
             resources="cli_chat",
         )
         return None
-    # ``memory_route=True``: a Bot's terminal run (``cli_chat:<run>``) is a persistent
-    # session known only through its store binding, and it may file a document.
-    refusal = await _recognize_session(
-        state, sk, operation, blocks_persisted_mode=is_incognito_transcript, memory_route=True
-    )
-    if refusal is not None:
-        return refusal
+    sessions = getattr(state, "sessions", None)
+    if sk.startswith("cron:") and sessions is not None and sessions.has_session(sk) is True:
+        # A scheduled run (``cron:<job>`` or a stateless ``cron:<job>:<run>``) is
+        # known by its live allocation alone; its admitted mode decides.
+        refusal = await _headless_mode_refusal(state, sk, operation, is_incognito_transcript)
+        if refusal is not None:
+            return refusal
+        sel().log_api_access(
+            caller=sk,
+            operation=operation,
+            outcome="allowed",
+            source="dashboard",
+            resources="live_cron_session",
+        )
+    else:
+        # ``memory_route=True``: a Bot's terminal run (``cli_chat:<run>``) is a
+        # persistent session known only through its store binding.
+        refusal = await _recognize_session(
+            state, sk, operation, blocks_persisted_mode=is_incognito_transcript, memory_route=True
+        )
+        if refusal is not None:
+            return refusal
     if not _is_restricted_session(state, request):
         return None
     claim = request.get("app")

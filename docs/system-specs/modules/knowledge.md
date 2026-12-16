@@ -357,7 +357,10 @@ a key it never saw), then `_is_restricted_session` (403 `restricted_session`, SE
 row `restricted_session_block`). Recognition is called with `memory_route=True`, so a
 Bot's terminal run (`cli_chat:<run>`) is known through its store binding, and the plain
 terminal chat's fixed key `cli_chat`, which has no slot, transcript or binding and is
-always persistent, is admitted by name. A user who wants such a chat's document kept adds it
+always persistent, is admitted by name. A scheduled run's key (`cron:<job>` or a
+stateless `cron:<job>:<run>`) is known by its live `SessionManager` allocation on this
+route alone, and its admitted memory mode decides (`_headless_mode_refusal`); both
+admissions write an SEL allow row. A user who wants such a chat's document kept adds it
 from the Library. Searching the library is unchanged: an incognito chat still uses it.
 
 **No auto-registration of any kind.** There is no workspace drop folder, no

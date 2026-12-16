@@ -243,6 +243,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         require_owner_for_dashboard_caller,
     )
+    from kiro_crew.dashboard.handlers.cron import _headless_mode_refusal  # noqa: F401
     from kiro_crew.dashboard.handlers.cron import _recognize_session  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _ZIP_CONTAINER_EXTS  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _content_matches_ext  # noqa: F401
