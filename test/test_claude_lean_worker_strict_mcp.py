@@ -163,3 +163,28 @@ def test_the_shared_runtime_hop_hands_the_scope_to_the_session_state(
         )
     )
     assert state._mcp_ref_scope[0] is not None and state._mcp_ref_scope[1] is False
+
+
+def test_the_shared_session_envelope_follows_the_scope_the_hop_notes(
+    runtime_fabric_on, tmp_path
+) -> None:
+    """``note_ref_scope`` (the runtime hop) arms the shared session's strict flag."""
+    from kiro_crew.acp.claude_shared_session import ClaudeSharedSession
+    from kiro_crew.acp.fabric_runtime_session_setup import note_ref_scope
+    from kiro_crew.worker_mcp_selection import guard_scope
+
+    for key, selection, bare, strict in [
+        (_WORKER, (), False, True),
+        ("dashboard:plain-chat", None, False, False),
+        ("wf:step-1", ("kirocrew-core",), True, False),
+    ]:
+        _bind(key, selection, bare)
+        (tmp_path / key.replace(":", "-")).mkdir()
+        state = ClaudeSharedSession(
+            work_dir=tmp_path / key.replace(":", "-"), model="", agent="kirocrew",
+            session_key=key, channel_id="c",
+        )  # fmt: skip
+        state._spec_allowlists_adopted = True
+        note_ref_scope(state, guard_scope(key))
+        options = state._claude_session_meta()["claudeCode"]["options"]
+        assert options.get("strictMcpConfig") is (True if strict else None)
