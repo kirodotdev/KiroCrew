@@ -799,7 +799,7 @@ function createGatewaySupervisor({
         const outcome = await resolveGatewayConflict();
         if (outcome === "reuse") { resolve(true); return; }
         if (outcome && outcome.stopFailed) {
-          failStop("the gateway left running by an app that quit", outcome.stopFailed);
+          failStop("the gateway already running", outcome.stopFailed);
           return;
         }
         if (outcome?.foreignHolder) {

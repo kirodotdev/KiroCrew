@@ -20,15 +20,14 @@ and capture work, and all audit happen here. That split is not stylistic:
 
 1. the keystone primary enable (a refusal that can only deny, and the cheapest —
    a disabled feature must not even enumerate the operator's windows);
-1b. the backend's desktop-session refusal (``ComputerUseBackend.session_refusal``):
-   the native macOS driver, in a process the window server gives no session (a
-   gateway started over SSH), and the native Windows driver, in a session with no
-   desktop (Session 0, or a session id it cannot read), refuse every tool but
-   ``computer_end_turn`` here, before step 2 lists a single window. A backend that
-   keeps the default ``None`` (the
-   native Linux driver, the upstream driver) refuses a session it cannot drive inside
-   its own calls, before it lists a window. After step 1, so the disabled refusal
-   still wins;
+1b. the desktop-session refusal (``service.session_refusal_for_call``): the native macOS
+   driver, in a process the window server gives no session (a gateway started over
+   SSH), the native Windows driver, in a session with no desktop (Session 0, or a
+   session id it cannot read), and the private desktop's offer on a Linux gateway
+   with none, or its start under the native Linux driver, refuse every tool but
+   ``computer_end_turn`` here, before step 2 lists a single window. A backend with no
+   refusal here refuses a session it cannot drive inside its own calls, before it
+   lists a window. After step 1, so the disabled refusal still wins;
 2. OS identity resolution — the on-screen window list ONLY. The audit record's
    ``app_bundle_id`` / ``app_display_name`` MUST be what the driver resolved, never
    the agent's ``app`` argument, so this precedes step 5. No accessibility tree is
@@ -488,13 +487,13 @@ def _dispatch(
         state, audit_tool="computer_use_keep_screen_awake"
     )
 
-    # (1b) DESKTOP SESSION: the backend's own answer to "is there a desktop here at
-    #      all" (Windows Session 0 or a session id it cannot read, a macOS process the
-    #      window server gives no session), asked of every backend before step (2)
-    #      lists a single window. The answer is final prose the backend wrote.
-    #      ``computer_end_turn`` reaches no desktop, so it runs.
+    # (1b) DESKTOP SESSION: "is there a desktop here at all" (Windows Session 0 or a
+    #      session id it cannot read, a macOS process the window server gives no
+    #      session, the private desktop's offer or start on Linux), asked before step
+    #      (2) lists a single window, from this call's one keystone read. The answer
+    #      is final prose. ``computer_end_turn`` reaches no desktop, so it runs.
     if tool_name != TOOL_END_TURN:
-        session_refusal = svc.session_refusal()
+        session_refusal = svc.session_refusal_for_call(state)
         if session_refusal is not None:
             return _static_refusal(
                 session_refusal, session_key=session_key, agent=agent, tool_name=tool_name

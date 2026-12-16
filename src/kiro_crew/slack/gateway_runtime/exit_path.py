@@ -621,7 +621,7 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
         except Exception:
             logger.debug("Could not mark the Ctrl+C stop", exc_info=True)
 
-    def _on_signal(sig: object = None) -> None:
+    def _on_signal(sig: object) -> None:
         nonlocal _shutting_down, _repeat_term_logged
         # Before anything else, on every signal: a stop owns any apply in
         # flight (cancelled here), so its build child dies here, ahead of
@@ -632,7 +632,7 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
                 # Single shot: a repeat signal while the force exit drains must
                 # neither start a second drain nor exit over the unwritten tail.
                 return
-            if sig is not None and sig != signal.SIGINT:
+            if sig != signal.SIGINT:
                 # A repeat SIGTERM is a stop request for a stop already under
                 # way, not an operator's "force it": a service manager can
                 # deliver two in one stop (an older unit's control-group kill
@@ -653,7 +653,7 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
             # A Ctrl+C that forces a stop already under way (after a SIGTERM, or a
             # second Ctrl+C before the first one's mark was written) is still a
             # stop the user chose: the mark goes down on the exit thread first.
-            user_chose = sig is None or sig == signal.SIGINT
+            user_chose = sig == signal.SIGINT
 
             def _exit() -> None:
                 if user_chose:
@@ -694,13 +694,13 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
                 _exit()
             return
         _shutting_down = True
-        if sig is None or sig == signal.SIGINT:
+        if sig == signal.SIGINT:
             # The mark is written on a thread of its own, off the loop, while the
             # shutdown starts; ``_shutdown_and_exit`` waits for it (bounded) before
             # ``os._exit``, which ends the process without waiting for anything.
             # SIGTERM is not a user stop: a service manager sends it on its own, at
             # a host reboot among others, and ``kirocrew stop`` marks its own stop
-            # before it signals. ``None`` is the Windows SIGINT fallback.
+            # before it signals.
             try:
                 marking = threading.Thread(target=_mark_ctrl_c, name="kc-ctrl-c-mark", daemon=True)
                 marking.start()
@@ -723,20 +723,19 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
             loop.add_signal_handler(sig, _on_signal, sig)
         except NotImplementedError:
             # Windows ProactorEventLoop does not support add_signal_handler.
-            # Fall back to signal.signal for SIGINT so shutdown_event still
-            # gets set; SIGTERM is not meaningfully deliverable on Windows.
-            if sig == signal.SIGINT:
-
-                def _sigint_fallback(*_a: object) -> None:
-                    try:
-                        loop.call_soon_threadsafe(_on_signal)
-                    except RuntimeError:
-                        _on_signal()  # loop already closed
-
+            # Fall back to signal.signal so shutdown_event still gets set. No
+            # other process can send SIGTERM there, but the account-change stop
+            # raises it in this one, and unhandled it ends the process at once.
+            def _fallback(signum: int, _frame: object) -> None:
                 try:
-                    signal.signal(sig, _sigint_fallback)
-                except (ValueError, OSError):
-                    pass  # not in main thread
+                    loop.call_soon_threadsafe(_on_signal, signal.Signals(signum))
+                except RuntimeError:
+                    _on_signal(signal.Signals(signum))  # loop already closed
+
+            try:
+                signal.signal(sig, _fallback)
+            except (ValueError, OSError):
+                pass  # not in main thread
         except (RuntimeError, ValueError):
             # Not in main thread (e.g. pytest-xdist worker) — skip.
             pass

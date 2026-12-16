@@ -20,13 +20,18 @@ from __future__ import annotations
 import json
 import os
 import threading
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from windows_sim import replace_sharing_violation
+from windows_sim import (
+    read_sharing_violation,
+    read_text_sharing_violation,
+    replace_sharing_violation,
+)
 
 from kiro_crew import atomic_write as aw
 from kiro_crew import platform_compat
@@ -641,3 +646,69 @@ class TestFavoriteProjectsWriteGate:
                 "/api/favorite-projects", json={"path": str(proj)}, params={"path": str(proj)}
             )
             assert resp.status == 403
+
+
+class TestFavoriteProjectsReadSharingViolation:
+    """The favourites load retries the Windows read sharing-violation window.
+
+    A handle from outside this process (an indexer, an AV scanner on the file a write
+    just renamed into place) fails a Windows read with ``PermissionError``. The load
+    reads through ``read_bytes_with_retry``, as the recents load does, so that moment
+    neither shows an empty list nor refuses an add or remove as ``favorites_unreadable``.
+    Each case faults the first read of the file, under either read spelling, and
+    ``IS_WINDOWS`` is forced on with no backoff so it runs the same on every host.
+    """
+
+    FAULTS = 1
+
+    @pytest.fixture
+    def _windows(self, monkeypatch):
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(aw, "_REPLACE_BACKOFF_SECONDS", 0)
+
+    @contextmanager
+    def _faulted_reads(self):
+        with ExitStack() as stack:
+            seen = [
+                stack.enter_context(fault(match="favorite_projects.json", times=self.FAULTS))
+                for fault in (read_sharing_violation, read_text_sharing_violation)
+            ]
+            yield lambda: sum(s["n"] for s in seen)
+
+    def _seed(self, home: Path) -> list[str]:
+        dirs = []
+        for name in ("a", "b", "c"):
+            (home / name).mkdir()
+            dirs.append(str(home / name))
+        ch._write_favorite_projects(dirs)
+        return dirs
+
+    def test_the_display_read_keeps_the_list(self, _home, _windows):
+        seeded = self._seed(_home)
+        with self._faulted_reads() as reads:
+            assert ch._read_favorite_projects() == seeded
+            assert reads() == self.FAULTS + 1
+
+    def test_an_add_lands(self, _home, _windows):
+        seeded = self._seed(_home)
+        (_home / "new").mkdir()
+        with self._faulted_reads():
+            shown = ch._add_favorite_project(str(_home / "new"))
+        assert shown == [*seeded, str(_home / "new")]
+        assert ch._load_favorite_projects() == [*seeded, str(_home / "new")]
+
+    def test_a_remove_lands(self, _home, _windows):
+        seeded = self._seed(_home)
+        with self._faulted_reads():
+            shown = ch._remove_favorite_project(seeded[0])
+        assert shown == seeded[1:]
+        assert ch._load_favorite_projects() == seeded[1:]
+
+    @pytest.mark.asyncio
+    async def test_get_lists_the_favourites(self, _home, _sel, _windows):
+        seeded = self._seed(_home)
+        async with TestClient(TestServer(_make_app())) as client:
+            with self._faulted_reads():
+                resp = await client.get("/api/favorite-projects")
+                assert resp.status == 200
+                assert (await resp.json())["dirs"] == seeded

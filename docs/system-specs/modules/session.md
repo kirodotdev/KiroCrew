@@ -114,9 +114,17 @@ show that call running again. The slots row and terminal
 with the process-local `chunk_generation()` as `turn_gen`. While a turn is in
 flight the row also carries `run_started_ts`, the epoch second
 (`run_clock.wall_now()`, read with the `_run_started_at` stamp the run's final
-`chat_done` measures `run_seconds` from); it is null while no turn is in
-flight or the run has no stamp. A slot-detail history
-reply carries the pair when its `running` value describes a numbered turn or an
+`chat_done` measures `run_seconds` from), null while no turn is in flight or the
+run has no stamp. While a turn task runs in the slot, the row also carries
+`turn_started_ts`, the epoch second that turn started
+(`_ChatSlot.turn_started_wall`): the start of the task holding the slot, or,
+when that task is the previous turn's own retry (`_turn_lineage`), that turn's
+start; the run's final `chat_done` still reports `run_seconds` for the whole
+run. `turn_started_ts` is
+null while no turn task runs in the slot: during a send's admission-only
+reservation, and while the slot still holds a finished task. A slot-detail
+history reply carries the `turn`/`turn_gen` pair when its `running` value
+describes a numbered turn or an
 ended turn. During the send handler's admission-only reservation, `running` is
 true before a numbered turn exists, so slot detail omits both fields and the
 dashboard's identity-less compatibility rule trusts `running` without pairing it
@@ -2401,7 +2409,25 @@ against sweep completeness, and are torn down at `close_all`.
     pre-turn drain drops its late frames only after that turn's prompt is
     built. So such a failure also arms the one-shot re-injection flag, at the
     cost of one extra startup context if KAS never finished. A reported
-    `failed` (a refusal) arms nothing. A harness-managed backend
+    `failed` (a refusal) arms nothing. KAS runs this `/compact` as one
+    summarization call under a fixed engine timeout
+    (`KAS_COMPACT_ENGINE_LIMIT_SECS`, 300 s, a mirror of the engine bundle's
+    constant), and it loads the session before that timer starts. So on KAS
+    alone (`session_compaction_kas_budget`) the compaction runs under
+    `max(budget, KAS_COMPACT_ENGINE_LIMIT_SECS + KAS_COMPACT_LOAD_GRACE_SECS)`
+    instead of the host budget: a summary the engine finishes a few seconds
+    past 300 s counts as a success, and a KAS timeout still reports itself at
+    the engine limit. The permit wait keeps the host budget. A KAS failure that
+    took at least the engine limit (`failed_by_timeout`: KAS reports its own
+    timeout as a plain `failed`, a refusal arrives at once) also arms
+    `CompactionState.timeout_backoff`: the gate answers `cooldown` until the
+    reading grows `KAS_TIMEOUT_BACKOFF_GROWTH_PCT_POINTS` (10) past the one that
+    failed or `KAS_TIMEOUT_BACKOFF_SECS` (30 min) pass, because the next turn
+    end would send the same call on a larger context and run out the same
+    clock. The entry is bound to the provider it was armed on, so a recycled
+    session on the key is not held. Effective compaction or session teardown clears it.
+    Every other backend keeps the host budget and the 60 s failure cooldown.
+    A harness-managed backend
     outside `ACP_BACKENDS_COMPACT` stays declined, with or without an explicit
     threshold.
   - `ACP_BACKENDS_CONTEXT_RECYCLE` (deepseek) is **recycled**. Its ACP surface
@@ -3063,7 +3089,9 @@ against sweep completeness, and are torn down at `close_all`.
   the tree alone. The orphan kill paths build their own map
   without session members. **Leftovers** (`session_pid.find_session_leftovers`:
   members of the runtime's session outside its live parent tree, read twice
-  around their start identities while the root is alive) are then handled by
+  around their start identities while the root is alive; on Linux each reading
+  is one `/proc` pass, `platform_compat.linux_session_snapshot`, and a first
+  reading with nothing outside the tree is the answer) are then handled by
   `session_cleanup_leftovers`: a recycled session's leftovers, read before
   `reset`, are ended after it through `platform_compat.terminate_pids_pinned`
   once the runtime root is no longer the process it was (`end_after_recycle`;
@@ -5468,8 +5496,9 @@ Native harness compaction and hard context limits remain untouched: the previous
 usage reading does not prove that a new prompt or attachment fits, so a harness
 may still compact before answering. No tool-dispatch gate guarantees reply order.
 
-Every responsive turn receives gateway-owned, prompt-only principles: start with
-a brief text reply before any tool call (a short acknowledgement when the answer
+Every responsive turn receives gateway-owned, prompt-only principles: write the
+first sentence to the person within the first few lines of thought, before
+planning tool calls or the full answer (a one-line acknowledgement when the answer
 needs work), then delegate
 substantial remaining work within existing permissions, answer a burst of messages
 with one reply that adds only what is new (the reference marks the interrupted
@@ -6658,7 +6687,7 @@ cannot either, since nothing was recorded.  Linux only; see
 Every `/proc/<pid>/stat` and `status` read on these teardown, sweep and reclaim
 paths is a BYTES read through `platform_compat` (`read_proc_stat`,
 `read_proc_status_int`, `linux_pgroup_members`, `proc_child_map`,
-`get_process_start_identity`), so a process whose name is not UTF-8 -- a
+`linux_session_snapshot`, `get_process_start_identity`), so a process whose name is not UTF-8 -- a
 multibyte script name cut at the kernel's 15 bytes is enough -- is seen like any
 other. That covers the root's exit check (`_pid_exited_but_unreaped`: a zombie
 or a pid that is gone has exited, a present pid whose state cannot be read has
@@ -7444,6 +7473,14 @@ no live child left the row is pruned; an unrelated process whose own dead parent
 root's pid can keep the row, which is why the line names only possible children; and a
 kept row keeps its dead gateway in `retained_gateway_pids()`. Each lasts only as long as
 that process does.
+
+Two readers only read the ledger, under its lock, and change nothing:
+`retained_gateway_pids()` (the gateway pids that have a row) and
+`recorded_session_pids(gw_pid)` (the child pids of one gateway's rows, alive or not),
+which the private desktop reads for this gateway's agent runtimes before each start and
+each monitor tick ([computer-use](computer-use.md), "Private desktop"). Both raise
+`OSError` for a ledger that cannot be read, never an empty answer: each caller decides
+something on the answer and fails closed.
 
 The periodic sweep's two phases do not pass a verdict between them. The kill phase
 re-reads the entry and re-applies the subtractive check, since an event-loop hop

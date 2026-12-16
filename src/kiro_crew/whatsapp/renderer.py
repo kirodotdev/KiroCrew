@@ -66,6 +66,7 @@ from typing import Callable
 from kiro_crew.constants import md_link_destination
 from kiro_crew.messaging.display_safety import redact_for_display, strip_ansi
 from kiro_crew.messaging.markup import (
+    INLINE_CODE_RE,
     MERMAID_INFO,
     flatten_mermaid_body,
     flatten_pipe_tables,
@@ -118,10 +119,6 @@ _LINK_RE = re.compile(
     rf"!?\[([^\[\]\n]+)\]\((https?://{md_link_destination(_LINK_DESTINATION_CHAR_CLASS)}+)\)"
 )
 _BULLET_RE = re.compile(r"^(\s*)[-*+]\s+")
-#: A single-backtick inline-code span, matching the Telegram renderer's shape.
-#: The dialect has ONE code marker, so a longer run carries no distinct meaning
-#: here, and a span containing a backtick cannot be expressed at all.
-_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 #: A bare url, for the emphasis passes to leave alone. Built from the link
 #: destination unit, so it keeps a balanced ``(...)`` (``?q=(draft)+*+x+*``) and
 #: stops at whitespace, a bracket or an unbalanced paren. :func:`_bare_url_spans`
@@ -210,7 +207,9 @@ def _sub_outside_code(
     per pass because a substitution shifts every later offset; the spans
     themselves never move, since nothing here rewrites inside one.
     """
-    spans = [match.span() for match in _INLINE_CODE_RE.finditer(line)]
+    # The dialect has ONE code marker, so a longer backtick run carries no distinct
+    # meaning here, and a span containing a backtick cannot be expressed at all.
+    spans = [match.span() for match in INLINE_CODE_RE.finditer(line)]
     # A url is not prose either: an emphasis pass reading ``*`` or ``_`` inside one
     # rewrites the address the reader follows (``?q=*+x+*`` -> ``?q=_+x+_``).
     spans += [match.span(2) for match in _LINK_RE.finditer(line)]

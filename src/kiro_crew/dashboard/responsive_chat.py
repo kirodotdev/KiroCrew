@@ -62,8 +62,10 @@ QUEUED_ROW_META_KEY = "queuedEntryId"
 
 RESPONSE_GUIDANCE = (
     "For this turn, the person is waiting in your Bot conversation. "
-    "Start with a brief text reply to the person before calling tools: give the useful "
-    "answer when it is already known, or acknowledge their message when it needs work. "
+    "They see nothing until you write, so write your first sentence to them within your "
+    "first few lines of thought: give the useful answer when it is already known, or "
+    "acknowledge their message in one line when it needs work. Do not plan tool calls, "
+    "notes, lessons or the full answer before that sentence; plan them after it. "
     "Tool checks and other substantial work follow that first reply. "
     "Keep this conversation available by delegating substantial remaining work through "
     "the existing background tools when available, within the current approvals and scope. "

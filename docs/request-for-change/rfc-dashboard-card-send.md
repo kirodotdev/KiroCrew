@@ -129,6 +129,11 @@ dashboard_card`, the outcome and the refusal code. It is refused unless:
   hold. A card send never queues and never steers.
 - No card send went through on the thread in the last 3 seconds.
 
+The caller check runs first, before the handler names, loads or reads the thread
+(`card_send.card_caller_refusal`): no startup-restore check, no window load, no
+app-session lookup. A refused caller gets `403 card_origin_not_allowed` whatever
+state the thread is in, so the refusal says nothing about the thread.
+
 The busy check and the open-decision check run again after the handler's last await,
 before the row is appended: a typed turn can start and end in a question while the
 handler waits, and the card's row would retire that question. The second look is

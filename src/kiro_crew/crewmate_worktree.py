@@ -177,8 +177,15 @@ def coerce_branch_prefix(value: object) -> str:
     parts = value.removesuffix("/").split(sep="/")
     if all(_name(part) == part for part in parts):
         return "/".join(parts) + "/"
-    logger.warning(
-        "agent.member_branch_prefix %r is not a legal branch prefix; using %r", value, BRANCH_PREFIX
+    # Once per disk read of the config files: ``load()`` runs this on every call.
+    # Imported here (circular import): the config loader imports this module.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+    _warn_agent_field_once(
+        "agent.member_branch_prefix %r is not a legal branch prefix; using %r",
+        value,
+        BRANCH_PREFIX,
+        log=logger.warning,
     )
     return BRANCH_PREFIX
 

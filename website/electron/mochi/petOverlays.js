@@ -136,6 +136,20 @@ function getOverlays() {
   return overlays;
 }
 
+/**
+ * Whether the overlays are hidden from screen capture: the desktop app's pet
+ * content-protection setting (pet-content-protection.js), on by default.
+ */
+let overlayContentProtection = true;
+
+/** Apply the content-protection setting to the open overlays and every later one. */
+function setOverlayContentProtection(on) {
+  overlayContentProtection = on !== false;
+  for (const win of overlays.values()) {
+    if (!win.isDestroyed()) win.setContentProtection(overlayContentProtection);
+  }
+}
+
 /** Send to every live overlay (upstream broadcastToRenderers, overlay half). */
 function broadcastToOverlays(channel, ...args) {
   for (const win of overlays.values()) {
@@ -780,7 +794,8 @@ function createOverlayForDisplay(display) {
   // picker (Cmd+Shift+4 space / Cmd+Shift+5 window mode) offers the overlay
   // instead of the app the user is pointing at, and a region capture bakes the pet
   // into the image. Doubly necessary here because of the screen-saver level below.
-  win.setContentProtection(true);
+  // The user can turn it off: some macOS display setups do not draw such a window.
+  win.setContentProtection(overlayContentProtection);
   // "screen-saver" — above ordinary always-on-top windows, so the pet is not
   // buried by other floating panels.
   win.setAlwaysOnTop(true, "screen-saver");
@@ -1217,6 +1232,7 @@ module.exports = {
   broadcastToOverlays,
   rearmBlankedOverlays,
   hasBlankedOverlay,
+  setOverlayContentProtection,
   setPetLogger,
   // Exported for tests: the pure geometry decisions, no Electron needed.
   _inRect: inRect,

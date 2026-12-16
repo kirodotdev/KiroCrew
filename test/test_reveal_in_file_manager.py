@@ -25,6 +25,7 @@ from unittest.mock import patch
 import pytest
 
 from kiro_crew import platform_compat, platform_compat_trust
+from kiro_crew.computer_use import windows_desktop
 from kiro_crew.service import common as service_common
 
 
@@ -51,12 +52,14 @@ def _linux_host_with_xdg_open() -> Iterator[None]:
 class TestRevealInFileManager:
     @pytest.fixture(autouse=True)
     def _a_desktop_session(self, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
-        # The Linux arms spawn only into a desktop session (see
-        # `desktop_launcher_available`) and a CI runner has none, so every test
-        # starts with an X11 display named; a test about its absence removes it
-        # through its own `monkeypatch`, which unwinds before this one does.
+        # The Linux and Windows arms spawn only into a desktop session (see
+        # `desktop_launcher_available`) and a CI runner may have none, so every
+        # test starts with an X11 display named and in Windows session 1; a test
+        # about their absence changes them through its own `monkeypatch`, which
+        # unwinds before this one does.
         _floor_monkeypatch.setenv("DISPLAY", ":0")
         _floor_monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        _floor_monkeypatch.setattr(windows_desktop, "session_id", lambda: 1)
         _no_user_manager(_floor_monkeypatch)
 
     def test_macos_selects_the_file_with_an_absolute_open(self) -> None:
@@ -222,6 +225,21 @@ class TestRevealInFileManager:
              patch("os.path.isfile", return_value=present) as isfile:
             assert platform_compat.desktop_launcher_available() is present
         isfile.assert_called_once_with(expected_bin)
+
+    @pytest.mark.parametrize("session", [0, None], ids=["session-0", "unreadable"])
+    def test_windows_needs_a_desktop_session_as_well_as_explorer(
+        self, monkeypatch: pytest.MonkeyPatch, session: int | None
+    ) -> None:
+        # A service, or a task run while nobody is signed in, runs in Session 0,
+        # which has no desktop: an Explorer window started there reaches no screen.
+        monkeypatch.setattr(windows_desktop, "session_id", lambda: session)
+        with patch("sys.platform", "win32"), \
+             patch.object(platform_compat, "IS_WINDOWS", True), \
+             patch("os.path.isfile", return_value=True), \
+             patch("subprocess.Popen") as popen:
+            assert platform_compat.desktop_launcher_available() is False
+            assert platform_compat.reveal_in_file_manager("/w/x.md") is False
+        popen.assert_not_called()
 
     @pytest.mark.parametrize(
         ("display", "wayland", "ready"),

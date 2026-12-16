@@ -82,6 +82,8 @@ function createIpcRegistrar({
   // the user armed an update (best effort; see runtime/update/gateway-arm.js).
   fetchGatewayAuth = null,
   cookieHeader = null,
+  // The desktop pets' screen-capture setting, {get, set} (pet-content-protection.js).
+  petContentProtection = null,
   // Whether the OS is ending the session (powerMonitor `shutdown`), for the updater.
   isOsSessionEnding = () => false,
 } = {}) {
@@ -373,6 +375,7 @@ function createIpcRegistrar({
       get nativeLoggingStatus() { return nativeLoggingStatus; },
       get normalizeBounds() { return normalizeBounds; },
       get parseRecordedHotkey() { return parseRecordedHotkey; },
+      get petContentProtection() { return petContentProtection; },
       get pickFolder() { return pickFolder; },
       get PANE_ASSETS_PREFIX() { return PANE_ASSETS_PREFIX; },
       get purgeableOrigin() { return purgeableOrigin; },

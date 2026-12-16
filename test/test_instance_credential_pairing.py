@@ -221,13 +221,15 @@ class TestListenerKeyedCredentialFile:
         assert writes.count(listener_name) == 1, writes
 
     def test_the_second_loopback_family_is_the_only_counterpart(self) -> None:
-        # The two loopback LITERALS pair with each other, and the v4 wildcard,
-        # which already serves 127.0.0.1, takes ::1. Any other KIROCREW_BIND
-        # (::, an interface address) is one listener named on purpose.
+        # The two loopback LITERALS pair with each other, the v4 wildcard, which
+        # already serves 127.0.0.1, takes ::1, and the v6 wildcard, bound
+        # IPV6_V6ONLY so it serves ::1 only, takes 127.0.0.1. Any other
+        # KIROCREW_BIND (an interface address) is one listener named on purpose.
         assert dashboard_server.SECONDARY_LOOPBACK_FOR == {
             "127.0.0.1": "::1",
             "::1": "127.0.0.1",
             "0.0.0.0": "::1",
+            "::": "127.0.0.1",
         }
 
     @pytest.mark.asyncio
@@ -244,11 +246,25 @@ class TestListenerKeyedCredentialFile:
         bind.assert_called_once_with("::1", 5476)
 
     @pytest.mark.asyncio
+    async def test_a_v6_wildcard_primary_asks_once_for_the_v4_loopback(self) -> None:
+        # Under KIROCREW_BIND=:: the primary is IPV6_V6ONLY, so without
+        # 127.0.0.1 the CLI (which dials 127.0.0.1) has no v4 credential to
+        # read and `kirocrew token` cannot sign in. A held 127.0.0.1 degrades.
+        with mock.patch.object(
+            dashboard_server, "_bind_once", side_effect=OSError(errno.EADDRINUSE, "in use")
+        ) as bind:
+            assert (
+                await dashboard_server._start_secondary_loopback_site(mock.Mock(), 5476, "::")
+                is None
+            )
+        bind.assert_called_once_with("127.0.0.1", 5476)
+
+    @pytest.mark.asyncio
     async def test_no_second_site_for_a_primary_with_no_counterpart(self) -> None:
         # The early return is the whole guard: with no counterpart the helper must
         # not bind anything, so such a gateway is left exactly as it was.
         with mock.patch.object(dashboard_server, "_bind_once") as bind:
-            for primary in ("::", "192.168.1.5", ""):
+            for primary in ("192.168.1.5", "fe80::1", ""):
                 assert (
                     await dashboard_server._start_secondary_loopback_site(
                         mock.Mock(), 5476, primary
