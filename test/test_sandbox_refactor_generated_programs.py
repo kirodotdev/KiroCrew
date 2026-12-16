@@ -122,6 +122,7 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     pinned = _Host(root.resolve())
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: pinned.home))
     monkeypatch.setenv("HOME", str(pinned.home))
+    monkeypatch.setenv("KIROCREW_HOME", str(pinned.crew))
     for name in ("KIROCREW_POD", "KIROCREW_OS_HOME", "KIRO_HOME"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sandbox, "config_dir", lambda: pinned.crew)
@@ -296,6 +297,7 @@ def _fold(value: Any, host: _Host) -> Any:
 _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
     "real_uid": 4242,
     "real_gid": 4343,
+    "config_file_display": "<ROOT>/crew/config.json",
     "sensitive_dirs": [
         "<ROOT>/op/.kiro/crew-auth-staging",
         "<ROOT>/op/.gnupg",

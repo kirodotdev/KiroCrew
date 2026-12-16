@@ -1038,6 +1038,10 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     session_endpoints = (
         _session_service_endpoints(uid, os.environ) if namespace and not keep_session else ((), ())
     )
+    # Call-time import, as for ``dataclasses`` below.
+    from kiro_crew.config.paths import data_home_display
+
+    config_file = data_home_display("config.json") if namespace else ""
     host = sandbox_plan.PlanHost(
         home=home,
         cwd=_plan_cwd(request, host_paths),
@@ -1105,6 +1109,8 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         session_service_dirs=session_endpoints[0],
         session_bus_sockets=session_endpoints[1],
         session_services_kept=keep_session,
+        # The launcher's refusals already name the default home's file.
+        config_file_display="" if config_file == "~/.kiro/crew/config.json" else config_file,
     )
     # Call-time import, so the facade's census of this module's names is unchanged.
     import dataclasses

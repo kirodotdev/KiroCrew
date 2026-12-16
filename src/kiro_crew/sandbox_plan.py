@@ -271,6 +271,10 @@ class PlanHost:
     gid: int = 0
     #: Whether the host's ssh accepts ``StrictHostKeyChecking=accept-new``.
     ssh_accept_new: bool = False
+    #: Namespace only: the data home's ``config.json`` as an operator would type it, for
+    #: the launcher's own refusals to name. Empty for the default home: the launcher
+    #: already names ``~/.kiro/crew/config.json``.
+    config_file_display: str = ""
     #: Seatbelt only: regexes (POSIX ERE, matched against the whole path) naming host
     #: UNIX sockets the agent must not ``connect()`` to. Each is a socket an unconfined
     #: host process listens on and trusts its caller's uid alone, so a same-uid agent
@@ -453,6 +457,8 @@ class ConfinementPlan:
     refusals: tuple[Refusal, ...]
     #: :attr:`SandboxRequest.exec_cwd`, carried to the namespace launcher.
     exec_cwd: str = ""
+    #: :attr:`PlanHost.config_file_display`. Always empty on the Seatbelt plan.
+    config_file_display: str = ""
     #: :attr:`PlanHost.denied_socket_patterns`, which Seatbelt renders as
     #: ``network-outbound`` denies. Always empty on the namespace plan.
     denied_socket_patterns: tuple[str, ...] = ()
@@ -1477,6 +1483,7 @@ def _namespace_plan(
         cancellations=cancellations,
         refusals=tuple(window_refusals + carveout_refusals + operator_refusals),
         exec_cwd=request.exec_cwd,
+        config_file_display=host.config_file_display,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
         mask_parent_pins=host.mask_parent_pins,
@@ -1801,6 +1808,10 @@ def namespace_payload(plan: ConfinementPlan) -> dict[str, Any]:
     # Only when a spawn asked for one, so every other spawn renders the same launcher.
     if plan.readonly_windows:
         payload["readonly_windows"] = list(plan.readonly_windows)
+    # Only under a data home other than the default one, so the default home renders the
+    # launcher it rendered before, byte for byte.
+    if plan.config_file_display:
+        payload["config_file_display"] = plan.config_file_display
     # Only when the operator configured the layer, so an unset key renders the launcher
     # it rendered before the layer existed, byte for byte.
     if plan.operator_readonly:
