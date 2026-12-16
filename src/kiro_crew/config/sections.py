@@ -188,6 +188,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     OPTIMIZER_INSTRUCTIONS_HELP,
     OPTIMIZER_INSTRUCTIONS_MAX_CHARS,
     ROLE_MODEL_KEYS,
+    TASK_KINDS,
     YOLO_UNTIL_SHUTDOWN,
     _bot_name_char,
     _chat_runtime_sharing_harness_defaults,
@@ -213,6 +214,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     normalize_acp_failover,
     normalize_agent_model,
     safe_imported,
+    task_kind_role,
     validate_acp_failover,
     worker_session_defaults,
 )

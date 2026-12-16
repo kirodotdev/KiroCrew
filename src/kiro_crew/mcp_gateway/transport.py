@@ -34,7 +34,7 @@ factory here replaces ``PipeServer._server_pipe_handle`` outright instead of
 post-processing its result: fixing the descriptor after creation would leave a
 window in which the pipe is world-readable.
 
-Two further Windows adjustments ride along in the same replacement:
+Three further Windows adjustments ride along in the same replacement:
 
 * **Byte read mode.** ``asyncio`` creates its pipes
   ``PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE``. In message read mode a
@@ -47,6 +47,11 @@ Two further Windows adjustments ride along in the same replacement:
 * **First-instance exclusivity.** ``FILE_FLAG_FIRST_PIPE_INSTANCE`` on the first
   handle is what stops a second process from serving the same pipe name; it is
   the Windows half of the singleton guarantee and is preserved verbatim.
+* **Local clients only.** Every instance is created with
+  ``PIPE_REJECT_REMOTE_CLIENTS``, so Windows refuses an open that arrives over the
+  network before the DACL is consulted. The stub opens the local pipe name, so no
+  client of the gateway is refused, and ``GetNamedPipeClientProcessId`` keeps
+  reporting a kernel-attested local PID.
 
 ``windows_events.PipeServer._server_pipe_handle`` and its ``_free_instances``
 attribute are the entire private-API surface. Both have been stable since the
@@ -115,6 +120,7 @@ _FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000  # noqa: N806 - Windows API constant
 _PIPE_TYPE_MESSAGE = 0x00000004  # noqa: N806 - Windows API constant
 _PIPE_READMODE_MESSAGE = 0x00000002  # noqa: N806 - Windows API constant
 _PIPE_WAIT = 0x00000000  # noqa: N806 - Windows API constant
+_PIPE_REJECT_REMOTE_CLIENTS = 0x00000008  # noqa: N806 - Windows API constant
 _PIPE_UNLIMITED_INSTANCES = 255  # noqa: N806 - Windows API constant
 _NMPWAIT_WAIT_FOREVER = 0xFFFFFFFF  # noqa: N806 - Windows API constant
 # INVALID_HANDLE_VALUE is ``(HANDLE)-1``. Derived rather than written as -1:
@@ -316,8 +322,8 @@ def _create_server_pipe(address: str, first: bool) -> int:
     Mirrors ``asyncio.windows_events.PipeServer._server_pipe_handle``'s flags
     exactly -- including ``FILE_FLAG_FIRST_PIPE_INSTANCE`` on the first
     instance, which is the Windows half of the singleton guarantee -- and
-    differs only in passing a real security descriptor and flipping the read
-    mode before the handle is ever returned.
+    differs only in passing a real security descriptor, refusing remote
+    clients, and flipping the read mode before the handle is ever returned.
     """
     kernel32 = _ct.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateNamedPipeW.argtypes = [
@@ -340,7 +346,12 @@ def _create_server_pipe(address: str, first: bool) -> int:
         handle = kernel32.CreateNamedPipeW(
             address,
             wintypes.DWORD(open_mode),
-            wintypes.DWORD(_PIPE_TYPE_MESSAGE | _PIPE_READMODE_MESSAGE | _PIPE_WAIT),
+            wintypes.DWORD(
+                _PIPE_TYPE_MESSAGE
+                | _PIPE_READMODE_MESSAGE
+                | _PIPE_WAIT
+                | _PIPE_REJECT_REMOTE_CLIENTS
+            ),
             wintypes.DWORD(_PIPE_UNLIMITED_INSTANCES),
             wintypes.DWORD(_windows_utils.BUFSIZE),
             wintypes.DWORD(_windows_utils.BUFSIZE),

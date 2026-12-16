@@ -3320,7 +3320,9 @@ required, or every slot comes back unattributed after a restart.
 **A socket's scope can only SHRINK while it stays open.** `permissions.events` is
 resolved at connect, and `disable_app` rewrites the registry without closing
 sockets, so every decision INTERSECTS the connect-time snapshot with the
-currently declared set (`ws_event_scope.effective_allowed_events`).
+currently declared set (`ws_event_scope.effective_allowed_events`). The one socket
+that is closed is one whose credential a later token cutoff has passed, once its
+app is on again (see "An open socket or stream outlives no cutoff" below).
 
 **Revoking a disabled app takes TWO checks, because the own-slot default never
 consults declarations.** `disable_app` flips `enabled` in `installed.json` and
@@ -3337,7 +3339,8 @@ consult; only then does a disabled app actually collapse to Tier 0.
 
 The two facts come from ONE off-loop read and are cached as one entry, because a
 separately-keyed enablement cache could report `enabled` for a declaration set
-that was read while the app was disabled. They cannot be collapsed into the scope
+that was read while the app was disabled. The same refresh then reads the app's
+token cutoff into that entry (below). They cannot be collapsed into the scope
 set either: a disabled app and an enabled app that declares no events both present
 an EMPTY set, and those must differ — the latter still sees its own slots.
 Revocation therefore requires POSITIVE evidence of disablement, so an unreadable
@@ -3406,6 +3409,27 @@ in-flight streaming turn to cut, which was the reason narrowing does not close
 live sockets. The read and the refusal both happen BEFORE `register_ws`, because
 refusing after registration would need the cleanup scope that only exists once
 registration succeeds.
+
+**An open socket or stream outlives no cutoff.** It is never re-authenticated, so
+`api_ws` and the app readers of `GET /api/stream` and `GET /api/logs` keep the
+issue time of the app credential they opened with
+(`app_credential_cutoff.app_credential_issued_at`: the time `_app_token_live`
+judges, an exchanged cookie's `app_iat` included), and every refresh of the
+declaration cache reads the app's `appTokensNotBefore` into the entry right after
+its enablement. Enablement goes first: a re-enable that lands between the two reads
+leaves the entry off (Tier 0) until the next refresh, never on with no cutoff.
+Once the app is on again with a cutoff that is not before that issue time
+(`app_credential_lapsed`, the same strict comparison as HTTP), the socket gets no
+frame at all, Tier 0 included, and is closed with `POLICY_VIOLATION` at its next
+status tick, client message, replayed log entry or replayed subagent card, within
+one refresh interval; a stream ends at its next note, status frame, log line or
+keepalive. Each judgement runs right before the send it guards, after any await, so
+a cutoff that lands while one send yields stops the next. A stale or missing entry
+schedules its refresh from that check too, so a quiet gateway still notices. A
+socket opened after the enable is not affected, and while the app
+is off nothing is closed: the Tier 0 narrowing above still holds. A credential
+that is not the app's token (a dashboard session, a teammate, an internal caller)
+is not judged.
 
 **Every decision is audited, grants included.** `AUTOSDE.yaml`
 (`backend-security-controls`) requires a SEL event for every permission
@@ -4150,7 +4174,10 @@ ends a log tail, audited `declarations_unreadable`. A dashboard user keeps
 the full stream (`test/test_sse_stream_app_scope.py`). `GET /api/logs` admits an
 app token only with `log` or `log:all` declared and the app enabled, read at
 connect and re-read before each replayed and each live entry as `subscribe_logs`
-and `_safe_ws_send` read it, so a revocation ends the stream; an undeclared
+and `_safe_ws_send` read it, so a revocation ends the stream. Both doors also end
+an app reader whose credential its app's token cutoff has since passed, once the
+app is on again (`reader_credential_lapsed`, audited `app_token_revoked`), as
+`api_ws` closes such a socket. An undeclared
 scope or unreadable declarations answer the middleware's 403 (`code: forbidden`)
 before the stream starts. Every grant, denial and Tier 0 send on these paths
 goes through the deduplicated `_audit_allow` / `_audit_deny` records
@@ -4219,8 +4246,9 @@ already-published one. The two sets are duplicated rather than shared to avoid a
 (`apps/routes_market_install.py`, `apps/routes_market_registry.py`).
 
 Writers: `dashboard/ws_event_scope.py`, `dashboard/sse_event_scope.py` (the
-`/api/stream` and `/api/logs` app-token gates), `dashboard/ws.py` (connect-time scope
-resolution), `dashboard/state_parts/slots_push.py` (`_send_ws_all`, `_ws_client_allowed`,
+`/api/stream` and `/api/logs` app-token gates), `dashboard/app_credential_cutoff.py`
+(an open socket's or stream's credential against its app's token cutoff),
+`dashboard/ws.py` (connect-time scope resolution), `dashboard/state_parts/slots_push.py` (`_send_ws_all`, `_ws_client_allowed`,
 `_serialize_for_client`), `dashboard/state_parts/slot_directory.py` (`SlotOrigin`),
 `dashboard/token_auth_app_scope.py`
 (`_APP_TOKEN_IMPLICIT_ALLOW`, `app_token_path_allowed`, `_app_owns_path`,
@@ -8035,7 +8063,9 @@ percent-decoding aiohttp applies), because `token_auth` reads the dashboard and
 app token from `?token=`. `_forwarded_query` removes those fields before the
 request-target is built, keeping every other field's wire bytes and order, so the
 v1, v2 and principal signatures cover exactly the target the backend receives.
-An app that does not opt in receives no principal header. A
+The path in that target is the percent-decoded path the proxy's checks judged,
+escaped once with `urllib.parse.quote` (safe `/:@!$&'()*+,=`), so a backend that
+decodes once reads exactly that path. An app that does not opt in receives no principal header. A
 signer refusal returns 502 `proxy_principal_sign_failed` rather than forwarding
 an opted-in request without its claim.
 
@@ -8080,7 +8110,7 @@ Writers: `apps/routes_proxy.py`, `apps/proxy_auth.py`, `apps/manifest_sections.p
 `test/test_app_proxy_auth.py`, `test/test_app_proxy_auth_v2.py`,
 `test/test_app_proxy_auth_v2_node_reference.py`, `test/test_app_manifest.py`,
 `test/test_gateway_appkit_endpoints_signed_proxy.py`,
-`test/test_app_proxy_query_credential.py`.
+`test/test_app_proxy_query_credential.py`, `test/test_app_proxy_forwarded_path.py`.
 
 ## 24a. An app writes a Bot's Dashboard value through the shared record door
 
@@ -12755,6 +12785,7 @@ that wants one helper does not pay for the security stack.
 | MCP arguments (level 92) | `check_mcp_tool_arguments(arguments, input_schema)` | `validation.validate_mcp_tool_arguments`, looked up on the facade at each call, with no `coerce_mcp_tool_args_json_schema` first and `None` not read as `{}`; its `ValidationError` propagates unchanged and is not exported |
 | Sealed app record (level 54) | `ctx.sealed_record.read()`, `ctx.sealed_record.write(record)` in-process; `read_sealed_record(app_name=None)`, `SealedRecordUnreadable` | `apps.sealed_record_sdk.read_record` and `write_record` for `ctx.name` (in a spawned backend, the read alone, for `KIROCREW_APP_NAME`): `<app>.record.json` under `platform_compat.pinned_directory(config_dir() / host_exec_grants.GRANTS_LEAF, links_only=True)`, read with the pin's `read_text` under `MAX_RECORD_BYTES` and written with `atomic_write.atomic_write` through the pin (`parent_dir_fd` where `pinned_parent_replace_supported()`), its `allowed` row through `AuditSDK.record_or_raise` from `on_staged` |
 | Pull and build (level 55) | `locked_console_scripts(target_py)`, `installed_package_origin(target_py)`, `venv_not_mapped_to(origin, repo)`, `dep_sync_module_path()`, `edition_configured()` | the `dep_sync` names of the same spelling, bound when `backend_sdk.venv_sync` is imported and called through the module; `dep_sync.__file__`; `frontend.edition_configured` |
+| Checkout build checks (level 100) | `checkout_has_venv(checkout, *, require_stamp=True)`, `checkout_has_dist(checkout)` | `pod.provision.has_venv` and `pod.provision.has_dist`, looked up on the module at each call and given the checkout as a `Path`, after a value that is not a `str` or `os.PathLike[str]`, an empty path, a path holding NUL or a `require_stamp` that is not a `bool` is refused |
 
 **Same safety semantics.** A read refuses exactly what the private read refuses and
 raises the gateway's own `FileTooLargeError`; the path gate answers exactly what
@@ -13033,6 +13064,31 @@ caller. None of the five writes, installs, builds or stages anything, none takes
 parameter the owner does not take, and none writes a Security Event Log row, as the
 owner does not for these answers; `test/test_app_backend_sdk_venv_sync.py` pins the
 delegation, the equal answers and the single probe.
+The checkout build checks (level 100) are the two questions `pod up` asks of a
+checkout before it boots one, answered for any checkout the caller names: whether its venv
+was built from the `pyproject.toml` and `setup.cfg` at its `HEAD`, and whether its dashboard
+bundle was built from its `website/` tree at `HEAD`. They are `pod.provision.has_venv` and
+`pod.provision.has_dist`, looked up on the module at each call, so each answer is the one
+`pod up`, `pod status --json` (`build`) and `pod ls --json` (`provisioned`) give, and a fix
+to either check reaches the app with the wheel. An app that shows the build state of many
+worktrees, most of which run no pod, reads it here in its own process: `pod ls --json`
+answers only for a checkout a pod pins, and `pod status --json` costs one process per
+worktree.
+These two checkout reads are not a pod API: they take no pod name, unit, token or mutex,
+and they start, stop or read no pod. Each reads files in the checkout and in its git
+directory and runs git from the fixed system folders (`trusted_git_bin`) under
+`hardened_git_env`, in the caller's process at that process's own confinement, so a spawned
+backend's read stays inside that backend's sandbox. A value that is not a `str` or
+`os.PathLike[str]` raises `TypeError`, an empty path or one holding NUL raises
+`ValueError`, and a `require_stamp` that is not a `bool` raises `TypeError`, all before
+anything is read; an `OSError` the owner lets out reaches the caller. Both block on git (up
+to three runs for the venv check and one for the bundle check, each bounded at 10 seconds),
+so an app calls them off its event loop. Binding either name loads no part of `pod`; the
+module is imported on the first call. No permission gates them, install shows nothing, and
+neither writes a Security Event Log row, as the owner does not for these answers. They add
+no reach: the app could read the same files and run the same read-only git itself.
+`test/test_app_backend_sdk_checkout_build.py` pins the level, the signatures, the delegation
+at call time, the refusals and the equal answers on a real checkout.
 `checkout_filter_reason` (level 22) is the worktree route's own refusal of a repository
 that declares a checkout filter driver (`filter.<name>.process`, `.smudge` or `.clean`) in
 its `--local` scope or, with `extensions.worktreeConfig` on, its `--worktree` scope, includes
@@ -14772,7 +14828,7 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/git_isolated.py`, `dashboard/handlers/worktree.py` (`_run_git`'s `git`),
 `apps/backend_sdk/git_nested.py`, `apps/backend_sdk/git_unsandboxed.py`,
 `platform/update_governance.py` (`nested_repo_exec_driver_reason`'s `run`), `git_config_hooks.py` (`run_sandboxed_git`),
-`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/mcp_arguments.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/backend_sdk/host_install.py`, `apps/backend_sdk/limited_spawn.py`, `apps/backend_sdk/python_spawn.py`, `apps/backend_sdk/write_tier.py`, `apps/sandboxed_child_host.py`,
+`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/mcp_arguments.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/backend_sdk/host_install.py`, `apps/backend_sdk/limited_spawn.py`, `apps/backend_sdk/python_spawn.py`, `apps/backend_sdk/write_tier.py`, `apps/backend_sdk/checkout_build.py`, `apps/sandboxed_child_host.py`,
 `_process_group_supervisor.py` (`--control-fd`, `--stop-grace`), `platform_compat_winproc.py`
 (`open_kill_on_close_job`), `apps/teardown.py` (`stop_sandboxed_children`),
 `apps/hooks_integration.py` (`_stop_sandboxed_children`), `apps/manifest_sections.py`
@@ -14819,6 +14875,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_spawn_limited.py`,
 `test/test_app_backend_sdk_python_spawn.py`,
 `test/test_app_backend_sdk_write_tier.py`,
+`test/test_app_backend_sdk_checkout_build.py`,
 `test/test_app_backend_sdk_git_hooks_absolute_git.py`,
 `test/test_git_config_hooks_launcher_exit.py`,
 `test/test_app_backend_sdk_provider_cli.py`,
@@ -15431,7 +15488,9 @@ refuses the install, and the reader skips every provider of a block with an erro
 **The gateway is the only caller.** `memory_provider/app_client.py` posts
 `/api/<route>/v1/<op>` to the backend on loopback with the same v1 and replay-proof v2
 proxy signature the app proxy sends, so a backend verifies it exactly as it verifies a
-proxied request. The health watch gates it: `get_app_backend_port` answers only for a
+proxied request. The app proxy refuses a path under a declared route (403
+`memory_provider_route`) and forwards the path it judged, escaped once, so the
+backend reads the same path the refusal judged. The health watch gates it: `get_app_backend_port` answers only for a
 healthy backend, and an unhealthy one is unavailable without a call. No app code runs in
 the gateway, the CLI, the recall pool or the consolidation child for it; those reach a
 provider through the gateway's routes or not at all. The contract, the modes and every

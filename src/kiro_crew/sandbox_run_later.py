@@ -11,7 +11,9 @@ the session services (``keep_session_services``: Dev Fleet's pod verbs, which wr
 their own user units) gets none of them: it reaches the user manager anyway.
 
 * Linux: :data:`LINUX_RUN_LATER_DIRS` under ``$HOME``, plus the same folders under the
-  gateway's own absolute ``XDG_CONFIG_HOME`` / ``XDG_DATA_HOME`` when those are set.
+  gateway's own absolute ``XDG_CONFIG_HOME`` / ``XDG_DATA_HOME`` when those are set,
+  under each absolute ``XDG_CONFIG_DIRS`` / ``XDG_DATA_DIRS`` entry inside the home (the
+  user manager and the bus search those too), and under :data:`FLATPAK_EXPORTS_SHARE`.
 * macOS: no folder (``kirocrew service install`` writes ``~/Library/LaunchAgents``).
 
 The namespace launcher seals only a name that exists, and a folder created later would
@@ -103,16 +105,52 @@ START_FILE_TIERS = frozenset({"cc", "strict"})
 #: Which XDG variable replaces which ``$HOME``-relative prefix.
 _XDG_PREFIXES = ((".config/", "XDG_CONFIG_HOME"), (".local/share/", "XDG_DATA_HOME"))
 
+#: Which XDG search list stands beside which ``$HOME``-relative prefix.
+_XDG_DIRS_PREFIXES = ((".config/", "XDG_CONFIG_DIRS"), (".local/share/", "XDG_DATA_DIRS"))
 
-def _xdg_spellings(env: Mapping[str, str]) -> list[str]:
-    """The Linux folders under the gateway's own absolute ``XDG_*_HOME``, if set."""
-    spellings: list[str] = []
-    for rel in LINUX_RUN_LATER_DIRS:
-        for prefix, var in _XDG_PREFIXES:
-            base = env.get(var, "")
-            if rel.startswith(prefix) and os.path.isabs(base):
-                spellings.append(os.path.normpath(os.path.join(base, rel[len(prefix) :])))
-    return spellings
+#: ``$HOME``-relative: Flatpak's per-user folder, and its exports folder, which Flatpak's
+#: user-environment generator adds to the user manager's ``XDG_DATA_DIRS``. The gateway
+#: may not share that environment, so the exports folder is named outright.
+_FLATPAK_HOME = ".local/share/flatpak"
+FLATPAK_EXPORTS_SHARE = f"{_FLATPAK_HOME}/exports/share"
+
+#: The folders under :data:`FLATPAK_EXPORTS_SHARE` created for the seal, when the person
+#: uses Flatpak: the ones the user manager, the session bus and ``systemd-tmpfiles
+#: --user`` load from.
+_FLATPAK_CREATED = ("systemd", "dbus-1", "user-tmpfiles.d")
+
+
+def _xdg_spellings(home: str, env: Mapping[str, str]) -> list[str]:
+    """The Linux folders under every other folder that stands for a home-relative prefix.
+
+    The gateway's own absolute ``XDG_*_HOME``; each absolute ``XDG_*_DIRS`` entry inside
+    the home (one outside it is the system's, and a home of ``/`` has no inside); and the
+    Flatpak exports folder, under the home and under an absolute ``XDG_DATA_HOME``, where
+    Flatpak keeps its per-user folder when that is set.
+    """
+    homes = list(dict.fromkeys((os.path.normpath(home), os.path.realpath(home))))
+    bases: list[tuple[str, str]] = []
+    for prefix, var in _XDG_PREFIXES:
+        if os.path.isabs(env.get(var, "")):
+            bases.append((prefix, env[var]))
+    for prefix, var in _XDG_DIRS_PREFIXES:
+        for entry in env.get(var, "").split(os.pathsep):
+            if (
+                os.sep not in homes
+                and os.path.isabs(entry)
+                and _inside_any(os.path.normpath(entry), homes)
+            ):
+                bases.append((prefix, entry))
+    bases.append((".local/share/", os.path.join(home, FLATPAK_EXPORTS_SHARE)))
+    if os.path.isabs(env.get("XDG_DATA_HOME", "")):
+        exports = FLATPAK_EXPORTS_SHARE[len(".local/share/") :]
+        bases.append((".local/share/", os.path.join(env["XDG_DATA_HOME"], exports)))
+    return [
+        os.path.normpath(os.path.join(base, rel[len(prefix) :]))
+        for prefix, base in bases
+        for rel in LINUX_RUN_LATER_DIRS
+        if rel.startswith(prefix)
+    ]
 
 
 def _present_files(home: str, tier: str, *, namespace: bool, env: Mapping[str, str]) -> list[str]:
@@ -262,7 +300,7 @@ def _spellings(home: str, *, namespace: bool, env: Mapping[str, str], tier: str)
     """Every candidate name for this backend and *tier*, each resolved one beside it."""
     if namespace:
         spellings = [os.path.join(home, rel) for rel in LINUX_RUN_LATER_DIRS]
-        spellings += _xdg_spellings(env)
+        spellings += _xdg_spellings(home, env)
     else:
         # No macOS folder: ``kirocrew service install`` writes its launchd plist to
         # ``~/Library/LaunchAgents`` from an agent shell (``service/macos.py``).
@@ -304,12 +342,24 @@ def _make_chain(home: str, rel: str) -> str | None:
     return None
 
 
-def materialize_run_later_dirs(home: str) -> list[str]:
+def _flatpak_dirs(home: str, env: Mapping[str, str]) -> list[str]:
+    """Each Flatpak per-user folder that exists: under the home, and under an absolute
+    ``XDG_DATA_HOME``, where Flatpak keeps it when that is set."""
+    dirs = [os.path.join(home, _FLATPAK_HOME)]
+    if os.path.isabs(env.get("XDG_DATA_HOME", "")):
+        dirs.append(os.path.join(env["XDG_DATA_HOME"], "flatpak"))
+    return [d for d in dict.fromkeys(os.path.normpath(d) for d in dirs) if os.path.isdir(d)]
+
+
+def materialize_run_later_dirs(home: str, env: Mapping[str, str] | None = None) -> list[str]:
     """Create each absent default Linux folder so the namespace seal has one to bind.
 
-    Only the ``$HOME`` spellings, never an ``XDG_*_HOME`` one (it may be a test or
-    scratch tree). A dangling link at a folder's name gets its absent referent created
-    when the referent's own folder is a real directory, as the hooks directory's does
+    Only the ``$HOME`` spellings, never an ``XDG_*`` one (it may be a test or scratch
+    tree), plus :data:`_FLATPAK_CREATED` under the exports folder of each Flatpak per-user
+    folder that exists (:func:`_flatpak_dirs`; *env* defaults to the gateway's own, and
+    an empty folder there reads as none). A
+    dangling link at a folder's name gets its absent referent created when the
+    referent's own folder is a real directory, as the hooks directory's does
     (``sandbox_seals._materialize_kiro_hooks_dirs``). Never raises: a folder that
     cannot be created is logged and stays unsealed for this spawn.
     """
@@ -320,8 +370,15 @@ def materialize_run_later_dirs(home: str) -> list[str]:
     created: list[str] = []
     if not os.path.isdir(home):
         return created
-    for rel in LINUX_RUN_LATER_DIRS:
-        target = os.path.join(home, rel)
+    # Not on a host without Flatpak: its folders are not made for nothing.
+    exports = FLATPAK_EXPORTS_SHARE[len(_FLATPAK_HOME) + 1 :]
+    chains = [(home, rel) for rel in LINUX_RUN_LATER_DIRS] + [
+        (flatpak, f"{exports}/{name}")
+        for flatpak in _flatpak_dirs(home, os.environ if env is None else env)
+        for name in _FLATPAK_CREATED
+    ]
+    for base, rel in chains:
+        target = os.path.join(base, rel)
         try:
             link_value = os.readlink(target)
         except OSError:
@@ -337,7 +394,7 @@ def materialize_run_later_dirs(home: str) -> list[str]:
                 os.mkdir(referent, 0o700)
                 created.append(referent)
                 continue
-            made = _make_chain(home, rel)
+            made = _make_chain(base, rel)
         except FileExistsError:
             continue
         except (OSError, ValueError):

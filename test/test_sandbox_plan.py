@@ -853,6 +853,10 @@ def test_the_live_adapter_reads_the_host_the_builders_always_read(live_host: Pat
         os.path.join(xdg, "autostart"),
         os.path.join(xdg, "environment.d"),
         os.path.join(xdg, "user-tmpfiles.d"),
+        # Flatpak's exports folder, named outright (absent here, so nothing is sealed).
+        str(live_host / ".local" / "share" / "flatpak" / "exports" / "share" / "systemd"),
+        str(live_host / ".local" / "share" / "flatpak" / "exports" / "share" / "dbus-1"),
+        str(live_host / ".local" / "share" / "flatpak" / "exports" / "share" / "user-tmpfiles.d"),
     )
     assert host.carveout_probes == (_probe(str(probe)),)
     assert host.ssh_accept_new is False
