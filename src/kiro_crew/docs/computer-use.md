@@ -549,8 +549,8 @@ all of these hold:
 - Kiro Crew runs as a regular user, not root, on Linux 5.3 or later.
 - The agent sandbox is in effect: `agent.sandbox` is a sandbox level,
   `agent.sandbox_allow_unsandboxed_exec` is off, and Linux user namespaces work.
-  Restart the chat sessions after you turn the sandbox on, with Apply & Restart in
-  Settings > Connections; setup offers the same button when it waits on that.
+  If an agent session started while the sandbox was off, restart Kiro Crew after
+  you turn the sandbox on: setup offers that restart when it waits on it.
 - These packages are installed from your system's packages, not copied in by
   hand: `xorg-x11-server-Xvfb`, `dbus-daemon`, `at-spi2-core` and
   `gsettings-desktop-schemas` (on Debian or Ubuntu: `xvfb`, `dbus-daemon`,

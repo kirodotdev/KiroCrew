@@ -7,7 +7,9 @@ monkeypatch this one function.
 
 Credentials are resolved by the ``aws`` CLI's own provider chain — KiroCrew
 passes only ``--profile <name>`` (and never a raw key). The argv is always a
-fixed list (no shell), and the invocation is routed through the OS-level sandbox
+fixed list (a batch-file head gets the ``cmd.exe`` line
+:func:`kiro_crew.deploy.engine.aws_spawn_command` quotes), and the invocation is
+routed through the OS-level sandbox
 (:func:`kiro_crew.sandbox.wrap_argv`, ``mode="standard"``) exactly like the
 deploy-web subprocess, because the ``aws`` CLI must read ``~/.aws`` to resolve
 credentials.
@@ -24,7 +26,7 @@ from typing import Any, Optional
 from kiro_crew import sandbox as _sandbox
 from kiro_crew import sandbox_launch_mark
 from kiro_crew.constants import KIROCREW_RUNTIME_AGENT_ENV
-from kiro_crew.deploy.engine import aws_spawn_env, resolve_aws_bin
+from kiro_crew.deploy.engine import aws_spawn_command, aws_spawn_env, resolve_aws_bin
 from kiro_crew.platform_compat import IS_POSIX, kill_popen_tree
 from kiro_crew.sandbox import cgroup_scope_argv, popen_limited, without_python_env, wrap_argv
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -365,8 +367,8 @@ def run_aws(
     proc: Optional[subprocess.Popen[str]] = None
     try:
         try:
-            proc = popen_limited(  # noqa: S603 — fixed argv, no shell, sandbox-wrapped
-                sandboxed,
+            proc = popen_limited(  # noqa: S603 — fixed argv, sandbox-wrapped (aws_spawn_command)
+                aws_spawn_command(sandboxed),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 # The CLI writes UTF-8 because it inherits the PYTHONUTF8=1 that

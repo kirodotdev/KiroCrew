@@ -11209,6 +11209,9 @@
         "events_count_many": "{{n}} événements",
         "events_count_other": "{{n}} événements"
       },
+      "unreadMark": {
+        "unread": "Non lu"
+      },
       "pins": {
         "pinned_messages": "Messages épinglés",
         "loading": "Chargement…",
@@ -14755,6 +14758,7 @@
       "why_credentials": "Il distribue des identifiants, donc chaque chat lance son propre serveur MCP.",
       "why_no_stdio": "Il n’a pas de canal stdio, donc chaque chat se connecte de son côté.",
       "why_session_label": "Il demande l’étiquette de session du chat, qu’un backend partagé ne peut pas transmettre, donc chaque chat lance sa propre copie.",
+      "why_edition_per_chat": "Il se connecte via quelque chose qu’un backend partagé ne peut pas atteindre, comme le ssh-agent du chat, donc chaque chat lance sa propre copie.",
       "why_roots": "Il démarre dans le dossier de chaque chat, donc chaque chat lance sa propre copie.",
       "stub_error_cwd_roots": "{{name}} démarre dans le dossier de chaque chat, donc chaque chat lance sa propre copie. S’il n’utilise pas le dossier, choisis « Autoriser le partage (n’utilise pas le dossier) ».",
       "cwd_roots_not_used": "Autoriser le partage (n’utilise pas le dossier)",

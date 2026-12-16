@@ -382,7 +382,7 @@ own `settings.local.json`, it loads the `user` source alone (see "A project-owne
 settings file" below). What Crew does write is a session-scoped
 `.claude/settings.local.json`, and only while it can prove the file still holds the
 bytes it wrote; that seed carries deny rules translated from the spec's
-`disabledTools`, and the scheduler, credential-path and write-protected ask rules above,
+`disabledTools` and its `@builtin/<Name>` exclusions (below), and the scheduler, credential-path and write-protected ask rules above,
 and never merges into a foreign project settings file.
 
 A session can OPEN it further, and only on purpose. `KIROCREW_CC_PERMISSION_MODE=auto`
@@ -823,7 +823,13 @@ and effort selection, the full `session/request_permission` flow) works. So
   what the dashboard writes that key to prevent. `session_mcp_deny_rules` turns
   each entry into `mcp__<server>__<tool>` and the settings writer merges those
   into `permissions.deny`, which CC evaluates ahead of every allow rule and of the
-  host callback. A crewmate's worker takes its rules from the spec built for its
+  host callback. An `excludedTools` entry `@builtin/<Name>` whose name is a plain
+  identifier starting with a capital letter, as Claude Code spells its built-ins
+  (`@builtin/Workflow`, read by
+  `claude_worker_tools.claude_builtin_deny_rules`),
+  adds the bare rule `<Name>`, so that one Claude Code built-in is off and the
+  others stay; the default agent's entry reaches Crew's worker through the spec
+  mirror. A crewmate's worker takes its rules from the spec built for its
   session, not the base on disk by name
   (`session_mcp_crewmate.crewmate_worker_deny_rules`): each `disabledTools` entry,
   each `@server/tool` in its `excludedTools` and each whole `@server`
@@ -938,8 +944,8 @@ Pinned by the `server: tool` cases of `test/fixtures/tool_call_titles.json`.
 the primary spawn (not only on the model-substitution retry) with
 `permissions.defaultMode` when requested (the SDK drops an `auto` there, so
 `_apply_claude_requested_mode` applies it with `session/set_mode`; see above),
-`permissions.deny` rules derived from the spec's `disabledTools`, and the
-`permissions.ask` rules a `toolsSettings` shell or write allowlist needs (above)
+`permissions.deny` rules derived from the spec's `disabledTools` and `@builtin/<Name>`
+exclusions, and the `permissions.ask` rules a `toolsSettings` shell or write allowlist needs (above)
 together with the scheduler rules. Project-server holds belong only to the inline
 settings on `session/new`, `session/load` and `session/fork`, not this shared seed:
 `disabledMcpjsonServers` names each server of the folder's `.mcp.json`, and of each

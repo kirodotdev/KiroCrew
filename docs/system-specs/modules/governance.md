@@ -2209,6 +2209,17 @@ profile without re-applying the surface default; its callers are a Bot stub's
 app callback (`mcp_gateway/app_call.py`) and a workflow step's tool gate
 (`kas_workflows/policy.py`).
 
+`capabilities.messaging` at the gateway's send and edit routes combines the two
+differently. The first ask resolves the caller's app or surface profile as above;
+then each agent the caller's key runs as that has a `task` profile is asked again
+under that profile alone, with no `app`, so an app's own profile does not answer
+for it (`channel_delivery._vet_caller_messaging`). Both must permit, so an
+agent's task profile can turn messaging off for that agent but cannot turn it on
+where the surface or app profile turns it off. The agent comes from the gateway:
+`_spawning_agents` for a `subagent:` or `cron:` key, else the agent of the open tab
+whose turns run on the key (`_displaying_slot`). A key with neither, such as a Slack
+thread's with no tab open, gets no second ask.
+
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
 resolves to `None` (policy-ceiling-only), **not** `deny_all_profile`; only `_bg`

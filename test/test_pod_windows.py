@@ -173,6 +173,23 @@ def test_a_quote_in_the_plane_is_refused_at_up_not_at_boot(cfg, monkeypatch, tmp
         win.render_task_script(c, "smoke")
 
 
+def test_the_wrapper_lands_in_an_owner_only_pods_dir(cfg, monkeypatch):
+    """The pod folder is locked before the wrapper is created in it.
+
+    A new file takes its folder's inherited ACL on Windows, so the folder's
+    owner-only ``(OI)(CI)`` grant is what keeps another account from editing the
+    ``.cmd`` the task runs and the ``.xml`` ``start`` writes beside it.
+    """
+    seen: list[tuple[Path, bool]] = []
+    monkeypatch.setattr(
+        platform_compat,
+        "restrict_dir_to_owner",
+        lambda p: seen.append((Path(p), win.task_script_path(cfg, "smoke").exists())),
+    )
+    win.write_task_script(cfg, "smoke")
+    assert seen == [(cfg.pods_dir, False)]
+
+
 def test_the_wrapper_is_written_per_pod_beside_the_env_file(cfg):
     dst = win.write_task_script(cfg, "smoke")
     assert dst.parent == cfg.pods_dir

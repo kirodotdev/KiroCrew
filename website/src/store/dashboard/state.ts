@@ -2,6 +2,7 @@ import type { ChatSlot, StatusData } from '../../types'
 import type { DefaultColorSetting, IntensityName, PaletteName, SessionColorMode } from '../../utils/sessionColors'
 import type { OfflineCause, UnlistedMember } from '../dashboardSlice'
 import type { CloseHold } from './closeHold'
+import type { UnreadFrom } from './unread'
 import type { CloseWatchState } from './closeWatch'
 
 /**
@@ -169,6 +170,13 @@ export interface DashboardState extends CloseWatchState {
    *  as ONE shared record entry written atomically, so the pair can never
    *  tear apart and there are no orphans to reconcile at boot. */
   unreadSince: Record<string, string>
+  /** The one reply a manual mark points at: slot -> that reply's transcript
+   *  `ts` (and `mid` when it has one). Set by Mark as unread on a reply, and
+   *  present only while `unreadSince[slot]` is the MANUAL_UNREAD sentinel, so
+   *  whatever clears the sentinel clears this too. Opening the chat reads it
+   *  to land on the reply. Per-tab like the sentinel: sessionStorage only,
+   *  never the shared record. */
+  unreadFrom: Record<string, UnreadFrom>
   /** While true, `reconcileSlots` keeps every unread entry whose key the slot
    *  list omits instead of draining it. True from boot and from every
    *  disconnect or `sseConnected` until a `slots` frame arrives without

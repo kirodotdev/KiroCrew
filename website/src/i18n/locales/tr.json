@@ -11668,6 +11668,9 @@
         "expand_pinned_prompt": "Sabitlenmiş turu genişlet",
         "jump_to_this_turn": "Bu tura git"
       },
+      "unreadMark": {
+        "unread": "Okunmadı"
+      },
       "pins": {
         "assistant": "Asistan",
         "copied": "Kopyalandı",
@@ -15233,6 +15236,7 @@
       "views_aria": "MCP yönetimi görünümleri",
       "why_credentials": "Kimlik bilgileri dağıtıyor, bu yüzden her sohbet kendi MCP sunucusunu başlatır.",
       "why_direct": "Her sohbet kendi MCP sunucusunu başlatır. Tüm sohbetlerde tek bir sunucu kullanmak için Paylaş seçeneğini açın. Sunucunun MCP Apps öğeleri varsa Paylaş açılana kadar düz metin olarak görünür.",
+      "why_edition_per_chat": "Paylaşılan bir arka ucun erişemediği bir şeyle (örneğin sohbetin ssh-agent'ı) oturum açıyor; bu yüzden her sohbet kendi kopyasını çalıştırır.",
       "why_no_stdio": "stdio kanalı yok, bu yüzden her sohbet kendi başına bağlanır.",
       "why_private_backend": "Ortam değişkenleri bir kasa gizli anahtarına başvuruyor, bu yüzden her sohbet kendi MCP sunucusunu başlatır.",
       "why_roots": "Her sohbetin klasöründe başlar, bu yüzden her sohbet kendi kopyasını çalıştırır.",
