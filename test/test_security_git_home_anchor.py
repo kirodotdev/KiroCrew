@@ -95,7 +95,6 @@ def test_a_git_home_that_stalls_refuses_rather_than_drop_a_linked_leaf(
 
     Lexical-only anchors would leave the key reachable at its canonical path, so the
     gate refuses while Git's home cannot be resolved, as for every other home root.
-    The profile's own request never carries Git's home.
     """
     profile, git_home = homes
     store = tmp_path / "dotfiles-ssh"
@@ -112,7 +111,6 @@ def test_a_git_home_that_stalls_refuses_rather_than_drop_a_linked_leaf(
         if batch[0] == str(git_home):
             asked.append(batch[0])
             raise PathResolutionStalled(batch[0], str(git_home), cause=StallCause.FILESYSTEM_STALL)
-        assert all(not p.startswith(str(git_home)) for p in batch)
         return real(batch)
 
     monkeypatch.setattr(paths, "_realpaths_or_none", stall_on_git_home)

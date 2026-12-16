@@ -193,7 +193,8 @@ class _BuiltTargets(set[str]):
     WHICH paths those are is the entire scope of the flag, so they are named here
     rather than left to be read as "every target". The build resolves six classes of path and
     no others: ``$HOME``, ``KIROCREW_OS_HOME``, every entry of the CALLER'S ``home_dirs`` list
-    anchored under ``$HOME`` and, for a floor or artifact-parent entry, each Windows profile, each
+    anchored under ``$HOME`` and, for a floor or artifact-parent entry, each Windows profile and
+    Git for Windows' resolved home, each
     such entry that carries a crew prefix, re-anchored under ``KIROCREW_HOME``, each path in
     ``_KIRO_CLI_WRITE_TIER_LEAVES`` -- the agents dir, the MCP registry leaf, the
     permission rule files, the crewmate folder and its state files -- and KAS's
@@ -464,12 +465,15 @@ def _anchor_targets(
     # ``/home/x -> /local/home/x`` could not be followed in time.
     if logical_home.casefold() != home.casefold():
         sensitive_targets |= {_anchor(logical_home, d) for d in home_dirs}
-    # Git for Windows' home: the floor entries and publish-artifact parents, under
-    # each spelling, plus each one's resolved form, which the roots carry
-    # (:func:`_git_home_anchors`) so this build never touches that folder.
+    # Git for Windows' home: the floor entries and publish-artifact parents under
+    # each spelling, and each resolved under the resolved one (the last), as under
+    # ``$HOME``. The root was resolved fresh for this decision, in its own call.
     for git_home in resolved.git_home:
-        sensitive_targets |= {_anchor(git_home, d) for d in _GIT_HOME_LEAVES if d in listed}
-    sensitive_targets |= {real.casefold() for d, real in resolved.git_home_leaves if d in listed}
+        for d in (d for d in _GIT_HOME_LEAVES if d in listed):
+            full = _spelled_under(git_home, d)
+            sensitive_targets.add(full.casefold())
+            if git_home == resolved.git_home[-1] and (real := resolve_target(full)):
+                sensitive_targets.add(real.casefold())
     # Each WSL Windows profile is one more home for the floor entries and the publish-artifact
     # parents (not a write-only row): each is anchored there and resolved, as under ``$HOME``.
     anchored = _SENSITIVE_HOME_DIRS + _KEYSTONE_ARTIFACT_PARENTS
@@ -1017,8 +1021,6 @@ class _ResolvedRoots(NamedTuple):
     os_home: str | None
     #: Git for Windows' home, as spelled and resolved, when not ``Path.home()``.
     git_home: tuple[str, ...] = ()
-    #: Each ``_GIT_HOME_LEAVES`` entry under it and its resolved form, when resolved.
-    git_home_leaves: tuple[tuple[str, str], ...] = ()
 
 
 #: Sensitive leaf -> the ``$HOME``-override VARIABLES that move it, and the
@@ -1089,7 +1091,6 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
         logical_home=logical_home,
         adapter_roots=tuple((env, _root(root)) for env, root in adapters),
         git_home=(git_home,) if git_home else (),
-        git_home_leaves=(),
         **{field: _root(root) for field, root in overrides.items()},
     )
     # Off a bounded call nothing waits on the loop, so Git's home resolves here. Under
@@ -1103,14 +1104,10 @@ _GIT_HOME_LEAVES = tuple(dict.fromkeys(_SENSITIVE_HOME_DIRS + _KEYSTONE_ARTIFACT
 
 
 def _git_home_anchored(roots: _ResolvedRoots) -> _ResolvedRoots:
-    """*roots* with Git's home and each ``_GIT_HOME_LEAVES`` entry under it resolved."""
+    """*roots* with Git's home resolved: one path, so each decision pays one more."""
     git_home = roots.git_home[0]
-    leaves = [os.path.join(git_home, *_leaf_segments(d)) for d in _GIT_HOME_LEAVES]
-    answers = _realpaths_or_none([git_home, *leaves])
-    return roots._replace(
-        git_home=tuple(dict.fromkeys(r for r in (git_home, answers[0]) if r)),
-        git_home_leaves=tuple((d, r) for d, r in zip(_GIT_HOME_LEAVES, answers[1:]) if r),
-    )
+    real = _realpaths_or_none([git_home])[0]
+    return roots._replace(git_home=tuple(dict.fromkeys(r for r in (git_home, real) if r)))
 
 
 def _resolved_root_key() -> _ResolvedRoots:

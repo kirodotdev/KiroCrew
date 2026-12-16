@@ -88,13 +88,13 @@ def _reference_targets(home_dirs: list[str], roots: _ResolvedRoots) -> tuple[set
         targets |= {anchor(home_real, entry) for entry in home_dirs}
     if roots.logical_home.casefold() != home.casefold():
         targets |= {anchor(roots.logical_home, entry) for entry in home_dirs}
+    floor = [entry for entry in paths_targets._GIT_HOME_LEAVES if entry in home_dirs]
     for git_home in roots.git_home:
-        targets |= {
-            anchor(git_home, entry)
-            for entry in home_dirs
-            if entry in paths_targets._GIT_HOME_LEAVES
-        }
-    targets |= {real.casefold() for entry, real in roots.git_home_leaves if entry in home_dirs}
+        targets |= {anchor(git_home, entry) for entry in floor}
+    for entry in floor if roots.git_home else ():
+        full_real = resolve(os.path.join(roots.git_home[-1], *segments(entry)))
+        if full_real is not None:
+            targets.add(full_real.casefold())
     if roots.crew_home:
         for entry in home_dirs:
             for prefix in paths_lists._CREW_HOME_PREFIXES:
