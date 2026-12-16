@@ -3486,7 +3486,8 @@ agent's file tools are refused an installed `app.json` or retained record while 
 a fence (`agent_readonly_dirs.write_protected_home_paths`); they stay readable. Every
 installed `app.json` is also refused and sealed whatever it declares (the app manifest
 paragraph above). The rest of the installed app tree, the retained records included, is
-still sandbox-writable; that residual is stated, not sealed.
+still sandbox-writable; that residual is stated, not sealed, and is open in
+[the security deep dive's known gaps](../../architecture/security-deep-dive.md#known-gaps).
 
 **App-declared agent-read-only directories.** An app's manifest may also list
 directories under its own data directory in `agentReadOnlyDirs`
@@ -4524,20 +4525,29 @@ the sandbox. Residual, shared with the other file leaves: the writer publishes b
 the seal in an already-running sandbox lapses after the gateway's next write of the record, which
 happens only when the alias map changes.
 
-**App-sources checkouts** (`app-sources/`) — the persistent tree every installed app *executes*
-from (`apps.registry.app_source_dir` → `<data-home>/app-sources/{name}`). The entry is a whole
-DIRECTORY rather than a leaf, which `_path_in_home_dirs` already supports: it matches the entry
-and its `entry + os.sep` prefix, so every file under every checkout is covered without
-enumerating them.
+**App-sources checkouts** (`app-sources/`) — the registry checkout of each app
+(`apps.registry.app_source_dir` → `<data-home>/app-sources/{name}`) that an install or update
+clones, builds and copies from, and the tree its install script (`setup.onInstall`) runs in.
+The gateway does not run an app from it. A gateway-managed app runs from the copy the install
+made under `apps/{name}/` (`manager.app_dir`): `apps/backend.py` starts a file backend from
+that tree, the in-process hooks and route handlers load from it (`apps/module_loader.py`,
+`apps/hook_reconcile.py`), and a former built-in's seams load from it
+(`apps/adopted_seams.py`). A self-managed registry entry (`resources: "app"`) is not copied,
+and the gateway spawns nothing for it. The entry is a whole DIRECTORY rather than a leaf, which
+`_path_in_home_dirs` already supports: it matches the entry and its `entry + os.sep` prefix, so
+every file under every checkout is covered without enumerating them.
 
-This is the strongest instance of the write-only class, because the protected file *is* the
-executed code rather than an input to a decision about it — an agent with ordinary file-write
-tools could edit an installed app's source, which then runs with that app's privileges on the
-app's next launch. Nothing downstream neutralizes it: unlike `config.json`, whose inflated values
-the load-time clamp below rewrites, a modified checkout is simply run. Provenance does not catch
-it either — `install_from_registry` records `_resolved_clone_commit` (the tree's real `HEAD`), and
-an agent write dirties the worktree without moving `HEAD`, so a modified tree still reports the
-pinned SHA.
+The protected tree is code that runs rather than an input to a decision about it. Every
+registry install or update moves an existing checkout aside and clones a fresh one, builds in it
+(the npm and pip builds run the tree's own lifecycle scripts), runs the install script there and
+copies the result into `apps/{name}/`, so a write to the checkout while that runs is what the
+build runs and what the install copies. Provenance does not catch it — `install_from_registry`
+records `_resolved_clone_commit` (the tree's real `HEAD`), and an agent write dirties the
+worktree without moving `HEAD`, so a modified tree still reports the pinned SHA. The installed
+copy under `apps/{name}/` is a different tree and is not sealed apart from its `app.json`, the
+fences its manifest declares (the "App-declared credential masks" paragraph above) and the few
+app data leaves the core tables list (`apps/aws-control/data`, `apps/meetings/data/edits`): that
+residual is open, in [the security deep dive's known gaps](../../architecture/security-deep-dive.md#known-gaps).
 
 - **File-edit tool gate plus the OS sandbox**: `app-sources` is in
   `_WRITE_PROTECTED_HOME_PATHS`, so `is_sensitive_write_path()` refuses agent
