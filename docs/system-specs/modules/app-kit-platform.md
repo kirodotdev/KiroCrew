@@ -2599,6 +2599,15 @@ an entry ends, so the next load is attempted at once, when:
   off, hookless or gone);
 - the reconciler stops (`stop_hook_reconciler`).
 
+**A module body that ends the process is a failed load.** `module_loader.load_app_module`
+runs a hook module's body under `except (Exception, SystemExit)`: a body that raises, calls
+`sys.exit()` or raises `SystemExit` has its app's modules rolled back and fails with an
+`ImportError` whose reason names the exception type
+(`Failed to execute module <path>: SystemExit: 3`), so it takes the failed-load path above
+and the gateway keeps running.
+`KeyboardInterrupt` and cancellation propagate. Pinned by `test/test_module_loader.py` and
+`test/test_app_hook_health.py`.
+
 **One traceback per distinct error.** A startup failure, or an enable that raised,
 logs its traceback only when its exception type and message differ from the app's
 previous failure since its last fresh start; a repeat is logged at DEBUG without
