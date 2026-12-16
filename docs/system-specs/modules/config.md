@@ -643,6 +643,18 @@ Each session/task gets an isolated subdirectory under this root via `_session_wo
 it before session subdirectories are derived; `workspace_root(create=False)`
 resolves it without creating it (the doctor's census uses that).
 
+On Windows, a root outside the user profile is locked owner-only on every
+creating resolve, new or existing (`config/workspace_root_lock.py`). It takes the
+relocated scratch root's three steps: `scratch_root_owner_refusal`, then
+`restrict_dir_to_owner` (an inheritable owner-only DACL, so the session folders and
+`outbox` created under it carry no foreign grant), then `scratch_root_writer_refusal`
+over the root and its ancestors. A refusal raises `PermissionError` naming the root:
+a saved root then falls back to the default as above, and a `KIROCREW_WORKSPACE`
+root stops the gateway. A folder deliberately shared with another account is
+therefore refused. The default under the profile and every POSIX root are left as
+they are. A session folder that already carries an explicit foreign grant keeps it;
+the lock rewrites only inherited entries.
+
 ## Project Directory Resolution
 
 `KIROCREW_PROJECT_DIR` env var controls where agent config and skills are loaded from:
