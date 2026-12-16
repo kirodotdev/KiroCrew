@@ -711,6 +711,42 @@ gets past it. It names a command wherever it appears, so a Hooks-page hook or
 another event's hook with the same command runs too; add an `events` list
 beside it to keep it to the events you mean.
 
+**A profile bound to an agent decides for that agent's own hooks.** A profile
+with `"bind": {"type": "task", "id": "my-agent"}` that names the
+`capabilities.script_hooks` row has a say over the hooks in `my-agent`'s spec
+that Kiro Crew runs. On kiro-cli's v2 engine kiro-cli loads the spec and runs
+its hooks itself, so no profile bound to the agent reaches those (see below).
+How much depends on where the spec lives:
+
+| Spec | The agent's profile |
+| --- | --- |
+| Your own agents folder (`~/.kiro/agents`), when no spec file there is a link and Kiro Crew's sandbox keeps agents from writing that folder | Answers in place of the profile bound to where the hook runs (scheduled jobs, sub-agents), as it does for `my-agent`'s tool calls. It can turn the hooks on or off. |
+| A project's `.kiro/agents`, a Bot's folder, or your agents folder when a spec file there is a link or agents can write it | Is asked after the profile of where the hook runs, and both must allow the hook. It can only keep hooks off. |
+
+So you can let one of your own agents' hooks run on scheduled jobs, or keep
+them off, without changing the profile every other agent there uses. This
+widening is deliberate, and only your own agents folder gets it. A
+repository's spec that uses the same agent name does not get it. Nor does
+your agents folder where agents could write to it: on Windows, with
+`agent.sandbox` set to `off`, or on a host with no sandbox. There the agent's
+profile can only keep hooks off.
+A task profile that leaves the row out changes nothing for hooks: the profile
+of where they run still decides. Hooks-page hooks and hook files belong to no
+agent and follow the profile of where they run.
+
+The profile is matched by the agent named in the hook's spec, which is the
+agent file the session runs. A Bot's tool calls, on its chats and its
+scheduled jobs, are matched by the Bot's own name instead. So a profile bound
+to a Bot's name decides its tool calls but not its spec's hooks; bind one to
+the agent the Bot runs on to decide those.
+
+**Upgrading:** older versions never asked a profile bound to an agent about
+hooks. One that already names `capabilities.script_hooks` now decides that
+agent's hooks as above, so one with `"enabled": false` turns off spec hooks
+that Kiro Crew ran before. It does not turn off the spec's hooks on kiro-cli's
+v2 engine, which kiro-cli runs itself. Remove the row to leave them to the
+profile of where they run.
+
 **On kiro-cli's v2 engine a `userPromptSubmit` hook reads the whole prompt.** A
 session runs on that older engine when a Kiro CLI choice meets a kiro-cli without
 its v3 engine (the gateway log then says Kiro Crew "keeps running kiro-cli's v2

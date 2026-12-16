@@ -2295,6 +2295,54 @@ chats. `capabilities.memory_writes` at `POST` and `PATCH /api/lessons` and at
 degrading like the tool's own ask; a person's own write (the Memory page's or the CLI's
 `dashboard:ui` key) is not asked.
 
+`capabilities.script_hooks` (the gate and its `events`, `hooks` and `commands`
+lists) is asked for the agent the hook belongs to, not the session's, for every
+hook Kiro Crew runs. A spec's hooks that kiro-cli's v2 engine loads and runs itself
+(`KiroHarness.resolve_spawn` passes it `--agent`, and it reads the spec off disk)
+never reach these checks, so no `task` profile decides them.
+`hook_event_governance.hook_agent` reads it from an agent spec's own hook
+(`spec_origin` `user` or `project`, id `spec:<agent>:<Event>:<n>`), so a
+sub-agent's hook names the sub-agent even when it is judged on its parent's key. A
+Hooks-page hook, a `~/.kiro/hooks` or project hook file's hook, and a `hooks.json`
+entry whose id copies that shape belong to no agent and are judged by the app or
+surface profile alone. Which profiles a check asks is
+`hook_event_governance.deciding_agents(agent, spec_origin)`, and any refusal refuses
+(RFC `rfc-task-profile-script-hooks`, option C). A `task` profile that does not name
+the row says nothing about hooks: the check asks with no agent, so the surface
+profile, or the deny-all an unattended surface resolves without one, still decides.
+One that names the row answers in place of the surface's for a `user`-origin spec's
+hook, as it does for the agent's tool calls: that spec sits in the sealed kiro agents
+tree (`spec_hooks._user_dir_origin`) and the profile in `profiles/`, both out of an
+agent's reach, so an owner can let one agent's hooks run on an unattended surface, or
+keep them off, without changing the surface profile for every agent. `_user_dir_origin`
+reads only the folder and its links, so the replacement also needs the seal to hold
+(`hook_event_governance.user_specs_sealed`): not Windows, an `agent.sandbox` other than
+`off` after the `sandbox.min_level` clamp, and a sandbox backend (`detect_backend`); an
+error reads as unsealed. Where it does not hold, an agent can rewrite a `user` spec, so
+that spec's hook is asked like a `project` one. Every other
+origin's hook (a `project` spec: a trusted checkout's, a crewmate folder's, or one
+read through a symlink) is asked with no agent and then under the `task` profile
+alone, the rule messaging and browse use above, so a repository's spec under the name
+of an agent the owner widened can only be narrowed. The policy ceiling and the LTS
+lock bound every answer. Every place a hook is judged asks with the same agent and origin:
+`run_script_hook`, the skills-only path in `ScriptHookStore.fire`, KAS's
+`executeHook` gates (`kas_wire._gate_hook_command`, `event_refusal`,
+`hook_refusal`) and the sub-agent hook projection (`kas_target_hooks._policy_permitted`).
+The projection asks the hook's event too, so a session agent's entry covers a target's
+only where the target's own profile permits that event. Each check picks its profiles
+and asks them from one profile snapshot (`governance_profiles.pinned_profile_snapshot`),
+so a reload between the two cannot mix them. A hook decision split across worker hops
+(the capability, event and `hooks`/`commands` checks in `run_script_hook`, the
+skills-only path and KAS's `executeHook`) passes one `hook_event_governance.HookDecision`
+through its hops, so every check reads the pin the first took
+(`governance_profiles.profile_pin`). A store still unloaded at that first read stays
+unloaded for the whole decision, which denies.
+Two checks ask with no agent because the hooks they stand for belong to none: the
+heartbeat turn's pre-check, whose gate fires only hook files (the derived
+`kirocrew-heartbeat` spec carries no hooks), and the host-wide kiro-cli hook
+materialization (`kiro_hooks._user_kiro_hooks_locked`), which keeps the host key alone.
+The audit rows of these checks name the agent.
+
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
 resolves to `None` (policy-ceiling-only), **not** `deny_all_profile`; only `_bg`

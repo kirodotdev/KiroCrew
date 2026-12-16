@@ -224,6 +224,7 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
 
             # Ask the session's spec PreToolUse hooks only where ``_hb``'s governance lets a
             # script hook run; by default it resolves deny-all and the allowlist alone decides.
+            # No agent: the derived spec has no hooks, so the gate fires only hook files.
             hooks_off = await asyncio.to_thread(
                 hooks_mod._script_hooks_capability_denied, session_key
             )

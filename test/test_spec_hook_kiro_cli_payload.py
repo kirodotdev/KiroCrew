@@ -107,11 +107,13 @@ def test_a_user_hook_file_hook_keeps_kas_names(tmp_path, monkeypatch):
 def test_governance_is_asked_about_the_store_event_for_a_camelcase_payload(monkeypatch):
     asked: list = []
 
-    def refuse(_sk, event):
+    def refuse(_sk, event, _agent="", _origin=""):
         asked.append(event)
         return "refused"
 
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda _sk: None)
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda _sk, _agent="", _origin="": None
+    )
     monkeypatch.setattr("kiro_crew.hook_event_governance.event_refusal", refuse)
     hook = _spec_hook("preToolUse")
     result = asyncio.run(

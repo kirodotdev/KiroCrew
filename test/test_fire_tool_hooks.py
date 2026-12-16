@@ -76,7 +76,9 @@ def _probe_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probe_script
 
     monkeypatch.setattr("kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None))
     monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="", spec_origin="": None
+    )
     real_run = hooks_mod.run_script_hook
 
     async def run_in_tmp(*args, **kwargs):
@@ -1046,7 +1048,7 @@ class TestRunScriptHookGovernanceScopeKey:
     async def _scope_seen(hook_event: dict) -> str:
         seen: list[str] = []
 
-        def _deny(sk: str = "") -> str | None:
+        def _deny(sk: str = "", agent: str = "", spec_origin: str = "") -> str | None:
             seen.append(sk)
             return "off"
 

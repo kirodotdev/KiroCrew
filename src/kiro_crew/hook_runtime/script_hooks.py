@@ -289,6 +289,7 @@ async def run_script_hook(
     import functools
     from contextvars import copy_context
 
+    from kiro_crew.hook_event_governance import HookDecision, hook_agent
     from kiro_crew.hook_fire_timing import (
         CURRENT_FIRE_TIMING,
         HookFireTiming,
@@ -301,26 +302,37 @@ async def run_script_hook(
     timing = CURRENT_FIRE_TIMING.get() or HookFireTiming(hook.name or hook.id, firing_event)
     # Offloaded: resolving the governance scope can walk the profile store, which
     # must not run on the gateway's shared event loop.
-    capability_denied = await timing.hop("gov_capability", _script_hooks_capability_denied, sk)
+    # A sub-agent's hook is judged on its parent's key, so the agent comes from the hook.
+    agent = hook_agent(hook)
+    origin = str(getattr(hook, "spec_origin", "") or "")
+    # The three checks are one decision: each hop reads the profile snapshot the first took.
+    decision = HookDecision()
+    capability_denied = await timing.hop(
+        "gov_capability", decision.ask, _script_hooks_capability_denied, sk, agent, origin
+    )
     gov_denied = capability_denied
     if not gov_denied:
         from kiro_crew.hook_event_governance import event_refusal
 
         # The policy's ``events`` list names the trigger events a hook may fire on.
-        gov_denied = await timing.hop("gov_event", event_refusal, sk, firing_event)
+        gov_denied = await timing.hop(
+            "gov_event", decision.ask, event_refusal, sk, firing_event, agent, origin
+        )
     if not gov_denied:
         from kiro_crew.hook_event_governance import hook_refusal
 
         # The policy's ``hooks`` list names the hooks that may run, and its
         # ``commands`` list the commands; judged on the command read above.
-        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook, command)
+        gov_denied = await timing.hop(
+            "gov_hook", decision.ask, hook_refusal, sk, hook, command, agent
+        )
     if gov_denied:
         hook.last_run = time.time()
         hook.last_status = "blocked"
         hook.last_error = f"Blocked by governance: {gov_denied}"
         hook.run_count += 1
         _audit_governance_hook_decision(
-            sk, f"run_script_hook:{hook.name or hook.id}", "denied", gov_denied
+            sk, f"run_script_hook:{hook.name or hook.id}", "denied", gov_denied, agent
         )
         refusal = f"Blocked by governance policy: {gov_denied}"
         if capability_denied:
@@ -1386,26 +1398,44 @@ class ScriptHookStore:
                     # The same governance gates as a command hook, so omitting the command
                     # cannot bypass a disabled capabilities.script_hooks.
                     sk = parent_session_key or session_key or ""
+                    from kiro_crew.hook_event_governance import HookDecision, hook_agent
+
+                    owner = hook_agent(hook)
+                    origin = str(getattr(hook, "spec_origin", "") or "")
                     # Off the event loop, as in run_script_hook: the scope lookup can walk
-                    # the governance profile store.
+                    # the governance profile store. One snapshot for all three checks.
+                    decision = HookDecision()
                     gov_denied = await timing.hop(
-                        "gov_capability", _script_hooks_capability_denied, sk
+                        "gov_capability",
+                        decision.ask,
+                        _script_hooks_capability_denied,
+                        sk,
+                        owner,
+                        origin,
                     )
                     if not gov_denied:
                         from kiro_crew.hook_event_governance import event_refusal
 
-                        gov_denied = await timing.hop("gov_event", event_refusal, sk, event)
+                        gov_denied = await timing.hop(
+                            "gov_event", decision.ask, event_refusal, sk, event, owner, origin
+                        )
                     if not gov_denied:
                         from kiro_crew.hook_event_governance import hook_refusal
 
-                        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook)
+                        gov_denied = await timing.hop(
+                            "gov_hook", decision.ask, hook_refusal, sk, hook, None, owner
+                        )
                     if gov_denied:
                         hook.last_run = time.time()
                         hook.last_status = "blocked"
                         hook.last_error = f"Blocked by governance: {gov_denied}"
                         hook.run_count += 1
                         _audit_governance_hook_decision(
-                            sk, f"skills_only_hook:{hook.name or hook.id}", "denied", gov_denied
+                            sk,
+                            f"skills_only_hook:{hook.name or hook.id}",
+                            "denied",
+                            gov_denied,
+                            owner,
                         )
                         logger.info(
                             "Hook %s (%s): skills-only blocked by governance: %s",
@@ -1422,6 +1452,7 @@ class ScriptHookStore:
                         f"skills_only_hook:{hook.name or hook.id}",
                         "allowed",
                         "skills-only hook permitted",
+                        owner,
                     )
                     from kiro_crew.skill_package_key import split_package_key
 
