@@ -2237,3 +2237,28 @@ custom-rules:
       macOS branch fails the write in Python (a patched write helper raising
       `EFBIG` or `ENOSPC`); tests skipped on macOS for another stated reason;
       a call that only restores the previous limit.
+  - id: a-sandboxed-test-stubs-the-hook-scan
+    blocking: false
+    file-patterns:
+      - "test/**"
+    rule: |
+      On macOS each sandboxed spawn costs about 0.3 s, and every git call
+      through `worktree._run_git` first runs the hook scan: three more
+      sandboxed gits. `test_crewmate_worktree.py`'s removal case asked for
+      `sandboxed_git` and kept the scan, so it made 230 spawns. It grew to
+      177 s on `Backend Tests (macOS) (7)` as the removal path grew, then ran
+      past `--timeout=180` on four pull requests and the Nightly (fixed in
+      #54182). See "Sandbox only the cases whose subject is the sandbox" and
+      "Scan only the cases whose subject is the hook scan" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG a new or edited test that asks for the real sandbox
+        (`sandboxed_git`, or no `sandboxed_spawn_argv` stub) and runs a code
+        path with more than a few git calls, when it does not stub
+        `config_hook_disable_args_sandboxed` at every name that binds it.
+
+      Allowed (do NOT flag): the one case per module whose subject is the
+      hook scan under the sandbox (today
+      `test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch`);
+      tests in `test_git_config_hooks.py` and `test_worktree_create.py`;
+      tests that run plain git.
