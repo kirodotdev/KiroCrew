@@ -266,6 +266,7 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     is_fetch_url_text,
     mcp_deny_refs,
     mcp_identity_ref,
+    names_subagent_tool,
     proven_fetch_url,
     raw_shell_commands,
     set_builtin_app_agents,

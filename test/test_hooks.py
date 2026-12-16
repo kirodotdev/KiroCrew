@@ -669,6 +669,9 @@ class TestHookGateKwargs:
         # Derived, not verbatim: ``is_claude_file_write`` reads this id.
         "stated_file_write": "harness_tool_id",
         "spawn_target": "spawn_target",
+        # Derived, not verbatim: ``names_subagent_tool`` reads this id together with
+        # ``tool_name``, ``mcp_server_name`` and ``kas_builtin_ids``.
+        "subagent_tool": "harness_tool_id",
     }
 
     def test_maps_every_event_field_verbatim(self):
@@ -740,6 +743,7 @@ class TestHookGateKwargs:
             "stated_mcp_name": "mcp__ops__delete",
             "stated_file_write": False,
             "spawn_target": "helper",
+            "subagent_tool": False,
         }
         assert set(kwargs) == set(self.EVENT_FIELD_BY_KWARG)
         # ``raw_params`` is the event's dict itself, not a copy — the gate
@@ -785,6 +789,7 @@ class TestHookGateKwargs:
             "stated_mcp_name": "",
             "stated_file_write": False,
             "spawn_target": "",
+            "subagent_tool": False,
         }
         noisy = hook_gate_kwargs(
             SimpleNamespace(
@@ -898,12 +903,14 @@ class TestHookGateKwargs:
         probe.raw_params_trusted = True
         probe.raw_tool_params = {"url": "https://example.com/<raw_tool_params>"}
         call = ToolCall.from_event(probe)
-        # One id names a fetch or an MCP tool, never both, so the field derived
-        # from an MCP name is filled from an id of its own.
+        # One id names a fetch, an MCP tool or a sub-agent tool, never two, so each
+        # field derived from the other kinds is filled from an id of its own.
         mcp_probe = SimpleNamespace(**{**vars(probe), "harness_tool_id": "claude#mcp__srv__tool"})
         assert ToolCall.from_event(mcp_probe).stated_mcp_name == "mcp__srv__tool"
         write_probe = SimpleNamespace(**{**vars(probe), "harness_tool_id": "claude#NotebookEdit"})
         assert ToolCall.from_event(write_probe).stated_file_write is True
+        sub_probe = SimpleNamespace(**{**vars(probe), "harness_tool_id": "mimocode#actor"})
+        assert ToolCall.from_event(sub_probe).subagent_tool is True
         blank = ToolCall(title="")
         unfilled = [
             field.name
@@ -916,6 +923,7 @@ class TestHookGateKwargs:
                 "app_run",
                 "stated_mcp_name",
                 "stated_file_write",
+                "subagent_tool",
             )
             and getattr(call, field.name) == getattr(blank, field.name)
         ]
@@ -961,6 +969,8 @@ class TestHookGateKwargs:
             elif kwarg == "stated_mcp_name":
                 assert got[kwarg] == ""  # the probe's id names a fetch
             elif kwarg == "stated_file_write":
+                assert got[kwarg] is False  # the probe's id names a fetch
+            elif kwarg == "subagent_tool":
                 assert got[kwarg] is False  # the probe's id names a fetch
             else:
                 assert got[kwarg] == f"<{attr}>", kwarg
