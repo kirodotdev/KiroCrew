@@ -134,7 +134,7 @@ def test_the_sharing_default_is_unchanged_for_the_stub_base(roster, override, en
 
 
 def test_the_broker_adopts_a_stub_change_with_the_sharing_default(cfg_file):
-    """Main's #54191 adoption with the fabric on: the configured names plus Crew's own."""
+    """A stub change the broker adopts with the fabric on: the configured names plus Crew's own."""
     import asyncio
     import json
 
