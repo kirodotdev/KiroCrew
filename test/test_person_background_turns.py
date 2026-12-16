@@ -416,3 +416,61 @@ async def test_a_cancel_during_the_effort_write_still_destroys_the_session(monke
     assert handle.writes == [("effortLevel", "low")]
     destroy.assert_awaited_once()
     assert leases == ["given back"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_close_and_the_destroy_still_records_the_bill_first(
+    monkeypatch,
+) -> None:
+    """The close and then the destroy are both cancelled: the billed turn's crew log
+    and usage row are written once, before the destroy, and the destroy's cancel is
+    raised to the caller."""
+    persist = _cut_deps(monkeypatch)
+    order: list[str] = []
+    record = MagicMock(side_effect=lambda *a, **k: order.append("record"))
+    persist.side_effect = lambda *a, **k: order.append("persist")
+
+    async def destroy() -> None:
+        order.append("destroy")
+        raise asyncio.CancelledError
+
+    person = SimpleNamespace(
+        handle=_CutHandle(cancel=True), runtime="runtime", destroy=AsyncMock(side_effect=destroy)
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await _run_turn(person, record)
+    assert order == ["record", "persist", "destroy"]
+    person.destroy.assert_awaited_once()
+    record.assert_called_once()
+    persist.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("the turn failed"), asyncio.CancelledError()],
+    ids=["raised", "cancelled"],
+)
+async def test_a_body_that_raises_or_is_cancelled_still_destroys_the_session(
+    monkeypatch, failure
+) -> None:
+    """As main's ``sessions.release`` in a ``finally``: a turn that did not complete
+    still destroys its session, so its lease goes back, and the failure reaches the caller."""
+    _turn_deps(monkeypatch, None, billed=False)
+    leases: list[str] = []
+    destroy = AsyncMock(side_effect=lambda: leases.append("given back"))
+    with pytest.raises(type(failure)):
+        async with pbt.person_background_turn(
+            _person(destroy),
+            "sessions",
+            task="consolidation",
+            agent=None,
+            crew_log_owner="owner",
+            crew_log_kind="memory_consolidation",
+            crew_log_session_key="dashboard:chat-1",
+            usage_key="usage-key",
+            record_crew_log=MagicMock(),
+        ):
+            raise failure
+    destroy.assert_awaited_once()
+    assert leases == ["given back"]
