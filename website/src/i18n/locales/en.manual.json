@@ -7258,6 +7258,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}} refused the permissions this sign-in asked for.",
       "mint_failure_callback_unauthorized_client": "{{provider}} does not allow this app to sign in.",
       "mint_failure_callback_refused": "{{provider}} did not complete the sign-in. Try connecting again.",
+      "mint_failure_callback_port_busy": "Sign-in could not open local port {{port}}. Another program is using it, or Windows has reserved it. Close that program, or on Windows check the reserved ranges with netsh interface ipv4 show excludedportrange protocol=tcp (and ipv6). Then connect again.",
       "sign_in_redirect_exact": "Redirect address for this sign-in",
       "sign_in_redirect_any_port": "This sign-in returns to this computer on a port it picks each time, so allow these redirect addresses on any port.",
       "needs_attention": "Needs attention",

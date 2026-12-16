@@ -12894,6 +12894,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}} a refusé les autorisations demandées par cette connexion.",
       "mint_failure_callback_unauthorized_client": "{{provider}} n’autorise pas cette application à se connecter.",
       "mint_failure_callback_refused": "{{provider}} n’a pas terminé la connexion. Réessaie de te connecter.",
+      "mint_failure_callback_port_busy": "La connexion n’a pas pu ouvrir le port local {{port}}. Un autre programme l’utilise, ou Windows l’a réservé. Ferme ce programme, ou sous Windows vérifie les plages réservées avec netsh interface ipv4 show excludedportrange protocol=tcp (et ipv6). Puis connecte-toi à nouveau.",
       "sign_in_redirect_exact": "Adresse de redirection de cette connexion",
       "sign_in_redirect_any_port": "Cette connexion revient sur cet ordinateur par un port choisi à chaque fois, donc autorise ces adresses de redirection sur n’importe quel port.",
       "needs_attention": "Action requise",

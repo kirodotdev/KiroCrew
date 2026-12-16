@@ -12262,6 +12262,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}}에서 이 로그인이 요청한 권한을 거부했습니다.",
       "mint_failure_callback_unauthorized_client": "{{provider}}에서 이 앱의 로그인을 허용하지 않습니다.",
       "mint_failure_callback_refused": "{{provider}}에서 로그인을 완료하지 않았습니다. 다시 연결해 보세요.",
+      "mint_failure_callback_port_busy": "로그인에 필요한 로컬 포트 {{port}}을(를) 열 수 없습니다. 다른 프로그램이 사용 중이거나 Windows에서 예약한 포트입니다. 해당 프로그램을 종료하거나, Windows에서는 netsh interface ipv4 show excludedportrange protocol=tcp 명령과 그 ipv6 버전으로 예약된 범위를 확인하세요. 그런 다음 다시 연결하세요.",
       "sign_in_redirect_exact": "이 로그인의 리디렉션 주소",
       "sign_in_redirect_any_port": "이 로그인은 매번 선택되는 포트로 이 컴퓨터에 돌아오므로 모든 포트에서 아래 리디렉션 주소를 허용하세요.",
       "needs_attention": "확인 필요",

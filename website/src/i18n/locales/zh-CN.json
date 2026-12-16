@@ -12262,6 +12262,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}} 拒绝了此次登录请求的权限。",
       "mint_failure_callback_unauthorized_client": "{{provider}} 不允许此应用登录。",
       "mint_failure_callback_refused": "{{provider}} 未完成登录。请重新连接。",
+      "mint_failure_callback_port_busy": "登录无法打开本地端口 {{port}}。该端口正被其他程序占用，或已被 Windows 保留。请关闭该程序，或在 Windows 上运行 netsh interface ipv4 show excludedportrange protocol=tcp 及其 ipv6 版本查看保留范围。然后重新连接。",
       "sign_in_redirect_exact": "此次登录的重定向地址",
       "sign_in_redirect_any_port": "此次登录会通过每次选择的端口返回到这台计算机，因此请在任意端口上允许以下重定向地址。",
       "needs_attention": "需要处理",

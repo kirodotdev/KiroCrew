@@ -12262,6 +12262,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}} がこのサインインで要求した権限を拒否しました。",
       "mint_failure_callback_unauthorized_client": "{{provider}} はこのアプリのサインインを許可していません。",
       "mint_failure_callback_refused": "{{provider}} がサインインを完了しませんでした。もう一度接続してください。",
+      "mint_failure_callback_port_busy": "サインインでローカルポート {{port}} を開けませんでした。別のプログラムが使用しているか、Windows によって予約されています。そのプログラムを終了するか、Windows では netsh interface ipv4 show excludedportrange protocol=tcp とその ipv6 版で予約済みの範囲を確認してください。その後、もう一度接続してください。",
       "sign_in_redirect_exact": "このサインインのリダイレクト先アドレス",
       "sign_in_redirect_any_port": "このサインインは毎回選ばれるポートでこのコンピューターに戻るため、次のリダイレクト先アドレスを任意のポートで許可してください。",
       "needs_attention": "注意が必要",

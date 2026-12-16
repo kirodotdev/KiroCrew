@@ -12894,6 +12894,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}} rechazó los permisos que pidió este inicio de sesión.",
       "mint_failure_callback_unauthorized_client": "{{provider}} no permite que esta aplicación inicie sesión.",
       "mint_failure_callback_refused": "{{provider}} no completó el inicio de sesión. Intenta conectarte de nuevo.",
+      "mint_failure_callback_port_busy": "El inicio de sesión no pudo abrir el puerto local {{port}}. Otro programa lo está usando o Windows lo ha reservado. Cierra ese programa o, en Windows, revisa los intervalos reservados con netsh interface ipv4 show excludedportrange protocol=tcp (e ipv6). Luego vuelve a conectar.",
       "sign_in_redirect_exact": "Dirección de redirección de este inicio de sesión",
       "sign_in_redirect_any_port": "Este inicio de sesión vuelve a este equipo por un puerto que elige cada vez, así que permite estas direcciones de redirección en cualquier puerto.",
       "needs_attention": "Requiere atención",
