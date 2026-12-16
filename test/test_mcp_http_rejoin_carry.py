@@ -285,9 +285,8 @@ async def test_both_broker_restarts_ask_before_the_stop(monkeypatch, via):
 
     monkeypatch.setattr(orch, "_stop_mcp_broker", stop)
     monkeypatch.setattr(orch, "_init_mcp_gateway", init)
-    monkeypatch.setattr(
-        "kiro_crew.config.loader.KiroCrewConfig.load", staticmethod(lambda: orch._cfg)
-    )
+    # The broker's applies read through main's #54191 last-valid load.
+    monkeypatch.setattr("kiro_crew.config.live.load_last_valid", lambda prev: orch._cfg)
     monkeypatch.setattr(
         http_session, "keep_handshakes", AsyncMock(side_effect=lambda p: order.append("ask"))
     )
@@ -404,9 +403,8 @@ async def test_a_failed_ask_never_stops_either_broker_restart(monkeypatch, via, 
 
     monkeypatch.setattr(orch, "_stop_mcp_broker", stop)
     monkeypatch.setattr(orch, "_init_mcp_gateway", init)
-    monkeypatch.setattr(
-        "kiro_crew.config.loader.KiroCrewConfig.load", staticmethod(lambda: orch._cfg)
-    )
+    # The broker's applies read through main's #54191 last-valid load.
+    monkeypatch.setattr("kiro_crew.config.live.load_last_valid", lambda prev: orch._cfg)
     monkeypatch.setattr(http_session, "_ask", AsyncMock(side_effect=failure))
     if via == "stub":
         await orch._apply_mcp_stub()
