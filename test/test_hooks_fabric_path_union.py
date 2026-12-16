@@ -8,13 +8,12 @@ whenever main refuses, and also whenever the session-anchored check refuses.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import hooks, hooks_fabric
+from kiro_crew import hooks, hooks_fabric, security
 from kiro_crew.hooks import TOOL_DENY, HookManager
 from kiro_crew.testing.links import make_dir_link
 
@@ -23,6 +22,16 @@ pytestmark = pytest.mark.xdist_group("hooks_fabric_path_union")
 
 def _secret() -> Path:
     return Path.home() / ".ssh" / "id_rsa"
+
+
+def _via_root(target: Path, anchor: Path) -> str:
+    """``target`` relative to ``anchor``, climbing all the way to the root first.
+
+    Not ``os.path.relpath``, which raises on Windows when the two sit on different
+    drives. The climb stops at the root, so the same text also lands on ``target`` when
+    it is read from the process directory instead of ``anchor``, as main reads it.
+    """
+    return "/".join([".."] * (len(anchor.parts) - 1) + list(target.parts[1:]))
 
 
 def _facts(raw_params: dict | None, base: str | None, **extra: object) -> SimpleNamespace:
@@ -39,12 +48,23 @@ def _facts(raw_params: dict | None, base: str | None, **extra: object) -> Simple
 
 
 @pytest.fixture
-def dirs(tmp_path, monkeypatch):
-    """``<tmp>`` is the process directory; ``<tmp>/sess`` is the session's folder."""
+def dirs(tmp_path, tmp_path_factory, monkeypatch):
+    """``<tmp>`` is the process directory; ``<tmp>/sess`` is the session's folder.
+
+    The home is a sibling of ``<tmp>`` under pytest's base directory, with a ``.ssh`` in
+    it: a Windows junction is refused when its target is missing, and a runner's real
+    home need not have one. Outside ``<tmp>`` so a climb from it still climbs.
+    """
+    home = tmp_path_factory.mktemp("home")
+    (home / ".ssh").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    security._home_targets_cache.clear()
     sess = tmp_path / "sess"
     sess.mkdir()
     monkeypatch.chdir(tmp_path)
-    return tmp_path, sess
+    yield tmp_path, sess
+    security._home_targets_cache.clear()
 
 
 def _kas_read(path: str, cwd: str):
@@ -64,7 +84,7 @@ def test_a_climb_main_refuses_at_the_process_directory_is_refused(request, dirs,
     if on:
         request.getfixturevalue("runtime_fabric_on")
     tmp, sess = dirs
-    climb = os.path.relpath(_secret(), tmp)
+    climb = _via_root(_secret(), tmp)
     result = _kas_read(climb, str(sess))
     assert result.action == TOOL_DENY and result.tier == "param-paths", result.reason
 
@@ -96,7 +116,7 @@ def test_an_absolute_sensitive_path_is_refused_with_or_without_a_base(dirs) -> N
 
 def test_with_no_base_each_tier_is_mains_answer(dirs) -> None:
     tmp, _sess = dirs
-    climb = os.path.relpath(_secret(), tmp)
+    climb = _via_root(_secret(), tmp)
     for path in (climb, "calc.py", str(_secret())):
         facts = _facts({"path": path}, None)
         on = hooks_fabric.tier_param_paths(facts, None)
@@ -128,8 +148,8 @@ def test_mains_exemptions_skip_the_anchored_check_too(dirs) -> None:
 def _inputs(tmp: Path, sess: Path) -> list[str]:
     home = Path.home()
     secret = _secret()
-    to_proc = os.path.relpath(secret, tmp)
-    to_sess = os.path.relpath(secret, sess)
+    to_proc = _via_root(secret, tmp)
+    to_sess = _via_root(secret, sess)
     make_dir_link(tmp / "proc-link", home / ".ssh")
     make_dir_link(sess / "sess-link", home / ".ssh")
     make_dir_link(tmp / "plain-link", sess)
@@ -148,7 +168,7 @@ def _inputs(tmp: Path, sess: Path) -> list[str]:
         str(secret),
         str(home / ".ssh"),
         str(home / ".aws" / "credentials"),
-        str(sess / ".." / os.path.relpath(secret, tmp)),
+        str(sess / ".." / _via_root(secret, tmp)),
         "proc-link/id_rsa",
         "sess-link/id_rsa",
         "plain-link/calc.py",
@@ -162,10 +182,10 @@ def _inputs(tmp: Path, sess: Path) -> list[str]:
         "Read File",
         "List Directory",
         "Write File",
-        os.path.relpath(home / ".aws" / "credentials", tmp),
-        os.path.relpath(home / ".aws" / "credentials", sess),
-        os.path.relpath(home / ".ssh", tmp),
-        os.path.relpath(home / ".ssh", sess),
+        _via_root(home / ".aws" / "credentials", tmp),
+        _via_root(home / ".aws" / "credentials", sess),
+        _via_root(home / ".ssh", tmp),
+        _via_root(home / ".ssh", sess),
     ]
 
 
