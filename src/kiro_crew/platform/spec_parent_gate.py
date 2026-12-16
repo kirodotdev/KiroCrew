@@ -21,12 +21,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
-from kiro_crew.platform import allowed_commands
 from kiro_crew.platform.spec_denied_gate import (
     _SHELL_NAMES,
     _WEB_FETCH,
     _is_write,
     _write_denied,
+    spec_denied_match,
     web_fetch_blocked_match,
 )
 from kiro_crew.platform.spec_denied_grant import denies_only
@@ -80,7 +80,7 @@ def _undecided(call: Any, names: tuple[str, ...], limits: Any) -> bool:
         if "execute_bash" in limits.unread_denies:
             return True
         if record is not None and record.denied_commands:
-            clear = allowed_commands.denied_match(record.denied_commands, call.command) is False
+            clear = spec_denied_match(record.denied_commands, call.command) is False
             if not (call.is_shell and clear):
                 return True
     if _is_write(call, names):

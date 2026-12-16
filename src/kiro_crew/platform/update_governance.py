@@ -359,7 +359,7 @@ def _local_fetch_url(proj: str, url: str) -> str:
 #: :func:`repo_exec_config_reason`.
 #:
 #: Mirrors the neutralizer list the app-side git caller already carries
-#: (``dev_fleet/server.py``). This copy exists
+#: (Dev Fleet's ``runtime.py``, in the app's repository). This copy exists
 #: because ``platform/`` must not import from ``apps/``, and the update seam
 #: needs it at the same chokepoint.
 _GIT_EXEC_NEUTRALIZERS: tuple[tuple[str, str], ...] = (

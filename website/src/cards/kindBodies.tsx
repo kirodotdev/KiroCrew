@@ -169,6 +169,10 @@ function OptionBox({ id, label, checked, disabled, testId, onChange, after }: {
  *   sharing on for this Kiro Crew when it is off.
  * - **Restart open chats to use it** (`use_now`), checked by default. A remove
  *   card says **Restart open chats to stop using it**.
+ *
+ * Under them, a cost line when Apply restarts open chats whatever that box says:
+ * the plan shares the server (its stub step restarts the MCP broker) or stops
+ * sharing it (the plan then restarts chats with the box unticked).
  */
 export function McpServerOptions({ card, disabled, preview }: KindBodyProps) {
   const id = useId()
@@ -176,6 +180,9 @@ export function McpServerOptions({ card, disabled, preview }: KindBodyProps) {
   const off = disabled || !editable || !preview
   const offer = mcpShareOffer(card)
   const set = (patch: Record<string, unknown>) => { void preview?.({ ...card.params, ...patch }) }
+  const restartsChats = card.plan.apply.some(s => s.method === 'POST' && (
+    (s.path === '/api/mcp-gateway/servers/stub' && (s.body as { stub?: unknown } | undefined)?.stub === true)
+    || (s.path === '/api/sessions/restart' && card.params.use_now === false)))
   return (
     <div className="mt-2" data-testid="change-card-mcp-options">
       {offer && (
@@ -193,6 +200,11 @@ export function McpServerOptions({ card, disabled, preview }: KindBodyProps) {
           ? i18nT('components.changeCards.mcp_server_use_now_remove')
           : i18nT('components.changeCards.mcp_server_use_now')}
         checked={card.params.use_now !== false} disabled={off} onChange={checked => set({ use_now: checked })} />
+      {restartsChats && (
+        <p className="m-0 text-[13px] leading-5 text-text" data-testid="change-card-mcp-restart-cost">
+          {i18nT('components.changeCards.mcp_server_restart_cost')}
+        </p>
+      )}
     </div>
   )
 }

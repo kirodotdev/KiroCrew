@@ -83,8 +83,6 @@ _MAX_RESOLVER_WORKERS = 4
 INFLIGHT_MAX = 64
 
 
-#: NAT64's well-known prefix (RFC 6052): the low 32 bits are the IPv4 it reaches.
-_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 #: ``0.0.0.0/8``: a connect to ``0.0.0.0`` reaches this computer.
 _THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
 #: Cloud metadata services outside the link-local ranges: AWS over IPv6, Alibaba
@@ -113,7 +111,7 @@ def _answer_is_inward(address: str) -> bool:
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
-        elif ip in _NAT64:
+        elif ip in url_gate._NAT64:
             ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     if ip in _METADATA:
         return True

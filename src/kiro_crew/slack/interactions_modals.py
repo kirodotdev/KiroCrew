@@ -51,6 +51,7 @@ from kiro_crew.slack.interactions_context import (
     _start_interaction_turn,
     register_view_handler,
 )
+from kiro_crew.slack.message_gate import turn_admitted
 from kiro_crew.slack.shared_access import prime_shared_user
 from kiro_crew.start_priority import StartPriority
 
@@ -455,6 +456,11 @@ async def _handle_shortcut_submission(payload: dict) -> None:
             source="slack",
             error="open_dm failed",
         )
+        return
+    # The turn runs in a new thread of the DM, so the gate is asked about the DM.
+    if not turn_admitted(
+        _orch, channel=dm_channel, sender_id=user_id, thread_ts=None, entry="forward"
+    ):
         return
 
     # Post the forwarded message as a visible user message in DM

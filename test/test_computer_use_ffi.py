@@ -581,6 +581,9 @@ class _FakeCG:
         self.CGDataProviderCopyData = _FakeFn(self._copy_pixels)
         self.CGImageRelease = _FakeFn(self._image_release)
         self.CGPreflightScreenCaptureAccess = _FakeFn(lambda: self.preflight)
+        #: ``CGEventType`` -> what ``CGEventSourceSecondsSinceLastEventType`` answers.
+        self.idle_seconds: dict[int, float] = {}
+        self.CGEventSourceSecondsSinceLastEventType = _FakeFn(self._seconds_since)
         self.CGEventSourceCreate = _FakeFn(self._source_create)
         self.CGEventCreateKeyboardEvent = _FakeFn(self._key_event)
         self.CGEventKeyboardSetUnicodeString = _FakeFn(self._set_unicode)
@@ -594,6 +597,12 @@ class _FakeCG:
         self.CGWarpMouseCursorPosition = _FakeFn(self._warp)
         self.warp_result = 0
         self._event_seq = _H_EVENT
+
+    def _seconds_since(self, state, event_type):
+        self.calls.append(
+            ("CGEventSourceSecondsSinceLastEventType", (_num(state), _num(event_type)))
+        )
+        return self.idle_seconds.get(_num(event_type), 3600.0)
 
     def _window_info(self, options, window_id):
         self.calls.append(("CGWindowListCopyWindowInfo", (_num(options), _num(window_id))))

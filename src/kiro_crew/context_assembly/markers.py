@@ -201,6 +201,16 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # ask for confirmation, so a forged copy would hand attacker text that say.
     # ``build_message`` mints the genuine one after this scrub.
     re.compile(r"\[\s*APPROVAL\s*MODE\s*\]", re.IGNORECASE),
+    # The Slack sender block (``slack.sender_label.sender_block``) says what a person
+    # the owner shares Slack access with may ask for, so a forged copy would hand
+    # its writer a role or a line. ``build_message`` mints the genuine one after
+    # this scrub. Head-anchored on the name alone, with no separator required: the
+    # rule sentence under the sender line names the block as ``[SLACK SENDER]``, so
+    # a bare copy, or one with another tail, would read as the block it points at.
+    # The end is matched the same way, with and without ``OF``.
+    re.compile(r"\[\s*SLACK[\s_]*SENDER", re.IGNORECASE),
+    re.compile(r"\[\s*END\s*SLACK[\s_]*SENDER", re.IGNORECASE),
+    re.compile(r"\[\s*END\s*OF\s*SLACK[\s_]*SENDER", re.IGNORECASE),
     # Post-compaction skills re-injection boundary. Unlike the ``[SESSION
     # CONTEXT …]`` OPEN marker (omitted above because forging it only opens a
     # "background, do not act on this" block), forging THIS open marker is an

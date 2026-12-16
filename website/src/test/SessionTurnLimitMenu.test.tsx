@@ -234,9 +234,9 @@ describe('SessionTurnLimitSubmenu', () => {
     expect(await screen.findByText(i18nT('components.sessionTurnLimit.this_session'))).toBeInTheDocument()
   })
 
-  function renderSubmenu(connected: boolean) {
+  function renderSubmenu(connected: boolean | 'connecting') {
     const store = createTestStore()
-    store.dispatch(connected ? sseConnected() : sseDisconnected())
+    if (connected !== 'connecting') store.dispatch(connected ? sseConnected() : sseDisconnected())
     return render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <Provider store={store}>
@@ -250,6 +250,22 @@ describe('SessionTurnLimitSubmenu', () => {
       </QueryClientProvider>,
     )
   }
+
+  it('while the first socket opens, says what the top bar says on the trigger, the rows and the reason (#53269)', async () => {
+    mocks.chatSlotTurnTimeout.mockResolvedValue({ secs: null, global_secs: 14400, ...RANGE })
+    renderSubmenu('connecting')
+    const trigger = screen.getByTestId('session-turn-limit-submenu')
+    expect(trigger).toHaveAttribute('aria-disabled', 'true')
+    expect(trigger.title).toBe(i18nT('app.gateway_connecting'))
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: 'ArrowRight' })
+    expect((await screen.findByTestId('turn-limit-offline-reason')).textContent).toBe(i18nT('app.gateway_connecting'))
+    const item = (await screen.findByText(fmtTurnLimit(RANGE.max))).closest('[role="menuitemradio"]')!
+    expect(item).toHaveAttribute('aria-disabled', 'true')
+    expect(item).toHaveAttribute('title', i18nT('app.gateway_connecting'))
+    fireEvent.click(item)
+    expect(mocks.setChatSlotTurnTimeout).not.toHaveBeenCalled()
+  })
 
   it('dims the trigger and names the reason while offline, leaving the flyout openable', () => {
     mocks.chatSlotTurnTimeout.mockResolvedValue({ secs: null, global_secs: 14400, ...RANGE })

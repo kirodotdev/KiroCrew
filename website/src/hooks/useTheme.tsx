@@ -10,6 +10,7 @@ import {
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { isLookPreviewFrame } from '../utils/lookPreview'
+import { followsStoredTheme } from './themeFollowsStorage'
 import { useThemeSheetsPrewarm } from './themeSheetsPrewarm'
 // Leaf modules, deliberately not `../api/client`: that module is mocked with a
 // bare factory across most of the test corpus, and the replay path below must
@@ -1450,12 +1451,11 @@ function useThemeState(): ThemeContextValue {
     return () => window.removeEventListener(SYNC_EVENT, handler)
   }, [])
 
-  // The look-preview frame (utils/lookPreview.ts) mirrors the parent document's
-  // picks: the parent writes `mc-theme` / `mc-color-theme` as the user chooses,
-  // and `storage` delivers each write here. Only in that frame -- an ordinary
-  // tab keeps the gateway as its source of truth.
+  // The documents that follow another document's picks (themeFollowsStorage.ts):
+  // the picker writes `mc-theme` / `mc-color-theme`, and `storage` delivers
+  // each write here. An ordinary tab keeps the gateway as its source of truth.
   useEffect(() => {
-    if (!isLookPreviewFrame()) return
+    if (!followsStoredTheme()) return
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'mc-theme' || e.key === null) {
         const m = (localStorage.getItem('mc-theme') as ModePreference) || 'system'

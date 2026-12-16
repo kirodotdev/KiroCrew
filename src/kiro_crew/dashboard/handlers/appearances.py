@@ -40,6 +40,8 @@ from aiohttp import BodyPartReader, web
 from kiro_crew.appearance_packs import DEFAULT_PACK
 from kiro_crew.appearance_packs.transfer import MAX_BUNDLE_BYTES, fetch_petdex_pet
 from kiro_crew.dashboard.appearances import (
+    PackDeleteFailedError,
+    RosterUnreadableError,
     delete_pack_if_unworn,
     get_appearance_store,
     import_pack,
@@ -429,6 +431,11 @@ async def api_appearance_delete(request: web.Request) -> web.Response:
     alternative is a roster of blank faces the user cannot explain. ``?force=1``
     is the deliberate override: the crews keep their dangling reference and
     render the name-derived ghost, which is what an absent pack already means.
+    While the crew list cannot be read, who wears the pack is unknown, so an
+    unforced delete refuses with the 503 ``config_unreadable`` that
+    ``chat_folder_cleanup`` gives when channel settings cannot be read. A
+    delete that left the pack's folder in place answers 500 ``delete_failed``,
+    the steering files route's failed delete, never 404.
 
     The guard itself is ``dashboard.appearances.delete_pack_if_unworn``, and it
     applies to the crew library only. Crew Companion keeps its own library and
@@ -441,7 +448,28 @@ async def api_appearance_delete(request: web.Request) -> web.Response:
     pack_id = request.match_info["id"]
     if pack_id == DEFAULT_PACK:
         return _bad_request("the built-in pack cannot be deleted", "builtin_pack")
-    deleted, wearers = await delete_pack_if_unworn(pack_id, force=request.query.get("force") == "1")
+    try:
+        deleted, wearers = await delete_pack_if_unworn(
+            pack_id, force=request.query.get("force") == "1"
+        )
+    except RosterUnreadableError:
+        logger.warning("appearances: pack delete refused, the crew list could not be read")
+        return web.json_response(
+            {
+                "error": "the crew list could not be read, so the pack was not deleted",
+                "code": "config_unreadable",
+            },
+            status=503,
+        )
+    except PackDeleteFailedError:
+        return web.json_response(
+            {
+                "error": "that pack was not fully deleted; close any program using its files "
+                "and check that they can be removed, then delete it again",
+                "code": "delete_failed",
+            },
+            status=500,
+        )
     if wearers:
         return web.json_response(
             {
@@ -453,7 +481,8 @@ async def api_appearance_delete(request: web.Request) -> web.Response:
         )
     if not deleted:
         # `delete_pack` refuses a bad id, a linked directory and the built-in,
-        # and reports False when the directory is simply not there.
+        # and reports False when the directory is simply not there; a failed
+        # removal that left the folder was raised above.
         return _not_found("no such appearance pack", "pack_not_found")
     _audit("appearances.delete", "success", request, pack_id)
     return web.json_response({"ok": True, "id": pack_id})

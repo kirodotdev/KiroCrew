@@ -17,7 +17,7 @@ anything that survived a gateway crash. No single mechanism is a single point of
 | Reset timeout in `_run` finally | `subagent_parts/run_surface.py` | Subagent cleanup | 30s (`_RESET_TIMEOUT`) | No | SIGKILL fallback plus SEL audit if `reset()` hangs |
 | Turn limit | `subagent_parts/run_limits.py` | Subagent tool calls | 1000 turns (`_TURN_LIMIT`, configurable) | No | Stops execution, returns partial output |
 | Stall surfacing | `subagent_parts/run_limits.py` | Running subagents | 120s with no stream activity by default (`_STALL_IDLE_SECS`), tunable via `agent.subagent_stall_idle_secs` (`0` keeps the default) | Yes | Surfaces the subagent as "stalled" in the UI, and stops it holding the parent's queued user messages (`chat_turn.queue_drain.subagents_hold_user_messages`); never terminates it |
-| `asyncio.wait_for` on `_execute` | `cron_service/service/run_execution.py` (`_execute_with_timeout`) | Cron jobs | Per-job `timeout_secs` (default 30 min from `_JOB_TIMEOUT_SECS`, valid range 1..86400s) | No | Raises `TimeoutError`, logs error, marks job failed |
+| `_wait_awake` on `_execute` | `cron_service/service/run_execution.py` (`_execute_with_timeout`) | Cron jobs | Per-job `timeout_secs` (default 30 min from `_JOB_TIMEOUT_SECS`, valid range 1..86400s), counted in awake time (`platform_compat.awake_now()`), so a host sleep does not use it up | No | Raises `TimeoutError`, logs error, marks job failed |
 | Periodic reaper loop | `cron_service/service/run_teardown.py` (the constants in `cron.py`) | Cron jobs | 60s sweep (`_REAPER_INTERVAL`), kills at the same per-job deadline; reset bounded by `_REAPER_RESET_TIMEOUT` (30s) | Yes, runs independently of job execution | `_force_reap`: reset, SIGKILL fallback, mark failed, SEL audit |
 | Task runner watchdog | `taskrunner_parts/run_steps.py` | Task runner steps | 60 min warn / 2 hr kill (`STALL_TIMEOUT` / `STALL_CANCEL_TIMEOUT` in `task_models.py`) | Yes, 30s heartbeat loop (`_HEARTBEAT_INTERVAL`) | Notifies on stall, resets the stuck session after 2 hr |
 | Global task timeout | `taskrunner_parts/run_steps.py` | Entire task run | User-configurable (`--timeout`) | Checked in the watchdog loop | Stops the task run, marks failed |
@@ -70,7 +70,13 @@ its persisted `timeout_secs` supplies a per-wake deadline.
 `sandbox._rlimit_spec()` renders them as the `RLIMIT_NAME:value` policy string that
 `_spawn_exec_shim.py` applies **after `exec`**, in the single-threaded child.
 `sandbox.create_subprocess_limited()` is the accessor every agent-influenced ASYNC spawn
-uses: it prepends the shim via `spawn_shim_argv()` and passes `preexec_fn=None`.
+uses: it prepends the shim via `spawn_shim_argv()` and passes `preexec_fn=None`. The
+shim's interpreter is `supervised_tree.supervisor_interpreter()`: on Linux
+`/proc/self/exe`, the program the gateway runs, never a virtual environment's
+`bin/python` or a standard library its `pyvenv.cfg` names, both writable to the
+sandbox; `sys.executable` where there is no `/proc`
+([security](../system-specs/modules/security.md), "On Linux the interpreters a
+sandboxed spawn starts outside the sandbox").
 
 Seven profiles:
 
@@ -81,7 +87,7 @@ Seven profiles:
 | `session_host` | The trusted ACP session-host spawns (the launch tail `acp/launch.py`, for both `acp/client.py` and `acp/runtime.py`, when its scope carries `CPUWeight`) | RAISES NOFILE to the inherited hard limit and does nothing else. A session host multiplexes many MCP pipe pairs, and the 1024 cap caused EMFILE crashes. No OOM bias: a trusted session host must not be the preferred kill target while its cgroup scope bounds it |
 | `unbounded_session_host` | The same launch tail, when `cgroup_scope_argv` could not wrap the spawn (no cgroup v2 delegation, or no trusted `systemd-run`) | `session_host`'s NOFILE headroom plus the OOM bias. With no `memory.max` over the tree, the host OOM killer is the only memory ceiling, and an unbiased tree ties the gateway at `oom_score_adj` 0, where the gateway's size makes it the victim and every session dies. Biased, the kernel takes the largest process in some agent tree, including commands the harness runs itself, which no `tool` spawn covers. Also nice 10 (`_PROFILE_NICE`, `--nice=`): with no `CPUWeight` over the tree, the runtimes and the builds they start would otherwise compete with the gateway at nice 0 and can starve its event loop |
 | `unweighted_session_host` | The same launch tail, when the scope wraps the spawn without `CPUWeight` (the cpu controller is not delegated) | `session_host`'s NOFILE headroom and no OOM bias, since the scope's `memory.max` bounds the tree. Nice 10, as for `unbounded_session_host`: with no `CPUWeight` the tree would otherwise compete with the gateway at nice 0 |
-| `build` | The dev-fleet build spawns (`apps/builtins/dev_fleet/runtime.py`) | Vite and npm need thousands of descriptors; keeps the OOM bias |
+| `build` | The backend of an app whose host grants ask for `build_rlimit` (`apps/backend.py`; Dev Fleet's, through its pin row's frozen `hostGrants`), and every build it spawns | Vite and npm need thousands of descriptors; keeps the OOM bias |
 | `none` | The user's own interactive terminal | No rlimits and no OOM bias, so the shim is skipped entirely unless the spawn also asks for a controlling terminal (`ctty_fd=`), which the terminal does |
 
 Async, shim-routed spawns cover MCP server probes (`mcp_discovery_probe.py`), the app

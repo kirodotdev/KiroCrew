@@ -55,6 +55,15 @@ def _run_started_ts(slot: Any) -> float | None:
     return round(started_wall, 3)
 
 
+def _turn_started_ts(slot: Any) -> float | None:
+    """The epoch second *slot*'s running turn started at, or None when no turn task holds it."""
+    read = getattr(slot, "turn_started_wall", None)
+    started_wall = read() if callable(read) else None
+    if not isinstance(started_wall, (int, float)):
+        return None
+    return round(started_wall, 3)
+
+
 def summary_rows(slot: Any) -> list[Any]:
     """The rows a slot's sidebar summary reads, without loading a pending window.
 
@@ -686,9 +695,14 @@ class SlotProjection:
             # (``DashboardState.run_background_turn``).
             "background_queued": bool(getattr(slot, "_background_waits", 0)),
             # Epoch seconds the running run started (the stamp its final
-            # ``chat_done`` measures ``run_seconds`` from), for the chat's live
-            # clock; null while no turn is in flight or the run has no stamp.
+            # ``chat_done`` measures ``run_seconds`` from); null while no turn is
+            # in flight or the run has no stamp.
             "run_started_ts": _run_started_ts(slot) if in_flight else None,
+            # Epoch seconds the running turn started, for the chat's live clock: a
+            # loop's wake turn counts from its own start, not its run's. Null while
+            # no turn task runs here: a send's reservation, or a finished task the
+            # slot still holds.
+            "turn_started_ts": _turn_started_ts(slot) if slot.turn_running else None,
             # A loop wake is opening this running turn and its row is not in the
             # transcript yet: a structured monitor writes that row only once the
             # runner accepts the turn. Rides the same frame as `running`, so a

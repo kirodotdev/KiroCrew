@@ -655,12 +655,15 @@ def kas_consent_tool(params: object) -> tuple[str, str]:
     names the target, and no ``command`` rides along (KAS sets that field only for
     a shell call). Anything else -- an unknown toolId, a missing or different
     capability, a ``shell`` capability, no target, a command -- returns
-    ``("", "")`` and leaves the request unclassified, which keeps the refusal.
+    ``("", "")`` and leaves the request unclassified: ``kirocrew chat`` refuses it,
+    and a sub-agent ``toolId`` still meets ``capabilities.spawn`` at the gate
+    (``hooks.names_subagent_tool``), where an ``agents`` scope that refuses some
+    agent refuses it too, since the gate reads no target from it.
 
     The name returned is Crew's (``use_subagent``), not KAS's, because it is the
     name a deny rule or a ``tools`` ceiling is written against. The target is what
     ``capabilities.spawn``'s ``agents`` scope is judged on, so a spawn with no
-    stated target is not classified at all rather than vetted as "no agent".
+    stated target is not classified here; the gate judges it as naming no agent.
     """
     if not isinstance(params, dict):
         return "", ""

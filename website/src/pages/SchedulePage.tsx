@@ -16,7 +16,7 @@ import WeekGrid from '../components/WeekGrid'
 import TimezoneSelect from '../components/TimezoneSelect'
 import JobForm from '../components/JobForm'
 import JobLogsView from '../components/JobLogsView'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import { usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 import { crewDisplayName, type KiroCrewAgent } from '../components/AgentSelector'
 import CrewAvatar from '../components/CrewAvatar'
@@ -798,7 +798,7 @@ export default function SchedulePage() {
           {loadError ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <ErrorNotice message={loadError} askAgent className="mb-3" />
-              <Btn onClick={load}>{i18nT('pages.schedulePage.retry')}</Btn>
+              <HiddenWhileWaiting message={loadError}><Btn onClick={load}>{i18nT('pages.schedulePage.retry')}</Btn></HiddenWhileWaiting>
             </div>
           ) : loading ? (
             <div className="flex items-center justify-center py-20"><Skeleton className="h-6 w-32 rounded" /></div>

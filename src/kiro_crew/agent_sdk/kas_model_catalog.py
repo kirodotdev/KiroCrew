@@ -1,11 +1,12 @@
 """The KAS engine's model catalog, read off the ``model`` select it advertises.
 
-Measured on the bundled engine (KAS 0.66.117, and again on 0.66.157, run from
+Measured on the bundled engine (KAS 0.66.117, again on 0.66.157 and on 0.66.173, run from
 Kiro Crew's own install with no kiro-cli on the host; the frame is
 ``test/fixtures/acp_frames/kas/bundle-session-live.jsonl``): neither the
 ``session/new`` response nor the ``config_option_update`` that follows it carries
 a ``models`` object. On 0.66.117 and 0.66.127 the ``model`` select came only in
-that update; 0.66.157 sends it in the response as well. The model list is the ``configOptions``
+that update; 0.66.157 sent it in the response as well, and 0.66.173 sends it only
+in the update again. The model list is the ``configOptions``
 ``model`` select alone, one option per served model --
 ``{value, name, description, _meta.kiro.{rateMultiplier, rateUnit, hasEffort,
 ...}}`` -- and no option carries a structured context-window field.

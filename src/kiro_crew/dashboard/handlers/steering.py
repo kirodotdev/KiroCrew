@@ -52,6 +52,7 @@ from kiro_crew.atomic_write import (
 )
 from kiro_crew.context import steering_target_admissible, steering_target_refusal
 from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
+from kiro_crew.dashboard.handlers.prompts_reading import _code_parser
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.frontmatter import STEERING_LOADER, set_frontmatter_fields, split_frontmatter
@@ -68,6 +69,7 @@ from ._shared import (
     body_not_object_error,
     string_field_error,
 )
+from .steering_cloud import list_cloud_steering_blocking
 
 logger = logging.getLogger(__name__)
 
@@ -255,10 +257,24 @@ def steering_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]:
 
 
 def _first_line(text: str) -> str:
-    """Cheap description: the first markdown heading, else the first prose line."""
-    for line in text.splitlines():
+    """Cheap description: the first markdown heading, else the first prose line, outside code.
+
+    A CommonMark parse finds the fenced and indented code, only once a line that may be code
+    (a fence, or four columns in) comes first.
+    """
+    lines = text.splitlines()
+    code: list[list[int]] | None = None
+    for number, line in enumerate(lines):
         stripped = line.strip()
         if not stripped or stripped == "---":
+            continue
+        lead = line.expandtabs(4)
+        if code is None and (
+            len(lead) - len(lead.lstrip(" ")) >= 4 or stripped.startswith(("```", "~~~"))
+        ):
+            tokens = _code_parser().parse("\n".join(lines))  # one line break per line, as above
+            code = [t.map for t in tokens if t.map and t.type in ("code_block", "fence")]
+        if code and any(start <= number < end for start, end in code):
             continue
         if stripped.startswith("#"):
             return re.sub(r"^#+\s*", "", stripped).strip()[:_STEERING_META_MAX_CHARS]
@@ -342,6 +358,9 @@ def _head_meta(path: Path, within_root: Path, cap: int = 2048) -> dict[str, str]
         # the bug this function exists to fix.
         opens_fence = head.startswith("---\n") or head.startswith("---\r\n")
         body = "" if (truncated and opens_fence) else head
+    else:
+        # The body starts on the closer's line: ``--- # end of front matter`` keeps the comment.
+        body = "".join(body.splitlines(keepends=True)[1:])
     declared = fields.get("inclusion", "").strip()
     return {
         "description": _first_line(body),
@@ -1240,6 +1259,12 @@ async def api_steering(request: web.Request) -> web.Response:
     # A tree walk + per-file stat/head-read over two roots is browser-triggerable
     # blocking FS work: keep it off the event loop (same pool as /api/skills).
     result = await _offload(list_steering_blocking, project_dir)
+    # Kiro cloud's documents, list-only. Added here and not in the scan above: that
+    # scan also feeds the per-chat steering list, whose rows a chat can switch off.
+    # Under a bound of their own, so a full local listing never hides them.
+    cloud_files, truncated = await _offload(list_cloud_steering_blocking, STEERING_MAX_FILES)
+    result["cloud_truncated"] = truncated
+    result["files"] += cloud_files
     # Why there is no project, not just that there isn't one: the tab disables
     # workspace scope either way, but "no project set" and "your open chats are
     # on different projects" are different problems, and a UI told only ``None``

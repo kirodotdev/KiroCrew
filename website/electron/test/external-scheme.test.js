@@ -247,7 +247,7 @@ describe("parity with the previous inline handler", () => {
     "https://d123.cloudfront.net/index.html", // deployed artifact
     "http://localhost:3000/", // another loopback port
     "http://mypod.localhost:6777/app", // tunnel URL
-    "about:blank", // DevFleetPage shim
+    "about:blank", // useRelayViewerCrews / WrappedHost blank tab
     "blob:https://evil.example/x",
     "data:text/html,<b>x</b>",
     "file:///etc/passwd",

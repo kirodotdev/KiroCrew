@@ -16,7 +16,10 @@ from aiohttp import web
 
 from kiro_crew import publish_sync
 from kiro_crew.artifacts import ArtifactNotFoundError, ArtifactValidationError, get_default_store
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import (
     _SERIALIZE_REDACTED_KEYS,
     _redact_remote_response,
@@ -527,6 +530,9 @@ async def api_artifact_upstream_status(request: web.Request) -> web.Response:
     detail page's non-blocking pull-available / conflict banner. Best-effort —
     a provider failure reports ``tracked`` with ahead/conflict defaulted False
     so opening an artifact never blocks on the network."""
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_upstream_status")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     state = request.app.get("state")
     if state is None or _is_restricted_session(state, request):

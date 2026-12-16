@@ -697,7 +697,7 @@ def attested(monkeypatch):
     import kiro_crew.dashboard.handlers.ask_question as h
 
     monkeypatch.setattr(h, "session_key_is_attested", lambda req, sk: sk == SK)
-    monkeypatch.setattr(h, "_slot_key_from_session", lambda sk: "chat-1")
+    monkeypatch.setattr(h, "_slot_key_from_session", lambda state, sk: "chat-1")
     monkeypatch.setattr(h, "sel", lambda: MagicMock())
     return h
 

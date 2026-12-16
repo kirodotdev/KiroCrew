@@ -273,6 +273,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'computer-use.live-view-of-the-agent-s-window': ['watch the agent work', 'stream the desktop', 'live desktop stream', 'see what the agent clicks', 'watch my screen live'],
   'computer-use.max-frame-rate': ['desktop fps', 'desktop stream frame rate', 'live desktop fps', 'smoother desktop stream'],
   'computer-use.max-tree-nodes': ['accessibility tree size', 'ui tree limit', 'element limit'],
+  'computer-use.private-desktop': ['virtual display', 'hidden desktop', 'headless desktop', 'xvfb', 'computer use on a server', 'desktop without a monitor'],
   'computer-use.screenshot-width': ['screenshot size', 'screenshot resolution', 'image width'],
   'computer-use.show-cursor-motion': ['show the mouse', 'cursor animation', 'pointer movement'],
   'computer-use.keep-the-screen-awake-while-computer-use-runs': ['display sleep', 'screen lock', 'caffeinate'],
@@ -306,6 +307,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.jev-api-key': ['jev key', 'decision model key', 'jev token'],
   'developer.kas-sub-agents': ['kas subagents', 'engine sub-agents', 'in-engine subagents'],
   'developer.usage-limit-windows': ['5-hour limit', 'weekly limit', 'usage window', 'credit limit reset'],
+  'developer.pause-agent-work-until-your-usage-limit-resets': ['5-hour limit', 'usage limit pause', 'pause crons at limit', 'resume after reset'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
   'developer.mark-out-of-date-dashboard-fields': ['stale fields', 'outdated dashboard', 'stale dashboard fields'],
@@ -349,6 +351,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.highlight-recent-sessions': ['recent chats highlight', 'highlight new sessions', 'recently used sessions'],
   'chat.intensity': ['sidebar color strength', 'vivid colors', 'soft colors', 'color intensity'],
   'chat.interface': ['chat mode', 'cli mode', 'bubbles', 'terminal'],
+  'general.hide-pets-from-screen-capture': ['pet not showing', 'pet does not appear', 'companion not visible', 'pet in screenshots', 'content protection'],
   // What users call the behaviour, whatever their platform names the tray.
   'general.keep-running-in-the-background-after-closing-the-window': ['close to tray', 'quit on close', 'exit on close', 'run in background', 'system tray', 'close button'],
   'display.keep-the-roster-open-on-the-bots-page': ['pin bots side menu', 'always show bot list', 'pin the roster', 'roster keeps folding'],

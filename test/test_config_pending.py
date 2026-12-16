@@ -1169,3 +1169,21 @@ async def test_the_listed_first_keys_are_the_keys_the_settings_card_words() -> N
     assert lp._SECURITY_KEYS["config.local.json"] == lp._SECURITY_KEYS["config.json"]
     # The per-tool "Always allow" grants widen what runs exactly as auto_approve_tools does.
     assert "hooks.auto_approve_tool_identities" in lp._SECURITY_KEYS["config.json"]
+
+
+async def test_a_hand_edit_of_the_private_desktop_switch_is_listed_first_and_refused() -> None:
+    """The switch is a security key, so the review lists it; Apply refuses it, like the PUT."""
+    from kiro_crew.dashboard.handlers.computer_use import ERR_VIRTUAL_DESKTOP_READ_ONLY
+
+    endorsed = _doc(enabled=True, virtual_desktop=False)
+    disk = _doc(
+        enabled=True,
+        virtual_desktop=True,
+        **{f"note_{n:03d}": n for n in range(lp._MAX_CHANGES + 5)},
+    )
+    path = _seal("computer_use.json", endorsed, disk)
+    [entry] = lp.pending_changes()
+    assert entry["changes"][0]["path"] == ["virtual_desktop"]
+    assert entry["changes"][0]["after"] is True
+    assert path.read_bytes() == disk
+    await _assert_refused("computer_use.json", endorsed, disk, ERR_VIRTUAL_DESKTOP_READ_ONLY)

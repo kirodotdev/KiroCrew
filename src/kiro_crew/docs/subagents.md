@@ -64,10 +64,12 @@ them yet:
              "role_efforts": { "subagent_light": "low" } } }
 ```
 
-- A `model` or `reasoning_effort` the call names always wins; the light pin fills
-  only the one it left unset.
+- A `model` or `reasoning_effort` the call names always wins. For each field,
+  the pin of the kind of work the call names (`task_kind`, which picks the role
+  `subagent_coding`, `subagent_research`, `subagent_writing` or `subagent_review`)
+  is next, then the light pin fills only what both higher tiers left unset.
 - A light spawn beats the plain `agent.role_models.subagent` pin; any other spawn
-  keeps it.
+  keeps it. A pinned kind beats both.
 - A spawn that names an `agent`, a `crew` or a `backend` is not changed.
 - A pinned model or effort decides whether the sub-agent shares its parent's
   process the way any per-spawn pin does (see above).

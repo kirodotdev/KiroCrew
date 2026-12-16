@@ -625,7 +625,7 @@ async def _cron_stream_with_posttoken_resume(
       human. Accepted because the window is rare.
     - The resume adds one prompt plus one backoff sleep per model the turn runs
       on (the primary, then each fallback candidate the chain reaches) inside
-      the same per-wake ``asyncio.wait_for`` deadline; ``CancelledError`` is
+      the same per-wake deadline (``_wait_awake``); ``CancelledError`` is
       not caught.
 
     ``parts`` spans stream_and_collect's internal attempts. That retry fires

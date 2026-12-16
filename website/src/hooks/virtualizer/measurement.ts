@@ -348,10 +348,13 @@ export function useRowMeasurement<T>(ctx: {
   sync: Pick<GeometrySync, 'scheduleHeightSync'>
   follow: Pick<FollowState, 'lastScrollClientHRef' | 'lastReaderScrollAtRef' | 'lastHardInputAtRef'>
   firedAnchorRef: Ref<FiredAnchor | null>
+  /** A row's last and first message identities (`getStableId` / `getAltId`). */
+  getStableIdRef?: Ref<((item: T, index: number) => string) | undefined>
+  getAltIdRef?: Ref<((item: T, index: number) => string) | undefined>
 }): RowMeasurement {
   const {
     itemsRef, getKeyRef, streamingIndexRef, eagerFirstMeasureRef, elIndexRef, resizeObserverRef,
-    trailingRef, heightIndexRef, windowRangeRef, canMeasure, scrollerRef,
+    trailingRef, heightIndexRef, windowRangeRef, canMeasure, scrollerRef, getStableIdRef, getAltIdRef,
   } = ctx
   const { graceIndexRef } = ctx.grace
   const { scheduleHeightSync } = ctx.sync
@@ -431,6 +434,21 @@ export function useRowMeasurement<T>(ctx: {
   // along arithmetically (shiftRowTops), and the scroll event that write
   // raises re-reads everything a frame later.
   const liveTopRef = useRef<Map<Element, number>>(new Map())
+
+  // ---- Last seen first and last message, per mounted node ----
+  // An older page can land INTO a row: a turn whose opening message is still
+  // unloaded takes the page's earlier messages at its head, keeping its key and
+  // its last message. That growth moves everything the row already drew, which
+  // the straddling rules cannot see when the row's top is inside the viewport
+  // (the reader at the very top, where Chromium's native anchoring does not
+  // act either). A changed first message with the same last one names that
+  // case. Node-keyed and dropped with the node, like the two records above.
+  const rowIdsSeenRef = useRef<Map<Element, { lead: string; tail: string }>>(new Map())
+  const rowIdsOf = useCallback((it: T, index: number): { lead: string; tail: string } | null => {
+    const tailFn = getStableIdRef?.current
+    const leadFn = getAltIdRef?.current
+    return tailFn && leadFn ? { lead: leadFn(it, index), tail: tailFn(it, index) } : null
+  }, [getStableIdRef, getAltIdRef])
 
   // ---- Last seen height, per mounted node ----
   // The height each row had in the SAME frame its last seen top was read, so
@@ -680,6 +698,9 @@ export function useRowMeasurement<T>(ctx: {
       if (idx === undefined) continue
       const it = itemsRef.current[idx]
       if (!it) continue
+      const ids = rowIdsOf(it, idx)
+      const idsSeen = rowIdsSeenRef.current.get(entry.target)
+      if (ids) rowIdsSeenRef.current.set(entry.target, ids)
       const newH = measureBorderBoxHeight(entry.target as HTMLElement)
       // A 0 here is a hidden ancestor (display:none tab/panel makes the
       // observer report an empty content box), not a row height. Writing it
@@ -769,6 +790,7 @@ export function useRowMeasurement<T>(ctx: {
               appendsAtBottom:
                 ((idx === streamingIndexRef.current || idx === graceIndexRef.current) && !isRailSettling())
                 || inPlace,
+              growsAtHead: !!ids && !!idsSeen && idsSeen.tail === ids.tail && idsSeen.lead !== ids.lead,
             })
           }
           // Which row grew decides whether growth is FOLLOWABLE. Streaming
@@ -834,7 +856,7 @@ export function useRowMeasurement<T>(ctx: {
     // This fire classified the layout at the scroller's current width.
     recordWidthRef.current = el.clientWidth
     return { genuineResize, firstMount, viewportResized, tailRowResized, trailingChromeResized, streamingRowResized, aboveFoldReprice }
-  }, [elIndexRef, firedAnchorRef, itemsRef, measurementIndex, streamingIndexRef, graceIndexRef, trailingRef, lastScrollClientHRef, lastReaderScrollAtRef, lastHardInputAtRef])
+  }, [elIndexRef, firedAnchorRef, itemsRef, measurementIndex, streamingIndexRef, graceIndexRef, trailingRef, lastScrollClientHRef, lastReaderScrollAtRef, lastHardInputAtRef, rowIdsOf])
 
   // ---- measureRef: per-item ref callback (memoized per index) ----
   //
@@ -865,6 +887,7 @@ export function useRowMeasurement<T>(ctx: {
           liveHeightRef.current.delete(oldEl)
           liveTopRef.current.delete(oldEl)
           seenHeightRef.current.delete(oldEl)
+          rowIdsSeenRef.current.delete(oldEl)
           ro?.unobserve(oldEl)
         }
       }
@@ -878,6 +901,8 @@ export function useRowMeasurement<T>(ctx: {
         // the geometry keeps a stale height and leaves a phantom spacer.
         const it = itemsRef.current[index]
         if (it) {
+          const ids = rowIdsOf(it, index)
+          if (ids) rowIdsSeenRef.current.set(el, ids)
           const box = measureBorderBox(el)
           const h = box.height
           // Recorded even while the gate refuses the cache write below, so the
@@ -914,7 +939,7 @@ export function useRowMeasurement<T>(ctx: {
     }
     cache.set(index, fn)
     return fn
-  }, [scheduleHeightSync, resizeObserverRef, elIndexRef, itemsRef, measurementIndex, eagerFirstMeasureRef, scrollerRef])
+  }, [scheduleHeightSync, resizeObserverRef, elIndexRef, itemsRef, measurementIndex, eagerFirstMeasureRef, scrollerRef, rowIdsOf])
 
   // A scope switch does not remount stable row refs, and the observer may have
   // already reported their new size while the old scope was still active (and

@@ -365,6 +365,57 @@ class TestGetConfig:
         terminal._enabled_cache[1] = 0.0
         assert terminal._is_enabled(_make_request()) is True
 
+    def test_is_enabled_keeps_off_while_the_overlay_is_held(self, tmp_path, monkeypatch):
+        # On Windows a program holding config.local.json open makes the read fail; the
+        # switch it sets to off must not read as the default "on", nor be cached so.
+        from windows_sim import read_text_sharing_violation
+
+        local = tmp_path / "config.local.json"
+        local.write_text(json.dumps({"dashboard": {"terminal": {"enabled": False}}}))
+        monkeypatch.setattr(terminal, "config_path", lambda: tmp_path / "config.json")
+        monkeypatch.setattr(terminal, "config_local_path", lambda: local)
+        terminal._enabled_cache[1] = float("-inf")
+        assert terminal._is_enabled(_make_request()) is False
+        terminal._enabled_cache[1] = float("-inf")
+        with read_text_sharing_violation(match=local.name, times=10) as reads:
+            assert terminal._is_enabled(_make_request()) is False
+        assert reads["n"] >= 1, "the injected sharing violation never fired"
+        assert terminal._enabled_cache[1] == float("-inf")
+
+    def test_is_enabled_keeps_a_readable_off_while_the_other_file_is_held(
+        self, tmp_path, monkeypatch
+    ):
+        # A held config.json must not replace the "off" config.local.json still reads as.
+        from windows_sim import read_text_sharing_violation
+
+        main = tmp_path / "config.json"
+        main.write_text("{}")
+        local = tmp_path / "config.local.json"
+        local.write_text(json.dumps({"dashboard": {"terminal": {"enabled": False}}}))
+        monkeypatch.setattr(terminal, "config_path", lambda: main)
+        monkeypatch.setattr(terminal, "config_local_path", lambda: local)
+        assert terminal._enabled_cache[0] is True
+        terminal._enabled_cache[1] = float("-inf")
+        with read_text_sharing_violation(match=main.name, times=10) as reads:
+            assert terminal._is_enabled(_make_request()) is False
+        assert reads["n"] >= 2, "the held config.json was not read twice"
+        assert terminal._enabled_cache[1] == float("-inf")
+
+    @pytest.mark.asyncio
+    async def test_a_switch_off_holds_while_the_overlay_is_held(self, tmp_path, monkeypatch):
+        # Switched off, then held by another program before the next read: the held
+        # read keeps the answer the switch-off applied, not the "on" cached before it.
+        from windows_sim import read_text_sharing_violation
+
+        local = tmp_path / "config.local.json"
+        local.write_text(json.dumps({"dashboard": {"terminal": {"enabled": False}}}))
+        monkeypatch.setattr(terminal, "config_path", lambda: tmp_path / "config.json")
+        monkeypatch.setattr(terminal, "config_local_path", lambda: local)
+        assert terminal._enabled_cache[0] is True
+        await terminal.apply_terminal_enabled({}, {"enabled": False})
+        with read_text_sharing_violation(match=local.name, times=10):
+            assert terminal._is_enabled(_make_request()) is False
+
     def test_returns_empty_when_no_terminal_key(self, tmp_path, monkeypatch):
         cfg_file = tmp_path / "config.json"
         cfg_file.write_text(json.dumps({"dashboard": {}}))

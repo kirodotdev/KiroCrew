@@ -602,6 +602,7 @@ const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, 
         }}
         label={i18nT('pages.chat.sidePanel.all_tabs')}
         offlineVerb={connected ? undefined : i18nT('utils.offline.switch_sessions')}
+        connecting={gatewayConnecting}
       />
     </div>
   )

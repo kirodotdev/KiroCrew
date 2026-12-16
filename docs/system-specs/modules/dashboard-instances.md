@@ -306,7 +306,11 @@ and every write calls the owner gate.
 
 The page is scrubbed before it is served, in both halves of the body (the raw `html` and the
 composed `rendered_html`), by `_template_text_safe`: `redact_via_context` over the whole page,
-markup, attributes, prose and the text of every `<script>` and `<style>` element alike. The rule
+markup, attributes, prose and the text of every `<script>` and `<style>` element alike. The
+scrub costs about 200 ms of CPU on the shipped 180 KB page, so a read pays it once: when the
+record's copy is the same text as the catalog page, `_render` composes from the raw `html`'s
+scrub (its `scrubbed` argument), and any other copy leaves the catalog page to be scrubbed on
+its own. The rule
 table masks only values that are credentials by themselves, so a page's code arrives as its author
 wrote it (a long alphabet to index into, a base64 data URI) while a PEM block, a signed JWT or a
 vendor token written into that code is masked.
@@ -433,7 +437,10 @@ Bot shell and gets no scripts and no helper path.
 
 The text and the helpers are read from the SHIPPED catalog entry. The Bot's copy
 of the manifest is on the agent-writable side and `edit` may change it, so its `upkeep`
-is never read; only a `builtin` template may name a helper. The profile's Notes tab
+is never read; only a `builtin` template may name a helper. A package page's
+manifest (`source: "package"`, which no template directory can carry) has no catalog
+entry, so its agentic fields get the default text and no helper, without a catalog
+read. The profile's Notes tab
 shows the same text (`GET /api/members/{slug}/briefing` `upkeep`), and its pointer
 line only under the block's own gate, so with `agent.crew_panel` off it shows none. Decision:
 `rfc-crewmate-dashboard-upkeep-skill.md`.

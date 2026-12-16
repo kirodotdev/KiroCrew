@@ -94,24 +94,35 @@ export function useGlobalHotkeyRecorder(): UseGlobalHotkeyRecorder {
   const clear = useCallback(() => apply(''), [apply])
   useCancelWhenAnotherRecorderStarts(recording, cancelRecording)
 
+  useAcceleratorCapture(recording, apply, cancelRecording)
+
+  return { recording, startRecording, cancelRecording, clear, failed }
+}
+
+/**
+ * The key capture every system-wide shortcut recorder shares: while `recording`,
+ * a window-capture keydown listener hands the next recordable chord to
+ * `onAccelerator` as an Electron accelerator and stops it there, so the chord
+ * cannot also fire an app shortcut. A press that is not recordable yet is
+ * ignored; Escape calls `onCancel`.
+ */
+export function useAcceleratorCapture(recording: boolean, onAccelerator: (accelerator: string) => void, onCancel: () => void): void {
   useEffect(() => {
     if (!recording) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
-        setRecording(false)
+        onCancel()
         return
       }
       const accelerator = acceleratorFromEvent(e, isMac)
-      if (accelerator === null) return // not a recordable chord yet — keep waiting
+      if (accelerator === null) return // not a recordable chord yet: keep waiting
       e.preventDefault()
       e.stopPropagation()
-      apply(accelerator)
+      onAccelerator(accelerator)
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [recording, apply])
-
-  return { recording, startRecording, cancelRecording, clear, failed }
+  }, [recording, onAccelerator, onCancel])
 }

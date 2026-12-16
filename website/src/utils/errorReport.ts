@@ -256,8 +256,7 @@ function currentRoute(): string {
   }
 }
 
-/** Record an observed error. Returns the stored report (with redaction applied). */
-export function recordError(input: {
+type ErrorInput = {
   source: ErrorSource
   message: string
   status?: number
@@ -266,8 +265,22 @@ export function recordError(input: {
   method?: string
   detail?: string
   route?: string
-}): ErrorReport {
-  const report: ErrorReport = {
+}
+
+/** Record an observed error. Returns the stored report (with redaction applied). */
+export function recordError(input: ErrorInput): ErrorReport {
+  const report = buildErrorReport(input)
+  _journal = [report, ..._journal].slice(0, MAX_JOURNAL)
+  for (const fn of _listeners) {
+    try { fn(_journal) } catch { /* a bad subscriber must not break error recording */ }
+  }
+  return report
+}
+
+/** The report {@link recordError} journals, redacted the same way, built WITHOUT journaling it:
+ *  for a failure kept out of the journal whose notice still hands it to the agent. */
+export function buildErrorReport(input: ErrorInput): ErrorReport {
+  return {
     id: `err-${Date.now().toString(36)}-${(_seq += 1).toString(36)}`,
     at: Date.now(),
     source: input.source,
@@ -280,11 +293,6 @@ export function recordError(input: {
     route: scrubOptional(input.route ?? currentRoute()),
     detail: normalizeDetail(input.detail),
   }
-  _journal = [report, ..._journal].slice(0, MAX_JOURNAL)
-  for (const fn of _listeners) {
-    try { fn(_journal) } catch { /* a bad subscriber must not break error recording */ }
-  }
-  return report
 }
 
 /**
