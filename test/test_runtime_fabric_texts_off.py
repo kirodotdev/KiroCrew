@@ -12,7 +12,7 @@ carried as written into the on text too), and every hash main 41b3bb88f3c's (one
 per independent line, and the plan check when an item closes), and the worker spec's
 and ``crewmate:worker.principles`` main d4fa08b4e84's (report-and-end-the-turn
 rule, carried as written into the on text too), and the conductor and team-lead
-specs' and the member patrol's main a3ac3685ab4's (#53764's parallel-lines paragraph
+specs' and the member patrol's main a3ac3685ab4's (its parallel-lines paragraph
 in all three and its agent-table row in the conductor's, carried as written into
 the on text too).
 """
