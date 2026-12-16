@@ -1453,17 +1453,19 @@ The gateway's own readers sit outside every mask, so the dashboard file API carr
 same rule on the descriptor it opened. `_open_checked_file`, the open prefix every
 dashboard file endpoint shares, compares the opened file's `(st_dev, st_ino)` with
 `sandbox.credential_leaf_identities()` and refuses a match as a sensitive path. The set is
-the spawn-time leaves plus every file the name check refuses (its own list, read through
-`sandbox_credential_targets()`, so `.local_secret`, `security_policy.json`, `~/.npmrc`,
-`~/.kube/config` and any later entry are covered with no second list), a symlinked leaf
-such as a dotfile-managed `.env` judged by its referent. A refused directory (`~/.ssh`,
-`~/.aws`, `whatsapp`, `diag`) is walked by `sandbox.credential_directory_member()` only
-when the opened file has `st_nlink > 1`, and an oversized directory answers yes. The link
-count is not a filter on the file set: an alias unlinked after the open leaves the
-descriptor readable and the leaf at one link, so filtering there would skip that race
-(the directory walk accepts it, noted in its docstring). An ordinary hard-linked project
-file shares no inode with a target and is still served; the cost is one `stat` per target
-on each read. Pinned by
+the spawn-time leaves (app-declared masks included) plus every file the name check
+refuses (its own list, read through `sandbox_credential_targets()`, so `.local_secret`,
+`security_policy.json`, `~/.npmrc`, `~/.kube/config` and any later entry are covered with
+no second list), a symlinked leaf such as a dotfile-managed `.env` judged by its referent.
+The link count is not a filter on the file set: an alias unlinked after the open leaves
+the descriptor readable and the leaf at one link, so filtering there would skip that race.
+A refused directory in the same two lists (`~/.ssh`, `~/.aws`, `whatsapp`, `diag`, an
+app's mask directory) is walked by `sandbox.credential_directory_member()` only when the
+file may have another name: two links at the fstat, or the opened path gone, replaced or
+at two links when looked up again (which catches an alias unlinked before the fstat). The
+walk is complete, with no file cap, and a directory it cannot list refuses the read. An
+ordinary hard-linked project file shares no inode with a target and is still served; the
+cost is one `stat` per target on each read, plus the walk for a multi-linked file. Pinned by
 `test/test_dashboard_file_read_hardlinked_credential.py`.
 
 Nothing here is silent, and that is part of the decision rather than an accident: a

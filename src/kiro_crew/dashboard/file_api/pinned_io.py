@@ -391,7 +391,7 @@ def _open_checked_file(
     # so the opened file's identity is compared with every file the name check refuses.
     if _stat_mod.S_ISREG(info.st_mode) and (
         (info.st_dev, info.st_ino) in credential_leaf_identities()
-        or credential_directory_member(info)
+        or credential_directory_member(info, path)
     ):
         fobj.close()
         return _OpenDenied("sensitive_path", path)

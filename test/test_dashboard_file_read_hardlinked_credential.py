@@ -222,3 +222,84 @@ def test_every_file_the_name_check_refuses_is_in_the_identity_set(only_the_test_
 
     missing = [str(p) for p in made if (p.stat().st_dev, p.stat().st_ino) not in identities]
     assert missing == []
+
+
+@pytest.mark.asyncio
+async def test_a_directory_member_alias_unlinked_after_the_open_is_still_refused(
+    tmp_path, monkeypatch, mock_sel, only_the_test_home
+):
+    # The descriptor counts one link once the alias is gone, so the link count alone
+    # would skip the walk; the path is looked up again instead.
+    from kiro_crew.dashboard import handlers
+
+    alias = _link_out(only_the_test_home / ".aws" / "credentials", tmp_path)
+    real_open = handlers.files._open_rb_nofollow
+
+    def open_then_unlink(path):
+        fd = real_open(path)
+        os.unlink(path)
+        return fd
+
+    monkeypatch.setattr(handlers.files, "_open_rb_nofollow", open_then_unlink)
+    status, body = await _read(alias)
+
+    assert status == 400, body
+    assert "inert-placeholder" not in body
+
+
+@pytest.mark.asyncio
+async def test_a_hard_link_into_an_app_declared_mask_directory_is_refused(
+    tmp_path, monkeypatch, mock_sel, only_the_test_home
+):
+    # An app's declared mask directory reaches the walk through the spawn-time leaf set.
+    declared = "apps/demo/data/state"
+    real_leaves = sandbox._hardlink_refused_leaves
+    monkeypatch.setattr(
+        sandbox, "_hardlink_refused_leaves", lambda: real_leaves() | frozenset({declared})
+    )
+    alias = _link_out(config_dir() / declared / "token", tmp_path)
+
+    status, body = await _read(alias)
+
+    assert status == 400, body
+    assert "inert-placeholder" not in body
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX directory modes that bind the test's own user",
+)
+async def test_a_refused_directory_that_cannot_be_listed_refuses_a_hard_linked_read(
+    tmp_path, mock_sel, only_the_test_home
+):
+    # Traversal without listing: the walk cannot prove the file is not inside.
+    alias = _link_out(only_the_test_home / ".aws" / "credentials", tmp_path)
+    aws = only_the_test_home / ".aws"
+    aws.chmod(0o300)
+    try:
+        status, body = await _read(alias)
+    finally:
+        aws.chmod(0o700)
+
+    assert status == 400, body
+    assert "inert-placeholder" not in body
+
+
+@pytest.mark.asyncio
+async def test_a_hard_linked_project_file_is_served_beside_a_large_refused_directory(
+    tmp_path, mock_sel, only_the_test_home
+):
+    # The walk has no file cap that turns a big directory into a refusal.
+    ssh = only_the_test_home / ".ssh"
+    ssh.mkdir()
+    for index in range(2000):
+        (ssh / f"known_{index}").write_text("x")
+    original = tmp_path / "notes.md"
+    original.write_text("hello")
+    os.link(original, tmp_path / "notes-link.md")
+
+    status, body = await _read(tmp_path / "notes-link.md")
+
+    assert status == 200, body
+    assert "hello" in body

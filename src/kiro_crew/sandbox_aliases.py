@@ -1108,47 +1108,45 @@ def masked_credential_leaf_aliases() -> list[tuple[str, int, str, bool]]:
 
 
 def _name_check_targets() -> list[str]:
-    """Every absolute path the dashboard's name check refuses, in on-disk case.
+    """Every absolute path a dashboard read refuses by name, in on-disk case.
 
-    The path gate's own list (:func:`kiro_crew.security.sandbox_credential_targets`: every
-    ``_SENSITIVE_HOME_DIRS`` entry under ``$HOME``, the crew homes and each override root),
-    so a file added to the gate is covered here with no second entry.
+    Two lists, neither restated here: the path gate's own targets
+    (:func:`kiro_crew.security.sandbox_credential_targets`, every ``_SENSITIVE_HOME_DIRS``
+    entry under ``$HOME``, the crew homes and each override root), and the leaves the
+    spawn-time refusal judges (:func:`_hardlink_refused_leaves`, app-declared masks
+    included) under :func:`_masked_crew_home_roots`. A file added to either is covered
+    with no second entry. Never raises: an unreadable list contributes nothing.
     """
     from kiro_crew.security import sandbox_credential_targets
 
-    try:
-        return list(sandbox_credential_targets())
-    except Exception:
-        logger.debug("could not list the name check's targets", exc_info=True)
-        return []
-
-
-def credential_leaf_identities() -> frozenset[tuple[int, int]]:
-    """The ``(st_dev, st_ino)`` of every credential file a name check refuses.
-
-    For a reader in the gateway, which no mask covers: a name check cannot see a hard
-    link, so a reader compares the file it opened with this set. The link count is NOT
-    a filter on either side: an alias unlinked after the reader opened it leaves the
-    descriptor readable and the leaf at one link, and the leaf's identity must still
-    match. The stat follows a symlinked leaf (a dotfile manager's ``.env``) so its
-    referent's identity is the one compared.
-
-    Two sources, regular files only: the leaves the spawn-time refusal judges
-    (:func:`_hardlink_refused_leaves` over :func:`_masked_crew_home_roots`), and every
-    file the path gate refuses by name (:func:`_name_check_targets`). The second adds the
-    files sandboxed code may read by design, such as ``.local_secret`` and
-    ``security_policy.json``, and the home credential files such as ``~/.npmrc``. A
-    directory target is :func:`credential_directory_member`'s. Never raises: a leaf that
-    cannot be stat'ed contributes nothing.
-    """
-    paths = [
+    targets = [
         os.path.join(root, leaf)
         for root in _masked_crew_home_roots()
         for leaf in _hardlink_refused_leaves()
     ]
-    paths.extend(_name_check_targets())
+    try:
+        targets.extend(sandbox_credential_targets())
+    except Exception:
+        logger.debug("could not list the name check's targets", exc_info=True)
+    return targets
+
+
+def credential_leaf_identities() -> frozenset[tuple[int, int]]:
+    """The ``(st_dev, st_ino)`` of every regular file in :func:`_name_check_targets`.
+
+    For a reader in the gateway, which no mask covers: a name check cannot see a hard
+    link, so a reader compares the file it opened with this set. That covers the files
+    sandboxed code may read by design, such as ``.local_secret`` and
+    ``security_policy.json``, and the home credential files such as ``~/.npmrc``. The link
+    count is NOT a filter on either side: an alias unlinked after the reader opened it
+    leaves the descriptor readable and the leaf at one link, and the leaf's identity must
+    still match. The stat follows a symlinked leaf (a dotfile manager's ``.env``) so its
+    referent's identity is the one compared. A directory target is
+    :func:`credential_directory_member`'s. Never raises: a leaf that cannot be stat'ed
+    contributes nothing.
+    """
     identities: set[tuple[int, int]] = set()
-    for path in paths:
+    for path in _name_check_targets():
         try:
             info = os.stat(path)
         except (OSError, ValueError):
@@ -1158,42 +1156,53 @@ def credential_leaf_identities() -> frozenset[tuple[int, int]]:
     return frozenset(identities)
 
 
-#: How many files :func:`credential_directory_member` looks at before it answers yes.
-_DIRECTORY_MEMBER_SCAN_CAP = 100_000
+def _may_have_another_name(info: os.stat_result, path: str) -> bool:
+    """Whether the file opened as *path* (fstat *info*) may have a name besides *path*.
 
-
-def credential_directory_member(info: os.stat_result) -> bool:
-    """Whether *info*, an opened regular file, is a second name of a file in a refused directory.
-
-    A refused directory (``~/.ssh``, ``~/.aws``, the data home's ``whatsapp`` and ``diag``)
-    refuses every file under it by name, so a hard link to one of its files from outside
-    is the same file under an ordinary name. Only a file with another link can be one, so
-    the common case (``st_nlink == 1``) walks nothing. A directory with more than
-    :data:`_DIRECTORY_MEMBER_SCAN_CAP` files (per directory) answers yes: unknown is refused.
-
-    shortcut: an alias unlinked between the open and this call leaves ``st_nlink == 1``, so
-    a file in a refused directory is then not matched (files named singly are, through
-    :func:`credential_leaf_identities`). Scan whatever the link count if that window matters.
+    ``st_nlink`` alone misses an alias unlinked between the open and the fstat: the
+    descriptor then counts one link, the credential's own. So *path* is looked up again
+    after the fstat. Gone, another file, or two links there: the file may have another
+    name. Only a file that still sits at *path* with one link on both reads has none.
     """
-    if info.st_nlink < 2 or not stat.S_ISREG(info.st_mode):
+    if info.st_nlink > 1:
+        return True
+    try:
+        now = os.lstat(path)
+    except (OSError, ValueError):
+        return True
+    return (now.st_dev, now.st_ino) != (info.st_dev, info.st_ino) or now.st_nlink > 1
+
+
+def credential_directory_member(info: os.stat_result, path: str) -> bool:
+    """Whether the regular file opened as *path* (fstat *info*) is in a refused directory.
+
+    A refused directory (``~/.ssh``, ``~/.aws``, the data home's ``whatsapp`` and ``diag``,
+    an app's declared mask directory) refuses every file under it by name, so a hard link
+    to one of its files from outside is the same file under an ordinary name. Only a file
+    that may have another name (:func:`_may_have_another_name`) can be one, so the common
+    case walks nothing. The walk is complete, holds one entry at a time, and fails
+    closed: a directory it cannot list answers yes, since an unread entry may be the file.
+    """
+    if not stat.S_ISREG(info.st_mode) or not _may_have_another_name(info, path):
         return False
     wanted = (info.st_dev, info.st_ino)
     walked: set[str] = set()
+    unread: list[OSError] = []
     for target in _name_check_targets():
         real = os.path.realpath(target)
         if real in walked or not os.path.isdir(real):
             continue
         walked.add(real)
-        seen = 0
-        for dirpath, _dirs, names in os.walk(real, followlinks=False):
+        for dirpath, _dirs, names in os.walk(real, onerror=unread.append, followlinks=False):
             for name in names:
-                seen += 1
-                if seen > _DIRECTORY_MEMBER_SCAN_CAP:
-                    return True
                 try:
                     member = os.lstat(os.path.join(dirpath, name))
+                except FileNotFoundError:
+                    continue  # removed since the listing: no longer a name in the directory
                 except (OSError, ValueError):
-                    continue
+                    return True
                 if (member.st_dev, member.st_ino) == wanted:
                     return True
+        if unread:
+            return True
     return False
