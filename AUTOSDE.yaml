@@ -2237,7 +2237,7 @@ custom-rules:
       macOS branch fails the write in Python (a patched write helper raising
       `EFBIG` or `ENOSPC`); tests skipped on macOS for another stated reason;
       a call that only restores the previous limit.
-  - id: a-sandboxed-test-stubs-the-hook-scan
+  - id: a-many-git-test-stubs-the-hook-scan
     blocking: false
     file-patterns:
       - "test/**"
