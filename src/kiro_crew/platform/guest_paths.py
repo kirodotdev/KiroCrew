@@ -106,6 +106,16 @@ def guest_also_local(params: object) -> bool:
     return isinstance(params, GuestPathParams) and params.also_local
 
 
+def guest_posix_shell(params: object) -> bool:
+    """Whether *params* are a placed workspace call's, whose command the guest's
+    POSIX shell runs rather than this gateway's (``workspace_tools.run_command``)."""
+    return (
+        isinstance(params, GuestPathParams)
+        and not params.also_local
+        and posixpath.isabs(params.root)
+    )
+
+
 def guest_norm(item: GuestPath) -> str | None:
     """*item* as the guest resolves it, lexically: anchored, ``..`` collapsed.
 

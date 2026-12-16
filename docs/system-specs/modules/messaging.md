@@ -1604,10 +1604,21 @@ the calling session), and `channel_delivery._vet_app_messaging` asks that grant,
 fail-closed, before the configured-target leg resolves its target and before the
 owner-DM, session-conversation or Slack leg in `_deliver_send_message_fallback`
 sends. A refusal sends on none of them and answers 403 `channel_not_permitted`,
-the code a refused owner DM already answers. A caller no app owns is the person,
-whose surface profile the MCP tool already vets, so it is not re-asked; the
-dashboard notification is not an egress leg and is not gated. The
-`update_message` edit route asks the same grant (see In-place edits).
+the code a refused owner DM already answers. A caller no app owns is asked
+`capabilities.messaging` under its own key on the same legs
+(`_vet_sender_messaging`): the MCP tool's ask knows no agent, and a script cron's
+`notify()` posts with no tool in front of it. The key is the attested one when the
+request carries it, else the key the leg already uses; no key, or the host's own,
+is a direct send by the operator and is not asked. That ask degrades as the MCP
+tool's does: an invalid composition refuses, any other evaluation error permits.
+Each agent the key runs as, an app caller's included, when it has a `task`
+profile, is then asked once more under that profile, which can refuse but never
+permit what the first answer refused (governance § Profile resolution + binding).
+On the configured-target leg the route asks these and the leg asks the app's own
+grant, so the gateway's own cron deliveries through that leg ask only a creating
+app's grant, as before. The dashboard notification is not an
+egress leg and is not gated. The `update_message` edit route asks the same
+(see In-place edits).
 
 `"slack"` is deliberately **not** a legal `channel_type`: Slack is absent from
 `state.channel_transports` on purpose, so the shared ladder skips it and accepting
@@ -1975,10 +1986,11 @@ fall-through, exactly like `/api/send-message` and `/api/delete-message`). It
 applies `api_send_message`'s outbound floor —
 `redact_for_display` over the text, `_sanitize_blocks` over the blocks — because
 the replacement content reaches Slack as-is. Before it resolves the target it
-re-asks the calling app's own messaging grant (`_vet_app_messaging`, audited
-under `update_message`), as every `send_message` egress leg does, because the
-MCP tool's vet runs where no app is known: an app whose `capabilities.messaging`
-is revoked gets 403 `channel_not_permitted` and the owner DM is not opened. It
+re-asks the sender's messaging grant (`_vet_sender_messaging`, audited under
+`update_message`), as every `send_message` egress leg does, because the MCP
+tool's vet runs where no app or agent is known: a sender whose
+`capabilities.messaging` is off gets 403 `channel_not_permitted` and the owner DM
+is not opened. It
 applies the tracked-channel
 allowlist to ROOM targets: a public or private channel must still be in
 `slack.tracking_channels` (403 `channel_not_tracked`). That allowlist is the

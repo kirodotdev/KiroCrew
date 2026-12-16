@@ -643,7 +643,11 @@ def _rule_exfil(facts: GateFacts, target: str) -> str | None:
         and not facts.raw_shell_commands
     ):
         return None
-    return audit_bash_exfiltration(target, enabled_ids=facts.enabled_ids)
+    from kiro_crew.platform.guest_paths import guest_posix_shell
+
+    return audit_bash_exfiltration(
+        target, enabled_ids=facts.enabled_ids, posix_shell_only=guest_posix_shell(call.raw_params)
+    )
 
 
 def _tier_param_paths(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
@@ -811,10 +815,12 @@ def _tier_deny_rules(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
             )
             waived = frozenset()
     # A remote workspace runs the command under its guest's ``sh``, whatever this
-    # gateway runs; only the permission-event builder tags a call as that guest's.
-    from kiro_crew.platform.guest_paths import guest_root
+    # gateway runs; only the permission-event builder tags a call as that guest's,
+    # and only a placed call is that guest's alone (``posix_shell_only``).
+    from kiro_crew.platform.guest_paths import guest_posix_shell, guest_root
 
     posix_shell = guest_root(facts.call.raw_params) is not None
+    posix_shell_only = guest_posix_shell(facts.call.raw_params)
     for target in facts.deny_targets:
         reason = authority.is_denied(
             target,
@@ -823,6 +829,7 @@ def _tier_deny_rules(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
             reason_notes=denied_notes,
             waived=waived,
             posix_shell=posix_shell,
+            posix_shell_only=posix_shell_only,
         )
         if reason:
             return ToolHookResult.deny(reason)
