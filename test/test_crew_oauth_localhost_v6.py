@@ -1,7 +1,7 @@
 """A sign-in whose redirect names ``localhost`` holds both loopback addresses.
 
 A client may try ``[::1]`` first for ``localhost``, so a ``127.0.0.1``-only
-listener would leave the other address to any local process (#52295). Real
+listener would leave the other address to any local process. Real
 ephemeral loopback ports are bound; the no-IPv6 case replaces ``TCPSite.start``
 for ``::1`` only.
 """
@@ -14,7 +14,6 @@ import socket
 from types import SimpleNamespace
 
 import pytest
-from aiohttp import web
 
 from kiro_crew.connections import crew_oauth
 from kiro_crew.connections.crew_oauth import CrewOAuthError
@@ -96,15 +95,18 @@ def test_a_held_v6_loopback_refuses_and_frees_the_v4_port():
         holder.close()
 
 
-def test_no_v6_loopback_keeps_the_v4_listener(monkeypatch):
-    real_start = web.TCPSite.start
+@pytest.mark.parametrize("code", [errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT])
+def test_no_v6_loopback_keeps_the_v4_listener(monkeypatch, code):
+    real_bind = socket.socket.bind
 
-    async def _start(self):
-        if self._host == "::1":
-            raise OSError(errno.EADDRNOTAVAIL, "no IPv6 loopback")
-        await real_start(self)
+    def _bind(self, address):
+        if address[0] == "::1":
+            raise OSError(code, "no IPv6 loopback")
+        return real_bind(self, address)
 
-    monkeypatch.setattr(web.TCPSite, "start", _start)
+    # At the socket, as a host without IPv6 loopback answers: asyncio's own
+    # create_server swallows EADDRNOTAVAIL, so a patch above it proves nothing.
+    monkeypatch.setattr(socket.socket, "bind", _bind)
 
     async def _run():
         sign_in = crew_oauth.SignIn("slack")

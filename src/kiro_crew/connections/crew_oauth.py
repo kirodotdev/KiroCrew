@@ -27,13 +27,11 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import errno
 import hashlib
 import json
 import logging
 import re
 import secrets
-import socket
 import time
 import urllib.parse
 from dataclasses import dataclass
@@ -42,10 +40,6 @@ from typing import Any
 from kiro_crew.connections.callback_timing import _CALLBACK_PAGE_WAIT_SECS
 
 logger = logging.getLogger(__name__)
-
-#: A ``[::1]`` bind failing with one of these means the host has no IPv6
-#: loopback, so the ``127.0.0.1`` listener stands alone.
-_NO_IPV6_ERRNOS = frozenset({errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT})
 
 
 def _names_localhost(redirect: str) -> bool:
@@ -943,14 +937,21 @@ class SignIn:
         """
         from aiohttp import web
 
+        from kiro_crew.dashboard.entry_gate import _bind_ipv6_loopback
+        from kiro_crew.dashboard.server_runtime import listener
+
+        sock = None
         try:
-            await web.TCPSite(self._runner, "::1", port).start()
-        except socket.gaierror as exc:
-            logger.info("Crew OAuth: no IPv6 loopback (%s); 127.0.0.1 only", exc)
-        except OSError as exc:
-            if exc.errno in _NO_IPV6_ERRNOS:
-                logger.info("Crew OAuth: no IPv6 loopback (%s); 127.0.0.1 only", exc)
+            # The socket is bound here, not by TCPSite: asyncio's create_server
+            # drops EADDRNOTAVAIL and raises an OSError with no errno, which would
+            # read as a held port on a host without IPv6 loopback.
+            sock = await _bind_ipv6_loopback(listener._bind_once, port)
+            if sock is None:
                 return
+            await web.SockSite(self._runner, sock).start()
+        except OSError as exc:
+            if sock is not None:
+                sock.close()
             logger.warning(
                 "Crew OAuth loopback bind refused for %s: port %d on ::1, errno=%s",
                 self.slug,
