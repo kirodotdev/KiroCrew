@@ -5,7 +5,7 @@ author: pepmach, with Kiro Crew
 created: 2026-12-16
 last-audited: 2026-12-16
 audited-at: a4b6154a81
-doc-pr: null
+doc-pr: 54044
 implementation-prs: [53044]
 tracking-issues: [52977]
 supersedes: []
