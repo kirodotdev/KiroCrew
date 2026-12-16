@@ -360,6 +360,11 @@ class AcpProvider(LLMProvider):
         # A Default the slot recorded with no live clear: the first start removes
         # this model's level from that file (``_clear_default_overlay_entry``).
         self._effort_overlay_clear_pending = bool(clear_effort_overlay)
+        # An effort overlay write was refused because the file, or its rewrite,
+        # passes the size ceiling, and no write has landed since. The file was
+        # left as it was and does not hold the level, so it is pushed live
+        # instead (``change_effort``, ``_apply_initial_effort``).
+        self._effort_overlay_too_large = False
 
     @property
     def client(self) -> AcpClient:
@@ -1396,8 +1401,9 @@ class AcpProvider(LLMProvider):
         from ``start()``; any other backend keeps its own ``AcpClient``, whose reset
         runs only for a member of ``ACP_BACKENDS_CLIENT_NEW_CONVERSATION``.
         On that arm the steps ``start()`` runs after the client is ready follow: the
-        resolved effort, and, for a session that keeps no transcript, the deletion of
-        the replaced session's files, as ``shutdown`` deletes them.
+        unpinned level's bind and the resolved effort, and, for a session that keeps no
+        transcript, the deletion of the replaced session's files, as ``shutdown``
+        deletes them.
 
         Every other backend on its own ``AcpClient`` raises ``NotImplementedError``
         naming it, and the caller falls back to killing and respawning the process
@@ -1412,6 +1418,7 @@ class AcpProvider(LLMProvider):
                 # that ended its process, no other id names it for ``shutdown``.
                 if self.session_id != replaced and self.memory_mode != "persistent":
                     await self.cleanup_session(replaced)
+            await self._bind_unbound_effort()
             await self._apply_initial_effort()
             return
         if isinstance(self._client, AcpSessionProvider):
@@ -1432,6 +1439,7 @@ class AcpProvider(LLMProvider):
                 end_old_in_background=end_old_in_background,
             )
             self.essential_delivery.invalidate()
+            await self._bind_unbound_effort()
             await self._apply_initial_effort()
             return
         await self._client.new_conversation()

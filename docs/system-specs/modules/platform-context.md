@@ -72,7 +72,7 @@ omit the policy.
 | `denied_rules` | adapter | `DefaultDeniedRuleProvider` (`denied_rules()` → `[]`) | edition denied-command rules that are default-on but USER-DISABLEABLE (distinct from `security`, the un-weakenable overlay floor) |
 | `import_sources` | adapter | `DefaultImportSourceProvider` (`import_sources()` → `[]`) | edition onboarding-import sources |
 | `capability_manager` | adapter | `DefaultCapabilityManager` (`available()` → `False`) | operations-based external package manager: MCP servers, skills, agent packages, and client plugins |
-| `external_access` | adapter | `DefaultExternalAccessPolicy` (`admits_registry()` / `admits_cloud_deployment()` → `True`) | allowlist installable content to an internal registry; withhold cloud deployment |
+| `external_access` | adapter | `DefaultExternalAccessPolicy` (`admits_registry()` → `True`; `admits_cloud_deployment()` → `True` except on native Windows, where deploy, pending confirm and verify already answered 400 "use WSL"; there `_cloud_gated` answers 403 `cloud_deployment_denied` on those routes and on the deploy config save and profile add, edit and delete routes) | allowlist installable content to an internal registry; withhold cloud deployment |
 | `registry` | adapter | `DefaultAppRegistryPolicy` (public-forge baseline) | internal git hosts |
 | `apps_loader` | adapter | `DefaultAppsLoader` (OSS builtins, found by scanning `apps/builtins/`; `bundled_app_names()` is `[]`, so the core names no app) | internal app sources (code-reviewer; team_manager/mimir follow-on) |
 | `package_manager` | adapter | **RESERVED** — `DefaultPackageManager`; install hints are inline in `doctor_checks/features.py` (use `CapabilityManager`) | — (slot inert) |
@@ -144,7 +144,9 @@ omit the policy.
 > failing per request and no later install path is left to gate.
 > `admits_cloud_deployment(target)` is consulted by `deploy/handlers.py`: the read
 > at `GET /api/deploy/config` reports `cloudDeploymentEnabled` so the frontend hides
-> the console instead of rendering one whose every button 403s, and every mutating
+> the console instead of rendering one whose every button 403s (and, when it is
+> false, `cloudDeploymentDisabledReason`: `native_windows` or `policy`, which picks
+> the banner's explanation), and every mutating
 > route is wrapped at registration so a new endpoint is gated by being listed rather
 > than by remembering an in-handler check. Read endpoints stay open deliberately —
 > a 403 on `config` would leave the page unable to explain itself. The publish

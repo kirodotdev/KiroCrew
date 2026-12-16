@@ -50,11 +50,18 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # description and 39 of schema: 4,965 -> 4,983, the row's exact size); then +19
     # for the bound ``spawn_sub_agents`` cuts each ``prompt`` to, served as its
     # ``maxLength`` and named in its description (4,983 -> 5,002, the row's exact size);
-    # then +153 for the runtime fabric line's ``mcp_servers`` on spawn_run and
+    # then +61 for ``until_pid`` on ``wait``, so a wait on a background build ends when
+    # the build exits (5,002 -> 5,063, the row's exact size); then +80 for
+    # ``spawn_run``'s ``task_kind`` argument, its four kinds and the ``tasks[]`` key
+    # that overrides it (5,063 -> 5,143, the row's exact size).
+    # Then +153 for the runtime fabric line's ``mcp_servers`` on spawn_run and
     # spawn_sub_agents and its default and bound (5,002 off, 5,155 with the fabric on,
     # both measured): 5,002 + 153, the row's exact size; then +61 for main's
-    # ``until_pid`` on ``wait`` (5,216 measured on the merged tree, the row's exact size).
-    "kirocrew": 5_216,
+    # ``until_pid`` on ``wait`` (5,216 measured on the merged tree, the row's exact size);
+    # then main's ``task_kind``: on this host the merged tree measures 5,137 off (main's
+    # tip measures the same here; main pins 5,143 from its own host) and 5,290 truly on,
+    # so the row is main's 5,143 + 153.
+    "kirocrew": 5_296,
     "kirocrew-worker": 1_200,
     "kirocrew-mate-worker": 1_200,
     # 7,653 with ``mcp_server_wait`` (63 tokens, on every row): the next 50 up; then
@@ -160,11 +167,14 @@ def test_each_row_fits_its_budget(agent_name):
 #: of every custom agent whose Crew servers Crew added. 3,188 measured with
 #: :func:`_engine_tokens` (``spawn_run`` 2,049, ``spawn_sub_agents`` 749,
 #: ``spawn_status`` 327, ``mcp_server_wait`` 63; ``spawn_run``'s description carries
-#: the installed agent roster, so it moves a little per host); plus 5%, the next 50 up.
+#: the installed agent roster, so it moves a little per host); plus 5%, the next 50 up;
+#: then +80 for ``spawn_run``'s ``task_kind`` argument, its four kinds and the ``tasks[]``
+#: key that overrides it (the same 80 tokens the ``kirocrew`` row grew by).
 #: ``mcp_servers`` on both spawn tools brings it to 3,345; then +50 so that field says
 #: its default and its bound (26 measured: 3,345 -> 3,371, the next 50 up); then 3,422
-#: measured, the next 50 up.
-CUSTOM_AGENT_JOB_TOOL_BUDGET = 3_450
+#: measured, the next 50 up; then main's ``task_kind``: on this host the merged tree
+#: measures 3,369 off (main's tip the same) and 3,522 truly on, the next 50 up.
+CUSTOM_AGENT_JOB_TOOL_BUDGET = 3_550
 
 
 def test_the_custom_agent_row_fits_its_budget():

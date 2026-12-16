@@ -9800,6 +9800,7 @@
       "random_domain_note": "Контент доступен на случайном домене *.cloudfront.net — не публикуйте то, что не разместили бы в открытом интернете.",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "This installation does not permit provisioning infrastructure in a cloud account, so artifact deployment is unavailable. Contact your administrator if you believe this is a mistake.",
+      "cloud_deployment_disabled_windows_detail": "Запусти шлюз {{productName}} в WSL (Windows Subsystem for Linux), чтобы развёртывать артефакты. Скриптам развёртывания нужна оболочка bash, которой нет в обычной Windows.",
       "recall_title": "Отозвать сайт?",
       "recall_button": "Отозвать сайт",
       "destroy_title": "Уничтожить сайт?",

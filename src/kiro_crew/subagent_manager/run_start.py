@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         _cost_bucket,
         _dedicated_start_price_gb,
         _host_memory_reading_off_loop,
+        _kind_role_pins,
         _pinned_model_shares,
         _selection_kind,
         _SharingPlan,
@@ -225,8 +226,9 @@ def _sharing_plan_impl(
     self: RunEventCoordinator,
     info: SubagentInfo,
     *,
-    cfg: Any = None,
+    cfg: Any,
     child_aws_profile: ResolvedAwsProfile | None = None,
+    start_backend: str | None = None,
 ) -> _SharingPlan:
     """Decide how *info* will start: the ONE decision behind both callers.
 
@@ -251,13 +253,23 @@ def _sharing_plan_impl(
     done here: the run resolves it off the event loop and passes it as
     *child_aws_profile*. Without it -- the admission probe -- a split that is
     possible at all (a binding in the map, or one on the parent) is read as
-    dedicated, the price the run may need. Only a real ``True`` from the
-    session manager's answers rules sharing out, so a double that cannot
-    answer them keeps the decision above.
+    dedicated, the price the run may need. The run and receipt resolve
+    *start_backend* from the admitted execution off-loop. The admission probe
+    leaves it ``None``; it then keeps the plain role model rather than judging a
+    kind's model against the gateway default. Only a real ``True`` from the
+    session manager's answers rules sharing out, so a double that cannot answer
+    them keeps the decision above.
     """
     kind = _selection_kind(info)
-    eff_model = info.model or _subagent_default_model(cfg) or info.routed_model
-    eff_effort = info.reasoning_effort or _subagent_default_effort(cfg)
+    # A spawn that names a kind of work takes that kind's role pins
+    # (``subagent_<kind>``) over the plain sub-agent ones, field by field, and
+    # they are pins like any other from here on. A kind's model is judged only
+    # against the admitted run's resolved start backend.
+    kind_model, kind_effort = _kind_role_pins(cfg, info.task_kind, start_backend)
+    if start_backend is None:
+        kind_model = ""
+    eff_model = info.model or kind_model or _subagent_default_model(cfg) or info.routed_model
+    eff_effort = info.reasoning_effort or kind_effort or _subagent_default_effort(cfg)
     # Not coerced: the eligibility answer is passed through as the run has
     # always read it, and admission prices a start shared only on a real
     # ``True``, so an answer it cannot trust is priced dedicated.
@@ -285,14 +297,12 @@ def _sharing_plan_impl(
         reason = "another AWS profile than the parent's"
     if shared and not eff_model:
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-        from kiro_crew.config.loader import KiroCrewConfig
 
         try:
             host = self._manager._get_parent_runtime(info.parent_session_key) or getattr(
                 self._manager._sessions, "_subagent_runtimes", {}
             ).get(info.parent_session_key)
             if getattr(host, "acp_backend", None) == ACP_BACKEND_KAS:
-                cfg = cfg if cfg is not None else KiroCrewConfig.load()
                 template = info.agent or getattr(info.execution_context, "template_id", "")
                 shared = cfg.resolve_session_effort(template or None, "") == ""
                 reason = "" if shared else "a configured session effort on KAS"
