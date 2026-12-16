@@ -42,6 +42,7 @@ imported only once the arguments have parsed.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import threading
@@ -231,37 +232,94 @@ def _shown_box(page: Any) -> tuple[float, float, float, float] | None:
     return (x0, y0, x1, y1) if x0 < x1 and y0 < y1 else None
 
 
-def _dropped_chars(chars: list, box: tuple[float, float, float, float]) -> set[int]:
-    """Ids of the chars that lie wholly outside *box*; a glyph it cuts stays."""
+#: How close (in points) a repeated glyph must sit to an earlier one to be the
+#: same glyph painted twice. A fake-bold copy sits a fraction of a point off; a
+#: narrow letter (``i``, ``l``: 0.222 em in Helvetica) advances less than this
+#: only below about 1.1 pt type.
+_OVERPRINT_TOLERANCE_PT = 0.25
+#: A glyph that moves the pen less than this (in points, along its text matrix's
+#: shorter axis) is never taken for a copy, nor kept to compare with: with no font
+#: widths, or text squeezed to a few percent, the next letter sits that close.
+_OVERPRINT_MIN_ADVANCE_PT = 2 * _OVERPRINT_TOLERANCE_PT
+#: The search grid's cell, wider than twice the tolerance: an earlier glyph
+#: within the tolerance then sits, on each axis, in this glyph's cell or in the
+#: neighbour on the nearer side, so four cells are searched rather than nine.
+_OVERPRINT_CELL_PT = 0.6
+
+
+def _dropped_chars(chars: list, box: tuple[float, float, float, float] | None) -> set[int]:
+    """Ids of the chars a reader does not see as text of their own.
+
+    A char wholly outside *box* (a glyph the box cuts stays), and a shown char that repeats
+    an earlier shown one in place: the same text, font, advance and matrix bar its offset (not
+    ``size``, the box height, whose last bits differ between copies) within 0.25 pt on both
+    axes, unless either advances less than :data:`_OVERPRINT_MIN_ADVANCE_PT`. One pass over a grid
+    per glyph, so a page costs a few dict probes per char. pdfplumber's own ``dedupe_chars``
+    sorts and clusters, about eight times the whole extraction CPU of a dense page, and at its
+    1 pt default it merges the narrow letters of 4 pt type.
+    """
+    size = _OVERPRINT_CELL_PT
+    kept: dict[tuple, dict[tuple[int, int], list[tuple[float, float]]]] = {}
     dropped: set[int] = set()
     for char in chars:
         try:
             x0, x1 = float(char["x0"]), float(char["x1"])
             y0, y1 = float(char["y0"]), float(char["y1"])
             a, b, c, d = char["matrix"][:4]
+            adv = abs(char["adv"])
             # pdfminer 20221105 (pdfplumber 0.10) boxes a slanted or turned glyph
             # by two of its corners; the other two lie within one advance of it.
-            pad = abs(char["adv"]) * max(abs(a), abs(b), abs(c), abs(d)) if b or c else 0.0
-        except (KeyError, TypeError, ValueError):
+            pad = adv * max(abs(a), abs(b), abs(c), abs(d)) if b or c else 0.0
+            advance = adv * min(math.hypot(a, b), math.hypot(c, d))
+            glyph = (char["text"], char["fontname"], char["adv"], char["upright"], a, b, c, d)
+            fx, fy = x0 / size, y0 / size
+            col, row = math.floor(fx), math.floor(fy)
+        except (KeyError, TypeError, ValueError, OverflowError):
             continue
-        if x1 + pad <= box[0] or x0 - pad >= box[2] or y1 + pad <= box[1] or y0 - pad >= box[3]:
+        if box is not None and (
+            x1 + pad <= box[0] or x0 - pad >= box[2] or y1 + pad <= box[1] or y0 - pad >= box[3]
+        ):
             dropped.add(id(char))
+            continue
+        if advance < _OVERPRINT_MIN_ADVANCE_PT:
+            continue
+        cells = kept.get(glyph)
+        if cells is None:
+            cells = kept[glyph] = {}
+        near_col = col + 1 if fx - col >= 0.5 else col - 1
+        near_row = row + 1 if fy - row >= 0.5 else row - 1
+        searched = ((col, row), (near_col, row), (col, near_row), (near_col, near_row))
+        if _painted_near(cells, searched, x0, y0):
+            dropped.add(id(char))
+        else:
+            cells.setdefault((col, row), []).append((x0, y0))
     return dropped
 
 
-def _page_text(page: Any) -> str:
-    """*page*'s text as a viewer shows it.
+def _painted_near(cells: dict, keys: tuple, x0: float, y0: float) -> bool:
+    """Whether a glyph kept in one of *keys*' cells sits within the tolerance of (*x0*, *y0*)."""
+    tol = _OVERPRINT_TOLERANCE_PT
+    for key in keys:
+        for kx, ky in cells.get(key, ()):
+            if abs(x0 - kx) <= tol and abs(y0 - ky) <= tol:
+                return True
+    return False
 
-    pdfplumber lays out every glyph the content stream paints, wherever it lands.
-    A scanned spread split into two pages over ONE stream would then give each
-    page both halves, labelled with this page's number. A page that paints
-    nothing outside what it shows takes the plain path; otherwise the view drops
-    the unseen chars, holding references to the page's objects, not copies.
+
+def _page_text(page: Any) -> str:
+    """*page*'s text as a viewer shows it, each glyph once.
+
+    pdfplumber lays out every glyph the content stream paints, wherever it lands
+    and however often. A scanned spread split into two pages over ONE stream
+    would then give each page both halves, labelled with this page's number, and
+    a glyph painted again in place (fake bold, an OCR text layer written twice)
+    would read "TToottaall". A page with neither takes the plain path; otherwise
+    the view drops those chars, holding references to the page's objects.
     """
-    box = _shown_box(page)
-    if box is None or not hasattr(page, "filter"):
+    chars = getattr(page, "chars", None)
+    if not chars or not hasattr(page, "filter"):
         return page.extract_text() or ""
-    dropped = _dropped_chars(getattr(page, "chars", None) or [], box)
+    dropped = _dropped_chars(chars, _shown_box(page))
     if not dropped:
         return page.extract_text() or ""
     view = page.filter(lambda obj: id(obj) not in dropped)

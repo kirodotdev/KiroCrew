@@ -316,7 +316,9 @@ A page reads only what it shows: a glyph wholly outside its CropBox, clipped to
 its MediaBox, is left out, so each page of a scanned spread split into two pages
 over one content stream reads its own half; a rotated page, one whose MediaBox
 does not start at the origin, and one whose CropBox misses its MediaBox are read
-whole. A
+whole. A glyph painted again in the same font, advance and text matrix, within 0.25 pt of a
+copy already read (fake bold, an OCR text layer written twice), is read once; one that
+advances less than 0.5 pt along its text matrix's shorter axis is never taken for a copy. A
 child stopped by a ceiling — memory, CPU, deadline — is a document SKIPPED
 (counted in `skipped_docs`) and the answer is `truncated`; a document the parser
 refused yields no hit and no flag, like a workbook that is not a zip. The same

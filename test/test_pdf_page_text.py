@@ -1,11 +1,10 @@
-"""What a PDF page's text is: what that page shows.
+"""What a PDF page's text is: what that page shows, each glyph once.
 
-A scanned two-page spread split into two pages is ONE content stream shown
-through two CropBoxes, and pdfplumber lays out every glyph the stream paints:
-read that way, file grep labels a phrase on the right-hand page ``page 1`` and
-knowledge ingest holds the spread twice. Checked here: which page each phrase
-is read on, how often, and that every other page reads exactly what plain
-pdfplumber reads.
+A scanned spread split into two pages is ONE content stream shown through two CropBoxes, and
+pdfplumber lays out every glyph the stream paints: file grep labels a right-hand phrase ``page 1``,
+and knowledge ingest holds the spread twice. A glyph painted twice in place (fake bold, an OCR
+layer written twice) reads twice. Checked here: which page each phrase reads on, how often, and
+that every other page reads exactly what plain pdfplumber reads.
 """
 
 from __future__ import annotations
@@ -124,10 +123,85 @@ def test_a_raw_box_number_too_large_for_a_float_reads_the_whole_page():
     assert pdf_extract_child._shown_box(SimpleNamespace(rotation=0, page_obj=box)) is None
 
 
+_HEADING = "Quarterly revenue"
+
+
+def _twice(second: str, first: str = "72 700") -> bytes:
+    """A stream that paints *_HEADING* twice: at *first*, then at *second* (``"x y"``)."""
+    once = "BT /F1 24 Tf %s Td (" + _HEADING + ") Tj ET"
+    return (once % first + " " + once % second).encode()
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [("72 700", "72 700"), ("72 700", "72.2 700"), ("72 109.25", "72.2 109.45")],
+    # The last copy is 0.2 pt up and across, over search-cell edges, at a size 1e-14 off.
+    ids=["same-spot", "fake-bold", "fake-bold-up-and-across"],
+)
+def test_a_glyph_painted_twice_in_place_reads_once(first, second, capsys):
+    assert _read(make_pdf(_twice(second, first)), capsys)[0] == [("page 1", _HEADING)]
+
+
+def test_a_slanted_glyph_painted_twice_in_place_reads_once(capsys):
+    """Slanted fake bold, boxed as slivers by pdfminer 20221105, reads as the word painted once."""
+    once = b"BT /F1 24 Tf 1 0 -0.667 1 %s 700 Tm (SAVE) Tj ET"
+    shown = _read(make_pdf(once % b"72" + b" " + once % b"72.2"), capsys)[0]
+    assert shown == _read(make_pdf(once % b"72"), capsys)[1]
+
+
+def test_a_split_spread_painted_twice_reads_each_half_once(capsys):
+    """The crop picks the page's half; a repeat is looked for among what it shows."""
+    stream = _SPREAD_STREAM + b" BT /F1 12 Tf 700.2 700 Td (%s) Tj ET" % _RIGHT.encode()
+    data = make_pdf(stream, page_boxes=_HALVES)
+    assert _read(data, capsys)[0] == [("page 1", _LEFT), ("page 2", _RIGHT)]
+
+
+@pytest.mark.parametrize(
+    "stream",
+    [
+        b"BT /F1 12 Tf 72 700 Td (Report) Tj ET BT /F1 12 Tf 72 400 Td (Report) Tj ET",
+        b"BT /F1 24 Tf 72 700 Td (Total) Tj ET BT /F1 24 Tf 72.3 700 Td (Total) Tj ET",
+        b"BT /F1 2 Tf 72 700 Td (Allll illicit bookkeeper 1111) Tj ET",
+        b"BT /F1 4 Tf 72 700 Td (Allll illicit bookkeeper 1111) Tj ET",
+        b"BT /F1 8 Tf 72 700 Td (Allll illicit bookkeeper 1111) Tj ET",
+        b"BT /F1 24 Tf 100 100 Td (A) Tj ET BT /F1 24 Tf -1 0 0 -1 116.008 114.064 Tm (A) Tj ET",
+    ],
+    ids=["same-word-twice", "copy-0.3pt-off", "2pt", "4pt", "8pt", "upside-down-in-its-box"],
+)
+def test_repeated_letters_that_are_not_overprinted_all_read(stream, capsys):
+    """A word painted again elsewhere, 0.3 pt off or upside down in its box, and small type's
+    narrow letters (``dedupe_chars`` reads 4 pt ``Allll`` as ``Al``) read as in plain pdfplumber."""
+    shown, plain = _read(make_pdf(stream), capsys)
+    assert plain
+    assert shown == plain
+
+
+_NO_WIDTHS = b"<< /Type /Font /Subtype /Type1 /BaseFont /NoSuchFont >>"
+_TURNED = b"0.7071 0.7071 -0.7071 0.7071 200 400 Tm"
+
+
+@pytest.mark.parametrize(
+    ("stream", "font"),
+    [
+        (b"BT /F1 24 Tf 72 700 Td (book 1000 Allll) Tj ET", _NO_WIDTHS),
+        (b"BT /F1 24 Tf 3 Tz 72 700 Td (book 1000 Allll) Tj ET", None),
+        (b"BT /F1 24 Tf %s (book 1000 Allll) Tj ET" % _TURNED, _NO_WIDTHS),
+        (b"BT /F1 24 Tf 3 Tz %s (book 1000 Allll) Tj ET" % _TURNED, None),
+    ],
+    ids=["no-widths", "squeezed", "no-widths-turned-45", "squeezed-turned-45"],
+)
+def test_letters_set_on_top_of_each_other_all_read(stream, font, capsys):
+    """No widths, or 3 percent scaling, sets each letter on or just past the last:
+    every letter reads, as plain pdfplumber reads it."""
+    shown, plain = _read(make_pdf(stream, font_objs=font and [font]), capsys)
+    assert plain
+    assert shown == plain
+
+
 #: File grep and the knowledge reader start no child of their own: they share ONE real read (D8).
 @pytest.mark.xdist_group(name="pdf_page_text_child")
 class TestTheCallersShareOneChildRead:
-    pdf = _SPREAD
+    pdf = make_pdf(_SPREAD_STREAM + b" " + _twice("72.2 600", "72 600"), page_boxes=_HALVES)
 
     @pytest.fixture(scope="class")
     def child_read(self) -> pdf_extract.PdfExtraction:
@@ -154,3 +228,11 @@ class TestTheCallersShareOneChildRead:
         text, meta = readers.FileReader().read(str(doc))
         assert meta["format"] == "pdf"
         assert (text.count("chapter one"), text.count("chapter two")) == (1, 1)
+
+    def test_file_grep_finds_a_word_of_an_overprinted_heading(self, doc):
+        assert self._grep(doc, "revenue") == [("page 1", _HEADING)]
+
+    def test_knowledge_reader_holds_an_overprinted_word_once(self, doc):
+        text, meta = readers.FileReader().read(str(doc))
+        assert meta["format"] == "pdf"
+        assert text.split().count("revenue") == 1
