@@ -17,7 +17,7 @@ import { syncSlotRunningFromServer, capturePendingAskId, createSlot, appendMessa
 import { confirmedDelivered } from '../../../utils/sendDelivery'
 import { warnDeliveryUnconfirmed } from '../../../utils/deliveryWarning'
 import { forgetSendRecovery, markSendRecoveryResent } from '../../../utils/sendRecoveryStore'
-import { announceIfRemovedSendDelivered, type RecoveredSends } from '../../../components/useDeliveryWarningStrip'
+import { announceIfRemovedSendDelivered, checkUnrecordedSendSoon, type RecoveredSends } from '../../../components/useDeliveryWarningStrip'
 import { holdForStop, mintSendId, sendTurn } from '../../../chat-core/transport/sendTurn'
 import { prependQuote, readMessageQuote, type MessageQuote } from '../../../chat-core/composer/messageQuote'
 import { isEmptyTurn, buildOutgoingTurn } from '../../../chat-core/composer/outgoingTurn'
@@ -213,6 +213,13 @@ export function useComposerSend({
     if (!s) return
     dispatch(syncSlotRunningFromServer({ slot: s.key, running: s.running, stopping: s.stopping ?? false, turn: s.turn, turn_gen: s.turn_gen }))
   }, [slots, activeSlot, dispatch])
+
+  // The row checks of sends that ended `response-late`, by slot, cancelled on unmount.
+  const unrecordedChecks = useRef(new Map<string, Array<() => void>>())
+  useEffect(() => {
+    const checks = unrecordedChecks.current
+    return () => { for (const held of checks.values()) for (const cancel of held) cancel(); checks.clear() }
+  }, [])
 
   // Raw send — sends pre-built text directly to the server
   const modeRef = useRef(mode)
@@ -893,7 +900,12 @@ export function useComposerSend({
     // Only the transcript of the session that sent: an isolated send to another
     // session (a follow-up Start) must not scroll the one on screen.
     if (loadChatConfig().scrollOnSend) setTimeout(() => { if (!slot || store.getState().chat.activeSlot === slot) scrollBottom() }, SCROLL_AFTER_RENDER_MS)
-    if (slot) dispatch(startLocalTurn(slot))
+    if (slot) {
+      // A newer turn on this slot: an older send's row check stands down.
+      for (const cancel of unrecordedChecks.current.get(slot) ?? []) cancel()
+      unrecordedChecks.current.delete(slot)
+      dispatch(startLocalTurn(slot))
+    }
     // Stop shows from here on, so a turn-starting send is cancellable from here
     // too, through the revision wait below. Behind a running turn the gateway
     // queues this send, and Stop keeps the queue.
@@ -995,8 +1007,8 @@ export function useComposerSend({
     }
     if (receipt.status === 'response-late') {
       // Indeterminate, not failed: the local turn stays pending (a late WS
-      // frame or the next slot refresh settles it) and the bubble keeps its
-      // `optimistic` flag. A correlated echo is stronger evidence than the
+      // frame, the next slot refresh or the row check below settles it) and
+      // the bubble keeps its `optimistic` flag. A correlated echo is stronger evidence than the
       // missing response -- a channel-linked slot can deliver one -- and then
       // there is nothing to warn about.
       if (slot && selectSendConfirmed(store.getState(), slot, sendId)) { retireRecovered(); reportConfirmed?.(true); return true }
@@ -1028,6 +1040,22 @@ export function useComposerSend({
       dispatch(markSendUnconfirmed({ slot, sendId }))
       if (!isolated && warnDeliveryUnconfirmed<SentTurnRestore>(slot, { sendId, surface: 'page', epoch: sendEpoch, sent: { inlined: turn.inlined, pastes: activePastes, sessionRefs: sentSessionRefs, quote: sentQuote, slotTokens: sentSlotTokens, knowledge: knowledgeBlock?.items, ...(wasDictated ? { dictated: true } : {}) } })) retireRecovered()
       dispatch(appendSlotMessage({ slot, message: { role: 'notice', content: '\u26A0\uFE0F ' + i18nT(isolated ? 'pages.chatPage.delivery_unconfirmed_resend_manually' : 'pages.chatPage.delivery_unconfirmed_pending'), cls: '', meta: { deliveryNoticeFor: sendId } } }))
+      // Nothing may come to settle it: a send the gateway never recorded gets no
+      // frame, and the slots broadcast is ignored while the turn is pending. So
+      // the page reads the chat's rows for it (#53865), while this composer is
+      // mounted and still on `slot`.
+      if (!isolated) {
+        const checks = unrecordedChecks.current
+        // A check that ends takes itself off the slot's list.
+        const forget = () => {
+          const left = (checks.get(slot) ?? []).filter(c => c !== cancel)
+          if (left.length) checks.set(slot, left)
+          else checks.delete(slot)
+        }
+        const cancel = checkUnrecordedSendSoon({ getState: () => store.getState(), dispatch }, slot, 'page', sendId,
+          () => composerMountedRef.current && composerSlotRef.current === slot, forget)
+        checks.set(slot, [...(checks.get(slot) ?? []), cancel])
+      }
       return lateVerdict
     }
     if (body.queued && turn.typedOnly) {

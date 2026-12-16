@@ -1204,10 +1204,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     <>
       {composerAbove}
       {deliveryStrip.show ? (
-        <DeliveryWarningStrip noteId="chat-delivery-note" onDismiss={deliveryStrip.onDismiss} />
+        <DeliveryWarningStrip noteId="chat-delivery-note" onDismiss={deliveryStrip.onDismiss} noRecord={deliveryStrip.noRecord} />
       ) : null}
     </>
-  ), [composerAbove, deliveryStrip.show, deliveryStrip.onDismiss])
+  ), [composerAbove, deliveryStrip.show, deliveryStrip.noRecord, deliveryStrip.onDismiss])
 
   // A pin line opens this page's side panel at its pin, switching to the line's chat first.
   const revealPinnedMemory = useCallback((slot: string, pin: { kind: string; id: string }) => {

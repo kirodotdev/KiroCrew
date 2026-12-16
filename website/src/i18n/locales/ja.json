@@ -11584,6 +11584,7 @@
       "run_in_terminal_dispatch_rolled_back_error": "コマンドは新しいターミナルに送信されなかったため、そのターミナルを閉じました。",
       "delivery_removed_delivered": "削除したメッセージは実際には送信されていました。二重送信を避けるため、入力欄を空にしてください。",
       "delivery_recovered_after_reload": "ページを再読み込みする前のメッセージは確認されなかったため、その本文を入力欄に戻しました。",
+      "delivery_no_record_resend": "再送信する前にお待ちください。チャットにはまだこのメッセージの記録がなく、再送信すると二重送信になる可能性があります。",
       "delivery_recovered_delivered": "ページを再読み込みする前のメッセージは実際には送信されていました。二重送信を避けるため、入力欄を空にしてください。",
       "delivery_remove": "メッセージを削除（テキストは残ります）",
       "delivery_unconfirmed_resend": "送信未確認 — 再送信すると二重送信になる可能性があります。",

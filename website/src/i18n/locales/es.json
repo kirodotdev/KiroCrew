@@ -12100,6 +12100,7 @@
       "run_in_terminal_dispatch_rolled_back_error": "El comando no se envió al nuevo terminal, por lo que ese terminal se cerró.",
       "delivery_removed_delivered": "Un mensaje que quitaste se entregó de todos modos. Vacía el redactor para no enviarlo dos veces.",
       "delivery_recovered_after_reload": "Un mensaje de antes de recargar la página nunca se confirmó, así que su texto está de nuevo en el redactor.",
+      "delivery_no_record_resend": "Espera antes de reenviarlo: el chat aún no tiene registro de este mensaje, y reenviarlo podría enviarlo dos veces.",
       "delivery_recovered_delivered": "Un mensaje de antes de recargar la página se entregó de todos modos. Vacía el redactor para no enviarlo dos veces.",
       "delivery_remove": "Eliminar mensaje, conservar el texto",
       "delivery_unconfirmed_resend": "Entrega sin confirmar: reenviarlo podría enviarlo dos veces.",

@@ -12444,6 +12444,7 @@
       "could_not_switch_agent": "Ajan değiştirilemedi",
       "could_not_switch_variant": "Sürüm değiştirilemedi",
       "delivery_recovered_after_reload": "Sayfa yeniden yüklenmeden önceki bir mesajın teslimi hiç doğrulanmadı, bu yüzden metni mesaj kutusuna geri getirildi.",
+      "delivery_no_record_resend": "Yeniden göndermeden önce bekleyin: sohbette bu mesajın henüz kaydı yok ve yeniden göndermek mesajı iki kez gönderebilir.",
       "delivery_recovered_delivered": "Sayfa yeniden yüklenmeden önceki bir mesaj sonunda teslim edildi. İki kez göndermemek için mesaj kutusunu temizleyin.",
       "delivery_remove": "Mesajı kaldır, metni koru",
       "delivery_removed_delivered": "Kaldırdığınız bir mesaj sonunda teslim edildi. İki kez göndermemek için mesaj kutusunu temizleyin.",

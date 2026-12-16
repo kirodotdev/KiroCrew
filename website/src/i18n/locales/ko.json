@@ -11584,6 +11584,7 @@
       "run_in_terminal_dispatch_rolled_back_error": "새 터미널로 명령이 전송되지 않아 해당 터미널을 닫았습니다.",
       "delivery_removed_delivered": "제거한 메시지가 실제로는 전송되었습니다. 중복 전송을 피하려면 입력창을 비우세요.",
       "delivery_recovered_after_reload": "페이지를 새로고침하기 전의 메시지가 확인되지 않아 내용을 입력창에 되돌렸습니다.",
+      "delivery_no_record_resend": "다시 보내기 전에 기다리세요. 채팅에 아직 이 메시지의 기록이 없으며, 다시 보내면 중복 전송될 수 있습니다.",
       "delivery_recovered_delivered": "페이지를 새로고침하기 전의 메시지가 실제로는 전송되었습니다. 중복 전송을 피하려면 입력창을 비우세요.",
       "delivery_remove": "메시지 제거, 텍스트는 유지",
       "delivery_unconfirmed_resend": "전송 미확인 — 다시 보내면 중복 전송될 수 있습니다.",

@@ -28,6 +28,12 @@ describe('the delivery warning strip', () => {
     expect(container.querySelector('#test-note')?.textContent).toBe(T('delivery_unconfirmed_dismiss_note'))
   })
 
+  it('says the chat has no record yet once both row reads missed the send, and keeps its exit', () => {
+    const { container } = render(<DeliveryWarningStrip noteId="nr" onDismiss={() => {}} noRecord />)
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(T('delivery_no_record_resend'))
+    expect(container.querySelector('[data-testid="delivery-exit-dismiss"]')?.textContent?.trim()).toBe(T('delivery_remove'))
+  })
+
   it('lets the caption lead: only the caption carries the warning colour', () => {
     const { container } = render(<DeliveryWarningStrip noteId="n" onDismiss={() => {}} />)
     const note = container.querySelector('#n') as HTMLElement

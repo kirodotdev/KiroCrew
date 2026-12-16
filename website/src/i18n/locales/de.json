@@ -11842,6 +11842,7 @@
       "run_in_terminal_dispatch_rolled_back_error": "Der Befehl wurde nicht an das neue Terminal gesendet, daher wurde dieses Terminal geschlossen.",
       "delivery_removed_delivered": "Eine entfernte Nachricht wurde doch zugestellt. Leere das Eingabefeld, damit sie nicht doppelt gesendet wird.",
       "delivery_recovered_after_reload": "Eine Nachricht von vor dem Neuladen der Seite wurde nie bestätigt, deshalb steht ihr Text wieder im Eingabefeld.",
+      "delivery_no_record_resend": "Warte, bevor du erneut sendest: Der Chat hat noch keinen Eintrag zu dieser Nachricht, und erneutes Senden kann sie doppelt senden.",
       "delivery_recovered_delivered": "Eine Nachricht von vor dem Neuladen der Seite wurde doch zugestellt. Leere das Eingabefeld, damit sie nicht doppelt gesendet wird.",
       "delivery_remove": "Nachricht entfernen, Text behalten",
       "delivery_unconfirmed_resend": "Zustellung unbestätigt — erneutes Senden kann die Nachricht doppelt senden.",

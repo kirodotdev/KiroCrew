@@ -15,7 +15,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { ReactNode } from 'react'
-import { render, screen, act, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, act, waitFor, fireEvent, cleanup } from '@testing-library/react'
 import type { RootState } from '../store'
 import { store as appStore } from '../store'
 import type { ChatMessage } from '../types'
@@ -32,6 +32,7 @@ import { addStashEntry, loadPromptStash, makeStashEntry, withPromptStashLock } f
 import { DRAFTS_KEY, __resetForTests as resetChatDrafts } from '../utils/chatDrafts'
 import { __resetDeliveryWarningsForTests } from '../utils/deliveryWarning'
 import { SEND_RECOVERY_KEY, loadSendRecoveries, parkSendRecovery } from '../utils/sendRecoveryStore'
+import { UNRECORDED_SEND_READS_MS } from '../components/useDeliveryWarningStrip'
 
 vi.mock('react-virtuoso', () => ({
   Virtuoso: ({ data, itemContent }: { data?: unknown[]; itemContent: (index: number, item: unknown) => ReactNode }) => (
@@ -179,6 +180,8 @@ beforeEach(() => {
   sessionStorage.clear()
   localStorage.clear()
   sendChat.mockReset()
+  // Each test starts from an empty history read; one test sets its own page.
+  vi.mocked(api.chatSlotPage).mockResolvedValue({ messages: [], running: false, has_more: false, total: 0 } as never)
   fixtureRunning = false
 })
 afterEach(() => vi.restoreAllMocks())
@@ -215,6 +218,52 @@ describe('a plain send whose POST hits the deadline (response-late)', { timeout:
     fireEvent.click(await screen.findByTestId('delivery-exit-dismiss'))
     await waitFor(() => expect(input.value).toBe(SENT_TEXT))
     expect(messages().some(m => m.role === 'user' && m.content === SENT_TEXT)).toBe(false)
+  })
+
+  it('says the chat has no record yet of a send both reads missed, ends Stop and keeps the bubble and the strip', async () => {
+    // `shouldAdvanceTime` only so the mount's own waits run. Once the deadline passed, every check
+    // asserts right after `advanceTimersByTimeAsync`, with no `waitFor` in between.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { store, messages, input } = await sendPastTheDeadline()
+      await waitFor(() => expect(messages().some(m => m.role === 'notice')).toBe(true))
+      const reads = () => vi.mocked(api.chatSlotPage).mock.calls.filter(c => c[0] === 'slot-a').length
+      const readsAtDeadline = reads()
+      vi.mocked(api.chatSlotPage).mockResolvedValue({ key: 'slot-a', messages: [{ role: 'assistant', content: 'hi', cls: '' }], running: false, has_more: false, total: 1 } as never)
+      const bubble = () => messages().filter(m => m.role === 'user' && m.content === SENT_TEXT)
+      await act(async () => { await vi.advanceTimersByTimeAsync(UNRECORDED_SEND_READS_MS[0] - 500) })
+      expect(reads(), 'no read before the first is due').toBe(readsAtDeadline)
+      await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+      expect(reads()).toBe(readsAtDeadline + 1)
+      expect(bubble(), 'one empty read decides nothing').toHaveLength(1)
+      expect(store.getState().chat.pendingTurnSlot).toBe('slot-a')
+      await act(async () => { await vi.advanceTimersByTimeAsync(UNRECORDED_SEND_READS_MS[1] - UNRECORDED_SEND_READS_MS[0]) })
+      expect(reads()).toBe(readsAtDeadline + 2)
+      expect(bubble().map(m => !!m.meta?.optimistic), 'the bubble stays').toEqual([true])
+      expect(store.getState().chat.pendingTurnSlot, 'Stop goes').toBeNull()
+      expect(store.getState().chat.slotRunning).toBe(false)
+      expect(screen.getByTestId('delivery-exit-dismiss'), 'the strip and its Remove stay').toBeTruthy()
+      expect(screen.getByText(i18nT('pages.chatPage.delivery_no_record_resend') as string)).toBeTruthy()
+      expect(input.value, 'no text is moved into the composer').toBe('')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reads nothing once the page unmounts before the check, and keeps the text in its record', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { messages, sendId } = await sendPastTheDeadline()
+      await waitFor(() => expect(messages().some(m => m.role === 'notice')).toBe(true))
+      cleanup()
+      const reads = vi.mocked(api.chatSlotPage).mock.calls.length
+      await act(async () => { await vi.advanceTimersByTimeAsync(UNRECORDED_SEND_READS_MS[1]) })
+      expect(vi.mocked(api.chatSlotPage).mock.calls.length).toBe(reads)
+      expect(loadSendRecoveries('slot-a').map(r => r.sendId)).toContain(sendId)
+      expect(messages().some(m => m.role === 'user' && m.content === SENT_TEXT)).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('hands back both texts when two timed-out sends are removed with one click', async () => {

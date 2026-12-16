@@ -12100,6 +12100,7 @@
       "run_in_terminal_dispatch_rolled_back_error": "La commande n’a pas été envoyée au nouveau terminal, donc ce terminal a été fermé.",
       "delivery_removed_delivered": "Un message que tu as retiré a finalement été livré. Vide la zone de saisie pour ne pas l’envoyer deux fois.",
       "delivery_recovered_after_reload": "Un message envoyé avant le rechargement de la page n’a jamais été confirmé, son texte est donc de retour dans la zone de saisie.",
+      "delivery_no_record_resend": "Attends avant de le renvoyer : le chat n’a pas encore de trace de ce message, et le renvoyer pourrait l’envoyer deux fois.",
       "delivery_recovered_delivered": "Un message envoyé avant le rechargement de la page a finalement été livré. Vide la zone de saisie pour ne pas l’envoyer deux fois.",
       "delivery_remove": "Retirer le message, garder le texte",
       "delivery_unconfirmed_resend": "Livraison non confirmée — le renvoyer pourrait l’envoyer deux fois.",
