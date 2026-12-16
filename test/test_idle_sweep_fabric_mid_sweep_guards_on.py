@@ -179,3 +179,44 @@ async def test_a_pending_injection_is_named_before_the_subagent_probe_runs(axis,
     assert any("has a completion injection in flight - left running" in m for m in caplog.messages)
     assert not any("still has sub-agent work" in m for m in caplog.messages)
     await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_an_idle_session_replaced_during_the_probe_keeps_the_slot_claim() -> None:
+    """Only the orphan path discards the claim of a key that changed hands: an idle
+    candidate's key still has its slot, so the claim describes that slot."""
+    mgr, _ = await _swept_session("idle")
+    claims = mgr._cleanup_boundary().state.slot_owned_keys
+    claims.add(KEY)
+
+    async def replace_the_session(key):
+        await asyncio.sleep(0)
+        mgr._sessions.pop(key)
+        await mgr.get_or_create(key)
+        mgr.release(key)
+        return False
+
+    mgr._has_attached_subagents = replace_the_session  # type: ignore[method-assign]
+
+    await mgr._expire_idle(1)
+
+    mgr.reset.assert_not_awaited()
+    assert KEY in claims, "an idle sweep discarded a slot claim it never released"
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_an_idle_session_whose_reset_declines_gets_no_slot_claim() -> None:
+    """The put-back is for the orphan path, which released the claim. An idle reset
+    that declines must not CREATE one: that would put a cron fire on the orphan axis."""
+    mgr, _ = await _swept_session("idle")
+    mgr.reset = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    claims = mgr._cleanup_boundary().state.slot_owned_keys
+    assert KEY not in claims
+
+    await mgr._expire_idle(1)
+
+    mgr.reset.assert_awaited_once()
+    assert KEY in mgr._sessions
+    assert KEY not in claims, "a declined idle reset created a slot claim"
+    await mgr.close_all()
