@@ -140,6 +140,10 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # secret, and the exchange answers an access token.
         ("POST", "/v1/crew/owner/grants"),
         ("POST", "/v1/crew/token"),
+        # The embed page (crew_api_embed): sign-in answers a one-time code and the
+        # session exchange answers the embed credential.
+        ("POST", "/embed/sign-in"),
+        ("POST", "/embed/session"),
         # The remote terminal: both routes start an unsandboxed shell on the
         # remote host, and a shell can run the remote's own token mint as a
         # verified local process, which hands back an owner credential that

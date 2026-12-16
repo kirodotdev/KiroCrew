@@ -26,6 +26,7 @@ from e2e.crew_api_contract_spec import (
     ANONYMOUS,
     APP,
     APP_WITH_BOTS,
+    EMBED,
     INVALID,
     JSON,
     NO_BODY,
@@ -48,6 +49,8 @@ REDIRECT = "http://127.0.0.1:1/callback"  # never opened: the code is read off t
 _FORM = "application/x-www-form-urlencoded"
 #: The fake backend asks for approval of its tool call and waits for the answer.
 _GATED_INPUT = "[[GATED]] a tool call that waits for the owner"
+#: The header the embed page sends its credential in (``crew_api_embed``).
+_EMBED_HEADER = "X-Crew-Embed-Credential"
 
 
 @dataclass(frozen=True)
@@ -76,6 +79,8 @@ class Gateway:
         self._handle = handle
         # The approval a case raised and the turn that waits on it, until settled.
         self._waiting: tuple[str, threading.Thread] | None = None
+        # What the ``embed`` caller sends: the credential the last sign-in gave.
+        self.embed_credential = ""
 
     def diagnostics(self) -> str:
         return str(self._handle.diagnostics())
@@ -541,6 +546,59 @@ class Gateway:
         self._waiting = (approval_id, turn)
         return approval_id
 
+    def app_pending_approval(self) -> str:
+        """The id of a tool approval that waits on a turn the app with Bots runs in a
+        conversation of its own. :meth:`settle` ends it, as it ends the owner's."""
+        self.settle()
+        known = self._waiting_ids()
+        headers = {"Authorization": f"Bearer {self._app_with_bots}", "Content-Type": JSON}
+        body = json.dumps({"model": self.granted_bot, "input": _GATED_INPUT}).encode()
+
+        def run() -> None:
+            try:
+                self._http("POST", "/v1/responses", headers=headers, body=body)
+            except OSError:
+                pass
+
+        turn = threading.Thread(target=run, name="crew-api-contract-app-gated-turn", daemon=True)
+        turn.start()
+        raised = wait_until(lambda: self._waiting_ids() - known, describe=self.diagnostics)
+        assert len(raised) == 1, f"one turn raised {sorted(raised)}\n{self.diagnostics()}"
+        approval_id = raised.pop()
+        self._waiting = (approval_id, turn)
+        return approval_id
+
+    def sign_in_frame(self, approval_id: str) -> str:
+        """The embed credential the embed page holds once the owner signs it in for the
+        conversation of *approval_id*, as the sign-in window and the page do it. Kept
+        as the credential the ``embed`` caller sends."""
+        given = self._must(
+            self.owner_as_dashboard("POST", "/embed/sign-in", {"approval": approval_id}),
+            200,
+            "POST /embed/sign-in",
+        )
+        traded = self._must(
+            self._http(
+                "POST",
+                "/embed/session",
+                headers={"Origin": self.origin, "Content-Type": JSON},
+                body=json.dumps({"code": json.loads(given.body)["code"]}).encode(),
+            ),
+            200,
+            "POST /embed/session",
+        )
+        self.embed_credential = str(json.loads(traded.body)["credential"])
+        return self.embed_credential
+
+    def answered_by(self, approval_id: str) -> dict[str, Any]:
+        """``decided_by`` of an approval, as the Owner route reads it."""
+        read = self._must(
+            self._owner_call("GET", f"/v1/crew/owner/approvals/{approval_id}"),
+            200,
+            "GET /v1/crew/owner/approvals/{approval_id}",
+        )
+        return dict(json.loads(read.body)["decided_by"] or {})
+
     def decided_approval(self) -> str:
         """The id of a tool approval the owner has allowed, its turn ended."""
         approval_id = self.pending_approval()
@@ -672,8 +730,11 @@ class Gateway:
             path += "?" + urllib.parse.urlencode(query)
         request_id = "req_" + uuid.uuid4().hex
         headers = {REQUEST_ID: request_id}
-        credential = self._credential(case.caller)
-        if credential is not None:
+        if case.caller == EMBED:
+            # The embed page's own request: its credential, from the gateway's origin.
+            headers[_EMBED_HEADER] = self.embed_credential
+            headers["Origin"] = self.origin
+        elif (credential := self._credential(case.caller)) is not None:
             headers["Authorization"] = f"Bearer {credential}"
         body = None
         if case.multipart is not None:

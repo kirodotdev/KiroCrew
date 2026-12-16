@@ -264,6 +264,14 @@ GET /api/workflows/kas/state
 GET /api/workflows/runs/{run_id}/update-definition
 GET /app-frame/{name}/{point}/{point_id}/{frame_id}/{token}
 GET /artifact-app/{slug}/{token}/{path}
+GET /embed
+GET /embed/approval
+GET /embed/confirm
+GET /embed/confirm.js
+GET /embed/embed.css
+GET /embed/embed.js
+GET /embed/sign-in
+GET /embed/sign-in.js
 GET /go/{kind}/{target}
 GET /instance-doc/{tail}
 GET /oauth/authorize
@@ -604,6 +612,7 @@ POST /oauth/token
 POST /v1/chat/completions
 POST /v1/conversations
 POST /v1/conversations/{conversation_id}
+POST /v1/crew/approvals/{approval_id}/decision
 POST /v1/crew/artifacts
 POST /v1/crew/artifacts/{artifact_id}/comments
 POST /v1/crew/bots/{bot_id}/wake

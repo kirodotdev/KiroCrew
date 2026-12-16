@@ -12,6 +12,13 @@ class DecidedBy(BaseModel):
     kind: str | None = None
 
 
+class ApprovalDecisionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    decision: Literal["allow", "deny"]
+
+
 class Bot(BaseModel):
     """
     Roster and status, these fields only. It is the cut-down view apps get of the Owner tier's BotRosterRow (GET /v1/crew/owner/bots): only id, name, description, avatar, status and has_goal, and only the grant's Bot range. Private chat (including the last line), briefing, rules, conversations and private memory are never here, and no Public operation returns them.

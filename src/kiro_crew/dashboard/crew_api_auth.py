@@ -177,6 +177,11 @@ APP_SERVED_ROUTES: Final = frozenset(
 #: (``crew_api_entry_grants``).
 SECRET_EXCHANGE_ROUTES: Final = frozenset({("POST", ENTRY_TOKEN_PATH)})
 
+#: The routes that take only the embed credential (``crew_api_embed_decision``). An app
+#: credential is refused there by its row (``approval_requires_first_party``), and every
+#: other bearer by the handler.
+EMBED_ROUTES: Final = frozenset({("POST", "/v1/crew/approvals/{approval_id}/decision")})
+
 #: The :data:`APP_SERVED_ROUTES` a paused grant's credential still reaches: the app's
 #: own grant, so it can tell the user why it stopped. Every other route answers it
 #: ``403 grant_paused``.

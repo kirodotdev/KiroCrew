@@ -279,6 +279,47 @@ async def get_approval(
     return result
 
 
+async def decide_approval(
+    t: AsyncTransport,
+    approval_id: str,
+    body: m.ApprovalDecisionRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.Approval:
+    """Answer an approval (embed credential only)
+
+    Public, embed credential only: accepts only the embed credential, and only for the connector conversation it is bound to. A delegated credential gets 403 approval_requires_first_party. Spends no quota and returns no quota headers. The first answer wins; later ones get 409 approval_already_resolved. The owner answers (including allow_always) through the Owner approval endpoint. Proposed amendment, 2026-12-16: the owner's or a teammate's session and an internal caller get 403 approval_requires_first_party too; an approval of another conversation is 404 not_found, as one nobody raised is; a grant that no longer works is 401 token_revoked; an allow on an approval whose arguments were cut (arguments.truncated in the Owner read) is 403 approval_requires_dashboard, and deny still works. The gateway takes the credential only in the X-Crew-Embed-Credential header, only from a page on its own origin, on the same machine, and records the answer as the owner's with via embed. It sets no cookie: a cookie of a loopback host is sent to every port of that host, so an app's own server on this machine would receive it.
+    """
+    result: m.Approval = await t.call(
+        "POST",
+        "/v1/crew/approvals/{approval_id}/decision",
+        path_params={"approval_id": approval_id},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["header:X-Crew-Embed-Credential"],
+        ok={200: m.Approval},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def list_artifacts(
     t: AsyncTransport,
     *,
