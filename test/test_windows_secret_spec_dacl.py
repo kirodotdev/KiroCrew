@@ -4,7 +4,7 @@ An agent spec and the global ``mcp.json`` hold the vault's secrets
 (``mcpServers.*.env``, remote ``headers``, ``oauth.clientSecret``). On POSIX
 both writers leave them ``0o600``; on Windows ``fchmod_safe`` does nothing, so
 without an explicit lockdown each file takes its folder's inherited ACL, which
-under a relocated ``KIRO_HOME`` can grant ``Authenticated Users`` read (#52288).
+under a relocated ``KIRO_HOME`` can grant ``Authenticated Users`` read.
 
 The DACL call is recorded rather than run, so this holds on every host; the
 POSIX tests pin that the mode handling there is unchanged.
