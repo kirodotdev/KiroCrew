@@ -8662,10 +8662,8 @@
     "workerGuidance": {
       "chip": "Guía para workers · {{n}}",
       "title": "Archivos de guía para workers",
-      "intro_access": "Los archivos solo añaden notas; no pueden dar a un worker nuevas herramientas ni accesos.",
+      "intro_access": "Los archivos solo añaden notas, nunca herramientas ni acceso.",
       "load_failed": "No se pudieron cargar los archivos de guía.",
-      "no_files": "Aún no hay archivos de guía. Añade uno en {{global}} o {{project}} del espacio de trabajo.",
-      "layer_global": "global",
       "ignored": "Ajustes ignorados: {{keys}}",
       "error_unreadable": "Comprueba que el archivo existe, que es un archivo real y no un enlace, que pesa menos de 32 KB y que está guardado en UTF-8.",
       "error_no_name": "Añade al front matter del archivo una línea `name:` con el nombre del archivo ({{stem}}).",
@@ -8689,8 +8687,10 @@
       "omitted": "Hay {{n}} archivos más sin listar. El conductor aún puede usarlos por su nombre.",
       "how_picks": "En cada turno, el conductor lee los nombres y descripciones de abajo. Para cada tarea elige el archivo cuya descripción encaja con el trabajo, o ninguno si nada encaja.",
       "board_label": "Cada tarea del tablero muestra una etiqueta con la guía con la que se ejecutó.",
-      "layer_workspace": "espacio de trabajo",
-      "hides_global": "Oculta el archivo global con el mismo nombre."
+      "hides_global": "Oculta el archivo global con el mismo nombre.",
+      "how_picks_toggle": "Cómo elige el conductor",
+      "files_global_scope": "Se ofrece a cada chat con conductor.",
+      "files_project_scope": "Se ofrece a los chats con conductor de este workspace."
     },
     "uninstalledBuiltinSkillsList": {
       "title": "Habilidades integradas eliminadas",

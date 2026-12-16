@@ -8340,10 +8340,8 @@
     "workerGuidance": {
       "chip": "워커 가이드 · {{n}}",
       "title": "워커 가이드 파일",
-      "intro_access": "파일은 메모만 더할 뿐, 워커에게 새 도구나 접근 권한을 줄 수 없습니다.",
+      "intro_access": "파일은 메모만 더할 뿐, 도구나 접근 권한은 주지 않습니다.",
       "load_failed": "가이드 파일을 불러올 수 없습니다.",
-      "no_files": "아직 가이드 파일이 없습니다. {{global}} 또는 작업 공간의 {{project}} 에 추가하세요.",
-      "layer_global": "전역",
       "ignored": "무시된 설정: {{keys}}",
       "error_unreadable": "파일이 존재하는지, 링크가 아닌 실제 파일인지, 32 KB 미만인지, UTF-8로 저장되었는지 확인하세요.",
       "error_no_name": "파일의 front matter에 파일 이름({{stem}})을 값으로 하는 `name:` 줄을 추가하세요.",
@@ -8367,8 +8365,10 @@
       "omitted": "{{n}}개 파일이 더 있지만 목록에 없습니다. conductor 는 이름으로 쓸 수 있습니다.",
       "how_picks": "conductor는 매 턴 아래 이름과 설명을 읽습니다. 작업마다 설명이 그 일에 맞는 파일을 하나 고르고, 맞는 것이 없으면 고르지 않습니다.",
       "board_label": "보드의 각 작업에는 사용한 가이드를 보여 주는 라벨이 붙습니다.",
-      "layer_workspace": "작업 공간",
-      "hides_global": "같은 이름의 전역 파일을 가립니다."
+      "hides_global": "같은 이름의 전역 파일을 가립니다.",
+      "how_picks_toggle": "conductor가 고르는 방법",
+      "files_global_scope": "conductor를 쓰는 모든 채팅에 제공됩니다.",
+      "files_project_scope": "이 워크스페이스에서 conductor를 쓰는 채팅에 제공됩니다."
     },
     "uninstalledBuiltinSkillsList": {
       "title": "삭제한 기본 제공 스킬",

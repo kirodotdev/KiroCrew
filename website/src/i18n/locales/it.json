@@ -8662,10 +8662,8 @@
     "workerGuidance": {
       "chip": "Indicazioni per i worker · {{n}}",
       "title": "File di indicazioni per i worker",
-      "intro_access": "I file aggiungono solo note; non possono dare a un worker nuovi strumenti o accessi.",
+      "intro_access": "I file aggiungono solo note, mai strumenti o accessi.",
       "load_failed": "Impossibile caricare i file di indicazioni.",
-      "no_files": "Ancora nessun file di indicazioni. Aggiungine uno in {{global}} o {{project}} del workspace.",
-      "layer_global": "globale",
       "ignored": "Impostazioni ignorate: {{keys}}",
       "error_unreadable": "Controlla che il file esista, sia un file vero e non un link, pesi meno di 32 KB e sia salvato in UTF-8.",
       "error_no_name": "Aggiungi al front matter del file una riga `name:` con il nome del file ({{stem}}).",
@@ -8689,8 +8687,10 @@
       "omitted": "Altri {{n}} file non sono elencati. Il conductor può comunque usarli per nome.",
       "how_picks": "A ogni turno il conductor legge i nomi e le descrizioni qui sotto. Per ogni attività sceglie il file la cui descrizione si adatta al lavoro, o nessuno se niente si adatta.",
       "board_label": "Ogni attività sulla bacheca mostra un'etichetta con le indicazioni usate.",
-      "layer_workspace": "workspace",
-      "hides_global": "Nasconde il file globale con lo stesso nome."
+      "hides_global": "Nasconde il file globale con lo stesso nome.",
+      "how_picks_toggle": "Come sceglie il conductor",
+      "files_global_scope": "Offerto a ogni chat con conductor.",
+      "files_project_scope": "Offerto alle chat con conductor di questo workspace."
     },
     "uninstalledBuiltinSkillsList": {
       "title": "Skill integrate eliminate",

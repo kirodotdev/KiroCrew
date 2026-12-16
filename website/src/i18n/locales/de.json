@@ -8501,10 +8501,8 @@
     "workerGuidance": {
       "chip": "Worker-Anleitungen · {{n}}",
       "title": "Dateien mit Worker-Anleitungen",
-      "intro_access": "Dateien fügen nur Notizen hinzu; sie können einem Worker keine neuen Tools oder Zugriffe geben.",
+      "intro_access": "Dateien fügen nur Notizen hinzu, nie Tools oder Zugriffe.",
       "load_failed": "Die Anleitungsdateien konnten nicht geladen werden.",
-      "no_files": "Noch keine Anleitungsdateien. Leg eine unter {{global}} oder {{project}} im Workspace an.",
-      "layer_global": "global",
       "ignored": "Ignorierte Einstellungen: {{keys}}",
       "error_unreadable": "Prüfe, ob die Datei existiert, eine echte Datei und kein Link ist, kleiner als 32 KB ist und als UTF-8 gespeichert ist.",
       "error_no_name": "Füge im Frontmatter der Datei eine Zeile `name:` mit dem Dateinamen ({{stem}}) hinzu.",
@@ -8528,8 +8526,10 @@
       "omitted": "{{n}} weitere Dateien sind nicht aufgeführt. Der Conductor kann sie trotzdem über ihren Namen nutzen.",
       "how_picks": "In jedem Durchlauf liest der Conductor die Namen und Beschreibungen unten. Für jede Aufgabe wählt er die Datei, deren Beschreibung zur Arbeit passt, oder keine, wenn nichts passt.",
       "board_label": "Jede Aufgabe auf dem Board zeigt ein Label mit der Anleitung, mit der sie lief.",
-      "layer_workspace": "Workspace",
-      "hides_global": "Verdeckt die globale Datei mit demselben Namen."
+      "hides_global": "Verdeckt die globale Datei mit demselben Namen.",
+      "how_picks_toggle": "So wählt der Conductor",
+      "files_global_scope": "Wird jedem Conductor-Chat angeboten.",
+      "files_project_scope": "Wird Conductor-Chats in diesem Workspace angeboten."
     },
     "uninstalledBuiltinSkillsList": {
       "title": "Gelöschte integrierte Skills",

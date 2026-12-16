@@ -8340,10 +8340,8 @@
     "workerGuidance": {
       "chip": "ワーカーガイダンス · {{n}}",
       "title": "ワーカーガイダンスのファイル",
-      "intro_access": "ファイルはメモを足すだけで、ワーカーに新しいツールやアクセスを与えることはできません。",
+      "intro_access": "ファイルはメモを足すだけで、ツールやアクセスは与えません。",
       "load_failed": "ガイダンスファイルを読み込めませんでした。",
-      "no_files": "ガイダンスファイルはまだありません。{{global}} またはワークスペースの {{project}} に追加してください。",
-      "layer_global": "グローバル",
       "ignored": "無視された設定: {{keys}}",
       "error_unreadable": "ファイルが存在し、リンクではない実際のファイルで、32 KB 未満、UTF-8 で保存されていることを確認してください。",
       "error_no_name": "ファイルのフロントマターに、ファイル名（{{stem}}）を値とする `name:` 行を追加してください。",
@@ -8367,8 +8365,10 @@
       "omitted": "ほかに {{n}} 個のファイルは一覧にありません。conductor は名前で使えます。",
       "how_picks": "conductor は毎ターン、下の名前と説明を読みます。タスクごとに、説明が作業に合うファイルを 1 つ選びます。合うものがなければ選びません。",
       "board_label": "ボードの各タスクには、使ったガイダンスのラベルが付きます。",
-      "layer_workspace": "ワークスペース",
-      "hides_global": "同じ名前のグローバルファイルを隠します。"
+      "hides_global": "同じ名前のグローバルファイルを隠します。",
+      "how_picks_toggle": "conductor の選び方",
+      "files_global_scope": "conductor を使うすべてのチャットに提示されます。",
+      "files_project_scope": "このワークスペースで conductor を使うチャットに提示されます。"
     },
     "uninstalledBuiltinSkillsList": {
       "title": "削除した組み込みスキル",

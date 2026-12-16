@@ -8488,11 +8488,9 @@
       "error_no_name": "Dosyanın ön bilgi bölümüne, dosya adına ({{stem}}) ayarlanmış bir `name:` satırı ekleyin.",
       "error_unreadable": "Dosyanın var olduğunu, bağlantı değil gerçek bir dosya olduğunu, boyutunun 32 KB altında olduğunu ve UTF-8 olarak kaydedildiğini denetleyin.",
       "ignored": "Yok sayılan ayarlar: {{keys}}",
-      "intro_access": "Dosyalar yalnızca not ekler; bir çalışana yeni araçlar veya erişim veremez.",
+      "intro_access": "Dosyalar yalnızca not ekler, asla araç veya erişim vermez.",
       "item_chip_hint": "{{path}} dosyasından çalışan yönergeleri",
-      "layer_global": "genel",
       "load_failed": "Yönerge dosyaları yüklenemedi.",
-      "no_files": "Henüz yönerge dosyası yok. {{global}} altına veya çalışma alanının {{project}} klasörüne bir tane ekleyin.",
       "omitted": "{{n}} dosya daha listelenmiyor. Şef bunlardan birini yine de adıyla kullanabilir.",
       "rules_label": "Şef kuralları",
       "rules_global": "Genel",
@@ -8509,8 +8507,10 @@
       "title": "Çalışan yönerge dosyaları",
       "how_picks": "Şef her turda aşağıdaki adları ve açıklamaları okur. Her görev için açıklaması işe uyan dosyayı seçer, hiçbiri uymazsa hiçbirini seçmez.",
       "board_label": "Panodaki her görev, hangi yönergeyle çalıştığını gösteren bir etiket taşır.",
-      "layer_workspace": "çalışma alanı",
-      "hides_global": "Aynı adlı genel dosyayı gizler."
+      "hides_global": "Aynı adlı genel dosyayı gizler.",
+      "how_picks_toggle": "Conductor nasıl seçer",
+      "files_global_scope": "Her conductor sohbetine sunulur.",
+      "files_project_scope": "Bu çalışma alanındaki conductor sohbetlerine sunulur."
     },
     "uninstalledBuiltinSkillsList": {
       "title": "Silinen yerleşik beceriler",
