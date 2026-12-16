@@ -1069,7 +1069,6 @@ def _agent_section_fields(agent_data: dict, document: object = None) -> AgentCon
         adaptive_floor=section.read("adaptive_floor", _safe_int, 1, 64),
         adaptive_initial=section.read("adaptive_initial", _safe_int, 1, 64),
         adaptive_slow_start=section.read("adaptive_slow_start", _safe_bool),
-        learned_throttle_cap=section.read("learned_throttle_cap", _safe_bool),
         controller_sample_secs=section.read("controller_sample_secs", _safe_int, 1, 300),
         # Dependency coordinator (taskq/dependency.py coordinator_from_config).
         dependency_max_attempts=section.read("dependency_max_attempts", _safe_int, 1, 1000),

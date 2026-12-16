@@ -113,12 +113,12 @@ def test_off_the_learned_cap_is_off_whatever_is_stored(tmp_path, monkeypatch):
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.learned_throttle_cap import enabled_now
 
-    _store(tmp_path, {"agent": {"learned_throttle_cap": True}})
+    _store(tmp_path, {"agent": {}})
     assert enabled_now() is False
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
-def test_on_the_learned_cap_follows_its_setting():
+def test_on_the_learned_cap_is_on():
     from kiro_crew.learned_throttle_cap import enabled_now
 
     assert enabled_now() is True

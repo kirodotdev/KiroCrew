@@ -493,7 +493,6 @@ def _collect_extra_section_keys(data: dict, cfg: object) -> dict:
 #: The keys only the runtime fabric reads, per section: main never wrote them.
 _FABRIC_FIELDS: tuple[tuple[str, str], ...] = (
     ("agent", "chat_runtime_sharing_isolate_people"),
-    ("agent", "learned_throttle_cap"),
     ("agent", "workflow_default_width"),
     ("dashboard", "session_create_rate"),
     ("memory", "consolidate_dispatched_workers"),

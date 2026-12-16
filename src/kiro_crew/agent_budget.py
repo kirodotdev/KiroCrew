@@ -736,7 +736,7 @@ class AgentBudget:
         return self.enabled and self._cap_on()
 
     def _cap_on(self) -> bool:
-        """``agent.learned_throttle_cap`` on a covered harness, re-read once a second:
+        """The learned cap on (runtime fabric on, covered harness), re-read once a second:
         the line asks it for every waiter it walks."""
         now = self._clock()
         if now - self._cap_on_at >= 1.0:
@@ -920,7 +920,7 @@ class AgentBudget:
         next model request as soon as the call's result is in. *restart*: the model
         just ran or may run next (a call dispatched, or one ended with others still
         open), so the parkable time starts again. Tracked while
-        ``agent.learned_throttle_cap`` is on, cap learned or not; a person's and a
+        the learned cap is on, cap learned or not; a person's and a
         conductor's turns are no agent turns and are never touched. A parkable report naming a key that holds no
         slot is counted (``learned_cap_state()["park_unknown_keys"]``) and changes
         nothing.
