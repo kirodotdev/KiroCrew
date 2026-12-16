@@ -948,7 +948,9 @@ class _VirtualSession:
                 continue
             if task is self.serve_task and loop is not None:
                 # serve reads the refusals _end_writer writes, then ends at their EOF.
-                timer = self.serve_timer = loop.call_later(_SERVE_END_SECS, task.cancel)
+                timer = self.serve_timer = loop.call_later(
+                    _SERVE_END_SECS, _end_serve, task, writer
+                )
                 task.add_done_callback(lambda _: timer.cancel())
             else:
                 task.cancel()
@@ -969,6 +971,16 @@ class _VirtualSession:
                 _write_line(writer, refusal)
         with contextlib.suppress(Exception):
             writer.close()
+
+
+def _end_serve(serve: asyncio.Task[Any], writer: asyncio.StreamWriter) -> None:
+    """The close's bound passed with serve still running: end it, and drop the socket.
+
+    A serve that stopped reading leaves bytes *writer*'s close waits to flush for ever,
+    and every drain waiting on that writer with them; the abort wakes each one.
+    """
+    serve.cancel()
+    writer.transport.abort()
 
 
 def _write_line(writer: asyncio.StreamWriter, frame: dict[str, Any]) -> None:

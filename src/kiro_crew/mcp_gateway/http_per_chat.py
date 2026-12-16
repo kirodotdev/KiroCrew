@@ -294,7 +294,7 @@ class PerChatCopy:
                 return
             now = reply["result"] if "result" in reply else None
             if ("result" in reply or _is_unsupported(reply)) and now != given:
-                self.broadcast({"jsonrpc": "2.0", "method": _LIST_CHANGED[method]})
+                await self.broadcast({"jsonrpc": "2.0", "method": _LIST_CHANGED[method]})
 
     async def _note_list(self, method: str, params: Any, reply: dict[str, Any]) -> None:
         """Record the copy's answer to a list request in the record other chats read.
@@ -326,9 +326,9 @@ class PerChatCopy:
                     await self._refuse(virtual, msg)
                     continue
                 self._owner_of[json.dumps(msg["id"], sort_keys=True)] = owner
-                owner.push(msg)
+                await _deliver(owner, msg)
                 continue
-            self.broadcast(msg)
+            await self.broadcast(msg)
 
     def _owner_for(self, msg: dict[str, Any], virtual: Any) -> Optional["PerChatSession"]:
         """The session a server request belongs to, or ``None`` when that cannot be told.
@@ -367,9 +367,9 @@ class PerChatCopy:
         except (ConnectionError, OSError):
             logger.debug("http_per_chat: %r closed before the refusal", self.server)
 
-    def broadcast(self, msg: dict[str, Any]) -> None:
+    async def broadcast(self, msg: dict[str, Any]) -> None:
         for session in list(self.sessions.values()):
-            session.push(msg)
+            await _deliver(session, msg)
 
     def _next_id(self) -> str:
         self._ids += 1
@@ -533,16 +533,17 @@ class PerChatSession:
         #: The grant's caller (``http_front._per_chat_session``): this session's calls
         #: are audited as sent by it, though forwarded as the copy's caller.
         self.caller: Any = None
-        #: Refusals of evicted server requests in flight (:meth:`push`), held until done.
+        #: Refusals of the server requests queued at :meth:`close`, held until done.
         self._refusals: set[asyncio.Future[None]] = set()
         copy.sessions[self.session_id] = self
 
-    def push(self, msg: dict[str, Any]) -> None:
+    def push(self, msg: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """Queue *msg*; the server request a full queue dropped for it, for the caller to refuse."""
         if self.closed:
-            return
-        if self.events.full():
-            self._refuse_dropped(self.events.get_nowait(), "the client's event queue was full")
+            return None
+        dropped = self.events.get_nowait() if self.events.full() else None
         self.events.put_nowait(msg)
+        return dropped if dropped is not None and "method" in dropped and "id" in dropped else None
 
     def _refuse_dropped(self, dropped: dict[str, Any], why: str) -> None:
         """Answer *dropped* when it is a server request, which this session's client never saw."""
@@ -648,6 +649,17 @@ class PerChatSession:
         self.copy.orphaned.update(self.outstanding)
         self.copy.sessions.pop(self.session_id, None)
         self._on_close(self.session_id)
+
+
+async def _deliver(session: PerChatSession, msg: dict[str, Any]) -> None:
+    """Queue *msg* on *session*, then answer the server request it pushed out, if any.
+
+    Awaited by the copy's relay, never left to a task: one refusal is in flight per
+    copy, and a daemon end that stops reading stops the relay, then the copy's pump.
+    """
+    evicted = session.push(msg)
+    if evicted is not None:
+        await session._refuse_evicted(evicted, "the client's event queue was full")
 
 
 def stop_idle_copies(now: Optional[float] = None) -> int:

@@ -764,7 +764,7 @@ async def test_a_per_chat_rebuild_never_takes_another_grants_entry_in_the_copy(m
         assert await http_front._rejoin(request, b, "browser", OLD) is None
         assert mine.copy.sessions == {OLD: mine} and b.sessions == {}
         # The copy's broadcasts and its server requests still reach A's session.
-        mine.copy.broadcast({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        await mine.copy.broadcast({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
         assert mine.events.qsize() == 1
         ask = {"jsonrpc": "2.0", "id": "s1", "method": "elicitation/create"}
         assert mine.copy._owner_for(ask, None) is mine
