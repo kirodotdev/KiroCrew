@@ -1387,8 +1387,8 @@ def _approved_grants_after_update(
 
     An entry the new manifest adds, that the replaced one did not declare and that
     ``update_held_grants.held_on_update`` does not hold, is approved with the update:
-    it gives the app nothing it could not already reach (an added ``api`` entry is
-    always held). Only an added entry:
+    it gives the app nothing it could not already reach (an added ``api`` entry, and
+    an added ``events`` entry beyond the app's own, are always held). Only an added entry:
     one the replaced manifest declared and the owner never approved keeps waiting, as
     does every entry when the replaced manifest cannot be read, and an agent tool the
     owner turned off (or whose revoked list cannot be read) stays off.

@@ -14,9 +14,9 @@ the declaration, the grant and the ownership half; ``workflows_sdk`` is the call
   every platform. Anything but a list, an invalid id and a repeat declare nothing, so a
   malformed value grants less.
 * **Each id is an entry of the ``workflows`` grant family**, registered explicit-only in
-  ``point_grants``: an install approves the declared ids, an update that adds one holds
-  it until the owner approves it on the app's page, and a set stored before this host
-  knew the key approves none.
+  ``point_grants``: an install approves the declared ids, and so does an update that
+  adds one (``apps.update_held_grants``); a set stored before this host knew the key
+  approves none.
 * **A run is the app's when its execution context says so.** The seam starts every run
   with ``ExecutionContext.app`` set to the name the gateway gave the app's context; the
   gateway keeps that context on the run's handle and in its durable record, and the

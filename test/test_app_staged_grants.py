@@ -117,7 +117,9 @@ def test_update_adding_a_held_api_entry_stays_enabled_on_old_grants(tmp_path, ap
     _installed_v1(tmp_path)
 
     result = update_app(
-        _source(tmp_path, "v2", "2.0.0", api=[OLD_API, NEW_API], events=["slots:own", "log"])
+        _source(
+            tmp_path, "v2", "2.0.0", api=[OLD_API, NEW_API], events=["slots:own", "notification"]
+        )
     )
 
     assert result.ok, result.error
@@ -125,10 +127,13 @@ def test_update_adding_a_held_api_entry_stays_enabled_on_old_grants(tmp_path, ap
     info = get_app(APP)
     assert info["enabled"] is True
     assert info["version"] == "2.0.0"
-    assert info["approvedGrants"] == {"api": [OLD_API], "events": ["slots:own", "log"]}
+    assert info["approvedGrants"] == {"api": [OLD_API], "events": ["slots:own", "notification"]}
     assert _allowlist() == (OLD_API,)
-    assert _events() == (True, ws_event_scope.build_allowed_event_set(["slots:own", "log"]))
-    assert approved_manifest_permissions(info)["events"] == ["slots:own", "log"]
+    assert _events() == (
+        True,
+        ws_event_scope.build_allowed_event_set(["slots:own", "notification"]),
+    )
+    assert approved_manifest_permissions(info)["events"] == ["slots:own", "notification"]
     assert approved_manifest_permissions(info)["api"] == [OLD_API]
 
 
@@ -380,19 +385,19 @@ def test_self_registration_adding_a_held_api_entry_is_held_back(app_home):
     assert register_external_app(name, "1.0.0", "Keypad", manifest_data=_manifest([], ["log"])).ok
     assert get_app(name)["approvedGrants"] == {"api": [], "events": ["log"]}
     result = register_external_app(
-        name, "1.1.0", "Keypad", manifest_data=_manifest([NEW_API], ["log", "slots:all"])
+        name, "1.1.0", "Keypad", manifest_data=_manifest([NEW_API], ["log", "notification"])
     )
 
     assert result.ok, result.error
     info = get_app(name)
     assert info["enabled"] is True
-    assert info["approvedGrants"] == {"api": [], "events": ["log", "slots:all"]}
+    assert info["approvedGrants"] == {"api": [], "events": ["log", "notification"]}
     assert ws_event_scope._read_declared_events(name) == (
         True,
-        ws_event_scope.build_allowed_event_set(["log", "slots:all"]),
+        ws_event_scope.build_allowed_event_set(["log", "notification"]),
     )
     assert enable_app(name, grants_consent={"api": [NEW_API], "events": []}).ok
-    assert get_app(name)["approvedGrants"] == {"api": [NEW_API], "events": ["log", "slots:all"]}
+    assert get_app(name)["approvedGrants"] == {"api": [NEW_API], "events": ["log", "notification"]}
 
 
 def test_detail_read_does_not_write_back_over_an_approval(tmp_path, app_home, monkeypatch):

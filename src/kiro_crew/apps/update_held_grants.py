@@ -28,7 +28,8 @@ from typing import Final
 #: The families whose new entries an update approves at once. Each gives the app
 #: nothing beyond its own page, its own sessions or its own tools:
 #:
-#: - ``events``: dashboard WebSocket events the page could already read.
+#: - ``events``: only the app's own events (:data:`OWN_EVENT_SCOPES`); every other
+#:   entry stays held.
 #: - ``linkPreviewHosts`` / ``linkPreviewTextPatterns`` / ``linkPreviewFullUrl``,
 #:   ``linkOpenHosts`` / ``linkOpenFullUrl``, ``messageActions``, ``composerActions``,
 #:   ``selectionActions``: chat text the page is shown or offered.
@@ -66,19 +67,40 @@ ROUTINE_FAMILIES: Final[frozenset[str]] = frozenset(
 )
 
 
+#: The family whose broad entries are held while its own-scope ones stay routine.
+EVENTS_FAMILY: Final = "events"
+
+
+#: The ``permissions.events`` entries that reach only the app's own events
+#: (``dashboard.ws_event_scope``): its own slots, its own slots' subagents and its own
+#: notifications (``notification`` also carries the gateway's Do Not Disturb state,
+#: ``notification_dnd``: ``{until, manual}``, no note content). Every other entry (``*``, ``log`` and ``log:all``, the ``slots:``,
+#: ``subagent:`` and ``notification:`` scopes, and every install-wide event name such as
+#: ``sessions``, ``panels`` or ``yolo``) reaches past the app and is held on update.
+OWN_EVENT_SCOPES: Final[frozenset[str]] = frozenset({"slots:own", "subagent", "notification"})
+
+
+def _broad_event_scope(entry: str) -> bool:
+    """Whether a ``permissions.events`` *entry* reaches past the app's own events."""
+    return entry.strip() not in OWN_EVENT_SCOPES
+
+
 def held_on_update(family: str, entry: str) -> bool:
     """Whether an update that adds *entry* to *family* holds it for the owner.
 
     Every added ``api`` entry is held: an app token is deny-by-default, and some host
     gates read a narrower entry than the token allowlist does (a core route's own
     namespace, an exact ``=<path>`` entry), so no broader approved entry stands in
-    for it.
+    for it. An added ``events`` entry is held unless it is in :data:`OWN_EVENT_SCOPES`.
     """
-    del entry  # the reading is per family
+    if family == EVENTS_FAMILY and _broad_event_scope(entry):
+        return True
     return family not in ROUTINE_FAMILIES
 
 
 __all__ = [
+    "EVENTS_FAMILY",
+    "OWN_EVENT_SCOPES",
     "ROUTINE_FAMILIES",
     "held_on_update",
 ]

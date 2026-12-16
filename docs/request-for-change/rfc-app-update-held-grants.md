@@ -45,7 +45,7 @@ An update or a re-registration approves each entry its new manifest adds, unless
 `apps/update_held_grants.held_on_update(family, entry)` holds it. A held entry
 waits for the owner on the app's page, as today.
 
-Approved by the update: `events`, the chat contribution points (`linkPreview*`,
+Approved by the update: the app's own `events` (`slots:own`, `subagent` and `notification` only; `notification` also carries the gateway's Do Not Disturb state, with no note content), the chat contribution points (`linkPreview*`,
 `linkOpen*`, `messageActions`, `composerActions`, `selectionActions`), `frameSources`,
 `browser` (the app's own slots), `browserRecipes` (only on sites the owner approved),
 `members` (the app's own bots), `reachableByUserSessions`, `workflows` and `agentTools`.
@@ -55,6 +55,7 @@ Everything else stays held:
 | What | Grant |
 |---|---|
 | Every added `api` entry | every entry the new manifest adds, even one under a broader approved entry: host gates read the narrower entry (`core_route_grants.entry_grants_route` reads only an entry at or under a core route's namespace, `app_holds_exact_entry` only `=<path>`) |
+| Every other added `events` entry | anything but `slots:own`, `subagent` and `notification`: `*`, `log`, `log:all`, the `slots:`, `subagent:` and `notification:` scopes, and install-wide event names such as `sessions`, `panels` or `yolo` (`dashboard/ws_event_scope.py`) |
 | Code outside the agent sandbox | `pods` |
 | The owner's credentials and sign-ins | `awsCli`, `githubCli`, `pullRequests`, `kiroOperations`, `slack`, `hostData`, `browserSites` (the owner's browser logins), `desktopCapabilities` (the screen), `harnessRequirements` (a run may move onto another harness and its sign-in) |
 | Approvals | `workerAutoApprove`, `unattended`, `browserRecipeWatch` (the run-by-itself yes of a watch recipe) |

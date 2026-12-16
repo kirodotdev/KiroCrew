@@ -68,14 +68,20 @@ def test_an_update_approves_an_event_and_holds_every_added_api_entry(tmp_path, a
     _installed_v1(tmp_path)
 
     result = update_app(
-        _source(tmp_path, "v2", "2.0.0", api=[OLD_API, COVERED_API], events=["slots:own", "log"])
+        _source(
+            tmp_path,
+            "v2",
+            "2.0.0",
+            api=[OLD_API, COVERED_API],
+            events=["slots:own", "notification"],
+        )
     )
 
     assert result.ok, result.error
     assert "requests new permissions" in result.message
     info = get_app(APP)
     assert info["enabled"] is True
-    assert info["approvedGrants"] == {"api": [OLD_API], "events": ["slots:own", "log"]}
+    assert info["approvedGrants"] == {"api": [OLD_API], "events": ["slots:own", "notification"]}
     token_auth._app_perms_cache.clear()
     assert token_auth._app_api_allowlist(APP) == (OLD_API,)
 
@@ -84,7 +90,7 @@ def test_an_update_that_adds_only_events_asks_nothing(tmp_path, app_home):
     _installed_v1(tmp_path)
 
     result = update_app(
-        _source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own", "log"])
+        _source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own", "notification"])
     )
 
     assert result.ok, result.error
@@ -98,9 +104,9 @@ def test_a_self_registration_approves_an_event_and_holds_an_added_api_entry(app_
         return register_external_app(APP, version, "Test App", manifest_data=manifest)
 
     assert _register([OLD_API], [], "1.0.0").ok
-    assert _register([OLD_API, COVERED_API], ["log"], "2.0.0").ok
+    assert _register([OLD_API, COVERED_API], ["notification"], "2.0.0").ok
 
-    assert get_app(APP)["approvedGrants"] == {"api": [OLD_API], "events": ["log"]}
+    assert get_app(APP)["approvedGrants"] == {"api": [OLD_API], "events": ["notification"]}
 
 
 def test_an_entry_the_replaced_version_declared_but_was_never_approved_keeps_waiting(
@@ -109,12 +115,12 @@ def test_an_entry_the_replaced_version_declared_but_was_never_approved_keeps_wai
     _installed_v1(tmp_path)
     # v2 adds an event; the owner turns it back off by storing a set without it.
     assert update_app(
-        _source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own", "log"])
+        _source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own", "notification"])
     ).ok
     manager_mod._write_approved_grants(APP, {"api": [OLD_API], "events": ["slots:own"]})
 
     assert update_app(
-        _source(tmp_path, "v3", "3.0.0", api=[OLD_API], events=["slots:own", "log"])
+        _source(tmp_path, "v3", "3.0.0", api=[OLD_API], events=["slots:own", "notification"])
     ).ok
 
     assert get_app(APP)["approvedGrants"]["events"] == ["slots:own"]
@@ -141,7 +147,7 @@ def test_an_added_api_entry_under_a_broader_approved_one_is_held(added):
 
 
 def test_an_unreadable_replaced_manifest_approves_nothing_new():
-    declared = {"api": [OLD_API, COVERED_API], "events": ["log"]}
+    declared = {"api": [OLD_API, COVERED_API], "events": ["notification"]}
     approved = _approved_grants_after_update(
         APP,
         existing_approved={"api": [OLD_API], "events": []},
@@ -214,6 +220,48 @@ def test_a_changed_watch_recipe_is_approved_but_its_watch_yes_waits_for_the_owne
 )
 def test_crews_sensitive_families_are_held(family):
     assert held_on_update(family, "anything")
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "slots:all",
+        "slots:user",
+        "slots:app:other",
+        "subagent:all",
+        "subagent:user",
+        "notification:all",
+        "notification:system",
+        "log",
+        "log:all",
+        "*",
+        # Install-wide event names reach past the app too.
+        "sessions",
+        "panels",
+        "yolo",
+        "artifacts",
+        "lessons",
+    ],
+)
+def test_an_added_broad_event_scope_is_held(scope):
+    approved = _approved_grants_after_update(
+        APP,
+        existing_approved={"api": [], "events": ["slots:own"]},
+        old_permissions={"events": ["slots:own"]},
+        new_permissions={"events": ["slots:own", scope]},
+    )
+    assert approved["events"] == ["slots:own"]
+
+
+@pytest.mark.parametrize("scope", ["slots:own", "subagent", "notification"])
+def test_an_added_own_scope_event_is_approved(scope):
+    approved = _approved_grants_after_update(
+        APP,
+        existing_approved={"api": [], "events": []},
+        old_permissions={"events": []},
+        new_permissions={"events": [scope]},
+    )
+    assert approved["events"] == [scope]
 
 
 def test_a_family_nobody_classified_is_held():

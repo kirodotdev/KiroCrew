@@ -8,9 +8,8 @@ is listed there only when the owner approved its entry in this family.
 One entry is one tool: ``<tool name>@<digest>``. The digest is the whole SHA-256
 (64 hex characters) over the canonical JSON of the block's route and the tool's
 title, description, input schema, ``timeoutSeconds``, ``result``, ``strictSession`` and
-``maxResultChars``. A change to any of them is a new entry, so an update that changes
-a tool holds it back exactly like one that adds a tool, and the owner approves it
-again.
+``maxResultChars``. A change to any of them is a new entry, which an update approves
+like an added tool (``apps.update_held_grants``), except a tool the owner turned off.
 
 The install card lists each declared tool and sends back the entries it showed;
 installing approves only those (``install_app(agent_tools_consent=...)``). An install

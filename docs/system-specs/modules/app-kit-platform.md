@@ -3741,8 +3741,8 @@ the one-time import first, so the import's lock is the only lock needed.
   `desktopCapabilities`, `workerAutoApprove`, `unattended`, `browserRecipeWatch` (the
   run-by-itself yes of a watch recipe), `bots` and
   `harnessRequirements` (a run may move onto another harness and its sign-in); every
-  `crewApi` entry (it reaches the Crew API, which has its own consent); and every added
-  `api` entry, even one under a broader approved entry: the token is deny-by-default,
+  `crewApi` entry (it reaches the Crew API, which has its own consent); an added
+  `events` entry other than `slots:own`, `subagent` and `notification` (`OWN_EVENT_SCOPES`); and every added `api` entry, even one under a broader approved entry: the token is deny-by-default,
   and host gates read the narrower entry (`core_route_grants.entry_grants_route` reads
   only an entry at or under a core route's namespace, `app_holds_exact_entry` only
   `=<path>`). A built-in's owner-held entries stay held
