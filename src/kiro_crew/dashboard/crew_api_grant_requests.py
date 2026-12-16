@@ -276,6 +276,13 @@ async def revoke_grant(request: web.Request) -> web.Response:
         await stop_turns_of_grant(request, grant_id)
     except Exception:  # noqa: BLE001 - the revoke itself has been written and audited
         logger.warning("could not stop the turns of a revoked local grant", exc_info=True)
+    # Its schedules go with it. One left behind runs nothing: each run judges the grant.
+    from kiro_crew.dashboard.crew_api_schedules import remove_grant_schedules
+
+    try:
+        await remove_grant_schedules(request.app.get("state"), grant_id)
+    except Exception:  # noqa: BLE001 - the revoke itself has been written and audited
+        logger.warning("could not delete the schedules of a revoked local grant", exc_info=True)
     return web.json_response({"id": grant_id, "object": "grant", "deleted": True})
 
 
