@@ -1726,7 +1726,10 @@ a curated mirror that blocks a version the lockfile pins.
 
 **The symptom is handled as a transaction.** The `npm ci` step carries `stash`
 metadata; the generated runner moves the tree aside before the step, restores it
-on any non-zero outcome, and drops the backup on success. This lives in the runner
+on any non-zero outcome, and drops the backup on success. On Windows the move
+aside is retried while another process holds a file in the tree open (10 attempts,
+0.05 s apart, the window of `atomic_write.rename_with_retry`); a longer hold still
+raises with the tree in place. This lives in the runner
 because the runner is fail-fast — anything scheduled *after* a failed step never
 runs, which is precisely the case that needs the restore. When a tree **and** a
 leftover backup are both present the state is genuinely ambiguous (killed during
