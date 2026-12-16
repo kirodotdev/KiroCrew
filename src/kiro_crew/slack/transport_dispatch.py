@@ -1270,9 +1270,8 @@ async def handle_message_transport(
             is_new_session=is_new,
         )
         # Opts in to the pre-output re-send (driver_fabric).
-        driver.still_due = turn_still_due(
-            sessions, session_key, _stop_gen_at_entry, _conv_gen_at_entry
-        )
+        resend_gate = turn_still_due(sessions, session_key, _stop_gen_at_entry, _conv_gen_at_entry)
+        setattr(driver, "still_due", resend_gate)
         # The thread's owner as of the moment the turn starts producing output.
         # A dashboard link landing during the run moves the conversation to a
         # different session, which makes any control this turn posts stale the

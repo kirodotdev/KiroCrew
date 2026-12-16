@@ -1361,7 +1361,7 @@ class ChannelTurns:
                     is_new_session=is_new,
                     **driver_extra,
                 )
-                driver.still_due = None if replaying else resend_due  # not on a compaction replay
+                setattr(driver, "still_due", None if replaying else resend_due)  # not on a replay
                 if replaying and retry_guard is not None:
                     # The take-back may await the network, so it goes first: nothing
                     # this pipeline awaits then sits between the look below and

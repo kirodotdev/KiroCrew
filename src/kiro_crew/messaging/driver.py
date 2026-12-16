@@ -658,7 +658,6 @@ class TurnDriver:
         soft_confirm_yolo: Callable[[], bool] | None = None,
     ) -> None:
         self.provider = provider
-        self.still_due: Callable[[], bool] | None = None  # set by a channel turn (driver_fabric)
         # A surface a person drives passes its own YOLO check: a cloud command
         # that cannot be undone then waits for its decider unless that YOLO is on
         # (``security.soft_confirm``). None (a background wake) runs it as before
@@ -777,8 +776,7 @@ class TurnDriver:
         # Bound here, not at module scope: ``kiro_crew.acp`` imports this package
         # while it initialises (``acp.prompt_blocks`` reads ``messaging.raster``).
         from kiro_crew.agent_sdk.capabilities import capabilities_of
-        from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls
-        from kiro_crew.messaging.dispatch import resent
+        from kiro_crew.messaging.dispatch_recovery import continue_timed_out_calls, resent
 
         accumulated = ""
         self.empty_turn_notice = ""

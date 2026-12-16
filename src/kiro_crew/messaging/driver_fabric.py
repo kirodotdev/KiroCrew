@@ -67,7 +67,7 @@ async def resend_events(driver: Any, message: str) -> AsyncIterator[Any]:
     from kiro_crew import llm_helpers as be
     from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls
 
-    still_due: Callable[[], bool] = driver.still_due
+    still_due: Callable[[], bool] = getattr(driver, "still_due")
     gated = {} if driver.prompt_gate is None else {"prompt_gate": driver.prompt_gate}
     resends, opened, delay = 0, 0, 0.0
 

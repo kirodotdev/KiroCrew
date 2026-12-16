@@ -14,6 +14,7 @@ import logging
 from typing import Any, Callable
 
 from kiro_crew import runtime_death
+from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls  # noqa: F401
 from kiro_crew.agent_sdk.drivers.acp_vocab import is_runtime_death
 from kiro_crew.executors import EmbedAdmissionTimeout
 from kiro_crew.messaging.link import canonical_key, split_dm_session_key

@@ -101,6 +101,7 @@ def test_off_a_turn_with_still_due_iterates_mains_continue_timed_out_calls(monke
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     real = acp_vocab.continue_timed_out_calls
+    assert dispatch_recovery.continue_timed_out_calls is real  # the same object off
     calls: list[str] = []
 
     def _main(open_prompt, message):
@@ -109,8 +110,8 @@ def test_off_a_turn_with_still_due_iterates_mains_continue_timed_out_calls(monke
         calls.append(sys._getframe(1).f_code.co_name)  # main's caller: TurnDriver._drive
         return real(open_prompt, message)
 
-    # ``_drive`` binds it from here at each turn.
-    monkeypatch.setattr(acp_vocab, "continue_timed_out_calls", _main)
+    # ``_drive`` binds it from ``dispatch_recovery`` at each turn.
+    monkeypatch.setattr(dispatch_recovery, "continue_timed_out_calls", _main)
     provider = ScriptedProvider([text("ok"), complete()])
     turn = TurnDriver(provider, RecordingRenderer())
     turn.still_due = lambda: True

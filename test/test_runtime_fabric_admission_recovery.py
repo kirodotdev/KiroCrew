@@ -808,13 +808,35 @@ def test_every_still_due_a_turn_driver_gets_comes_from_turn_still_due():
     found: dict[str, str] = {}
     for path in sorted(root.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
-        if ".still_due = " not in text:
+        if "still_due" not in text:
             continue
-        for node in ast.walk(ast.parse(text)):
-            if isinstance(node, ast.Assign) and any(
-                isinstance(t, ast.Attribute) and t.attr == "still_due" for t in node.targets
+        tree = ast.parse(text)
+        names = {
+            t.id: n.value
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Assign)
+            for t in n.targets
+            if isinstance(t, ast.Name)
+        }
+        for node in ast.walk(tree):
+            # The builders store it with setattr (TurnDriver declares no such field).
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "setattr"
+                and len(node.args) == 3
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value == "still_due"
             ):
-                found[path.relative_to(root).as_posix()] = ast.unparse(node.value)
+                value = node.args[2]
+                if isinstance(value, ast.Name) and value.id in names:
+                    value = names[value.id]
+                found[path.relative_to(root).as_posix()] = ast.unparse(value)
+            assert not (
+                isinstance(node, ast.Attribute)
+                and node.attr == "still_due"
+                and isinstance(node.ctx, ast.Store)
+            ), path
     assert set(found) == {
         "messaging/dispatch.py",
         "slack/transport_dispatch.py",
