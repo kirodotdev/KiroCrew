@@ -1,0 +1,93 @@
+"""``POST /api/knowledge/agent-document`` refuses a private or unknown session.
+
+An incognito or temporary chat learns nothing new, so its agent must not file a
+document in the persistent Knowledge Library. The route runs the same two checks
+the memory write gate runs, in its order: session recognition, then the
+restricted-mode refusal.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from kiro_crew.dashboard.handlers import knowledge as kh
+
+ROUTE = "/api/knowledge/agent-document"
+BODY = {"title": "t", "content": "c", "source_uri": "u"}
+
+
+def _slot(mode: str) -> SimpleNamespace:
+    return SimpleNamespace(memory_mode=mode, is_restricted=mode != "persistent")
+
+
+def _make_app(slots: dict) -> web.Application:
+    app = web.Application()
+    state = MagicMock()
+    state._slots = slots
+    state._restricted_keys = {f"dashboard:{n}" for n, s in slots.items() if s.is_restricted}
+    state.sessions = None
+    state.subagents = None
+    state.context_builder = None
+    app["state"] = state
+    app["knowledge_pipeline"] = MagicMock()
+    app.router.add_post(ROUTE, kh.add_agent_document_route)
+    return app
+
+
+@pytest.fixture
+def add_doc(monkeypatch):
+    monkeypatch.setattr(
+        kh.KiroCrewConfig,
+        "load",
+        classmethod(lambda cls: MagicMock(knowledge=MagicMock(auto_add_documents=True))),
+    )
+    fake = AsyncMock(return_value={"status": "added", "title": "t"})
+    monkeypatch.setattr(kh, "add_agent_document", fake)
+    return fake
+
+
+async def _post(app: web.Application, key: str | None):
+    headers = {"X-Session-Key": key} if key is not None else {}
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(ROUTE, json=BODY, headers=headers)
+        return resp.status, await resp.json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["incognito", "temporary"])
+async def test_private_session_is_refused_and_nothing_is_stored(mode, add_doc):
+    status, body = await _post(_make_app({"priv": _slot(mode)}), "dashboard:priv")
+    assert (status, body["code"]) == (403, "restricted_session")
+    add_doc.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_persistent_session_stores_the_document(add_doc):
+    status, body = await _post(_make_app({"main": _slot("persistent")}), "dashboard:main")
+    assert (status, body["status"]) == (200, "added")
+    add_doc.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key,code",
+    [(None, "missing_session_key"), ("dashboard:never-opened", "unknown_session")],
+)
+async def test_unrecognized_key_is_refused_before_the_restricted_check(
+    key, code, add_doc, monkeypatch
+):
+    restricted = MagicMock(return_value=False)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.knowledge_agent_context._is_restricted_session",
+        restricted,
+        raising=False,
+    )
+    status, body = await _post(_make_app({}), key)
+    assert (status, body["code"]) == (400, code)
+    restricted.assert_not_called()
+    add_doc.assert_not_awaited()

@@ -18,14 +18,19 @@ from kiro_crew.config.loader import KiroCrewConfig, coerce_config_field, data_ho
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.crew_api_app_turn import knowledge_document_refusal
 from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    _read_session_key,
     read_bounded_json,
     require_owner_for_dashboard_caller,
 )
+from kiro_crew.dashboard.handlers.cron import _recognize_session
 from kiro_crew.dashboard.handlers.knowledge_access import _pipeline, _sel_log, _store
 from kiro_crew.executors import run_in_embed_pool
+from kiro_crew.history import is_incognito_transcript
 from kiro_crew.knowledge.agent_source import add_agent_document
 from kiro_crew.knowledge.ingestion import _redact
 from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
+from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
 
@@ -183,6 +188,42 @@ async def search_for_context(request: web.Request) -> web.Response:
     )
 
 
+async def _private_session_refusal(request: web.Request) -> web.Response | None:
+    """Refuse an unrecognized, incognito or temporary session, or ``None``.
+
+    A private chat learns nothing new, so its agent must not file a document in the
+    persistent library. The two halves of ``_memory_write_gate``, in its order:
+    recognition first, because the restricted check answers False for an unknown key.
+    """
+    state = request.app["state"]
+    sk = _read_session_key(request)
+    operation = "knowledge.agent_document.add"
+    refusal = await _recognize_session(
+        state, sk, operation, blocks_persisted_mode=is_incognito_transcript
+    )
+    if refusal is not None:
+        return refusal
+    if not _is_restricted_session(state, request):
+        return None
+    claim = request.get("app")
+    sel().log_api_access(
+        caller=sk,
+        operation=operation,
+        outcome="denied",
+        source="dashboard",
+        resources="restricted_session_block",
+        app=claim if isinstance(claim, str) else "",
+    )
+    return web.json_response(
+        {
+            "error": "Adding documents to the knowledge library is not allowed in this "
+            "session mode.",
+            "code": "restricted_session",
+        },
+        status=403,
+    )
+
+
 async def add_agent_document_route(request: web.Request) -> web.Response:
     """POST /api/knowledge/agent-document -- the agent adds one document.
 
@@ -196,6 +237,8 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
     # A local grant's session adds a document only under the read_write memory setting.
     if (grant_denied := await knowledge_document_refusal(request)) is not None:
         return grant_denied
+    if (session_denied := await _private_session_refusal(request)) is not None:
+        return session_denied
     cfg = KiroCrewConfig.load()
     if not cfg.knowledge.auto_add_documents:
         return web.json_response(

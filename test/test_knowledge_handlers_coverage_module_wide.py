@@ -20,6 +20,7 @@ import pytest
 from aiohttp import web
 from knowledge_handlers_coverage_helpers import (  # noqa: F401 -- the fixture is requested by name
     MODULE,
+    SESSION,
     _cfg,
     _client,
     _FakeEmbedder,
@@ -338,7 +339,7 @@ class TestJsonObjectBodyGuard:
     async def test_agent_document_non_object_body_is_400(self, store, monkeypatch, payload):
         monkeypatch.setattr(f"{MODULE}.KiroCrewConfig.load", staticmethod(_cfg))
         async with _client(_guard_app(store, pipeline=MagicMock())) as client:
-            resp = await client.post("/api/knowledge/agent-document", json=payload)
+            resp = await client.post("/api/knowledge/agent-document", json=payload, headers=SESSION)
             assert resp.status == 400
             assert (await resp.json())["code"] == "body_not_object"
 
@@ -390,7 +391,7 @@ class TestJsonObjectBodyGuard:
         async with _client(app) as client:
             for method, path in endpoints:
                 resp = await getattr(client, method)(
-                    path, data="{oops", headers={"Content-Type": "application/json"}
+                    path, data="{oops", headers={"Content-Type": "application/json", **SESSION}
                 )
                 assert resp.status == 400, (path, resp.status)
                 assert (await resp.json())["code"] == "invalid_json", path
