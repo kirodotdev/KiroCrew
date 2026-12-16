@@ -88,6 +88,7 @@ from kiro_crew.config.sections import (
     validate_strands_env_patch,
 )
 from kiro_crew.config.service_sections import ON_BATTERY_MODES
+from kiro_crew.config.strands_providers import validate_strands_providers_patch
 from kiro_crew.context_management import RESULT_FILE_MAX_BYTES
 from kiro_crew.dashboard.handlers.core_config_models import _validate_role_model
 from kiro_crew.decision_model_id import MODEL_ID_RE as _DECISION_MODEL_ID_RE
@@ -175,6 +176,13 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # DeepSeek Harness > Provider key the same way: DEEPSEEK_API_KEY only, its value
     # a `secret://` reference to the vault entry the field saved.
     "agent.deepseek_env": {"type": "normalized", "normalize": validate_deepseek_env_patch},
+    # The user's own Strands providers (Settings > Agent Harness > Strands > Your
+    # providers), written as a change keyed by entry id: an entry to set, null to
+    # remove. Each entry is checked whole; its key is a `secret://` reference only.
+    "agent.strands_providers": {
+        "type": "normalized",
+        "normalize": validate_strands_providers_patch,
+    },
     # The CLI's provider ids, the one list the setting and the harness both read.
     "agent.strands_provider": {"type": "enum", "values": list(STRANDS_PROVIDER_CHOICES)},
     # A model id for that provider (its own '<provider>/' prefix is accepted once). Wider than

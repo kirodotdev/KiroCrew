@@ -6207,7 +6207,7 @@ Parameters:
 - `agent_id` (str, required): subagent ID from the completion event (alnum, max 64 chars)
 - `offset` (int, optional, 0–`SPAWN_STATUS_OFFSET_MAX`): 0-based start line for a paged read (line-oriented, like reading code)
 - `limit` (int, optional, 0–`SPAWN_STATUS_LIMIT_MAX`): max lines to return. 0 or omitted returns the full transcript when `offset` and `grep` are unset, otherwise up to `SPAWN_STATUS_LIMIT_MAX` lines.
-- `grep` (str, optional): case-insensitive regex; return only matching transcript lines (offset/limit then apply to the matches)
+- `grep` (str, optional): case-insensitive regex; return only matching transcript lines (offset/limit then apply to the matches). The match runs in a child process the gateway kills after `grep_lines.GREP_TIMEOUT_SECS` (5 s), because a thread holds the GIL for a whole `re` search and would stall the event loop; a match past the bound returns an empty view with `grep_error` "grep timed out; try a simpler pattern", as an invalid regex returns `invalid grep regex: ...`.
 
 When any of `offset`/`limit`/`grep` is set, the `/api/spawn/{id}` response
 includes a `result_meta` block (`total_lines`, `matched_lines`, `offset`,

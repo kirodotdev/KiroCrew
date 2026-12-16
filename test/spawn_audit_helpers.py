@@ -1351,6 +1351,15 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # and value are size-capped before the spawn. Fixed argv + isolated
         # interpreter + stdin-only data + killed on timeout ⇒ benign, not routed.
         "validation_parts/json_schema_args.py::_bounded_pattern_search",
+        # The same shape for ``spawn_status``'s grep: our own ``sys.executable``
+        # with the constant argv ``-I -c <_CHILD_SRC>``, cwd inherited. The
+        # model-written pattern and the transcript lines travel only as a JSON
+        # stdin body; the child compiles the pattern, runs ``search`` per line and
+        # writes the matching indexes, nothing else. It exists so a backtracking
+        # pattern is KILLED at ``GREP_TIMEOUT_SECS`` instead of holding the GIL on
+        # the gateway loop. Fixed argv + isolated interpreter + stdin-only data +
+        # killed on timeout => benign, not routed.
+        "dashboard/grep_lines.py::grep_line_indexes",
         "voice_reply.py::stitch_mp3s",
         # Asking a Windows PowerShell for its language mode, before the voice engine
         # is reported or the headless desktop update arms a night: the binary is the

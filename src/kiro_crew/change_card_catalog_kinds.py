@@ -489,6 +489,9 @@ _CODE_EXEC_SETTINGS: frozenset[str] = frozenset(
         # The provider and model a Strands session runs: where its conversation goes.
         "agent.strands_provider",
         "agent.strands_model",
+        # The user's own providers: each entry names a vault secret and the base
+        # URL that secret is sent to.
+        "agent.strands_providers",
     }
 )
 

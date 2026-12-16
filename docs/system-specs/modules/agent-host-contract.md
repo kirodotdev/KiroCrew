@@ -520,6 +520,17 @@ provider's CLI default runs, and any other value becomes `--model <provider>/<mo
 wins over both and is read first, so a setting the chat does not use cannot refuse it;
 an unknown provider refuses the session by setting name.
 
+**The user's own providers (`agent.strands_providers`).** A chat model
+`<entry id>/<model>` whose prefix is not a built-in provider names an entry of that
+list (`config/strands_providers.py`). The launch runs `--model <wire prefix>/<model>`
+(`openai` for both OpenAI wires) and writes the key file from that entry alone: its key
+under the wire's key name (`ANTHROPIC_AUTH_TOKEN` when the preset's flag says Bearer),
+its base URL or region, and the flags of its `preset` from
+`acp/harness/strands_presets.py`, with the entry's own wire deciding the Chat flag. It
+never merges `agent.strands_env`. The key-route proof expects exactly those names. A
+prefix no entry has refuses the session naming the entry, as does an entry the save
+rules now refuse. The entry is checked whole at dashboard save and again at spawn.
+
 ## 4. Sandbox
 
 | | kiro-cli | KAS | Strands | CC | Codex | OpenCode | MiMo Code | Pi | goose | DeepSeek | Copilot | Antigravity |
