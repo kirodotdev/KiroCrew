@@ -34,9 +34,9 @@ class _Writer:
         self.fail = fail
 
     def write(self, data: bytes) -> None:
+        self.frames.append(json.loads(data))
         if self.fail:
             raise ConnectionResetError("the daemon is gone")
-        self.frames.append(json.loads(data))
 
     async def drain(self) -> None:
         return None
@@ -94,8 +94,12 @@ async def test_front_a_queue_full_of_requests_refuses_each_one_it_drops_in_order
 @pytest.mark.asyncio
 async def test_front_a_failed_refusal_write_does_not_stop_the_pump() -> None:
     writer = _Writer(fail=True)
-    session = await _pumped([_ELICIT] + [_note(i) for i in range(_CAP + 1)], writer)
+    requests = [dict(_ELICIT, id=f"srv-{i}") for i in range(3)]
+    session = await _pumped(requests + [_note(i) for i in range(_CAP)], writer)
     assert session.closed and session.events.empty()
+    # Each of the three was tried as an eviction: the pump went on after each failure.
+    why = [f["error"]["message"] for f in writer.frames]
+    assert why == ["not delivered: the client's event queue was full"] * 3
 
 
 class _RunningVirtual:
@@ -247,3 +251,20 @@ async def test_per_chat_a_request_queued_in_the_same_tick_as_the_close_is_delive
     assert await waiting == _ELICIT
     await asyncio.sleep(0)
     assert not session._refusals and virtual.sent == []
+
+
+@pytest.mark.asyncio
+async def test_per_chat_close_with_the_copy_stopped_still_forgets_the_owner(
+    copy: http_per_chat.PerChatCopy,
+) -> None:
+    virtual = _RunningVirtual()
+    copy.virtual = virtual
+    session = http_per_chat.PerChatSession(copy, lambda sid: None)
+    copy._owner_of[json.dumps("srv-1")] = session
+    session.push(_ELICIT)
+    session.close()
+    virtual.close()  # the copy stops before the close's refusal turn
+    await asyncio.sleep(0)  # a yield: the close refuses one loop turn later
+    await asyncio.gather(*session._refusals)
+    assert virtual.sent == []
+    assert copy._owner_of == {}
