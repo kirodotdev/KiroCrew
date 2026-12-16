@@ -119,6 +119,8 @@ describe('AppHost: a bundle replaced while no host showed it', () => {
     // A warning above the running app says it is out of date, and reloads only on a click.
     const notice = screen.getByTestId('app-host-updated-notice')
     expect(notice.textContent).toContain('This app was updated')
+    // It says what a reload costs, so the person can save first.
+    expect(notice.textContent).toContain('save your work on this page first')
     fireEvent.click(within(notice).getByRole('button', { name: /Reload page/ }))
     expect(reloadSpy).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('the-app')).toBeTruthy()

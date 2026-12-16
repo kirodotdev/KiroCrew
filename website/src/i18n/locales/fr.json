@@ -2456,6 +2456,7 @@
       "agent_only_app": "Application pour agents uniquement",
       "app_crashed": "L’application a planté",
       "app_updated_reload_to_open": "Cette app a été mise à jour. Recharge la page pour ouvrir la nouvelle version.",
+      "app_updated_while_open": "Cette app a été mise à jour pendant qu'elle était ouverte : certaines actions peuvent échouer jusqu'au rechargement. Recharger actualise tout le tableau de bord : enregistre d'abord ton travail sur cette page.",
       "apps": "Applications",
       "enable_this_app_from_apps_to_use_it": "Activez cette application depuis Applications pour l’utiliser.",
       "encountered_an_error": "a rencontré une erreur",

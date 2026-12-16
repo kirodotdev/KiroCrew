@@ -1125,6 +1125,7 @@
       "your_selected_setup_is_ready_in_kiro_crew": "Your selected setup is ready in {{productName}}."
     },
     "appHost": {
+      "app_updated_while_open": "This app was updated while open, so some actions may fail until you reload. Reloading refreshes the whole dashboard: save your work on this page first.",
       "frame_blocked_refresh": "{{origin}} couldn't be shown because this page loaded before it was allowed. If you just enabled or approved this app, refresh the page.",
       "frame_needs_approval": "{{origin}} is waiting for your approval. Approve it on the app's details page to show it here.",
       "not_installed": "{{name}} isn't installed",

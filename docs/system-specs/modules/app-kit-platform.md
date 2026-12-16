@@ -6015,8 +6015,9 @@ neither step runs: a mounted host on screen neither reloads nor replaces the app
 with the notice, and a hidden kept host is not released. The page keeps the module
 it loaded until it is released or the window reloads, because a reload nobody asked
 for would end what the page is doing. Instead the host shows a dismissible warning
-`StatusNotice` above the running app, with the same "reload to open the new
-version" text and a Reload page button; it never reloads by itself. A hidden kept
+`StatusNotice` above the running app (`app_updated_while_open`: some actions may
+fail until a reload, and a reload refreshes the whole dashboard, so save the
+page's work first) and a Reload page button; it never reloads by itself. A hidden kept
 host runs with `suppressReload` and does not hear the frame, so when it is on
 screen again it reads `appBundleReplacedSinceImport` and shows the same warning; a
 startup mount never leaves `suppressReload` and shows nothing

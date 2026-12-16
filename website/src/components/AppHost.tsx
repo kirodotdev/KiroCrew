@@ -528,7 +528,7 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
         <StatusNotice
           testId="app-host-updated-notice"
           className="m-3"
-          message={updatedWhileOpen && !bundleReplaced && !replacedWhileHeld ? i18nT('components.appHost.app_updated_reload_to_open') : ''}
+          message={updatedWhileOpen && !bundleReplaced && !replacedWhileHeld ? i18nT('components.appHost.app_updated_while_open') : ''}
           onDismiss={() => {
             dismissedAtRef.current = appBundleReplacementCount(app.name)
             setUpdatedWhileOpen(false)
