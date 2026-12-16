@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from source_corpus import untraced
 from test_crew_api_chat_list_events import _UNLISTED, OWNER_ID, SECRET, _chat, _State, _World
 from test_crew_api_chats import _row
 from test_crew_api_responses import AS_OWNER, CALLERS
@@ -880,16 +881,35 @@ NOT_COVERED: dict[tuple[str, str], str] = {
 
 def test_every_sender_of_a_read_frame_goes_through_broadcast_ws() -> None:
     senders: set[tuple[str, str, str]] = set()
-    for path in sorted(SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or not node.args:
-                continue
-            first = node.args[0]
-            if isinstance(first, ast.Constant) and first.value in chat_events.FRAMES:
-                func = node.func
-                how = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                senders.add((path.relative_to(SRC).as_posix(), first.value, how))
+    # A frame sent to one tab is built as a message dict; none of these is. A tab
+    # that reconnects reads the chat's rows, not these frames again.
+    single: set[str] = set()
+    # Each file is parsed and walked once for both checks, with the coverage tracer
+    # off: the scan calls no kiro_crew code, so no measured line is lost.
+    with untraced():
+        for path in sorted(SRC.rglob("*.py")):
+            rel = path.relative_to(SRC).as_posix()
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and node.args:
+                    first = node.args[0]
+                    if isinstance(first, ast.Constant) and first.value in chat_events.FRAMES:
+                        func = node.func
+                        how = (
+                            func.attr
+                            if isinstance(func, ast.Attribute)
+                            else getattr(func, "id", "")
+                        )
+                        senders.add((rel, first.value, how))
+                elif isinstance(node, ast.Dict):
+                    for key, value in zip(node.keys, node.values):
+                        if (
+                            isinstance(key, ast.Constant)
+                            and key.value == "type"
+                            and isinstance(value, ast.Constant)
+                            and value.value in chat_events.FRAMES
+                        ):
+                            single.add(rel)
     assert senders, "no sender found: the walk is broken"
     bypassing = {
         (file, frame)
@@ -897,20 +917,6 @@ def test_every_sender_of_a_read_frame_goes_through_broadcast_ws() -> None:
         if how != "broadcast_ws" and (file, frame) not in NOT_COVERED
     }
     assert bypassing == set(), "a frame the stream reads is sent past broadcast_ws"
-    # A frame sent to one tab is built as a message dict; none of these is. A tab
-    # that reconnects reads the chat's rows, not these frames again.
-    single = set()
-    for path in sorted(SRC.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Dict):
-                for key, value in zip(node.keys, node.values):
-                    if (
-                        isinstance(key, ast.Constant)
-                        and key.value == "type"
-                        and isinstance(value, ast.Constant)
-                        and value.value in chat_events.FRAMES
-                    ):
-                        single.add(path.relative_to(SRC).as_posix())
     assert single == set()
 
 
