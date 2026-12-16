@@ -925,15 +925,15 @@ def is_sensitive_bash_command(
     runtime control for what a script may open.
 
     This gate does NOT match PATHS in command text. Sensitive paths are enforced where
-    the spelling of a command cannot talk around them: the OS sandbox hides the
-    credential stores (``~/.aws``, ``~/.gnupg``, SSH keys) from the agent's process
-    tree and mounts the governance keystone (``security_policy.json``, ``profiles/``,
-    ``admission_policy.json``, ``computer_use.json``) read-only in every mode, and
-    :func:`is_sensitive_path` refuses every resolved path the file tools open. A text
-    matcher over ``cat ~/.aws/credentials`` adds no protection on top of that and
-    denies ordinary read-only commands whenever a fenced spelling appears as data
-    (a grep pattern, a commit message, a note), so no such matcher runs here; a
-    keystone READ through the shell is permitted by design.
+    the spelling of a command cannot talk around them: for a process tree it confines,
+    the OS sandbox hides the credential stores its tier masks (``~/.gnupg`` in every
+    tier; AWS credentials at ``cc`` and ``strict``; SSH keys at ``strict``) and mounts the keystone
+    (``security_policy.json``, ``profiles/``, ``admission_policy.json``, ``computer_use.json``)
+    read-only in every sandbox tier, and :func:`is_sensitive_path` refuses every resolved
+    path the file tools open. A text matcher over ``cat ~/.aws/credentials`` adds no fence
+    a respelling cannot undo and denies ordinary read-only commands whenever a fenced
+    spelling appears as data (a grep pattern, a commit message, a note), so no such
+    matcher runs here; a keystone READ through the shell is permitted by design.
 
     Three checks, in order:
 
