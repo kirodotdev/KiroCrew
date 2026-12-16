@@ -116,7 +116,8 @@ def runtime_hop_verdict(info: Any, exc: BaseException, *, shutting_down: bool) -
     could repeat or duplicate work; no continuation, because a conversation lives
     on the harness it first ran on; no pinned or routed model, because a model id
     belongs to one backend's catalogue (a pin is the per-call ``model`` or the
-    effective ``requested_model``, which carries an ``agent.role_models`` pin
+    effective ``requested_model``, which carries an applicable task-kind or
+    ``agent.role_models`` pin
     too); no stop, reap or shutdown; and an enabled
     block whose ``triggers`` hold the verdict and whose chain has a member after
     this backend. Synchronous: the config read is the fingerprint-checked cache

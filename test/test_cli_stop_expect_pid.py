@@ -216,13 +216,250 @@ def test_plain_port_stop_never_consults_the_lock(host, sel_rec, capsys, monkeypa
     assert host["signals"] == [("pid", 4242, signal.SIGTERM)]
 
 
-def test_the_cli_passes_expect_pid_through(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        (["--expect-pid", "4242"], {"expect_pid": 4242, "keeps_grants": False}),
+        (["--expect-pid", "4242", "--keeps-grants"], {"expect_pid": 4242, "keeps_grants": True}),
+        (["--keeps-grants"], {"expect_pid": None, "keeps_grants": True}),
+    ],
+)
+def test_the_cli_passes_expect_pid_and_keeps_grants_through(monkeypatch, extra, expected) -> None:
     seen = {}
     monkeypatch.setattr(
         cli_server,
         "_stop",
-        lambda port, expect_pid=None: seen.update(port=port, expect_pid=expect_pid),
+        lambda port, expect_pid=None, keeps_grants=False: seen.update(
+            port=port, expect_pid=expect_pid, keeps_grants=keeps_grants
+        ),
     )
-    monkeypatch.setattr("sys.argv", ["kirocrew", "stop", "--port", "5476", "--expect-pid", "4242"])
+    monkeypatch.setattr("sys.argv", ["kirocrew", "stop", "--port", "5476", *extra])
     cli.main()
-    assert seen == {"port": 5476, "expect_pid": 4242}
+    assert seen == {"port": 5476, **expected}
+
+
+# ``--expect-pid`` with ``--keeps-grants``: the desktop app's Stop and restart of
+# an older gateway on Linux. It keeps the port stop's refusals, and where no
+# pidfd pins the signal it ends the pid through the authenticated shutdown.
+
+
+@pytest.fixture
+def pair(host, monkeypatch):
+    """No desktop app and no held-off work; the shutdown the stop asks for is recorded."""
+    host["supervisor"] = None
+    host["held_off"] = None
+    host["shutdowns"] = []
+    host["shutdown_ok"] = True
+
+    def held_off(port):
+        host.setdefault("held_off_asks", []).append(port)
+        if host["held_off"] is not None:
+            raise SystemExit(cli_server.EXIT_HELD_OFF)
+
+    def request(port, *, expect_pid=None):
+        host["shutdowns"].append((port, expect_pid))
+        return host["shutdown_ok"]
+
+    monkeypatch.setattr(
+        cli_server, "desktop_app_supervisor", lambda port, *, explicit_port: host["supervisor"]
+    )
+    monkeypatch.setattr(cli_server, "_refuse_if_held_off", held_off)
+    monkeypatch.setattr(cli_server, "_request_gateway_shutdown", request)
+    return host
+
+
+def _pair_stop():
+    cli_server._stop(5476, expect_pid=4242, keeps_grants=True)
+
+
+def _assert_pair_refused(host, sel_rec, capsys, reason, code=1):
+    with pytest.raises(SystemExit) as exc:
+        _pair_stop()
+    assert exc.value.code == code
+    assert host["signals"] == [], "a refusal sends no signal"
+    assert host["shutdowns"] == [], "a refusal asks for no shutdown"
+    assert sel_rec.calls[-1]["outcome"] == "denied"
+    assert f"reason={reason}" in sel_rec.calls[-1]["resources"]
+
+
+def test_the_pair_refuses_a_gateway_another_desktop_app_supervises(pair, sel_rec, capsys) -> None:
+    pair["supervisor"] = (4242, 900)
+    _assert_pair_refused(pair, sel_rec, capsys, "desktop_app_supervised")
+    assert "Quit the app to stop the gateway" in capsys.readouterr().out
+
+
+def test_the_pair_is_held_off_by_a_removal_or_a_cutover(pidfd_host, pair, sel_rec) -> None:
+    pair["held_off"] = "removal_in_progress"
+    with pytest.raises(SystemExit) as exc:
+        _pair_stop()
+    assert exc.value.code == cli_server.EXIT_HELD_OFF
+    assert pair["signals"] == [] and pair["shutdowns"] == []
+
+
+def test_the_pair_with_a_pidfd_signals_through_it(pidfd_host, pair, sel_rec, capsys) -> None:
+    _pair_stop()
+    assert pair["signals"] == [("pidfd", 900 + 4242, signal.SIGTERM)]
+    assert pair["shutdowns"] == []
+    assert pair["held_off_asks"] == [5476]
+    assert "via=expect_pid" in sel_rec.calls[-1]["resources"]
+
+
+def _assert_ended_by_shutdown(host, sel_rec, capsys, reason):
+    _pair_stop()
+    assert host["signals"] == [], "no signal: the gateway is asked to stop itself"
+    assert host["shutdowns"] == [(5476, 4242)], "the shutdown is pinned to the checked pid"
+    assert "Requested graceful shutdown" in capsys.readouterr().out
+    allowed = sel_rec.calls[-1]
+    assert allowed["outcome"] == "allowed"
+    assert f"via=api reason={reason} expect_pid=4242" in allowed["resources"]
+
+
+def test_the_pair_without_a_pidfd_ends_the_pid_through_the_shutdown(pair, sel_rec, capsys) -> None:
+    _assert_ended_by_shutdown(pair, sel_rec, capsys, "expect_pid_no_pidfd")
+
+
+@pytest.mark.parametrize("error", [OSError(38, "ENOSYS"), PermissionError(1, "EPERM"), OSError()])
+def test_the_pair_whose_pidfd_cannot_open_ends_the_pid_through_the_shutdown(
+    pidfd_host, pair, sel_rec, capsys, monkeypatch, error
+) -> None:
+    def refuse_open(pid):
+        raise error
+
+    monkeypatch.setattr(os, "pidfd_open", refuse_open, raising=False)
+    _assert_ended_by_shutdown(pair, sel_rec, capsys, "expect_pid_no_pidfd")
+
+
+def test_the_pair_with_an_unrecognised_command_line_ends_the_pid_through_the_shutdown(
+    pidfd_host, pair, sel_rec, capsys
+) -> None:
+    pair["kirocrew"] = False
+    _assert_ended_by_shutdown(pair, sel_rec, capsys, "expect_pid_not_kirocrew")
+    assert pair["closed"] == [900 + 4242]
+
+
+def test_the_pair_without_a_pidfd_refuses_a_listener_that_replaced_the_pid(
+    pair, sel_rec, capsys
+) -> None:
+    pair["listeners"] = [5151]
+    _assert_pair_refused(pair, sel_rec, capsys, "listener_mismatch")
+
+
+def test_the_pair_without_a_pidfd_refuses_a_pid_that_does_not_hold_the_lock(
+    pair, sel_rec, capsys
+) -> None:
+    pair["lock"] = LockHolder(pid=5151, alive=True, source="flock_owner")
+    _assert_pair_refused(pair, sel_rec, capsys, "lock_holder_mismatch")
+
+
+def test_a_shutdown_the_gateway_does_not_accept_is_a_refusal(pair, sel_rec, capsys) -> None:
+    pair["shutdown_ok"] = False
+    with pytest.raises(SystemExit) as exc:
+        _pair_stop()
+    assert exc.value.code == 1
+    assert pair["signals"] == []
+    assert pair["shutdowns"] == [(5476, 4242)]
+    assert "reason=shutdown_refused" in sel_rec.calls[-1]["resources"]
+    assert "Not signalling anything" in capsys.readouterr().out
+
+
+def test_expect_pid_alone_keeps_its_refusals_and_asks_nothing_else(pair, sel_rec, capsys) -> None:
+    pair["supervisor"] = (4242, 900)
+    _assert_refused(pair, sel_rec, capsys, "unpinnable_platform")
+    assert "held_off_asks" not in pair
+    assert pair["shutdowns"] == []
+
+
+# The pinned shutdown's peer check: the connection that carries the secret must
+# reach the checked pid, not only the gateway recorded for the port, so a
+# gateway that replaced it and wrote its own record in between is refused.
+
+
+class _Resp:
+    status = 200
+
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    def read(self, _n: int = -1) -> bytes:
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        return None
+
+
+class _ConnectedTcp:
+    def getsockname(self):
+        return ("127.0.0.1", 40000)
+
+    def getpeername(self):
+        return ("127.0.0.1", 5476)
+
+
+@pytest.fixture
+def replaced_gateway(monkeypatch, tmp_path, sel_rec):
+    """Pid 5151 replaced 4242 on port 5476 and recorded itself; every send is recorded."""
+    from kiro_crew import cli_server_peer
+    from kiro_crew.mcp_gateway.socketsec import PeerCredResult
+
+    sent: list[str] = []
+    monkeypatch.setattr(cli_server, "read_local_secret", lambda _port, **_kw: "s3cr3t")
+    monkeypatch.setattr(cli_server, "_recorded_gateway_pid", lambda _port: 5151)
+    monkeypatch.setattr(cli_server, "check_peer_is_self", lambda _s: PeerCredResult.MATCH)
+    monkeypatch.setattr(cli_server, "get_peer_pid", lambda _s: 5151)
+    monkeypatch.setattr(cli_server_peer, "_connected_tcp_peer_pid", lambda _s: 5151)
+    # The owner of the made-up pid is this account on every OS: the uid on POSIX,
+    # the access-token owner SID on Windows. The platform flag is left alone.
+    monkeypatch.setattr(platform_compat, "process_owner_uid", lambda _pid: os.getuid())
+    monkeypatch.setattr(platform_compat, "current_user_sid", lambda: "S-1-5-21-me")
+    monkeypatch.setattr(platform_compat, "process_owner_sid", lambda _pid: "S-1-5-21-me")
+
+    def unix(req, timeout, *, socket_path, verify_peer):
+        verify_peer(object())
+        sent.append("unix")
+        return _Resp(b'{"ok": true, "shutting_down": true}')
+
+    def tcp(req, timeout, *, verify_peer):
+        verify_peer(_ConnectedTcp())
+        sent.append("tcp")
+        return _Resp(b'{"ok": true, "shutting_down": true}')
+
+    monkeypatch.setattr(cli_server, "unix_socket_urlopen", unix)
+    monkeypatch.setattr(cli_server, "tcp_verified_urlopen", tcp)
+
+    def use_socket(present: bool) -> None:
+        sock_file = tmp_path / "gw.sock"
+        if present:
+            sock_file.write_bytes(b"")
+        monkeypatch.setattr(cli_server, "dashboard_socket_path", lambda _p: sock_file)
+
+    return sent, use_socket
+
+
+@pytest.mark.skipif(
+    not hasattr(__import__("socket"), "AF_UNIX"), reason="drives the AF_UNIX peer-verified send"
+)
+def test_the_pinned_shutdown_over_the_socket_refuses_a_peer_that_is_not_the_pid(
+    replaced_gateway, sel_rec
+) -> None:
+    sent, use_socket = replaced_gateway
+    use_socket(True)
+    assert cli_server._request_gateway_shutdown(5476, expect_pid=4242) is False
+    assert sent == [], "the secret never reaches the replacement"
+    assert sel_rec.calls[-1]["outcome"] == "denied"
+    assert cli_server._request_gateway_shutdown(5476, expect_pid=5151) is True
+    assert sent == ["unix"]
+
+
+def test_the_pinned_shutdown_over_tcp_refuses_a_peer_that_is_not_the_pid(
+    replaced_gateway, sel_rec
+) -> None:
+    sent, use_socket = replaced_gateway
+    use_socket(False)
+    assert cli_server._request_gateway_shutdown(5476, expect_pid=4242) is False
+    assert sent == [], "the secret never reaches the replacement"
+    assert sel_rec.calls[-1]["outcome"] == "denied"
+    assert cli_server._request_gateway_shutdown(5476, expect_pid=5151) is True
+    assert sent == ["tcp"]

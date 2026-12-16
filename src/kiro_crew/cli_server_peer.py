@@ -143,7 +143,9 @@ def _audit_peer_allowed(operation: str, port: int) -> None:
     )
 
 
-def _connected_unix_peer_is_recorded_gateway(sock, port: int) -> bool:
+def _connected_unix_peer_is_recorded_gateway(
+    sock, port: int, *, expect_pid: int | None = None
+) -> bool:
     """Whether the connected AF_UNIX peer is the gateway recorded for *port*.
 
     The uid check (``check_peer_is_self``) proves only that the peer runs as this
@@ -156,9 +158,15 @@ def _connected_unix_peer_is_recorded_gateway(sock, port: int) -> bool:
     start token is held outside agent-writable paths, so a same-uid impostor on a
     different pid, or without the real start token, is refused. Fails closed: an
     unreadable peer pid or an absent/mismatched record returns ``False``.
+
+    With *expect_pid*, the peer must also be that pid: a stop pinned to the
+    gateway a caller checked must not reach a gateway that replaced it and
+    recorded itself since.
     """
     peer_pid = get_peer_pid(sock)
     if peer_pid is None:
+        return False
+    if expect_pid is not None and peer_pid != expect_pid:
         return False
     pid = _recorded_gateway_pid(port)
     return pid is not None and peer_pid == pid
@@ -199,6 +207,7 @@ def _owner_verified_secret_urlopen(
     *,
     operation: str,
     tcp_after_stale_socket: bool = False,
+    expect_pid: int | None = None,
 ):
     """Open *req* against the local gateway with ownership PROVEN ON THE TRANSPORT.
 
@@ -268,7 +277,14 @@ def _owner_verified_secret_urlopen(
     which would make a live-but-refused gateway read to the caller as "gateway
     not running". The non-``OSError`` refusal propagates unwrapped so the caller
     reports the real reason.
+
+    With *expect_pid*, both hooks also require the connected peer to be that pid,
+    on top of the recorded gateway: the check is on the connection that carries
+    the credential, so a gateway that replaced the expected one and wrote its own
+    record in between is refused too.
     """
+    # Passed on only when set, so a stand-in for either hook keeps its signature.
+    pinned = {} if expect_pid is None else {"expect_pid": expect_pid}
     socket_path = _existing_dashboard_socket(port)
     if socket_path:
 
@@ -285,7 +301,7 @@ def _owner_verified_secret_urlopen(
             if check_peer_is_self(sock) is not PeerCredResult.MATCH:
                 _audit_peer_denied(operation, port, "connected socket peer is not this account")
                 raise _GatewayPeerRefused("connected gateway socket peer is not this account")
-            if not _connected_unix_peer_is_recorded_gateway(sock, port):
+            if not _connected_unix_peer_is_recorded_gateway(sock, port, **pinned):
                 _audit_peer_denied(
                     operation, port, "connected socket peer is not this install's gateway"
                 )
@@ -322,7 +338,7 @@ def _owner_verified_secret_urlopen(
         # the unresolvable case is exactly where a foreign listener on a crash-
         # freed port could be the far end. POSIX gets a real proof path (uid), so
         # a legitimate TCP-only gateway resolves to MATCH and is not refused.
-        if _connected_peer_verdict(sock) is not _ConnectedPeerVerdict.MATCH:
+        if _connected_peer_verdict(sock, **pinned) is not _ConnectedPeerVerdict.MATCH:
             _audit_peer_denied(
                 operation, port, "connected peer could not be proven to be this gateway"
             )
@@ -413,7 +429,7 @@ def _connected_tcp_peer_pid(sock) -> int | None:
     return peer_pid
 
 
-def _connected_peer_verdict(sock) -> "_ConnectedPeerVerdict":
+def _connected_peer_verdict(sock, *, expect_pid: int | None = None) -> "_ConnectedPeerVerdict":
     """Prove the peer of THIS established connection the secret will travel over.
 
     Reads the far end of the exact 4-tuple (not who owns the port now, which a
@@ -434,7 +450,8 @@ def _connected_peer_verdict(sock) -> "_ConnectedPeerVerdict":
     owner, or a host that cannot resolve the connected peer at all (lsof-less
     macOS). All fail closed: an unprovable peer never receives the owner-minting
     secret, never a port snapshot. POSIX proves ownership by uid, Windows by
-    access-token owner SID.
+    access-token owner SID. With *expect_pid*, a peer that is not that pid is a
+    ``MISMATCH`` as well.
     """
     try:
         peer = sock.getpeername()
@@ -448,6 +465,8 @@ def _connected_peer_verdict(sock) -> "_ConnectedPeerVerdict":
             # written to a peer that cannot be positively proven. The caller's
             # single refusal message carries the install-lsof / owner-only-socket
             # remedy.
+            return _ConnectedPeerVerdict.MISMATCH
+        if expect_pid is not None and peer_pid != expect_pid:
             return _ConnectedPeerVerdict.MISMATCH
         pid = _recorded_gateway_pid(int(peer[1]))
         if pid is None or peer_pid != pid:

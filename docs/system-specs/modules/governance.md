@@ -1928,12 +1928,13 @@ pre-signed object URL, and even unsigned it names the control plane that the SEL
 viewer and `RefreshOutcome.detail` all deliberately withhold.
 
 They are listed as **concrete names, not a `KIROCREW_POLICY_` prefix**, because that
-list has consumers with two different matching rules: the spawn scrubs use
-`startswith`, but `cron_script._CRON_ENV_DENY` tests exact membership and `mcp_cron`
-builds `\b`-anchored regexes from it — so a prefix entry silently matches nothing in
-either, which is how a bearer token reaches an agent-authored cron script. A test pins
-the list against `POLICY_DISTRIBUTION_ENV_VARS` (which owns the set) and separately
-drives `_clean_cron_env` to prove the exact-match consumer really drops them.
+list has consumers with different matching rules: the spawn scrubs use `startswith`,
+and `cron_script._clean_cron_env` drops the exact `_CRON_ENV_DENY` names plus any name
+that starts with a trailing-underscore entry (`JIRA_TOKEN_`, the per-host Jira tokens),
+but the other readers of `_CRON_ENV_DENY` test exact membership and `mcp_cron` builds
+`\b`-anchored regexes from it — so a prefix entry silently matches nothing there. A
+test pins the list against `POLICY_DISTRIBUTION_ENV_VARS` (which owns the set) and
+separately drives `_clean_cron_env` to prove the cron scrub really drops them.
 
 `apps/backend.py`, the shared ACP launch tail, managed MCP entries, and the script-cron launcher put child processes in **cache-only mode** (`KIROCREW_POLICY_CACHE_ONLY`)
 rather than forwarding the source at all. That resolves a real tension instead of picking

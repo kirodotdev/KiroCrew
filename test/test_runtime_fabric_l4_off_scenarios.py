@@ -332,7 +332,7 @@ def _shared_case(tmp_path: Any) -> dict[str, Any]:
                         agent="kirocrew",
                     )
                     mgr._agents[info.id] = info
-                    plan = mgr._sharing_plan(info)
+                    plan = mgr._sharing_plan(info, cfg=cfg)
                     rows.append(
                         [
                             live,
