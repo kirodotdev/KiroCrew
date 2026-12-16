@@ -542,6 +542,25 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
         "computer_use.live.visibility", UNSTABLE
     ),
     ("POST", "/api/computer-use/live/ack"): RouteAccess("computer_use.live.ack", UNSTABLE),
+    # The owner's desktop agent panel on macOS. The machine owner alone
+    # (handlers/computer_use_desktop_agent): 403 for the internal secret, an app token, a
+    # teammate and a non-owner; 404 off macOS. Read writes nothing; summon reads the
+    # frontmost app; ask makes or reuses the desktop chat and seats its request context;
+    # stop, pause and resume move the run; panel-input marks a click or key down on the
+    # panel as its own, so the takeover check passes it over.
+    ("GET", "/api/computer-use/desktop-agent"): RouteAccess("desktop_agent.read", UNSTABLE),
+    ("POST", "/api/computer-use/desktop-agent/summon"): RouteAccess(
+        "desktop_agent.summon", UNSTABLE
+    ),
+    ("POST", "/api/computer-use/desktop-agent/ask"): RouteAccess("desktop_agent.ask", UNSTABLE),
+    ("POST", "/api/computer-use/desktop-agent/stop"): RouteAccess("desktop_agent.stop", UNSTABLE),
+    ("POST", "/api/computer-use/desktop-agent/pause"): RouteAccess("desktop_agent.pause", UNSTABLE),
+    ("POST", "/api/computer-use/desktop-agent/resume"): RouteAccess(
+        "desktop_agent.resume", UNSTABLE
+    ),
+    ("POST", "/api/computer-use/desktop-agent/panel-input"): RouteAccess(
+        "desktop_agent.panel_input", UNSTABLE
+    ),
     # A verified app credential, or the owner gate and then the machine owner alone.
     # The owner's answer reads the model catalog, an app's reads its grant; writes nothing.
     # Contract test: test_crew_api_instance.py.

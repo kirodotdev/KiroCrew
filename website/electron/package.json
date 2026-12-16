@@ -65,7 +65,7 @@
       ],
       "extendInfo": {
         "CFBundleDisplayName": "Kiro Crew",
-        "NSMicrophoneUsageDescription": "Kiro Crew uses the microphone for voice input and dictation in chat. Audio is captured only while you hold or toggle the mic button.",
+        "NSMicrophoneUsageDescription": "Kiro Crew uses the microphone for voice input and dictation in chat. Audio is captured only while you hold or toggle the mic button or the Ask Kiro Crew shortcut.",
         "NSLocalNetworkUsageDescription": "Kiro Crew connects to devices on your local network so agent commands can reach your own servers, NAS, containers, and dev machines. Only the addresses a command names are contacted."
       }
     },
@@ -181,6 +181,13 @@
       "runtime/gateway/connected-computers-host.js",
       "runtime/gateway/connect-flow.js",
       "runtime/ipc/shell.js",
+      "runtime/desktop-agent/index.js",
+      "runtime/desktop-agent/hotkey.js",
+      "runtime/desktop-agent/panel-window.js",
+      "runtime/desktop-agent/tray-items.js",
+      "runtime/desktop-agent/ipc.js",
+      "runtime/desktop-agent/mic-owner.js",
+      "runtime/desktop-agent/run-stop.js",
       "runtime/window/contents.js",
       "runtime/window/remote-host.js",
       "window-lifecycle.js",

@@ -1400,6 +1400,15 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # dialog that `tools.py` adds to a `computer_get_state` reply: the same way
         # into the model's context, shown on the same transcript.
         "computer_use/window_change.py",
+        # The result shaping `tools.py` hands out (the app list, the snapshot and the
+        # flat sentence that quotes the desktop): the same pass on desktop content on
+        # its way into the model's context, shown on the same transcript.
+        "computer_use/tools_shape.py",
+        # The desktop agent's ask runs the same pass on the front app's desktop-supplied
+        # name and window title as it builds the request context it seats on the
+        # desktop chat: the way into the model's context, never a transcript row; the
+        # reply lands on the transcript, a registered sink.
+        "dashboard/handlers/computer_use_desktop_agent.py",
         # The desktop check runs the same pass on an app's desktop-supplied name and the
         # driver's sentence as it builds the check's detail, which setup stores in its
         # record and the setup document shows the owner; it writes and sends nothing.

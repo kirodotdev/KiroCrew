@@ -901,19 +901,22 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     // genuinely exhaustive.
   }, [voice.recording, startVoice, stopVoice])
   /**
-   * The desktop app reports that the OS session locked. A recording this
-   * composer owns stops as a draft: no intent, so it never sends, even with
-   * `stt.submit_on_release` on. The person was not there to choose to send it.
+   * The desktop app reports that the OS session locked, or that its desktop
+   * agent panel started listening (the microphone is the panel's now). A
+   * recording this composer owns stops as a draft: no intent, so it never sends,
+   * even with `stt.submit_on_release` on. The person did not choose to send it.
    * Only the owning composer stops it, since every mounted composer hears the
-   * same message. Absent in a browser, where nothing can see a screen lock.
+   * same message. Absent in a browser, where nothing sends either.
    */
   useEffect(() => {
-    const subscribe = typeof window !== 'undefined' ? window.electronAPI?.onSessionLocked : undefined
-    if (!subscribe) return
-    return subscribe(() => {
+    const host = typeof window !== 'undefined' ? window : undefined
+    const stopOwned = () => {
       const live = voiceRef.current
       if (live.recording && live.sessionOwner === sessionIdRef.current) stopVoice()
-    })
+    }
+    const subscriptions = [host?.electronAPI?.onSessionLocked, host?.desktopAgentAPI?.onStopOtherVoice]
+      .map(subscribe => subscribe?.(stopOwned))
+    return () => { for (const unsubscribe of subscriptions) unsubscribe?.() }
   }, [stopVoice])
   /**
    * Mute or unmute the recording this composer owns. The microphone stays open

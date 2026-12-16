@@ -57,6 +57,7 @@ const PINNED: Record<string, Counts> = {
   'src/pages/chat/page/composerSend.ts': { launch: 1, person: 0, reason: 'the composer’s send: forwards `launchOrigin` only on an isolated send whose caller passes it, and a typed send passes none' },
   'src/pages/chat/page/launchIntake.ts': { launch: 1, person: 0, reason: 'the armed launch the routed chat sends, staged here or forwarded from a pop-out' },
   'src/pages/chat/page/turnActions.ts': { launch: 0, person: 1, reason: 'the composer’s steer' },
+  'src/pages/desktop-agent/useDesktopAgentPanel.ts': { launch: 0, person: 2, reason: 'the request the person types or speaks in the desktop agent panel, and the words or card answer they give it to steer the running turn' },
   'src/pages/members/MembersPageProfile.tsx': { launch: 0, person: 1, reason: 'the opening message the person writes in the New goal modal' },
   'src/pages/members/sendCardReply.ts': { launch: 0, person: 2, reason: 'a Dashboard card’s reply: the person clicks the button the card labels, and the card’s own route decides what its text may do' },
   'src/pages/useArtifactDetailPageCompanion.ts': { launch: 0, person: 1, reason: 'the artifact comments the person wrote, submitted by them' },

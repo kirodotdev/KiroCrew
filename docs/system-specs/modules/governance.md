@@ -5107,7 +5107,9 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
 - chokepoints: `sandbox.py`, `mcp_cron_vet.py`, `subagent_parts/agent_policy.py`, `mcp_core.py`,
   plus the audit-only seam `computer_use/gate.py` (not a governance chokepoint:
   `require_computer_use` always proceeds and audits, and `apply_observation_ceiling`
-  passes the payload through).
+  narrows only the screenshot channel, withheld from a desktop agent session while
+  the keystone `desktop_agent_screenshots` leaf is not literally `true`; see
+  [computer-use: The desktop agent (macOS)](computer-use.md#the-desktop-agent-macos)).
 - `cli_parser_admin.py` (its arguments), `cli.py` (dispatch) / `cli_commands_security.py` — the `policy` command.
 
 ## Tests

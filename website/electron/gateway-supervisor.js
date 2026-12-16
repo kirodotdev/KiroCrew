@@ -170,6 +170,10 @@ function createGatewaySupervisor({
   onStaleBundleRespawn = () => {},
   // Told on every change to the spawned child (the tray quit label).
   onOwnedGatewayChange = () => {},
+  // Told each time the main window connects to the gateway on this app's own
+  // port. A fresh spawn is announced before it listens, so a check that needs
+  // this app's child to hold the port (the desktop agent's shortcut) runs here.
+  onOwnGatewayServing = () => {},
   // The active theme pack's splash art as a file: URL, "" for none
   // (themeSplashUrl in theme-splash.js); every loading.html paint carries it.
   currentThemeSplash = () => "",
@@ -1285,6 +1289,7 @@ function createGatewaySupervisor({
     livenessMonitor.start();
     // A dashboard load that got the gateway's fallback page instead (#46885).
     fallbackRestart.watch(window);
+    try { onOwnGatewayServing(); } catch { /* a listener's re-check never breaks the connect */ }
   }
 
   /**

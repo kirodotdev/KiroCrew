@@ -700,6 +700,9 @@ Crew runs next. A teammate keeps `POST /api/restart`, which restarts the same co
 So are the Computer Use live stream's routes, `/api/computer-use/live/*`
 (`COMPUTER_USE_LIVE_PATH_PREFIXES`): a stream shows the host's desktop and no role can
 scope it yet. A teammate keeps the Computer Use settings and the relay frames.
+So are the desktop agent panel's routes, `/api/computer-use/desktop-agent` and its
+five POST children (`COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`): they read the host's
+frontmost app and start, pause and stop work on the host's desktop.
 
 Three things stay the machine owner's (`is_owner_only_for_teammates`). The
 Terminal's own surface; it is a UI boundary, not a sandbox, since YOLO, cron scripts
