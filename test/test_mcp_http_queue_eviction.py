@@ -273,3 +273,21 @@ async def test_per_chat_close_with_the_copy_stopped_still_forgets_the_owner(
     await asyncio.gather(*session._refusals)
     assert virtual.sent == []
     assert copy._owner_of == {}
+
+
+@pytest.mark.asyncio
+async def test_front_a_reply_read_after_a_failed_refusal_write_reaches_its_caller() -> None:
+    """The pump that failed to write a refusal keeps reading: a reply behind it is delivered."""
+    writer = _Writer(fail=True)
+    session = http_front._VirtualSession(SimpleNamespace(sessions={}), "srv")  # type: ignore[arg-type]
+    session.writer = writer  # type: ignore[assignment]
+    waiter: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+    session.waiters[http_front._id_key("call-1")] = waiter
+    reply = {"jsonrpc": "2.0", "id": "call-1", "result": {"ok": True}}
+    reader = asyncio.StreamReader()
+    frames = [_ELICIT] + [_note(i) for i in range(_CAP)] + [reply]
+    reader.feed_data(b"".join(json.dumps(f).encode() + b"\n" for f in frames))
+    reader.feed_eof()
+    await session._pump(reader)
+    assert _errors(writer.frames) == ["srv-1"] and writer.drains == 1
+    assert waiter.done() and waiter.result() == reply
