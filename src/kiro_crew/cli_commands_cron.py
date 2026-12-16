@@ -470,7 +470,12 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
             if at_ts < _time.time():
                 # Render in the zone parse_time_string resolved the value in,
                 # so the refusal echoes a wall clock the operator recognises.
-                shown_tz = ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
+                try:
+                    shown_tz = (
+                        ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
+                    )
+                except Exception:  # no zone data on this host: get_local_tz's fixed UTC
+                    shown_tz = get_local_tz()[1]
                 local = datetime.fromtimestamp(at_ts, shown_tz)
                 _cron_add_fail(
                     f"resolved time {local.strftime('%Y-%m-%d %I:%M %p %Z')} is in the past"
