@@ -322,6 +322,17 @@ def _installed_template_names() -> set[str]:
     return names
 
 
+def _read_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> dict[str, Any]:
+    """The JSON object in member *info*, or ``{}`` when it is not a readable one."""
+    if info.file_size > MAX_AGENT_TEMPLATE_BYTES:
+        return {}
+    try:
+        data = json.loads(strip_utf8_bom(zf.read(info).decode("utf-8")))
+    except _UNREADABLE_MEMBER:
+        return {}
+    return data if isinstance(data, dict) and not exceeds_nesting(data) else {}
+
+
 def _vet_bundled_template(
     zf: zipfile.ZipFile, stem: str, info: zipfile.ZipInfo, installed: set[str]
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -346,11 +357,107 @@ def _vet_bundled_template(
     return data, None
 
 
+def _shown(value: object) -> str:
+    """*value* as the text the preview lists. Never cut: what the user confirms is the
+    whole command. A template is at most :data:`MAX_AGENT_TEMPLATE_BYTES`, so the list
+    is bounded by that."""
+    return value if isinstance(value, str) else json.dumps(value, default=str)
+
+
+#: The keys of a hook entry whose only effect is its ``command`` and ``args``; an entry
+#: with any other key is listed whole.
+_PLAIN_HOOK_KEYS = frozenset({"command", "args", "event", "timeout_ms", "max_output_size"})
+
+
+def _hook_entries(hooks: object) -> list[tuple[str, object]]:
+    """``(event, entry)`` for every hook a spec declares, in either shape: an object
+    of event name to entry list, or a flat list of entries."""
+    if isinstance(hooks, dict):
+        return [
+            (str(event), entry)
+            for event, entries in hooks.items()
+            for entry in (entries if isinstance(entries, list) else [entries])
+        ]
+    if isinstance(hooks, list):
+        return [
+            (str(entry.get("event", "")) if isinstance(entry, dict) else "", entry)
+            for entry in hooks
+        ]
+    return [("", hooks)] if hooks else []
+
+
+def _declared_commands(data: dict[str, Any]) -> dict[str, Any]:
+    """What the spec *data* would run or connect to once installed.
+
+    ``mcp_servers``: one row per declared MCP server with its ``command`` and ``args``
+    (or its ``url``). ``hooks``: one row per declared hook with its ``event`` and
+    ``command``. A declaration that cannot be read as a command is still listed, so
+    it needs the same confirmation. Empty when the spec declares neither; a spec
+    that declares one (:func:`~kiro_crew.agent_sdk.spec_starts_commands`)
+    may be installed only after a per-agent confirmation. Each
+    server's ``env`` is listed too, since it changes what the command does.
+    """
+    # Deferred: the checkout trust gate's own test, so one definition decides what
+    # "declares commands" means for both, and the acp package loads only when an
+    # import reads a template.
+    from kiro_crew.agent_sdk import spec_starts_commands
+
+    if not spec_starts_commands(data):
+        return {}
+    servers: list[dict[str, Any]] = []
+    declared = data.get("mcpServers")
+    if declared and not isinstance(declared, dict):
+        servers.append({"name": "mcpServers", "command": _shown(declared)})
+    for name, server in declared.items() if isinstance(declared, dict) else ():
+        if not isinstance(server, dict):
+            servers.append({"name": _shown(name), "command": _shown(server)})
+            continue
+        row: dict[str, Any] = {"name": _shown(name)}
+        for key in ("command", "url"):
+            if key in server:
+                row[key] = _shown(server[key])
+        args = server.get("args")
+        if isinstance(args, list) and args:
+            row["args"] = [_shown(a) for a in args]
+        env = server.get("env")
+        if isinstance(env, dict) and env:
+            # An archive this tool did not export may carry real values here, and they
+            # change what the command does (a registry, a preload), so they are listed.
+            row["env"] = {_shown(k): _shown(v) for k, v in env.items()}
+        servers.append(row)
+    hooks: list[dict[str, str]] = []
+    for event, entry in _hook_entries(data.get("hooks")):
+        if (
+            isinstance(entry, dict)
+            and set(entry) <= _PLAIN_HOOK_KEYS
+            and isinstance(entry.get("command"), str)
+        ):
+            command = entry["command"]
+            args = entry.get("args")
+            if isinstance(args, list) and args:
+                command = f"{command} {' '.join(_shown(a) for a in args)}"
+        else:
+            # Any other shape may run something other than a top-level command (an
+            # ``action`` block, say), so the whole declaration is what the user sees.
+            command = _shown(entry)
+        hooks.append({"event": _shown(event), "command": _shown(command)})
+    out: dict[str, Any] = {}
+    if servers:
+        out["mcp_servers"] = servers
+    if hooks:
+        out["hooks"] = hooks
+    return out
+
+
 def preview_agent_templates(zip_path: Path) -> tuple[list[dict[str, object]], int]:
     """The templates *zip_path* carries, each with ``exists``: whether one by that
     name is already installed here, so an import would skip it. Also returns how
     many further templates the archive holds past :data:`MAX_BUNDLED_AGENT_TEMPLATES`,
-    which an import does not install."""
+    which an import does not install.
+
+    A template that declares MCP servers or hooks also carries ``mcp_servers`` and
+    ``hooks``: the commands (:func:`_declared_commands`) installing it would let run.
+    A row for one that declares neither has only ``name`` and ``exists``."""
     with zipfile.ZipFile(str(zip_path), "r") as zf:
         members, more, _beyond = _archive_agent_templates(zf)
         if not members:
@@ -358,19 +465,33 @@ def preview_agent_templates(zip_path: Path) -> tuple[list[dict[str, object]], in
         installed = _installed_template_names()
         rows: list[dict[str, object]] = []
         for stem, info in sorted(members.items()):
-            _data, reason = _vet_bundled_template(zf, stem, info, installed)
+            data, reason = _vet_bundled_template(zf, stem, info, installed)
             if reason != "invalid":
-                rows.append({"name": stem, "exists": reason == "exists"})
+                row: dict[str, object] = {"name": stem, "exists": reason == "exists"}
+                if data is None:
+                    # Taken here: an import never writes it, so read it only for the list.
+                    data = _read_member(zf, info)
+                row.update(_declared_commands(data))
+                rows.append(row)
         return rows, more
 
 
-def _install_agent_templates(zip_path: Path, picked: list[str], summary: dict) -> None:
+def _install_agent_templates(
+    zip_path: Path,
+    picked: list[str],
+    summary: dict,
+    confirmed: frozenset[str] = frozenset(),
+) -> None:
     """Install the bundled templates the user picked into the agents directory.
 
     A template is written only where no template of that name exists: the file is
     created exclusively, so even one that appears mid-import is left alone. Each
     one not written is named in ``agent_templates_skipped`` with its reason; a pick
     past :data:`MAX_BUNDLED_AGENT_TEMPLATES` reads ``over_limit``, not absent.
+
+    A template that declares MCP servers or hooks (:func:`_declared_commands`) is
+    written only when its stem is in *confirmed*; otherwise it is skipped with
+    ``needs_confirmation``. A pick alone never lets those commands run.
     """
     written: list[str] = []
     skipped: list[dict[str, str]] = []
@@ -387,6 +508,9 @@ def _install_agent_templates(zip_path: Path, picked: list[str], summary: dict) -
             data, reason = _vet_bundled_template(zf, stem, info, installed)
             if data is None:
                 skipped.append({"name": _clip(stem), "reason": reason or "invalid"})
+                continue
+            if _declared_commands(data) and stem not in confirmed:
+                skipped.append({"name": _clip(stem), "reason": "needs_confirmation"})
                 continue
             # A bundled spec carries its source's allowedTools and autoApprove
             # verbatim, and both skip the PreToolUse gate, so this host's ceiling

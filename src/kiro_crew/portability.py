@@ -795,6 +795,7 @@ def apply_import_zip(
     channel_settings: ChannelSettings | None = None,
     memory_only: bool = False,
     agent_templates: tuple[str, ...] = (),
+    confirmed_agent_templates: tuple[str, ...] = (),
     folder_merge: FolderMerge | None = None,
 ) -> dict:
     """Extract and apply an import zip.
@@ -818,7 +819,11 @@ def apply_import_zip(
             install. Empty, the default, installs none. A picked template is written
             only where no template of that name exists, in either mode; every one not
             written is named in ``agent_templates_skipped``. A memory-only import
-            installs none.
+            installs none. A template that declares MCP servers or hooks is written
+            only when it is also in *confirmed_agent_templates*; otherwise it reads
+            ``needs_confirmation``.
+        confirmed_agent_templates: the picked templates whose declared MCP server and
+            hook commands the user has seen in the preview and allowed to be installed.
         folder_merge: the running gateway's chat-folder store, which adds the
             archive's folders it lacks so its in-memory copy does not write them
             away. ``None`` (no gateway in this process) writes ``folders.json``.
@@ -1233,7 +1238,12 @@ def apply_import_zip(
         _merge_sessions(snap, mc, summary, allow_unpinned=not staging_pinned, cleared=cleared)
 
     if agent_templates and not memory_only:
-        _install_agent_templates(zip_path, sorted(set(agent_templates)), summary)
+        _install_agent_templates(
+            zip_path,
+            sorted(set(agent_templates)),
+            summary,
+            frozenset(confirmed_agent_templates),
+        )
 
     # Warn, never refuse: the rows are already written, and a template can be
     # installed afterwards without importing again.
@@ -1337,13 +1347,18 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.portability_templates import (  # noqa: F401
         _MANAGED_TEMPLATES,
+        _PLAIN_HOOK_KEYS,
         _SUBAGENT_REF_KEYS,
         _TEMPLATE_STEM_RE,
         _UNREADABLE_MEMBER,
         _archive_agent_templates,
         _clip,
+        _declared_commands,
+        _hook_entries,
         _installed_specs,
         _installed_template_names,
+        _read_member,
+        _shown,
         _template_refs_in_spec,
         _vet_bundled_template,
     )

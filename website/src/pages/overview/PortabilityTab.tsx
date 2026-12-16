@@ -156,6 +156,31 @@ export interface BundledTemplate {
   name: string
   /** A template by that name is already installed here, so an import skips it. */
   exists: boolean
+  /** What installing it lets run: one line per MCP server and per hook. Empty when it declares none. */
+  commands: string[]
+}
+
+/** One line per command a template row lists: `server: command args` or `event: command`. */
+function commandLines(row: { mcp_servers?: unknown; hooks?: unknown }): string[] {
+  const text = (v: unknown) => (typeof v === 'string' ? v : '')
+  const servers = Array.isArray(row.mcp_servers) ? row.mcp_servers : []
+  const hooks = Array.isArray(row.hooks) ? row.hooks : []
+  return [
+    ...servers.flatMap(r => {
+      if (!r || typeof r !== 'object') return []
+      const { name, command, url, args, env } = r as Record<string, unknown>
+      const argv = Array.isArray(args) ? args.map(text).join(' ') : ''
+      const vars = env && typeof env === 'object'
+        ? Object.entries(env as Record<string, unknown>).map(([k, v]) => `${k}=${text(v)}`).join(' ')
+        : ''
+      return [`${text(name)}: ${[vars, text(command), argv, text(url)].filter(Boolean).join(' ')}`]
+    }),
+    ...hooks.flatMap(r => {
+      if (!r || typeof r !== 'object') return []
+      const { event, command } = r as Record<string, unknown>
+      return [`${text(event)}: ${text(command)}`]
+    }),
+  ]
 }
 
 /** The preview's `agent_templates` list; anything malformed is dropped. */
@@ -164,12 +189,14 @@ export function bundledTemplateRows(raw: unknown): BundledTemplate[] {
   return raw.flatMap(row => {
     if (!row || typeof row !== 'object') return []
     const { name, exists } = row as { name?: unknown; exists?: unknown }
-    return typeof name === 'string' && name ? [{ name, exists: exists === true }] : []
+    return typeof name === 'string' && name
+      ? [{ name, exists: exists === true, commands: commandLines(row as { mcp_servers?: unknown; hooks?: unknown }) }]
+      : []
   })
 }
 
 /** Why the import left a picked template out, as `agent_templates_skipped` names it. */
-export type TemplateSkipReason = 'exists' | 'invalid' | 'not_in_archive' | 'over_limit' | 'unwritable'
+export type TemplateSkipReason = 'exists' | 'invalid' | 'not_in_archive' | 'over_limit' | 'unwritable' | 'needs_confirmation'
 
 /** The catalog key that says each skip reason in words. */
 export const SKIP_REASON_KEYS: Record<TemplateSkipReason, string> = {
@@ -178,6 +205,7 @@ export const SKIP_REASON_KEYS: Record<TemplateSkipReason, string> = {
   not_in_archive: 'pages.overview.portabilityTab.agent_template_skip_not_in_archive',
   over_limit: 'pages.overview.portabilityTab.agent_template_skip_over_limit',
   unwritable: 'pages.overview.portabilityTab.agent_template_skip_unwritable',
+  needs_confirmation: 'pages.overview.portabilityTab.agent_template_skip_needs_confirmation',
 }
 
 /**
@@ -333,6 +361,8 @@ export default function PortabilityTab() {
   const [includeTemplates, setIncludeTemplates] = useState(false)
   const [bundledTemplates, setBundledTemplates] = useState<BundledTemplate[]>([])
   const [pickedTemplates, setPickedTemplates] = useState<string[]>([])
+  // Templates whose listed commands the user allowed; never ticked by default.
+  const [confirmedTemplates, setConfirmedTemplates] = useState<string[]>([])
   const [bundledTemplatesMore, setBundledTemplatesMore] = useState(0)
   const [memoryOnly, setMemoryOnly] = useState(false)
   const [importMemoryOnly, setImportMemoryOnly] = useState(false)
@@ -342,6 +372,10 @@ export default function PortabilityTab() {
   // A memory bundle carries nothing else, so it only ever imports with Merge.
   const previewMemoryOnly = isMemoryOnlyManifest(preview)
   const memoryImport = importMemoryOnly || previewMemoryOnly
+  // A picked template that declares commands is not installed without its confirmation, so the
+  // press waits for it rather than importing and then skipping the template.
+  const unconfirmedPick = !memoryImport && bundledTemplates.some(row =>
+    !row.exists && row.commands.length > 0 && pickedTemplates.includes(row.name) && !confirmedTemplates.includes(row.name))
   const effectiveMode = previewMemoryOnly ? 'merge' : mode
 
   useEffect(() => {
@@ -416,6 +450,7 @@ export default function PortabilityTab() {
     setPreview(null)
     setPreviewError('')
     setBundledTemplates([])
+    setConfirmedTemplates([])
     setBundledTemplatesMore(0)
     setPickedTemplates([])
     setImportStatus({ type: 'idle', msg: '' })
@@ -471,7 +506,14 @@ export default function PortabilityTab() {
     try {
       const params = new URLSearchParams({ mode: effectiveMode })
       if (memoryImport && effectiveMode === 'merge') params.set('components', 'memory')
-      if (!memoryImport && pickedTemplates.length) params.set('agent_templates', pickedTemplates.join(','))
+      if (!memoryImport && pickedTemplates.length) {
+        params.set('agent_templates', pickedTemplates.join(','))
+        // Import is disabled while a picked template that declares commands is unconfirmed,
+        // so every picked one is confirmed here; `*` says so without repeating the names.
+        if (bundledTemplates.some(r => r.commands.length > 0 && pickedTemplates.includes(r.name))) {
+          params.set('confirm_agent_commands', '*')
+        }
+      }
       const resp = await apiTransport.request(`/api/portability/import?${params}`, { method: 'POST', body: fd })
       const data = await resp.json()
       if (data.ok) {
@@ -739,12 +781,17 @@ export default function PortabilityTab() {
           />
           <button
             onClick={handleImport}
-            disabled={!preview || importStatus.type === 'loading'}
+            disabled={!preview || unconfirmedPick || importStatus.type === 'loading'}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-semibold font-body cursor-pointer bg-accent text-accent-fg border-none hover:bg-accent-hover transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <FileArchive size={14} />
             {importStatus.type === 'loading' ? i18nT('pages.overview.portabilityTab.importing') : i18nT('pages.overview.portabilityTab.import')}
           </button>
+          {unconfirmedPick && (
+            <span data-testid="portability-import-needs-confirmation" className="text-[12px] text-muted">
+              {i18nT('pages.overview.portabilityTab.import_needs_command_confirmation')}
+            </span>
+          )}
         </div>
         {checking && (
           <div role="status" data-testid="portability-preview-checking" className="mt-3 text-[12px] text-muted inline-flex items-center gap-1">
@@ -787,22 +834,53 @@ export default function PortabilityTab() {
             {!memoryImport && (bundledTemplates.length > 0 || bundledTemplatesMore > 0) && (
               <fieldset data-testid="portability-preview-templates" className="pt-1">
                 <legend className="text-text">{i18nT('pages.overview.portabilityTab.archive_agent_templates')}</legend>
-                {bundledTemplates.map(row => (
-                  <label key={row.name} className={`flex min-h-11 items-center gap-2 ${row.exists ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
+                {bundledTemplates.map(row => {
+                  const picked = !row.exists && pickedTemplates.includes(row.name)
+                  return (
+                  <div key={row.name}>
+                  <label className={`flex min-h-11 items-center gap-2 ${row.exists ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
                     <input
                       type="checkbox"
                       aria-label={row.name}
                       className="h-4 w-4 shrink-0 accent-accent"
-                      checked={!row.exists && pickedTemplates.includes(row.name)}
+                      checked={picked}
                       disabled={row.exists || importStatus.type === 'loading'}
-                      onChange={event => setPickedTemplates(current => event.target.checked
-                        ? [...current.filter(n => n !== row.name), row.name]
-                        : current.filter(n => n !== row.name))}
+                      onChange={event => {
+                        setPickedTemplates(current => event.target.checked
+                          ? [...current.filter(n => n !== row.name), row.name]
+                          : current.filter(n => n !== row.name))
+                        if (!event.target.checked) setConfirmedTemplates(current => current.filter(n => n !== row.name))
+                      }}
                     />
                     {row.name}
                     {row.exists && <span className="text-muted">({i18nT('pages.overview.portabilityTab.archive_agent_template_exists')})</span>}
                   </label>
-                ))}
+                  {row.commands.length > 0 && (
+                    <div data-testid={`portability-preview-template-commands-${row.name}`} className="pl-6 text-muted">
+                      <div>{i18nT('pages.overview.portabilityTab.archive_agent_template_commands')}</div>
+                      <ul className="list-disc pl-5 font-mono break-all max-h-64 overflow-y-auto">
+                        {row.commands.map((line, i) => <li key={i} className="whitespace-pre-wrap">{line}</li>)}
+                      </ul>
+                      {!row.exists && (
+                        <label className="flex min-h-11 cursor-pointer items-center gap-2 text-text">
+                          <input
+                            type="checkbox"
+                            aria-label={`${row.name}: ${i18nT('pages.overview.portabilityTab.archive_agent_template_confirm')}`}
+                            className="h-4 w-4 shrink-0 accent-accent"
+                            checked={picked && confirmedTemplates.includes(row.name)}
+                            disabled={!picked || importStatus.type === 'loading'}
+                            onChange={event => setConfirmedTemplates(current => event.target.checked
+                              ? [...current.filter(n => n !== row.name), row.name]
+                              : current.filter(n => n !== row.name))}
+                          />
+                          {i18nT('pages.overview.portabilityTab.archive_agent_template_confirm')}
+                        </label>
+                      )}
+                    </div>
+                  )}
+                  </div>
+                  )
+                })}
                 {bundledTemplatesMore > 0 && (
                   <div data-testid="portability-preview-templates-more" className="text-muted">
                     {i18nT('pages.overview.portabilityTab.archive_agent_templates_more', { templates: bundledTemplatesMore })}

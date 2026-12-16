@@ -147,17 +147,18 @@ _MAX_PICKED_TEMPLATES = 200
 
 
 def _requested_agent_templates(
-    request: web.Request,
+    request: web.Request, param: str = "agent_templates"
 ) -> tuple[tuple[str, ...], web.Response | None]:
     """The ``?agent_templates=`` pick: comma-separated bundled template names to
     install. Absent or empty installs none; a name that is not a plain file name is
-    refused rather than dropped."""
-    raw = request.query.get("agent_templates", "")
+    refused rather than dropped. ``?confirm_agent_commands=`` is read the same way:
+    the picked templates whose MCP server and hook commands the user allowed."""
+    raw = request.query.get(param, "")
     names = tuple(name for name in raw.split(",") if name) if raw else ()
     if len(names) > _MAX_PICKED_TEMPLATES or not all(is_agent_template_stem(n) for n in names):
         return (), web.json_response(
             {
-                "error": "agent_templates must name bundled templates",
+                "error": f"{param} must name bundled templates",
                 "code": "invalid_agent_templates",
             },
             status=400,
@@ -583,6 +584,14 @@ async def api_portability_import(request: web.Request) -> web.Response:
     picked_templates, bad = _requested_agent_templates(request)
     if bad is not None:
         return bad
+    # ``*`` confirms every picked template, so the request target stays as short as the
+    # pick: 200 names already near the gateway's request-line limit cannot be sent twice.
+    if request.query.get("confirm_agent_commands") == "*":
+        confirmed_templates = picked_templates
+    else:
+        confirmed_templates, bad = _requested_agent_templates(request, "confirm_agent_commands")
+        if bad is not None:
+            return bad
 
     zip_path, err_resp = await _read_upload_file(request)
     if err_resp is not None:
@@ -630,6 +639,7 @@ async def api_portability_import(request: web.Request) -> web.Response:
             folder_merge=live_folder_merge(request.app.get("state"), asyncio.get_running_loop()),
             memory_only=memory_only or manifest_is_memory_only(manifest),
             **({"agent_templates": picked_templates} if picked_templates else {}),
+            **({"confirmed_agent_templates": confirmed_templates} if confirmed_templates else {}),
         )
 
         # `staging` is recorded here, not only returned. Nothing renders it, and
