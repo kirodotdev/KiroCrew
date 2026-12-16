@@ -223,15 +223,26 @@ def render_seatbelt_profile(plan: ConfinementPlan) -> str:
 
     if plan.hide_ssh:
         # Deny all access except reading known_hosts; hardlinking any key out of the
-        # subtree is denied too, with no known_hosts exception.
-        ssh_escaped = _quoted(plan.ssh_dir)
-        ssh_kh_escaped = _quoted(plan.ssh_known_hosts)
-        rules.append(
-            f'(deny file-read* (require-all (subpath "{ssh_escaped}")'
-            f' (require-not (literal "{ssh_kh_escaped}"))))'
+        # subtree is denied too, with no known_hosts exception. When ~/.ssh is a
+        # symlink, the rules on its name do not cover the directory it points at, so
+        # that directory gets the same rules. The link node itself stays readable:
+        # resolving the link reads it, and it holds only the target's name.
+        ssh_dirs = [plan.ssh_dir]
+        known_hosts = [plan.ssh_known_hosts]
+        if plan.ssh_dir_target:
+            ssh_dirs.append(plan.ssh_dir_target)
+            known_hosts.append(os.path.join(plan.ssh_dir_target, "known_hosts"))
+        readable = [*known_hosts, plan.ssh_dir] if plan.ssh_dir_target else known_hosts
+        read_exceptions = "".join(
+            f' (require-not (literal "{_quoted(path)}"))' for path in readable
         )
-        rules.append(f'(deny file-write* (subpath "{ssh_escaped}"))')
-        rules.append(f'(deny file-link (subpath "{ssh_escaped}"))')
+        for ssh_dir in ssh_dirs:
+            ssh_escaped = _quoted(ssh_dir)
+            rules.append(
+                f'(deny file-read* (require-all (subpath "{ssh_escaped}"){read_exceptions}))'
+            )
+            rules.append(f'(deny file-write* (subpath "{ssh_escaped}"))')
+            rules.append(f'(deny file-link (subpath "{ssh_escaped}"))')
 
     # Host UNIX sockets the agent must not connect to. ``(allow default)`` lets a
     # sandboxed process connect() to any socket its uid can reach, and these listeners
