@@ -93,8 +93,8 @@ class TestShippedScenarios:
             assert s.max_steps <= 14, s.name
         smoke_steps = sum(s.max_steps for s in smoke)
         smoke_seconds = sum(s.max_seconds for s in smoke)
-        assert smoke_steps == 321, f"smoke max_steps total is {smoke_steps}; re-pin"
-        assert smoke_seconds == 8720, f"smoke max_seconds total is {smoke_seconds}; re-pin"
+        assert smoke_steps == 307, f"smoke max_steps total is {smoke_steps}; re-pin"
+        assert smoke_seconds == 8420, f"smoke max_seconds total is {smoke_seconds}; re-pin"
 
     def test_nightly_includes_smoke(self) -> None:
         nightly = scenarios.select(scenarios.load_all(SCENARIOS_DIR), tier="nightly")
@@ -1053,7 +1053,7 @@ class TestReport:
         md = report.render_features(catalog, _summary(), run_url="https://x/run")
         assert md.startswith("# GUI user-test feature catalog\n")
         assert (
-            f"_18 of {len(scenarios.FEATURES)} features covered · 44 scenarios (33 smoke / 11 nightly)._"
+            f"_18 of {len(scenarios.FEATURES)} features covered · 43 scenarios (32 smoke / 11 nightly)._"
             in md
         )
         assert (

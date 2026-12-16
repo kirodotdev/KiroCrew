@@ -252,7 +252,8 @@ def test_the_agents_bullet_names_every_app_and_its_count(doc_text: str) -> None:
 @pytest.mark.parametrize(
     ("label", "field", "end"),
     [
-        ("Skills", "skills", " each add"),
+        # "<A> and <B> each add their own", or "<A> adds its own" for one app.
+        ("Skills", "skills", r" (?:each add|adds) "),
         # "<A> and <B> each run their own", or "<A> runs its own" for one app.
         ("MCP tools", "mcpServers", r" (?:each run|runs) "),
         ("Scheduled jobs", "crons", " declares crons"),

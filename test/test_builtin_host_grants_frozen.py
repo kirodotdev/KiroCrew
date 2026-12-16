@@ -52,6 +52,9 @@ def _pin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, frozen: object | None)
         copy[pins_mod.HOST_GRANTS_KEY] = frozen
     row = pin_row("a" * 40, "b" * 64, "c" * 64, deletedCopy=copy)
     install_pins(monkeypatch, tmp_path / "adoption-pins.json", [row])
+    # A read made before this table was installed (the first import of ``dashboard.server``
+    # builds its strict set from the shipped table) must not answer for it.
+    seam._read_frozen_host_grants.cache_clear()
 
 
 def _adopted(monkeypatch: pytest.MonkeyPatch, adopted: bool) -> list[str]:

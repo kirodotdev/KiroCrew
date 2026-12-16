@@ -12,6 +12,7 @@ from __future__ import annotations
 import types
 
 import pytest
+from pin_table_helpers import pin_nothing
 
 from kiro_crew.apps import builtin_host_grants as seam
 
@@ -36,10 +37,15 @@ def fresh_cache():
     seam.builtin_host_grants.cache_clear()
 
 
-def test_empty_when_no_builtin_ships_grants(monkeypatch, fresh_cache) -> None:
+def test_empty_when_no_builtin_ships_grants(monkeypatch, tmp_path, fresh_cache) -> None:
+    """No shipped copy and no pin row grants anything, so every reader answers empty. The
+    shipped table's Dev Fleet row froze grants, so an empty table stands in for it."""
     from kiro_crew.apps import builtins
 
     monkeypatch.setattr(builtins, "BUILTIN_NAMES", ["auto_improvement", "ops_mission_control"])
+    pin_nothing(monkeypatch, tmp_path)
+    seam._read_frozen_host_grants.cache_clear()
+    assert seam.frozen_host_grants() == ()
     assert seam.builtin_host_grants() == ()
     assert seam.build_rlimit_apps() == frozenset()
     assert seam.backend_env_names() == ()

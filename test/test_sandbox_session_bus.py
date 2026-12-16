@@ -11,6 +11,8 @@ environment scrub. ``test_sandbox_session_bus_real_sandbox.py`` proves the same 
 real kernel.
 """
 
+# guard-tier: not a member -- every path it builds is a temp dir, never the source tree
+
 from __future__ import annotations
 
 import os

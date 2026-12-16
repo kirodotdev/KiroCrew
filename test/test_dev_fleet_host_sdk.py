@@ -1,5 +1,7 @@
 """The backend SDK's node search takes the ``refresh`` keyword (``apps.backend_sdk``)."""
 
+# guard-tier: not a member -- it reads the SDK function's signature, never a source file
+
 from __future__ import annotations
 
 import inspect
