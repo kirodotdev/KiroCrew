@@ -1024,9 +1024,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     Held project servers ride ``settings.disabledMcpjsonServers`` independently
     of the seed's ownership and the session's setting sources, and so do the
     scheduler ask rules (:data:`_CLAUDE_SCHEDULER_ASK_RULES`) on every session but a
-    zero-tool or Side Chat one, which mounts no scheduler tool. The credential-path
-    and write-protected ask rules ride it on such a session only when Crew's seed does
-    not govern it, as far as they fit the command line
+    zero-tool or Side Chat one, which mounts no scheduler tool, with the sub-agent ask
+    rules while the spawn policy would refuse them (``claude_spawn_asks``). The
+    credential-path and write-protected ask rules ride it on such a session only when
+    Crew's seed does not govern it, as far as they fit the command line
     (:data:`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET`), the write-protected ones left out first.
 
     Otherwise only the settings' delivery (``claude_mod.name_settings_delivery``),
@@ -1165,7 +1166,11 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         self, "_side_read_only", False
     )
     if full_toolset:
+        from kiro_crew.acp.claude_spawn_asks import claude_spawn_ask_rules
+
         carried_asks = [*carried_asks, *_CLAUDE_SCHEDULER_ASK_RULES]
+        key, agent = getattr(self, "_session_key", "") or "", getattr(self, "_agent", "") or ""
+        carried_asks.extend(claude_spawn_ask_rules(key, agent, with_profile=True))
         if _claude_carries_gate_asks(self):
             carried_asks.extend(rule for rule in _CLAUDE_GATE_ASK_RULES if rule not in carried_asks)
     if carried_asks:
