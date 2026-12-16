@@ -6,15 +6,17 @@
  * lists the key in `GET /api/config/schema` (an `allSettings` record) only on
  * such an edition, with the edition's own label and help
  * (`IdentityProvider.host_sign_in_setting`), so this row draws nothing anywhere
- * else and shows that text as it is. The value is read from
- * `GET /api/config/kirocrew` and saved through `PATCH /api/config/kirocrew`.
+ * else and shows that text as it is. A record that is not `edit` (a key an
+ * organization's policy locks) draws the switch read-only. The value is read
+ * from `GET /api/config/kirocrew` and saved through `PATCH /api/config/kirocrew`.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useTranslation } from 'react-i18next'
 import { api } from '../api/client'
+import { saveFailureText } from '../api/apiError'
 import ErrorNotice from '../components/ErrorNotice'
 import { SettingsCard, SettingsToggle } from '../components/settings'
 import { useConfigSchema } from '../components/settingRef/useConfigSchema'
+import { i18nT } from '../i18n/t'
 
 export const HOST_SIGN_IN_KEY = 'cron.wait_for_host_sign_in'
 /** The full config read the app shell already holds. */
@@ -23,11 +25,10 @@ const CONFIG_QUERY_KEY = ['kirocrewConfig'] as const
 interface CronConfigBody { cron?: { wait_for_host_sign_in?: boolean } }
 
 export default function ScheduleHostSignInRow() {
-  const { t } = useTranslation()
   const queryClient = useQueryClient()
   const entry = useConfigSchema()?.get(HOST_SIGN_IN_KEY)
-  const listed = !!entry?.allSettings && !!entry.label
-  const cfg = useQuery<CronConfigBody>({ queryKey: CONFIG_QUERY_KEY, queryFn: () => api.kirocrewConfig(), enabled: listed })
+  const label = entry?.allSettings ? entry.label : undefined
+  const cfg = useQuery<CronConfigBody>({ queryKey: CONFIG_QUERY_KEY, queryFn: () => api.kirocrewConfig(), enabled: !!label })
   const save = useMutation({
     mutationFn: (want: boolean) => api.patchConfig(HOST_SIGN_IN_KEY, want),
     onSuccess: (_data, want) => {
@@ -35,25 +36,30 @@ export default function ScheduleHostSignInRow() {
         old ? { ...old, cron: { ...old.cron, wait_for_host_sign_in: want } } : old)
     },
   })
-  if (!listed || !entry?.label) return null
-  // On unless the saved config says off: the gateway's own default.
-  const saved = cfg.data?.cron?.wait_for_host_sign_in !== false
+  if (!entry || !label) return null
+  const editable = entry.allSettings?.mode === 'edit'
+  const read = cfg.data?.cron?.wait_for_host_sign_in
+  const saved = read === undefined ? entry.default !== false : read
   const on = save.isPending ? (save.variables ?? saved) : saved
+  const loadFailed = cfg.isError && !cfg.data
+  const saveFailed = save.isError && !save.isPending
+  const failed = i18nT('pages.settings.displayPanel.keep_running_when_window_closed_save_failed')
   return (
     <div className="mb-3" data-testid="schedule-host-sign-in">
       <SettingsCard>
         <SettingsToggle
           configKey={HOST_SIGN_IN_KEY}
-          label={entry.label}
+          label={label}
           description={entry.help}
           checked={on}
           onChange={v => save.mutate(v)}
           busy={save.isPending}
-          disabled={!cfg.data}
+          disabled={!cfg.data || !editable}
         />
       </SettingsCard>
       <ErrorNotice
-        message={save.isError && !save.isPending ? t('pages.settings.crewmatesSection.failed_to_save') : null}
+        message={loadFailed ? i18nT('settings.advanced.load_error') : saveFailed ? saveFailureText(save.error, failed) : null}
+        askAgent
         testId="schedule-host-sign-in-error"
       />
     </div>

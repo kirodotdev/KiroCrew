@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { useConfigSchema } from '../components/settingRef/useConfigSchema'
 import { renderWithProviders } from '../test/helpers'
 
 const kirocrewConfig = vi.fn(async () => ({ cron: { wait_for_host_sign_in: true } }))
@@ -21,6 +22,17 @@ function serveSchema(entries: object[]) {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ entries }), { status: 200 })))
 }
 
+/** Renders the row beside a marker that appears once the schema query holds data. */
+function Probe() {
+  const schema = useConfigSchema()
+  return (
+    <>
+      {schema && <span data-testid="schema-loaded" />}
+      <ScheduleHostSignInRow />
+    </>
+  )
+}
+
 describe('ScheduleHostSignInRow', () => {
   afterEach(() => { vi.unstubAllGlobals(); kirocrewConfig.mockClear(); patchConfig.mockClear() })
 
@@ -31,6 +43,7 @@ describe('ScheduleHostSignInRow', () => {
     expect(screen.getByText('Edition help.')).toBeTruthy()
     const toggle = await screen.findByRole('switch')
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false))
     fireEvent.click(toggle)
     await waitFor(() => expect(patchConfig).toHaveBeenCalledWith('cron.wait_for_host_sign_in', false))
   })
@@ -38,9 +51,18 @@ describe('ScheduleHostSignInRow', () => {
   it('draws nothing where the gateway does not list the key', async () => {
     const { allSettings: _unlisted, ...entry } = LISTED
     serveSchema([{ ...entry, label: 'Wait for host sign-in' }])
-    const { container } = renderWithProviders(<ScheduleHostSignInRow />)
-    await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalled())
+    const { container } = renderWithProviders(<Probe />)
+    await screen.findByTestId('schema-loaded')
     expect(container.querySelector('[data-testid="schedule-host-sign-in"]')).toBeNull()
+    expect(screen.queryByText('Wait for host sign-in')).toBeNull()
     expect(kirocrewConfig).not.toHaveBeenCalled()
+  })
+
+  it('draws a locked key read-only', async () => {
+    serveSchema([{ ...LISTED, allSettings: { mode: 'readonly', reason: 'locked' } }])
+    renderWithProviders(<ScheduleHostSignInRow />)
+    const toggle = await screen.findByRole('switch')
+    await waitFor(() => expect(kirocrewConfig).toHaveBeenCalled())
+    expect(toggle.hasAttribute('disabled') || toggle.getAttribute('aria-disabled') === 'true').toBe(true)
   })
 })

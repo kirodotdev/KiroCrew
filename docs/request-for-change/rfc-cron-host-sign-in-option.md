@@ -138,4 +138,7 @@ chose it on 2026-12-16. Another edition writes its own.
   edition's label and help, only when the seam answers; not listed for the
   public default, for `None`, for an empty label, or for a companion without the
   method.
+- `website/src/pages/ScheduleHostSignInRow.test.tsx`: the Schedule page switch
+  shows the edition's label and help and saves the key; draws nothing when the
+  schema does not list it; is read-only for a key a policy locks.
 - The edition's own package tests its `host_sign_in_setting()` text, and that it reads no credential.

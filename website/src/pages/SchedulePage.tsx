@@ -784,7 +784,6 @@ export default function SchedulePage() {
           {/* Only when a listed job needs the roster: with no crewmate job the
               failed read costs the page nothing worth reporting. */}
           <ScheduleCrewmateRosterNotice read={crewmateRosterRead} show={jobs.some(j => j.member_id) && !detailDialogOpen} errorMessage={queryErrorMessage} />
-          {jobsView === 'list' && <ScheduleHostSignInRow />}
           {lateFailures.map(f => (
             <ErrorNotice
               key={f.id}
@@ -802,6 +801,8 @@ export default function SchedulePage() {
           {defaultAgentFailed && (
             <ErrorNotice className="mb-3" message={queryErrorMessage(defaultAgentError)} askAgent testId="schedule-default-agent-error" />
           )}
+          {/* A standing switch, below the passing read errors and above the list. */}
+          {jobsView === 'list' && <ScheduleHostSignInRow />}
           {loadError ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <ErrorNotice message={loadError} askAgent className="mb-3" />
