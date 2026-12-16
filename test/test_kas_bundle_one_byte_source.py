@@ -7,7 +7,7 @@ pinned, only when the result has the pinned sha256 and passes ``node --check``.
 These tests pin that every other file, including the shapes where the escape would
 change or break the code, is left byte for byte as shipped, that a failure never
 stops the install, that the pinned engine release has a pair, and that the regex
-literals 0.66.157 and 0.66.173 carry match exactly what they matched before.
+literals 0.66.157, 0.66.173 and 0.66.177 carry match exactly what they matched before.
 """
 
 from __future__ import annotations
@@ -28,8 +28,8 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="a shell-script node and POSIX modes")
 
-#: The regex literals of KAS 0.66.157's and 0.66.173's ``acp-server.js`` that hold a
-#: character above U+00FF (the same 10 in both): all 42 such characters sit in these.
+#: The regex literals of KAS 0.66.157's, 0.66.173's and 0.66.177's ``acp-server.js`` that
+#: hold a character above U+00FF (the same 10 in all three): all 42 such characters sit in these.
 _ENGINE_REGEXES = [
     r"/^(ad(vertising|vertisement)?|pub(licité)?|werb(ung)?|广告|Реклама|Anuncio)$/iu",
     r"/^((loading|正在加载|Загрузка|chargement|cargando)(…|\.\.\.)?)$/iu",
@@ -135,7 +135,8 @@ def test_a_pinned_file_is_rewritten_to_the_pinned_sha(tmp_path, monkeypatch):
 
 #: Engine release -> (shipped, rewritten) sha256 of its ``acp-server.js``. Each pair
 #: was checked by a full acorn parse of both files: same token stream, all 42 changes
-#: inside regex tokens (0.66.157: 5,232,419 tokens; 0.66.173: 5,369,921 tokens).
+#: inside regex tokens (0.66.157: 5,232,419 tokens; 0.66.173: 5,369,921 tokens;
+#: 0.66.177: 5,381,915 tokens).
 _CHECKED_PAIRS = {
     "0.66.157": (
         "e7ada0b49f8baf068a6d692fd624d05fa26a7aad2778fdf7f41a524bf18d2bec",
@@ -144,6 +145,10 @@ _CHECKED_PAIRS = {
     "0.66.173": (
         "f43a5387a370ff80791000e6375bc2334de898acccb631afa73f7c235e74d042",
         "3b2f4b8d6a532516050d1307b60ec7373d9911d1a0cc14e11176cc2e602ef54e",
+    ),
+    "0.66.177": (
+        "f065e71566332534af10579c8dcea190f3699c391b6bca76099ebfa344038773",
+        "e520202d9bacc182c8973068428563962a998a59de6604187168d5ce60a28b5e",
     ),
 }
 
