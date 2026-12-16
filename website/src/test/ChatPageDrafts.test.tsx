@@ -26,6 +26,9 @@ import { __resetSteerTakeBacksForTests } from '../hooks/useSteerRetract'
 import { api } from '../api/client'
 import { DRAFTS_KEY, __resetForTests as resetDrafts } from '../utils/chatDrafts'
 import { addStashEntry, loadPromptStash, makeStashEntry } from '../utils/promptStash'
+import { captureMockDefaults } from './mockDefaults'
+
+const restoreApiDefaults = captureMockDefaults(api)
 
 vi.mock('react-virtuoso', () => ({
   Virtuoso: ({ data, itemContent }: { data?: unknown[]; itemContent: (index: number, item: unknown) => ReactNode }) => (
@@ -183,6 +186,7 @@ const slotBMessages = (steerState: string): ChatMessage[] => [
 
 beforeEach(() => {
   vi.clearAllMocks()
+  restoreApiDefaults()
   sessionStorage.clear()
   localStorage.clear()
   __resetNavSeamForTests()
