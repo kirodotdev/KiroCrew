@@ -32,6 +32,23 @@ export type StrandsProviderTestCode =
   | 'unreachable'
   | 'vendor_error'
 
+/** The Strands project's Python environment (`GET /api/strands-python-env`). */
+export interface StrandsPythonEnvStatus {
+  /** The environment's path on the gateway host. */
+  venv: string
+  /** Why a session cannot run on it, `''` when it can. */
+  issue: string
+  /** Each pinned package: the pin and the releases installed, empty when absent. */
+  packages: { name: string; pinned: string; installed: string[] }[]
+  /** A pinned package is installed at another release than its pin. */
+  behind: boolean
+  installing: boolean
+  /** Why the last install failed, `''` when it did not. */
+  error: string
+  /** The known cause of that failure (`no_release`, `unreachable`, `timeout`), `''` otherwise. */
+  error_code: string
+}
+
 /** The answer of a Test connection. `code` is set when `ok` is false. */
 export interface StrandsProviderTestResult {
   ok: boolean
@@ -295,6 +312,12 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     // model; the answer names a status and a reason code, never the vendor's body.
     strandsProviderTest: (id: string) =>
       post('/api/strands-providers/test', { id }).then(j) as Promise<StrandsProviderTestResult>,
+    // Owner-only. The Strands project's Python environment, and the background job
+    // that creates it and installs the pinned packages, from one https index if named.
+    strandsPythonEnv: () =>
+      fetch('/api/strands-python-env').then(j) as Promise<StrandsPythonEnvStatus>,
+    strandsPythonEnvInstall: (indexUrl: string) =>
+      post('/api/strands-python-env/install', indexUrl ? { index_url: indexUrl } : {}).then(j) as Promise<StrandsPythonEnvStatus>,
   }
 
   const dashboardRead = {
