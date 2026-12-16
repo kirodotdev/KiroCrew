@@ -2,8 +2,8 @@
 
 ``_communicate_with_timeout`` gives a child a fixed time and kills its process tree when
 that runs out. ``_communicate_while_progressing`` gives the ``git --progress`` clone or
-fetch that installs or updates an app as long as git keeps reporting progress, up to
-``_CLONE_CEILING``.
+fetch an app install or update runs (its manifest read and its checkout) as long as git
+keeps reporting progress, up to ``_CLONE_CEILING``.
 """
 
 from __future__ import annotations

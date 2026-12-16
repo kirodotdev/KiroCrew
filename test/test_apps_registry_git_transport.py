@@ -24,7 +24,7 @@ import pytest
 from apps_registry_helpers import _catalog_absent  # noqa: F401 - fixture
 from apps_registry_helpers import _explicit_registry_execution_admission  # noqa: F401 - fixture
 from apps_registry_helpers import unsandboxed_spawn  # noqa: F401 - fixture
-from apps_registry_helpers import CommunicatedProc
+from apps_registry_helpers import CommunicatedProc, _identity_harness
 from git_maintenance_helpers import GIT_MAINTENANCE_OFF_CONFIG, git_maintenance_off_entries
 
 from kiro_crew import platform_compat
@@ -1220,3 +1220,57 @@ async def test_an_app_fetch_keeps_reporting_progress_for_a_pack_of_few_objects(
 
     assert result is None, log
     assert any("Receiving objects: 100% (3/3)" in line for line in log), log
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pin", "updates", "ends", "read"),
+    [
+        ({}, 40, True, "demoapp"),
+        ({"_catalog": True, "commit": "a" * 40}, 40, True, "demoapp"),
+        ({}, 1, False, None),
+    ],
+    ids=["moving-first-install", "moving-pinned", "quiet-first-install"],
+)
+async def test_an_install_reads_the_manifest_while_its_download_reports_progress(
+    monkeypatch, tmp_path, pin, updates, ends, read
+):
+    """The app.json an install checks before its clone is downloaded the way the clone
+    is: a large tip that keeps moving past the quiet limit reaches admission, and one
+    that goes quiet is still stopped."""
+    fetch_app_manifest = registry._fetch_app_manifest
+    _identity_harness(monkeypatch, tmp_path / "app-sources" / "demoapp", cloned_manifest={})
+    monkeypatch.setattr(registry, "_fetch_app_manifest", fetch_app_manifest)
+    entry = {"name": "demoapp", "repo": "https://example.com/demo.git", "branch": "main", **pin}
+    monkeypatch.setattr(registry, "get_registry_app", lambda n: entry)
+    monkeypatch.setattr(registry, "_resolved_clone_commit", lambda _root: pin.get("commit", ""))
+    monkeypatch.setattr(registry, "_CLONE_TIMEOUT", 1.0)
+    clone = _ProgressingClone(updates, 0.05, ends=ends)  # moving: 2 s, never 1 s quiet
+    killed = _progress_clone_harness(monkeypatch, clone)
+    monkeypatch.setattr(platform_compat, "kill_and_reap", killed)
+    spawn = registry.create_subprocess_limited
+
+    async def _checkout_fills_the_tree(*argv, **kwargs):
+        if "checkout" in argv:
+            os.makedirs(kwargs["cwd"], exist_ok=True)  # a pinned fetch's faked init made none
+            with open(os.path.join(kwargs["cwd"], "app.json"), "w", encoding="utf-8") as fh:
+                json.dump({"name": "demoapp"}, fh)
+        return await spawn(*argv, **kwargs)
+
+    monkeypatch.setattr(registry, "create_subprocess_limited", _checkout_fills_the_tree)
+    admitted: list[object] = []
+
+    def _admission(name, *, manifest, **_kwargs):
+        admitted.append(manifest and manifest.name)
+        return "stopped after admission"
+
+    monkeypatch.setattr(registry, "app_admission_denied", _admission)
+    try:
+        result = await asyncio.wait_for(
+            registry.install_from_registry("demoapp"), FALLBACK_TIMEOUT_SECS
+        )
+    finally:
+        clone.writer.cancel()
+
+    assert admitted == [read], result
+    assert [c.args for c in killed.await_args_list] == ([] if ends else [(clone,)])

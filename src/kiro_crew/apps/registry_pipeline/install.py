@@ -641,6 +641,7 @@ async def install_from_registry(
         git_url=owner_designated_target or git_url,
         owner_designated=manifest_owner_designated,
         commit=commit,
+        wait_on_progress=True,
     )
 
     # Admission: gate AFTER the manifest fetch (so a signed manifest is verified)
