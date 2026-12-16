@@ -1005,6 +1005,166 @@ async def test_past_the_grants_limit_every_bot_is_429_and_another_grant_is_not(
     client.turn.release.set()
 
 
+# ── rate-limit headers and Idempotency-Key ──────────────────────────────────
+
+WALL = 1_800_000_000.0
+
+
+def _rate(response) -> tuple[str, str, str]:
+    return (
+        response.headers[bot_wake.LIMIT_HEADER],
+        response.headers[bot_wake.REMAINING_HEADER],
+        response.headers[bot_wake.RESET_HEADER],
+    )
+
+
+def _keyed(key: str, grant_id: str = GRANT) -> dict[str, str]:
+    return {**_as_grant(grant_id), "Idempotency-Key": key}
+
+
+@pytest.fixture
+def clocks(monkeypatch) -> list[float]:
+    """The monotonic clock the counts read; the wall clock moves with it."""
+    now = [1000.0]
+    monkeypatch.setattr(bot_wake, "_now", lambda: now[0])
+    monkeypatch.setattr(bot_wake, "_wall", lambda: WALL + now[0] - 1000.0)
+    return now
+
+
+@pytest.mark.asyncio
+async def test_a_wake_without_a_key_runs_as_before_and_says_what_is_left(client, clocks) -> None:
+    client.turn.release = asyncio.Event()
+    first, body = await _wake(client)
+    clocks[0] += 10
+    second, again = await _wake(client, body={"ref": "m2"})
+
+    assert (first.status, body["status"]) == (202, "started")
+    assert (second.status, again["status"]) == (202, "queued")
+    assert again["id"] != body["id"]
+    assert _rate(first) == ("20", "19", str(int(WALL) + 3600))
+    # The oldest wake still sets when one more is allowed: the same instant.
+    assert _rate(second) == ("20", "18", str(int(WALL) + 3600))
+    client.turn.release.set()
+    await async_wait_until(lambda: len(_ends(GRANT)) == 2, off_loop=True)
+    assert _ends(GRANT) == [(BOT, "m1", "completed"), (BOT, "m2", "completed")]
+
+
+@pytest.mark.asyncio
+async def test_the_headers_name_the_limit_with_fewer_wakes_left(
+    client, clocks, monkeypatch
+) -> None:
+    monkeypatch.setattr(bot_wake, "GRANT_WAKES_PER_HOUR", 3)
+    client.turn.release = asyncio.Event()
+    await _wake(client)
+
+    response, _ = await _wake(client, OTHER_BOT)
+
+    # The other Bot has 19 of 20 left; the grant has 1 of 3.
+    assert _rate(response)[:2] == ("3", "1")
+    client.turn.release.set()
+
+
+@pytest.mark.asyncio
+async def test_a_retry_with_the_same_key_answers_the_first_wake_and_runs_no_second(
+    client, clocks
+) -> None:
+    client.turn.release = asyncio.Event()
+    first, body = await _wake(client, headers=_keyed("k-1"))
+    clocks[0] += 5
+    retry, again = await _wake(client, headers=_keyed("k-1"))
+
+    assert (first.status, retry.status) == (202, 202)
+    assert again == body
+    assert again["usage"]["bot_wakes_this_hour"] == 1
+    # Not counted: the live numbers still hold one wake.
+    assert _rate(retry) == ("20", "19", str(int(WALL) + 3600))
+    client.turn.release.set()
+    await async_wait_until(lambda: _ends(GRANT), off_loop=True)
+    await async_wait_until(lambda: not bot_wake.wakes_of(client.state).pairs)
+    assert len(client.turn.entered) == 1
+    assert _ends(GRANT) == [(BOT, "m1", "completed")]
+
+
+@pytest.mark.asyncio
+async def test_a_retry_past_the_limit_still_answers_the_first_wake(
+    client, clocks, monkeypatch
+) -> None:
+    monkeypatch.setattr(bot_wake, "BOT_WAKES_PER_HOUR", 1)
+    client.turn.release = asyncio.Event()
+    _, body = await _wake(client, headers=_keyed("k-1"))
+    clocks[0] += 100
+
+    limited, error_body = await _wake(client, headers=_keyed("k-2"))
+    retry, again = await _wake(client, headers=_keyed("k-1"))
+
+    error = _error(limited, error_body, 429, "rate_limited")
+    # The first wake leaves the hour at WALL + 3600; Retry-After counts up to it.
+    assert _rate(limited) == ("1", "0", str(int(WALL) + 3600))
+    assert error["retry_after"] == 3501
+    assert (retry.status, again) == (202, body)
+    assert _rate(retry)[1] == "0"
+    client.turn.release.set()
+    await async_wait_until(lambda: not bot_wake.wakes_of(client.state).pairs)
+    # A 429 is not kept: once the hour has passed the same key wakes the Bot.
+    clocks[0] += 3600
+    response, later = await _wake(client, headers=_keyed("k-2"))
+    assert (response.status, later["status"]) == (202, "started")
+    await async_wait_until(lambda: len(client.turn.entered) == 2)
+
+
+@pytest.mark.asyncio
+async def test_the_same_key_for_another_ref_or_bot_is_refused_and_another_grants_runs(
+    client, clocks
+) -> None:
+    client.turn.release = asyncio.Event()
+    _, body = await _wake(client, headers=_keyed("k-1"))
+
+    other_ref, a = await _wake(client, body={"ref": "m2"}, headers=_keyed("k-1"))
+    other_bot, b = await _wake(client, OTHER_BOT, headers=_keyed("k-1"))
+    other_grant, c = await _wake(client, headers=_keyed("k-1", OTHER_GRANT))
+
+    _error(other_ref, a, 422, "idempotency_key_reused")
+    _error(other_bot, b, 422, "idempotency_key_reused")
+    assert bot_wake.RESET_HEADER not in other_ref.headers
+    assert other_grant.status == 202 and c["id"] != body["id"]
+    # The refused retries were not counted.
+    assert len(bot_wake.wakes_of(client.state).counts[(GRANT, "")]) == 1
+    client.turn.release.set()
+
+
+@pytest.mark.asyncio
+async def test_the_key_stores_own_429_also_says_what_is_left(client, clocks, monkeypatch) -> None:
+    from kiro_crew.dashboard import crew_api_idempotency
+
+    monkeypatch.setattr(crew_api_idempotency, "MAX_KEYS_PER_CALLER", 1)
+    client.turn.release = asyncio.Event()
+    await _wake(client, headers=_keyed("k-1"))
+
+    response, body = await _wake(client, body={"ref": "m2"}, headers=_keyed("k-2"))
+
+    error = _error(response, body, 429, "rate_limited")
+    assert "limit" not in error
+    assert _rate(response) == ("20", "19", str(int(WALL) + 3600))
+    client.turn.release.set()
+
+
+@pytest.mark.asyncio
+async def test_a_key_that_is_not_printable_ascii_is_refused_and_wakes_nothing(client) -> None:
+    response, body = await _wake(client, headers=_keyed("two words"))
+
+    _error(response, body, 400, "invalid_request")
+    assert client.turn.entered == []
+    assert bot_wake.wakes_of(client.state).pairs == {}
+
+
+@pytest.mark.asyncio
+async def test_a_bot_out_of_range_is_404_with_a_key_and_no_counts(client) -> None:
+    response, body = await _wake(client, PRIVATE, headers=_keyed("k-1"))
+
+    _error(response, body, 404, "not_found")
+    assert bot_wake.REMAINING_HEADER not in response.headers
+
+
 # ── which Bots a wake's session may run ─────────────────────────────────────
 
 
