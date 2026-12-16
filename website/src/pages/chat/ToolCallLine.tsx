@@ -4,6 +4,8 @@ import { useAppSelector, useAppDispatch, type RootState } from '../../store'
 import { clearFocusToolCallId, isRefusedQuietEnd, mcpAppKey } from '../../store/chatSlice'
 import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
 import ToolRiskBadge from './ToolRiskBadge'
+import { useBackgroundTaskForToolCall } from './backgroundTasks/backgroundTasksData'
+import { MoveToBackgroundBtn, ToolJobLine, taskPillIcon } from './backgroundTasks/ToolJobState'
 import { readToolRiskRecord, toolRiskFieldOf } from './toolRiskRecord'
 import { useLanguage } from '../../i18n/LanguageProvider'
 import { deriveShellSummary, pickToolLabel } from '../../utils/toolLabel'
@@ -924,11 +926,15 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
         output: typeof ownMeta?.output === 'string' ? ownMeta.output : '',
       }
   const quietEndRefused = !!isDone && !isRejected && !isAutoDenied && isRefusedQuietEnd(quietEndRow)
-  const Icon = isDone
+  // A call that moved to the background: the pill's icon is the task's own
+  // state, not the call's (which reads done as soon as it moved).
+  const { task: bgTask, list: bgList } = useBackgroundTaskForToolCall(waitSlotKey, effectiveId)
+  const jobIcon = bgTask && !isRejected && !isAutoDenied ? taskPillIcon(bgTask) : null
+  const Icon = jobIcon ? jobIcon.Icon : isDone
     ? (isRejected ? CircleSlash : isAutoDenied || quietEndRefused ? CircleAlert : CircleDot)
     : hasPendingPerm ? Lock
     : LoaderCircle
-  const iconClass = isDone
+  const iconClass = jobIcon ? jobIcon.className : isDone
     // Auto-denied or a refused quiet end: amber (warn). User-rejected: red (danger). Completed: green (ok).
     ? (isRejected ? 'text-danger' : isAutoDenied || quietEndRefused ? 'text-warn' : 'text-ok')
     : hasPendingPerm ? 'text-warn'
@@ -1495,6 +1501,8 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
           null for a missing, unreadable or `safe` record — so a transcript
           without the seam is byte-identical. */}
       {riskRecord && <ToolRiskBadge record={riskRecord} />}
+      {bgTask && waitSlotKey && <ToolJobLine slot={waitSlotKey} task={bgTask} />}
+      {!bgTask && bgList?.actions.move && isShell && !isDone && !hasPendingPerm && waitSlotKey && effectiveId && <MoveToBackgroundBtn slot={waitSlotKey} toolCallId={effectiveId} />}
 
       <AnimatePresence initial={false}>
         {effectivelyExpanded && (
