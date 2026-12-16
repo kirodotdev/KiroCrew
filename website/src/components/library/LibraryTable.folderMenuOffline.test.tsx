@@ -390,6 +390,24 @@ describe('artifacts table – the offline reason must reach a pointer that canno
     expect(screen.queryByTestId('artifact-table-offline-reason')).toBeNull()
   })
 
+  it.each([
+    ['flat table', () => <LibraryTable {...tableProps} sessionDocs={[doc]} onMaterialize={vi.fn()} />],
+    ['folder tree', () => <LibraryTree {...treeProps} sessionDocs={[doc]} onMaterialize={vi.fn()} />],
+  ])('while the first socket opens, the %s row controls and reason row say what the top bar says (#53269)', (_, view) => {
+    renderWithStore(false, view(), true)
+    const refused = [
+      screen.getByRole('button', { name: /^star artifact$/i }),
+      screen.getByRole('button', { name: /^remove from artifacts library$/i }),
+      screen.getByRole('button', { name: /^star document$/i }),
+    ]
+    expect(refused.map(b => b.getAttribute('aria-disabled'))).toEqual(['true', 'true', 'true'])
+    expect(new Set([...refused.map(b => b.getAttribute('title')), screen.getByTestId('artifact-table-offline-reason').textContent]))
+      .toEqual(new Set([en.app.gateway_connecting]))
+    for (const b of refused) fireEvent.click(b)
+    expect(tableProps.onTogglePin).not.toHaveBeenCalled()
+    expect(tableProps.onDelete).not.toHaveBeenCalled()
+  })
+
   /** Last-in-DOM keeps the rows from shifting, but in a long library it also puts
    *  the only visible explanation below the fold — where a touch user, who has no
    *  tooltip either, never meets it. Sticky keeps both properties: the row travels
