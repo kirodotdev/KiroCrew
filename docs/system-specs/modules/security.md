@@ -1057,6 +1057,16 @@ it or have its printed refusal line taken), and only for the pin's refusal of a 
 the same kind at a published config name that held a regular file before the launch was built
 and holds a different one now. The second run takes its own pass and pin, so the pin admits
 nothing it did not admit before, and a second refusal is that run's answer.
+`sandbox.launcher_refusal` classifies that refusal line, at a published config name that holds a
+regular file when the line is read (`sandbox.published_config_files`), as `transient`, not
+`no_backend`, so an ACP harness start it refused is not reported as a sandbox
+that cannot initialize. The per-session client takes its one start retry
+(`acp.client_start.ensure_ready`) and the shared runtime one more start
+(`acp.runtime_spawn_entry._spawn_admitted_rederiving_once`, from the stderr drain's latch, so a
+temporary session that keeps no stderr ring takes it too; a remote-workspace handle, whose relay
+the failed start closed, does not). A child that died before `initialize` completed ran no
+prompt, so its printed line can buy at most that one fresh pass and pin, as any other death
+before `initialize` does on the client.
 
 A record Kiro Crew ITSELF rewrites often therefore lives inside a sealed DIRECTORY
 instead of being sealed as a file: an `atomic_write` inside a directory renames over the

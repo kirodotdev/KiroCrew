@@ -951,7 +951,10 @@ def launcher_exit_line(output: str) -> str | None:
 
 #: The pin's refusal of a changed object of the same kind at a sealed name, up to the
 #: name and after it (``sandbox_launcher_parts.pinned_mounts._pin_mount_path``). A changed
-#: kind goes on ``"saw, and it is not even"`` instead, so it never matches.
+#: kind goes on ``"saw, and it is not even"`` instead, so it never matches. The launcher
+#: follows a link to its target, so a file swapped for a link (or a link for a file) is
+#: judged by what the link reaches and can print this line: callers also read what the
+#: name holds (:func:`published_config_files`).
 _CHANGED_OCCUPANT_HEAD = "sandbox: BLOCKED -- cannot pin "
 _CHANGED_OCCUPANT_TAIL = (
     " to mask it: a DIFFERENT object holds that name than the one the pass that "
@@ -963,8 +966,9 @@ def published_config_files() -> dict[str, tuple[int, int]]:
     """The ``(dev, ino)`` of each published config name that holds a regular file now.
 
     The names are ``config.write_provenance.PUBLISHED_LEAVES`` under the data home. A
-    caller takes this just before it builds a launch, for :func:`refused_by_config_save`.
-    A name that is absent, unreadable, a link or anything but a regular file is left out.
+    caller takes this just before it builds a launch, for :func:`refused_by_config_save`;
+    :func:`launcher_refusal` reads it when it classifies a refusal line. A name that is
+    absent, unreadable, a link or anything but a regular file is left out.
     """
     files: dict[str, tuple[int, int]] = {}
     for name in _published_file_record()[2]:
@@ -1080,6 +1084,12 @@ def launcher_refusal(output: str) -> tuple[str, str, str] | None:
     * A broken parent/child handshake (``FATAL ... did not publish``) is
       ``transient``: the pipe protocol failed, which says nothing about the
       host and self-heals on the next spawn.
+    * The pin's refusal of a changed object of the same kind at a published
+      config name that holds a regular file now (:func:`published_config_files`)
+      is ``transient`` too: a save by another process (``kirocrew config set``)
+      landed between the spawn's pass and its pin, and a fresh pass and pin are
+      the same spawn a moment later. The launcher follows a link to its target,
+      so a name a link holds now prints the same line and stays ``no_backend``.
     * A refusal about HOST STATE is NOT a sandbox failure at all — a hardlinked
       credential, an unreadable ``known_hosts``: the sandbox worked and found
       something it must not paper over. A command the kernel will not exec is
@@ -1101,6 +1111,11 @@ def launcher_refusal(output: str) -> tuple[str, str, str] | None:
         return ("transient", line, "") if "did not publish" in line else None
     if "hardlink" in line:
         return None
+    if any(
+        line.startswith(f"{_CHANGED_OCCUPANT_HEAD}{name}{_CHANGED_OCCUPANT_TAIL}")
+        for name in published_config_files()
+    ):
+        return ("transient", line, "")
     match = _LAUNCHER_REFUSAL_RE.match(line)
     if match is None:
         return ("no_backend", line, "")
