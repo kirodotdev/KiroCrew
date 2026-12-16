@@ -179,6 +179,8 @@ class Launch:
         self.bus_sockets = plan.get("bus_sockets", [])
         #: Whether this spawn keeps the caller's bus address (the gateway's pod CLI).
         self.keep_session_bus = bool(plan.get("keep_session_bus", 0))
+        #: The tmux socket directory to hand the agent, or "" for none.
+        self.tmux_tmpdir = plan.get("tmux_tmpdir", "")
         self.fail_closed_file_masks = plan["fail_closed_file_masks"]
         self.alias_credential_ids = plan["alias_credential_ids"]
         #: The directory to enter after the seals and before exec, or "" for none.

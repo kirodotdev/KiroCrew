@@ -2695,8 +2695,37 @@ websockets does.
 With websockets older than 15 nothing is passed and the connect is direct, as
 those releases never used a proxy.
 
-**Requests outside slack_sdk.** slack_sdk's web client reads `HTTPS_PROXY` itself,
-but a plain aiohttp session reads no proxy variable. Every existing
+**Web API proxy choice** (`slack/web_api.py`). slack_sdk's web client reads
+`HTTPS_PROXY` and `HTTP_PROXY` itself and nothing else, so on a Windows or macOS
+host whose route is in the system settings a client built with no `proxy` would
+connect directly while Socket Mode uses that route. Every socket-mode client
+`async_web_client` and `sync_web_client` build, and the four built beside them
+(the setup wizard's two checks, the dashboard's token check and the code-channel
+install probe, through `proxy_kwargs`), is therefore handed `proxy=system_proxy()`
+when the caller passed none:
+
+| Configured | The Web API client gets |
+|---|---|
+| any proxy variable besides `NO_PROXY` | nothing: slack_sdk reads the variables itself |
+| no proxy variable, no system proxy (always so on Linux) | nothing |
+| a system proxy, host on `NO_PROXY` or the system bypass list | nothing |
+| a system HTTPS or HTTP proxy | that proxy (HTTPS first; a SOCKS entry copied into HTTPS does not hide the HTTP one) |
+| a system SOCKS proxy only | that entry, with a warning that names it without credentials: the call fails at the proxy, never around it |
+
+Reading the system settings blocks, so no client is built on the event loop
+without a resolved proxy. A caller on the loop awaits `system_proxy_off_loop()`,
+which reads them in `asyncio.to_thread`, and passes the answer as `proxy`; `""`
+tells the factory the choice is made, and nothing is read again. That covers the
+gateway's client (`RealSlackClient`, at boot and on reconnect), Socket Mode's and
+the relay door's web client, the workspace probe, the owner claim and the
+shared-access routes. The two dashboard checks run `proxy_kwargs` in
+`asyncio.to_thread`. Callers that are already off the loop read inline: the setup
+wizard, and `sync_web_client` in the enterprise check, which the gateway runs in
+a worker thread and `kirocrew doctor` runs with no event loop. Relay mode adds nothing: the relay connection reads the proxy variables
+only (`relay_client.connection.env_proxy_for`), and `system_proxy_off_loop()`
+answers `""` there.
+
+**Requests outside slack_sdk.** A plain aiohttp session reads no proxy variable. Every existing
 `response_url` reply and `download_file` therefore passes
 `proxy=http_proxy.resolve_proxy(url)`. A destination bypass is checked first;
 otherwise the environment's HTTPS, HTTP or ALL route, else, when no proxy

@@ -111,8 +111,9 @@ such folder. The bundle's agent config inside those folders is held back exactly
 said on the source machine, and this install's `workspace_dir` is kept.
 
 No component carries chat history (`sessions/*.jsonl`, the dashboard's chats).
-Restoring `config` prints a warning that chats from the source machine will not
-appear.
+Creating a bundle that carries `config` prints a notice that chat history is not
+in it, while the source machine is still there, and restoring `config` prints a
+warning that chats from the source machine will not appear.
 
 A chat an app's schedule opened belongs to that app and schedule, by name, so the
 same schedule reaches it on another machine where the app's install gave it a new id.

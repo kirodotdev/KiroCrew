@@ -10156,6 +10156,17 @@ never looks. Teaching the splice to insert before it would mean re-deriving a po
 from a construct the AST does not carry, which is the line arithmetic this design
 removes, so the block is edited raw instead.
 
+A block is also refused when **clearing managed fields would change a field the user
+did not clear**. Clearing a field removes its line and copies the bytes around it, so
+the lines below it now follow the field above. Under keep chomping (`|+`) a block
+scalar's trailing blank lines are content, so a blank line below a removed
+`always: true` would join the description above it. The rule does not list such
+layouts: it runs the splice with every clearable field cleared except one, in turn,
+reads each result back with the newline that ends the block's last line (it sits before
+the closing fence, and under `|+` it is content too), and compares the parsed value of
+every top-level field it did not clear. Clearing more lines only brings more of them up
+against a value, so those passes cover every combination a user can clear.
+
 One more refusal comes from the FORM's own representation rather than from YAML:
 `triggers` and `tags` are a single-line input holding a comma-separated list, and YAML
 gives that field two legitimate shapes. The requirement is the same for both -- come back
@@ -10241,7 +10252,8 @@ findings rather than foresight:
   rewriting a multiline field concatenates the following key onto the new value and
   dropping one deletes the following line. Appending a field likewise inserts
   before any trailing whitespace, so a blank line before the closing fence
-  survives.
+  survives. Dropping the block's last field takes the line break before it, since
+  none follows it, so the closing fence gains no blank line either.
 
 The invariant to preserve when touching this code: editing a modelled field leaves
 every unmodelled field byte-identical.

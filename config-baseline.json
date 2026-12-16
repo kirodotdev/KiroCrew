@@ -5823,6 +5823,51 @@
       "defaultValue": "https://d175o3ylxqum0e.cloudfront.net"
     },
     {
+      "path": "channel_servers",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Channel Servers",
+      "help": "Chat apps served as channel MCP servers for bots. Off by default.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "servers": {}
+      }
+    },
+    {
+      "path": "channel_servers.servers",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": true,
+      "tags": [],
+      "label": "Servers",
+      "help": "Server name -> {command, env, account, bots, channel_type}. channel_type names the chat app for the channels policy and defaults to the server name; two bots on one app are two entries with the same channel_type. command is the argv list that starts the server. env is passed to that process only; a credential-shaped key (TOKEN, SECRET, PASSWORD, KEY) must be a secret://NAME reference to a Settings -> Secrets entry, never a value. bots maps a bot name to {session, allow_senders}: session is the session key new messages are delivered to, allow_senders the chat user ids the bot may hear (none means it hears no one). The dashboard answers the bot's tool approvals. A bad entry is skipped with a warning. Takes effect after a restart.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {},
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.servers.*",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
       "path": "stt",
       "kind": "core",
       "type": "object",
@@ -11926,6 +11971,8 @@
         "expand_linked_items": false,
         "command_bar_enabled": true,
         "channels_enabled": false,
+        "schedule_enabled": true,
+        "bots_enabled": true,
         "folder_sort": "custom",
         "session_sort": "date-desc",
         "unfiled_sessions_above_folders": false,
@@ -12474,6 +12521,20 @@
       "tags": [],
       "label": "Feature preview: bridge_approvals",
       "help": "Turn on the 'bridge_approvals' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.channel_servers",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: channel_servers",
+      "help": "Turn on the 'channel_servers' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -13953,6 +14014,34 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.schedule_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Schedule Enabled",
+      "help": "Show Schedule in the sidebar and in Search Everywhere. Off only hides the sidebar row and the search result: scheduled jobs still run and the Schedule page still opens from a link.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
+      "path": "dashboard.bots_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Bots Enabled",
+      "help": "Show Bots in the sidebar and in Search Everywhere. Off only hides the sidebar row and the search result: your Bots keep working and the Bots page still opens from a link.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.folder_sort",

@@ -918,4 +918,12 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "session-written instruction is redacted with them. The same text reaches the "
         "pause notice on the bell.",
     ),
+    (
+        "A Bot's posts through a channel server",
+        "channel_host/facade_bridge.py",
+        "Every string argument of a Bot's tool call to a channel server (the text it "
+        "posts, edits or uploads with) passes the URL and credential redactors in the "
+        "Bot's stdio facade before it reaches the server, the scrub the built-in "
+        "channel posts get.",
+    ),
 )

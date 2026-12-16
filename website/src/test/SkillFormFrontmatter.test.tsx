@@ -969,6 +969,45 @@ describe('structured editor preserves unmodelled frontmatter', () => {
     expect(parseSkillContent(off, 's').always).toBe(false)
   })
 
+  it('opens raw when clearing a field would change a field the user did not clear', () => {
+    /* Under `|+` a block's trailing blank lines are content. Turning Always off removes
+       its line, so the blank line below it would join the value above: `Ship.\n` would
+       be saved as `Ship.\n\n`. The form declines such a block instead of saving it. */
+    const refused: [string, string[]][] = [
+      ['a description above', ['description: |+', '  Ship.', 'always: true', '']],
+      ['an unmodelled field above', ['note: |+', '  Ship.', 'always: true', '']],
+      ['two cleared fields between', ['description: |+', '  Ship.', 'tags: [a]', 'always: true', '']],
+      ['a value nested in an unmodelled field', ['metadata:', '  note: |+', '    Ship.', 'always: true', '']],
+      ['an empty description above', ['description: |+', 'always: true', '']],
+    ]
+    for (const [label, lines] of refused) {
+      const raw = ['---', 'name: s', ...lines, '---', '', '# Body'].join('\n')
+      expect(canEditStructured(raw), label).toBe(false)
+      const data = parseSkillContent(raw, 's')
+      expect(data.raw, label).toBe(raw)
+      expect(assembleSkillContent({ ...data, always: false }), label).toBe(raw)
+    }
+    // Clip chomping drops trailing blank lines, so the same layout under `|` stays editable.
+    const clip = ['---', 'name: s', 'description: |', '  Ship.', 'always: true', '', '---', '', '# Body'].join('\n')
+    expect(canEditStructured(clip)).toBe(true)
+    const off = assembleSkillContent({ ...parseSkillContent(clip, 's'), always: false })
+    expect(parseSkillContent(off, 's').always).toBe(false)
+    expect(parseFrontmatter(off).meta.description).toBe('Ship.')
+  })
+
+  it('clears the last field without adding a blank line before the closing fence', () => {
+    const raw = ['---', 'name: s', 'description: d', 'always: true', '---', '', '# Body'].join('\n')
+    expect(assembleSkillContent({ ...parseSkillContent(raw, 's'), always: false })).toContain('description: d\n---')
+    /* A description typed with trailing blank lines is written keep-chomped, right above
+       `always: true`. Clearing Always must not add a break to it, so the form keeps
+       offering that skill instead of sending it to the raw editor. */
+    const typed = assembleSkillContent({ ...parseSkillContent(raw, 's'), description: 'Ship.\n\n' })
+    expect(canEditStructured(typed)).toBe(true)
+    const off = assembleSkillContent({ ...parseSkillContent(typed, 's'), always: false })
+    expect(off).toContain('  Ship.\n\n---')
+    expect(off).not.toContain('always:')
+  })
+
   it('reads an uppercase always the way the loader does', () => {
     /* GPT 5.6 review, head 9cc2cfa32. The loader reads this flag as
        `.strip().lower() == "true"`, so `always: "TRUE"` activates the skill. The form

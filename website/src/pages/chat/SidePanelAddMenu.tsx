@@ -11,7 +11,7 @@
  * callers import from there. This module never imports `SidePanel.tsx`.
  */
 import { forwardRef, type ComponentPropsWithoutRef, type ElementRef, type ReactNode } from 'react'
-import { Bot, Search, Workflow, ScrollText, MessageCircleQuestionMark, TerminalSquare, GitPullRequest, GitBranch, History, Component, Globe, CircleDot, Folders, Link as LinkIcon, PanelRight, Layers, ListTree, Pin, Users, Brain } from 'lucide-react'
+import { Bot, Search, Workflow, ScrollText, MessageCircleQuestionMark, TerminalSquare, GitPullRequest, GitBranch, History, Component, Globe, CircleDot, Folders, Link as LinkIcon, PanelRight, Layers, ListTree, Pin, Zap, Brain } from 'lucide-react'
 import type { ViewKind } from '../../hooks/usePanelTabs'
 import { PINNED_VIEWS } from '../../hooks/usePanelTabs'
 import { DropdownMenuItem } from '../../components/ui/dropdown-menu'
@@ -115,7 +115,7 @@ const NEW_MENU_GROUPS: { id: string; items: { kind: AddMenuKind; icon: ReactNode
       { kind: 'command-center', icon: <PanelRight size={15} /> },
       // A Crew Mode chat's workers: offered only on a Crew Mode root or one of
       // its workers (`crewMode` below), where the list has something to show.
-      { kind: 'workers', icon: <Users size={15} /> },
+      { kind: 'workers', icon: <Zap size={15} /> },
       { kind: 'summary', icon: <ListTree size={15} /> },
       { kind: 'pins', icon: <Pin size={15} /> },
       { kind: 'pinned-memory', icon: <Brain size={15} /> },

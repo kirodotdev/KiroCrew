@@ -20,7 +20,7 @@ the card, off the event loop, the first time it sees a call.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from kiro_crew import web_ask_rule
@@ -113,9 +113,20 @@ def audit_reason(term: str) -> str:
     return term if term in (aws_hold.TERM, _soft.TERM) else "web_ask_rule"
 
 
-def held_audit_reason(term: str) -> str:
-    """The audit reason for a held call: *term*'s, or the Bot limit's when there is none."""
-    return audit_reason(term) if term else "bot_limit_held"
+def held_audit_reason(term: str, held: Iterable[str] = ()) -> str:
+    """The audit reason for a held call: *term*'s, else a Bot limit's.
+
+    *held* are the limits the call is held under: when each is a backend guard
+    hold, the reason is the guard's own.
+    """
+    if term:
+        return audit_reason(term)
+    from kiro_crew.subagent_backend_guards import HELD_REASON, BackendGuardHold
+
+    held = list(held)
+    if held and all(isinstance(limit, BackendGuardHold) for limit in held):
+        return HELD_REASON
+    return "bot_limit_held"
 
 
 def decline_audit(term: str) -> tuple[str, str]:

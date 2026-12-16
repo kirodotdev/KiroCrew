@@ -420,9 +420,7 @@ from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for py
     _fresh_agent_turn_pool_bounds,
     _fresh_app_agent_bindings,
 )
-from conftest_resets_app_agent_tools import (  # noqa: E402,F401 -- bound for pytest and importers
-    _forget_third_party_agent_tools,
-)
+from conftest_resets_app_agent_tools import _forget_third_party_agent_tools  # noqa: E402,F401
 from conftest_resets_app_present import _reset_app_present  # noqa: E402,F401
 from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_registry_prewarm_window,
@@ -435,12 +433,8 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
     _forget_host_exec_grant_cards,
     _forget_parsed_app_declarations,
 )
-from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_aws_vend_state,
-)
-from conftest_resets_bot_chat import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_bot_chat_app_tools_state,
-)
+from conftest_resets_aws_vend import _fresh_aws_vend_state  # noqa: E402,F401
+from conftest_resets_bot_chat import _fresh_bot_chat_app_tools_state  # noqa: E402,F401
 from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
 from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_browser_host_lookups,
@@ -448,10 +442,9 @@ from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for p
 from conftest_resets_browser_windows import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_browser_windows,
 )
+from conftest_resets_channel_host import _forget_channel_host_start  # noqa: E402,F401
 from conftest_resets_chat_sharing import _fresh_isolated_people_warning  # noqa: E402,F401
-from conftest_resets_chat_slot_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_chat_slot_crew_log_budgets,
-)
+from conftest_resets_chat_slot_crew_log import _fresh_chat_slot_crew_log_budgets  # noqa: E402,F401
 from conftest_resets_cold_start import _reset_unshared_cold_start_permits  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
     _fresh_command_line_unread_warnings,
@@ -515,6 +508,9 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
     _fresh_decision_provider_error_warnings,
     _fresh_spawn_guard_locks,
     _fresh_telegram_approval_nonces,
+)
+from conftest_resets_diag import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_diag_ondemand_baseline,
 )
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_discord_component_registries,
