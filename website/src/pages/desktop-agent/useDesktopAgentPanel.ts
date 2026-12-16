@@ -45,6 +45,8 @@
  *   the panel reads the State and the chat's slots. A turn that started keeps
  *   the run, and the words leave the field again; no turn releases the hold
  *   through the panel's one Stop. Nothing is ever sent again on its own.
+ * - Words a send or steer did not deliver are back in the field with the focus
+ *   (`handBack`, `focusField`), so a bare Enter sends them again.
  * - An approval card shows only while the gateway can still hold it: a Stop
  *   the person made rejected it, and a run that ended waits on nothing, so the
  *   chat's own row is settled then, as an `approval_resolved` frame would.
@@ -338,10 +340,13 @@ export function useDesktopAgentPanel() {
   const modeRef = useRef(mode)
   modeRef.current = mode
 
-  /** Put *words* back in the field, after anything typed there since. */
+  /** Put *words* back in the field, after anything typed there since, and give
+   *  the field the focus, so a bare Enter sends them again: what held it at the
+   *  send (the pill's field, Send) left the page as the send went out. */
   const handBack = useCallback((words: string) => {
     setText(prev => afterFieldText(prev, words))
-  }, [setText])
+    focusField()
+  }, [setText, focusField])
 
   /** What every Stop does in the panel itself: listening and unanswered sends
    *  end, nothing is spoken, and the status reads Stopping. A stop the shell
@@ -403,14 +408,17 @@ export function useDesktopAgentPanel() {
     }
     /** The field's words left it for this send. */
     let taken = false
-    /** Put the words back after whatever the field holds now, unless they never
-     *  left it; returns the field before and after, or null. */
+    /** The words did not go: put them back after whatever the field holds now,
+     *  unless they never left it, and give the field the focus either way;
+     *  returns the field before and after, or null. */
     const giveBack = (): { before: string; after: string } | null => {
-      if (fromField && !taken) return null
+      if (fromField && !taken) {
+        focusField()
+        return null
+      }
       const before = textRef.current
-      const after = afterFieldText(before, message)
-      setText(after)
-      return { before, after }
+      handBack(message)
+      return { before, after: textRef.current }
     }
     disarmForSend()
     sendingRef.current = true
@@ -430,11 +438,11 @@ export function useDesktopAgentPanel() {
       const took = await shellTookLive(bridge, listeningRef.current)
       if (!holdIsOurs()) {
         // A Stop while the shell's answer was out: nothing is asked for.
-        if (!fromField) handBack(message)
+        giveBack()
         return
       }
       if (!took) {
-        if (!fromField) handBack(message)
+        giveBack()
         setError(i18nT('desktopAgent.panel.send_failed'))
         return
       }
@@ -449,18 +457,18 @@ export function useDesktopAgentPanel() {
       const summoned = summon ? await summonAnsweredInTime(summon) : true
       if (!holdIsOurs()) {
         // A Stop while the summon was out: nothing is asked for.
-        if (!fromField) handBack(message)
+        giveBack()
         return
       }
       if (!summoned) {
         spentSummonRef.current = summon
-        if (!fromField) handBack(message)
+        giveBack()
         setError(i18nT('desktopAgent.panel.send_failed'))
         return
       }
       const answer = await api.askDesktopAgent(fresh)
       if (!answer.ok) {
-        if (!fromField) handBack(message)
+        giveBack()
         // A Stop that reached the gateway while `ask` was out: nothing failed.
         if (answer.error !== ASK_STOPPED) setError(i18nT(askErrorKey(answer.error)))
         return
@@ -470,7 +478,7 @@ export function useDesktopAgentPanel() {
         // Stop was pressed while `ask` was out and reached the gateway after
         // it: that stop ends the run `ask` set going, so nothing is sent and
         // the words stay in the field. No second stop: it is the one request.
-        if (!fromField) handBack(message)
+        giveBack()
         return
       }
       target = answer.slot
@@ -557,7 +565,7 @@ export function useDesktopAgentPanel() {
       sendingRef.current = false
       setSending(false)
     }
-  }, [bridge, disarmForSend, fresh, queryClient, dispatch, handBack, setText, stop, lateSendVerdict, summonNow])
+  }, [bridge, disarmForSend, fresh, queryClient, dispatch, handBack, focusField, setText, stop, lateSendVerdict, summonNow])
   /** Steer *message* into the desktop chat's running turn: the person guiding
    *  the run, or a native question card's answer. `fromField`: the words are
    *  the field's, which empties now. Words that were not taken come back. */
