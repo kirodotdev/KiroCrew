@@ -49,10 +49,21 @@ import shutil
 import subprocess  # nosec B404 - running the sync's own steps is this module's purpose
 import sys
 import threading
+import time
 
 #: Suffix appended to a stash path to name its backup. A ``node_modules`` moved
 #: aside for the duration of a step lands at ``<stash>`` + this.
 _BACKUP_SUFFIX = ".kirocrew-sync-backup"
+
+#: The retry window for moving ``node_modules`` aside on Windows: the attempt
+#: count and the pause between attempts, about 0.45 s in all. The values are
+#: ``atomic_write.rename_with_retry``'s, repeated here because this module
+#: cannot import it (the stdlib-only rule at the top of this file).
+_RENAME_MAX_ATTEMPTS = 10
+_RENAME_BACKOFF_SECONDS = 0.05
+
+#: True on Windows, the one platform whose rename is retried.
+_IS_WINDOWS = os.name == "nt"
 
 #: How many trailing stderr lines of a FAILED step are re-emitted as
 #: ``::steperr::`` markers. Four covers the shape git and pip use -- a headline,
@@ -99,6 +110,27 @@ _STEPERR_READ_CAP = (_GATEWAY_LINE_BYTES - 1) // 4
 #: in a one-notice banner, not in a log, so a cap-sized piece has no business
 #: being rendered whole. The full piece still reaches the log.
 _STEPERR_LINE_CHARS = 500
+
+
+def rename_with_retry(src: str, dst: str) -> None:
+    """``os.rename(src, dst)``, retried on Windows while another process holds a file.
+
+    On Windows a directory rename fails with ``PermissionError`` (WinError 5)
+    while any handle is open on a file inside the directory. A virus scanner or
+    the search indexer holds one for a fraction of a second, so the rename is
+    tried up to ``_RENAME_MAX_ATTEMPTS`` times, ``_RENAME_BACKOFF_SECONDS``
+    apart. A hold that outlasts the window raises the last ``PermissionError``
+    with *src* still in place. Any other error is raised at once, and on POSIX
+    this is one plain rename.
+    """
+    for attempt in range(1, _RENAME_MAX_ATTEMPTS + 1):
+        try:
+            os.rename(src, dst)
+            return
+        except PermissionError:
+            if not _IS_WINDOWS or attempt == _RENAME_MAX_ATTEMPTS:
+                raise
+            time.sleep(_RENAME_BACKOFF_SECONDS)
 
 
 def is_junction(path: str) -> bool:
@@ -258,7 +290,7 @@ class NodeModulesTransaction:
 
     def __enter__(self) -> "NodeModulesTransaction":
         if self.stash and self.backup and os.path.lexists(self.stash):
-            os.rename(self.stash, self.backup)
+            rename_with_retry(self.stash, self.backup)
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
