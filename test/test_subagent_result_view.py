@@ -10,11 +10,31 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import re
 from types import SimpleNamespace
 
+import pytest
+
+import kiro_crew.dashboard.handlers.messaging as messaging
 from kiro_crew.context_management import summarize_result
 from kiro_crew.dashboard import grep_lines
 from kiro_crew.dashboard.handlers.messaging import _apply_result_view, _spawn_result_view
+
+
+@pytest.fixture
+def in_process_grep(monkeypatch):
+    """Run the grep filter in-process, so a filtering test starts no child interpreter.
+
+    The real child is exercised once, by the grouped bound test in ``TestGrepBound``.
+    """
+    monkeypatch.setattr(
+        messaging,
+        "grep_line_indexes",
+        lambda pattern, lines: (
+            [i for i, s in enumerate(lines) if re.search(pattern, s, re.IGNORECASE)],
+            "",
+        ),
+    )
 
 
 class TestSummarizeResult:
@@ -57,14 +77,14 @@ class TestSpawnResultView:
         assert meta["returned_lines"] == 50
         assert meta["has_more"] is False
 
-    def test_grep_filters_matching_lines_case_insensitive(self):
+    def test_grep_filters_matching_lines_case_insensitive(self, in_process_grep):
         text = "alpha\nBETA\ngamma\nbeta again\n"
         view, meta = _spawn_result_view(text, offset=0, limit=0, grep="beta")
         assert view.splitlines() == ["BETA", "beta again"]
         assert meta["matched_lines"] == 2
         assert meta["total_lines"] == 4
 
-    def test_grep_then_offset_limit(self):
+    def test_grep_then_offset_limit(self, in_process_grep):
         text = "\n".join("hit" if i % 2 == 0 else "miss" for i in range(10))
         view, meta = _spawn_result_view(text, offset=2, limit=2, grep="hit")
         assert view.splitlines() == ["hit", "hit"]  # 5 hits, skip 2, take 2
@@ -110,6 +130,7 @@ class TestGrepBound:
             await asyncio.wait_for(task, 5)
         return view, meta, ticks
 
+    @pytest.mark.xdist_group("spawn_grep_real_child")
     def test_nested_repetition_times_out_and_the_loop_keeps_running(self, monkeypatch):
         monkeypatch.setattr(grep_lines, "GREP_TIMEOUT_SECS", 0.5)  # flake-ok: the bound under test
         # 40 near-miss characters: about 2**40 steps, far past any test timeout in-process.
@@ -120,7 +141,33 @@ class TestGrepBound:
         # About 50 ticks fit in the 0.5 s bound; a GIL-held match allows two or three.
         assert ticks >= 10
 
-    def test_ordinary_grep_through_the_route_view(self):
+    @pytest.mark.parametrize(
+        ("outcome", "expected"),
+        [
+            (SimpleNamespace(returncode=0, stdout=b"[0, 2, 9, -1]"), ([0, 2], "")),
+            (SimpleNamespace(returncode=1, stdout=b""), ([], "grep could not run: exit 1")),
+            (
+                SimpleNamespace(returncode=0, stdout=b"not json"),
+                ([], "grep could not run: unreadable result"),
+            ),
+            (OSError("no interpreter"), ([], "grep could not run: no interpreter")),
+        ],
+        ids=["indexes-kept-in-range", "child-failed", "unreadable", "no-start"],
+    )
+    def test_the_child_outcome_maps_to_indexes_or_an_error(self, monkeypatch, outcome, expected):
+        def fake_run(*_args, **_kwargs):
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr(grep_lines.subprocess, "run", fake_run)
+        assert grep_lines.grep_line_indexes("x", ["a", "b", "c"]) == expected
+
+    def test_no_lines_starts_no_child(self, monkeypatch):
+        monkeypatch.setattr(grep_lines.subprocess, "run", None)
+        assert grep_lines.grep_line_indexes("x", []) == ([], "")
+
+    def test_ordinary_grep_through_the_route_view(self, in_process_grep):
         view, meta, _ = asyncio.run(self._read_while_ticking("alpha\nBETA\ngamma", "beta|gam"))
         assert view.splitlines() == ["BETA", "gamma"]
         assert meta["matched_lines"] == 2
