@@ -209,6 +209,38 @@ class TestSttStatus:
         assert json.loads((await core_mod.api_stt_status(_req())).body)["engine_loaded"] is True
 
     @pytest.mark.asyncio
+    async def test_timings_show_no_decode_of_a_model_other_than_the_selected_one(
+        self, seeded_config, monkeypatch, model_store
+    ) -> None:
+        """A Settings switch writes `stt.model` and loads nothing, so right after it
+        `last_load` still names the old model and its decodes are not shown under the
+        new name. The model that ran them, selected here by its alias, reads exactly as
+        the plain snapshot."""
+        from kiro_crew.stt import telemetry
+
+        recorder = telemetry.Recorder()
+        monkeypatch.setattr(telemetry, "_recorder", recorder)
+        recorder.record_load("large-v3-turbo", 1_624_555_275, 540.0)
+        recorder.record_decode(
+            telemetry.DecodeSample(
+                kind=telemetry.KIND_FINAL, audio_ms=11_000.0, wall_ms=12_000.0, rtf=1.09
+            )
+        )
+        _seed_stt(seeded_config, model="turbo")
+        unchanged = json.loads((await core_mod.api_stt_status(_req())).body)["timings"]
+        assert unchanged == recorder.snapshot()
+        assert unchanged["last_final"]["wall_ms"] == 12_000.0
+
+        _seed_stt(seeded_config, model="base")
+        switched = json.loads((await core_mod.api_stt_status(_req())).body)["timings"]
+        assert (switched["last_final"], switched["last_decode"], switched["decodes"]) == (
+            None,
+            None,
+            [],
+        )
+        assert switched["last_load"] == unchanged["last_load"]
+
+    @pytest.mark.asyncio
     async def test_status_republishes_the_live_download_block(
         self, seeded_config, model_store
     ) -> None:

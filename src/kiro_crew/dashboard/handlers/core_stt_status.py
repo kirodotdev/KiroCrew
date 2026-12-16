@@ -191,7 +191,7 @@ async def api_stt_status(request: web.Request) -> web.Response:
             # "voice input is slow" answerable -- a 1.6 GB model spends seconds in
             # its digest check before the recogniser is even asked to run, and one
             # total could not tell the two apart.
-            "timings": stt_telemetry.recorder().snapshot(),
+            "timings": stt_telemetry.recorder().snapshot(model.name),
             "download": dict(stt_models.store().status),
             # The decoder every compressed input goes through, and what can be
             # done about it. `source` names WHICH of the three the transcode path
