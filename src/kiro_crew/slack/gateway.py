@@ -300,6 +300,7 @@ from kiro_crew.hooks import (
     HooksConfig,
     _is_host_read_only_builtin,
     hooks_config_from_config_dict,
+    reads_unfamiliar_share,
 )
 from kiro_crew.kiro_cli import PATH_ONLY_INSTALL_NOTE, is_bundled_kiro_cli, pin_kiro_cli
 from kiro_crew.learn import LessonStore
