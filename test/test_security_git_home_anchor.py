@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import security
-from kiro_crew.security import paths, paths_git_home
+from kiro_crew.security import paths, paths_resolver
 from kiro_crew.testing.links import make_dir_link
 
 _LEAVES = (".git-credentials", ".ssh/id_ed25519", ".netrc")
@@ -29,7 +29,7 @@ def homes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
         for leaf in _LEAVES:
             (root / leaf).write_text("dummy", encoding="utf-8")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: profile))
-    monkeypatch.setattr(paths_git_home, "_is_windows", lambda: True)
+    monkeypatch.setattr(paths_resolver, "_ON_WINDOWS", True)
     for name in ("HOME", "HOMEDRIVE", "HOMEPATH"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
@@ -97,13 +97,13 @@ def test_home_wins_over_homedrive_homepath(homes, monkeypatch, tmp_path) -> None
     _profile, git_home = homes
     monkeypatch.setenv("HOME", str(git_home))
     _set_homedrive(monkeypatch, tmp_path / "elsewhere")
-    assert paths_git_home.git_home_root(str(Path.home())) == str(git_home)
+    assert paths_resolver._git_home_root(str(Path.home())) == str(git_home)
 
 
 def test_the_profile_folder_adds_no_root(homes, monkeypatch) -> None:
     profile, _git_home = homes
     monkeypatch.setenv("HOME", str(profile) + os.sep)
-    assert paths_git_home.git_home_root(str(profile)) is None
+    assert paths_resolver._git_home_root(str(profile)) is None
     assert paths._resolve_root_anchors(str(profile)).git_home == ()
 
 
@@ -124,6 +124,6 @@ def test_unset_keeps_the_roots_and_targets_unchanged(homes) -> None:
 
 def test_not_windows_adds_no_root(homes, monkeypatch) -> None:
     _profile, git_home = homes
-    monkeypatch.setattr(paths_git_home, "_is_windows", lambda: False)
+    monkeypatch.setattr(paths_resolver, "_ON_WINDOWS", False)
     monkeypatch.setenv("HOME", str(git_home))
-    assert paths_git_home.git_home_root(str(Path.home())) is None
+    assert paths_resolver._git_home_root(str(Path.home())) is None

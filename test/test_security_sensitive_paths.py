@@ -1060,6 +1060,11 @@ class TestAdaptiveHomeTargetsExpiry:
             # below a protected entry cannot move the real store out of the fence.
             for entry in tier:
                 expected.add(os.path.join(roots.home, *gate._leaf_segments(entry)))
+            # Git for Windows' home, when set and not the profile, is resolved the
+            # same way under its resolved spelling (the last one it carries).
+            for git_home in roots.git_home[-1:]:
+                for entry in tier:
+                    expected.add(os.path.join(git_home, *gate._leaf_segments(entry)))
             if roots.kiro_home and gate._KIRO_AGENTS_DIR in tier:
                 expected.add(os.path.join(roots.kiro_home, "agents"))
             if roots.kiro_home and gate._KAS_KEYS_DIR in tier:

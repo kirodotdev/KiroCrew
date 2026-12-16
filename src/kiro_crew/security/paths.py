@@ -842,7 +842,7 @@ def _anchored_home_targets(
     # normalisation -- it denies the paths it is handed -- so denying only the resolved
     # form would leave every credential reachable through the symlinked one.
     home_anchors = {resolved.home, resolved.logical_home}
-    # Git for Windows' own home (``paths_git_home``), both spellings. The mask labels
+    # Git for Windows' own home (``paths_resolver._git_home_root``), both spellings. The mask labels
     # real files, so a stale value that names no folder adds no root; this runs off
     # the loop.
     home_anchors.update(root for root in resolved.git_home if os.path.isdir(root))

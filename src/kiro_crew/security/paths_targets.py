@@ -32,7 +32,6 @@ from typing import Generic, NamedTuple, TypeVar
 from kiro_crew import identity_stores
 from kiro_crew.agent_sdk import host_auth, native_allow_stores
 
-from .paths_git_home import git_home_root
 from .paths_lists import (
     _CREW_HOME_PREFIXES,
     _KAS_KEYS_DIR,
@@ -50,6 +49,7 @@ from .paths_resolver import (
     StallStage,
     _expanded_spellings,
     _fold_windows_alias,
+    _git_home_root,
     _realpath_or_none,
     _realpaths_or_none,
     _resolved_forms_bounded,
@@ -1110,7 +1110,7 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     """
     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
     adapters = tuple((env, _expanded_env_root(env)) for env in _ADAPTER_ROOT_ENVS)
-    git_home = git_home_root(logical_home)
+    git_home = _git_home_root(logical_home)
     wanted = [logical_home, *overrides.values(), *(root for _env, root in adapters), git_home]
     distinct = list(dict.fromkeys(p for p in wanted if p is not None))
     answers = dict(zip(distinct, _realpaths_or_none(distinct)))

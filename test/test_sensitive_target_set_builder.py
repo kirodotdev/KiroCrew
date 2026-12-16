@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from conftest import requires_symlinks
-from kiro_crew.security import paths_lists, paths_targets
+from kiro_crew.security import paths_lists, paths_resolver, paths_targets
 from kiro_crew.security.paths_targets import _ResolvedRoots
 
 _LISTS = {
@@ -87,6 +87,8 @@ def _reference_targets(home_dirs: list[str], roots: _ResolvedRoots) -> tuple[set
         targets |= {anchor(home_real, entry) for entry in home_dirs}
     if roots.logical_home.casefold() != home.casefold():
         targets |= {anchor(roots.logical_home, entry) for entry in home_dirs}
+    for git_home in roots.git_home:
+        targets |= {anchor(git_home, entry) for entry in home_dirs}
     if roots.crew_home:
         for entry in home_dirs:
             for prefix in paths_lists._CREW_HOME_PREFIXES:
@@ -100,10 +102,11 @@ def _reference_targets(home_dirs: list[str], roots: _ResolvedRoots) -> tuple[set
                     if full_real is not None:
                         targets.add(full_real.casefold())
                     break
-    for entry in home_dirs:
-        full_real = resolve(os.path.join(home, *segments(entry)))
-        if full_real is not None:
-            targets.add(full_real.casefold())
+    for root in (home, *roots.git_home[-1:]):
+        for entry in home_dirs:
+            full_real = resolve(os.path.join(root, *segments(entry)))
+            if full_real is not None:
+                targets.add(full_real.casefold())
     if roots.kiro_home:
         for leaf in (*paths_lists._KIRO_CLI_WRITE_TIER_LEAVES, paths_lists._KAS_KEYS_DIR):
             if leaf not in home_dirs:
@@ -179,6 +182,20 @@ def test_a_plain_home_builds_the_reference_set(monkeypatch, tmp_path, deep, ever
         _make_leaves(home, every)
     sets = _assert_same_set(_roots(monkeypatch, home))
     assert len(sets["read"]) >= len(_LISTS["read"])
+
+
+def test_a_git_for_windows_home_builds_the_reference_set(monkeypatch, tmp_path):
+    """Git's home (``HOME`` on Windows, not ``Path.home()``) is one more root."""
+    home = tmp_path / "home"
+    home.mkdir()
+    git_home = tmp_path / "githome"
+    _make_leaves(git_home, 3)
+    monkeypatch.setattr(paths_resolver, "_ON_WINDOWS", True)
+    monkeypatch.setenv("HOME", str(git_home))
+    roots = _roots(monkeypatch, home)
+    assert roots.git_home
+    sets = _assert_same_set(roots)
+    assert str(git_home / ".ssh").casefold() in sets["read"]
 
 
 @requires_symlinks

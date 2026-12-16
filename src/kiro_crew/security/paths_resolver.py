@@ -1180,3 +1180,34 @@ def _realpath_inline(path: str) -> str | None:
 def _realpath_or_none(path: str) -> str | None:
     """``os.path.realpath`` for one target anchor; see :func:`_realpaths_or_none`."""
     return _realpaths_or_none([path])[0]
+
+
+def _git_home_root(logical_home: str) -> str | None:
+    """Git for Windows' home folder when it is not *logical_home*, else ``None``.
+
+    ``Path.home()`` reads ``USERPROFILE`` on Windows and never ``HOME``, while Git
+    for Windows takes its home from ``HOME``, then ``HOMEDRIVE`` plus ``HOMEPATH``,
+    then ``USERPROFILE``. When Git's folder differs, the ``.git-credentials``,
+    ``.netrc`` and ``.ssh`` Git reads live there, so ``_resolve_root_anchors``
+    anchors every home leaf under it too. Off Windows ``Path.home()`` already reads
+    ``HOME``, so nothing is added.
+
+    It reads the environment only and never stats: the read gate resolves its roots
+    on the event loop. A value naming no folder therefore still anchors read-gate
+    targets, which refuse names that hold nothing; the sandbox mask, which labels
+    real files, drops such a root itself (``paths._anchored_home_targets``).
+    """
+    if not _ON_WINDOWS:
+        return None
+    raw = os.environ.get("HOME", "")
+    if not raw:
+        drive, rest = os.environ.get("HOMEDRIVE", ""), os.environ.get("HOMEPATH", "")
+        raw = drive + rest if drive and rest else ""
+    if not raw:
+        return None
+    root = os.path.normpath(os.path.expanduser(raw))
+    if not os.path.isabs(root):
+        return None
+    if os.path.normcase(root) == os.path.normcase(os.path.normpath(logical_home)):
+        return None
+    return root
