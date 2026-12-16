@@ -528,7 +528,8 @@ def _forge_type_suffix(lead: tuple[str, ...]) -> tuple[str, ...]:
 def _parse_forge_ref(token: str, lead: tuple[str, ...]) -> _ForgeRef | None:
     """Parse *token* as a forge reference, or return ``None``.
 
-    *token* is one casefolded whitespace-separated term; *lead* is the run of
+    *token* is one casefolded term, a whitespace-separated word or a same-script run
+    of one (see :func:`parse_search_query`); *lead* is the run of
     type-naming words before it (:func:`_forge_lead_in`), which is what makes
     the two-token form ("pr 4411", "merge request 12") a reference rather than a
     bare number, and which names the family when the token itself does not. A
@@ -938,7 +939,8 @@ def parse_search_query(
     """Return ``(needles, phrase, adjacency_floor)`` for a search *query*, casefolded.
 
     ``phrase`` is the whole normalized query. ``needles`` are derived from the
-    DISTINCT whitespace-separated terms in first-seen order; every caller that
+    DISTINCT whitespace-separated terms in first-seen order (a term mixing scripts
+    is read as its script runs, below); every caller that
     matches (:meth:`ConversationLog.search_sessions`) or locates
     (:func:`snippet_needles` for the snippet builders) query text derives from
     this one parse so the halves of a query cannot drift apart.
@@ -991,7 +993,10 @@ def parse_search_query(
     the literal term (see :func:`_parse_forge_ref`). A hash-prefixed ``4411``, ``pr 4411``,
     ``pull/4411``, a full PR URL and ``owner/repo#4411`` therefore all find the
     same sessions, whichever form each transcript happens to use, and the
-    spellings are digit-bounded so ``pull/4411`` never matches ``pull/44110``. A naming
+    spellings are digit-bounded so ``pull/4411`` never matches ``pull/44110``.
+    Chinese and Japanese are written without spaces, so a reference glued to
+    such a run ("合并#12", "修复PR 12") is read as its own term, as the spaced
+    "合并 #12" is; Hangul is written with spaces and is not split off. A naming
     word that introduces a number ("pr 4411") is dropped from the gate: it is
     not part of the reference, and requiring the letters "pr" would disqualify a
     transcript that names the pull request only by URL. When the query spelled
@@ -1042,11 +1047,29 @@ def parse_search_query(
         if operators
         else QueryOperators(tuple(query.split()), (), (), tuple(query.split()))
     )
-    # One part per word, so the operator split's word indices are the parts'
-    # indices too. A fold can add whitespace inside a word (NFKC turns ``´`` into a
-    # space and a combining acute), which stays inside its part.
-    parts = [fold_text(word) for word in split.words]
-    word_run_starts = set(split.word_run_starts)
+    # One part per word, or per same-script run of a word mixing Chinese or Japanese
+    # with other text: those scripts go unspaced, so a reference glued to them
+    # ("合并#12", "修复PR 12") reads as if a space set it apart. The needle loop splits
+    # such a word into these runs anyway; only the reference parse reads them anew.
+    # A word it reads whole (a built-in shape, which needs a lead-in only when all
+    # digits, or a provider's id) stays one part, so a link keeps its Chinese anchor;
+    # over the budget it degrades like any word. Word indices map onto each word's
+    # first part; whitespace a fold adds (NFKC: ``´``) stays inside its run.
+    parts: list[str] = []
+    first_part: list[int] = []
+    for word in split.words:
+        first_part.append(len(parts))
+        folded = fold_text(word)
+        runs = [run for run, _is_cjk in _script_runs(folded)]
+        if (
+            len(runs) > 1
+            and _parse_forge_ref(folded, ()) is None
+            and _provider_search_ref(folded) is None
+        ):
+            parts.extend(runs)
+        else:
+            parts.append(folded)
+    word_run_starts = {first_part[at] for at in split.word_run_starts}
     quoted_texts = list(dict.fromkeys(fold_text(text) for text in split.phrases))
     if not parts and not quoted_texts:
         return ([], "", False)
