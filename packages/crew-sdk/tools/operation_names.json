@@ -45,5 +45,6 @@
   "post_v1_crew_owner_grant_requests_request_id_decision": "decideOwnerGrantRequest",
   "get_v1_crew_owner_approvals": "listOwnerApprovals",
   "get_v1_crew_owner_approvals_approval_id": "getOwnerApproval",
-  "post_v1_crew_owner_approvals_approval_id_decision": "decideOwnerApproval"
+  "post_v1_crew_owner_approvals_approval_id_decision": "decideOwnerApproval",
+  "get_v1_crew_owner_artifacts_artifact_id_versions": "listOwnerArtifactVersions"
 }

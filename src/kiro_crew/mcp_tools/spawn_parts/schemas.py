@@ -433,6 +433,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                                 "backend": {"type": "string"},
                                 "label": {"type": "string"},
                                 "light": {"type": "boolean"},
+                                "task_kind": {
+                                    "type": "string",
+                                    "description": "Overrides task_kind for this task.",
+                                },
                             },
                             "required": ["task"],
                             "additionalProperties": False,
@@ -440,7 +444,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "description": (
                             "Multiple tasks to run in parallel as one wave. Each entry is a "
                             "prompt string, or an object {task, model?, "
-                            "reasoning_effort?, backend?, label?, light?} whose fields override the "
+                            "reasoning_effort?, backend?, label?, light?, task_kind?} whose fields override the "
                             "call's batch-wide value for that task only, e.g. the same review "
                             "prompt on two models or two backends, delivered together."
                         ),
@@ -563,6 +567,15 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "agent.subagent_light_tier is on, and only for a "
                             "model or reasoning_effort this call leaves unset. Batch-wide; a "
                             "tasks[] object's own true or false wins for that task."
+                        ),
+                    },
+                    "task_kind": {
+                        "type": "string",
+                        "enum": ["coding", "research", "writing", "review"],
+                        "description": (
+                            "Optional. What the work is. Picks the owner's default model "
+                            "and effort for that kind, if set; only this call's own pick "
+                            "outranks it."
                         ),
                     },
                     "label": {

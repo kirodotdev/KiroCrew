@@ -1787,8 +1787,10 @@ either auth flavor can grant (see `_verify_unix_peer`):
    `.txt` is same-uid agent-writable and MUST NOT authorize: an unsigned
    mapping counts as unresolvable, so a planted
    `session_pid_<own_pid>.txt` cannot mint a verified identity (the sidecar
-   is keyed by the agent-unreadable SEL trust root with the pid bound into
-   the MAC).
+   is keyed by a subkey of the SEL trust root with the pid bound into the
+   MAC). That holds against the agent's file tools, which cannot read the
+   root key; the leaf is `VISIBLE` inside the sandbox, so it does not hold
+   against a sandboxed shell, the residual `AGENTS.md` carries.
 4. Resolved key **differs** from the declared header → **403** + SEL
    `dashboard.peer-identity-mismatch` (outcome=denied, peer pid recorded).
    One exception: a complete roster that omits the declared key while the
@@ -1811,9 +1813,9 @@ either auth flavor can grant (see `_verify_unix_peer`):
    could read a sibling's key out of it and declare that. Such a request
    additionally requires an `X-Session-Token` that
    `session_token_sig.verify_session_token` resolves to exactly the declared
-   key — the token's MAC is keyed by the agent-unreadable SEL trust root and
-   names ONE session, which peer credentials cannot distinguish on a shared
-   runtime. No token, or a token naming another session → **403**
+   key — the token's MAC is keyed by the SEL trust root (refused to the file
+   tools, `VISIBLE` to a sandboxed shell) and names ONE session, which peer
+   credentials cannot distinguish on a shared runtime. No token, or a token naming another session → **403**
    `peer_session_unattested`, and so does a token this resolver cannot even
    name: the header arrives decoded with `surrogateescape`, so the resolver
    compares the MAC as BYTES and answers an ordinary refusal for a token whose
@@ -1882,7 +1884,7 @@ peers is explicitly out of scope (it would break warm-pool and cron callers).
 TCP requests never engage the branch — browser cookies, Windows, and remote
 `local_only=False` deployments are untouched.
 
-**TCP declarations are logged, not judged.** On an internal-secret grant over
+**TCP declarations are logged, not judged, except on the ledger routes.** On an internal-secret grant over
 TCP loopback (not the Unix socket, not the agent socket), a non-blank
 `X-Session-Key` other than `dashboard:ui` is checked with
 `member_memory_auth.session_key_is_attested`. When nothing attests it, token auth
@@ -1908,6 +1910,18 @@ a later change, once the log shows which callers it would refuse
 `config.live.current`, so before the config watcher is primed at boot the on-disk
 value applies, not the default; only a config that cannot be read at all yields
 `"log"`.
+
+Two route families judge the declaration per route, in either mode. Token auth
+keeps the verdict on the request (`request["unattested_session_key"]`, true exactly
+for the requests the would-refuse WARNING counts), and the session ledger
+(`session_ledger._resolve_ledger_key`) and the work ledger
+(`work_ledger_caller._refuse_unattested`, from `_caller_key` and, on the record and
+report writes, before `session_control_replay.once`) refuse a marked request with
+403 `session_unattested` before session recognition, writing one `denied` SEL row
+(`resources="unattested_session_block"`). That is what makes their documented rule,
+that a session reads and writes only its own ledger, hold for a TCP caller. The
+switch is unchanged: its default, its values and what it does on every other route
+(`test_ledger_routes_session_attestation.py`).
 
 Client side, `loopback_http.loopback_urlopen` accepts a `unix_socket_path`
 and `mcp_core` prefers the socket for every `_API` request when the file

@@ -552,6 +552,12 @@ def tool_input_screen(
             _other = set(command_shaped_strings(_rest, body_keys=frozenset()))
             _prose_strings = frozenset(body for body in _bodies if body not in _other)
 
+    # A remote workspace runs the command under its guest's ``sh``, whatever this
+    # gateway runs. Only ``build_permission_event`` tags a call as that guest's.
+    from kiro_crew.platform.guest_paths import guest_root
+
+    _posix_shell = guest_root(getattr(event, "raw_tool_params", None)) is not None
+
     def _scan_off_loop() -> tuple[str, str, str, str] | None:
         # One worker hop for the title and the whole tool_input loop. Both are
         # regex-heavy over agent-supplied text; on the event loop a ~9 KB shell
@@ -579,6 +585,7 @@ def tool_input_screen(
                 _normalize_tool_name(judged_title) if judged_title != normalized else None
             ),
             waived=waived,
+            posix_shell=_posix_shell,
         )
         if title_hit is not None:
             return (title_hit[0], title_hit[1], judged_title, "always_deny")
@@ -637,6 +644,7 @@ def tool_input_screen(
                 exempt_command=_path_tier_exempt(event),
                 prose=_prose_strings,
                 waived=waived,
+                posix_shell=_posix_shell,
             )
             if input_hit is not None:
                 if input_hit[0] == "oversize" and size_params is not None:
@@ -1011,7 +1019,13 @@ async def _resolve_permission(
             # restores the runaway this gate exists to catch.
             logger.debug("deny provenance unresolved; reporting unconditional", exc_info=True)
             return unconditional
-        return unconditional if would_deny(probe, denied_regexes=_unpinned) else "policy_deny"
+        from kiro_crew.platform.guest_paths import guest_root
+
+        # Read the probe as the screen read it: a remote workspace's ``sh`` runs it.
+        posix_shell = guest_root(getattr(event, "raw_tool_params", None)) is not None
+        if would_deny(probe, denied_regexes=_unpinned, posix_shell=posix_shell):
+            return unconditional
+        return "policy_deny"
 
     _hit = await asyncio.to_thread(
         tool_input_screen, event, hooks, normalized, judged_title, _denied_regexes, _waived

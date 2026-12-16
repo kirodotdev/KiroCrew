@@ -4503,7 +4503,13 @@ logged at error with the holder's pid (`_holders`) and recorded as
 names in the start notice; `marks_pointers` stays false. On Windows a bind
 refused with no live holder (closed connections still pinning the exclusive
 port) is retried by `_rebind` every `_REBIND_EVERY_SECS` within the dashboard's
-`_TIME_WAIT_BUDGET_SECS`. `_attest` caches one
+`_TIME_WAIT_BUDGET_SECS`. Once bound on Windows, the site's listener has a
+`ListenerGuard` (`_guard`), because the proactor loop closes it for good after one
+failed accept: `set_listening` is cleared while the guard rebinds through `_bind`
+and set again once it binds; a guard that gives up logs it, leaves the flag cleared
+and the gateway running. Its probe always answers, so only the failed accept and a
+closed socket count as a loss, and `stop` stops it before it closes the listener.
+`_attest` caches one
 peer lookup per transport (`_ATTESTED`, re-checked against `recorded_engines()`
 on every request), runs at most `_ATTEST_CONCURRENCY` lookups at once (a
 connection past the cap waits for a slot) and gives the slot wait and the lookup
@@ -6961,12 +6967,12 @@ host whose glibc is below the release's floor for its architecture the install
 refuses up front, before any download, naming the found glibc, the minimum, the
 Node key and why; nothing is published. There are two pins, one engine release:
 `KAS_PIN_VERSION` (nodejs.org Node and the npm onnxruntime, floor 2.28) and
-`KAS_PIN_AL2_VERSION` (`KAS_PIN_VERSION` plus `-al2.2`: the same engine and Node
+`KAS_PIN_AL2_VERSION` (`KAS_PIN_VERSION` plus `-al2`: the same engine and Node
 release republished with the Amazon Linux 2 builds from `packaging/kas-al2/` on
 linux-x64 and linux-arm64, floor 2.26). `kas_pin.host_pin_version()` picks the AL2 pin only on a
 Linux host whose glibc reads below 2.28 and whose Node key the AL2 pin lists in
-`KAS_PIN_GLIBC_FLOORS` below 2.28 (linux-x64 and linux-arm64, from the
-`-al2.2` republish that added the arm64 builds; `-al2.<n>` is the republish
+`KAS_PIN_GLIBC_FLOORS` below 2.28 (linux-x64 and linux-arm64, both in the
+first `-al2` publish of this engine release; `-al2.<n>` is a later republish
 revision, since a published version is never overwritten); every other host
 (macOS, Windows, Linux at 2.28+ or with an unreadable glibc) gets
 `KAS_PIN_VERSION`.

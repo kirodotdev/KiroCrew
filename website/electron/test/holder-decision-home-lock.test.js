@@ -16,6 +16,12 @@ const { createHomeLock } = require("../runtime/gateway/home-lock");
 const OTHER_TREE_COMMAND = "/opt/kirocrew-runtime/0.13.1/bin/python3.12 -m kiro_crew gateway --no-open --port 5476";
 const TERMINAL_CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/vte-spawn-1.scope\n";
 const USER_UNIT_CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kirocrew.service\n";
+// A shell that itself runs as a user service (tmux): its children share the cgroup.
+const USER_SERVICE_SHELL_CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/tmux.service\n";
+// A gateway in a subgroup below its unit: no line ends in `.service`.
+const UNIT_SUBGROUP_CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kirocrew.service/sub\n";
+// cgroup v1/hybrid: a controller line that names only the per-user manager.
+const V1_USER_MANAGER_CGROUP = "5:pids:/user.slice/user-1000.slice/user@1000.service\n0::/user.slice/user-1000.slice/user@1000.service/app.slice/vte-spawn-1.scope\n";
 const BUSY = { state: "busy", turns: 1, background: 0 };
 
 // `choose` is "stop" (the dialog's default button) or "keep" (its cancel
@@ -146,6 +152,12 @@ test("an unproven, service-owned, same-version or unpackaged holder is reused wi
     // A systemd user unit's gateway: its parent is the per-user manager, so
     // it reads as a plain local owner, and its unit would restart it.
     { platform: "linux", cgroup: USER_UNIT_CGROUP },
+    // shortcut: a gateway started from a shell that runs as a user service
+    // is refused with the units that would restart theirs.
+    { platform: "linux", cgroup: USER_SERVICE_SHELL_CGROUP },
+    // Below a unit, the unit would restart it.
+    { platform: "linux", cgroup: UNIT_SUBGROUP_CGROUP },
+    { platform: "linux", cgroup: V1_USER_MANAGER_CGROUP },
     { platform: "linux", cgroup: null },
   ]) {
     const { decision, dialogs, stops, idleAsks } = homeHolder({ choose: "stop", idle: { state: "idle", cronClaims: 0 }, ...options });
@@ -156,9 +168,13 @@ test("an unproven, service-owned, same-version or unpackaged holder is reused wi
   }
 });
 
-// --expect-pid is the owning app's stop: with it the CLI would not refuse a
-// gateway that another running desktop app supervises.
-test("the port stop is the lock-checked `kirocrew stop --port`, with no pid pin", async () => {
+test("a Linux gateway from a terminal tab is replaced", async () => {
+  const { decision, stops } = homeHolder({ idle: { state: "idle", cronClaims: 0 }, platform: "linux", cgroup: TERMINAL_CGROUP });
+  assert.strictEqual(await decision.resolveGatewayConflict(), "spawn");
+  assert.deepStrictEqual(stops, ["port"]);
+});
+
+function portStopCalls(platform, judgedPid) {
   const calls = [];
   const lock = createHomeLock({
     fs: {},
@@ -168,7 +184,7 @@ test("the port stop is the lock-checked `kirocrew stop --port`, with no pid pin"
       callback(null, "", "");
     },
     app: { isPackaged: true },
-    processObj: { platform: "linux", env: {} },
+    processObj: { platform, env: {} },
     home: "/virtual/home",
     port: 5476,
     isWindows: false,
@@ -177,6 +193,19 @@ test("the port stop is the lock-checked `kirocrew stop --port`, with no pid pin"
     snapshotGatewayPortPids: async () => [],
     resolveGatewayBin: () => "/opt/kc/bin/kirocrew",
   });
-  assert.strictEqual(await lock.runPortStop(), true);
+  return lock.runPortStop(judgedPid).then((ok) => ({ ok, calls }));
+}
+
+// On Linux the stop is pinned to the pid the app checked; with --keeps-grants
+// the CLI keeps the port stop's refusals for that pair.
+test("on Linux the stop of an older gateway is pinned to the pid the app checked", async () => {
+  const { ok, calls } = await portStopCalls("linux", 4242);
+  assert.strictEqual(ok, true);
+  assert.deepStrictEqual(calls, [["stop", "--port", "5476", "--expect-pid", "4242", "--keeps-grants"]]);
+});
+
+test("off Linux the stop of an older gateway is the lock-checked port stop, with no pid pin", async () => {
+  const { ok, calls } = await portStopCalls("darwin", 4242);
+  assert.strictEqual(ok, true);
   assert.deepStrictEqual(calls, [["stop", "--port", "5476", "--keeps-grants"]]);
 });

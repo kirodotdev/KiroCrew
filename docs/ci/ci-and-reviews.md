@@ -4921,6 +4921,49 @@ Self-terminating: once a re-run republishes, the lane leaves the gate's
 still in flight carries an `in_progress` check-run that readiness scores
 `(not started)`, so the window between dispatch and republish re-fires nothing.
 
+#### A fork lane run that ended without its check-run is re-run (#51309)
+
+A fork Stage-2 lane run can complete without posting the check-run PR Readiness
+binds it by: its job hangs on a GitHub read until the job timeout, or its
+checkout fails and the publish call hangs. The run is over, the row never comes,
+and readiness reads the lane `(not started)` for good. A recompute re-derives
+the same pending, and a fork's author cannot re-run a workflow on the base
+repository.
+
+Every fork lane's run name is its workflow name followed by
+`[fast-gate <run id>-<attempt>]`, the Fast Gate run and attempt it fired from.
+GitHub sets it when the run is created, so the run can be found even when no
+step ran. When a fork lane's newest row bound to the current Fast Gate run is
+missing or not completed, `pr-readiness.yml` stamps `[fork-lane-unbound]` at the
+head of the pending description, after `[read-failed]` and
+`[verdict-unpublished]` when those are set; scoring is unchanged.
+For such a pending with no later check evidence that is younger than eight
+hours, `pr-readiness-sweep.yml` runs `.github/scripts/rerun_stranded_fork_lanes.py`.
+On a fork pull request whose current Fast Gate run (the one readiness binds) is
+green, the script takes each lane whose newest row for that run is missing or
+not completed, as readiness reads it, finds the lane's run by its exact run
+name, and re-runs its failed jobs (`POST actions/runs/<id>/rerun-failed-jobs`)
+when that run is complete and ended `failure`, `cancelled` or `timed_out`. A
+lane that posted its row, whatever its verdict, a run still in flight, and a run
+of another Fast Gate run or attempt are left alone. A run that ended any other
+way (a startup failure has no jobs to re-run) gets a line asking for a manual
+re-run; a lane with no run of that name gets a line saying none was found, and
+nothing is re-run. The re-run posts the row, which is check evidence, so the
+sweep's evidence test re-fires readiness on a later tick.
+
+Bounded like the withheld-verdict re-run: a run is re-run at most twice (three
+attempts in all, `MAX_RERUN_ATTEMPTS`), then the script prints a line asking for
+a manual re-run from the Actions tab. A maintainer's cancel also ends a run
+`cancelled`, so a lane cancelled on purpose is re-run too, up to twice; closing
+the pull request stops it for good. The eight-hour window covers the longest
+fork lane job timeout (160 minutes) and both re-runs, and bounds the script's
+REST reads (the pull request, its Fast Gate runs, the head's check-runs and one
+run listing per missing lane) for a pending that stays. Known gaps, all left
+waiting rather than passed: a lane whose run was never created (its
+`workflow_run` event was not delivered) has nothing to re-run and waits for a
+push; and a job no runner takes stays queued, so its run never completes inside
+the window and is not re-run.
+
 ### Security posture of the reviewer jobs
 
 - Explicit fork guards (`head.repo.full_name == github.repository`) on **every

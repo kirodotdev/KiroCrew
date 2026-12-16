@@ -346,6 +346,39 @@ def test_a_manager_socket_beside_a_dead_bus_is_unavailable(fake_manager, monkeyp
     assert sb.cgroup_scope_argv(["true"]) == ["true"]
 
 
+def test_a_cgroup_v1_host_with_no_manager_names_the_cgroup_version(fake_manager, tmp_path):
+    """A cgroup v1 host (Amazon Linux 2, EL7) ships no per-user manager either.
+
+    Its bus check fails too, but the cause is the cgroup version: the reason must
+    say so, and give no linger advice that cannot bring the ceiling back.
+    """
+    (tmp_path / "proc-self-cgroup").write_text(
+        "11:pids:/user.slice/user-1.slice/session-1.scope\n"
+        "4:memory:/user.slice/user-1.slice/session-1.scope\n"
+        "1:name=systemd:/user.slice/user-1.slice/session-1.scope\n",
+        encoding="utf-8",
+    )
+    fake_manager.stop()
+
+    assert sb._probe_cgroup_scope() == (False, "not a cgroup v2 unified hierarchy")
+
+
+def test_a_cgroup_path_that_is_not_utf8_never_breaks_the_probe(fake_manager, tmp_path):
+    """A cgroup name may hold any byte; the v2 check reads bytes, never decodes them.
+
+    With no manager left, the probe must answer the bus reason, not raise out of a spawn.
+    """
+    (tmp_path / "proc-self-cgroup").write_bytes(b"0::/user.slice/user-1.slice/app-\xff.scope\n")
+    assert sb._probe_cgroup_scope() == (True, "ok")
+
+    fake_manager.stop()
+
+    available, reason = sb._probe_cgroup_scope()
+    assert available is False
+    assert reason.startswith("user bus unreachable ("), reason
+    assert sb.cgroup_scope_argv(["true"]) == ["true"]
+
+
 def test_a_probe_refresh_never_walks_path(fake_manager, monkeypatch):
     """A refresh runs on the event loop; it must not resolve ``systemd-run`` through PATH.
 

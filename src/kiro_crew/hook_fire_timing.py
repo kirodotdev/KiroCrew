@@ -42,9 +42,9 @@ _T = TypeVar("_T")
 #: unless its only hook logged its own and the time outside that hook was under it.
 SLOW_FIRE_WARN_MS = 1000.0
 
-#: A healthy hop (a governance check, the deny-list vet, a matcher, the status
-#: write) takes milliseconds, so this bounds how many can be wedged at once, not
-#: throughput: a started call cannot be cancelled and keeps its worker.
+#: A healthy hop (a governance check, the deny-list vet, a matcher) takes
+#: milliseconds, so this bounds how many can be wedged at once, not throughput: a
+#: started call cannot be cancelled and keeps its worker.
 _MAX_HOOK_HOP_WORKERS = 8
 
 #: A sandbox prepare is tens of milliseconds of pure-Python path planning, and
@@ -59,9 +59,21 @@ _MAX_HOOK_PREPARE_WORKERS = 8
 #: checks run on.
 _MAX_AUDIT_APPEND_WORKERS = 2
 
+#: The most appends queued behind those workers. A healthy append takes milliseconds,
+#: so the queue fills only while both workers are stuck. A queued call holds its
+#: record, its environment and a copy of the caller's context until a worker takes
+#: it, even after its hook timed out, so past this many an append is skipped.
+_MAX_AUDIT_APPENDS_WAITING = 16
+
+#: The Hooks page's status save writes ``hooks.json`` under its store's lock, so one
+#: worker is enough. Its own pool for the audit pool's reason: a save stalled on the
+#: data home's filesystem then holds this worker, never the hop pool.
+_MAX_HOOK_PERSIST_WORKERS = 1
+
 _pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads, no per-test data
 _prepare_pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads only
 _audit_pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads only
+_persist_pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads only
 _pool_lock = threading.Lock()
 
 
@@ -115,6 +127,25 @@ def hook_audit_executor() -> ThreadPoolExecutor:
     one audit line lost.
     """
     return _lazy_pool("_audit_pool", _MAX_AUDIT_APPEND_WORKERS, "mc-hookaudit", join_at_exit=False)
+
+
+def audit_append_queue_full() -> bool:
+    """Whether :func:`hook_audit_executor` already queues the most appends it may.
+
+    Read from the pool's own queue, so a call counts until a worker takes it, a
+    timed-out call whose await was cancelled included.
+    """
+    return hook_audit_executor()._work_queue.qsize() >= _MAX_AUDIT_APPENDS_WAITING
+
+
+def hook_persist_executor() -> ThreadPoolExecutor:
+    """Return the process-wide pool for the Hooks page's ``hooks.json`` status save.
+
+    Threads are named ``mc-hookpersist``. Kept off :func:`hook_hop_executor` so a
+    save stalled on a stuck filesystem never takes a worker the governance and
+    deny-list hops of other hooks need.
+    """
+    return _lazy_pool("_persist_pool", _MAX_HOOK_PERSIST_WORKERS, "mc-hookpersist")
 
 
 def _gc_collections() -> list[int]:

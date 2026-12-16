@@ -125,9 +125,11 @@ def _resolve_session_key_strict() -> str:
        (``sandbox.py``) — exactly the pid the gateway keys
        ``session_pid_<pid>.txt`` by on session claim. The bare ``.txt``
        file is agent-writable and therefore forgeable; the sidecar is
-       signed with the SEL trust root (``sel_hmac.key``), which agents
-       cannot read, and binds the pid into the MAC so another pid's
-       pair cannot be replayed. Without this branch,
+       signed under a subkey of the SEL trust root (``sel_hmac.key``),
+       which the agent's file tools cannot read (a sandboxed shell can:
+       the leaf is ``VISIBLE``, the residual ``AGENTS.md`` carries), and
+       binds the pid into the MAC so another pid's pair cannot be
+       replayed. Without this branch,
        ``monitor_start``/``monitor_update``/``autonudge_stop``/``set_project``
        fail closed
        in every sandboxed dashboard session even though the session is

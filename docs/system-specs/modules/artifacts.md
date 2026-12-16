@@ -2502,7 +2502,9 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   panel's `openFile(path)`, the same viewer a chat file link opens (the
   workspace check is lexical, on whole segments, in the page); a path on
   the workspace's first segment that fails that check, or an unknown slug,
-  opens nothing and shows the panel's notice. It claims nothing else (a
+  opens nothing and shows the panel's notice. A workspace that is not a POSIX
+  path (a Windows `C:\...` workspace) claims no path at all, so only the
+  artifact claim applies there. It claims nothing else (a
   staged-dashboard reference and a deeper `/artifacts/...` route included) and
   nothing on a click that asked for a new tab; a path needs the full tie
   (`tiedToFrame`). Nothing goes back to the frame. A page of this dashboard that
@@ -2762,6 +2764,16 @@ and `artifact_get_comments`, which both handle `from_app`). Without it they are 
 out, so a tab still running a script from before the stamp existed never shows one
 as a person's nor submits one. A reply in a thread whose root is an app's is left
 out with it, so it never reads as an open thread of its own.
+
+**The version list on the Crew API.** `GET /v1/crew/owner/artifacts/{artifact_id}/versions`
+(`dashboard/crew_api_owner_artifacts.py`) serves the handler of
+`GET /api/artifacts/{slug}/versions`, with the path's `artifact_id` as the twin's `slug`,
+so a success body is the twin's body: every version of an artifact of any kind, in one
+answer. It serves the machine owner alone: `owner_route` refuses an app credential, and
+`_host_owner_refusal` refuses a Shared Crew teammate, each 403 `owner_only` before the
+store is read (`test_crew_api_owner_artifacts.py`). With the `crew_api_data` feature
+preview on, the dashboard's version list (`api.artifactVersions`) reads it, and falls back
+to `/api` on `owner_only`; off, it reads `/api` alone.
 
 **Forwarding filter.** `GET /api/artifacts/{slug}/comments?exclude_resolved=1`
 (or `=true`) drops resolved threads at thread-root granularity: a reply inherits

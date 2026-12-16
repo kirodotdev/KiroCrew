@@ -32,6 +32,7 @@ from kiro_crew.lesson_validation import (
     oversized_lesson_reason,
     utf8_encodable,
 )
+from kiro_crew.memory_item_identity import unit_vector
 from kiro_crew.project_scope import (
     canonical_scope,
     scope_is_admissible,
@@ -672,8 +673,15 @@ def write_lesson(
             landed_cosines.append(queued_cosines[d_key])
     _lesson_dedup.record_default_merges(self, landed_cosines)
 
-    if rule_emb:
-        emb_blob = struct.pack(f"{len(rule_emb)}f", *rule_emb)
+    emb_blob = struct.pack(f"{len(rule_emb)}f", *rule_emb) if rule_emb else None
+    # As set_semantic: a vector the lesson readers read as none (a NaN, an infinity or all
+    # zeros) is left NULL, so the row stays pending and the repair sweep embeds it again.
+    if emb_blob is not None and unit_vector(emb_blob, len(emb_blob) // 4) is None:
+        logger.warning(
+            "Lesson embedding for %s is unusable (a NaN, an infinity or all zeros); left NULL", key
+        )
+        emb_blob = None
+    if emb_blob is not None:
         with self._vector_commit(rule_emb, best_effort=True) as current:
             if not current or self._space_generation != lesson_embed_generation:
                 # Swap landed mid-write: leave the vector NULL for the backfill

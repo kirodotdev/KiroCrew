@@ -101,6 +101,8 @@ def _webhook_endpoint_url(request: web.Request) -> str:
 
 def _list_hook_contexts(now: float | None = None) -> list[dict]:
     """Registered webhook contexts from hooks.json, newest registration first."""
+    from kiro_crew.execution_context import execution_from_record
+
     stamp = now if now is not None else time.time()
     out: list[dict] = []
     for hook_id, entry in _read_hook_registrations().items():
@@ -124,6 +126,12 @@ def _list_hook_contexts(now: float | None = None) -> list[dict]:
             registered = float(entry.get("registered_at", 0) or 0)
         except (TypeError, ValueError):
             registered = 0.0
+        # The store this hook runs on, read with the record decoder delivery
+        # uses; "" when the row carries no record or a malformed one.
+        try:
+            execution = execution_from_record(entry, required=False)
+        except ValueError:
+            execution = None
         out.append(
             {
                 "hook_id": safe_id,
@@ -135,6 +143,7 @@ def _list_hook_contexts(now: float | None = None) -> list[dict]:
                 # Length of the stored text, so the UI can show that the pane is
                 # a preview of a longer summary rather than the whole thing.
                 "context_chars": len(summary),
+                "store_id": execution.store.store_id if execution else "",
             }
         )
     out.sort(key=lambda c: c["registered_at"] or 0.0, reverse=True)

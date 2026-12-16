@@ -802,6 +802,11 @@ def _tier_deny_rules(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
                 exc_info=True,
             )
             waived = frozenset()
+    # A remote workspace runs the command under its guest's ``sh``, whatever this
+    # gateway runs; only the permission-event builder tags a call as that guest's.
+    from kiro_crew.platform.guest_paths import guest_root
+
+    posix_shell = guest_root(facts.call.raw_params) is not None
     for target in facts.deny_targets:
         reason = authority.is_denied(
             target,
@@ -809,6 +814,7 @@ def _tier_deny_rules(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
             denied_regexes=denied_regexes,
             reason_notes=denied_notes,
             waived=waived,
+            posix_shell=posix_shell,
         )
         if reason:
             return ToolHookResult.deny(reason)

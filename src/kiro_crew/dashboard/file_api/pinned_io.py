@@ -47,8 +47,23 @@ if TYPE_CHECKING:
 def _open_rb_nofollow(path: str) -> int:
     """Open *path* read-only in binary, refusing symlinks, on every platform.
 
-    POSIX gets the atomic form: ``O_NOFOLLOW`` makes the kernel itself fail
-    the open with ``ELOOP`` when the final component is a symlink, so there is
+    *path* is the validated, canonical path. Where the platform can walk a
+    directory chain by descriptor (``pinned_fs.supports_pinned_walk``), the
+    open goes through that chain, as the pinned write in this module does:
+    each directory of the parent is opened with ``O_NOFOLLOW`` relative to the
+    one before it, and the final name relative to the last one, also
+    ``O_NOFOLLOW``. The open therefore reaches the file through the
+    directories the sensitive-path check judged; a directory swapped for a
+    link since then fails with ``ELOOP``, the errno a final name that became a
+    link gives. Opening a directory needs read permission, where the by-name
+    open needs only search permission, so when the permissions refuse the
+    walk the file is opened by name as before. That descriptor's kernel path
+    (``pinned_fs.fd_real_path``) is then judged by the same checks when it is
+    not *path*, and a protected file is refused with ``ELOOP`` too; a kernel
+    path that cannot be read is answered as before.
+
+    Without that walk, POSIX gets ``O_NOFOLLOW`` on the final name, so the
+    kernel fails the open with ``ELOOP`` when that name is a symlink and it has
     no check-then-open race. Windows has no ``O_NOFOLLOW`` (referencing it
     raises AttributeError, turning every read into an HTTP 500), so there the
     guard is a pre-open ``lstat``: reject symlinks and any reparse point
@@ -68,6 +83,33 @@ def _open_rb_nofollow(path: str) -> int:
     binary, so the CRT does not text-mode translate the bytes.
     """
     nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if nofollow and pinned_fs.supports_pinned_walk():
+        try:
+            return pinned_fs.open_in_pinned_parent(
+                os.path.dirname(path),
+                os.path.basename(path),
+                flags=os.O_RDONLY | nofollow,
+                mode=0,
+                what="file",
+            )
+        except pinned_fs.PinnedPathRefusal as exc:
+            raise OSError(errno.ELOOP, "a directory on the way changed", path) from exc
+        except PermissionError:
+            # A directory on the way allows search but not read: the walk is
+            # refused and the by-name open is not. (A file that cannot be read
+            # fails that open too, as before.)
+            pass
+        fd = os.open(path, os.O_RDONLY | nofollow)
+        try:
+            real = pinned_fs.fd_real_path(fd)
+            if real is not None and real != path:
+                if _is_live_memory_store_file(real) or is_sensitive_path(real):
+                    _refuse_if_unverified(real)
+                    raise OSError(errno.ELOOP, "the open reached another file", path)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
     if nofollow:
         return os.open(path, os.O_RDONLY | nofollow)
     st = os.lstat(path)
@@ -171,7 +213,7 @@ def _read_request_path(raw: str, read_cap: int) -> _TextRead:
             return _TextRead("invalid", "", "")
         if checked.code == "file_busy":
             return _TextRead("busy", checked.path, "")
-        # symlink_refused (the final component became a link inside this
+        # symlink_refused (a component of the path became a link inside this
         # transaction), read_failed, file_too_large: the read did not happen.
         return _TextRead("read_failed", checked.path, "")
     # Binary BY FORMAT, decided before any byte is decoded: a NUL-free binary
@@ -249,7 +291,8 @@ def _open_checked_file(
     """The open-and-check half of the file-serving security prefix.
 
     validate -> sensitive-path check (the floor, and the live memory store files
-    of :func:`_is_live_memory_store_file`) -> is-file -> ``_open_rb_nofollow`` ->
+    of :func:`_is_live_memory_store_file`) -> is-file -> ``_open_rb_nofollow``
+    (through the validated directory chain where the platform can walk one) ->
     fstat (cap enforced only when *fstat_cap* is passed), then RETURNS the
     checked open file object. What happens to the bytes afterwards is
     per-endpoint POLICY and stays with the caller: the whole-read envelope
@@ -304,13 +347,17 @@ def _open_checked_file(
         return _OpenDenied("sensitive_path", path)
     if not os.path.isfile(path):
         return _OpenDenied("not_found", path)
-    # Symlinks rejected atomically (O_NOFOLLOW on POSIX; lstat guard +
-    # O_BINARY on Windows -- see _open_rb_nofollow).
+    # Links refused: at every component through the pinned walk on POSIX, at the
+    # final name by the lstat guard on Windows -- see _open_rb_nofollow.
     try:
         fd = _open_rb_nofollow(path)
     except OSError as exc:
-        if exc.errno == errno.ELOOP:  # symlink with O_NOFOLLOW
+        if exc.errno == errno.ELOOP:  # a link on the way or at the final name
             return _OpenDenied("symlink_refused", path)
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            # The file, or a directory on the way, went away after the is-file
+            # check: nothing to read, as the pinned write answers it.
+            return _OpenDenied("not_found", path)
         # A Windows sharing or lock violation (ERROR_SHARING_VIOLATION 32,
         # ERROR_LOCK_VIOLATION 33): another program holds the file without
         # sharing it for reading. It clears when that program closes the file,

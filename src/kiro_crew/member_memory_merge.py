@@ -53,11 +53,11 @@ def _columns(db: sqlite3.Connection, table: str) -> list[str]:
     return [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
 
 
-def _space(db: sqlite3.Connection) -> tuple[str | None, ...]:
+def _space(db: sqlite3.Connection, schema: str = "main") -> tuple[str | None, ...]:
     return tuple(
         (row[0] if row else None)
         for row in (
-            db.execute("SELECT value FROM memory_meta WHERE key=?", (key,)).fetchone()
+            db.execute(f"SELECT value FROM {schema}.memory_meta WHERE key=?", (key,)).fetchone()
             for key in _SPACE_KEYS
         )
     )
