@@ -13,6 +13,7 @@ import { FormattedPayloadCard } from '../../pages/chat/ToolDetails'
 import { fmtDateFields } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { safeSetItem } from '../../utils/safeStorage'
+import { showInvisible } from '../../utils/invisibleText'
 import { approvalBtnClass, approvalPrimaryBtnClass, type useToolApproval } from './approval'
 import { RaisedBy } from './TypingLockBanner'
 import { Glass } from '../Glass'
@@ -161,9 +162,9 @@ function ApprovalHeading({ title, purpose }: { title: string; purpose: string })
     // At least 9rem wide, so on a narrow pane it wraps under the status pill
     // instead of collapsing beside it.
     <span ref={setBox} id={id} className="flex-1 min-w-[9rem] pt-px flex flex-col items-start">
-      <span data-testid="approval-title" data-clamp="" className={`self-stretch text-[13px] leading-5 font-body font-medium text-text break-words ${clamp}`}>{title}</span>
+      <span data-testid="approval-title" data-clamp="" className={`self-stretch text-[13px] leading-5 font-body font-medium text-text break-words ${clamp}`}>{showInvisible(title)}</span>
       {/* Simplified names off: the agent's description of the call, under the label. */}
-      {purpose && <span data-testid="approval-purpose" data-clamp="" className={`self-stretch text-[12px] leading-5 font-body text-muted break-words ${clamp}`}>{purpose}</span>}
+      {purpose && <span data-testid="approval-purpose" data-clamp="" className={`self-stretch text-[12px] leading-5 font-body text-muted break-words ${clamp}`}>{showInvisible(purpose)}</span>}
       {(clamped || expanded) && (
         <Btn
           type="button"
@@ -285,7 +286,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
 
   const kindLabel = approvalIsShell
     ? i18nT('components.chatInput.approval_kind_shell')
-    : approvalMcpServer ? i18nT('components.chatInput.approval_kind_mcp', { server: approvalMcpServer }) : ''
+    : approvalMcpServer ? i18nT('components.chatInput.approval_kind_mcp', { server: showInvisible(approvalMcpServer) }) : ''
   const KindIcon = approvalIsShell ? Terminal : Plug
   // A shell call is named by its command box; any other tool by its own name,
   // since the heading above may be the agent's description of the call. Not
@@ -373,7 +374,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
                   <KindIcon size={11} className="shrink-0 text-muted" /><span className={`min-w-0 ${COMMAND_WRAP}`}>{kindLabel}</span>
                 </span>
               )}
-              {toolName && <span data-testid="approval-tool" className={`${CHIP_CLASS} min-w-0 max-w-full font-mono text-text ${COMMAND_WRAP}`}>{toolName}</span>}
+              {toolName && <span data-testid="approval-tool" className={`${CHIP_CLASS} min-w-0 max-w-full font-mono text-text ${COMMAND_WRAP}`}>{showInvisible(toolName)}</span>}
               {approvalIsReadOnly && (
                 <span data-testid="approval-read-only" className="inline-flex items-center px-2 py-0.5 rounded-md border border-[color-mix(in_srgb,var(--ok)_30%,transparent)] bg-ok-subtle text-ok-text text-[11px] leading-4 font-body font-medium">
                   {i18nT('components.chatInput.approval_read_only')}

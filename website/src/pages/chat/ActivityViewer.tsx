@@ -67,6 +67,7 @@ import { fmtCredits } from '../../i18n/format'
 import { formatCost } from '../../utils/formatCost'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
+import { showInvisible } from '../../utils/invisibleText'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
 
 const STATUS = {
@@ -520,7 +521,7 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
           )}
           {a.task && <>
             <div className="text-[10px] text-muted/40 uppercase tracking-wider mb-1">{i18nT('pages.chat.activityViewer.input')}</div>
-            <div className="px-2.5 py-2 bg-bg rounded-md text-[12px] break-words max-h-[120px] overflow-y-auto text-muted/80 leading-relaxed"><MarkdownRenderer content={a.task} softBreaks readOnlyCode /></div>
+            <div className="px-2.5 py-2 bg-bg rounded-md text-[12px] break-words max-h-[120px] overflow-y-auto text-muted/80 leading-relaxed"><MarkdownRenderer content={isPending ? showInvisible(a.task) : a.task} softBreaks readOnlyCode /></div>
           </>}
         </div>
       )}

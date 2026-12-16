@@ -1631,6 +1631,12 @@ with `500` and `"code": "config_unreadable"`; the Discover install and the batch
 apply answer the same two codes, and the store's bytes stay as they were. A file holding
 comments blocks only a toggle that would rewrite it.
 
+Each write of a server's `disabled` flag is audited. `POST /api/mcp/toggle` logs one
+`mcp_toggle` security event per file it sets the flag in, and `POST /api/mcp/toggle-all`
+one `mcp_toggle_all` event per server, each as `<name> file=<path> enabled=<before>-><after>`.
+The `mcp_scope_apply` event of `POST /api/mcp/apply` gives each scope's new state and
+what its write did, for example `kiro=off(removed)` or `mc=on(noop)`.
+
 Listing and probe rows say why a server is off. `disabledIn` is `"kirocrew"` for a
 disable in Kiro Crew's own store, which the Kiro Crew badge plus Apply lifts, and
 `"shared"` for a disable in a config this panel does not write, such as the Kiro
@@ -2878,6 +2884,41 @@ as `false`. The opt-in still decides which `mcp.json` servers a KAS agent may st
 `acp/harness/kas.py` stamps the spec's own `true` (`kas_settings_mcp.stamp_settings_mcp`),
 and `kas_settings_mcp.excluded_whole` reads it there, so a `tools` ref still reaches its
 server.
+
+### A stub lists the tools `tools` grants
+
+On kiro-cli a stub sent at `session/new` outranks the spec entry it shadows, so the stub
+holds the server to the agent's `tools` the way the spec entry would: `@server/tool`
+lists that one tool, and `@server`, `@server/*` or `*` the whole server. When every ref
+to a stubbed server names a single tool (`mcp_refs.per_tool_grants`, read under the
+stub's own name, the one the session sees), `rewriter_spec._build_stub_entry` writes
+those names on the stub as `--granted-tools`, and the stub narrows each `tools/list`
+answer it forwards to them (`stub_bridge.StubSession`), the refresh after
+`notifications/tools/list_changed` included. Two servers that publish the same tool name
+keep their own grants, since each stub reads only its own. Crew's own servers
+(`KIROCREW_BIN_MCP_SERVERS`) carry no flag: they read per-tool refs themselves under
+`managedToolPolicy`. The flag stays in the stub: the Register frame does not carry it,
+the PoolKey does not hash it, and gatewayd's shareability read and tool scopes still see
+the backend's whole list. An unreadable flag lists every tool and logs a warning. A stub
+that runs the server itself, a per-chat session's or one the gateway cannot serve, keeps
+the server as its child behind the same check (`stub_fallback._fallback_filtered_child`)
+instead of exec'ing it, since the exec would list every tool; a stub with no flag still
+execs. A `tools` edit reaches a shared server's stub with no restart: the declaration
+watch's launch digests carry each spec's per-tool grant (`folder_use._launch_digest`), so
+the watch rewrites the overlays in place, as for a server that only moved between specs.
+
+The flag is for kiro-cli, the harness this stub shadows a declared server on (the
+`tools` row of `src/kiro_crew/docs/agent-spec-fields.md`). A mirrored host and pi mount
+a server `tools` names whole (`src/kiro_crew/docs/agent-spec-fields.md`, "`tools`
+travels, but only at server granularity"), so each is handed its stubs without the flag
+(`session_servers.whole_server_stubs`: the mirror arm of
+`client_mcp_array._resolve_session_mcp_servers`,
+`runtime_session_setup._mirrored_session_mcp` and pi's MCP handoff) and lists what a
+declared server lists there, as before. So is KAS
+(`runtime_session_setup._pooled_session_servers_and_ref_spec`): every agent of a KAS chat
+reaches the session's one stub for a server, and KAS narrows each agent to its own
+`tools` itself, so a flag holding the stub to the session agent's grant would hide from
+a sub-agent a tool its own spec grants.
 
 ### Overlay scope: user-level agents only
 

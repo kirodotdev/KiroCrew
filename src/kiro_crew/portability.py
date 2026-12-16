@@ -159,6 +159,7 @@ from kiro_crew.snapshot import (
     _merge_notifications,
     _refuse_corrupt_source_databases,
     _staging_is_pinned,
+    _windows_cannot_write,
     adopt_archive_crons_name,
     host_local_installable,
 )
@@ -1337,11 +1338,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.portability_templates import (  # noqa: F401
         _MANAGED_TEMPLATES,
+        _PREVIEW_DECLARED_KEYS,
+        _PREVIEW_DECLARES_MAX_CHARS,
         _SUBAGENT_REF_KEYS,
         _TEMPLATE_STEM_RE,
         _UNREADABLE_MEMBER,
         _archive_agent_templates,
         _clip,
+        _declared,
         _installed_specs,
         _installed_template_names,
         _template_refs_in_spec,
