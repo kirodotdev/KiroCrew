@@ -689,6 +689,10 @@ describe('Wrapped', () => {
     await openAllCards()
     const save = screen.getByTestId('wrapped-save-row')
     expect(save).toHaveTextContent('Save as a row')
+    // Its own line: the button row keeps two buttons, Save all 5 and Share.
+    const acts = screen.getByTestId('wrapped-save-all').parentElement!
+    expect(acts).not.toContainElement(save)
+    expect(within(acts).getAllByRole('button').map(b => b.textContent)).toEqual(['Save all 5', 'Share'])
     await waitFor(() => expect(save).toBeEnabled(), EXPORT_CHAIN)
     fireEvent.click(save)
 

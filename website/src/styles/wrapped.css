@@ -89,6 +89,9 @@
 .kw-act { padding: 10px 16px; border-radius: 9px; font-weight: 700; font-size: 14px; --kw-bg: var(--bg-hover); display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .kw-act.kw-primary { --kw-bg: var(--wrapped-purple); color: var(--wrapped-white); }
 .kw-act:disabled { opacity: .5; }
+.kw-acts-more { display: flex; margin-top: -4px; }
+.kw-text-btn { padding: 6px 2px; border-radius: 6px; font-weight: 600; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
+.kw-text-btn:disabled { opacity: .5; }
 .kw-note { font-size: 12px; color: var(--muted); }
 .kw-strip { display: flex; gap: 10px; background: var(--bg); border-radius: 12px; padding: 14px; justify-content: safe center; overflow-x: auto; }
 .kw-thumb { width: 144px; height: 256px; border-radius: 10px; overflow: hidden; flex: none; position: relative; }
@@ -139,8 +142,6 @@
   .kw-strip { justify-content: flex-start; overflow-x: auto; scroll-snap-type: x mandatory; }
   .kw-thumb { scroll-snap-align: start; }
   .kw-act { flex: 1; }
-  /* Three buttons do not fit one phone line: Save all 5 takes its own. */
-  .kw-acts-all > .kw-primary { flex-basis: 100%; }
   .kw-menu { left: auto; right: 0; }
   .kw-nav.kw-prev { left: 6px; }
   .kw-nav.kw-next { right: 6px; }

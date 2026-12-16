@@ -1,6 +1,6 @@
 /**
  * Isolated capture entry for the Wrapped share sheet on "All 5 cards": the
- * "Save all 5" button (one zip), the "Save as a row" button, and the real PNG
+ * "Save all 5" button (one zip), the "Save as a row" line below it, and the real PNG
  * the row export makes (html-to-image on the offscreen `.kw-row`, the same
  * call the button makes).
  *

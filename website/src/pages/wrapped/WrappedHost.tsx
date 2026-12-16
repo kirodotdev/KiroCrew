@@ -443,10 +443,13 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
                 <div className="kw-thumb" key={i}><div className="kw-thumb-scale"><WrappedCard i={i} d={d} credits={credits} /></div><span className="kw-nb">{i + 1}</span></div>
               ))}
             </div>
-            <div className="kw-acts kw-acts-all">
+            <div className="kw-acts">
               <KwBtn className="kw-act kw-primary" disabled={busy || held} data-testid="wrapped-save-all" onClick={onSaveAll}>{t('pages.wrapped.save_all', { count: CARD_COUNT })}</KwBtn>
-              <KwBtn className="kw-act" disabled={busy || held} data-testid="wrapped-save-row" onClick={onSaveRow}>{t('pages.wrapped.save_row')}</KwBtn>
               {shareBtn}
+            </div>
+            {/* Its own line, outside the row, so the primary save stays the clear first choice. */}
+            <div className="kw-acts-more">
+              <KwBtn className="kw-text-btn" disabled={busy || held} data-testid="wrapped-save-row" onClick={onSaveRow}>{t('pages.wrapped.save_row')}</KwBtn>
             </div>
           </>
         )}

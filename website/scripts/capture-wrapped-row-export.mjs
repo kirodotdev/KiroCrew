@@ -5,7 +5,7 @@
  * Drives website/capture/wrapped-row-export.html, which mounts the REAL
  * WrappedHost on one usage fixture. Every frame asserts what it documents
  * before it is written, in dark and light, at desktop and phone width:
- *   sheet-<theme>-<width>  the row reads "Save all 5" (primary), "Save as a row", "Share"
+ *   sheet-<theme>-<width>  the row reads "Save all 5" (primary), "Share"; "Save as a row" is on its own line below
  *   menu-<theme>-<width>   the Share menu holds only the sites
  *   zip-<theme>-<width>    "Save all 5" saves one zip and says so
  *   row.png                the export of the offscreen row: 5 cards wide, 1 high
@@ -40,7 +40,11 @@ for (const theme of ['dark', 'light']) {
     await all.waitFor()
     await page.waitForFunction(() => !document.querySelector('[data-testid="wrapped-save-all"]')?.hasAttribute('disabled'))
     const row = await page.locator('.kw-acts').last().locator('button').allInnerTexts()
-    check(JSON.stringify(row.map(s => s.trim())) === JSON.stringify(['Save all 5', 'Save as a row', 'Share']), `${tag} button row ${JSON.stringify(row)}`)
+    check(JSON.stringify(row.map(s => s.trim())) === JSON.stringify(['Save all 5', 'Share']), `${tag} button row ${JSON.stringify(row)}`)
+    // "Save as a row" sits on its own line, below the button row.
+    const more = page.getByTestId('wrapped-save-row')
+    const [rowBox, moreBox] = [await page.locator('.kw-acts').last().boundingBox(), await more.boundingBox()]
+    check((await more.innerText()).trim() === 'Save as a row' && moreBox.y >= rowBox.y + rowBox.height, `${tag} Save as a row below the row`)
     check(await all.evaluate(b => b.classList.contains('kw-primary')), `${tag} Save all 5 is primary`)
     await page.screenshot({ path: `${OUT}/sheet-${tag}.png` })
 
