@@ -18,22 +18,55 @@ corpus does and does not prove.
 its own wire, including the permission request, so there is no class written from a
 declared shape.
 
-Captured off `goose acp` 1.61.1, the release `test/real_adapters/goose.json` pins,
+Captured off `goose acp` 1.62.0, the release `test/real_adapters/goose.json` pins,
 driven over stdio by a scratch client against a scripted model stub on loopback: a
 fake model, not a real one, with a throwaway `HOME` and a placeholder key, so no real
 model and no provider credential was involved. The stub answers from a fixed script
 (a few words, or one tool call), and reports `prompt_tokens` as a quarter of the bytes
-of the messages goose sent it. The recording host is aarch64, so the drives ran the
-aarch64 linux gnu build of that release from a scratch folder, its archive checked
-against the release's own sha256; `goose.json` names the x86_64 build, which CI runs.
-`test/test_real_adapter_fixture_pins.py` holds every file to that pin.
+of the messages goose sent it. The drives ran the x86_64 linux gnu build `goose.json`
+names, the one CI runs, from a scratch folder, its archive checked against the
+release's own sha256. `test/test_real_adapter_fixture_pins.py` holds every file to
+that pin.
 
-Four things this release sends that 1.50.1 did not:
+Four things 1.61.1 sent that 1.50.1 did not, three of them seen again on 1.62.0:
 a `usage_update` after each model response as well as at the end of the turn;
 `_meta.goose.inference` (the provider and model) on message chunks and `tool_call`
-frames; a `session_info_update` carrying `_meta.goose.queuedSteer` when a steer is
-accepted; and, to an MCP server, a `server/discover` request before `initialize`.
-And it no longer lists `chat` among its modes.
+frames; and, to an MCP server, a `server/discover` request before `initialize`. The
+fourth, a `session_info_update` carrying `_meta.goose.queuedSteer` when a steer is
+accepted, was not driven on 1.62.0. Neither release lists `chat` among its modes.
+
+1.62.0 sends nothing on these drives that 1.61.1 did not. The same drives were run on
+both releases on one host, and they matched in frame kinds, fields, error codes and
+error texts; in the reduced frames only `agentInfo.version` differs, apart from the
+run-to-run items below. The provider's model catalog differs, but it differs between
+two runs of one release too, and every file cuts it.
+
+## Re-taking these files
+
+What the 1.62.0 re-take had to find out, so the next one does not:
+
+- Keep each old file's request ids. The drives send `initialize` as id 1, and
+  `session/new` as id 2 (id 4 in `handshake-live.jsonl`, after a `session/load` of the
+  absent id `goose-session-absent` and a `session/list`). `session-load-live.jsonl`
+  sends `set_mode` as ids 3-5, `session/load` as 6 and `session/resume` as 7.
+  `effort-live.jsonl` sends writes as ids 3, 5 and 6, the ordinary turn as 4, and the
+  malformed writes as 7-9 (no `value`, a number as `value`, no `configId`).
+- The model's arguments reach `rawInput` as sent, so the `shell` call in
+  `turn-live.jsonl` sends `{"command": "echo goose-wire-probe", "timeout_secs": 10}`.
+- goose makes model calls of its own: a `GET .../models` at the start, and a request
+  with no tools around each turn. A stub that answers by turn number answers those
+  instead, so match on whether the request carries tools and on its last message.
+  The `chatcmpl-N` message ids are the stub's request count, GETs included.
+- Several things vary from run to run: the order of `_meta.extensionResults`, where
+  the `usage_update` and `available_commands_update` after `session/new` arrive, and
+  the size of the model catalog. None of them is in the snapshots.
+- The `used` numbers depend on the drive, not only the release. The prompt text and
+  the length of the scratch working directory both reach the request. On one host,
+  1.61.1 and 1.62.0 gave the same compaction series.
+- `effort-live.jsonl` needs an Ollama-shaped stub: `GOOSE_PROVIDER: ollama`,
+  `OLLAMA_HOST` at the stub, and OpenAI-shaped `v1/chat/completions` replies.
+- Run the drives with a clean environment (`env -i` plus the throwaway home), not
+  the shell's. goose reads provider keys from its environment.
 
 ## What the permission capture establishes
 
@@ -59,9 +92,9 @@ goose serves a manual `/compact` and finishes it inside the `session/prompt` tur
 `_meta.note` carries the series:
 
 ```
-ordinary turns   used 1172 -> 1248 -> 1324 -> 1400
-/compact turn    used 69, "Compaction complete", stopReason end_turn
-next turn        used 1274
+ordinary turns   used 1167 -> 1241 -> 1315 -> 1390
+/compact turn    used 68, "Compaction complete", stopReason end_turn
+next turn        used 1265
 ```
 
 The turn after `/compact` reads below the pre-compact peak, so the context really
@@ -70,11 +103,11 @@ only done signal. Those two facts are the memberships in `ACP_BACKENDS_COMPACT` 
 `ACP_BACKENDS_INLINE_COMPACTION`.
 
 The numbers are the stub's, and they count what goose sent: the last ordinary request
-before `/compact` carried eight messages (5599 bytes), and the one after it carried
-four (5092 bytes), a summary in place of the earlier turns. So the series measures
+before `/compact` carried eight messages (5556 bytes), and the one after it carried
+four (5057 bytes), a summary in place of the earlier turns. So the series measures
 goose's conversation history, not a model's tokenizer, and the fall is small because
 goose's own system prompt is most of every request. The first `usage_update` of the
-`/compact` turn (2352) is the summarising request itself. The drive ran with goose's
+`/compact` turn (2326) is the summarising request itself. The drive ran with goose's
 default extensions.
 
 ## What the load capture establishes, and why it is the security-relevant one
