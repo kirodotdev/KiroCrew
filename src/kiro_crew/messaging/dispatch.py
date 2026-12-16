@@ -1359,10 +1359,9 @@ class ChannelTurns:
                     script_hooks=hook_turn,
                     hook_agent=session_agent,
                     is_new_session=is_new,
-                    # Not on a compaction replay: the two never stack (_COMPACTION_FAILED_RETRIES).
-                    still_due=None if replaying else resend_due,
                     **driver_extra,
                 )
+                driver.still_due = None if replaying else resend_due  # not on a compaction replay
                 if replaying and retry_guard is not None:
                     # The take-back may await the network, so it goes first: nothing
                     # this pipeline awaits then sits between the look below and

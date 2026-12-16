@@ -808,12 +808,13 @@ def test_every_still_due_a_turn_driver_gets_comes_from_turn_still_due():
     found: dict[str, str] = {}
     for path in sorted(root.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
-        if "still_due=" not in text:
+        if ".still_due = " not in text:
             continue
         for node in ast.walk(ast.parse(text)):
-            for kw in getattr(node, "keywords", []) if isinstance(node, ast.Call) else []:
-                if kw.arg == "still_due":
-                    found[path.relative_to(root).as_posix()] = ast.unparse(kw.value)
+            if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Attribute) and t.attr == "still_due" for t in node.targets
+            ):
+                found[path.relative_to(root).as_posix()] = ast.unparse(node.value)
     assert set(found) == {
         "messaging/dispatch.py",
         "slack/transport_dispatch.py",

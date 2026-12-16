@@ -112,6 +112,7 @@ def test_off_a_turn_with_still_due_iterates_mains_continue_timed_out_calls(monke
     # ``_drive`` binds it from here at each turn.
     monkeypatch.setattr(acp_vocab, "continue_timed_out_calls", _main)
     provider = ScriptedProvider([text("ok"), complete()])
-    turn = TurnDriver(provider, RecordingRenderer(), still_due=lambda: True)
+    turn = TurnDriver(provider, RecordingRenderer())
+    turn.still_due = lambda: True
     assert asyncio.run(asyncio.wait_for(turn.run("hello"), 30)) == "ok"
     assert calls == ["_drive"]

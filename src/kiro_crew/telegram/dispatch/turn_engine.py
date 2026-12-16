@@ -776,7 +776,10 @@ async def _run_turn(
             # NAME has no spec file, so its template's hooks would never fire.
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
-            still_due=turn_still_due(self.sessions, session_key, _claim_token.stop_gen, _conv_gen),
+        )
+        # Opts in to the pre-output re-send (driver_fabric).
+        driver.still_due = turn_still_due(
+            self.sessions, session_key, _claim_token.stop_gen, _conv_gen
         )
         accumulated = await driver.run(full_message)
         if resumed_key is None:

@@ -1,6 +1,6 @@
 """A channel turn re-sends its prompt after a throttle or provider 5xx before any output.
 
-``TurnDriver(still_due=...)`` opts in (ChannelTurns, the Slack transport, Telegram).
+``driver.still_due = ...`` opts in (ChannelTurns, the Slack transport, Telegram).
 The backend drops the failed prompt first (``discard_unanswered_prompt``, the
 dashboard's rewind), so the model reads one copy; a backend that cannot drop it
 gets no re-send and the error is raised as it came. The waits run through the
@@ -109,8 +109,9 @@ def taught(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     return calls
 
 
-def _drive(provider: Any, renderer: Any = None, **kw: Any) -> str:
+def _drive(provider: Any, renderer: Any = None, still_due: Any = None, **kw: Any) -> str:
     driver = TurnDriver(provider, renderer or RecordingRenderer(), **kw)
+    driver.still_due = still_due  # as a channel turn sets it after the construction
     return asyncio.run(asyncio.wait_for(driver.run("hello"), _BOUND))
 
 
@@ -300,7 +301,8 @@ def test_kas_holds_one_copy_of_the_prompt_after_a_resend(waits, frame) -> None:
             return await send(method, params, **kw)
 
         runtime.send_request = gated_send
-        driver = TurnDriver(_HandleProvider(handle), RecordingRenderer(), still_due=lambda: True)
+        driver = TurnDriver(_HandleProvider(handle), RecordingRenderer())
+        driver.still_due = lambda: True
         await asyncio.wait_for(driver.run("hello"), _BOUND)
         return runtime.requests
 

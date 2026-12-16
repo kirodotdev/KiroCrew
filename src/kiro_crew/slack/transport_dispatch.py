@@ -1265,10 +1265,13 @@ async def handle_message_transport(
             closing_gate=turn_ceiling.gate(session_key, lambda: sessions.begin_turn(session_key)),
             undelivered_watch_key=session_key,
             event_tap=_live.observe if _live is not None else None,
-            still_due=turn_still_due(sessions, session_key, _stop_gen_at_entry, _conv_gen_at_entry),
             script_hooks=hook_turn,
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
+        )
+        # Opts in to the pre-output re-send (driver_fabric).
+        driver.still_due = turn_still_due(
+            sessions, session_key, _stop_gen_at_entry, _conv_gen_at_entry
         )
         # The thread's owner as of the moment the turn starts producing output.
         # A dashboard link landing during the run moves the conversation to a

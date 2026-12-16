@@ -654,11 +654,10 @@ class TurnDriver:
         script_hooks: ScriptHookTurn | None = None,
         hook_agent: str = "",
         is_new_session: bool = False,
-        still_due: Callable[[], bool] | None = None,
         soft_confirm_yolo: Callable[[], bool] | None = None,
     ) -> None:
         self.provider = provider
-        self.still_due = still_due  # opts in to the pre-output re-send (driver_fabric)
+        self.still_due: Callable[[], bool] | None = None  # set by a channel turn (driver_fabric)
         # A surface a person drives passes its own YOLO check: a cloud command
         # that cannot be undone then waits for its decider unless that YOLO is on
         # (``security.soft_confirm``). None (a background wake) runs it as before
