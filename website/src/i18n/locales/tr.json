@@ -17124,6 +17124,8 @@
         "api_standards_md": "api-standards.md",
         "cancel": "İptal",
         "clear_search": "Aramayı temizle",
+        "cloud_read_only": "Kiro'dan eşitlendi — yalnızca listelenir. İçeriği burada gösterilmez. Kiro'da değiştirin.",
+        "cloud_truncated": "Kiro bu listede görünenden daha fazla dosya eşitler.",
         "conflict_list_refreshed": "Etkin proje değişti, bu nedenle bu liste yenilendi.",
         "conflict_while_editing": "Bu dosya artık etkin olmayan bir projeye ait, bu nedenle burada kaydedilemez. Düzenleyiciyi kapatmadan önce değişikliklerinizi güvenli bir yere kopyalayın.",
         "content": "İçerik",

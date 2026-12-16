@@ -15015,6 +15015,8 @@
         "api_standards_md": "api-standards.md",
         "cancel": "취소",
         "clear_search": "검색어 지우기",
+        "cloud_read_only": "Kiro에서 동기화됨(목록에만 표시). 내용은 여기에 표시되지 않습니다. Kiro에서 변경하세요.",
+        "cloud_truncated": "Kiro가 동기화하는 파일 중 일부는 이 목록에 표시되지 않습니다.",
         "content": "콘텐츠",
         "create": "만들기",
         "delete": "삭제",

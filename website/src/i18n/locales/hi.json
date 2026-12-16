@@ -15408,6 +15408,8 @@
         "api_standards_md": "api-standards.md",
         "cancel": "रद्द करें",
         "clear_search": "खोज साफ़ करें",
+        "cloud_read_only": "Kiro से सिंक किया गया — केवल सूची में। इसकी सामग्री यहाँ नहीं दिखाई जाती। इसे Kiro में बदलो।",
+        "cloud_truncated": "Kiro इस सूची में दिखाई गई फ़ाइलों से ज़्यादा फ़ाइलें सिंक करता है।",
         "content": "सामग्री",
         "create": "बनाएँ",
         "delete": "हटाएँ",

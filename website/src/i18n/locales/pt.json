@@ -15801,6 +15801,8 @@
         "api_standards_md": "api-standards.md",
         "cancel": "Cancelar",
         "clear_search": "Limpar busca",
+        "cloud_read_only": "Sincronizado do Kiro — apenas listado. O conteúdo não é exibido aqui. Altere-o no Kiro.",
+        "cloud_truncated": "O Kiro sincroniza mais arquivos do que esta lista mostra.",
         "content": "Conteúdo",
         "create": "Criar",
         "delete": "Excluir",
