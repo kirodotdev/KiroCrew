@@ -693,6 +693,31 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
             "sent (another session, an auto-nudge, a cron run) can become standing rules"
         ),
     ),
+    # The fact origin gate and the private lesson dedup went from off to enforce. Older
+    # full saves wrote "off" for both, so an upgraded install keeps writing facts from
+    # turns no person sent, and keeps every copy of a lesson, with bytes nobody chose.
+    #
+    # REPORT-ONLY, no stamp gate, for the reasons of memory.lesson_origin_gate above.
+    SupersededDefault(
+        dotted_key="memory.fact_origin_gate",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#53167",
+        note=(
+            "off is the gate's rollback, and with it facts about you (pref.* and user.*) "
+            "can be written from turns no person sent"
+        ),
+    ),
+    SupersededDefault(
+        dotted_key="memory.member_lesson_dedup",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#53167",
+        note=(
+            "off is the dedup's rollback, and with it a private store keeps every copy "
+            "of a lesson it already holds"
+        ),
+    ),
 )
 
 
