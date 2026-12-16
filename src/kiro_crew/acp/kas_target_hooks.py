@@ -32,8 +32,9 @@ matcher on the session agent's entry is not counted as cover.
 The policy's ``hooks`` list judges a hook by its agent's name, so the session
 agent's entry being permitted says nothing about the target's. Each target hook
 must be one the list lets run under the target's own name, numbered or stable,
-stamped with ``spec_origin`` as its own turn stamps it
-(``hook_event_governance.hook_refusal_without_audit``). A refusal, or an answer
+stamped with ``spec_origin`` as its own turn stamps it, and on its event as the
+target's own profile judges it (``hook_event_governance.hook_refusal_without_audit``).
+An entry the two agents' profiles judge differently is two records. A refusal, or an answer
 that cannot be had, leaves the target out. With no ``hooks`` list and the
 capability on, every name is permitted. The projection and the claim-time check
 ask without writing a decision row per hook.
@@ -57,7 +58,9 @@ runs.
 
 from __future__ import annotations
 
+import contextvars
 import dataclasses
+import functools
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -79,6 +82,35 @@ OTHER_EVENT = "other-event"
 NOT_FIRED = "not-fired"
 
 
+#: The ``agents_dir_revision`` the outermost :func:`one_profile_snapshot` took before any read.
+_SPEC_PIN: "contextvars.ContextVar[object]" = contextvars.ContextVar("kas_spec_pin")
+
+
+def one_profile_snapshot(fn: Any) -> Any:
+    """*fn* builds and compares its records under one ``pinned_profile_snapshot``, and
+    one spec revision pinned before it reads a spec."""
+
+    @functools.wraps(fn)
+    def pinned(*args: Any, **kwargs: Any) -> Any:
+        from kiro_crew import platform_compat
+        from kiro_crew.agent_discovery import fresh_agents_dir_revision
+        from kiro_crew.config.paths import kiro_agents_dir
+        from kiro_crew.platform.governance_profiles import pinned_profile_snapshot
+
+        outer = _SPEC_PIN.get("") == ""
+        walk = None if platform_compat.IS_WINDOWS else fresh_agents_dir_revision  # never widens
+        token = _SPEC_PIN.set(walk and walk(kiro_agents_dir())) if outer else None
+        try:
+            with pinned_profile_snapshot():
+                return fn(*args, **kwargs)
+        finally:
+            if token is not None:
+                _SPEC_PIN.reset(token)
+
+    return pinned
+
+
+@one_profile_snapshot
 def declared_hooks(
     agent: str,
     spec: dict[str, Any],
@@ -87,6 +119,8 @@ def declared_hooks(
     folder: Path | None = None,
     session_key: str,
     carried: CarriedNames = frozenset(),
+    checkout: str | None = None,
+    spec_file: Path | None = None,
 ) -> OwnHooks:
     """*spec*'s own enabled ``preToolUse`` hooks, in order, each as the record the
     hook runner reads without its naming fields; and whether it declares an
@@ -99,44 +133,76 @@ def declared_hooks(
     (``spec_hooks.spec_script_hooks``): only :func:`session_hooks` passes any.
     """
     from kiro_crew.acp.kas_parent_grants import _HOOK_NAMING_FIELDS
-    from kiro_crew.agent_sdk.spec_hooks import _user_dir_origin, spec_script_hooks
+    from kiro_crew.agent_sdk.spec_hooks import (
+        _OBJECT_EVENT_TO_HOOK_EVENT,
+        _user_dir_origin,
+        bundled_audit_hook_ids,
+        fold_hook_files,
+        mark_host_imports,
+        spec_script_hooks,
+    )
     from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE
 
     hooks = spec_script_hooks(agent, spec, carried=carried)
     hooks = [h for h in hooks if h.enabled and h.command.strip()]
+    bundled = bundled_audit_hook_ids(agent, spec.get("hooks"), _OBJECT_EVENT_TO_HOOK_EVENT)
     pre = [h for h in hooks if h.event == HOOK_EVENT_PRE_TOOL_USE]
+    if not pre:
+        return [], bool(hooks)
+    pre = mark_host_imports(pre, bundled, spec_file, spec.get("hooks"))
+    try:  # with the hook files the runner folds into each (``joined``)
+        pre, unread = fold_hook_files(pre, checkout)[: len(pre)], False
+    except Exception:  # noqa: BLE001 - an unread hook file leaves each hook unproven
+        unread = True
+    omitted = _HOOK_NAMING_FIELDS | {"joined"}
     if pre and folder is not None:
         origin = _user_dir_origin(folder)
+    revision = _SPEC_PIN.get(None)
+    pin = (revision, spec_file.name) if revision is not None and spec_file is not None else None
+    stamped = [dataclasses.replace(h, spec_origin=origin, spec_revision=pin) for h in pre]
     records = [
         {
-            **{k: v for k, v in dataclasses.asdict(h).items() if k not in _HOOK_NAMING_FIELDS},
+            **{k: v for k, v in dataclasses.asdict(h).items() if k not in omitted},
             "spec_origin": origin,
-            "policy_permitted": _policy_permitted(
-                dataclasses.replace(h, spec_origin=origin), session_key
-            ),
+            "policy_permitted": not unread and _policy_permitted(each, session_key),
+            "surface_event": _surface_event(each, agent, session_key),
         }
-        for h in pre
+        for h, each in zip(pre, stamped)
     ]
     return records, len(pre) != len(hooks)
 
 
 def _policy_permitted(hook: object, session_key: str) -> bool:
-    """Whether the policy's ``hooks`` list would let *hook* run under its own name.
+    """Whether the policy's events and ``hooks`` lists would let *hook* run under its own name.
 
     Asked as the hook runner asks it, without the decision row a run writes: the
     projection and each claim ask, and neither runs the hook. An answer that
     cannot be had reads as a refusal.
     """
-    from kiro_crew.hook_event_governance import hook_refusal_without_audit
+    from kiro_crew.hook_event_governance import hook_agent, hook_refusal_without_audit, task_decided
 
+    copies = (hook, *getattr(hook, "joined", ()))
+    kept = getattr(hook, "command", "")  # the one command the runner checks and runs
     try:
-        return hook_refusal_without_audit(session_key, hook) is None
+        if len(copies) > 1 and task_decided(copies):  # the runner judges each copy
+            return all(
+                hook_refusal_without_audit(
+                    session_key,
+                    dataclasses.replace(c, command=kept),
+                    hook_agent(c),
+                    every_event=True,
+                )
+                is None
+                for c in copies
+            )
+        return hook_refusal_without_audit(session_key, hook, hook_agent(hook)) is None
     except Exception:  # noqa: BLE001 - an unproven permission covers nothing
         logger.warning("sub-agent hook policy could not be checked; it covers no sub-agent")
         return False
 
 
-def session_hooks(agent: str, session_key: str) -> OwnHooks | None:
+@one_profile_snapshot
+def session_hooks(agent: str, session_key: str, checkout: str | None = None) -> OwnHooks | None:
     """The hooks a turn fires from session agent *agent*'s own spec, or ``None``
     when that spec cannot be read.
 
@@ -155,20 +221,31 @@ def session_hooks(agent: str, session_key: str) -> OwnHooks | None:
         # These are KAS sessions, and KAS is sent Crew's own template for the
         # background helper, so its hooks are read as sent (``kas_folder`` set).
         lite = agent == Path(LITE_AGENT_FILENAME).stem
+        read_from: list[Path] = []
         spec, origin = _agent_spec_with_origin(
-            agent, None, session_key, kas_folder="" if lite else None
+            agent, None, session_key, kas_folder="" if lite else None, read_from=read_from
         )
         carried = session_hook_names(agent, session_key)
-        return declared_hooks(agent, spec, origin=origin, session_key=session_key, carried=carried)
+        return declared_hooks(
+            agent,
+            spec,
+            origin=origin,
+            session_key=session_key,
+            carried=carried,
+            checkout=checkout,
+            spec_file=read_from[0] if read_from else None,
+        )
     except Exception:  # noqa: BLE001 - the callers read ``None`` toward refusing
         logger.warning("spec hooks of %r could not be read; they cover no sub-agent", agent)
         return None
 
 
-def session_cover(agent: str, session_key: str) -> list[dict[str, Any]]:
+def session_cover(
+    agent: str, session_key: str, checkout: str | None = None
+) -> list[dict[str, Any]]:
     """The ``preToolUse`` records a turn fires from session agent *agent*'s own spec
-    (:func:`session_hooks`). A spec that cannot be read covers nothing."""
-    own = session_hooks(agent, session_key)
+    (:func:`session_hooks`), *checkout*'s hook files folded in. An unread spec covers nothing."""
+    own = session_hooks(agent, session_key, checkout)
     return own[0] if own is not None else []
 
 
@@ -189,20 +266,48 @@ def hooks_left_out(own: OwnHooks, cover: list[dict[str, Any]]) -> str:
     if any(not record["policy_permitted"] for record in records):
         return NOT_FIRED
     fired = iter(cover)
-    return RUN if all(any(r == entry for entry in fired) for r in records) else NOT_FIRED
+    return RUN if all(any(_covers(e, r) for e in fired) for r in records) else NOT_FIRED
 
 
-def unfired_under(agent: str, batch: dict[str, OwnHooks | None], session_key: str) -> list[str]:
+def _covers(entry: dict[str, Any], record: dict[str, Any]) -> bool:
+    """Whether *entry* covers *record*: the same hook, and where one is judged by the
+    surface alone and the other by a task profile, each passing its event check. Where a
+    copy came from (``host_import``) is already judged in its own checks, so not compared."""
+    a, b = entry.get("surface_event"), record.get("surface_event")
+    blank = {"surface_event": None, "host_import": None}
+    if {**entry, **blank} != {**record, **blank}:
+        return False
+    return (a is None) == (b is None) or all(x is not False for x in (a, b))
+
+
+def _surface_event(hook: Any, agent: str, session_key: str) -> "bool | None":
+    """``None`` when a task profile decides *hook*, else whether the surface's events list allows it."""
+    from kiro_crew.hook_event_governance import _event_refusal, deciding_agents, hook_origin
+
+    origin = hook_origin(hook)
+    if deciding_agents(agent, origin) != ("",):
+        return None
+    try:
+        return not _event_refusal(session_key, hook.event, agent, origin, fail_closed=True)
+    except Exception:  # noqa: BLE001 - an unproven permission covers nothing
+        return False
+
+
+@one_profile_snapshot
+def unfired_under(
+    agent: str, batch: dict[str, OwnHooks | None], session_key: str, checkout: str | None = None
+) -> list[str]:
     """The agents of *batch* whose own ``preToolUse`` hooks a turn of *agent* would
     not fire, sorted. *batch* maps each agent to its :func:`declared_hooks`, or
     ``None`` for one whose hooks could not be read, which is always named."""
     others = {name: own for name, own in batch.items() if name != agent}
     if all(own is not None and not own[0] for own in others.values()):
         return []
-    cover = session_cover(agent, session_key)
+    cover = session_cover(agent, session_key, checkout)
     return sorted(name for name, own in others.items() if own is None or hooks_left_out(own, cover))
 
 
+@one_profile_snapshot
 def native_targets_stale(
     provider: Any, agent: str, session_key: str, *, project_hooks: bool = True
 ) -> bool:
@@ -266,14 +371,23 @@ def _targets_stale(provider: Any, agent: str, session_key: str, project_hooks: b
     project_hooks = project_hooks and _folder_hooks_projected(provider, session_key)
     for name in targets:
         try:
+            read_from: list[Path] = []
             spec, folder = resolve_projected_spec(
-                agents_dir, name, work_dir or None, project_hooks=project_hooks
+                agents_dir, name, work_dir or None, project_hooks=project_hooks, read_from=read_from
             )
-            own = declared_hooks(name, spec, folder=folder, session_key=session_key)
+            checkout = work_dir if work_dir and project_hooks else None
+            own = declared_hooks(
+                name,
+                spec,
+                folder=folder,
+                session_key=session_key,
+                checkout=checkout,
+                spec_file=read_from[0] if read_from else None,
+            )
             if not own[0]:
                 continue
             if cover is None:
-                cover = session_cover(agent, session_key)
+                cover = session_cover(agent, session_key, checkout)
             if hooks_left_out(own, cover):
                 logger.info(
                     "sub-agent %r declares a preToolUse hook the turn of %r does not fire; "

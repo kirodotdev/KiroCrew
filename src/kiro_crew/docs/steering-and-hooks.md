@@ -785,6 +785,17 @@ gets past it. It names a command wherever it appears, so a Hooks-page hook or
 another event's hook with the same command runs too; add an `events` list
 beside it to keep it to the events you mean.
 
+**A profile bound to an agent decides for that agent's own hooks.** A profile with `"bind": {"type": "task", "id": "my-agent"}` that names the `capabilities.script_hooks` row has a say over the hooks in `my-agent`'s spec. How much depends on where it lives:
+
+| Spec | The agent's profile |
+| --- | --- |
+| Your own agents folder (`~/.kiro/agents`), when no spec file there is a link and Kiro Crew's sandbox keeps agents from writing that folder | Answers in place of the profile bound to where the hook runs (scheduled jobs, sub-agents), as it does for `my-agent`'s tool calls. It can turn the hooks on or off. |
+| A project's `.kiro/agents`, a Bot's folder, or your agents folder when a spec file there is a link or agents can write it | Is asked after the profile of where the hook runs, and both must allow the hook. It can only keep hooks off. |
+
+Only your own agents folder gets this: not a repository's spec with the same agent name, and not on Windows, with `agent.sandbox` set to `off`, with no sandbox, or when `~/.kiro/agents` is a link to another folder. The agent's own spec file must have been saved since Kiro Crew started, so save it again after each restart; other files in the folder do not count. A spec Kiro Crew writes also needs Kiro Crew to write it again since it started, which each gateway start does for the specs it builds; that write keeps every hook already in the spec narrow-only, and only a hook you add after it can widen. If an agent ever runs outside the sandbox, Kiro Crew writes `~/.kiro/agents/.sandbox-unsealed` and stops widening: check your specs, delete that file, restart, then save them. The row's `events`, `hooks` and `commands` lists decide which of those hooks run. A task profile without the row changes nothing. Hooks-page hooks and hook files belong to no agent, and so does every hook Kiro Crew copies into a spec it writes from your hooks folder or config: the agent's profile can only keep those off. The profile is matched by the agent file the session runs, so bind it to the agent a Bot runs on, not the Bot's name.
+
+**Upgrading:** a profile bound to an agent that already names the row now decides that agent's hooks, so `"enabled": false` turns off spec hooks that ran before. Remove the row to leave them to the profile of where they run.
+
 **No session runs on kiro-cli's v2 engine any more.** A Kiro CLI choice runs on
 KAS, Kiro Crew's own engine. There the agent spec's `userPromptSubmit` hook gets
 the message you typed in a dashboard chat and on a channel turn that runs the

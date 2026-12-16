@@ -126,7 +126,7 @@ def test_nothing_runs_until_the_folder_is_turned_on(layout):
 def test_a_turned_on_file_hook_fires(layout, tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None))
     monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda *_a, **_k: None)
     _home, checkout = layout
     marker = tmp_path / "fired.marker"
     script = tmp_path / "probe.py"

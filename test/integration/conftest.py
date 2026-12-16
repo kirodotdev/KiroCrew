@@ -348,6 +348,7 @@ from kiro_crew import (
     recall_pool,
     safety_override,
     sandbox,
+    sandbox_wrap,
     shutdown_event,
     update_next_start,
     vector_memory_member,
@@ -395,6 +396,9 @@ try:  # POSIX only; the layer is Linux-only in CI, but keep the import honest.
     import resource as _resource
 except ImportError:  # pragma: no cover - Windows
     _resource = None  # type: ignore[assignment]
+
+#: When a fresh process's seal began, so each boot starts sealed as a new process does.
+_FRESH_SEAL_BEGAN = getattr(sandbox_wrap, "_seal_began", None)
 
 #: Opt-in switch for the whole directory (see module docstring, "Opt-in").
 INTEGRATION_ENV = "KIROCREW_INTEGRATION"
@@ -896,6 +900,9 @@ def _reset_home_bound_globals() -> None:
     sandbox._SLICE_MEMHIGH_EVENTS_SEEN = None
     sandbox._SLICE_OOM_SEEN = None
     sandbox._SHIM_ARGV_CACHE.clear()
+    sandbox_wrap._unsealed_spawn = False
+    if hasattr(sandbox_wrap, "_seal_began"):
+        sandbox_wrap._seal_began = _FRESH_SEAL_BEGAN
     credential_masks.clear_cache()
     manager_records._recorded_names_cache.clear()
     with app_agent_tools._cache_lock:

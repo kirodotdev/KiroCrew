@@ -76,6 +76,7 @@ from kiro_crew.kiro_prerequisite import (
 )
 from kiro_crew.platform_compat import _SUBPROCESS_NO_WINDOW, kill_and_reap
 from kiro_crew.sandbox import cgroup_scope_argv
+from kiro_crew.sandbox_wrap import held_wrap
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
@@ -831,8 +832,9 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
         """
         nonlocal proc, sandbox_cleanup, scrape_attempted
         prior_attempted, scrape_attempted = scrape_attempted, True
-        wrapped, sandbox_cleanup = await asyncio.get_running_loop().run_in_executor(
+        (wrapped, sandbox_cleanup), launch = await asyncio.get_running_loop().run_in_executor(
             subprocess_executor(),
+            held_wrap,
             _wrap_argv_usage_scrape,
             binary,
         )
@@ -843,6 +845,7 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
         if before_spawn is not None:
             await before_spawn()
         env = await asyncio.to_thread(_kiro_cli_child_env, dict(os.environ))
+        await asyncio.to_thread(launch.record)
         proc = await spawn_supervised_oneshot(
             argv,
             stdout=asyncio.subprocess.PIPE,

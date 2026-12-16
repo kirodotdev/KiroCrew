@@ -584,6 +584,32 @@ def test_rejected_hooks_dir_warning_retains_one_fixed_size_fingerprint(
 
 
 @_POSIX_ONLY
+def test_a_muted_host_scan_leaves_the_rejection_warning_to_the_next_reader(
+    hooks_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from kiro_crew.agent_materialization import kiro_hooks
+
+    monkeypatch.setattr(kiro_hooks, "_WARNED_REJECTED_KIRO_HOOKS_DIR", None, raising=False)
+    rejected = {"kiro_hooks_dir": "~/.ssh/hooks"}
+    with caplog.at_level(logging.WARNING):
+        previous = kiro_hooks.host_scan_muted.get()
+        kiro_hooks.host_scan_muted.set(True)
+        try:
+            kiro_hooks.resolve_kiro_hooks_dir(rejected, audit=False)
+        finally:
+            kiro_hooks.host_scan_muted.set(previous)
+        kiro_hooks.resolve_kiro_hooks_dir(rejected, audit=False)
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == agent.logger.name and "agent.kiro_hooks_dir" in record.getMessage()
+    ]
+    assert len(warnings) == 1
+
+
+@_POSIX_ONLY
 def test_rejected_hooks_dir_warning_repeats_only_after_an_accepted_setting(
     hooks_home: Path,
     monkeypatch: pytest.MonkeyPatch,

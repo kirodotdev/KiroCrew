@@ -891,23 +891,33 @@ def merge_user_hook_files(
     """
     # A capability, false by default, so a harness added later does not inherit
     # the fold by an inequality (harness gate H5).
-    if capabilities_of(provider).crew_merges_user_hook_files:
-        from kiro_crew.agent import _spec_hook_script  # circular import: agent imports hooks
+    return (
+        fold_hook_files(base_hooks, checkout)
+        if capabilities_of(provider).crew_merges_user_hook_files
+        else base_hooks
+    )
 
-        seen = {(h.event, h.command, h.matcher) for h in base_hooks}
-        seen |= {(h.event, _spec_hook_script(h.command), h.matcher) for h in base_hooks}
-        merged = list(base_hooks)
-        from kiro_crew.agent_sdk.project_hook_files import project_hook_files_for_gating
 
-        # A consented file that cannot be read raises HookFilesUnreadable out of here.
-        for hook in [*user_hook_files(), *project_hook_files_for_gating(checkout)]:
-            key = (hook.event, hook.command, hook.matcher)
-            if key in seen:
-                continue
-            seen.add(key)
+def fold_hook_files(base_hooks: list[ScriptHook], checkout: str | None) -> list[ScriptHook]:
+    """*base_hooks* with the hook files :func:`merge_user_hook_files` folds into them."""
+    from kiro_crew.agent import _spec_hook_script  # circular import: agent imports hooks
+
+    merged = list(base_hooks)
+    seen: dict[tuple[Any, ...], list[int]] = {}
+    for i, h in enumerate(merged):
+        for cmd in dict.fromkeys((h.command, _spec_hook_script(h.command))):
+            seen.setdefault((h.event, cmd, h.matcher), []).append(i)
+    from kiro_crew.agent_sdk.project_hook_files import project_hook_files_for_gating
+
+    # A consented file that cannot be read raises HookFilesUnreadable out of here.
+    for hook in [*user_hook_files(), *project_hook_files_for_gating(checkout)]:
+        key = (hook.event, hook.command, hook.matcher)
+        for i in seen.get(key, ()):  # runs as each kept hook, which carries it to be judged
+            merged[i] = dataclasses.replace(merged[i], joined=(*merged[i].joined, hook))
+        if key not in seen:
+            seen[key] = [len(merged)]
             merged.append(hook)
-        return merged
-    return base_hooks
+    return merged
 
 
 def _convert(
@@ -995,8 +1005,10 @@ def _agent_spec_with_origin(
     *,
     kas_checkout: str | None = None,
     kas_folder: str | None = None,
+    read_from: list[Path] | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """:func:`_agent_spec` and where it came from: ``"project"`` or ``"user"``."""
+    """:func:`_agent_spec` and where it came from: ``"project"`` or ``"user"``. *read_from*
+    gets the path of a spec read from the agents folder (``load_agent_spec``)."""
     # circular import: the ACP layer imports the config loader, which sits below
     # this module; resolved at call time like the other driver seams here.
     from kiro_crew.acp.kas_agents import agent_spec_absent, load_agent_spec
@@ -1032,7 +1044,7 @@ def _agent_spec_with_origin(
     agents_dir = spec_dir_for(agent_id)
     if agent_spec_absent(agents_dir, agent_id):
         return _kas_folder_spec(agent_id, kas_folder, kas_checkout)
-    return load_agent_spec(agents_dir, agent_id), _user_dir_origin(agents_dir)
+    return load_agent_spec(agents_dir, agent_id, read_from=read_from), _user_dir_origin(agents_dir)
 
 
 def _user_dir_origin(agents_dir: Path) -> str:
@@ -1044,8 +1056,12 @@ def _user_dir_origin(agents_dir: Path) -> str:
     agent-writable and keeps its hooks deny-list vetted. Any symlink counts, even
     one that resolves inside the tree today: a link it passes through may be
     agent-writable and retargeted after the spec was read. Whether an entry IS a
-    symlink cannot change, because the directory itself is read-only.
+    symlink cannot change, because the directory itself is read-only. A spec file
+    is named as the spec loader names one, case-insensitively
+    (``agent_spec_format.spec_suffix``), so a ``Foo.JSON`` link a case-insensitive
+    filesystem serves as ``foo.json`` counts too.
     """
+    from kiro_crew.agent_spec_format import spec_suffix
     from kiro_crew.config.paths import kiro_agents_dir
 
     try:
@@ -1053,7 +1069,7 @@ def _user_dir_origin(agents_dir: Path) -> str:
         if root != kiro_agents_dir().resolve(strict=True):
             return "project"  # only the kiro agents tree is sealed read-only
         for entry in agents_dir.iterdir():
-            if entry.suffix not in (".json", ".md"):
+            if spec_suffix(entry) is None:
                 continue
             if entry.is_symlink():
                 return "project"
@@ -1169,10 +1185,20 @@ def crew_fired_spec_hooks(
     # circular import: the ACP layer imports the config loader, which sits below
     # this module; resolved at call time like the other driver seams here.
     from kiro_crew.acp.kas_agents import spec_keys_without_carrier
+    from kiro_crew.agent_discovery import fresh_agents_dir_revision
+    from kiro_crew.config.paths import kiro_agents_dir
     from kiro_crew.mate_restriction_carry import session_hook_names
 
+    # Before the read: a save during it unpins the hooks. Windows never widens, so no pin.
+    revision = None if platform_compat.IS_WINDOWS else fresh_agents_dir_revision(kiro_agents_dir())
+    read_from: list[Path] = []
     spec, origin = _agent_spec_with_origin(
-        agent_id, project_dir, session_key, kas_checkout=kas_checkout, kas_folder=kas_folder
+        agent_id,
+        project_dir,
+        session_key,
+        kas_checkout=kas_checkout,
+        kas_folder=kas_folder,
+        read_from=read_from,
     )
     hooks, unconfirmable = _convert(agent_id, spec, session_hook_names(agent_id, session_key))
     lost = spec_keys_without_carrier(
@@ -1188,10 +1214,55 @@ def crew_fired_spec_hooks(
     # Copies, so the cached conversion keeps no origin: the same hooks can come
     # from a user-level spec in one session and a project spec in another.
     bundled = bundled_audit_hook_ids(agent_id, spec.get("hooks"), _OBJECT_EVENT_TO_HOOK_EVENT)
-    tagged = [
-        dataclasses.replace(h, spec_origin=origin, bundled_audit=h.id in bundled) for h in hooks
-    ]
+    spec_file = read_from[0] if read_from else None
+    pin = (revision, spec_file.name) if revision is not None and spec_file is not None else None
+    stamp: dict[str, Any] = {"spec_origin": origin, "spec_revision": pin}
+    tagged = [dataclasses.replace(h, **stamp, bundled_audit=h.id in bundled) for h in hooks]
+    tagged = mark_host_imports(tagged, bundled, spec_file, spec.get("hooks"))
     return tagged, lost, unconfirmable
+
+
+def mark_host_imports(
+    hooks: list[ScriptHook],
+    bundled: frozenset[str],
+    spec_file: Path | None,
+    declared: object = None,
+) -> list[ScriptHook]:
+    """*hooks*, each copied from the host's hooks (``host_hook_keys``: same event,
+    command and matcher) marked ``host_import``, so only narrows; every one, unread.
+    So is one the merge ever copied into the spec read from *spec_file*
+    (``recorded_host_imports``, by the file's row), though the host has changed it since
+    (*declared*: the spec's ``hooks``). Where its history is unknown, or it has no trusted
+    record and holds the bundled hooks (*bundled*, their ids), so Crew wrote it, every
+    other hook is marked."""
+    from kiro_crew.agent import _spec_hook_script, host_hook_keys
+    from kiro_crew.host_import_ledger import (
+        UNKNOWN_IMPORTS,
+        key_digests,
+        recorded_host_imports,
+        spec_row,
+    )
+
+    if not hooks:
+        return hooks
+    try:
+        host = host_hook_keys()
+        row = spec_row(spec_file)
+        recorded = None if row is None else recorded_host_imports(row, declared)
+    except Exception:  # noqa: BLE001 - an unread host list leaves the surface deciding
+        logger.warning("could not read the host's hooks; no spec hook widens")
+        return [dataclasses.replace(h, host_import=True) for h in hooks]
+    if recorded is UNKNOWN_IMPORTS or (recorded is None and bundled):
+        return [dataclasses.replace(h, host_import=h.id not in bundled) for h in hooks]
+    known = key_digests(host) | (recorded or frozenset())
+    events = {v: k for k, v in _OBJECT_EVENT_TO_HOOK_EVENT.items()}
+
+    def imported(h: ScriptHook) -> bool:
+        cmds = (h.command, _spec_hook_script(h.command))
+        keys = frozenset((str(events.get(h.event)), c, h.matcher or "") for c in cmds)
+        return bool(key_digests(keys) & known)
+
+    return [dataclasses.replace(h, host_import=imported(h) and h.id not in bundled) for h in hooks]
 
 
 def spec_hooks_run_nowhere(provider: object) -> bool:

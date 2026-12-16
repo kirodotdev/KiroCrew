@@ -913,15 +913,18 @@ def rebuild_agent_config(
                 base_raw_out[0] if base_raw_out else None,
                 set_aside=bool(set_aside_out),
             )
-            default_spec_commit.write_default_spec(
-                path,
-                config,
-                clean=clean,
-                gated_off=gated_off,
-                sources=sources,
-                resolved=resolved,
-                app_owned_at_start=_app_owned_at_start,
-            )
+            from kiro_crew import host_import_ledger
+
+            with host_import_ledger.spec_imports(path, config):
+                default_spec_commit.write_default_spec(
+                    path,
+                    config,
+                    clean=clean,
+                    gated_off=gated_off,
+                    sources=sources,
+                    resolved=resolved,
+                    app_owned_at_start=_app_owned_at_start,
+                )
             from kiro_crew import mcp_dropped_servers
 
             # Keep the report ordered with spec writes; aliases can still be mounted.

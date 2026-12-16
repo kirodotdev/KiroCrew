@@ -464,7 +464,7 @@ def test_a_cron_stale_check_reads_a_target_without_the_folder_hooks_it_never_app
     from kiro_crew.acp.harness import kas_spec_projection
     from kiro_crew.config import paths as paths_mod
 
-    def resolve(_dir, name, _cwd, *, project_hooks=True):
+    def resolve(_dir, name, _cwd, *, project_hooks=True, read_from=None):
         hooks = {"preToolUse": [{"command": "folder-guard"}]} if project_hooks else {}
         return {"name": name, "prompt": "p", "hooks": hooks}, None
 

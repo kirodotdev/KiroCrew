@@ -30,6 +30,7 @@ from kiro_crew.sandbox import (
     scrub_agent_subprocess_env,
     wrap_argv,
 )
+from kiro_crew.sandbox_wrap import held_wrap
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
@@ -740,11 +741,12 @@ async def _fetch_whoami_or_none(kiro_bin: str) -> dict[str, object] | None:
         # credit numbers with. The explicit Kiro classification also lets the
         # default Windows tier delegates through Kiro's internal sandbox.
         # Off the loop: see _wrap_argv_at_configured_tier for the two blocking reads.
-        argv, cleanup = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), _wrap_argv_whoami, kiro_bin
+        (argv, cleanup), launch = await asyncio.get_running_loop().run_in_executor(
+            subprocess_executor(), held_wrap, _wrap_argv_whoami, kiro_bin
         )
         argv = cgroup_scope_argv(argv)
         env = await asyncio.to_thread(_kiro_cli_child_env, dict(os.environ))
+        await asyncio.to_thread(launch.record)
         # Supervised so the call ends what it leaves behind (see
         # spawn_supervised_oneshot).
         proc = await spawn_supervised_oneshot(
