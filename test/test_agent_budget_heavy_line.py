@@ -224,6 +224,28 @@ def test_a_persons_claim_behind_an_over_ceiling_head_is_granted():
     assert asyncio.run(_behind(budget, 60, person)) == (False, ["person"], 1)
 
 
+def test_a_head_of_exactly_the_machine_ceiling_holds_the_line_and_is_granted_when_empty():
+    budget = _budget(48, 48)
+    assert budget.limit() == 48
+
+    async def run() -> tuple[Any, ...]:
+        await budget.acquire("held")
+        head = asyncio.create_task(budget.acquire("head", own_engine=_heavy(48)))
+        await _settle()
+        lean = asyncio.create_task(budget.acquire("lean", lean=True))
+        await _settle()
+        before = ("head" in budget._held, "lean" in budget._held)
+        budget.release("held")
+        await _settle()
+        after = ("head" in budget._held, "lean" in budget._held)
+        for task in (head, lean):
+            task.cancel()
+        await asyncio.gather(head, lean, return_exceptions=True)
+        return before, after
+
+    assert asyncio.run(run()) == ((False, False), (True, False))
+
+
 @pytest.mark.parametrize("machine", [2, 3])
 def test_a_four_slot_head_on_a_host_below_the_floor_holds_the_line_and_is_granted(machine):
     """The limit is floored at MIN_SLOTS, so a claim above the machine reading but not
