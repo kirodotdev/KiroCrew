@@ -142,24 +142,6 @@ def _add_sqlite_member(zf: zipfile.ZipFile, src: Path, arcname: str) -> int:
         return _pf._backup_sqlite(src, dest)
 
 
-def _add_named_file(zf: zipfile.ZipFile, src: Path, arcname: str) -> None:
-    """``zf.write(src, arcname)``, with the header date clamped as the tree members' is.
-
-    ``ZipFile.write`` refuses a file dated before 1980 local time (a home seeded from
-    an image built at the epoch), and its ``strict_timestamps=False`` still calls
-    ``time.localtime``, which refuses a pre-1970 time on Windows; either would fail
-    the export after the download started. `_zip_date_time` handles both, and a file
-    dated within ZIP's range gets the entry ``zf.write`` would give it.
-    """
-    st = src.stat()
-    info = zipfile.ZipInfo(arcname, date_time=_facade()._zip_date_time(st.st_mtime))
-    info.compress_type = zf.compression
-    info.external_attr = (st.st_mode & 0xFFFF) << 16
-    info.file_size = st.st_size
-    with open(src, "rb") as fh, zf.open(info, "w") as dest:
-        shutil.copyfileobj(fh, dest)
-
-
 #: How many times a product database is copied again when its log restarted under the copy.
 _TREE_DATABASE_COPY_ATTEMPTS = 3
 
@@ -283,7 +265,8 @@ def _build_export_zip(
         src = mc / component_source(mc, fname)
         if src.is_file() and not src.is_symlink():
             archived = CRONS_ARCHIVE_FILE if fname == CRONS_HOME_FILE else fname
-            _add_named_file(zf, src, f"{prefix}/{archived}")
+            with open(src, "rb") as fh:
+                _pf._add_from_fd(zf, fh.fileno(), f"{prefix}/{archived}")
             contents_summary[archived] = src.stat().st_size
 
     # The crewmate team list: one document in its own directory. Written by name like
@@ -291,7 +274,8 @@ def _build_export_zip(
     # file is this host's runtime state), so the pinned tree walk below is not needed.
     teams_src = mc / "crew-teams" / "teams.json"
     if not memory_only and teams_src.is_file() and not teams_src.is_symlink():
-        _add_named_file(zf, teams_src, f"{prefix}/crew-teams/teams.json")
+        with open(teams_src, "rb") as fh:
+            _pf._add_from_fd(zf, fh.fileno(), f"{prefix}/crew-teams/teams.json")
         contents_summary["crew-teams/teams.json"] = teams_src.stat().st_size
 
     # SQLite databases via backup API
