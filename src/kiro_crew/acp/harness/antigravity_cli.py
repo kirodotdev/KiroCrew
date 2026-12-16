@@ -72,7 +72,9 @@ __all__ = [
     "apply_antigravity_cli_env",
     "process_tree_skip_permissions_issue",
     "profile_issue",
+    "PROFILE_HOME_ATTR",
     "profile_lock_path",
+    "prompt_issue",
     "release_profile_lock",
     "release_reaped_profile_locks",
     "retain_profile_lock",
@@ -377,6 +379,19 @@ def workspace_hook_masks(work_dir: str | Path | None) -> tuple[str, ...]:
     )
 
 
+def prompt_issue(home: Path | None, work_dir: str | Path | None) -> str:
+    """Why the next prompt must not be sent to the CLI, or ``""``. Blocking.
+
+    The spawn's profile read-back and workspace check each see one moment, and an
+    approved command in another chat can write a grant into the profile or a hook into
+    the workspace after them, so both run again before every prompt. *home* is the one
+    the spawn wrote the profile under; without it, the spawn's own default.
+    """
+    if home is None:
+        home = Path(os.path.expanduser("~"))
+    return profile_issue(home) or workspace_hooks_issue(work_dir)
+
+
 def workspace_hooks_issue(work_dir: str | Path | None) -> str:
     """Why this workspace must not run under the Antigravity CLI, or ``""``. Blocking."""
     files = workspace_hook_files(work_dir)
@@ -437,6 +452,8 @@ class AntigravityCliProcessSession(ProcessSession, Protocol):
     _initialize_result: dict[str, Any]
 
 
+#: The session attribute that holds the home whose CLI profile the spawn wrote.
+PROFILE_HOME_ATTR = "_agy_profile_home"
 #: The session attribute that holds the profile lock's descriptor while the CLI runs.
 _PROFILE_LOCK_ATTR = "_agy_profile_lock_fd"
 #: The session attribute that holds the thread releasing its last profile lock.
@@ -623,6 +640,8 @@ class AntigravityCliLaunch(ProcessAdapter):
         if skips_permissions(argv):
             raise _refuse(f"its argv carries --{_SKIP_PERMISSIONS}")
         issue = await asyncio.to_thread(seed_profile, ctx.home)
+        # The home whose profile was just written; every prompt checks it again.
+        setattr(session, PROFILE_HOME_ATTR, ctx.home)
         work_dir = ctx.work_dir or session._spawn_work_dir
         if not issue:
             issue = await asyncio.to_thread(workspace_hooks_issue, work_dir)

@@ -69,7 +69,7 @@ from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback, normalize_kiro_v2
 from kiro_crew.acp.failure_text_hold import hold_failure_text, raise_executor_error
-from kiro_crew.acp.harness.antigravity_cli import workspace_hooks_issue
+from kiro_crew.acp.harness.antigravity_cli import PROFILE_HOME_ATTR, prompt_issue
 from kiro_crew.acp.liveness import EVIDENCE_SAMPLING, VERDICT_WORKING, consult_offloaded
 from kiro_crew.acp.oauth_offline import with_google_offline_access
 from kiro_crew.acp.prompt_blocks import (
@@ -1798,10 +1798,11 @@ async def _send_prompt(
             self._turn_done.set()
             raise
     if self.backend == ACP_BACKEND_AGY:
-        # The CLI runs a workspace's lifecycle hooks without asking, and one can be
-        # written mid-session, so the spawn's check is repeated before every prompt.
-        # Off-loop: it stats a few paths up the folder chain.
-        hooks_issue = await asyncio.to_thread(workspace_hooks_issue, self._spawn_work_dir)
+        # The CLI runs its profile's grants and hooks and a workspace's lifecycle hooks
+        # without asking, and either can be written mid-session, so the spawn's checks
+        # are repeated before every prompt. Off-loop: they read a few small files.
+        home = getattr(self, PROFILE_HOME_ATTR, None)
+        hooks_issue = await asyncio.to_thread(prompt_issue, home, self._spawn_work_dir)
         if hooks_issue:
             self._turn_done.set()
             raise AcpError(
