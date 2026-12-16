@@ -7,6 +7,7 @@ import { HOVER_NONE_ACTIONS_ROW_CLS, HOVER_NONE_ACTION_BTN_CLS } from '../utils/
 import { useStagedMount, VIEWPORT_PRELOAD_MARGIN_PX } from './pierreStaging'
 import { useNearViewport } from '../hooks/useNearViewport'
 import { useScrollEdges } from '../hooks/useScrollEdges'
+import { offscreenKeyOf, useOffscreenSkip } from './offscreenSkip'
 import { CodeCommentContext, holdCodeBlock, holdCodeChip, type CodeLineAnnotationMeta } from './codeComments'
 import { useCodeBlockWrap } from './codeBlockProse'
 import ErrorNotice from './ErrorNotice'
@@ -64,8 +65,11 @@ function useTallerThanView(rootRef: React.RefObject<HTMLElement | null>): boolea
       const view = (scroller ? scroller.clientHeight : window.innerHeight) - inset - floor
       setTall(el.getBoundingClientRect().height > view)
     }
-    measure()
+    // The first measurement comes from the observer's first delivery, after
+    // the browser's own layout: a read here forced style and layout of the
+    // whole new row inside the commit that mounted it.
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    if (!ro) measure()
     ro?.observe(el)
     // A scroller's resize reaches the observer; only the page itself needs the
     // window's resize event.
@@ -112,7 +116,15 @@ function useCodeFadeRight(rootRef: React.RefObject<HTMLElement | null>, wrapped:
     const stop = watchText(root, sync)
     return () => { stop(); attach(null) }
   }, [rootRef, attach, remeasure])
-  useEffect(() => { remeasure() }, [wrapped, code, remeasure])
+  // Only on a CHANGE of `wrapped` or `code`: at mount the observer `attach`
+  // creates delivers the first measurement after layout, and a read here would
+  // force layout of the new block inside the commit that mounts it.
+  const measuredFor = useRef({ wrapped, code })
+  useEffect(() => {
+    if (measuredFor.current.wrapped === wrapped && measuredFor.current.code === code) return
+    measuredFor.current = { wrapped, code }
+    remeasure()
+  }, [wrapped, code, remeasure])
   return edges.right
 }
 
@@ -334,8 +346,19 @@ export const CodeBlock = memo(function CodeBlock(
   // burst the queue spreads out is the mount-everything commit, and most of
   // those blocks are off-screen. It joins the queue ~600px before the reader
   // reaches it, so the highlight usually lands before the block is seen.
-  const nearRef = useRef<HTMLDivElement>(null)
+  const nearRef = useRef<HTMLDivElement | null>(null)
   const near = useNearViewport(nearRef, `${VIEWPORT_PRELOAD_MARGIN_PX}px 0px`)
+  // Off screen, a finished block whose laid-out size is known is skipped by
+  // the browser's style and layout until it nears the viewport (offscreenSkip).
+  const offscreenKey = useMemo(
+    () => (complete ? offscreenKeyOf(`cb:${lang ?? ''}:${isWrapped ? 'wrap' : ''}`, code) : undefined),
+    [complete, lang, isWrapped, code],
+  )
+  const { ref: offscreenRef, style: offscreenStyle } = useOffscreenSkip(offscreenKey)
+  const setRoot = useCallback((el: HTMLDivElement | null) => {
+    nearRef.current = el
+    offscreenRef(el)
+  }, [offscreenRef])
   const highlighted = useStagedMount(!complete, `cb\u0000${lang ?? ''}\u0000${code.length}\u0000${code.slice(0, 40)}`, !near)
   // Right edge only: a left fade would fade the line-number gutter.
   const fadeRight = useCodeFadeRight(nearRef, isWrapped, code)
@@ -435,7 +458,7 @@ export const CodeBlock = memo(function CodeBlock(
     // line.
     // In chat the line follows the message font size, and so does this reserve
     // (styles/message-font-size.css).
-    <div ref={nearRef} dir="ltr" data-source-lines={sourceStartLine != null && sourceEndLine != null ? `${sourceStartLine - 1}-${sourceEndLine}` : undefined} data-sourcepos={sourcepos} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-clip pb-7 has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
+    <div ref={setRoot} style={offscreenStyle} dir="ltr" data-source-lines={sourceStartLine != null && sourceEndLine != null ? `${sourceStartLine - 1}-${sourceEndLine}` : undefined} data-sourcepos={sourcepos} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-clip pb-7 has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
       {/* Sticky on a block taller than its view (useTallerThanView), so the
           header stays in view while any part of a long block is on screen. A
           shorter block's header scrolls with it and never covers its code.
