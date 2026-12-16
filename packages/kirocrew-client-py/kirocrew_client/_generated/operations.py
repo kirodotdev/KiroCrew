@@ -246,6 +246,16 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "get_chat_stream": Operation(
+        "getChatStream",
+        "get_v1_crew_chats_chat_id_stream",
+        "GET",
+        "/v1/crew/chats/{chat_id}/stream",
+        "public",
+        "1b",
+        "available",
+        "ResponseStreamEvent",
+    ),
     "list_events": Operation(
         "listEvents",
         "get_v1_crew_events",
@@ -1256,6 +1266,42 @@ def list_chat_items(
             409: m.Error,
             429: m.Error,
             500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def get_chat_stream(
+    t: Transport,
+    chat_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    response_id: str | None = None,
+    starting_after: int | None = None,
+) -> httpx.Response:
+    """Follow the running turn of one of the user's chats
+
+    Amendment, 2026-12-15, proposed: The running turn of one of the user's dashboard chats, as Server-Sent Events of the Responses subset, for the machine owner only; no scope reads it yet. Nothing is stored. The stream starts with response.created and response.in_progress; the Response's id names this run of the turn, and its metadata carries chat and turn, the crew-log turn number of chat.turn.started and chat.turn.completed. Each text segment of the reply (the text between two tool calls or approvals) is one message output item. sequence_number counts within the run and is the same for every reader; with response_id and starting_after=N a reader gets the events after N of that run. A regenerate reruns a turn under its turn number with a new response id, so a cursor of the first run is 410 response_ended. The stream ends with the turn's terminal event, by its result, and closes; a stopped turn ends response.incomplete with status cancelled. It also closes, with no event, when the chat leaves the list or the credential fails its check. A run whose text passes 8 MiB, the most one event stream keeps, ends response.incomplete there and the turn runs on. When no turn runs the answer is 404 turn_not_running and the chat's items hold the reply. Known limit: a tab whose turns the scheduler runs on its own cron session opens no turn in the chat, so its stream is 404 turn_not_running while the list may say running (#53358). A client reads the stream once and resumes with response_id and starting_after itself; in the TypeScript SDK that is streamChat, while the generated getChatStream retries a refused or ended stream on its own (#53488).
+    """
+    result: httpx.Response = t.call(
+        "GET",
+        "/v1/crew/chats/{chat_id}/stream",
+        path_params={"chat_id": chat_id},
+        query={"response_id": response_id, "starting_after": starting_after},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            410: m.Error,
+            429: m.Error,
             503: m.Error,
         },
     )

@@ -1800,7 +1800,13 @@ fails, this shared one (`crew_oauth_dcr.listen`) or a consent's own port
 (`SignIn._bind`), logs one warning with the provider slug, the port and the OS
 `errno` (10013, WSAEACCES, or 13, EACCES: the OS refused the port, as a Windows
 excluded range does; 10048: another
-program holds it), then fails with `callback_port_busy` either way. A gateway with a public
+program holds it), then fails with `callback_port_busy` either way. A consent's own
+port listens on `127.0.0.1`; when its redirect names `localhost` (the Slack card, or an
+owner's `oauth.redirectUri`) it holds `[::1]` on the same port as well, because a
+client may try that address first. A taken `[::1]` port fails the sign-in with
+`callback_port_busy` and frees `127.0.0.1`; a host with no IPv6 loopback
+(`EADDRNOTAVAIL`, `EAFNOSUPPORT`, `EPROTONOSUPPORT`, or a resolver error) keeps
+`127.0.0.1` alone. A gateway with a public
 HTTPS `dashboard.url` (never the request's `Host`) registers
 `https://<that host>/api/connections/oauth/callback` instead, so a pod's browser lands back on the gateway with no paste
 (`crew_oauth_dcr.gateway_callback`). That route answers `GET` only, without a

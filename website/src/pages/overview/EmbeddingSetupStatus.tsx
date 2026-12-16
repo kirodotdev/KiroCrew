@@ -12,6 +12,7 @@ import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { queryReadFailed } from '../../utils/queryReadFailed'
+import TruncatedText from '../../components/TruncatedText'
 import { embeddingSetupStepLabel, embeddingSetupWarning, embeddingSetupError, embeddingSetupErrorPointer, embeddingSetupDiagnostic, embeddingRepairMessage, enableEmbeddingsErrorMessage, embedModelDisclosure, EMBED_MODEL_PATH_ID, type EmbeddingSetupFields } from './embeddingStatusText'
 import { setupRunning, useEmbeddingStatus, useVectorStats } from './useVectorMemoryState'
 
@@ -154,7 +155,7 @@ export default function EmbeddingSetupStatus() {
         : <ErrorNotice message={error} variant="inline" askAgent={false} />)}
     {active && error && !startError && diagnostic && <SetupDiagnostic text={diagnostic} />}
     {/* Which model makes the vectors: the file name for a custom one, its path in the tooltip. */}
-    {active && disclosure && <p className="truncate text-[11px] text-muted" title={disclosure.title}>{disclosure.label}</p>}
+    {active && disclosure && <p className="flex min-w-0 text-[11px] text-muted"><TruncatedText full={disclosure.title} className="min-w-0">{disclosure.label}</TruncatedText></p>}
     {!active && !enabling && !failed && !statsRead.isPending && embeddingRead.data && (startError || error
       ? <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-2">

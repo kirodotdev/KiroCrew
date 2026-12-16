@@ -44,7 +44,9 @@ MAX_CDN_BYTES = 32 * 1024 * 1024
 #: Read chunk for the streaming download.
 _CHUNK_BYTES = 64 * 1024
 
-CDN_TIMEOUT_SECONDS = 60
+#: A silent peer is cut at the idle bound; the total fits ``MAX_CDN_BYTES`` at ~0.45 Mbit/s.
+CDN_TIMEOUT_SECONDS = 600
+CDN_IDLE_SECONDS = 60
 
 _HEX32_RE = re.compile(rb"^[0-9a-fA-F]{32}$")
 
@@ -138,7 +140,9 @@ async def fetch_cdn_bytes(
     through the configured forward proxy unless the bypass list (``NO_PROXY``)
     names the CDN host.
     """
-    timeout = aiohttp.ClientTimeout(total=CDN_TIMEOUT_SECONDS)
+    timeout = aiohttp.ClientTimeout(
+        total=CDN_TIMEOUT_SECONDS, sock_connect=CDN_IDLE_SECONDS, sock_read=CDN_IDLE_SECONDS
+    )
     # Off the event loop: the lookup reads OS proxy settings.
     proxy = await asyncio.to_thread(resolve_proxy, url)
     async with session.get(url, timeout=timeout, proxy=proxy) as resp:

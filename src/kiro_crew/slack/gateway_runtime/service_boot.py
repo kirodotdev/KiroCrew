@@ -1732,7 +1732,11 @@ async def run(self: GatewayOrchestrator) -> None:
             print_client_access(self._dashboard_port, entry_port)
     elif not self._no_dashboard:
         try:
+            from kiro_crew.dashboard.urls import login_link_host
+
             host = resolve_dashboard_host(self._local_only, self._configured_host)
+            if not self._configured_host:
+                host = login_link_host(host, self._dashboard_port)
             _cfg_url = self._cfg.dashboard.url
             if _cfg_url and "://" in _cfg_url:
                 base_url = _cfg_url.rstrip("/")

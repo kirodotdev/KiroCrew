@@ -521,27 +521,32 @@ def _doctor_sandbox_backend(issues: list[str]) -> None:
         # No config file was read, so the gate keeps its fail-closed default even
         # where the platform default allows. Name the file, as the spawn refusal in
         # sandbox_wrap does, rather than asking for an opt-in that may already be set.
+        from kiro_crew.config.paths import data_home_display
+
+        config_file = data_home_display("config.json")
         config_state = cli_doctor.sandbox._config_not_read()
         if config_state == cli_doctor.sandbox.CONFIG_UNREADABLE:
             render._print_wrapped(
-                "Kiro Crew could not read ~/.kiro/crew/config.json (or "
+                f"Kiro Crew could not read {config_file} (or "
                 "config.local.json), so it refuses unsandboxed execution "
                 "(agent.sandbox_allow_unsandboxed_exec) and MCP servers, app "
                 "backends and the provider CLIs will report a sandbox error. Make "
                 "the file readable, valid JSON (the log says why after 'Failed to "
-                "load config' or 'Config is not a JSON object')."
+                "load config' or 'Config is not a JSON object').",
+                keep=(config_file,),
             )
         elif (
             config_state == cli_doctor.sandbox.CONFIG_MISSING
             and cli_doctor.sandbox._platform_allows_unsandboxed()
         ):
             render._print_wrapped(
-                "There is no ~/.kiro/crew/config.json, so Kiro Crew cannot tell "
+                f"There is no {config_file}, so Kiro Crew cannot tell "
                 "whether unsandboxed execution (agent.sandbox_allow_unsandboxed_exec) "
                 "is allowed and refuses it: MCP servers, app backends and the "
                 "provider CLIs will report a sandbox error. Restart the gateway "
                 "(`kirocrew restart`), which writes a default config.json when "
-                "none exists."
+                "none exists.",
+                keep=(config_file,),
             )
         else:
             # Undeclared AND fail-closed: a platform with no backend whose default

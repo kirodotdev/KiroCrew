@@ -1030,8 +1030,41 @@ def prune_stale_tombstones(
                     waits = [*holders.values()] if own >= {i[0] for i in cleanup_identities} else []
                     if within_retry_window and any(None in h or h == {False} for h in waits):
                         continue  # held by state alone, or by a record unread or unwritten
+                    # The record is the last place a scratch binding's spawn parent
+                    # is read from; carry it into the parent row before any session goes.
+                    parent = state.get("parent_session") if isinstance(state, dict) else None
+                    if isinstance(parent, str) and parent:
+                        from kiro_crew import agent_scratch_trees
+
+                        # A continuation binds its scratch under its record's key.
+                        bound_key = str(conversation_key or "")
+                        if subagent_id_from_conversation_key(bound_key) is None:
+                            bound_key = SUBAGENT_CONVERSATION_PREFIX + d.name
+                        if not agent_scratch_trees.backfill_parent(bound_key, parent):
+                            if within_retry_window:
+                                # The record is the only place the binding's parent is
+                                # read from: keep the folder until a sweep records it,
+                                # for at most the retry window.
+                                if d.name not in _BACKFILL_HELD:
+                                    _BACKFILL_HELD.add(d.name)
+                                    logger.warning(
+                                        "prune: kept subagent %s's run folder: its scratch "
+                                        "binding's parent could not be recorded",
+                                        d.name,
+                                    )
+                                continue
+                            logger.warning(
+                                "prune: removing subagent %s's run folder past its retry "
+                                "window; its scratch binding keeps no recorded parent",
+                                d.name,
+                            )
+                    _BACKFILL_HELD.discard(d.name)
+                    # The session a continue resumes goes last, and a failure inside the
+                    # window stops the rest: a folder kept for another try still has it.
                     cleanup_succeeded = True
-                    for identity in cleanup_identities:
+                    for identity in sorted(cleanup_identities, key=lambda i: i[0] == session_id):
+                        if not cleanup_succeeded and within_retry_window:
+                            break
                         if True in holders[identity]:
                             continue
                         cleanup_sid, cleanup_provider, cleanup_cwd, cleanup_codex_home = identity
@@ -1073,37 +1106,8 @@ def prune_stale_tombstones(
                     from kiro_crew.subagent_worktree import remove_recorded_worktree
 
                     remove_recorded_worktree(
-                        d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE)
+                        d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE, unmade=True)
                     )
-                    # The record is the last place a scratch binding's spawn parent
-                    # is read from; carry it into the parent row before it goes.
-                    parent = state.get("parent_session") if isinstance(state, dict) else None
-                    if isinstance(parent, str) and parent:
-                        from kiro_crew import agent_scratch_trees
-
-                        # A continuation binds its scratch under its record's key.
-                        bound_key = str(conversation_key or "")
-                        if subagent_id_from_conversation_key(bound_key) is None:
-                            bound_key = SUBAGENT_CONVERSATION_PREFIX + d.name
-                        if not agent_scratch_trees.backfill_parent(bound_key, parent):
-                            if within_retry_window:
-                                # The record is the only place the binding's parent is
-                                # read from: keep the folder until a sweep records it,
-                                # for at most the retry window.
-                                if d.name not in _BACKFILL_HELD:
-                                    _BACKFILL_HELD.add(d.name)
-                                    logger.warning(
-                                        "prune: kept subagent %s's run folder: its scratch "
-                                        "binding's parent could not be recorded",
-                                        d.name,
-                                    )
-                                continue
-                            logger.warning(
-                                "prune: removing subagent %s's run folder past its retry "
-                                "window; its scratch binding keeps no recorded parent",
-                                d.name,
-                            )
-                    _BACKFILL_HELD.discard(d.name)
                     shutil.rmtree(d, ignore_errors=True)
                     if not d.exists():
                         with _CLEANUP_IDENTITY_LOCK:

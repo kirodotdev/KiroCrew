@@ -296,11 +296,11 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # lane's pin): without it a session held at 50k tokens over three turns never
 # compacted.
 #
-# goose is a member on a LIVE capture, measured on goose 1.61.1. Driven over four turns,
-# its ``usage_update.used`` climbed 1172 -> 1248 -> 1324 -> 1400. A ``/compact`` prompt then
-# answered ``Compaction complete`` inside the turn, read ``used: 69``, and returned
+# goose is a member on a LIVE capture, measured on goose 1.62.0. Driven over four turns,
+# its ``usage_update.used`` climbed 1167 -> 1241 -> 1315 -> 1390. A ``/compact`` prompt then
+# answered ``Compaction complete`` inside the turn, read ``used: 68``, and returned
 # ``stopReason: end_turn`` with no status frame after it. The next ORDINARY turn read
-# 1274, below the pre-compact peak. The drive is committed as evidence:
+# 1265, below the pre-compact peak. The drive is committed as evidence:
 # ``test/fixtures/acp_frames/goose/compact-live.jsonl``. Its source agreed before the
 # drive did: ``Agent::reply`` routes ``/compact`` through ``execute_command`` to
 # ``handle_compact_command``, and ``command_starts_turn("/compact")`` is false.

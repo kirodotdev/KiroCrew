@@ -27,6 +27,7 @@ import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { slotChangeUrls } from '../../utils/pullRequestLinks'
 import { dashboardSessionKey, SESSION_CONTROL_STATUS_KEY } from '../useSessionControls'
 import { NOTIFICATION_DND_KEY } from '../useNotificationDnd'
+import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import type { ChatSlot, PullRequestStatusBatch } from '../../types'
 import { emitArtifactDeleted } from './browserEvents'
 import type { FrameData } from './frames'
@@ -472,6 +473,10 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['chat-threads'] })
   // A guide frame missed while the socket was down is recovered by re-reading.
   queryClient.invalidateQueries({ queryKey: GUIDE_PENDING_QUERY_KEY })
+  // The desktop agent's State is read once and then moved only by
+  // `desktop_agent_state` frames, so a run that ended or paused while the
+  // socket was down would leave the panel showing it live.
+  queryClient.invalidateQueries({ queryKey: DESKTOP_AGENT_STATE_QUERY_KEY })
   // Same for a change-card frame: every slot's cards are re-read.
   queryClient.invalidateQueries({ queryKey: CHANGE_CARDS_QUERY_PREFIX })
   // An open Dashboard tab is moved by `dashboard_fields`, `member_projection` and

@@ -1386,6 +1386,7 @@ class OrphanStallMonitor(ManagerComponent):
                 self._manager._admission.taskq_reopen_if_due()
             except Exception:
                 logger.debug("Reaper: task-store re-open failed", exc_info=True)
+            await self._manager._admission.taskq_reopen_if_wal_deleted()
             # An owed-report replay the store refused is retried here; a no-op
             # once one replay has read every owed row.
             try:
@@ -1836,8 +1837,8 @@ class OrphanStallMonitor(ManagerComponent):
         # A subagent blocked on a human tool-approval prompt is healthy, not
         # stalled — the permission request bumps `turns` before the approval
         # wait, so without this a slow approval would be mislabelled idle.
-        # Its prompt-start hooks are running: Crew's wait, not the runtime's.
-        if info._awaiting_approval or info._prompt_hooks_running:
+        # Its prompt-start hooks run, or it waits out a usage limit: Crew's wait.
+        if info._awaiting_approval or info._prompt_hooks_running or info._usage_limit_wait:
             return
         # Blocked in its own wave: its children stream on their own sessions, so
         # its silence is their work. Once none moves, idle time decides afresh.

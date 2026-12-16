@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         _GLOBAL_INLINE_FLAGS_RE,
         _HOST_READ_ONLY_BUILTIN_TOOLS,
         _HOST_SEARCH_BUILTIN_TOOLS,
+        _MCP_ARGS_MAX_STRING,
         _TITLE_ONLY_GRANT_NOTED,
         _TITLE_ONLY_GRANT_NOTED_CAP,
         _TITLE_TRUNCATION_MARKER,
@@ -271,6 +272,10 @@ class ToolCall:
     stated_file_write: bool = False
     #: The ``spawn_run`` target the governance spawn policy judges.
     spawn_target: str = ""
+    #: The engine or adapter named the call its backend's own sub-agent tool
+    #: (:func:`names_subagent_tool`), so the spawn policy judges it with or without
+    #: a target. Never a grant.
+    subagent_tool: bool = False
     #: The agent that ACTUALLY ran (``read_effective_agent``), never the slot's
     #: alias: the app-own-server grant recovers a builtin app's identity from it
     #: for a slot that carries none. Not on the event, so ``from_event`` leaves it
@@ -363,6 +368,7 @@ class ToolCall:
                 _plain_str(getattr(event, "harness_tool_id", ""))
             ),
             "spawn_target": getattr(event, "spawn_target", "") or "",
+            "subagent_tool": names_subagent_tool(event),
         }
         values.update(overrides)
         return cls(**values)
@@ -404,6 +410,7 @@ class ToolCall:
             "stated_mcp_name": self.stated_mcp_name,
             "stated_file_write": self.stated_file_write,
             "spawn_target": self.spawn_target,
+            "subagent_tool": self.subagent_tool,
         }
 
     def names_fetch_url(self, text: str) -> bool:
@@ -1027,6 +1034,39 @@ def stated_mcp_name(event: object) -> str:
     return name if name.startswith("mcp__") else ""
 
 
+def names_subagent_tool(event: object) -> bool:
+    """Whether the engine or adapter named the call its backend's own sub-agent tool.
+
+    Read from the stated identity only, never the title: the ``_meta`` tool name of
+    a built-in under a kiro-cli spelling of ``use_subagent`` (kiro-cli's
+    ``subagent``), KAS's own ``toolId`` for either of its sub-agent tools
+    (``invoke_sub_agent``, or a per-agent ``subagent_<id>``), or a
+    ``<backend>#<tool>`` id that backend's table lists under ``use_subagent``
+    (MiMo Code's ``actor``).
+    """
+    # Imported at call time, as in ``proven_fetch_url``.
+    from kiro_crew.agent_sdk import is_harness_subagent
+    from kiro_crew.platform.tool_names import (
+        KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME,
+        KIRO_CLI_TOOL_SPELLINGS,
+    )
+
+    name = _plain_str(getattr(event, "tool_name", ""))
+    if not getattr(event, "mcp_server_name", "") and (
+        KIRO_CLI_TOOL_SPELLINGS.get(name, name) == "use_subagent"
+    ):
+        return True
+    tool_id = _plain_str(getattr(event, "harness_tool_id", ""))
+    # KAS's per-agent spelling, as ``acp.kas_subagent_targets._PER_AGENT_TOOL_PREFIXES``
+    # lists it; hook_runtime may not import ``kiro_crew.acp``.
+    if getattr(event, "kas_builtin_ids", False) is True and (
+        tool_id in KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME["use_subagent"]
+        or tool_id.startswith("subagent_")
+    ):
+        return True
+    return is_harness_subagent(tool_id)
+
+
 def proven_fetch_url(event: object) -> str:
     """The URL a proven web-fetch call opens over the network, or ``""``.
 
@@ -1222,7 +1262,10 @@ def _context_matches(matcher: str, mode: str, context: str) -> bool:
         # still inherit the matcher default. Suppressing the prefix for every
         # scoped group accidentally made the suffix case-sensitive too.
         pattern = matcher if _has_global_inline_flags(matcher) else f"(?i){matcher}"
-        result = _bounded_pattern_search(pattern, context)
+        # The context is a whole message or final answer, so it gets the
+        # per-string cap rather than the tool-argument default; the child's
+        # timeout still bounds a backtracking pattern.
+        result = _bounded_pattern_search(pattern, context, max_value_len=_MCP_ARGS_MAX_STRING)
         if result is None:
             # Timeout, oversized, or invalid pattern — fail closed (no match)
             logger.warning("Hook regex matcher timed out or invalid: %s", matcher[:80])

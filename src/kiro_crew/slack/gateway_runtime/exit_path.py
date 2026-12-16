@@ -622,7 +622,7 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
         except Exception:
             logger.debug("Could not mark the Ctrl+C stop", exc_info=True)
 
-    def _on_signal(sig: object = None) -> None:
+    def _on_signal(sig: object) -> None:
         nonlocal _shutting_down, _repeat_term_logged
         # Before anything else, on every signal: a stop owns any apply in
         # flight (cancelled here), so its build child dies here, ahead of
@@ -633,7 +633,7 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
                 # Single shot: a repeat signal while the force exit drains must
                 # neither start a second drain nor exit over the unwritten tail.
                 return
-            if sig is not None and sig != signal.SIGINT:
+            if sig != signal.SIGINT:
                 # A repeat SIGTERM is a stop request for a stop already under
                 # way, not an operator's "force it": a service manager can
                 # deliver two in one stop (an older unit's control-group kill
@@ -654,7 +654,7 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
             # A Ctrl+C that forces a stop already under way (after a SIGTERM, or a
             # second Ctrl+C before the first one's mark was written) is still a
             # stop the user chose: the mark goes down on the exit thread first.
-            user_chose = sig is None or sig == signal.SIGINT
+            user_chose = sig == signal.SIGINT
 
             def _exit() -> None:
                 if user_chose:
@@ -695,13 +695,13 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
                 _exit()
             return
         _shutting_down = True
-        if sig is None or sig == signal.SIGINT:
+        if sig == signal.SIGINT:
             # The mark is written on a thread of its own, off the loop, while the
             # shutdown starts; ``_shutdown_and_exit`` waits for it (bounded) before
             # ``os._exit``, which ends the process without waiting for anything.
             # SIGTERM is not a user stop: a service manager sends it on its own, at
             # a host reboot among others, and ``kirocrew stop`` marks its own stop
-            # before it signals. ``None`` is the Windows SIGINT fallback.
+            # before it signals.
             try:
                 marking = threading.Thread(target=_mark_ctrl_c, name="kc-ctrl-c-mark", daemon=True)
                 marking.start()
@@ -724,20 +724,19 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
             loop.add_signal_handler(sig, _on_signal, sig)
         except NotImplementedError:
             # Windows ProactorEventLoop does not support add_signal_handler.
-            # Fall back to signal.signal for SIGINT so shutdown_event still
-            # gets set; SIGTERM is not meaningfully deliverable on Windows.
-            if sig == signal.SIGINT:
-
-                def _sigint_fallback(*_a: object) -> None:
-                    try:
-                        loop.call_soon_threadsafe(_on_signal)
-                    except RuntimeError:
-                        _on_signal()  # loop already closed
-
+            # Fall back to signal.signal so shutdown_event still gets set. No
+            # other process can send SIGTERM there, but the account-change stop
+            # raises it in this one, and unhandled it ends the process at once.
+            def _fallback(signum: int, _frame: object) -> None:
                 try:
-                    signal.signal(sig, _sigint_fallback)
-                except (ValueError, OSError):
-                    pass  # not in main thread
+                    loop.call_soon_threadsafe(_on_signal, signal.Signals(signum))
+                except RuntimeError:
+                    _on_signal(signal.Signals(signum))  # loop already closed
+
+            try:
+                signal.signal(sig, _fallback)
+            except (ValueError, OSError):
+                pass  # not in main thread
         except (RuntimeError, ValueError):
             # Not in main thread (e.g. pytest-xdist worker) — skip.
             pass
@@ -917,45 +916,17 @@ async def _shutdown_and_exit(
             logger.warning("the skill-usage ledger did not fully flush before exit")
     except Exception:  # noqa: BLE001 - shutdown must not raise
         logger.debug("the skill-usage ledger flush failed during shutdown", exc_info=True)
-    # The session's log's buffered appends, for EVERY gateway mode. The
-    # dashboard registers its own cleanup hook, but a mode that builds no
-    # dashboard app -- slack-only is the plain case -- never runs one, and
-    # os._exit below skips atexit, so without this the buffer dies with the
-    # process. What it drops is the last thing each session did, which is
-    # exactly what a reader looks for after a restart. Bounded inside the
-    # emitter and off-loop, like the log-queue drain that follows; calling it
-    # twice is a no-op, so the dashboard hook stays as it is.
-    try:
-        # Imported HERE, not at module scope: AUTOSDE's
-        # no-new-work-on-gateway-boot-path rule asks for an optional subsystem's
-        # import to be gated, and a shutdown drain is the only use in this module.
-        from kiro_crew.crew_log import emit as crew_log_emit
+    # The writes still queued in memory -- the session's log, trace spans and the
+    # member event log -- for EVERY gateway mode. The dashboard registers its own
+    # cleanup hook for the session's log, but a mode that builds no dashboard app --
+    # slack-only is the plain case -- never runs one, and os._exit below skips
+    # atexit, so without this each queue dies with the process. What they hold is
+    # the last thing each session did and the newest transitions -- a patrol stop,
+    # a slot close -- exactly what a reader looks for after a restart. The in-place
+    # restart drains the same queues through the same helper before its exec.
+    from kiro_crew.pre_exec_stops import drain_queued_writes
 
-        if not await asyncio.to_thread(crew_log_emit.drain_for_shutdown):
-            logger.warning("the session's log did not fully drain before exit")
-    except Exception:  # noqa: BLE001 - shutdown must not raise
-        logger.debug("the session's log drain failed during shutdown", exc_info=True)
-    # Queued trace spans, for the same reason: the batch processor's own atexit
-    # flush never runs past os._exit, and the turns cancelled by the shutdown
-    # above have just ended theirs. Bounded and off-loop inside the module; a
-    # no-op when tracing was never on.
-    from kiro_crew.tracing import provider as tracing_provider
-
-    await tracing_provider.flush_for_exit()
-    # The member event log's queued appends, for the same reason and on the same
-    # terms. Its appends are ORDERED on one executor, so the tail sitting there
-    # at exit is the newest transitions -- a patrol stop, a slot close -- and
-    # they are exactly what a reader looks for after a restart. It registers an
-    # atexit hook of its own, which os._exit skips, so this is the only drain
-    # that runs on this path. Bounded inside the module and off-loop, like the
-    # drain above; calling it twice is a no-op.
-    try:
-        from kiro_crew import eventlog_hooks
-
-        if not await asyncio.to_thread(eventlog_hooks.drain_for_shutdown):
-            logger.warning("the member event log did not fully drain before exit")
-    except Exception:  # noqa: BLE001 - shutdown must not raise
-        logger.debug("the member event log drain failed during shutdown", exc_info=True)
+    await drain_queued_writes(occasion="exit")
     # This is a hard exit too: os._exit skips atexit, so the log queue's
     # drain hook never runs here either. Without this the whole shutdown
     # tail is lost -- including the "Graceful shutdown timed out" warning

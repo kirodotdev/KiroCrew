@@ -420,8 +420,10 @@ def _doctor_other_channels(
             if row.missing_credentials and creds_unreadable:
                 print(f"  {name + ':':12} credentials {_CREDS_UNKNOWN}")
             elif row.missing_credentials:
+                from kiro_crew.constants import env_file_display
+
                 parts.append(", ".join(row.missing_credentials))
-                places.append("Settings > Messaging Channels, or in ~/.kiro/crew/.env")
+                places.append(f"Settings > Messaging Channels, or in {env_file_display()}")
             if row.missing_config:
                 parts.append(", ".join(f"{name}.{attr}" for attr in row.missing_config))
                 places.append("Settings > Messaging Channels (saved to config.json)")

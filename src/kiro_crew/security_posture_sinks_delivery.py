@@ -778,7 +778,7 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
     (
         "Host-side UI preference backup",
         "ui_prefs.py",
-        "Every value read back from `~/.kiro/crew/ui-prefs.json` before it is "
+        "Every value read back from `ui-prefs.json` before it is "
         "served by `GET /api/ui-prefs` and written into the renderer's "
         "localStorage. The values are opaque strings the server never parses, "
         "and the file sits in the agent-writable data home, so a credential "

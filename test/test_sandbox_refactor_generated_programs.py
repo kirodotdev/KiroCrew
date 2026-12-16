@@ -36,7 +36,7 @@ from typing import Any
 import pytest
 from test_sandbox_launcher_program import program_on_disk, rendered_payload
 
-from kiro_crew import sandbox, sandbox_launcher, sandbox_plan
+from kiro_crew import sandbox, sandbox_launcher, sandbox_plan, supervised_tree
 from kiro_crew.apps import credential_masks
 
 pytestmark = pytest.mark.skipif(
@@ -122,6 +122,7 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     pinned = _Host(root.resolve())
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: pinned.home))
     monkeypatch.setenv("HOME", str(pinned.home))
+    monkeypatch.setenv("KIROCREW_HOME", str(pinned.crew))
     for name in ("KIROCREW_POD", "KIROCREW_OS_HOME", "KIRO_HOME"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sandbox, "config_dir", lambda: pinned.crew)
@@ -296,6 +297,7 @@ def _fold(value: Any, host: _Host) -> Any:
 _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
     "real_uid": 4242,
     "real_gid": 4343,
+    "config_file_display": "<ROOT>/crew/config.json",
     "sensitive_dirs": [
         "<ROOT>/op/.kiro/crew-auth-staging",
         "<ROOT>/op/.gnupg",
@@ -983,7 +985,7 @@ def test_namespace_argv_writes_exactly_what_the_builder_renders(
     monkeypatch.setattr(sandbox, "_resolve_agent_executable", lambda executable: executable)
     argv = sandbox.namespace_argv(["/bin/true", "--flag"], tier)
     assert len(rendered) == 1
-    assert argv[:3] == [sys.executable, "-I", "-S"]
+    assert argv[:3] == [supervised_tree.running_interpreter_path(), "-I", "-S"]
     assert argv[4:] == ["/bin/true", "--flag"]
     launcher = Path(argv[3])
     assert launcher.parent == host.crew / "run"

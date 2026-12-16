@@ -55,6 +55,9 @@ function quotedExecutable(command) {
  * slot it changes is the ownership it records for a gateway it adopts.
  *
  * @param {object} deps
+ * @param {() => Promise<boolean>} deps.requestGatewayShutdown  asks the gateway
+ *        on the port to stop through its authenticated /api/shutdown, and
+ *        resolves whether it accepted.
  * @param {() => boolean} deps.getRunLocalGateway  whether this launch starts a
  *        local gateway at all, read at each decision.
  * @param {(ownership: string) => void} deps.setGatewayOwnership  records how
@@ -97,6 +100,7 @@ function createHolderDecision({
   sameHomeGatewayPid,
   runGatewayStop,
   runPortStop,
+  requestGatewayShutdown,
   probeLockHolderPid,
   fetchHealthInfo,
   fetchGatewayReadiness,
@@ -585,17 +589,29 @@ function createHolderDecision({
     }
     if (choice === "Use it") return "adopt";
     sendStatus("Stopping the previous gateway…");
-    try {
-      await windowsStopPid(proven.pid, (command) => String(command || "").trim() === proven.command);
-    } catch (error) {
-      glog(`windows gateway: stopping pid ${proven.pid} failed: ${error && error.message}`);
-      return { foreignHolder: holders };
+    // Ask it to shut down first, as `kirocrew stop` does, so it saves its state
+    // and ends what it runs itself. Only a gateway that refuses, or is still
+    // running after the wait, gets the tree kill.
+    const stoppedItself = await requestGatewayShutdown()
+      && await waitForPortFree()
+      && (await waitForIncumbentExit([proven.pid], "windows gateway")) === "exited";
+    if (!stoppedItself) {
+      glog(`windows gateway: pid ${proven.pid} did not stop on request — ending its process tree`);
+      try {
+        await windowsStopPid(proven.pid, (command) => String(command || "").trim() === proven.command);
+      } catch (error) {
+        glog(`windows gateway: stopping pid ${proven.pid} failed: ${error && error.message}`);
+        // It may have finished its own shutdown as the kill began.
+        if ((await waitForIncumbentExit([proven.pid], "windows gateway")) !== "exited") {
+          return { foreignHolder: holders };
+        }
+      }
+      if (!(await waitForPortFree())) {
+        glog(`windows gateway: :${PORT} still held after stopping pid ${proven.pid}`);
+        return { foreignHolder: holders };
+      }
+      await waitForIncumbentExit([proven.pid], "windows gateway");
     }
-    if (!(await waitForPortFree())) {
-      glog(`windows gateway: :${PORT} still held after stopping pid ${proven.pid}`);
-      return { foreignHolder: holders };
-    }
-    await waitForIncumbentExit([proven.pid], "windows gateway");
     glog(`windows gateway: :${PORT} released by pid ${proven.pid} — starting the bundled backend`);
     return "spawn";
   }

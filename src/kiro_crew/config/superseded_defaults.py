@@ -675,6 +675,49 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         auto_adopt=True,
         applies=_written_before_memory_index_on,
     ),
+    # The lesson origin gate went from off to enforce. Builds before 0.16 wrote
+    # "off" into every full save, so an upgraded install keeps lessons from turns
+    # no person sent becoming standing rules with bytes nobody chose.
+    #
+    # REPORT-ONLY: "off" is the documented rollback of the gate, so a stored off may
+    # be the owner's choice; the report names it so `--keep` reads as one. No stamp
+    # gate: the gateway restamps config.json on start, which would end the report
+    # before anyone answered it, so only `--keep` (or a changed value) silences it.
+    SupersededDefault(
+        dotted_key="memory.lesson_origin_gate",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#48470",
+        note=(
+            "off is the gate's rollback, and with it lessons from turns no person "
+            "sent (another session, an auto-nudge, a cron run) can become standing rules"
+        ),
+    ),
+    # The fact origin gate and the private lesson dedup went from off to enforce. Older
+    # full saves wrote "off" for both, so an upgraded install keeps writing facts from
+    # turns no person sent, and keeps every copy of a lesson, with bytes nobody chose.
+    #
+    # REPORT-ONLY, no stamp gate, for the reasons of memory.lesson_origin_gate above.
+    SupersededDefault(
+        dotted_key="memory.fact_origin_gate",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#53167",
+        note=(
+            "off is the gate's rollback, and with it facts about you (pref.* and user.*) "
+            "can be written from turns no person sent"
+        ),
+    ),
+    SupersededDefault(
+        dotted_key="memory.member_lesson_dedup",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#53167",
+        note=(
+            "off is the dedup's rollback, and with it a private store keeps every copy "
+            "of a lesson it already holds"
+        ),
+    ),
 )
 
 

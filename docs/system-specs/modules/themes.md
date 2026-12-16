@@ -559,6 +559,13 @@ this device keeps the new times, and leaving a time field saves them again.
   crew companion and Mochi windows, which paint from `localStorage["mc-theme"]`,
   resolve `schedule` the same way from the `mc-theme-schedule` copy, which
   carries the method and location as well as the two times.
+- **The desktop agent's panel follows the main window's pick.** An ordinary tab
+  reads the pick once, at mount, and keeps the workspace as its source of truth.
+  The desktop agent's panel window is a second document the desktop app keeps for
+  as long as it runs, so, like the look-preview frame, it follows each pick as it
+  is made (`hooks/themeFollowsStorage.ts`): the picking window writes `mc-theme`
+  and `mc-color-theme`, and their `storage` event repaints the panel. The panel
+  reads the new values and saves nothing to the workspace.
 - **A minute tick, not a timer to the next switch.** While Scheduled is active
   the dashboard (`useThemeSchedule.ts`) re-reads the clock every minute, so the
   switch lands within a minute of each time and of the device waking from sleep.

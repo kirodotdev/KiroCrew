@@ -6,12 +6,15 @@ from the worktree root after the normal build and test gates pass.
 
 ## Command availability
 
-The pod lifecycle, packaged scenarios, diagnostic commands, and pod-e2e harness
-are on `main`:
+The pod lifecycle, packaged scenarios and diagnostic commands are on `main`. The
+pod-e2e harness ships with the Dev Fleet app (its repository,
+`KiroCrewCaptain/kirocrew-app-dev-fleet`), which links its skills into the data
+home's `skills/dev-fleet/` once the app is enabled:
 
 - `kirocrew pod scenarios [--json]`
 - `kirocrew pod up/down/ls/status/logs/prune/api`
-- `src/kiro_crew/apps/builtins/dev_fleet/skills/pod-e2e/scripts/pod-e2e.sh`
+- `$KIROCREW_HOME/skills/dev-fleet/pod-e2e/scripts/pod-e2e.sh` (`~/.kiro/crew` when
+  `KIROCREW_HOME` is unset)
 
 `kirocrew pod api` prints a stable JSON object with `name`, `method`, `path`,
 `status`, `ok`, and `body`. It permits `GET` and `HEAD` by default; `POST`,
@@ -114,7 +117,7 @@ A successful boot without the `jq` API assertion is not backend verification.
 
 ## Recipe 2: prove a frontend change
 
-The [pod-e2e skill](../../src/kiro_crew/apps/builtins/dev_fleet/skills/pod-e2e/SKILL.md)
+The Dev Fleet app's pod-e2e skill (`skills/dev-fleet/pod-e2e/SKILL.md` in the data home)
 owns the harness flags, manifest syntax, authenticated Playwright context, and
 artifact contract. Follow that skill for harness details. This recipe adds the
 worktree-specific proof delta: a seeded boot, a passing verdict assertion, and
@@ -124,7 +127,7 @@ changed surface includes onboarding or another first-run overlay.
 ```bash
 set -euo pipefail
 WT="$(basename "$PWD")"
-HARNESS="$PWD/src/kiro_crew/apps/builtins/dev_fleet/skills/pod-e2e/scripts/pod-e2e.sh"
+HARNESS="${KIROCREW_HOME:-$HOME/.kiro/crew}/skills/dev-fleet/pod-e2e/scripts/pod-e2e.sh"
 ARTIFACT_DIR="$HOME/.kirocrew-pods/.e2e-artifacts/$WT"
 
 HANDLE="$(kirocrew pod up "$WT" --seed rich --json)"

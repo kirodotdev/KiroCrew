@@ -1287,11 +1287,9 @@ def _judge_ssh_to_self(
         # when every case in the frame is plainly written, judged on the words as
         # the user wrote them; any other shape reads every word as a possible verb.
         case_patterns = _plain_case_pattern_indices(tokens, written_source)
-        # Bash runs ``s?h`` in ``cd tmp;s?h``. The glued-split reading only adds
-        # run positions, and only the glob verb test reads them.
-        run_globs = executed | _argv_rules._executed_program_indices(
-            tokens, cased_tokens, glue_split=True
-        )
+        # Bash runs ``s?h`` in ``cd tmp;s?h`` and ``ls`` in ``cd tmp;ls s* l*``
+        # (``_glued_run_positions``). Only the glob verb test reads them.
+        run_globs = _argv_rules._glued_run_positions(tokens, cased_tokens, executed)
         # Only a submitted line that is one simple ``git add`` gets this reading.
         file_operands = (
             _argv_rules._file_operand_indices(tokens, cased_tokens)

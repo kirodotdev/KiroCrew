@@ -1076,6 +1076,7 @@ class GatewayOrchestrator:
     _announce_cron_quarantine = _cron_fire._announce_cron_quarantine
     _start_cron_after_memory_ready = _cron_fire._start_cron_after_memory_ready
     # gateway_runtime/cron_exec.py
+    _cron_runs_in_flight = _cron_exec._cron_runs_in_flight
     _cron_run_command = _cron_exec._cron_run_command
     _deliver_script_result = _cron_exec._deliver_script_result
     _post_to_launch_channel = _cron_exec._post_to_launch_channel

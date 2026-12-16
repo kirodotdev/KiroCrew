@@ -266,6 +266,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _owner_denial_response,
         _probe_persisted_session,
         _redact_memory_field,
+        closed_dashboard_session_blocks_reads,
         dashboard_owner_surface_guard,
         guard_owner_surface_routes,
         internal_memory_scope,

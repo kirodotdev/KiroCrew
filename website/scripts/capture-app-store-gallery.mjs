@@ -36,7 +36,6 @@ const SEEDED_CAPTURES = {
 const APPS = [
   ['auto-improvement', 'auto_improvement', 'auto-improvement', '/auto-improvement'],
   ['command-bar', 'command_bar', 'command-bar', '/chat'],
-  ['dev-fleet', 'dev_fleet', 'dev-fleet', '/dev-fleet'],
   ['workflows', 'workflows', 'workflows', '/workflows'],
 ]
 
@@ -74,7 +73,6 @@ const installed = APPS.map(([name]) => {
 const FIXTURES = {
   '/api/apps/auto-improvement/config': { configured: false, target_url: '', branch: '' },
   '/api/apps/auto-improvement/status': { status: 'idle', findings: [], history: [] },
-  '/api/apps/dev-fleet/worktrees': { worktrees: [], needs_setup: true },
   '/api/apps/workflows/runs': { runs: [] },
   '/api/workflows': { workflows: [] },
   '/api/projects': { projects: [] },

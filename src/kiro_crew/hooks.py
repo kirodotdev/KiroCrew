@@ -266,6 +266,7 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     is_fetch_url_text,
     mcp_deny_refs,
     mcp_identity_ref,
+    names_subagent_tool,
     proven_fetch_url,
     raw_shell_commands,
     set_builtin_app_agents,
@@ -345,7 +346,7 @@ from kiro_crew.security.readonly_bash import (  # noqa: F401 - the owners read t
 )
 from kiro_crew.sel import sel  # noqa: F401
 from kiro_crew.session_directive import CORE_MCP_SERVER  # noqa: F401
-from kiro_crew.validation import _bounded_pattern_search  # noqa: F401
+from kiro_crew.validation import _MCP_ARGS_MAX_STRING, _bounded_pattern_search  # noqa: F401
 
 logger = logging.getLogger(__name__)
 

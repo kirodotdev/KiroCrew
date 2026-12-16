@@ -173,10 +173,11 @@ def _failure(exc: Exception) -> web.Response:
 
 
 async def _json(request: web.Request) -> dict[str, Any] | None:
-    if request.content_length is not None and request.content_length > _MAX_JSON_BYTES:
-        return None
+    from kiro_crew.dashboard.handlers._shared import read_capped_body
+
     try:
-        body = await request.json()
+        raw = await read_capped_body(request, _MAX_JSON_BYTES)
+        body = None if raw is None else json.loads(raw.decode(request.charset or "utf-8"))
     except Exception:  # noqa: BLE001 -- any unreadable body is a bad request
         return None
     return body if isinstance(body, dict) else None
