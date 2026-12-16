@@ -16,9 +16,15 @@ gateway whose chats share: :func:`arriving` names its backend for the guards it
 passes, and that can only take a default lift away (:func:`_arrival_keeps`).
 A limit sized for the whole gateway reads :func:`gateway_lifted`.
 
-Only memory and concurrency limits are here. Who may share a process
-(``shared_crew.attribution.individual_principal_id``), approvals, the sandbox and
-every other security rule are untouched by it.
+Only memory and concurrency limits are here. The cgroup layer's soft memory ceilings
+are among them: while :data:`HOST_MEMORY` is lifted the agents slice gets
+``MemoryHigh=infinity`` and an agent scope no automatic ``MemoryHigh``; a stored
+``resource_limits.scope_memory_high_pct`` is kept
+(``sandbox_slice._desired_slice_memory_high``, ``sandbox_cgroup._scope_memory_high_mb``).
+No name here lifts a hard ``MemoryMax`` ceiling, which stays at main's value or lower.
+Who may share a process (``shared_crew.attribution.individual_principal_id``),
+approvals, every seal, mask, bind and namespace of the sandbox, and every other
+security rule are untouched by it.
 """
 
 from __future__ import annotations
@@ -63,7 +69,8 @@ CPU_LANE: Final = "cpu_lane"
 #: back (the machine's size; a Mac's reading is never taken, lifted or not, and a
 #: Linux or Windows reading still sizes it), the recall child's
 #: free-memory refusal, the adaptive controller's memory signal, the loop boot
-#: pacer's posture and the xdist worker cap seeded into an agent's children. macOS reports little "available" memory while its
+#: pacer's posture and the automatic xdist worker cap seeded into an agent's children
+#: (a stored ``resource_limits.xdist_auto_cap`` is kept). macOS reports little "available" memory while its
 #: compressor and file cache still have room, so these held work back on a Mac with
 #: memory to spare.
 HOST_MEMORY: Final = "host_memory"

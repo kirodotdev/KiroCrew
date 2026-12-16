@@ -4097,6 +4097,12 @@ per backend) and descriptors from the daemon's soft limit (processes never below
 `max_backends`; memory left unbounded). The loader clamps them (floor ≥ 1,
 ceiling ≥ floor, budgets ≥ 0). Semantics and the wire protocol they govern:
 [`docs/architecture/mcp.md`](../../architecture/mcp.md#admission-before-allocation).
+With the runtime fabric on, while `limits_off.HOST_MEMORY` is lifted (a gateway whose
+chats share processes), an automatic `host_budget_max_procs` stays `0`, no process
+ceiling, instead of being derived from memory (`mcp_gateway/host_budget._memory_lifted`);
+the descriptor ceiling is derived as above, and an explicit `host_budget_max_procs` is
+kept as set. The runtime fabric off, or a backend whose chats do not share, keeps
+main's rule.
 
 ### Which write paths kick the watcher
 
@@ -4947,6 +4953,13 @@ read by more than one enforcement mechanism, and `0` means
 | `scope_memory_high_pct` | — | per-scope `MemoryHigh` as % of `MemoryMax`, 1..100; unset = 90; `0` = emit none | — |
 | `slice_reclaim_trigger_pct` | — | slice page-cache reclaim trigger, % of slice `memory.high`; unset = `95`, `0` = off for this gateway only, `50..99` used, else `95`; never inside a pod | — |
 | `xdist_auto_cap` | — | — | `-1` auto, `0` off, `N` fixed |
+
+With the runtime fabric on, while `limits_off.HOST_MEMORY` is lifted (a gateway whose
+chats share processes), the automatic values are lifted and stored ones are kept: a
+scope gets a `MemoryHigh` only from a stored `scope_memory_high_pct` (out of range counts
+as unset), and only a stored `xdist_auto_cap` `N > 0` is injected; `MemoryMax` stays. The
+runtime fabric off, or a backend whose chats do not share, keeps main's rule
+([resource-protection](../../architecture/resource-protection.md#the-aggregate-slice-ceiling-memoryhigh-on-kirocrew-agentsslice)).
 
 On Windows a fourth mechanism applies: a Job object attached to each agent spawn
 (`sandbox.apply_windows_resource_ceiling`) enforces only `max_processes`

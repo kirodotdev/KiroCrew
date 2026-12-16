@@ -139,11 +139,14 @@ async def test_per_chat_an_evicted_server_request_is_answered_and_its_owner_forg
     copy.virtual = virtual
     session = http_per_chat.PerChatSession(copy, lambda sid: None)
     copy._owner_of[json.dumps("srv-1")] = session
-    session.push(_ELICIT)
+    await http_per_chat._deliver(session, _ELICIT)
     for i in range(_CAP):
-        session.push(_note(i))
-    await asyncio.gather(*getattr(session, "_refusals", ()))
-    assert _errors(virtual.sent) == ["srv-1"]
+        await http_per_chat._deliver(session, _note(i))
+    # A notification pushed out is owed nothing.
+    await http_per_chat._deliver(session, _note(_CAP))
+    # Answered within the relay's own await (_deliver), not by a task left behind.
+    assert not session._refusals
+    assert _errors(virtual.sent) == ["srv-1"] and len(virtual.sent) == 1
     assert virtual.sent[0]["error"]["code"] == -32603
     assert copy._owner_of == {}
     assert session.events.qsize() == _CAP
@@ -157,14 +160,13 @@ async def test_per_chat_a_refusal_with_the_copy_gone_raises_nothing(
     copy.virtual = virtual
     session = http_per_chat.PerChatSession(copy, lambda sid: None)
     for i in range(_CAP):
-        session.push(dict(_ELICIT, id=f"srv-{i}"))
+        await http_per_chat._deliver(session, dict(_ELICIT, id=f"srv-{i}"))
     virtual.closed = True  # the backend ended: running is False, nothing is sent
-    session.push(_note(0))
-    await asyncio.gather(*getattr(session, "_refusals", ()))
+    await http_per_chat._deliver(session, _note(0))
     copy.virtual = SimpleNamespace(closed=False, send=_raising_send, close=lambda: None)
-    session.push(_note(1))
-    await asyncio.gather(*getattr(session, "_refusals", ()))
+    await http_per_chat._deliver(session, _note(1))
     assert virtual.sent == [] and session.events.qsize() == _CAP
+    assert not session._refusals
 
 
 async def _raising_send(msg: dict[str, Any]) -> None:

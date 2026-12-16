@@ -88,7 +88,9 @@ async def test_a_failed_write_says_so_and_leaves_the_old_record(
 async def test_with_no_target_nothing_is_asked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(backend_record, "PUBLISH_WAIT_SECS", 3600.0)
+    monkeypatch.setattr(  # flake-ok: longer than any wait here, so only a real answer ends the ask
+        backend_record, "PUBLISH_WAIT_SECS", 3600.0
+    )
     async with _writer(tmp_path / "gw.sock.backends", _pool([])):
         backend_record.set_target(None, None)
         assert await finished(backend_record.publish(), "the ask is refused") is False
@@ -113,7 +115,9 @@ async def test_once_the_writer_has_ended_the_ask_is_refused_at_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No wait at all: the bound would otherwise hold every copy start for its length."""
-    monkeypatch.setattr(backend_record, "PUBLISH_WAIT_SECS", 3600.0)
+    monkeypatch.setattr(  # flake-ok: longer than any wait here, so only a real answer ends the ask
+        backend_record, "PUBLISH_WAIT_SECS", 3600.0
+    )
     record, pool = tmp_path / "gw.sock.backends", _pool([])
     async with _writer(record, pool):
         pass
@@ -127,7 +131,9 @@ async def test_a_writer_that_ends_while_an_ask_waits_answers_it_false(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Only the writer's own last answer can end this wait, not the bound.
-    monkeypatch.setattr(backend_record, "PUBLISH_WAIT_SECS", 3600.0)
+    monkeypatch.setattr(  # flake-ok: longer than any wait here, so only a real answer ends the ask
+        backend_record, "PUBLISH_WAIT_SECS", 3600.0
+    )
     entered, release = threading.Event(), threading.Event()
 
     def _held(path: Path, record: str) -> None:

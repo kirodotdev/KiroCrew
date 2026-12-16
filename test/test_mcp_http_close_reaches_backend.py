@@ -90,7 +90,7 @@ async def _gateway(tmp_path: Path, sock: Path) -> tuple[asyncio.Task[Any], async
     held = hold(str(sock), os.getpid())
     stop = asyncio.Event()
     task = asyncio.create_task(
-        gw.run_gatewayd(
+        gw.run_gatewayd(  # flake-ok: the idle bound is far past the test, it never runs out
             socket_path=sock, max_backends=8, idle_timeout_secs=300, stop_event=stop,
             target_resolver=resolver, owner_pid=os.getpid(), owner_port=held.getsockname()[1],
             http_listen_fd=os.dup(held.fileno()),
@@ -160,7 +160,9 @@ async def test_a_gateway_stop_does_not_wait_the_bound_per_session(
     tmp_path: Path, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A bound no test outlives: a stop that waited it once would time out below.
-    monkeypatch.setattr(http_front, "_SERVE_END_SECS", 3600.0)
+    monkeypatch.setattr(  # flake-ok: a bound no wait here outlives
+        http_front, "_SERVE_END_SECS", 3600.0
+    )
     task, stop, log = await _gateway(tmp_path, short_sock_dir / "gw.sock")
     sessions: list[http_front._VirtualSession] = []
     try:

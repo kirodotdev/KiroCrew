@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from redaction_structured_cases import github_classic
@@ -1188,7 +1189,7 @@ class TestUpdateRoutes:
     async def test_an_app_token_is_refused_even_past_guard(self, monkeypatch):
         """The route's own owner check stands on its own, not only via ``_guard``."""
         _enable_instances(monkeypatch)
-        monkeypatch.setattr(hi, "_guard", lambda _req, _op: None)
+        monkeypatch.setattr(hi, "_guard", AsyncMock(return_value=None))
         mgr = _UpdateMgr()
 
         resp = await hi.api_instances_update_remote(_request(_update_state(mgr), app="some-app"))

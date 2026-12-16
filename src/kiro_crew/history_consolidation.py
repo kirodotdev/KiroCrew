@@ -1112,9 +1112,9 @@ class HistoryConsolidator:
         if not _no_pass_ran(result) or result is _CONSOLIDATION_DEFERRED:
             self._history_consolidated[key] = now
 
-    def check_idle_sessions(self) -> None:
-        """Check all tracked sessions for idle-based history consolidation."""
-        if _persistence_disabled():
+    def check_idle_sessions(self, *, persistence_disabled: bool | None = None) -> None:
+        """Check tracked sessions for idle consolidation; ``None`` reads the write switch here."""
+        if _persistence_disabled() if persistence_disabled is None else persistence_disabled:
             return
         if not self._activity_seeded:
             with contextlib.suppress(RuntimeError):  # no running loop: seed later

@@ -79,7 +79,9 @@ async def test_on_a_timed_out_reserved_admission_logs_mains_warning(monkeypatch,
         for slot in slots:
             slot.release()
         assert await await_until(queued, what="the queued call") == "queued"
-    records = [r for r in caplog.records if "gave up" in r.getMessage()]
+    records = [
+        r for r in caplog.records if r.name == "kiro_crew.executors" and "gave up" in r.getMessage()
+    ]
     assert len(records) == 1
     record = records[0]
     assert record.name == "kiro_crew.executors"

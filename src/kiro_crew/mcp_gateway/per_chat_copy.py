@@ -455,7 +455,7 @@ async def spawn_copy(
             cwd=work_dir,
             env=env,
             start_new_session=platform_compat.IS_POSIX,
-            # As the pooled backend (main's #54038): its own group keeps a console Ctrl+C off it.
+            # As the pooled backend: its own group keeps a console Ctrl+C off it.
             creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
             limit=backend_mod.READ_BUFFER_LIMIT_BYTES,
         )

@@ -12,13 +12,13 @@ HELP: dict[str, str] = {
         " every runtime. Unset or out of range (1-100) uses the default (90); 0 "
         "emits no MemoryHigh at all. Linux only. With the runtime_fabric feature "
         "preview on where this gateway's chats share engines, a Kiro Agent engine"
-        " gets no MemoryHigh and the slice has none either."
+        " gets no automatic MemoryHigh (a stored value is kept) and the slice has none."
     ),
     "resource_limits.xdist_auto_cap": (
         "Ceiling for auto-computed pytest-xdist worker counts. -1 (the default) "
         "computes it from available memory, 0 disables the injection entirely and"
         " defers to xdist, and N > 0 pins a fixed cap. With the runtime_fabric "
-        "feature preview on where chats share engines, nothing is injected, "
-        "whatever this says."
+        "feature preview on where chats share engines, -1 injects nothing; 0 "
+        "and N keep their meaning."
     ),
 }

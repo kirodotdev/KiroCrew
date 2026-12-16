@@ -12,6 +12,7 @@ task, ``CancelledError`` not caught, teardown in ``finally``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import random
 from types import SimpleNamespace
@@ -53,7 +54,8 @@ class _Daemon:
             while True:
                 try:
                     line = await reader.readuntil(b"\n")
-                except asyncio.IncompleteReadError:
+                except (asyncio.IncompleteReadError, ConnectionError):
+                    # EOF, or the front's socket dropped (a close's bound passed).
                     if self.ignore_eof:
                         await asyncio.Event().wait()  # a forward that never returns
                     return
@@ -120,7 +122,9 @@ async def test_a_refusal_at_close_reaches_the_serve_task_which_ends_on_eof() -> 
 async def test_a_serve_task_that_does_not_end_is_cancelled_at_the_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(http_front, "_SERVE_END_SECS", 0.01, raising=False)
+    monkeypatch.setattr(  # flake-ok: the bound is meant to run out, the test asserts the cancel
+        http_front, "_SERVE_END_SECS", 0.01, raising=False
+    )
     daemon = _Daemon(ignore_eof=True)
     session = await _opened(daemon)
     serve = session.tasks[0]
@@ -249,24 +253,61 @@ async def test_a_serve_that_stops_reading_stops_the_pump(
     transport = session.writer.transport  # type: ignore[union-attr]
     high = transport.get_write_buffer_limits()[1]
     parked = asyncio.Event()
+    #: Set when a drain at the high-water mark ended with the session open and no room.
+    gave_up = asyncio.Event()
     drain = session.writer.drain  # type: ignore[union-attr]
 
     async def watched() -> None:
-        if transport.get_write_buffer_size() >= high:
+        if transport.get_write_buffer_size() > high:
             parked.set()  # this drain waits until serve reads
-        await drain()
+        try:
+            await drain()
+        except asyncio.CancelledError:
+            if not session.closed:
+                gave_up.set()
+            raise
 
     session.writer.drain = watched  # type: ignore[method-assign, union-attr]
     # About 2 MB of refusals, far past the socket's and serve's buffers.
     ids = [f"srv-{i}" for i in range(20_000)]
-    daemon.writer.write(b"".join(json.dumps(dict(_REQ, id=i)).encode() + b"\n" for i in ids))
-    daemon.writer.write_eof()
+
+    async def flood() -> None:
+        # The backend's stdout as the daemon forwards it: each line waits for room.
+        with contextlib.suppress(ConnectionError):
+            for i in ids:
+                daemon.writer.write(json.dumps(dict(_REQ, id=i)).encode() + b"\n")
+                await daemon.writer.drain()
+            daemon.writer.write_eof()
+
+    flooding = asyncio.ensure_future(flood())
+    theirs = daemon.writer.transport
+    their_high = theirs.get_write_buffer_limits()[1]
     bound = 4 * high
-    await async_wait_until(lambda: parked.is_set() or transport.get_write_buffer_size() > bound)
+    # The pump stopped: its drain waits, so it reads no more and the daemon's own
+    # write buffer fills past its mark. A drain that gives up lets the pump go on.
+    await async_wait_until(
+        lambda: (parked.is_set() and theirs.get_write_buffer_size() > their_high)
+        or transport.get_write_buffer_size() > bound
+        or gave_up.is_set()
+    )
+    # A drain bounded by a timer would end here: move the loop's clock an hour on, and
+    # wait for a timer of ours due before it, so every timer due sooner has fired.
+    loop = asyncio.get_running_loop()
+    passed = asyncio.Event()
+    loop.call_later(60, passed.set)
+    real_time = loop.time
+    loop.time = lambda: real_time() + 3600  # type: ignore[method-assign]
+    try:
+        await passed.wait()
+        await asyncio.sleep(0)  # a yield: a cancel that timer made reaches the pump
+    finally:
+        del loop.time
+    assert not gave_up.is_set()
     assert transport.get_write_buffer_size() <= bound
     if end == "close while parked":
         session.close()
     gate.set()
+    await asyncio.wait_for(flooding, 30)
     await _settled(session)
     answers = _answers(daemon)
     assert len(answers) == len(set(answers))
@@ -276,3 +317,105 @@ async def test_a_serve_that_stops_reading_stops_the_pump(
         assert len(answers) < len(ids)
     else:
         assert sorted(answers) == sorted(ids)
+
+
+def _relayed(virtual: http_front._VirtualSession, key: str) -> Any:
+    """A per-chat copy on *virtual* with its relay running, and one session nobody reads."""
+    from kiro_crew.mcp_gateway import http_per_chat
+
+    copy = http_per_chat.copy_for(key, "browser", "rk", lambda: (virtual, None))
+    copy.virtual = virtual
+    copy._pump = asyncio.ensure_future(copy._relay(virtual))
+    return copy, http_per_chat.PerChatSession(copy, lambda sid: None)
+
+
+@pytest.mark.asyncio
+async def test_a_per_chat_relay_waits_for_each_refusal(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No task per evicted request: a serve that stops reading stops the relay, then the pump."""
+    from kiro_crew.mcp_gateway import per_chat_record
+
+    monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)
+    gate = asyncio.Event()
+    daemon = _Daemon(gate=gate)
+    virtual = await _opened(daemon)
+    copy, chat = _relayed(virtual, "k-relay")
+    transport = virtual.writer.transport  # type: ignore[union-attr]
+    bound = 4 * transport.get_write_buffer_limits()[1]
+    ids = [f"srv-{i}" for i in range(20_000)]
+
+    async def flood() -> None:
+        with contextlib.suppress(ConnectionError):
+            for i in ids:
+                daemon.writer.write(json.dumps(dict(_REQ, id=i)).encode() + b"\n")
+                await daemon.writer.drain()
+            daemon.writer.write_eof()
+
+    flooding = asyncio.ensure_future(flood())
+    theirs = daemon.writer.transport
+    their_high = theirs.get_write_buffer_limits()[1]
+    # The relay parked in a refusal's drain, so the copy's queue filled behind it and
+    # the pump parked too; a refusal left to a task would let the relay go on.
+    await async_wait_until(
+        lambda: (
+            chat.events.full()
+            # Less the one the relay holds and the one the pump took out to refuse.
+            and virtual.events.qsize() >= http_front._MAX_QUEUED_EVENTS - 2
+            and theirs.get_write_buffer_size() > their_high
+        )
+        or len(chat._refusals) > 1
+        or transport.get_write_buffer_size() > bound
+    )
+    assert not chat._refusals
+    assert transport.get_write_buffer_size() <= bound
+    assert not copy._pump.done()
+    gate.set()
+    await asyncio.wait_for(flooding, 30)
+    await async_wait_until(lambda: daemon.torn_down)
+    queued = {m["id"] for m in list(chat.events._queue)}  # type: ignore[attr-defined]
+    answers = _answers(daemon)
+    assert len(answers) == len(set(answers))
+    assert sorted(answers) == sorted(set(ids) - queued)
+    copy.close()
+    await asyncio.gather(copy._pump, return_exceptions=True)
+    await _settled(virtual)
+
+
+@pytest.mark.asyncio
+async def test_a_copy_close_ends_each_refusal_parked_on_a_serve_that_stopped_reading(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the close's bound the socket is dropped, which wakes every drain on it."""
+    from kiro_crew.mcp_gateway import http_per_chat, per_chat_record
+
+    monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(http_front, "_SERVE_END_SECS", 0.05)
+    monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)  # serve's reader pauses at 8 KB
+    daemon = _Daemon(gate=asyncio.Event())  # serve never reads again
+    virtual = await _opened(daemon)
+    copy = http_per_chat.copy_for("k-park", "browser", "rk", lambda: (virtual, None))
+    copy.virtual = virtual
+    chat = http_per_chat.PerChatSession(copy, lambda sid: None)
+    transport = virtual.writer.transport  # type: ignore[union-attr]
+    # Bytes serve will never read, far past the socket's own buffers (about 4 MB).
+    virtual.writer.write(b"x" * 64 * transport.get_write_buffer_limits()[1])  # type: ignore[union-attr]
+    # And requests the front's pump will not read once the copy closes, so the
+    # daemon's end cannot finish its own close either.
+    daemon.writer.write(
+        b"".join(json.dumps(dict(_REQ, id=f"x-{i}")).encode() + b"\n" for i in range(50_000))
+    )
+    for n in range(3):
+        copy._owner_of[json.dumps(f"srv-{n}")] = chat
+        chat.push(dict(_REQ, id=f"srv-{n}"))
+    chat.close()  # a DELETE while the copy runs: each queued request is refused
+    await async_wait_until(lambda: len(chat._refusals) == 3)
+    parked = set(chat._refusals)
+    await asyncio.sleep(0)  # a yield: each refusal reaches its drain
+    assert not any(t.done() for t in parked)
+    copy.close()
+    await asyncio.wait(parked, timeout=30)
+    assert all(t.done() for t in parked)
+    await _settled(virtual)
+    assert getattr(transport, "_sock", None) is None

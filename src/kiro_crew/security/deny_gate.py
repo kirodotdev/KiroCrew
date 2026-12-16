@@ -747,6 +747,7 @@ def is_denied(
     waived: "frozenset[str]" = frozenset(),
     rm_floor: bool = True,
     posix_shell: bool = False,
+    posix_shell_only: bool = False,
 ) -> str | None:
     """Check tool name against the built-in/effective + extra deny patterns.
 
@@ -833,6 +834,10 @@ def is_denied(
             ``rm -rf /`` would be refused with no way out. The rows still read it.
         posix_shell: ``True`` when a POSIX ``sh`` runs *tool_name* whatever this gateway
             runs (a remote workspace's call): the push floor splits words as ``sh`` does.
+        posix_shell_only: ``True`` when only the guest's ``sh`` runs *tool_name* (a placed
+            remote workspace call): the s3 download, nc redirect and file-body narrowings
+            then read it on a Windows gateway too. ``posix_shell`` alone does not: an
+            unplaced call, which this gateway may run itself, carries it as well.
 
     Returns:
         Denial reason string (mentioning the matched pattern), or
@@ -1163,7 +1168,13 @@ def is_denied(
     scratch_view = _rm.scratch_rm_view(tool_name) if rm_rows else None
     if scratch_view is None:
         pattern_denial = _deny_pattern_passes(
-            tool_name, lower, all_patterns, _reason, shipped, waive
+            tool_name,
+            lower,
+            all_patterns,
+            _reason,
+            shipped,
+            waive,
+            posix_shell_only=posix_shell_only,
         )
     else:
         # Matched on the view; every event still records the command as submitted.
@@ -1175,8 +1186,15 @@ def is_denied(
             shipped,
             waive,
             match_text=scratch_view,
+            posix_shell_only=posix_shell_only,
         ) or _deny_pattern_passes(
-            tool_name, lower, [p for p in all_patterns if p not in rm_rows], _reason, shipped, waive
+            tool_name,
+            lower,
+            [p for p in all_patterns if p not in rm_rows],
+            _reason,
+            shipped,
+            waive,
+            posix_shell_only=posix_shell_only,
         )
     if pattern_denial is not None:
         return pattern_denial
@@ -1225,7 +1243,11 @@ def is_denied(
 
 
 def would_deny(
-    tool_name: str, *, denied_regexes: list[str] | None = None, posix_shell: bool = False
+    tool_name: str,
+    *,
+    denied_regexes: list[str] | None = None,
+    posix_shell: bool = False,
+    posix_shell_only: bool = False,
 ) -> str | None:
     """:func:`is_denied`'s answer for *tool_name*, with nothing written to the audit log.
 
@@ -1233,11 +1255,17 @@ def would_deny(
     enforcing call already decided and audited: a second :func:`is_denied` call would
     write a second ``deny_event`` for that one denial. A deny exception is granted
     here only if the log can be built, as :func:`is_denied` requires. *posix_shell*
-    is :func:`is_denied`'s, so the answer reads the command as the enforcing call did.
+    and *posix_shell_only* are :func:`is_denied`'s, so the answer reads the command as
+    the enforcing call did.
     """
     token = _AUDIT_MUTED.set(True)
     try:
-        return is_denied(tool_name, denied_regexes=denied_regexes, posix_shell=posix_shell)
+        return is_denied(
+            tool_name,
+            denied_regexes=denied_regexes,
+            posix_shell=posix_shell,
+            posix_shell_only=posix_shell_only,
+        )
     finally:
         _AUDIT_MUTED.reset(token)
 
@@ -1251,6 +1279,7 @@ def _deny_pattern_passes(
     waive: "Callable[[str], bool] | None" = None,
     *,
     match_text: "str | None" = None,
+    posix_shell_only: bool = False,
 ) -> str | None:
     """Run :func:`is_denied`'s whole-string and per-segment passes over *all_patterns*.
 
@@ -1259,7 +1288,8 @@ def _deny_pattern_passes(
     the caller's :class:`_DenyWaiver`: a pattern it answers True for is skipped
     where it would refuse, and every other pattern is still judged. *match_text*, when
     given, is the text the segments are cut from (*lower* is its lowercase); every
-    event still records *tool_name*, the command as submitted.
+    event still records *tool_name*, the command as submitted. *posix_shell_only* is
+    :func:`is_denied`'s.
     """
     _rules = _submodule("denied_rules")
     _shell = _submodule("shell_normalizer")
@@ -1291,9 +1321,11 @@ def _deny_pattern_passes(
                     whole, _rules._DENY_EXCEPTIONS.get(pattern, [])
                 )
                 if not whole_string_exception_match and (
-                    _s3_download_narrows(pattern, lower, narrow_cache, tool_name, shipped)
-                    or _nc_redirect_narrows(pattern, text, shipped)
-                    or _file_body_narrows(pattern, text, shipped)
+                    _s3_download_narrows(
+                        pattern, lower, narrow_cache, tool_name, shipped, posix_shell_only
+                    )
+                    or _nc_redirect_narrows(pattern, text, shipped, posix_shell_only)
+                    or _file_body_narrows(pattern, text, shipped, posix_shell_only)
                 ):
                     # Same shape as the glob exception above: a whole-string carve-out
                     # only DEFERS to Pass 2, which re-judges each segment on its own,
@@ -1370,9 +1402,11 @@ def _deny_pattern_passes(
                 if _rules._deny_pattern_matches(pattern, view, is_regex):
                     if (
                         _rules._exception_applies(view, _rules._DENY_EXCEPTIONS.get(pattern, []))
-                        or _s3_download_narrows(pattern, lower, narrow_cache, tool_name, shipped)
-                        or _nc_redirect_narrows(pattern, text, shipped)
-                        or _file_body_narrows(pattern, text, shipped)
+                        or _s3_download_narrows(
+                            pattern, lower, narrow_cache, tool_name, shipped, posix_shell_only
+                        )
+                        or _nc_redirect_narrows(pattern, text, shipped, posix_shell_only)
+                        or _file_body_narrows(pattern, text, shipped, posix_shell_only)
                     ):
                         # ``lower``, not ``view``: the s3 reading judges the WHOLE
                         # command, since a Pass 2 segment is not always a command.
