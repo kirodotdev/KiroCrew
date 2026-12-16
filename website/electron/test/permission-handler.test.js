@@ -7,6 +7,7 @@ const {
   createPermissionRequestHandler,
   createPermissionCheckHandler,
 } = require("../permission-handler");
+const { tunnelOrigin } = require("../app-window-gateways");
 
 /** webContents stub whose getURL() returns `url`. */
 const wcAt = (url) => ({ getURL: () => url });
@@ -52,16 +53,18 @@ describe("isAppOrigin — two sources", () => {
     assert.equal(isAppOrigin(null, "http://evil.example"), false);
   });
 
-  it("recognises ONLY the configured name, not any loopback spelling", () => {
-    // The dashboard document is always `http://localhost:<port>`, so the check
-    // stays an exact hostname match. Recognising other loopback spellings would
-    // widen an authorization surface for a document this app never opens: a
-    // scripted page served on a literal address by anything else on the machine
-    // would be treated as the app itself.
+  it("recognises ONLY the names the shell opens, not any loopback spelling", () => {
+    // The shell's own dashboard is `http://localhost:<port>` and a remote crew's
+    // windows are `http://127.0.0.1:<port>` (tunnelOrigin), so the check stays an
+    // exact match on those two hostnames. Recognising other loopback spellings
+    // would widen an authorization surface for a document this app never opens.
     assert.equal(isAppOrigin(wcAt("http://localhost:5476/chat/x?token=abc"), undefined), true);
     assert.equal(isAppOrigin(undefined, "http://localhost:5476/"), true);
-    assert.equal(isAppOrigin(wcAt("http://127.0.0.1:5476/chat"), undefined), false);
+    assert.equal(isAppOrigin(wcAt(`${tunnelOrigin(7778)}/app-windows/mochi/panel.html`), undefined), true);
+    assert.equal(isAppOrigin(null, tunnelOrigin(7778)), true);
     assert.equal(isAppOrigin(null, "http://[::1]:5476/"), false);
+    assert.equal(isAppOrigin(null, "http://127.0.0.2:5476/"), false);
+    assert.equal(isAppOrigin(null, "http://kirocrew.localhost:5476/"), false);
   });
 
   it("compares hostname, never a substring (no localhost.evil bypass)", () => {

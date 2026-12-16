@@ -127,14 +127,18 @@ function frameOk(permission, details) {
  *     signal when `wc` is null. Ignoring it is what denied the microphone.
  *
  * Both are parsed as URLs and compared on hostname; never substring-matched, so
- * `http://localhost.evil.example/` cannot pass. The shell always loads
- * `http://localhost:<port>` (main.js BACKEND_URL) and remote hosts are SSH
- * forwards onto that same loopback port, so hostname is a stable identity.
+ * `http://localhost.evil.example/` cannot pass. The shell loads its own gateway
+ * on `http://localhost:<port>` (main.js BACKEND_URL) and a remote crew's windows
+ * on `http://127.0.0.1:<port>` (app-window-gateways.js tunnelOrigin), the one
+ * address the crew's forward holds. Those two names are the whole set: `[::1]`
+ * and other loopback spellings name no document the shell opens.
  *
  * @param {{ getURL?: () => string } | null | undefined} wc
  * @param {string} [origin] - securityOrigin string, when Electron supplies one
  * @returns {boolean}
  */
+const APP_HOSTNAMES = new Set(["localhost", "127.0.0.1"]);
+
 function isAppOrigin(wc, origin) {
   let fromWc;
   try {
@@ -145,7 +149,7 @@ function isAppOrigin(wc, origin) {
   for (const candidate of [fromWc, origin]) {
     if (!candidate || typeof candidate !== "string") continue;
     try {
-      if (new URL(candidate).hostname === "localhost") return true;
+      if (APP_HOSTNAMES.has(new URL(candidate).hostname)) return true;
     } catch {
       // Unparseable — try the next source rather than denying outright.
     }
