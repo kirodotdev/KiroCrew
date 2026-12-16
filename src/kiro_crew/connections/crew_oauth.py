@@ -937,15 +937,15 @@ class SignIn:
         """
         from aiohttp import web
 
+        from kiro_crew.dashboard import server
         from kiro_crew.dashboard.entry_gate import _bind_ipv6_loopback
-        from kiro_crew.dashboard.server_runtime import listener
 
         sock = None
         try:
             # The socket is bound here, not by TCPSite: asyncio's create_server
             # drops EADDRNOTAVAIL and raises an OSError with no errno, which would
             # read as a held port on a host without IPv6 loopback.
-            sock = await _bind_ipv6_loopback(listener._bind_once, port)
+            sock = await _bind_ipv6_loopback(server._bind_once, port)
             if sock is None:
                 return
             await web.SockSite(self._runner, sock).start()
