@@ -407,7 +407,12 @@ kiro-cli loads the file on disk, so there anything in it is refused as before.
    so it never asks, and the agent can write that file mid-session.
 8. `pi` accepts the array, stores it on its session state and never hands it to
    the pi process, so a projection written into it would report Crew's tools as
-   mounted on a session where none can be called. `deepseek` mounts stdio elements
+   mounted on a session where none can be called. A `disabledTools` entry still
+   binds there: a server pi is handed with a tool switched off (in the spec or in
+   `~/.kiro/settings/mcp.json`) carries that tool as `hidden` in its pi
+   `toolExposure`, so pi neither declares it nor lets a call reach it. pi matches
+   only `*`, so an entry with `?` or a character class withholds the server whole.
+   `deepseek` mounts stdio elements
    from its mirror's array, including the spec servers that survive the allowlist
    and whole-server deny rules (`providers/mirrors/deepseek.py`).
 9. "No mirror" is not "nothing from the spec". `pi` takes its model through
