@@ -2720,7 +2720,12 @@ measures, never above.
   and one git call is several spawns. A test of worktree or git logic runs plain git;
   only a case that tests the sandbox composition asks for it, the way
   `test_crewmate_worktree.py`'s `sandboxed_git` fixture does. The wrapper itself is
-  tested in `test_worktree_create.py`.
+  tested in `test_worktree_create.py`. A sandboxed case still stubs the hook scan (next
+  rule) unless the scan under the sandbox is its subject: keep ONE case for that.
+  MEASURED (Nightly run 49731798209): the removal case, sandboxed and scanned, made 230
+  spawns and took 109 s, 164 s, then 177 s on `Backend Tests (macOS) (7)` over three
+  nights as the removal path grew, and ran past `--timeout=180`; with the scan stubbed it
+  makes 62.
 
 - **Scan only the cases whose subject is the hook scan.** Every git call through
   `worktree._run_git` (so every `git_ops` read) first runs `git_config_hooks`' scan: three
