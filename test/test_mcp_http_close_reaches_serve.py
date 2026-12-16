@@ -391,7 +391,9 @@ async def test_a_copy_close_ends_each_refusal_parked_on_a_serve_that_stopped_rea
     from kiro_crew.mcp_gateway import http_per_chat, per_chat_record
 
     monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
-    monkeypatch.setattr(http_front, "_SERVE_END_SECS", 0.05)
+    monkeypatch.setattr(  # flake-ok: the bound is meant to run out, the close then drops the socket
+        http_front, "_SERVE_END_SECS", 0.05
+    )
     monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)  # serve's reader pauses at 8 KB
     daemon = _Daemon(gate=asyncio.Event())  # serve never reads again
     virtual = await _opened(daemon)
