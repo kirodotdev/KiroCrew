@@ -3,8 +3,8 @@ title: An Older Sessions row click previews the session, Resume reopens it
 status: accepted
 author: Pearcekieser
 created: 2026-10-09
-last-audited: 2026-11-03
-audited-at: 66db87b900
+last-audited: 2026-12-16
+audited-at: 90cac839c2
 doc-pr: 18535
 implementation-prs: [15730]
 tracking-issues: [12257]
@@ -20,7 +20,8 @@ superseded-by: []
   [#15730](https://github.com/kirodotdev/KiroCrew/pull/15730): activating an
   Older Sessions row opens a read-only preview, and reopening the session takes
   a separate, explicit Resume. Claims about today's code were
-  checked at `85dcaeed2f` (main) and re-checked at `66db87b900` on 2026-11-03.
+  checked at `85dcaeed2f` (main) and re-checked at `66db87b900` on 2026-11-03
+  and at `90cac839c2` on 2026-12-16.
 - Author: Pearcekieser
 - Implementation: [#15730](https://github.com/kirodotdev/KiroCrew/pull/15730),
   tracking [#12257](https://github.com/kirodotdev/KiroCrew/issues/12257)

@@ -30,7 +30,7 @@ Multi-session parallel chat with full Markdown rendering, syntax-highlighted cod
 - **Multiple tabs**: each tab runs its own agent session in parallel.
 - **Agent selection**: pick an agent before starting a chat, or switch mid-session.
 - **Session history**: closed sessions appear under **Older Sessions**, the collapsible footer at the bottom of the Sessions list on the left. Click the footer to expand it.
-- **Resume**: click a session under Older Sessions to restore the full conversation.
+- **Preview and resume**: click a session under Older Sessions to open a read-only preview of its newest messages. The session stays closed. To restore the full conversation as a tab, press **Resume session** in the preview or **Resume** on the session's row.
 - **Undo a close**: when you close a session yourself (its tab or sidebar close button, Cmd/Ctrl+W, or a session menu), a **Session closed.** notice offers **Undo** for 8 seconds, longer while your pointer or focus is on it. Undo reopens that session the way Cmd/Ctrl+Shift+T does, which reopens your most recently closed sessions one at a time. Sessions closed for you (a bulk cleanup, an app ending its session) show no notice.
 - **Notifications**: click a notification to view it in the main pane.
 - **Auto-titles**: sessions get auto-generated titles after a few turns.

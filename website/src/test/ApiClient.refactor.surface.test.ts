@@ -63,7 +63,7 @@ const NO_SESSION_KEY = [
   'sessionsHealth', 'tasksSummary', 'spawnAdaptive', 'tasksList', 'taskDetail',
   'notifications', 'notificationChannels', 'sessions', 'sessionsSearch', 'sessionsSearchMessages', 'sessionsNamed',
   'sessionArchiveList', 'sessionArchiveRead',
-  'instancesSearchSessions', 'instancesCapabilities', 'instanceChatSlots', 'sessionDetail', 'sessionMeta',
+  'instancesSearchSessions', 'instancesCapabilities', 'instanceChatSlots', 'sessionDetail', 'sessionMeta', 'sessionPreview',
   'autocomplete', 'spawnList', 'spawnStatus', 'approvals',
   'pendingQuestions', 'logLevel', 'taskRunnerStatus', 'renameTaskRun',
   'updateTask', 'refineStatus', 'planContext', 'checkUpdate',
