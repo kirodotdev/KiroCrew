@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         DashboardState,
         _ChatSlot,
         _find_prompt,
+        _share_as_drive,
         is_sensitive_path,
         logger,
         validate_file_path,
@@ -122,7 +123,7 @@ def _resolve_prompt_mention(
     # by that name would return — so a project shipping
     # ``.kiro/prompts/creds.md -> ~/.aws/credentials`` would pass a check on the
     # link and have its target injected into the turn.
-    resolved = validate_file_path(match["path"])
+    resolved = validate_file_path(_share_as_drive(match["path"]))
     if resolved is None:
         return message, "blocked", ""
 
@@ -152,7 +153,7 @@ def _resolve_prompt_mention(
         return message, "not_found", ""
     try:
         raw = safe_read_file_bytes_nolink(
-            resolved,
+            _share_as_drive(resolved),
             within_root=read_root,
             max_bytes=MAX_PROMPT_BYTES,
         )
