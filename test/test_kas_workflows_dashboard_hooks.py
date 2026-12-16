@@ -15,6 +15,7 @@ from unittest.mock import patch
 import pytest
 
 from kiro_crew.kas_workflows import router as router_mod
+from kiro_crew.testing.wait import await_until
 
 
 class _State:
@@ -77,7 +78,7 @@ async def test_a_gone_ask_marks_only_its_own_unread_notes_read():
 
     # When: ask-7 is gone
     hooks.retire("ask-7")
-    await asyncio.wait_for(state.all_acked.wait(), timeout=5)
+    await await_until(state.all_acked, what="both notes of ask-7 marked read")
 
     # Then: its two unread notes with a stamp are marked read, and nothing else
     assert sorted(state.acked) == ["t1", "t4"]
