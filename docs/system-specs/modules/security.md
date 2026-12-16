@@ -991,6 +991,16 @@ one it replaces (governance.md, the profile watch). The empty `profiles` directo
 sandboxed spawn creates on a fresh home is therefore not a move, and the first tick after that
 start leaves both files alone even when the rebuild it would have run had new content to write.
 
+**Projected MCP secrets are owner-only on Windows too.** An agent spec and kiro-cli's global
+`mcp.json` (under `KIRO_HOME`'s settings folder) hold the vault's projected secrets (`mcpServers.*.env`, remote `headers`,
+`oauth.clientSecret`). On POSIX both writers leave them owner-only by mode. On Windows the spec
+writer (`agent_parts/spec_files._atomic_json_write_unguarded`) applies
+`platform_compat.restrict_to_owner` to its temp file before any content, and
+`mcp_cleanup._replace_mcp_json` writes through `atomic_write(restrict_to_owner=True)`, so
+neither file takes the inherited DACL of a `KIRO_HOME` with broad grants. A lockdown failure
+refuses the write. `already_holds` never skips a write on Windows, so every rebuild rewrites
+and re-locks each spec. Pinned by `test/test_windows_secret_spec_dacl.py`.
+
 **The gateway's own config save, admitted on its publication record.** The two runtime-config
 files are sealed as files (they sit at the data-home root and cannot move into a directory),
 and the gateway itself saves them through `write_config_atomically` -- on boot, on a load-time
