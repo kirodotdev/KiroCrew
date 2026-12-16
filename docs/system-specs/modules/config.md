@@ -3689,7 +3689,13 @@ applier and no `current()` reader ever sees the all-defaults document the
 loader answers for an unparseable file (a forum activation of `always`, an
 empty allow-list, for the length of the tear). Once the file parses again the
 load is adopted as it is, still flagged, and a repair to new values diffs and
-dispatches them. The person who saved the torn file is told: the WARNING names
+dispatches them. A caller that loads the files itself instead of reading the
+snapshot goes through the same rule with `live.load_last_valid(prev)`: the MCP
+broker's applies (Share / Apply, the sharing switch, Refresh) rebind
+`orch._cfg` with it, and its declaration watch reads sharing and the routed set
+with it, so a tear neither hands the channels the loader's defaults (approval
+`auto`, no `slack.channels`) nor reads as sharing turned on with nothing
+routed. The person who saved the torn file is told: the WARNING names
 each torn file with the parser's line and column, and the watcher hands the same
 sentences to `ConfigWatch.tear_reporter`, which the gateway points at
 `notifications/config_syntax_note.publish_tear`. The position sentence is

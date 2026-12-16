@@ -391,6 +391,18 @@ def _keep_last_valid(
     )
 
 
+def load_last_valid(prev: "KiroCrewConfig | None") -> "KiroCrewConfig":
+    """Load the config files now, keeping *prev*'s values while one of them is torn.
+
+    For a caller that loads the files itself rather than reading
+    :func:`snapshot` (the MCP broker's applies, which must see a stub change
+    saved a moment ago): the watcher's own reload rule, :func:`_keep_last_valid`,
+    so a torn file never hands such a caller the loader's defaults. BLOCKING.
+    """
+    cfg = ConfigWatch._load()
+    return _keep_last_valid(prev, cfg, torn_now=ConfigWatch._document_is_torn())
+
+
 class ConfigWatch:
     """The process's config poller and hot-apply dispatcher.
 
@@ -1574,6 +1586,7 @@ __all__ = [
     "current",
     "diff_config_docs",
     "flatten_config",
+    "load_last_valid",
     "notify_config_written",
     "reset_for_tests",
     "snapshot",
