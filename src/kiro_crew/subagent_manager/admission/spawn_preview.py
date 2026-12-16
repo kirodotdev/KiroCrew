@@ -8,9 +8,6 @@ not the whole task, and must not carry characters that change how it reads.
 
 from __future__ import annotations
 
-from kiro_crew.messaging.approval_scan import _has_hidden_chars
-from kiro_crew.preview_text import clip_preview
-
 #: How much of the task the prompt shows.
 TASK_PREVIEW_CHARS = 80
 
@@ -28,6 +25,10 @@ def spawn_approval_reason(task: str) -> str:
     dashboard's parser (``website/src/utils/spawnApprovalText.ts``) still takes
     the task as the text before the one final ``)``.
     """
+    # Imported here: loading ``kiro_crew.messaging`` at import would pull the
+    # channel stack into a dashboard start that runs no channel.
+    from kiro_crew.messaging.approval_scan import _has_hidden_chars
+    from kiro_crew.preview_text import clip_preview
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
     safe, _ = redact_exfiltration_urls(task)
