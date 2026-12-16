@@ -610,22 +610,6 @@ def restrict_dir_to_owner(path: str | os.PathLike) -> None:
     _apply_owner_only_dacl(path, inherit=True)
 
 
-def dir_is_owner_only(path: str | os.PathLike) -> bool:
-    """Is *path* already what :func:`restrict_dir_to_owner` would leave? Windows-only.
-
-    One read of the directory's own descriptor, never a write, so a caller on the
-    event loop can ask it. Any doubt answers ``False``.
-    """
-    user_sid = current_user_sid()
-    if user_sid is None:
-        return False
-    sids = (_OWNER_RIGHTS_SID,) if user_sid == _OWNER_RIGHTS_SID else (_OWNER_RIGHTS_SID, user_sid)
-    try:
-        return windows_acl.owner_only_dacl_matches(path, inherit=True, sids=sids)
-    except Exception:
-        return False
-
-
 def _apply_owner_only_dacl(path: str | os.PathLike, *, inherit: bool) -> None:
     """Apply an owner-only DACL to *path* in-process. Windows-only.
 

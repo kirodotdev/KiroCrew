@@ -26,13 +26,17 @@ import logging
 import os
 import sys
 import threading
-from collections.abc import Callable
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# Held while a lock started from the event loop runs, so two never overlap.
+# Held while a check started from the event loop runs, so two never overlap.
 _BACKGROUND_LOCK = threading.Lock()
+
+# Roots an off-loop pass in this process checked and locked, by normalized path.
+# An event-loop resolve reads only this, so it does no Windows ACL call at all
+# (a descriptor read can block on a domain SID lookup). Tests replace it per test.
+_locked_roots: set[str] = set()
 
 
 def _is_under_profile(root: Path) -> bool:
@@ -52,16 +56,36 @@ def lock_relocated_workspace_root(root: Path) -> None:
     own ``OSError`` through. Runs whether the folder was just created or already
     existed. The root is never returned before it is owner-only.
 
-    The first lock of a populated root propagates over every file under it, so it
-    never runs on an event loop. The gateway's boot runs its first resolve in a
-    worker thread (:func:`kiro_crew.workspace_boot_wait.resolve_workspace_root_off_loop`).
-    A call on an event loop only reads the root's own descriptor: when it is not
-    owner-only yet, the lock starts in a worker thread (:func:`_lock_in_background`)
-    and this call refuses the root, so a saved root falls back to the default until
-    the lock lands, and stays there when the lock fails.
+    The checks read the root's descriptor and the first lock of a populated root
+    propagates over every file under it, so none of it runs on an event loop. The
+    gateway's boot runs its first resolve in a worker thread
+    (:func:`kiro_crew.workspace_boot_wait.resolve_workspace_root_off_loop`). A call
+    on an event loop returns only for a root an off-loop pass already locked; any
+    other root is checked and locked in a worker thread (:func:`_check_in_background`)
+    and refused for this call, so a saved root falls back to the default until the
+    lock lands, and stays there when it fails.
     """
     if sys.platform != "win32" or _is_under_profile(root):
         return
+    key = os.path.normcase(os.path.realpath(str(root)))
+    if _on_event_loop():
+        if key in _locked_roots:
+            return
+        _check_in_background(root, key)
+        raise PermissionError(
+            errno.EACCES,
+            f"the workspace root {root} is not owner-only yet; locking it in the background",
+            str(root),
+        )
+    try:
+        _check_and_lock(root)
+    except OSError:
+        _locked_roots.discard(key)
+        raise
+    _locked_roots.add(key)
+
+
+def _check_and_lock(root: Path) -> None:
     from kiro_crew import platform_compat
     from kiro_crew.config.paths import _is_unsafe_home, scratch_root_owner_refusal
 
@@ -76,17 +100,8 @@ def lock_relocated_workspace_root(root: Path) -> None:
             "account owns (re-run `kirocrew setup` or set KIROCREW_WORKSPACE)",
             str(root),
         )
-    if _on_event_loop():
-        if platform_compat.dir_is_owner_only(root):
-            return
-        _lock_in_background(root, platform_compat.restrict_dir_to_owner)
-        raise PermissionError(
-            errno.EACCES,
-            f"the workspace root {root} is not owner-only yet; locking it in the background",
-            str(root),
-        )
     # ``restrict_dir_to_owner`` skips a DACL that already matches, so a later
-    # resolve pays one descriptor read.
+    # off-loop resolve pays one descriptor read.
     platform_compat.restrict_dir_to_owner(root)
 
 
@@ -98,11 +113,11 @@ def _on_event_loop() -> bool:
     return True
 
 
-def _lock_in_background(root: Path, lock: Callable[[Path], None]) -> None:
-    """Run *lock* in a worker thread, so a first lock never stalls the event loop.
+def _check_in_background(root: Path, key: str) -> None:
+    """Check and lock *root* in a worker thread, so the loop never waits on it.
 
     A runtime resolve (a provider factory after the saved root changed) can reach
-    this on the loop. One lock runs at a time; a resolve while one runs starts
+    this on the loop. One check runs at a time; a resolve while one runs starts
     none, and a later resolve retries.
     """
     if not _BACKGROUND_LOCK.acquire(blocking=False):
@@ -110,9 +125,11 @@ def _lock_in_background(root: Path, lock: Callable[[Path], None]) -> None:
 
     def run() -> None:
         try:
-            lock(root)
+            _check_and_lock(root)
         except OSError as exc:
-            logger.warning("cannot make the workspace root %s owner-only: %s", root, exc)
+            logger.warning("cannot use the workspace root %s: %s", root, exc)
+        else:
+            _locked_roots.add(key)
         finally:
             _BACKGROUND_LOCK.release()
 

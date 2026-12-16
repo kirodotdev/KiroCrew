@@ -122,7 +122,6 @@ _MOVED: dict[str, tuple[str, ...]] = {
         "path_writable_by_current_user",
         "restrict_to_owner",
         "restrict_dir_to_owner",
-        "dir_is_owner_only",
         "_apply_owner_only_dacl",
     ),
     "kiro_crew.platform_compat_native": tuple("""

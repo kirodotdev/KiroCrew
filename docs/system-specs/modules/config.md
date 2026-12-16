@@ -659,11 +659,12 @@ above (a refused root the check just created exists, so the boot does not wait f
 it), and a `KIROCREW_WORKSPACE` root stops the gateway. The first lock of a populated
 root propagates over every file under it, so the gateway boot runs its first resolve
 in a worker thread (`workspace_boot_wait.resolve_workspace_root_off_loop`, awaited at
-the end of `wait_for_saved_workspace`). A resolve made on an event loop never writes:
-it reads the root's own descriptor (`platform_compat.dir_is_owner_only`), and when
-the root is not owner-only yet it starts the lock in a worker thread, one at a time,
-and refuses the root for that call. A saved root then falls back to the default
-until the lock lands, and stays there when the lock fails. The default under the profile and every POSIX
+the end of `wait_for_saved_workspace`). A resolve made on an event loop makes no
+Windows ACL call at all, since a descriptor read can block on a domain SID lookup:
+it returns only a root an off-loop pass in this process already checked and locked
+(`workspace_root_lock._locked_roots`). Any other root is checked and locked in a
+worker thread, one at a time, and refused for that call. A saved root then falls
+back to the default until the lock lands, and stays there when it fails. The default under the profile and every POSIX
 root are left as they are. A session folder that already carries an explicit foreign
 grant keeps it; the lock rewrites only inherited entries.
 
