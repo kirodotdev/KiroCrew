@@ -285,7 +285,15 @@ class ProviderPRRecipe:
 
         from ..spine.push_policy import normalize_branch
 
-        for candidate in (base, f"origin/{normalize_branch(base)}"):
+        # The remote's branch is named in full: git reads a short ``origin/work`` as a local
+        # branch or tag of that name before ``refs/remotes/origin/work``, so a namesake
+        # would stand in for the remote's branch. Any other spelling (a local name that
+        # exists without a remote one, ``upstream/x``, a full ref) is used as written.
+        short = normalize_branch(base)
+        remote_first = base == short or base.startswith("origin/")
+        remote = f"refs/remotes/origin/{short}"
+        candidates = [remote, base] if remote_first else [base, remote]
+        for candidate in candidates:
             if _resolves_apart(candidate):
                 return candidate
         logger.warning(

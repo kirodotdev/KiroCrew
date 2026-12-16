@@ -205,7 +205,7 @@ class TestTheCredentialScanCannotSelfDiff:
 
     def test_a_local_base_name_still_scans_the_real_range(self, tmp_path) -> None:
         recipe = self._recipe(tmp_path, "work")
-        assert recipe._scannable_base() == "origin/work", "the local name was not resolved"
+        assert recipe._scannable_base() == "refs/remotes/origin/work", "local name unresolved"
         ok, note = recipe._scan_pushable_content()
         assert ok is False, "the credential was invisible to the scan"
         assert "credential" in note
@@ -213,8 +213,18 @@ class TestTheCredentialScanCannotSelfDiff:
 
     def test_an_explicit_remote_base_is_unchanged(self, tmp_path) -> None:
         recipe = self._recipe(tmp_path, "origin/work")
-        assert recipe._scannable_base() == "origin/work"
+        assert recipe._scannable_base() == "refs/remotes/origin/work"
         assert recipe._scan_pushable_content()[0] is False
+
+    def test_a_namesake_local_branch_cannot_stand_in_for_the_remote(self, tmp_path) -> None:
+        """git reads a short ``origin/work`` as ``refs/heads/origin/work`` first."""
+        recipe = self._recipe(tmp_path, "origin/work")
+        clone = str(recipe.clone_path)
+        # The namesake sits at HEAD, so a diff against it would be empty and hide the secret.
+        subprocess.run(["git", "-C", clone, "branch", "origin/work", "HEAD"], check=True)
+        assert recipe._scannable_base() == "refs/remotes/origin/work"
+        ok, note = recipe._scan_pushable_content()
+        assert ok is False and "credential" in note
 
     def test_an_unresolvable_base_refuses(self, tmp_path) -> None:
         """Refusing beats falling back to the narrower single-commit scan."""
