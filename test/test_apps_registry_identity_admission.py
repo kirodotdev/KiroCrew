@@ -19,7 +19,7 @@ from apps_registry_helpers import _catalog_absent  # noqa: F401 - fixture
 from apps_registry_helpers import _explicit_registry_execution_admission  # noqa: F401 - fixture
 from apps_registry_helpers import _install_script_runs_on_this_host  # noqa: F401 - fixture
 from apps_registry_helpers import unsandboxed_spawn  # noqa: F401 - fixture
-from apps_registry_helpers import _identity_harness
+from apps_registry_helpers import _identity_harness, git_words
 
 from kiro_crew import platform_compat
 from kiro_crew.apps import registry
@@ -812,7 +812,7 @@ async def test_admission_rejection_rolls_back_preexisting_checkout(monkeypatch, 
 
     assert result["ok"] is False
     assert (src / ".git").is_dir()  # workspace preserved
-    assert spawned and spawned[0][:4] == ["git", "reset", "--keep", "b" * 40]
+    assert spawned and git_words(spawned[0])[:4] == ["git", "reset", "--keep", "b" * 40]
 
 
 @pytest.mark.asyncio
@@ -939,13 +939,15 @@ async def test_postscript_admission_rejection_rolls_back_preexisting_checkout(
     assert result["ok"] is False
     assert "admission policy" in result["error"]
     assert (src / ".git").is_dir() or src.exists()  # workspace preserved, not deleted
-    assert any(cmd[:4] == ["git", "reset", "--keep", "b" * 40] for cmd in spawned)
+    assert any(git_words(cmd)[:4] == ["git", "reset", "--keep", "b" * 40] for cmd in spawned)
     # Surviving onInstall descendants are reaped BEFORE the final gates
     # re-read the manifest (closes the detached-child rewrite TOCTOU).
     assert 4242 in reaped
     # The manifest file is restored from HEAD as well: a script rewriting
     # app.json is a working-tree edit the reset alone cannot undo.
-    assert any(cmd[:4] == ["git", "--literal-pathspecs", "checkout", "--"] for cmd in spawned)
+    assert any(
+        git_words(cmd)[:4] == ["git", "--literal-pathspecs", "checkout", "--"] for cmd in spawned
+    )
 
 
 @pytest.mark.asyncio
@@ -999,7 +1001,7 @@ async def test_moveaside_reclone_retained_not_restored_on_rejection(monkeypatch,
 
     assert result["ok"] is False
     # No rollback is attempted toward the moved-aside repo's commit ...
-    assert not any(cmd[:3] == ["git", "reset", "--keep"] for cmd in spawned)
+    assert not any(git_words(cmd)[:3] == ["git", "reset", "--keep"] for cmd in spawned)
     # ... the rejected re-clone is gone from the active slot ...
     assert not src.exists()
     # ... and the ORIGIN-mismatched previous checkout is retained, not
@@ -1073,8 +1075,8 @@ async def test_rejection_restores_users_pre_update_manifest_bytes(monkeypatch, t
     # The manifest holds the user's exact pre-update bytes again ...
     assert (src / "app.json").read_bytes() == user_manifest
     # ... restored from the snapshot, not via a HEAD checkout.
-    assert not any(cmd[:2] == ["git", "--literal-pathspecs"] for cmd in spawned)
-    assert any(cmd[:4] == ["git", "reset", "--keep", "b" * 40] for cmd in spawned)
+    assert not any(git_words(cmd)[:2] == ["git", "--literal-pathspecs"] for cmd in spawned)
+    assert any(git_words(cmd)[:4] == ["git", "reset", "--keep", "b" * 40] for cmd in spawned)
 
 
 @pytest.mark.asyncio
@@ -1123,8 +1125,10 @@ async def test_identity_refusal_rolls_back_preexisting_checkout(monkeypatch, tmp
     assert (src / "keep.txt").read_text(encoding="utf-8") == "user state"
     # ... but un-poisoned: rolled back to the pre-pull commit AND the manifest
     # restored from HEAD.
-    assert any(cmd[:4] == ["git", "reset", "--keep", "b" * 40] for cmd in spawned)
-    assert any(cmd[:4] == ["git", "--literal-pathspecs", "checkout", "--"] for cmd in spawned)
+    assert any(git_words(cmd)[:4] == ["git", "reset", "--keep", "b" * 40] for cmd in spawned)
+    assert any(
+        git_words(cmd)[:4] == ["git", "--literal-pathspecs", "checkout", "--"] for cmd in spawned
+    )
 
 
 @pytest.mark.asyncio

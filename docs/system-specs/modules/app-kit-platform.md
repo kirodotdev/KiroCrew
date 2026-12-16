@@ -4819,7 +4819,10 @@ Four properties keep the tier from becoming a hole, and none is optional:
   every registry git spawn carries `-c lfs.url=<endpoint derived from the clone
   URL>` (`git_targets._lfs_endpoint_pin_argv`), which outranks a repository's
   committed `.lfsconfig`, so its `lfs.url` or `remote.<name>.lfsurl` cannot send
-  the checkout's smudge step to another address.
+  the checkout's smudge step to another address. That includes the rollback of a
+  refused checkout (`_unpoison_rejected_checkout`): its `git reset --keep` and
+  manifest `git checkout` carry the hooks/fsmonitor neutralizer and the pin for
+  the URL the checkout came from.
 - **It is never index-supplied.** `_registry_trust_tier` reads the
   build-pinned registry row. A `trust` key on an index ENTRY
   is ignored — otherwise a hostile index would grant itself credentials. The
