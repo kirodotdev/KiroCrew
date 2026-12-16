@@ -48,7 +48,6 @@ if TYPE_CHECKING:
         attributable_session_key,
         body_not_object_error,
         build_options_blocks,
-        dashboard_slot_key,
         effective_request_app,
         format_overflow,
         generate_token,
@@ -284,8 +283,8 @@ async def _resolve_session_link_url(
     AF_UNIX peer. So the link can only ever point at the session that actually
     sent the message -- a wrong-session link is structurally impossible.
 
-    ``dashboard_slot_key`` maps that session key to the tab that displays it and
-    answers ``""`` when no tab does; the button is omitted rather than pointing
+    ``_displaying_slot`` finds the open tab showing that session and answers
+    ``None`` when no tab does; the button is omitted rather than pointing
     ``?sid=`` at a key the SPA cannot resolve.
 
     The origin follows ``slack.allowlist.send_dashboard_link``'s convention (the
@@ -301,27 +300,22 @@ async def _resolve_session_link_url(
     button, because the message must still go.
     """
     session_key = _channel_delivery_key(state, caller_session, declared_session)
-    # The dashboard TAB that displays this conversation, or "" when none does.
-    # ``dashboard_slot_key`` is the real mapping: a bare ``removeprefix(
-    # "dashboard:")`` leaves a channel-born key unchanged -- an inbound Slack DM
-    # runs under ``slack:<ts>`` while its tab is ``slack_<ts>``, and a cron whose
-    # origin is a channel session carries that channel key verbatim -- so the
-    # SPA's ``?sid=`` would never match and the button would open a missing
-    # session. It also answers "" when the conversation has no open tab, and then
-    # we OMIT the button rather than deep-link to a tab that does not exist.
-    slot_key = dashboard_slot_key(session_key)
-    if not slot_key:
+    # The open dashboard TAB showing this conversation, or None when none does.
+    # ``_displaying_slot`` is the real mapping, never the key with a prefix
+    # stripped or folded: an inbound Slack DM runs under ``slack:<ts>`` while its
+    # tab is ``slack_<ts>``, a cron whose origin is a channel session carries that
+    # channel key verbatim, and a Task Runner result chat (``task-review-<token>``)
+    # and a workflow result tab (``workflow-<run>``) are named apart from the key
+    # their turns run on -- so a derived ``?sid=`` would match no tab and the
+    # button would open a missing session, or the send would carry no button
+    # while its tab is open. Only a LIVE slot counts: a dashboard-born session
+    # whose tab has since been closed has none, and then we OMIT the button
+    # rather than hand the owner one that opens "Session not found." The message
+    # still goes, just without a link that leads nowhere.
+    slot = _displaying_slot(state, session_key) if session_key else None
+    if slot is None:
         return ""
-    # A dashboard-prefixed key resolves to a slot key UNCONDITIONALLY:
-    # ``has_dashboard_surface`` short-circuits True for any ``dashboard:`` key
-    # before consulting the surface registry, so a dashboard-born session whose
-    # tab has since been closed still yields a slot key here. Minting a link for
-    # it hands the owner a button that opens "Session not found." Confirm a LIVE
-    # slot still exists (``get_slot`` returns None for a closed/absent tab) and
-    # omit the button otherwise -- the message still goes, just without a link
-    # that leads nowhere.
-    if state.get_slot(slot_key) is None:
-        return ""
+    slot_key = slot.key
     # Lazy imports: keep the tunnel and backfill modules off this handler
     # module's import path (it loads at gateway boot) and matches the file's
     # other deferred imports. The config read is paid only on this opt-in path.
