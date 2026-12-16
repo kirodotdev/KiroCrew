@@ -133,6 +133,10 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     # The internal-sandbox switch rides the same field and is pinned off the same way.
     monkeypatch.setattr(sandbox, "_resolved_kiro_internal_settings_targets", lambda: [])
     monkeypatch.setattr(sandbox, "_resolved_kiro_hooks_targets", lambda: [])
+    # The run-later folders ride it too (``test_sandbox_run_later_seal``), pinned off alike.
+    from kiro_crew import sandbox_run_later
+
+    monkeypatch.setattr(sandbox_run_later, "run_later_targets", lambda *_a, **_k: [])
     monkeypatch.setattr(sandbox, "carveout_chain_has_planted_link", lambda _path: False)
     # The seal-parent walk stops inside the pinned root, so no golden names this machine.
     walk = sandbox._literal_ancestor_guards
@@ -493,12 +497,20 @@ _PROFILE_GOLDEN = """\
 (deny file-read* (subpath "<ROOT>/op/.config/gcloud"))
 (deny file-link (subpath "<ROOT>/op/.config/gcloud"))
 (deny file-read* (subpath "<ROOT>/op/.kiro/crew/.vault"))
+(deny file-write* (subpath "<ROOT>/op/.kiro/crew/.vault"))
+(deny file-write* (literal "<ROOT>/op/.kiro/crew/.vault"))
 (deny file-link (subpath "<ROOT>/op/.kiro/crew/.vault"))
+(deny file-read* (literal "<ROOT>/op/.kiro/crew/.vault"))
+(deny file-link (literal "<ROOT>/op/.kiro/crew/.vault"))
 (deny file-read* (subpath "<ROOT>/op/.kiro/crew/policy_cache"))
 (deny file-write* (subpath "<ROOT>/op/.kiro/crew/policy_cache"))
 (deny file-link (subpath "<ROOT>/op/.kiro/crew/policy_cache"))
 (deny file-read* (subpath "<ROOT>/op/.kirocrew/.vault"))
+(deny file-write* (subpath "<ROOT>/op/.kirocrew/.vault"))
+(deny file-write* (literal "<ROOT>/op/.kirocrew/.vault"))
 (deny file-link (subpath "<ROOT>/op/.kirocrew/.vault"))
+(deny file-read* (literal "<ROOT>/op/.kirocrew/.vault"))
+(deny file-link (literal "<ROOT>/op/.kirocrew/.vault"))
 (deny file-read* (subpath "<ROOT>/op/.kirocrew/policy_cache"))
 (deny file-write* (subpath "<ROOT>/op/.kirocrew/policy_cache"))
 (deny file-link (subpath "<ROOT>/op/.kirocrew/policy_cache"))

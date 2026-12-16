@@ -68,6 +68,9 @@ SYSTEM_CHANNELS: dict[str, str] = {
     # A dashboard terminal shell that exited with a non-zero code; its tab
     # closed with it, so the note is where the code is left to read.
     "system.terminal": _DEFAULT_PRIORITY,
+    # A note an app sent through POST /v1/crew/notifications. One channel for every
+    # app's notes, so the owner mutes them in one place; each note names its app.
+    "system.crew_api": _DEFAULT_PRIORITY,
     # A crewmate's message in its DM thread (dashboard/member_message_notes.py).
     # Its own channel so the user can mute crewmate chatter without muting
     # system.agent; the note keeps kind "agent", as system.monitor's do.

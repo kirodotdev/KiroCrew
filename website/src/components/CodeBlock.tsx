@@ -431,7 +431,7 @@ export const CodeBlock = memo(function CodeBlock(
     // line.
     // In chat the line follows the message font size, and so does this reserve
     // (styles/message-font-size.css).
-    <div ref={nearRef} data-source-lines={sourceStartLine != null && sourceEndLine != null ? `${sourceStartLine - 1}-${sourceEndLine}` : undefined} data-sourcepos={sourcepos} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-clip pb-7 has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
+    <div ref={nearRef} dir="ltr" data-source-lines={sourceStartLine != null && sourceEndLine != null ? `${sourceStartLine - 1}-${sourceEndLine}` : undefined} data-sourcepos={sourcepos} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-clip pb-7 has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
       {/* Sticky on a block taller than its view (useTallerThanView), so the
           header stays in view while any part of a long block is on screen. A
           shorter block's header scrolls with it and never covers its code.

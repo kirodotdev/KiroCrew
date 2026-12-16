@@ -10,6 +10,7 @@ import { useState, useCallback, useRef, useEffect, useMemo, useId } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Download, Check, ExternalLink, Loader2, RefreshCw, FileText, AlertTriangle, ArrowLeft } from 'lucide-react'
 import { api, ApiError } from '../api/client'
+import { apiErrorCode } from '../api/apiError'
 import Modal from './Modal'
 import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
@@ -25,6 +26,7 @@ import { i18nT } from '../i18n/t'
 import { fmtCompact } from '../i18n/format'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { useScrollEdgesY } from '../hooks/useScrollEdges'
+import { useIsMobile } from '../hooks/useIsMobile'
 import { MORE_BELOW_MASK } from './ModelEffortDropdown'
 interface Props {
   open: boolean
@@ -60,6 +62,7 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
   // Only set by explicit row clicks so keyboard arrow-selection doesn't
   // yank the list away on small screens.
   const [mobileDetail, setMobileDetail] = useState(false)
+  const narrow = useIsMobile()
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   // The results column is capped by the modal, and with the scrollbar hidden
@@ -148,9 +151,17 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
     })
   }, [])
 
+  // The digest of the preview each skill's pane last put on screen. A re-read that
+  // lands while the pane is closed or shows another skill never reaches it.
+  const shownDigests = useRef(new Map<string, string>())
+  const noteShown = useCallback((skill: DiscoveredSkill, digest: string) => {
+    shownDigests.current.set(`${skill.provider}:${skill.id}`, digest)
+  }, [])
+
   const installMutation = useMutation({
     mutationFn: ({ skill, overwrite }: { skill: DiscoveredSkill; overwrite?: boolean; reinstall?: boolean }) =>
-      api.installDiscoveredSkill(skill.provider, skill.id, { overwrite }),
+      // The preview the person saw, so the install writes those files and no others.
+      api.installDiscoveredSkill(skill.provider, skill.id, { overwrite, bundleSha256: shownDigests.current.get(skillKey(skill)) }),
     onMutate: ({ skill }) => setPhase(skillKey(skill), { step: 'installing' }),
     onSuccess: (result, { skill, reinstall }) => {
       const key = skillKey(skill)
@@ -165,9 +176,15 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
       // An installed skill is a new live skill for the overlap audit.
       queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
     },
-    onError: (err, { skill }) => {
+    onError: async (err, { skill }) => {
       const key = skillKey(skill)
-      if (err instanceof ApiError && err.status === 409) {
+      if (apiErrorCode(err) === 'bundle_changed') {
+        // Open the refused skill and read its preview again.
+        setSelectedKey(key)
+        setMobileDetail(true)
+        await queryClient.refetchQueries({ queryKey: ['skill-preview', skill.provider, skill.id] })
+        setPhase(key, { step: 'error', message: err instanceof Error ? err.message : String(err) })
+      } else if (err instanceof ApiError && err.status === 409) {
         setPhase(key, { step: 'conflict', key })
       } else {
         setPhase(key, { step: 'error', message: err instanceof Error ? err.message : String(err) })
@@ -338,7 +355,8 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
             </div>
 
             <div className={`${selectedSkill && mobileDetail ? 'flex' : 'hidden md:flex'} flex-col flex-1 min-w-0 min-h-0 md:border-l border-border md:pl-3`}>
-              {selectedSkill ? (
+              {/* A narrow window mounts the pane only while it is open, so no preview is read behind the list. */}
+              {selectedSkill && (!narrow || mobileDetail) ? (
                 <>
                   {/* Back button stays fixed above the scrollable detail content */}
                   <div className="md:hidden mb-2 shrink-0">
@@ -352,6 +370,7 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
                       installed={isInstalled(selectedSkill)}
                       phase={installPhases[skillKey(selectedSkill)]}
                       onInstall={handleInstall}
+                      onShown={noteShown}
                       onHandoff={onClose}
                     />
                   </div>
@@ -458,12 +477,15 @@ function SkillDetailPanel({
   installed,
   phase,
   onInstall,
+  onShown,
   onHandoff,
 }: {
   skill: DiscoveredSkill
   installed: boolean
   phase: InstallPhase | undefined
   onInstall: (skill: DiscoveredSkill, overwrite?: boolean, reinstall?: boolean) => void
+  /** Told the digest of each preview this pane puts on screen: the one Install sends. */
+  onShown: (skill: DiscoveredSkill, digest: string) => void
   /** Closes the modal once an agent hand-off proceeds, so the chat it navigates to is visible. */
   onHandoff: () => void
 }) {
@@ -472,6 +494,9 @@ function SkillDetailPanel({
     queryFn: () => api.previewDiscoveredSkill(skill.provider, skill.id),
     staleTime: 60_000,
   })
+  // A failed read carries no digest, so Install keeps checking the files shown before it.
+  const shownDigest = preview?.bundle_sha256
+  useEffect(() => { if (shownDigest) onShown(skill, shownDigest) }, [skill, shownDigest, onShown])
   // The bundle file list is capped at max-h-40; the bottom fade says more
   // files sit below. Opening the <details> resizes the list, which the
   // observer sees; a new preview swaps the rows, which it does not.

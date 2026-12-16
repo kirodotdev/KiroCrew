@@ -147,7 +147,33 @@ async def _teardown_run_session_impl(
                     info._shared_provider.set_keep_transcript(True)
                 except Exception:
                     logger.debug("set_keep_transcript failed", exc_info=True)
-                await info._shared_provider.shutdown()
+                # Bounded, because the caller frees the run's slot only after this
+                # returns. ``asyncio.wait`` rather than ``wait_for``: on its timeout
+                # ``wait_for`` cancels the shutdown and then waits for it to end,
+                # and the shutdown's own cleanup (its destroy, its claim release)
+                # can be the await that hangs. Past the bound, or on a
+                # cancellation, the shutdown is cancelled where it waits and runs
+                # on, held by ``_report_tasks``, which ``cancel_all`` drains within
+                # its bound.
+                shared_shutdown = asyncio.ensure_future(info._shared_provider.shutdown())
+                self._manager._report_tasks.add(shared_shutdown)
+                shared_shutdown.add_done_callback(self._manager._report_tasks.discard)
+                try:
+                    finished, _ = await asyncio.wait({shared_shutdown}, timeout=_RESET_TIMEOUT)
+                except asyncio.CancelledError:
+                    shared_shutdown.cancel()
+                    raise
+                if finished:
+                    shared_shutdown.result()
+                else:
+                    shared_shutdown.cancel()
+                    unfinished = (
+                        f"the shared session's shutdown had not finished "
+                        f"{_RESET_TIMEOUT:.0f}s after the run ended; not confirmed"
+                    )
+                    logger.warning("Subagent %s: %s", info.id, unfinished)
+                    if info.outcome != "completed":
+                        info.error = with_kill_failure(info.error or "", unfinished)
         else:
             # Retain-by-default: never delete session files at teardown.
             # The reset() below still expires the process, so an idle
@@ -495,16 +521,16 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         if info.timeout_secs == 0:
             info.timeout_secs = self._manager._default_timeout
         # This run's turns sit under the spawn that admitted it, in the parent's
-        # trace (tracing/subagents.py). ``wait_for`` runs the body in this task.
+        # trace (tracing/subagents.py). ``asyncio.timeout`` runs the body in this task.
         from kiro_crew.tracing import subagents as trace_subagents
         from kiro_crew.tracing import turns as trace_turns
 
         _trace_root = trace_subagents.bind_child(info)
         try:
-            await asyncio.wait_for(
-                self._manager._run_inner(info, session_key), timeout=info.timeout_secs
-            )
+            async with asyncio.timeout(info.timeout_secs) as info._exec_timeout:
+                await self._manager._run_inner(info, session_key)
         finally:
+            info._exec_timeout = None
             trace_turns.release_turn_root(_trace_root)
         if info._reap_started and not info.done:
             # Returned with no ending while a reap is in flight -- the tail

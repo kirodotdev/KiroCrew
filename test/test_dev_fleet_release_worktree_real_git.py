@@ -100,7 +100,7 @@ def _direct_runners(monkeypatch, env: dict[str, str], *, net_env: dict[str, str]
     ``net_env`` overrides the environment the NETWORK runner (``runtime._run_cmd``:
     ls-remote, fetch) uses, defaulting to ``env``. Pass :func:`_neutralized_net_env`
     to run those calls under the production git neutralizers for fidelity -- the local
-    strict-tier calls (``_run_git``, ``_checkout_filter``) keep ``env``.
+    strict-tier calls (``run_git_isolated``, ``checkout_filter_reason``) keep ``env``.
     """
 
     net = net_env if net_env is not None else env
@@ -112,7 +112,7 @@ def _direct_runners(monkeypatch, env: dict[str, str], *, net_env: dict[str, str]
         p = _git(net, Path(cmd[2]), *cmd[3:])
         return p.returncode, p.stdout, p.stderr
 
-    def _run_git(args, cwd, **_kw):
+    def _run_git_isolated(args, cwd, **_kw):
         p = _git(env, Path(cwd), *_no_code, *args)
         return _Completed(p.returncode, p.stdout, p.stderr)
 
@@ -126,8 +126,8 @@ def _direct_runners(monkeypatch, env: dict[str, str], *, net_env: dict[str, str]
         return ""
 
     monkeypatch.setattr(runtime, "_run_cmd", _run_cmd)
-    monkeypatch.setattr(release_worktree, "_run_git", _run_git)
-    monkeypatch.setattr(release_worktree, "_checkout_filter", _checkout_filter)
+    monkeypatch.setattr(release_worktree, "run_git_isolated", _run_git_isolated)
+    monkeypatch.setattr(release_worktree, "checkout_filter_reason", _checkout_filter)
 
 
 def _origin_with_tag(

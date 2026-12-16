@@ -34,6 +34,7 @@ from kiro_crew.llm_helpers import (
     ToolApprovalPolicy,
     _resolve_permission,
 )
+from kiro_crew.platform.defaults import DefaultMcpToolingProvider
 from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
 from kiro_crew.security import mcp_body_fields as mbf
 from kiro_crew.security.redaction_structured import compat
@@ -717,6 +718,58 @@ class TestEverythingElseKeepsTheFullScan:
     async def test_a_non_body_field_is_still_command_scanned(self) -> None:
         approved, _error = await _resolve(_event(_mail("<p>hi</p>", subject="rm -rf /")))
         assert approved is False
+
+
+#: A meeting-prep mail body the shell reading refuses: the apostrophe leaves an
+#: open quote and a bare ``0`` reads as this host.
+_PREP = (
+    "<p>Here is today's prep.</p><table><tr><td>8:00&nbsp;AM</td><td>Acme &amp; Partners</td>"
+    "<td>$1.2M</td></tr><tr><td>1:00&nbsp;PM</td><td>Initech</td><td>$0</td>"
+    "<td>Start POC; 0 open tickets</td></tr></table>"
+)
+_EDITION_ROW = mbf.BodyField("work-mail", "email_send", "body")
+
+
+class TestAnEditionRow:
+    """Rows from ``McpToolingProvider.extra_mcp_body_fields`` count like the defaults."""
+
+    @pytest.fixture
+    def edition(self, monkeypatch):
+        rows = (
+            ("work-mail", "email_send", "body"),
+            ("kirocrew-core", "artifact_save", "content"),
+            ("work-mail", "email_send", "script"),
+        )
+        # raising=False lets the fixture set up without the seam, so each test reaches its check.
+        monkeypatch.setattr(
+            DefaultMcpToolingProvider, "extra_mcp_body_fields", lambda self: rows, raising=False
+        )
+
+    def test_the_public_build_adds_no_row(self) -> None:
+        assert mbf.reviewed_rows() == mbf.DEFAULT_BODY_FIELDS
+        assert mbf.body_field_keys("email_send", "work-mail") == frozenset()
+
+    def test_only_a_valid_edition_row_is_added(self, edition) -> None:
+        assert mbf.reviewed_rows() == (*mbf.DEFAULT_BODY_FIELDS, _EDITION_ROW)
+        assert mbf.body_field_keys("email_send", "work-mail") == frozenset({"body"})
+
+    @pytest.mark.asyncio
+    async def test_its_body_is_read_as_a_document(self, edition) -> None:
+        params = _mail(_PREP)
+        approved, error = await _resolve(_event(params, server="work-mail", tool="email_send"))
+        assert approved is True, error
+
+    @pytest.mark.asyncio
+    async def test_another_field_of_that_tool_keeps_the_command_scan(self, edition) -> None:
+        params = _mail("<p>hi</p>", subject=_PREP)
+        approved, _error = await _resolve(_event(params, server="work-mail", tool="email_send"))
+        assert approved is False
+
+    @pytest.mark.asyncio
+    async def test_the_settings_list_shows_it_with_the_defaults(self, edition, _routes) -> None:
+        routes, _events = _routes
+        listing = json.loads((await routes.api_mcp_body_fields_get(_request(method="GET"))).text)
+        assert listing["defaults"][-1] == _EDITION_ROW.to_dict()
 
 
 class TestTheSizeRefusalIsNamedAndOffered:

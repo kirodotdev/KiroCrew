@@ -74,6 +74,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
   ...(REMOTE_GATEWAY ? {} : {
     clearPaneHttpCache: (origin) =>
       ipcRenderer.invoke("pane:clear-http-cache", String(origin || "")),
+    // A remote-crew pane failed to load a document; `cb` gets its URL.
+    onPaneLoadFailed: (cb) => {
+      const handler = (_e, url) => { if (typeof url === "string") cb(url); };
+      ipcRenderer.on("pane:load-failed", handler);
+      return () => ipcRenderer.removeListener("pane:load-failed", handler);
+    },
     // Memory and CPU of the remote Crews loaded in this window (Settings -> Remote Crew).
     remoteCrewUsage: (origins) =>
       ipcRenderer.invoke("remote-crew:usage", Array.isArray(origins) ? origins.map(String) : []),
@@ -333,6 +339,15 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("desktopSignInAPI", {
   signInAgain: () => ipcRenderer.invoke("dashboard:sign-in-again"),
 });
 
+// Asks macOS for Computer Use's Accessibility grant, from a setup click, for
+// the gateway this app runs. One word in, one word back from a closed set: the
+// main process decides from the sender, the window's last real input and who
+// started the gateway (computer-use-grant.js). macOS only; absent in plain
+// browsers and in windows on another machine's gateway.
+if (!REMOTE_GATEWAY && process.platform === "darwin") contextBridge.exposeInMainWorld("computerUseGrantAPI", {
+  ask: (grant) => ipcRenderer.invoke("computer-use:ask-grant", grant),
+});
+
 // Remote Crew panes reached through the app's managed SSH forward. Each pane
 // loads a port the crew's gateway opened on its own machine, so in client-only
 // mode the app's keeper must carry that port too. `forwardPorts` names the
@@ -397,6 +412,13 @@ contextBridge.exposeInMainWorld("trayIconAPI", {
 contextBridge.exposeInMainWorld("minimizeToTrayAPI", {
   get: () => ipcRenderer.invoke("minimize-to-tray:get"),
   set: (on) => ipcRenderer.invoke("minimize-to-tray:set", on === true),
+});
+
+// Whether the desktop pets are hidden from screen capture, as a boolean.
+// Answered only to the main window's own dashboard, like closeActionAPI.
+contextBridge.exposeInMainWorld("petContentProtectionAPI", {
+  get: () => ipcRenderer.invoke("pet-content-protection:get"),
+  set: (on) => ipcRenderer.invoke("pet-content-protection:set", on !== false),
 });
 
 // File-open bridge for the chat path chip's "Open in editor" affordance. Hands
@@ -469,18 +491,24 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("relayCrewAPI", {
 });
 
 // Native folder chooser for the project picker's "Open system folder picker"
-// button. Neither call passes anything to the main process: the dialog's
-// options are fixed there. `available()` resolves whether this window's gateway
-// runs on this machine (the main process answers false for a connection window
-// pointed at a remote gateway).
-// `pick()` invokes `dashboard:pick-folder`, which runs the same checks and opens
-// the dialog; it resolves the chosen absolute folder, or null when the user
-// cancels, and rejects when the shell refuses or no dialog could be shown.
+// button. The dialog's options are fixed in the main process. `available()`
+// passes nothing and resolves whether this window's gateway runs on this
+// machine (the main process answers false for a connection window pointed at a
+// remote gateway).
+// `pick(startFolder)` invokes `dashboard:pick-folder` with one string at most:
+// the folder the dialog should start in, which the main process checks and
+// replaces with the home folder unless it is an existing local directory. It
+// runs the same checks as `available()` and opens the dialog; it resolves the
+// chosen absolute folder, or null when the user cancels, and rejects when the
+// shell refuses or no dialog could be shown.
 // Absent in a plain browser and in the PWA -- the picker hides the button there
 // and keeps its in-app browser as the only path.
 if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("folderPickAPI", {
   available: () => ipcRenderer.invoke("dashboard:can-pick-folder"),
-  pick: () => ipcRenderer.invoke("dashboard:pick-folder"),
+  pick: (startFolder) => ipcRenderer.invoke(
+    "dashboard:pick-folder",
+    typeof startFolder === "string" ? startFolder : undefined,
+  ),
 });
 
 // Connect with WakaTime from the desktop: `openInBrowser()` asks the main

@@ -19,6 +19,7 @@ from windows_sim import atomic_write_retries_as_on_windows, unlink_sharing_viola
 from conftest import requires_o_nofollow, requires_symlinks
 from kiro_crew import snapshot as snapshot_mod
 from kiro_crew.cron_service.store import _CRONS_FILE
+from kiro_crew.memory_schema import MEMORY_META_SQL
 from kiro_crew.snapshot import restore_main, snapshot_main
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -478,6 +479,55 @@ class TestRestoreMerge:
         ).fetchone()[0]
         assert val == '"modified"'
         conn.close()
+
+    @pytest.mark.parametrize(("bundle_space", "kept"), [("sigB", 1), ("sigA", 0), (None, 0)])
+    def test_merge_keeps_bundle_vectors_only_from_the_live_space(
+        self, tmp_path, bundle_space, kept
+    ):
+        """A vector from another embedding space would be scored as the live model's."""
+        bundle, live = tmp_path / "bundle", tmp_path / "live"
+        for home, space in ((bundle, bundle_space), (live, "sigB")):
+            _setup_fake_kirocrew(home)
+            conn = sqlite3.connect(str(home / "memory.db"))
+            conn.execute("UPDATE semantic_memory SET embedding = x'01'")
+            conn.execute("UPDATE episodic_memories SET embedding = x'01'")
+            if space is not None:
+                conn.executescript(MEMORY_META_SQL)
+                conn.execute(
+                    "INSERT INTO memory_meta VALUES ('embedding_space_sig', ?, 'c')", (space,)
+                )
+            conn.commit()
+            conn.close()
+        conn = sqlite3.connect(str(bundle / "memory.db"))
+        conn.execute(
+            "INSERT INTO semantic_memory (key, value_json, source, created_at, updated_at, "
+            "embedding) VALUES ('bundle.only', '1', 't', 'c', 'u', x'02')"
+        )
+        conn.execute(
+            "INSERT INTO episodic_memories (id, text, created_at, embedding) "
+            "VALUES ('ep.bundle', 'e', 'c', x'02')"
+        )
+        conn.commit()
+        conn.close()
+
+        assert snapshot_mod._merge_memory(bundle / "memory.db", live / "memory.db")
+
+        conn = sqlite3.connect(str(live / "memory.db"))
+        has_vector = dict(
+            conn.execute(
+                "SELECT key, embedding IS NOT NULL FROM semantic_memory "
+                "UNION ALL SELECT id, embedding IS NOT NULL FROM episodic_memories"
+            ).fetchall()
+        )
+        conn.close()
+        assert has_vector == {
+            "test.key1": 1,
+            "test.key2": 1,
+            "bundle.only": kept,
+            "ep1": 1,
+            "ep2": 1,
+            "ep.bundle": kept,
+        }
 
     @requires_o_nofollow
     def test_a_refused_notification_record_exits_1_instead_of_tracebacking(

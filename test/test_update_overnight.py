@@ -516,6 +516,28 @@ class TestHeadlessWindowsDesktop:
             return None
 
         monkeypatch.setattr(desktop_installer_update, "local_checks", local_checks)
+        powershell = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+        knobs.powershell_found = True
+
+        def find_powershell():
+            if not knobs.powershell_found:
+                raise desktop_installer_update.DesktopUpdateError(
+                    desktop_installer_update.ERR_SIGNATURE, "not found"
+                )
+            return powershell
+
+        monkeypatch.setattr(desktop_installer_update, "_powershell", find_powershell)
+        knobs.full_language = True
+        try:
+            from kiro_crew import powershell_language_mode
+        except ImportError:  # prove.py runs these tests against the base, which has none
+            pass
+        else:
+            monkeypatch.setattr(
+                powershell_language_mode,
+                "full_language",
+                lambda path: path == powershell and knobs.full_language,
+            )
         monkeypatch.setattr(
             "kiro_crew.platform.update_governance.unattended_apply_allowed",
             lambda: knobs.unattended,
@@ -555,6 +577,19 @@ class TestHeadlessWindowsDesktop:
         from kiro_crew.platform import desktop_installer_update
 
         desktop.local_refusal = desktop_installer_update.ERR_ELEVATION
+        assert update_overnight.relaunch_first("1.0.0") == ""
+        assert update_overnight.applies() is False
+
+    def test_a_powershell_outside_full_language_arms_nothing(self, desktop):
+        # Constrained Language Mode: the next start's signature check refuses the
+        # installer, so the night must not restart for it.
+        desktop.full_language = False
+        assert update_overnight.relaunch_first("1.0.0") == ""
+        assert update_overnight.applies() is False
+
+    def test_an_install_without_windows_powershell_arms_nothing(self, desktop):
+        # The next start's signature check runs Windows PowerShell from System32.
+        desktop.powershell_found = False
         assert update_overnight.relaunch_first("1.0.0") == ""
         assert update_overnight.applies() is False
 

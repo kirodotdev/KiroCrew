@@ -48,6 +48,7 @@ import SpecHooksRunNowhereNotice, {
 } from '../pages/chat/SpecHooksNotice'
 import { SystemNoticeRow } from '../pages/chat/CompactionCard'
 import { isSystemNoticeRow } from '../lib/systemNotice'
+import SectionMarkerRow, { SectionMarkerGate } from '../pages/chat/SectionMarkerRow'
 import { replyShowsFooter, replyTurnStats } from '../pages/chat/replyFooter'
 import { toolRailColor } from '../utils/toolRailColor'
 import SkillLoadCard, { isSkillLoadRow } from '../pages/chat/SkillLoadCard'
@@ -56,6 +57,7 @@ import { decisionStripFieldOf } from '../pages/chat/decisionRecord'
 import { agentNoToolsAgent, resolveGatewayNotice } from '../pages/chat/gatewayNotice'
 import AgentNoToolsNotice from '../pages/chat/AgentNoToolsNotice'
 import McpClientSecretNeededNotice, { clientSecretNeededServer } from '../pages/chat/McpClientSecretNeededNotice'
+import { backendGuardNoticeCopy } from '../pages/chat/backendGuardNoticeMatch'
 import StopEventCard from '../pages/chat/StopEventCard'
 import RecoveryCard, { resolveInjectCard } from '../pages/chat/RecoveryCard'
 import { warmBriefBodyOf } from '../components/chat/WarmBriefCard'
@@ -70,7 +72,7 @@ import { renderUserContent } from '../pages/chat/ChatPageMessageContent'
 import ThreadFooter from '../pages/chat/ThreadFooter'
 import type { ThreadSummary } from '../api/threads'
 import type { ChatMessage } from '../types'
-import { fmtMessageTime, fmtMessageTimeFull } from '../pages/chat/messageTime'
+import { fmtMessageTime, fmtMessageTimeFull, formatTsPrecise } from '../pages/chat/messageTime'
 import { turnHadPolicyBlock } from './turnPolicyBlock'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { isRejectedDecision } from '../utils/approvalDecision'
@@ -80,6 +82,9 @@ import { isToolCallRow, stripToolCallLead } from '../lib/toolRowContract'
 // Lazy: only a KAS session with a folder agent's hooks ever draws this row, so it
 // stays out of the App chunk (Bundle Size Gate).
 const ProjectHooksNotice = lazy(() => import('../pages/chat/ProjectHooksNotice'))
+// Lazy for the same reason: only a hand-off to an agent whose guards its harness
+// does not run draws this row.
+const BackendGuardNotice = lazy(() => import('../pages/chat/BackendGuardNotice'))
 
 /** Everything a renderer may read. Passed per row so entries stay pure functions. */
 /** What a host that offers reply threads hands the rows: the footer data per
@@ -984,6 +989,18 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     },
   },
   {
+    // The notice that an agent's own guards do not run on its harness, with a
+    // link to Settings > Agent Harness. Matched on its tags, like the rows above.
+    id: 'backend_guards',
+    roles: ['*'],
+    match: m => backendGuardNoticeCopy(m) !== null,
+    render: (m, ctx) => ctx.row(
+      <Suspense fallback={null}>
+        <BackendGuardNotice message={m} />
+      </Suspense>,
+    ),
+  },
+  {
     id: 'notice',
     roles: ['notice'],
     // A gateway notice row (empty response, model fallback) draws localized
@@ -1055,11 +1072,29 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     render: (m, ctx) => ctx.row(<NudgeCard message={m} disclosureKey={ctx.key} />),
   },
   {
-    // Claimed so ChatPage does not fall back to the bubble: markers stay hidden
-    // until the off-by-default showSectionMarkers setting can turn them on.
+    // In the DEFAULT registry, not a host override: an unclaimed role resolves
+    // to undefined here and draws NOTHING, so a host entry would miss surfaces.
     id: 'section_marker',
     roles: ['section_marker'],
-    render: () => null,
+    // The gate wraps the WHOLE row, so with the setting off the surface gets no
+    // element at all: no padded wrapper, and no fall-through to another entry.
+    render: (m, ctx) => {
+      const label = m.meta?.label as string | undefined
+      return (
+        <SectionMarkerGate key={ctx.key}>
+          {ctx.row(
+            <SectionMarkerRow
+              label={label}
+              fallback={m.content}
+              time={formatTsPrecise(m.ts)}
+              timeTitle={fmtMessageTimeFull(m.ts)}
+              at={m.ts}
+            />,
+            true,
+          )}
+        </SectionMarkerGate>
+      )
+    },
   },
 ]
 

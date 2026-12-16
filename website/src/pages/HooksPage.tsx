@@ -9,7 +9,7 @@ import { crewDisplayName } from '../components/AgentSelector'
 import { crewmateForJob } from './ScheduleBotSections'
 import { useProvider } from '../providers'
 import SkillsMultiSelect from '../components/HookSkillsSelect'
-import { Card, CardTitle, PageHeader, StatCard, Btn, SendBtn, Input, Badge, SearchInput, EmptyState } from '../components/ui'
+import { Card, CardTitle, PageHeader, StatCard, Btn, SendBtn, Input, Textarea, Badge, SearchInput, EmptyState } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../components/ui/dropdown-menu'
 import InfoTip from '../components/InfoTip'
@@ -358,7 +358,7 @@ function HookForm({ hook, bots, onSave, onCancel, focusScope }: {
           />
         </div>
         <div>
-          <Input className="w-full font-mono" placeholder={i18nT('pages.hooksPage.echo_hook_fired')} aria-label={i18nT('pages.hooksPage.command')} value={command} onChange={e => setCommand(e.target.value)} />
+          <Textarea className="w-full font-mono" placeholder={i18nT('pages.hooksPage.echo_hook_fired')} aria-label={i18nT('pages.hooksPage.command')} value={command} onChange={e => setCommand(e.target.value)} />
         </div>
         <div className="flex gap-2 items-center flex-wrap">
           {/* The shared Input is `flex-1 min-w-0`, i.e. `flex-basis: 0%`, so its

@@ -1,6 +1,7 @@
 # Tool approvals: auto-approve one MCP tool so it stops asking
 
-In Normal mode Kiro Crew asks you to authorize each MCP tool call. To stop one
+In Normal mode Kiro Crew asks you to authorize each MCP tool call the agent does
+not already pre-approve ([Security model](security-model.md#interactive-approval)). To stop one
 tool asking without Trust mode, for example a Slack server's search, turn on
 **Always allow** for that tool in the dashboard. Every other tool keeps asking, and Kiro Crew still
 checks each call of that tool against its safety rules. This page also covers
@@ -25,8 +26,10 @@ beside it in MCP Servers.
 
 Always allow covers one tool by its exact name. When it is greyed out, the
 reason is shown above the tool list (on the card, under the choice). For
-example, Kiro Crew's own tools always ask, and so does a server your settings
-say must ask before every call.
+example, Kiro Crew's own tools never take this grant (the default agent already
+pre-approves many of them; see
+[Security model](security-model.md#interactive-approval)), and neither does a
+server your settings say must ask before every call.
 
 ## Many tools at once on KAS: a `permissions.yaml` rule
 
@@ -80,10 +83,15 @@ to make. Ask the agent for the exact lines, then add them to the file yourself.
   own MCP gateway. A withheld grant is recorded only in Kiro Crew's security
   event log (`mcp_auto_approve_withheld`); nothing in the chat says so, and the
   tool keeps asking.
-- **Trust mode** stops every prompt, not one tool's. Use it only when that is
-  what you want. Avoid it in Codex chats: a command that runs there can read
-  every file Codex reads, including Codex's sign-in file `~/.codex/auth.json`,
-  and Trust mode lets every such command run without asking you.
+- **Trust mode** stops most prompts in the chat, not one tool's. Use it only
+  when that is what you want. Some still wait for you: the card before an
+  irreversible cloud command, the denied-command rules the maintainer holds,
+  the override card for a sub-agent's call or a background turn, an MCP
+  question that asks you to type or pick something, and a sign-in link; see
+  [Security model](security-model.md#denied-command-rules) and
+  [Blocked commands](blocked-commands.md). Avoid it in Codex chats: a command
+  that runs there can read every file Codex reads, including Codex's sign-in
+  file `~/.codex/auth.json`, and Trust mode lets every such command run without asking you.
 
 To change what a server can do at all, rather than whether it asks, use
 **MCP Servers** (`/mcp`); see [Connections](connections.md).

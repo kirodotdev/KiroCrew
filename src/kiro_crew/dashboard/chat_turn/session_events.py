@@ -751,10 +751,13 @@ def _arm_first_event_notice(turn: _ChatTurn) -> None:
     (``_disarm_first_event_notice``): a text or thinking chunk, a tool call, a
     permission request, or a harness notice such as Claude Code's retry row, which
     already tells the person the harness is alive. Every exit of the turn disarms it
-    too. It fires at most once and only says so: no retry, no cancel.
+    too. It fires at most once and only says so: no retry, no cancel. The wait is on
+    ``platform_compat.awake_now()``, which a host sleep does not advance.
     """
+    from kiro_crew import platform_compat
+
     turn._first_event_wait = asyncio.get_running_loop().call_later(
-        FIRST_EVENT_NOTICE_S, _post_first_event_notice, turn
+        FIRST_EVENT_NOTICE_S, _post_first_event_notice, turn, platform_compat.awake_now()
     )
 
 
@@ -783,7 +786,7 @@ def _disarm_first_event_notice(turn: _ChatTurn) -> None:
         wait.cancel()
 
 
-def _post_first_event_notice(turn: _ChatTurn) -> None:
+def _post_first_event_notice(turn: _ChatTurn, armed_at: float) -> None:
     """The notice row for a stream that sent nothing for ``FIRST_EVENT_NOTICE_S``.
 
     Held like a harness notice, so it never lands inside an open reply segment
@@ -791,8 +794,16 @@ def _post_first_event_notice(turn: _ChatTurn) -> None:
     the model answers, because the row stays in the transcript as the record of
     the wait. Runs as a loop callback, so it never raises.
     """
+    from kiro_crew import platform_compat
     from kiro_crew.dashboard import gateway_notice as gn
 
+    # The loop's timer counts a host sleep on Windows, so it can fire early.
+    left = FIRST_EVENT_NOTICE_S - (platform_compat.awake_now() - armed_at)
+    if left > 0:
+        turn._first_event_wait = asyncio.get_running_loop().call_later(
+            left, _post_first_event_notice, turn, armed_at
+        )
+        return
     turn._first_event_wait = None
     seconds = int(FIRST_EVENT_NOTICE_S)
     try:

@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import crew_mode
 from kiro_crew import members as members_mod
 from kiro_crew.config.sections_limits import WARM_TASK_BRIEF_AWAY_MINUTES_DEFAULT
+from kiro_crew.dashboard import archived_prefix
 from kiro_crew.dashboard import warm_task_brief_facts as facts
 from kiro_crew.dashboard import warm_task_brief_inputs as inputs
 from kiro_crew.dashboard import warm_task_brief_welcome as welcome
@@ -545,18 +546,13 @@ def _has_open_task(
     return bool(conductor and conductor.get("goal") and not items)
 
 
-def _original_request_for_task(
-    turns: list[TranscriptTurn],
+def _task_start(
     session_state: dict[str, Any],
     conductor: dict[str, Any] | None,
     items: tuple[dict[str, Any], ...],
-) -> str:
-    """Pick the genuine request immediately preceding this task's durable start."""
-    user_turns = [
-        turn for turn in turns if turn.role == "user" and not turn.injected and turn.text.strip()
-    ]
-    if not user_turns:
-        return ""
+) -> float | None:
+    """The task's durable start: its open work items' first creation, else the
+    conductor record's, else the session's."""
     anchors = [
         epoch
         for item in items
@@ -564,24 +560,86 @@ def _original_request_for_task(
         for epoch in [_parse_epoch(item.get("created_at"))]
         if epoch is not None
     ]
-    if not anchors:
-        conductor_epoch = _parse_epoch((conductor or {}).get("created_at"))
-        if conductor_epoch is not None:
-            anchors.append(conductor_epoch)
-    if not anchors:
-        session_epoch = _parse_epoch(session_state.get("created_at"))
-        if session_epoch is not None:
-            anchors.append(session_epoch)
     if anchors:
-        task_start = min(anchors)
-        preceding = [
-            turn
-            for turn in user_turns
-            if (turn_epoch := _parse_epoch(turn.ts)) is not None and turn_epoch <= task_start
-        ]
+        return min(anchors)
+    conductor_epoch = _parse_epoch((conductor or {}).get("created_at"))
+    if conductor_epoch is not None:
+        return conductor_epoch
+    return _parse_epoch(session_state.get("created_at"))
+
+
+def _requests_by(turns: list[TranscriptTurn], task_start: float | None) -> list[TranscriptTurn]:
+    """The genuine requests in *turns*, only those at or before *task_start* when given."""
+    return [
+        turn
+        for turn in turns
+        if turn.role == "user"
+        and not turn.injected
+        and turn.text.strip()
+        and (
+            task_start is None
+            or ((turn_epoch := _parse_epoch(turn.ts)) is not None and turn_epoch <= task_start)
+        )
+    ]
+
+
+def _original_request_for_task(
+    turns: list[TranscriptTurn],
+    session_state: dict[str, Any],
+    conductor: dict[str, Any] | None,
+    items: tuple[dict[str, Any], ...],
+) -> str:
+    """Pick the genuine request immediately preceding this task's durable start,
+    redacted whole before the bound cuts it."""
+    user_turns = _requests_by(turns, None)
+    if not user_turns:
+        return ""
+    task_start = _task_start(session_state, conductor, items)
+    if task_start is not None:
+        preceding = _requests_by(user_turns, task_start)
         if preceding:
-            return _bounded_request(preceding[-1].text)
-    return _bounded_request(user_turns[-1].text)
+            return _bounded_request(redact_whole(preceding[-1].text))
+    return _bounded_request(redact_whole(user_turns[-1].text))
+
+
+def _task_turns(rows: list[dict[str, Any]]) -> list[TranscriptTurn]:
+    """*rows*' turns, the brief's own rows left out."""
+    task_rows_source = [
+        row
+        for row in rows
+        if not (
+            isinstance(row.get("meta"), dict)
+            and isinstance(row["meta"].get("kind"), str)
+            and row["meta"]["kind"] in _MESSAGE_KINDS
+        )
+    ]
+    # Keep every turn whole here: the prompt's transcript section budgets whole
+    # turns, and _bounded_request owns the exact 4,000 character quote.
+    return extract_turns(task_rows_source, assistant_excerpt_chars=2**62, max_user_chars=2**63 - 1)
+
+
+def _turns_with_archived_head(
+    log: Any, key: str, turns: list[TranscriptTurn], task_start: float | None
+) -> list[TranscriptTurn] | None:
+    """*key*'s turns with each chain member's archived head first, when the live
+    *turns* may not hold the request the task started from. BLOCKING.
+
+    That is when none of them is a genuine request at or before *task_start* (any
+    genuine request, with no start) and size rotation archived older rows, or when
+    a later chain member rotated, whose archived rows sit between live files.
+    ``None`` otherwise, and when the archive cannot be read: the live turns answer
+    then.
+    """
+    try:
+        if _requests_by(turns, task_start) and not log.chain_mid_rotation(key):
+            return None
+        if archived_prefix.count(log, key) == 0:
+            return None
+        rows, _chain = log.derive_messages_chained_full_with_keys(key)
+    except OSError:
+        logger.warning("warm task brief for %s could not read the archive", key, exc_info=True)
+        return None
+    return _task_turns(rows)
 
 
 def _running_workers(state: "DashboardState", slot_key: str) -> int:
@@ -635,19 +693,12 @@ def _snapshot_sync(
     ):
         return none("no_open_task")
     rows = log.derive_messages_chained(history_key)
-    task_rows_source = [
-        row
-        for row in rows
-        if not (
-            isinstance(row.get("meta"), dict)
-            and isinstance(row["meta"].get("kind"), str)
-            and row["meta"]["kind"] in _MESSAGE_KINDS
-        )
-    ]
-    # Keep every turn whole here: the prompt's transcript section budgets whole
-    # turns, and _bounded_request owns the exact 4,000 character quote.
-    turns = extract_turns(task_rows_source, assistant_excerpt_chars=2**62, max_user_chars=2**63 - 1)
-    original = _original_request_for_task(turns, session_state, conductor, items)
+    turns = _task_turns(rows)
+    # The live rows feed everything else: only the original request and the
+    # owner's last message time may sit in the archived head.
+    task_start = _task_start(session_state, conductor, items)
+    request_turns = _turns_with_archived_head(log, history_key, turns, task_start) or turns
+    original = _original_request_for_task(request_turns, session_state, conductor, items)
     if not original:
         return none("no_request")
 
@@ -702,7 +753,7 @@ def _snapshot_sync(
         last_user_at=max(
             (
                 epoch
-                for turn in turns
+                for turn in request_turns
                 if turn.role == "user" and not turn.injected
                 for epoch in [_row_epoch(turn.ts)]
                 if epoch is not None

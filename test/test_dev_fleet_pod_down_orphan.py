@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from kiro_crew.apps.builtins.dev_fleet import pod_cli
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops
@@ -16,180 +15,117 @@ NAME = "kc-wt-11919"
 NOT_FOUND = f"worktree not found: {NAME}"
 
 
-class _RecordingMutex:
-    def __init__(self, events: list[str]):
-        self.events = events
-
-    def __call__(self, _cfg, _name):
-        return self
-
-    def __enter__(self):
-        self.events.append("lock-enter")
-        return self
-
-    def __exit__(self, *_exc):
-        self.events.append("lock-exit")
-        return False
-
-
-def _cfg(tmp_path: Path) -> SimpleNamespace:
-    return SimpleNamespace(env_file=lambda name: tmp_path / f"{name}.env")
-
-
 def _missing_worktree():
     return patch.object(
         repository_mod, "_find_worktree", new_callable=AsyncMock, return_value=(None, NOT_FOUND)
     )
 
 
+def _retained(recorded):
+    return patch.object(
+        repository_mod,
+        "_find_retained_worktree_path",
+        new_callable=AsyncMock,
+        return_value=(recorded, None if recorded else NOT_FOUND),
+    )
+
+
+def _report(outcome, *, pin="pinned", refused=None, had_home=None, error=None):
+    return pod_cli.DownReport(
+        outcome=outcome, pin=pin, refused=refused, had_home=had_home, error=error
+    )
+
+
 @pytest.mark.asyncio
-async def test_down_reclaims_a_retained_prunable_worktree_under_the_name_lock(tmp_path):
-    """A retained record attributes a missing checkout to this repository."""
-    recorded = tmp_path / NAME
-    cfg = _cfg(tmp_path)
-    events: list[str] = []
-    cp = SimpleNamespace(returncode=0, stdout="", stderr="")
+async def test_down_reclaims_a_retained_prunable_worktree_through_pod_down(tmp_path):
+    """A retained record attributes a missing checkout to this repository.
 
-    def _stop(_cfg, _name):
-        events.append("stop")
-        return cp
-
-    stop = MagicMock(side_effect=_stop)
+    The record is the expected checkout, and ``--expect-missing`` makes the CLI refuse
+    while anything is back at it, both checked under the pod's name lock.
+    """
+    recorded = str(tmp_path / NAME)
+    down = AsyncMock(return_value=_report("reclaimed", had_home=True))
     run_cmd = AsyncMock()
 
     with (
         _missing_worktree(),
-        patch.object(
-            repository_mod,
-            "_find_retained_worktree_path",
-            new_callable=AsyncMock,
-            return_value=(str(recorded), None),
-        ),
-        patch.object(runtime_mod, "_load_cfg", return_value=cfg),
+        _retained(recorded),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "pod_name_mutex", _RecordingMutex(events)),
-        patch.object(worktree_ops, "_read_pin_strict", return_value=(True, str(recorded))),
-        patch.object(runtime_mod.rt, "stop_pod", stop),
+        patch.object(pod_cli, "down", down),
         patch.object(runtime_mod, "_run_cmd", run_cmd),
     ):
         result = await worktree_ops._pod_down(NAME)
 
     assert result == {"ok": True, "error": None}
-    assert events == ["lock-enter", "stop", "lock-exit"]
-    stop.assert_called_once_with(cfg, NAME)
+    down.assert_awaited_once_with(  # flake-ok: the product's bound, passed through, not a wait
+        NAME, recorded, expect_missing=True, timeout=worktree_ops._POD_DOWN_TIMEOUT_SECS
+    )
     run_cmd.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_down_refuses_when_git_has_no_retained_worktree_record(tmp_path):
-    """No git record for the name means nothing ties it to this repository."""
-    cfg = _cfg(tmp_path)
-    events: list[str] = []
-    stop = MagicMock()
-    run_cmd = AsyncMock()
+@pytest.mark.parametrize("available", [True, False])
+async def test_down_refuses_without_a_retained_record_or_pods(tmp_path, available):
+    """No git record for the name means nothing ties it to this repository, and a host
+    that runs no pods has none to reclaim."""
+    down = AsyncMock()
 
     with (
         _missing_worktree(),
-        patch.object(
-            repository_mod,
-            "_find_retained_worktree_path",
-            new_callable=AsyncMock,
-            return_value=(None, NOT_FOUND),
-        ),
-        patch.object(runtime_mod, "_load_cfg", return_value=cfg),
-        patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "pod_name_mutex", _RecordingMutex(events)),
-        patch.object(runtime_mod.rt, "stop_pod", stop),
-        patch.object(runtime_mod, "_run_cmd", run_cmd),
+        _retained(None if available else str(tmp_path / NAME)),
+        patch.object(runtime_mod, "_POD_AVAILABLE", available),
+        patch.object(pod_cli, "down", down),
     ):
         result = await worktree_ops._pod_down(NAME)
 
     assert result == {"ok": False, "error": NOT_FOUND}
-    assert events == []
-    stop.assert_not_called()
-    run_cmd.assert_not_awaited()
+    down.assert_not_awaited()
+
+
+#: Each ``pod down`` answer that is not ``stopped`` or ``reclaimed``: a pin for another
+#: checkout, none, or one that cannot be read; the checkout back on disk; a new pod
+#: holding the name; and a stop that did not complete.
+_REFUSALS = [
+    _report("failed", refused="expect_checkout", error="pinned to /foreign/checkout"),
+    _report("failed", pin="absent", refused="expect_checkout", error="no checkout pin"),
+    _report("failed", pin="unset", refused="expect_checkout", error="no CHECKOUT in the pin"),
+    _report("failed", pin="unreadable", refused="expect_checkout", error="cannot read the pin"),
+    _report("failed", refused="expect_missing", error="the checkout is back on disk"),
+    _report("handed_over", error="a new pod claimed the name"),
+    _report("failed", error="the HOME survived the stop"),
+]
 
 
 @pytest.mark.asyncio
-async def test_down_refuses_a_pin_for_a_different_checkout(tmp_path):
-    recorded = tmp_path / NAME
-    cfg = _cfg(tmp_path)
-    stop = MagicMock()
-
+@pytest.mark.parametrize("report", _REFUSALS)
+async def test_down_refuses_every_answer_but_a_reclaim(tmp_path, report):
     with (
         _missing_worktree(),
-        patch.object(
-            repository_mod,
-            "_find_retained_worktree_path",
-            new_callable=AsyncMock,
-            return_value=(str(recorded), None),
-        ),
-        patch.object(runtime_mod, "_load_cfg", return_value=cfg),
+        _retained(str(tmp_path / NAME)),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "pod_name_mutex", _RecordingMutex([])),
-        patch.object(worktree_ops, "_read_pin_strict", return_value=(True, "/foreign/checkout")),
-        patch.object(runtime_mod.rt, "stop_pod", stop),
+        patch.object(pod_cli, "down", AsyncMock(return_value=report)),
     ):
         result = await worktree_ops._pod_down(NAME)
 
-    assert result["ok"] is False
-    assert "basename collision" in result["error"]
-    stop.assert_not_called()
+    assert result == {
+        "ok": False,
+        "error": f"pod {NAME!r} was not reclaimed: pod down ended {report.outcome}: {report.error}",
+    }
 
 
 @pytest.mark.asyncio
-async def test_down_refuses_when_the_retained_checkout_is_back_on_disk(tmp_path):
-    recorded = tmp_path / NAME
-    recorded.mkdir()
-    cfg = _cfg(tmp_path)
-    stop = MagicMock()
-
+async def test_down_refuses_a_teardown_that_gave_no_answer(tmp_path):
     with (
         _missing_worktree(),
-        patch.object(
-            repository_mod,
-            "_find_retained_worktree_path",
-            new_callable=AsyncMock,
-            return_value=(str(recorded), None),
-        ),
-        patch.object(runtime_mod, "_load_cfg", return_value=cfg),
+        _retained(str(tmp_path / NAME)),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "pod_name_mutex", _RecordingMutex([])),
-        patch.object(worktree_ops, "_read_pin_strict", return_value=(True, str(recorded))),
-        patch.object(runtime_mod.rt, "stop_pod", stop),
+        patch.object(
+            pod_cli, "down", AsyncMock(side_effect=pod_cli.PodCliError("pod down exited -1"))
+        ),
     ):
         result = await worktree_ops._pod_down(NAME)
 
-    assert result["ok"] is False
-    assert "back on disk" in result["error"]
-    stop.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_down_refuses_an_unpinned_orphan(tmp_path):
-    recorded = tmp_path / NAME
-    cfg = _cfg(tmp_path)
-    stop = MagicMock()
-
-    with (
-        _missing_worktree(),
-        patch.object(
-            repository_mod,
-            "_find_retained_worktree_path",
-            new_callable=AsyncMock,
-            return_value=(str(recorded), None),
-        ),
-        patch.object(runtime_mod, "_load_cfg", return_value=cfg),
-        patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "pod_name_mutex", _RecordingMutex([])),
-        patch.object(worktree_ops, "_read_pin_strict", return_value=(False, None)),
-        patch.object(runtime_mod.rt, "stop_pod", stop),
-    ):
-        result = await worktree_ops._pod_down(NAME)
-
-    assert result["ok"] is False
-    assert "no checkout pin" in result["error"]
-    stop.assert_not_called()
+    assert result == {"ok": False, "error": "cannot reclaim pod: pod down exited -1"}
 
 
 @pytest.mark.asyncio

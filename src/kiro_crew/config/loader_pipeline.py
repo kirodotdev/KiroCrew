@@ -1140,6 +1140,17 @@ def build_config(
                 # cached load does not repeat them.
                 for warning in starters.warnings if doc.disk_read else ():
                     logger.warning("config: agents[%r].starters: %s", name, warning)
+                raw_approval_mode = crew.get("approval_mode")
+                approval_mode = _sections.coerce_member_approval_mode(raw_approval_mode)
+                # Still read as unset (the default mode); the warning says so, because a
+                # typo here otherwise opens the Bot in that mode with no word.
+                if doc.disk_read and not approval_mode and raw_approval_mode not in (None, ""):
+                    logger.warning(
+                        "config: agents[%r].approval_mode %r is not one of %s; read as unset",
+                        name,
+                        raw_approval_mode,
+                        ", ".join(_sections.MEMBER_APPROVAL_MODES),
+                    )
                 agents[name] = KiroCrewAgentConfig(
                     member_id=crew.get("member_id"),
                     kiro_agent=crew.read("kiro_agent", _safe_str),
@@ -1167,7 +1178,7 @@ def build_config(
                     # selection gate refuses a pin this build cannot start, and a
                     # coerced one would run the crewmate on another harness.
                     acp_backend=crew.read("acp_backend", _safe_str).strip(),
-                    approval_mode=_sections.coerce_member_approval_mode(crew.get("approval_mode")),
+                    approval_mode=approval_mode,
                     display_name=(
                         raw_display_name
                         if isinstance(raw_display_name, str)
@@ -1454,6 +1465,14 @@ def build_config(
     # could drift from them. Same base-not-merged view as _extra_sections
     # above, for the same reason.
     cfg._extra_keys = _resolution.capture_extra_section_keys(capture_view, cfg)
+    # As the readers of resolution.OVERLAY_READ_UNMODELLED_KEYS take them, for
+    # to_dict(live=True); save() keeps writing the base captures above.
+    live_view = _resolution.overlay_read_view(data, base_shadow)
+    if live_view is not None:
+        cfg._live_extras = (
+            {k: live_view[k] for k in extra_sections},
+            _resolution._collect_extra_section_keys(live_view, cfg),
+        )
     if doc.disk_read:
         # The MERGED view, unlike the capture: a misspelling in either file has
         # no effect, so either one is worth naming.
@@ -1462,6 +1481,12 @@ def build_config(
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable
+    if (doc.base_unreadable or doc.overlay_unreadable) and (
+        "sandbox_allow_unsandboxed_exec" not in agent_data
+    ):
+        # The platform default answers "never decided", which the file this load
+        # could not read may contradict, so the field keeps its fail-closed default.
+        cfg.agent.sandbox_allow_unsandboxed_exec = False
     cfg._read_degraded_sections = frozenset(_degraded)
     return cfg
 

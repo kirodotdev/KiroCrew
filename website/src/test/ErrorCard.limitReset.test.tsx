@@ -44,3 +44,36 @@ describe('ErrorCard — a usage limit that names when it resets', () => {
     expect(limitResetTime(meta)).toBeUndefined()
   })
 })
+
+/**
+ * With the `usage_limit_windows` preview on, the backend also stamps `meta.window`,
+ * the Kiro window that ran out, and the line names it.
+ */
+describe('ErrorCard — a usage limit that names its window', () => {
+  it.each([
+    ['five_hour', 'The 5-hour limit resets on'],
+    ['weekly', 'The weekly limit resets on'],
+    ['monthly', 'The monthly limit resets on'],
+  ])('names the %s window', (window, words) => {
+    render(<ErrorCard content={PROSE} meta={{ kind: 'usage_limit', reset_at: AT, window }} onContinue={() => undefined} />)
+    expect(screen.getByTestId('error-card-limit-reset')).toHaveTextContent(
+      `${words} ${fmtDateTime(Date.parse(AT))}.`,
+    )
+  })
+
+  it.each([
+    ['unknown', 'unknown'],
+    ['a window this build does not know', 'daily'],
+    ['not a string', 5],
+  ])('keeps the plain line for %s', (_label, window) => {
+    render(<ErrorCard content={PROSE} meta={{ kind: 'usage_limit', reset_at: AT, window }} onContinue={() => undefined} />)
+    expect(screen.getByTestId('error-card-limit-reset')).toHaveTextContent(
+      `The limit resets on ${fmtDateTime(Date.parse(AT))}.`,
+    )
+  })
+
+  it('shows nothing for a window with no reset time', () => {
+    render(<ErrorCard content={PROSE} meta={{ kind: 'usage_limit', window: 'five_hour' }} onContinue={() => undefined} />)
+    expect(screen.queryByTestId('error-card-limit-reset')).toBeNull()
+  })
+})

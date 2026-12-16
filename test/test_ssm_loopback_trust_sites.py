@@ -135,9 +135,6 @@ RAW_LOOPBACK_SITES = {
     # Internal-secret paths. The SSM gate refuses X-Internal-Secret and strict
     # internal paths before any of this runs.
     "dashboard/token_auth.py": 1,
-    # Each of these also requires the internal secret, X-Local-Secret or
-    # ``internal_auth``, none of which an SSM guest holds.
-    "apps/builtins/dev_fleet/agent_pod_api.py": 1,
     # ``ctx.is_local_internal_caller``: ``internal_auth`` decides, an SSM-admitted
     # request is refused, and loopback only narrows a verified caller further.
     "apps/local_caller_sdk.py": 1,
@@ -197,7 +194,6 @@ def test_every_loopback_trust_site_is_classified() -> None:
 def test_the_raw_sites_that_grant_something_read_the_marker_or_a_secret() -> None:
     """The secret-or-marker claim above is checked, not just stated."""
     needs_secret_or_marker = {
-        "apps/builtins/dev_fleet/agent_pod_api.py",
         "apps/local_caller_sdk.py",
         "dashboard/handlers/core.py",
         "dashboard/handlers/core_local_token.py",

@@ -1,8 +1,10 @@
-"""Dev Fleet trusted helpers and binaries, and the service-state fields of the fleet.
+"""Dev Fleet trusted helpers and binaries, and the gateway service state the fleet shows.
 
-Covers ``gateway_service_active``, re-injecting the operator's trusted git credential
-helpers, trusted-binary resolution, the build steps' credential isolation and the
-smaller handler hardening around them.
+Covers Kiro Crew's gateway service probe and unit resolution (``gateway_cutover``),
+whose spawns go through Dev Fleet's ``runtime._run_cmd`` while the copy ships,
+re-injecting the operator's trusted git credential helpers, trusted-binary
+resolution, the build steps' credential isolation and the smaller handler hardening
+around them.
 """
 
 from __future__ import annotations
@@ -15,36 +17,40 @@ import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import gateway_cutover_facade as cutover_mod
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
-from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _POSIX_ONLY, _reap_cleanup_paths, _sync_step_argvs
+from dev_fleet_app_helpers import (
+    _POSIX_ONLY,
+    _pass_hook_scan_through,
+    _reap_cleanup_paths,
+    _sync_step_argvs,
+)
 
 import kiro_crew.apps.builtins.dev_fleet.server as mod
 from kiro_crew import platform_compat
 from kiro_crew.apps.builtins.dev_fleet import fleet_state as fleet_state_mod
 from kiro_crew.apps.builtins.dev_fleet import http_api as http_api_mod
-from kiro_crew.apps.builtins.dev_fleet import live as live_mod
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
 from kiro_crew.gateway_cutover import service as live_service_mod
 from kiro_crew.testing.wait import async_wait_until
 
-# Task 2b: fleet gateway_service_active
+# Kiro Crew's gateway service probe (gateway_cutover.service)
 
 
 @pytest.mark.asyncio
 async def test_fleet_includes_gateway_service_active(monkeypatch):
     """_gateway_service_active probes via the sandboxed _run_cmd chokepoint."""
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_ACTIVE", None)
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="linux"))
+    monkeypatch.setattr(cutover_mod, "_GATEWAY_SERVICE_ACTIVE", None)
+    monkeypatch.setattr(cutover_mod, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
+    monkeypatch.setattr(cutover_mod, "sys", MagicMock(platform="linux"))
     monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
+        cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
     )
     calls: list = []
 
@@ -53,7 +59,7 @@ async def test_fleet_includes_gateway_service_active(monkeypatch):
         return 0, "active", ""
 
     monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    assert await mod._gateway_service_active() is True
+    assert await cutover_mod._gateway_service_active() is True
     assert calls and calls[0][:3] == ["systemctl", "--user", "is-active"]
 
 
@@ -68,12 +74,12 @@ async def test_gateway_service_active_no_manager(monkeypatch):
     verdict depend on whether the *host* happened to have the agent loaded,
     because neither ``shutil`` nor ``_run_cmd`` was faked.
     """
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_ACTIVE", None)
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="win32"))
+    monkeypatch.setattr(cutover_mod, "_GATEWAY_SERVICE_ACTIVE", None)
+    monkeypatch.setattr(cutover_mod, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
+    monkeypatch.setattr(cutover_mod, "sys", MagicMock(platform="win32"))
     run = AsyncMock(return_value=(0, "", ""))
     monkeypatch.setattr(runtime_mod, "_run_cmd", run)
-    assert await mod._gateway_service_active() is False
+    assert await cutover_mod._gateway_service_active() is False
     # The "without spawning" half of the original intent, now actually verified:
     # backend() returns None for win32, so nothing may be probed.
     run.assert_not_awaited()
@@ -87,11 +93,11 @@ async def test_gateway_service_active_darwin_live_agent(monkeypatch):
     this area runs under ``platform="linux"``. It was covered indirectly via
     ``test_restart_gateway_darwin_requests_graceful_stop``.
     """
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_ACTIVE", None)
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="darwin"))
+    monkeypatch.setattr(cutover_mod, "_GATEWAY_SERVICE_ACTIVE", None)
+    monkeypatch.setattr(cutover_mod, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
+    monkeypatch.setattr(cutover_mod, "sys", MagicMock(platform="darwin"))
     monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
+        cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
     )
     calls: list = []
 
@@ -100,7 +106,7 @@ async def test_gateway_service_active_darwin_live_agent(monkeypatch):
         return 0, "  pid = 4242\n", ""
 
     monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    assert await mod._gateway_service_active() is True
+    assert await cutover_mod._gateway_service_active() is True
     assert calls and calls[0][:2] == ["launchctl", "print"]
 
 
@@ -112,16 +118,16 @@ async def test_gateway_service_active_darwin_loaded_without_pid(monkeypatch):
     ``systemctl is-active``; a zero exit from ``launchctl print`` alone is not
     enough.
     """
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_ACTIVE", None)
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="darwin"))
+    monkeypatch.setattr(cutover_mod, "_GATEWAY_SERVICE_ACTIVE", None)
+    monkeypatch.setattr(cutover_mod, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
+    monkeypatch.setattr(cutover_mod, "sys", MagicMock(platform="darwin"))
     monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
+        cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
     )
     monkeypatch.setattr(
         runtime_mod, "_run_cmd", AsyncMock(return_value=(0, "  state = waiting\n", ""))
     )
-    assert await mod._gateway_service_active() is False
+    assert await cutover_mod._gateway_service_active() is False
 
 
 # ---- trusted global credential helper re-injection ----
@@ -286,7 +292,7 @@ async def test_sync_stages_dist_on_a_stock_checkout(monkeypatch):
     src/kiro_crew/static/dist; without this step Pull+Build reports success and
     the gateway keeps serving the previous bundle.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     argvs = await _sync_step_argvs(monkeypatch)
     stage_at = [i for i, a in enumerate(argvs) if _is_stage_step(a)]
     assert stage_at, f"no staging step in {argvs}"
@@ -319,7 +325,7 @@ async def test_sync_never_stages_dist_on_an_edition_checkout(monkeypatch):
     replace the edition dashboard with upstream's; leaving the shipped bundle in
     place is what frontend's own edition guards already do.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: True)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: True)
     argvs = await _sync_step_argvs(monkeypatch)
     assert not any(_is_stage_step(a) for a in argvs)
     # The BUILD is skipped too. The build publishes into website/dist, so on a
@@ -341,8 +347,9 @@ async def test_sync_build_steps_never_see_credential_helpers(monkeypatch):
     base, helpers = _fake_helpers()
     monkeypatch.setattr(runtime_mod, "_GIT_TRUSTED_HELPERS", helpers)
     captured: list[tuple[list, dict]] = []
+    _pass_hook_scan_through(monkeypatch)
 
-    def fake_sandbox(argv, mode, *, env=None, **kw):
+    async def fake_sandbox(argv, *, mode, env=None, **kw):
         captured.append((list(argv), dict(env or {})))
         return list(argv), dict(env or {}), None
 
@@ -350,7 +357,7 @@ async def test_sync_build_steps_never_see_credential_helpers(monkeypatch):
         patch.object(repository_mod, "_git", new_callable=AsyncMock, return_value=mod.BASE_BRANCH),
         patch.object(worktree_ops_mod, "_venv_python", return_value=Path("/fake/.venv/bin/python")),
         patch.object(runtime_mod, "_trusted_bin", side_effect=lambda n: f"/usr/bin/{n}"),
-        patch.object(worktree_ops_mod, "sandboxed_spawn_argv", fake_sandbox),
+        patch.object(worktree_ops_mod, "sandboxed_argv_async", fake_sandbox),
         patch.object(
             runtime_mod, "_start_run", new_callable=AsyncMock, return_value="rid-cred-test"
         ),
@@ -492,18 +499,48 @@ def test_trusted_bin_refuses_target_under_home(monkeypatch, tmp_path):
 async def test_run_cmd_pins_trusted_path(monkeypatch):
     """_run_cmd rewrites bare names to trusted absolute paths and pins PATH."""
     captured: dict = {}
+    _pass_hook_scan_through(monkeypatch)
 
-    def fake_sandbox(argv, mode, *, env=None, **kw):
+    async def fake_sandbox(argv, *, mode, env=None):
         captured["argv"] = list(argv)
         captured["env"] = dict(env or {})
         return ["/bin/false"], dict(env or {}), None
 
-    monkeypatch.setattr(runtime_mod, "sandboxed_spawn_argv", fake_sandbox)
+    monkeypatch.setattr(runtime_mod, "sandboxed_argv_async", fake_sandbox)
     mod._TRUSTED_BIN_CACHE.clear()
     await mod._run_cmd(["git", "--version"], timeout=5)
     assert captured["argv"][0].startswith(("/usr/", "/bin"))
     assert captured["env"]["PATH"] == mod._TRUSTED_PATH
     mod._TRUSTED_BIN_CACHE.clear()
+
+
+@pytest.mark.asyncio
+async def test_the_hook_scan_runs_the_git_the_call_runs(monkeypatch, tmp_path):
+    """``KIROCREW_DEVFLEET_BIN_GIT`` may name a git outside the trusted dirs. The hook
+    name scan lists names with that same git, ``cmd[0]``, never one found by name: on a
+    host whose only git is the override, a scan that could not start its git would read
+    as "no hooks" and the real call would run with the repository's hooks on."""
+    override = tmp_path / "opt" / "git"
+    override.parent.mkdir()
+    override.write_text("#!/bin/sh\nexit 0\n")
+    override.chmod(0o755)
+    monkeypatch.setenv(runtime_mod._bin_override_var("git"), str(override))
+    monkeypatch.setattr(runtime_mod, "_TRUSTED_BIN_CACHE", {})
+    seen: dict = {}
+
+    def fake_scan(target, *, mode, env=None, git=None):
+        seen["scan_git"] = git
+        return []
+
+    async def fake_sandbox(argv, *, mode, env=None):
+        seen["call_git"] = argv[0]
+        raise RuntimeError("stop before spawning")
+
+    monkeypatch.setattr(runtime_mod, "git_hook_disable_args", fake_scan)
+    monkeypatch.setattr(runtime_mod, "sandboxed_argv_async", fake_sandbox)
+    rc, _out, err = await mod._run_cmd(["git", "status"], cwd=str(tmp_path))
+    assert rc == -1 and "sandbox unavailable" in err
+    assert seen == {"scan_git": str(override), "call_git": str(override)}
 
 
 @pytest.mark.asyncio
@@ -645,18 +682,18 @@ async def test_hmac_no_secret_always_denies(monkeypatch):
     events: list = []
 
     class FakeSel:
-        def log_tool_invocation(self, **kw):
-            events.append(kw)
+        def record(self, operation, outcome, **kw):
+            events.append({"operation": operation, "outcome": outcome, **kw})
 
     monkeypatch.setattr(http_api_mod, "_load_app_secret", lambda: "")
-    monkeypatch.setattr(runtime_mod, "_sel", lambda: FakeSel())
+    monkeypatch.setattr(runtime_mod, "_audit", lambda: FakeSel())
     monkeypatch.setenv("KIROCREW_DEVFLEET_INSECURE", "1")
     app = mod.create_app()
     async with TestClient(TestServer(app)) as client:
         resp = await client.get("/api/fleet")
         assert resp.status == 401
     denials = [e for e in events if e.get("outcome") == "denied"]
-    assert denials and denials[0]["tool_name"] == "dev-fleet:proxy-hmac"
+    assert denials and denials[0]["operation"] == "dev-fleet:proxy-hmac"
 
 
 @pytest.mark.asyncio
@@ -665,11 +702,11 @@ async def test_hmac_invalid_signature_denial_is_audited(monkeypatch):
     events: list = []
 
     class FakeSel:
-        def log_tool_invocation(self, **kw):
-            events.append(kw)
+        def record(self, operation, outcome, **kw):
+            events.append({"operation": operation, "outcome": outcome, **kw})
 
     monkeypatch.setattr(http_api_mod, "_load_app_secret", lambda: "sekrit")
-    monkeypatch.setattr(runtime_mod, "_sel", lambda: FakeSel())
+    monkeypatch.setattr(runtime_mod, "_audit", lambda: FakeSel())
     app = mod.create_app()
     async with TestClient(TestServer(app)) as client:
         r1 = await client.get("/api/fleet")  # missing header
@@ -849,12 +886,13 @@ async def test_sync_pip_uses_target_repo_venv(monkeypatch, tmp_path):
     monkeypatch.setattr(repository_mod, "_upstream_remote", fake_remote, raising=False)
     monkeypatch.setattr(runtime_mod, "_trusted_bin", lambda n: f"/usr/bin/{n}")
     captured: dict = {}
+    _pass_hook_scan_through(monkeypatch)
 
-    def fake_sandboxed(argv, mode, env=None):
+    async def fake_sandboxed(argv, *, mode, env=None):
         captured.setdefault("argvs", []).append(list(argv))
         return list(argv), dict(env or {}), None
 
-    monkeypatch.setattr(worktree_ops_mod, "sandboxed_spawn_argv", fake_sandboxed)
+    monkeypatch.setattr(worktree_ops_mod, "sandboxed_argv_async", fake_sandboxed)
 
     async def fake_run_cmd(cmd, **kw):
         return 0, "main", ""
@@ -902,7 +940,7 @@ def test_gateway_unit_resolves_pod_instance(monkeypatch, tmp_path):
 
     if hasattr(cfg_loader, "_config_dir_cache"):
         monkeypatch.setattr(cfg_loader, "_config_dir_cache", None, raising=False)
-    assert mod._gateway_unit_name() == "kirocrew-pod@kirocrew-wt-feature.service"
+    assert live_service_mod._gateway_unit_name() == "kirocrew-pod@kirocrew-wt-feature.service"
 
 
 def test_gateway_unit_resolves_live_outside_pods(monkeypatch, tmp_path):
@@ -910,7 +948,7 @@ def test_gateway_unit_resolves_live_outside_pods(monkeypatch, tmp_path):
     home.mkdir(parents=True)
     monkeypatch.setenv("KIROCREW_HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    assert mod._gateway_unit_name() == "kirocrew.service"
+    assert live_service_mod._gateway_unit_name() == "kirocrew.service"
 
 
 def test_gateway_unit_finds_the_live_unit_file_the_host_has(monkeypatch, tmp_path):
@@ -918,11 +956,14 @@ def test_gateway_unit_finds_the_live_unit_file_the_host_has(monkeypatch, tmp_pat
     the make-live drop-in beside it; ``kirocrew.service`` wins when both files exist."""
     unit_dir = _unit_dir_host(monkeypatch, tmp_path)
     (unit_dir / "kirocrew-gateway.service").write_text("[Service]\n")
-    assert mod._gateway_unit_name() == "kirocrew-gateway.service"
-    assert mod._dropin_path() == unit_dir / "kirocrew-gateway.service.d" / "make-live.conf"
+    assert live_service_mod._gateway_unit_name() == "kirocrew-gateway.service"
+    assert (
+        live_service_mod._dropin_path()
+        == unit_dir / "kirocrew-gateway.service.d" / "make-live.conf"
+    )
     (unit_dir / "kirocrew.service").write_text("[Service]\n")
     # No probe has named a running unit yet, so the first name answers.
-    assert mod._gateway_unit_name() == "kirocrew.service"
+    assert live_service_mod._gateway_unit_name() == "kirocrew.service"
 
 
 def _unit_dir_host(monkeypatch, tmp_path: Path) -> Path:
@@ -979,8 +1020,11 @@ async def test_gateway_unit_is_the_running_one_when_both_unit_files_exist(monkey
     assert await live_service_mod._live_user_unit_status() == "ok"
     assert ["systemctl", "--user", "cat", "kirocrew-gateway.service"] in seen
     assert ["systemctl", "--user", "is-active", "kirocrew-gateway.service"] in seen
-    assert mod._gateway_unit_name() == "kirocrew-gateway.service"
-    assert mod._dropin_path() == unit_dir / "kirocrew-gateway.service.d" / "make-live.conf"
+    assert live_service_mod._gateway_unit_name() == "kirocrew-gateway.service"
+    assert (
+        live_service_mod._dropin_path()
+        == unit_dir / "kirocrew-gateway.service.d" / "make-live.conf"
+    )
     seen.clear()
     ok, _reason = await live_service_mod._gateway_backend().restart_detached()
     assert ok
@@ -1001,7 +1045,7 @@ async def test_a_relaunching_unit_file_does_not_hide_the_running_unit(monkeypatc
 
     assert await live_service_mod._live_user_unit_status() == "ok"
     assert ["systemctl", "--user", "is-active", "kirocrew-gateway.service"] in seen
-    assert mod._gateway_unit_name() == "kirocrew-gateway.service"
+    assert live_service_mod._gateway_unit_name() == "kirocrew-gateway.service"
 
 
 @pytest.mark.asyncio
@@ -1033,8 +1077,11 @@ async def test_the_unit_that_holds_the_gateway_answers_in_any_state(
 
     assert await live_service_mod._settle_live_gateway_unit() == "kirocrew-gateway.service"
     assert not [cmd for cmd in seen if cmd[:3] == ["systemctl", "--user", "is-active"]]
-    assert mod._gateway_unit_name() == "kirocrew-gateway.service"
-    assert mod._dropin_path() == unit_dir / "kirocrew-gateway.service.d" / "make-live.conf"
+    assert live_service_mod._gateway_unit_name() == "kirocrew-gateway.service"
+    assert (
+        live_service_mod._dropin_path()
+        == unit_dir / "kirocrew-gateway.service.d" / "make-live.conf"
+    )
 
 
 @pytest.mark.asyncio
@@ -1148,7 +1195,7 @@ async def test_both_stopped_unit_files_give_the_first_name(monkeypatch, tmp_path
 
     assert await live_service_mod._live_user_unit_status() == "user_unit_inactive"
     assert ["systemctl", "--user", "cat", "kirocrew.service"] in seen
-    assert mod._gateway_unit_name() == "kirocrew.service"
+    assert live_service_mod._gateway_unit_name() == "kirocrew.service"
 
 
 @pytest.mark.asyncio

@@ -53,6 +53,8 @@ _SENSITIVE_HOME_DIRS: list[str] = [
     ".ssh",
     ".gnupg",
     ".gpg",
+    # GnuPG for Windows' default home, ``%APPDATA%\gnupg``.
+    "AppData/Roaming/gnupg",
     ".config/gcloud",
     ".azure",
     ".docker/config.json",
@@ -146,10 +148,10 @@ _SENSITIVE_HOME_DIRS: list[str] = [
 #   denied_commands.json          denied-command opt-out ceiling — if an
 #                                 auto-approved/YOLO agent shell could WRITE it,
 #                                 it could set ``disable_all=true`` and defeat
-#                                 the whole deny gate after a restart, so it must
-#                                 be neither readable nor writable via any shell
-#                                 form (operator edits it out-of-band via the
-#                                 dashboard ``/api/security/…`` endpoints)
+#                                 the whole deny gate after a restart, so the
+#                                 file tools refuse it and the OS sandbox mounts
+#                                 it read-only for a shell it confines (operator
+#                                 edits it via the dashboard ``/api/security/…``)
 #   oauth_endpoints.json          operator OAuth consent-endpoint extension —
 #                                 each entry widens the banner-only OAuth
 #                                 entropy carve-out, so a writable file would
@@ -396,6 +398,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     # (``computer_use.check_record``). As ``browser-harness``: READONLY in-sandbox and fenced from
     # file tools, so nothing sandboxed can swap the driver or a record, or record a check as passed.
     "computer-use",
+    # The private desktop's cookie copy, bus sockets and app home; sandbox-masked too.
+    "computer-use-desktop",
     # The Harness daemon's runtime directory: its IPC socket (the Windows port file
     # carries the IPC token), pid file and log (``browser_harness.supervisor``).
     # Whoever can open the socket drives the user's Chrome, so only the gateway may.
@@ -727,6 +731,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     # directly.
     "update-staging",
     "import-staging",
+    # The in-app update's pending approval nonce (``update_stepup``), masked the same way.
+    "update-approval",
     # Mediated-secret owner-signed egress policy: writable, it would let an agent try
     # to authorize its own origin. Only the gateway and owner CLI open it, directly.
     "secret-request-policy",
@@ -1294,19 +1300,19 @@ _WRITE_PROTECTED_HOME_PATHS += [
 
 
 _WRITE_PROTECTED_HOME_PATHS += [
-    # The app-sources checkout root — the persistent tree every installed app
-    # EXECUTES from (``apps.registry.app_source_dir``). This is a whole DIRECTORY
-    # rather than a leaf, which the shared matcher already supports: it compares a
-    # resolved path against the entry and its ``entry + os.sep`` prefix, so every
-    # file under every checkout is covered without enumerating them.
+    # The app-sources checkout root (``apps.registry.app_source_dir``): the registry
+    # checkout an install or update clones, builds and copies from. The gateway runs
+    # a gateway-managed app from its copy under ``apps/<name>/``, which this entry
+    # does not cover (security.md, "App-sources checkouts"); a self-managed entry
+    # (``resources: "app"``) is not copied, and its ``openCommand`` may start code
+    # from its checkout. A whole DIRECTORY rather than a leaf, which the shared
+    # matcher already supports: it compares a resolved path against the entry and its
+    # ``entry + os.sep`` prefix, so every file under every checkout is covered.
     #
-    # It is the strongest instance of the write-protection class, because the
-    # protected file IS the executed code rather than an input to a decision about
-    # it: an agent session with ordinary file-write tools could edit an installed
-    # app's source, and that source then runs with the app's privileges on the
-    # app's next launch. Nothing downstream neutralizes it — unlike ``config.json``,
-    # whose inflated values the loader clamps at load time, a modified checkout is
-    # simply run. Provenance does not catch it either: ``install_from_registry``
+    # A write here changes code that runs: what an install or update builds and
+    # copies, or what such an ``openCommand`` starts. Nothing downstream neutralizes
+    # it: unlike ``config.json``, whose inflated values the loader clamps at load time,
+    # a modified checkout is simply used. Provenance does not catch it: ``install_from_registry``
     # records ``_resolved_clone_commit`` (the tree's real ``HEAD``), and an agent
     # write dirties the worktree without moving ``HEAD``, so a modified tree still
     # reports the pinned SHA.

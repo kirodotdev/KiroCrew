@@ -14,18 +14,20 @@ import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import gateway_cutover_facade as cutover_mod
 import pytest
-from dev_fleet_app_helpers import _cutover_targets_the_fleet  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
 from dev_fleet_app_helpers import (
     _POSIX_ONLY,
-    _mk_make_live_wt,
+    _pass_hook_scan_through,
     _reap_cleanup_paths,
-    _stub_make_live,
 )
+from dev_fleet_cutover_helpers import _cutover_targets_the_fleet  # noqa: F401 - fixture
+from dev_fleet_cutover_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
+from dev_fleet_cutover_helpers import _mk_make_live_wt, _stub_make_live
+from dev_fleet_host_fixtures import backend_pointer_fixture  # noqa: F401 - fixture
 
 import kiro_crew.apps.builtins.dev_fleet.server as mod
 from kiro_crew import platform_compat
@@ -34,6 +36,10 @@ from kiro_crew.apps.builtins.dev_fleet import live as live_mod
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
+
+# Removal and the fleet payload run in the backend: their pointer reads go to Kiro
+# Crew's route, which names nothing live or staged unless a test says so.
+pytestmark = pytest.mark.usefixtures("backend_pointer")
 
 # Task: restart identity handshake + sync step labels
 
@@ -84,7 +90,8 @@ async def test_run_endpoint_exposes_step_label():
 
 @pytest.mark.asyncio
 async def test_gateway_start_id_reads_monotonic():
-    """_gateway_start_id reads the unit's ExecMainStartTimestampMonotonic."""
+    """Kiro Crew's ``_gateway_start_id`` reads the unit's ExecMainStartTimestampMonotonic,
+    through Dev Fleet's ``runtime._run_cmd`` while the copy ships."""
 
     async def fake_run_cmd(cmd, **kw):
         assert "show" in cmd and "--value" in cmd
@@ -93,45 +100,45 @@ async def test_gateway_start_id_reads_monotonic():
 
     with (
         patch.object(runtime_mod, "_run_cmd", side_effect=fake_run_cmd),
-        patch.object(live_mod, "sys", MagicMock(platform="linux")),
+        patch.object(cutover_mod, "sys", MagicMock(platform="linux")),
         patch.object(
-            live_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
+            cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
         ),
     ):
-        assert await mod._gateway_start_id() == "123456789"
+        assert await cutover_mod._gateway_start_id() == "123456789"
 
 
 @pytest.mark.asyncio
 async def test_gateway_start_id_none_on_non_linux():
     """Non-Linux / no systemctl degrades to None (no hang in 'restarting')."""
     with (
-        patch.object(live_mod, "sys", MagicMock(platform="darwin")),
-        patch.object(live_mod, "shutil", MagicMock(which=MagicMock(return_value=None))),
+        patch.object(cutover_mod, "sys", MagicMock(platform="darwin")),
+        patch.object(cutover_mod, "shutil", MagicMock(which=MagicMock(return_value=None))),
     ):
-        assert await mod._gateway_start_id() is None
+        assert await cutover_mod._gateway_start_id() is None
 
 
 @pytest.mark.asyncio
 async def test_gateway_start_id_none_on_zero_empty_or_error():
     """A '0'/empty stamp or a failed probe all normalise to None."""
     with (
-        patch.object(live_mod, "sys", MagicMock(platform="linux")),
+        patch.object(cutover_mod, "sys", MagicMock(platform="linux")),
         patch.object(
-            live_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
+            cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
         ),
     ):
         with patch.object(
             runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "0\n", "")
         ):
-            assert await mod._gateway_start_id() is None
+            assert await cutover_mod._gateway_start_id() is None
         with patch.object(
             runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "\n", "")
         ):
-            assert await mod._gateway_start_id() is None
+            assert await cutover_mod._gateway_start_id() is None
         with patch.object(
             runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(1, "", "err")
         ):
-            assert await mod._gateway_start_id() is None
+            assert await cutover_mod._gateway_start_id() is None
 
 
 @pytest.mark.asyncio
@@ -160,7 +167,8 @@ async def test_api_health_start_id_none_safe():
 @_POSIX_ONLY
 async def test_make_live_returns_start_id(monkeypatch, tmp_path):
     """A real cutover captures + returns the pre-restart start identity so the
-    dashboard reuses the same restart handshake."""
+    dashboard reuses the same restart handshake. The cutover is Kiro Crew's; its
+    spawns go through Dev Fleet's ``runtime._run_cmd`` while the copy ships."""
     wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
     ptr_dir = tmp_path / "ptr"
     _stub_make_live(monkeypatch, wt, pointer_dir=ptr_dir)
@@ -173,7 +181,7 @@ async def test_make_live_returns_start_id(monkeypatch, tmp_path):
         return (0, "", "")
 
     monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    res = await live_mod.make_live(str(wt), dry_run=False)
+    res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is True and res.get("cutover") is True
     assert res["start_id"] == "777111"
     # The identity probe must precede the detached restart.
@@ -543,12 +551,13 @@ async def test_sync_builds_and_stages_under_one_lock_holder(monkeypatch, tmp_pat
     monkeypatch.setattr(repository_mod, "_upstream_remote", fake_remote, raising=False)
     monkeypatch.setattr(runtime_mod, "_trusted_bin", lambda n: f"/usr/bin/{n}")
     argvs: list[list[str]] = []
+    _pass_hook_scan_through(monkeypatch)
 
-    def fake_sandboxed(argv, mode, env=None):
+    async def fake_sandboxed(argv, *, mode, env=None):
         argvs.append(list(argv))
         return list(argv), dict(env or {}), None
 
-    monkeypatch.setattr(worktree_ops_mod, "sandboxed_spawn_argv", fake_sandboxed)
+    monkeypatch.setattr(worktree_ops_mod, "sandboxed_argv_async", fake_sandboxed)
 
     async def fake_run_cmd(cmd, **kw):
         return 0, "main", ""
@@ -580,17 +589,24 @@ async def test_sync_builds_and_stages_under_one_lock_holder(monkeypatch, tmp_pat
     # step's very existence contingent on the pulled revision already carrying
     # build_and_stage, turning an older target into an ImportError that fails the
     # whole Pull+Build. The repo to build is passed as an argument instead.
-    assert argvs[stage_i][0] == sys.executable
-    assert str(repo) in argvs[stage_i], "the target repo must be passed explicitly"
-    # The build+stage child reads its args positionally: sys.argv[1]=repo,
-    # sys.argv[2]=npm, sys.argv[3]=git. Both binaries are the trusted _trusted_bin
-    # paths (stubbed here to /usr/bin/<name>), passed through explicitly rather
-    # than re-resolved in the child. The git path is a later addition (the
-    # read-only build-source fingerprint), so npm is now the
+    stage = argvs[stage_i]
+    assert stage[0] == sys.executable
+    # The SDK's build argv runs that interpreter with -P, so the working directory
+    # never shadows the kiro_crew the child imports.
+    program_at = stage.index("-c") + 1
+    assert "-P" in stage[:program_at]
+    assert "build_and_stage" in stage[program_at]
+    # The build+stage child reads its args positionally after the program:
+    # sys.argv[1]=repo, sys.argv[2]=npm, sys.argv[3]=git. Both binaries are the
+    # trusted _trusted_bin paths (stubbed here to /usr/bin/<name>), passed through
+    # explicitly rather than re-resolved in the child. The git path is a later
+    # addition (the read-only build-source fingerprint), so npm is now the
     # second-to-last arg and git the last -- assert each trusted path reaches the
     # spawn at the position its child consumes, not merely that one is last.
-    assert argvs[stage_i][4].endswith("npm"), "the trusted npm path is passed through (argv[2])"
-    assert argvs[stage_i][5].endswith("git"), "the trusted git path is passed through (argv[3])"
+    assert stage[program_at + 1] == str(repo), "the target repo must be passed explicitly"
+    assert stage[program_at + 2].endswith("npm"), "the trusted npm path is passed through (argv[2])"
+    assert stage[program_at + 3].endswith("git"), "the trusted git path is passed through (argv[3])"
+    assert len(stage) == program_at + 4
     assert not any(
         a[1:] == ["run", "build", "--prefix", "website"] for a in argvs
     ), "a separate unlocked npm build step would reintroduce the race"
@@ -671,7 +687,7 @@ def test_live_program_missing_reason_names_the_non_destructive_repairs():
     Naming it as THE repair would contradict the reason this reconcile exists, so
     the guidance points at the two routes that leave the agent definition alone.
     """
-    reason = mod._make_live_status_error("live_program_missing")
+    reason = cutover_mod._make_live_status_error("live_program_missing")
 
     assert "Make live" in reason
     assert "source checkout" in reason

@@ -8,6 +8,7 @@ attributes the server pipe factory depends on, so a CPython rename fails in CI.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import os
 import shutil
@@ -917,6 +918,46 @@ def test_probe_live_reports_an_unknown_error_as_dead(
         transport, "_winapi", type("W", (), {"WaitNamedPipe": staticmethod(_other)})
     )
     assert transport.probe_live("C:/state/gateway.sock") is False
+
+
+def test_every_server_pipe_instance_is_created_for_local_clients_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first and every later instance refuse remote clients.
+
+    The gateway's only client opens the local pipe name, and the peer PID the server
+    reads is a kernel-attested local one only for a local client. The pipe mode is
+    recorded at CreateNamedPipeW, so this holds on every OS.
+    """
+    modes: list[int] = []
+
+    def _create(_name: str, _open_mode: Any, pipe_mode: Any, *_rest: Any) -> int:
+        modes.append(pipe_mode.value)
+        return 1234
+
+    kernel32 = type("K", (), {"CreateNamedPipeW": staticmethod(_create)})()
+    monkeypatch.setattr(
+        transport,
+        "_ct",
+        type("C", (), {"WinDLL": staticmethod(lambda *_a, **_k: kernel32)}),
+    )
+    monkeypatch.setattr(
+        transport,
+        "_owner_only_security_attributes",
+        lambda: contextlib.nullcontext(transport._SecurityAttributes()),
+    )
+    monkeypatch.setattr(transport, "_windows_utils", type("U", (), {"BUFSIZE": 8192}))
+    monkeypatch.setattr(
+        transport,
+        "_winapi",
+        type("W", (), {"SetNamedPipeHandleState": staticmethod(lambda *_a: None)}),
+    )
+
+    for first in (True, False):
+        assert transport._create_server_pipe("pipe-name", first=first) == 1234
+
+    # PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS
+    assert modes == [0x4 | 0x2 | 0x0 | 0x8] * 2
 
 
 # POSIX probe reachable from Windows

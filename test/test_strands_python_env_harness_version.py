@@ -119,3 +119,57 @@ def test_the_backend_card_probe_reads_the_pinned_release_as_ready(tmp_path, monk
     _venv_with_harness(tmp_path, PINNED)
     monkeypatch.setattr(strands_mod, "strands_project_dir", lambda: str(tmp_path))
     assert acp_driver.strands_python_env_missing() == ("", "")
+
+
+def _lock_pin(name: str) -> str:
+    """The release ``test/real_adapters/strands-requirements.in`` locks *name* to."""
+    lock = Path(__file__).parent / "real_adapters" / "strands-requirements.in"
+    lines = lock.read_text(encoding="utf-8").splitlines()
+    return next(line.partition("==")[2] for line in lines if line.startswith(f"{name}=="))
+
+
+def test_the_install_command_pins_strands_agents_to_the_lane_lock(tmp_path) -> None:
+    """strands-harness takes any strands-agents 1.x; the user gets the one CI runs."""
+    command = strands_mod._pip_install_command(strands_mod.strands_python(str(tmp_path)))
+    assert f'"strands-agents=={_lock_pin("strands-agents")}"' in command
+    assert _lock_pin("strands-harness") == PINNED
+
+
+@pytest.mark.parametrize(
+    ("cfg", "too_old"),
+    [
+        ("home = /usr/bin\nversion = 3.9.6\n", True),
+        ("home = /usr/bin\nversion_info = 3.9.18.final.0\n", True),
+        ("home = /usr/bin\nversion = 3.10.0\n", False),
+        ("home = /usr/bin\n", False),
+    ],
+    ids=["3.9", "3.9-version-info", "3.10", "no-version"],
+)
+def test_an_environment_below_python_3_10_is_named_for_recreating(tmp_path, cfg, too_old) -> None:
+    """pip refuses strands-harness below 3.10, so the pip command alone never fixes it."""
+    python = Path(strands_mod.strands_python(str(tmp_path)))
+    python.parent.mkdir(parents=True)
+    python.write_text("", encoding="utf-8")
+    (tmp_path / ".venv" / "pyvenv.cfg").write_text(cfg, encoding="utf-8")
+    issue = strands_mod.strands_python_env_issue(str(tmp_path))
+    venv = tmp_path / ".venv"
+    if too_old:
+        assert issue.startswith(f"the Python environment at {venv} is Python 3.9; ")
+        assert f"Delete {venv} and create it again with Python 3.10 or newer" in issue
+    else:
+        assert issue == _install_issue(tmp_path)
+
+
+def test_the_backend_card_probe_names_an_environment_below_python_3_10(
+    tmp_path, monkeypatch
+) -> None:
+    """The install row says to recreate it: the setup command alone keeps the old one."""
+    python = Path(strands_mod.strands_python(str(tmp_path)))
+    python.parent.mkdir(parents=True)
+    python.write_text("", encoding="utf-8")
+    (tmp_path / ".venv" / "pyvenv.cfg").write_text("version = 3.9.6\n", encoding="utf-8")
+    monkeypatch.setattr(strands_mod, "strands_project_dir", lambda: str(tmp_path))
+    component, command = acp_driver.strands_python_env_missing()
+    assert component.startswith("Strands Python environment (Python 3.9 at ")
+    assert "delete it and create it again with Python 3.10 or newer" in component
+    assert command == strands_mod.strands_python_setup_command(str(tmp_path))

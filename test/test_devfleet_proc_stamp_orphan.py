@@ -98,15 +98,14 @@ async def test_proc_spawned_during_shutdown_is_not_orphaned():
             side_effect=blocking_create_subprocess,
         ),
         patch.object(runtime, "_kill_tree", side_effect=fake_kill_tree),
-        patch.object(runtime, "platform_compat") as pc,
+        patch.object(runtime, "platform_compat"),
+        patch.object(runtime, "IS_POSIX", True),
+        patch.object(runtime, "IS_WINDOWS", False),
+        patch.object(runtime, "kill_and_reap", AsyncMock()),
         patch.object(worktree_ops, "_refresher_task", None),
         patch.object(worktree_ops, "_warm_task", None),
         patch.object(worktree_ops, "_reaper_task", None),
     ):
-        pc.IS_POSIX = True
-        pc.IS_WINDOWS = False
-        pc.kill_and_reap = AsyncMock()
-
         # 1. Start the run. It registers (task, None) and the worker begins;
         #    the worker parks inside blocking_create_subprocess (child spawned,
         #    proc not yet stamped).
@@ -171,15 +170,14 @@ async def test_repeat_cancellation_during_drain_still_reaps():
             side_effect=blocking_create_subprocess,
         ),
         patch.object(runtime, "_kill_tree", side_effect=fake_kill_tree),
-        patch.object(runtime, "platform_compat") as pc,
+        patch.object(runtime, "platform_compat"),
+        patch.object(runtime, "IS_POSIX", True),
+        patch.object(runtime, "IS_WINDOWS", False),
+        patch.object(runtime, "kill_and_reap", AsyncMock()),
         patch.object(worktree_ops, "_refresher_task", None),
         patch.object(worktree_ops, "_warm_task", None),
         patch.object(worktree_ops, "_reaper_task", None),
     ):
-        pc.IS_POSIX = True
-        pc.IS_WINDOWS = False
-        pc.kill_and_reap = AsyncMock()
-
         rid = await runtime._start_run("build", ["/bin/echo", "hi"], cwd=None, env={})
         await spawn_entered.wait()
         worker_task = runtime._ACTIVE_RUNS[rid][0]

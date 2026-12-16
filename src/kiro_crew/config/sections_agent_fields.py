@@ -204,7 +204,29 @@ def normalize_agent_model(model: object) -> str:
 # ``subagent_light`` is the tier a spawn marked ``light`` takes while
 # ``agent.subagent_light_tier`` is on. ``optimizer`` is what Optimize prompt runs
 # on; unset, it follows the background role.
-ROLE_MODEL_KEYS: tuple[str, ...] = ("background", "subagent", "subagent_light", "optimizer")
+#
+# The kinds of work a caller may name on a spawn (``spawn_run`` / ``POST /api/spawn``
+# ``task_kind``). Each kind is a sub-agent role of its own, ``subagent_<kind>``, so
+# the owner pins what a kind runs on in the same two maps as every other role, and a
+# spawn that names one takes it the way a ``light`` spawn takes ``subagent_light``.
+# The list is CLOSED for the same reason the roles are: a key no caller can name is a
+# pin that routes nothing while reading as configured. The caller names only a kind;
+# the owner's pin says what that kind runs on, so a spawn cannot reach a model or
+# effort the owner never set.
+TASK_KINDS: tuple[str, ...] = ("coding", "research", "writing", "review")
+ROLE_MODEL_KEYS: tuple[str, ...] = (
+    "background",
+    "subagent",
+    "subagent_light",
+    *(f"subagent_{_kind}" for _kind in TASK_KINDS),
+    "optimizer",
+)
+
+
+def task_kind_role(task_kind: object) -> str:
+    """The role a spawn naming *task_kind* takes (``subagent_<kind>``), or ``""``."""
+    return f"subagent_{task_kind}" if task_kind in TASK_KINDS else ""
+
 
 # The kiro agents that run the "background" role: auto-titles, memory
 # consolidation, heartbeat polls. Named here rather than inline at the one place

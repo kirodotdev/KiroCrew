@@ -132,6 +132,7 @@ from kiro_crew.dashboard import trace_binding
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import START_BACKGROUND_META_KEY  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY as _TURN_ACTOR_META_KEY
+from kiro_crew.dashboard.chat_folders_paths import _share_as_drive  # noqa: F401
 from kiro_crew.dashboard.chat_persistence import save_slot_off_loop  # noqa: F401
 from kiro_crew.dashboard.chat_summary import generate_session_summary
 from kiro_crew.dashboard.chat_title import title_then_refresh
@@ -184,7 +185,10 @@ from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
     _slot_binding,
     _slot_claim,
     _slot_session_start,
+    eager_spawn_is_starting,
+    hold_eager_spawn,
     prewarms_beyond,
+    release_eager_spawn,
     schedule_eager_spawn,
     stop_eager_spawns,
     trim_prefetches_for_pressure,
@@ -254,6 +258,7 @@ from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
     settle_drained_subagent_notices,
     subagents_hold_user_messages,
 )
+from kiro_crew.dashboard.chat_turn.queue_hold import turn_end_starts  # noqa: F401
 from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
     MIRROR_ECHO_OWED_META_KEY,
     _authorize_recipient,
@@ -735,9 +740,9 @@ _name_grant_refusal_off_loop = refusal_for_command_off_loop
 
 
 # Global cap on concurrent speculative spawns. Bounds the process/RSS burst
-# when many slots fire signals at once (bulk restore, slot surfing); a spawn
-# that cannot get a permit simply skips — the first message cold-starts as
-# it does today, so the cap only ever degrades back to current behavior.
+# when many slots fire signals at once (bulk restore, slot surfing); a
+# speculative spawn that cannot get a permit skips and the first message
+# cold-starts. The focus prefetch and FOREGROUND starts wait for a permit.
 _EAGER_SPAWN_MAX_CONCURRENT = 2
 _eager_spawn_sem = asyncio.Semaphore(_EAGER_SPAWN_MAX_CONCURRENT)
 
@@ -748,6 +753,11 @@ _eager_spawn_sem = asyncio.Semaphore(_EAGER_SPAWN_MAX_CONCURRENT)
 # on TTL fire, on eviction, or lazily when an eviction attempt finds the
 # session already claimed/gone.
 _armed_prefetches: "dict[str, object]" = {}
+
+_starting_spawns: "dict[asyncio.Task[Any], str]" = {}
+_superseded_starts: "set[asyncio.Task[Any]]" = set()
+_start_registrations: "dict[asyncio.Task[Any], object]" = {}
+_focus_holders: "dict[asyncio.Task[Any], int]" = {}
 
 # Bumped at every registration (_cap_armed_prefetches). An admission carries
 # the generation current when its SLOT SIGNAL arrived and may only evict
@@ -1077,7 +1087,8 @@ async def _run_chat(
     # an unlink or relink while the turn waits cannot move it off that check.
     _directive_source_channels: tuple[str, ...] = (),
     # Whether the OWNER's own dashboard request dispatched this turn
-    # (`is_owner_dashboard_request`), declared by the dashboard send, regenerate
+    # (`is_host_owner_dashboard_request`; a Shared Crew teammate's is not the
+    # owner's), declared by the dashboard send, regenerate
     # and rewind handlers and by the queue drain. It rides this call rather than
     # the slot, so it ends with the dispatch it belongs to: a dispatch that never
     # starts takes it with it, and one that does not declare starts from False.

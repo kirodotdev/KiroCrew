@@ -14,12 +14,11 @@ from aiohttp import web
 from kiro_crew.apps.builtins.dev_fleet import (
     fleet_state,
     live,
+    pod_cli,
     repository,
     runtime,
-    service_manager,
     worktree_ops,
 )
-from kiro_crew.apps.proxy_auth import raw_request_target
 
 # --- standalone backend config ---
 PORT = int(os.environ.get("PORT", 9100))
@@ -120,7 +119,7 @@ async def api_dev_fleet_pod_logs(request: web.Request) -> web.Response:
         n = int(request.query.get("n", "120"))
     except ValueError:
         n = 120
-    n = max(1, min(n, 1000))
+    n = max(1, min(n, pod_cli.MAX_LOG_LINES))
     return web.json_response(await worktree_ops._pod_logs(name, n))
 
 
@@ -153,7 +152,7 @@ async def api_dev_fleet_disk(request: web.Request) -> web.Response:
 
 
 def _audited(tool_name: str):
-    """Audit every Dev Fleet mutation via SEL, exactly once per request.
+    """Audit every Dev Fleet mutation to the security event log, once per request.
 
     The decision is made at the single response boundary of the handler:
     2xx -> success, 4xx -> denied, 5xx/exception -> failure.  Target
@@ -182,12 +181,9 @@ def _audited(tool_name: str):
             try:
                 resp = await handler(request)
             except Exception as exc:
-                runtime._sel().log_tool_invocation(
-                    session_key="api",
-                    source="api",
-                    tool_name=tool_name,
-                    tool_kind="dev_fleet",
-                    outcome="failure",
+                runtime._audit().record(
+                    tool_name,
+                    "failure",
                     resources=runtime._redact(target),
                     error=type(exc).__name__,
                 )
@@ -211,12 +207,9 @@ def _audited(tool_name: str):
             err = ""
             if outcome != "success":
                 err = runtime._redact(str(payload.get("error", "")))[:200] or f"http_{resp.status}"
-            runtime._sel().log_tool_invocation(
-                session_key="api",
-                source="api",
-                tool_name=tool_name,
-                tool_kind="dev_fleet",
-                outcome=outcome,
+            runtime._audit().record(
+                tool_name,
+                outcome,
                 resources=runtime._redact(target),
                 error=err,
             )
@@ -364,9 +357,10 @@ async def api_dev_fleet_prune_run(request: web.Request) -> web.Response:
         # worktree, or a staged cutover target (removing a staged target
         # would leave live_target.json pointing at a missing checkout,
         # silently abandoning the pending restart).
-        # Per-item _MAKE_LIVE_LOCK is held inside _prune_one for each forced
-        # removal (recheck + _worktree_remove atomically), preventing a
-        # concurrent /make-live from staging between check and deletion.
+        # Per-item _MAKE_LIVE_LOCK and the gateway's removal lease are held
+        # inside _prune_one for each forced removal (recheck + _worktree_remove
+        # atomically), so a cutover cannot stage the path between check and
+        # deletion.
         try:
             live_path = await live._live_worktree_path()
             staged_path = await live._staged_target_resolved()
@@ -461,11 +455,6 @@ async def api_dev_fleet_pod_restart(request: web.Request) -> web.Response:
     return await _pod_name_action(request, worktree_ops._pod_restart)
 
 
-@_audited("dev_fleet_pod_token")
-async def api_dev_fleet_pod_token(request: web.Request) -> web.Response:
-    return await _pod_name_action(request, worktree_ops._pod_token)
-
-
 @_audited("dev_fleet_pod_provision")
 async def api_dev_fleet_pod_provision(request: web.Request) -> web.Response:
     return await _pod_name_action(request, worktree_ops._pod_provision)
@@ -528,12 +517,9 @@ async def hmac_proxy_middleware(request: web.Request, handler) -> web.Response:
         # Every auth decision lands in the tamper-evident SEL trail — an
         # HMAC denial is a permission decision like any handler outcome.
         try:
-            runtime._sel().log_tool_invocation(
-                session_key="api",
-                source="api",
-                tool_name="dev-fleet:proxy-hmac",
-                tool_kind="dev_fleet",
-                outcome="denied",
+            runtime._audit().record(
+                "dev-fleet:proxy-hmac",
+                "denied",
                 resources=f"{request.method} {request.path}",
                 error=reason,
             )
@@ -569,10 +555,11 @@ async def hmac_proxy_middleware(request: web.Request, handler) -> web.Response:
     # Reconstruct the signed message exactly as routes_proxy.py builds it
     body = await request.read() if request.can_read_body else b""
     body_hash = hashlib.sha256(body).hexdigest()
-    # The gateway signs the RAW percent-encoded request-target; recompute over
-    # the same wire bytes, never the decoded path + query_string (which diverge
-    # on percent-encodable characters and would fail closed with 401).
-    msg = f"{ts_str}:{request.method}:{raw_request_target(request)}:{body_hash}"
+    # The gateway signs the RAW percent-encoded request-target, query string included;
+    # recompute over the same wire bytes (``request.raw_path``, the request line's target
+    # verbatim), never the decoded path + query_string (which diverge on
+    # percent-encodable characters and would fail closed with 401).
+    msg = f"{ts_str}:{request.method}:{request.raw_path}:{body_hash}"
 
     expected_sig = _hmac_mod.new(secret.encode(), msg.encode(), hashlib.sha256).hexdigest()
     # Compared as BYTES, never as ``str``: ``hmac.compare_digest`` raises
@@ -621,8 +608,8 @@ async def hmac_proxy_middleware(request: web.Request, handler) -> web.Response:
 async def api_liveness(request: web.Request) -> web.Response:
     # Served at /health (HMAC-exempt): the gateway's own liveness poll, every
     # 15 s for the life of the backend. Answers from this process alone, with
-    # no service-manager read: each such read spawns `systemctl` scopes, and a
-    # slow manager would turn this poll into a steady stream of failed ones.
+    # no read of the gateway's pointer route: a slow answer there would turn
+    # this poll into a steady stream of failed ones.
     return web.json_response({"status": "ok"})
 
 
@@ -630,16 +617,17 @@ async def api_health(request: web.Request) -> web.Response:
     # Served at /api/health (proxied, reached by the browser at
     # /apps/dev-fleet/api/health). ``start_id`` lets the dashboard's restart
     # handshake wait for the NEW gateway process rather than "a 200 came back"
-    # (see _gateway_start_id). Read through the shared, briefly cached reader so
-    # a burst of polls costs one service-manager read.
+    # (see live._gateway_start_id): the gateway's own identity, from the pointer
+    # read the broker caches, so a burst of polls costs at most one route read and
+    # this process starts no service-manager child for it.
     # None-safe: a platform that cannot report identity returns None here and
     # the frontend degrades to reload-on-first-response instead of hanging.
-    return web.json_response({"status": "ok", "start_id": await service_manager.gateway_start_id()})
+    return web.json_response({"status": "ok", "start_id": await live._gateway_start_id()})
 
 
 # NOT here: Make live and Restart. Both reach the live-target pointer or the gateway's
-# own process, which this sandboxed backend must never touch: the page calls the
-# gateway's core routes for them with the dashboard owner's own session.
+# own process, which this sandboxed backend must never touch: the page calls Kiro
+# Crew's own routes for them with the dashboard owner's own session.
 
 
 __all__ = (
@@ -659,7 +647,6 @@ __all__ = (
     "api_dev_fleet_pod_provision",
     "api_dev_fleet_pod_provision_dismiss",
     "api_dev_fleet_pod_restart",
-    "api_dev_fleet_pod_token",
     "api_dev_fleet_pod_up",
     "api_dev_fleet_prune_candidates",
     "api_dev_fleet_prune_run",

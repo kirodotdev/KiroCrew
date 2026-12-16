@@ -15,11 +15,12 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _POSIX_ONLY
+from dev_fleet_app_helpers import _POSIX_ONLY, _pass_hook_scan_through
+from dev_fleet_host_fixtures import backend_pointer_fixture  # noqa: F401 - fixture
+from dev_fleet_pod_cli_helpers import _pod_cli_reads_the_runtime  # noqa: F401 - fixture
 
 import kiro_crew.apps.builtins.dev_fleet.server as mod
 from kiro_crew import platform_compat
@@ -27,7 +28,12 @@ from kiro_crew.apps.builtins.dev_fleet import fleet_state as fleet_state_mod
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
+from kiro_crew.pod import runtime as pinned_rt
 from kiro_crew.testing.wait import async_wait_until, await_until
+
+# Removal and the fleet payload run in the backend: their pointer reads go to Kiro
+# Crew's route, which names nothing live or staged unless a test says so.
+pytestmark = pytest.mark.usefixtures("backend_pointer")
 
 
 # --- SEL audit on mutations (Codex R17) ---
@@ -43,8 +49,10 @@ async def _run_settled(rid: str) -> None:
 
 def _fake_sel_capture(events):
     class _FakeSel:
-        def log_tool_invocation(self, **kw):
-            events.append(kw)
+        def record(self, operation, outcome, *, resources="", error=""):
+            events.append(
+                {"operation": operation, "outcome": outcome, "resources": resources, "error": error}
+            )
 
     return lambda: _FakeSel()
 
@@ -55,7 +63,7 @@ async def test_mutation_denied_emits_sel_event(monkeypatch):
     from kiro_crew.apps.builtins.dev_fleet.server import api_dev_fleet_worktree_remove
 
     events: list = []
-    monkeypatch.setattr(runtime_mod, "_sel", lambda: _fake_sel_capture(events)())
+    monkeypatch.setattr(runtime_mod, "_audit", lambda: _fake_sel_capture(events)())
 
     payload = json.dumps({"name": "nope"}).encode()
 
@@ -81,7 +89,7 @@ async def test_mutation_denied_emits_sel_event(monkeypatch):
     assert len(events) == 1
     ev = events[0]
     assert ev["outcome"] == "denied"
-    assert ev["tool_name"] == "dev_fleet_worktree_remove"
+    assert ev["operation"] == "dev_fleet_worktree_remove"
     assert ev["resources"] == "nope"
 
 
@@ -91,7 +99,7 @@ async def test_mutation_success_emits_sel_event(monkeypatch):
     from kiro_crew.apps.builtins.dev_fleet.server import api_dev_fleet_pod_down
 
     events: list = []
-    monkeypatch.setattr(runtime_mod, "_sel", lambda: _fake_sel_capture(events)())
+    monkeypatch.setattr(runtime_mod, "_audit", lambda: _fake_sel_capture(events)())
 
     payload = json.dumps({"name": "feature-x"}).encode()
 
@@ -123,7 +131,7 @@ async def test_mutation_success_emits_sel_event(monkeypatch):
     assert resp.status == 200
     assert len(events) == 1
     assert events[0]["outcome"] == "success"
-    assert events[0]["tool_name"] == "dev_fleet_pod_down"
+    assert events[0]["operation"] == "dev_fleet_pod_down"
     assert events[0]["resources"] == "feature-x"
 
 
@@ -132,7 +140,7 @@ async def test_worktree_remove_non_string_name_is_400(monkeypatch):
     """A list-valued 'name' must be a 400, not a TypeError->500 (Codex R17 #2)."""
     from kiro_crew.apps.builtins.dev_fleet.server import api_dev_fleet_worktree_remove
 
-    monkeypatch.setattr(runtime_mod, "_sel", lambda: _fake_sel_capture([])())
+    monkeypatch.setattr(runtime_mod, "_audit", lambda: _fake_sel_capture([])())
 
     payload = json.dumps({"name": ["feature"]}).encode()
 
@@ -161,7 +169,7 @@ async def test_mutation_ok_false_audited_as_denied(monkeypatch):
     from kiro_crew.apps.builtins.dev_fleet.server import api_dev_fleet_worktree_remove
 
     events: list = []
-    monkeypatch.setattr(runtime_mod, "_sel", lambda: _fake_sel_capture(events)())
+    monkeypatch.setattr(runtime_mod, "_audit", lambda: _fake_sel_capture(events)())
 
     payload = json.dumps({"name": "feature-x"}).encode()
 
@@ -296,7 +304,7 @@ async def test_pod_guard_allows_matching_or_unpinned(monkeypatch, tmp_path):
         ),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(worktree_ops_mod, "_read_pin_strict", return_value=(False, None)),
-        patch.object(runtime_mod.rt, "active_names", return_value=set()),
+        patch.object(pinned_rt, "active_names", return_value=set()),
     ):
         assert await mod._pod_checkout_guard("kirocrew-wt-feature") is None
 
@@ -651,7 +659,7 @@ async def test_pod_guard_denies_active_unpinned_pod(tmp_path):
         ),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(worktree_ops_mod, "_read_pin_strict", return_value=(False, None)),
-        patch.object(runtime_mod.rt, "active_names", return_value={"kirocrew-wt-feature"}),
+        patch.object(pinned_rt, "active_names", return_value={"kirocrew-wt-feature"}),
     ):
         err = await mod._pod_checkout_guard("kirocrew-wt-feature")
     assert err is not None
@@ -667,7 +675,7 @@ async def test_pod_guard_denies_active_unpinned_pod(tmp_path):
         ),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(worktree_ops_mod, "_read_pin_strict", return_value=(False, None)),
-        patch.object(runtime_mod.rt, "active_names", return_value=set()),
+        patch.object(pinned_rt, "active_names", return_value=set()),
     ):
         assert await mod._pod_checkout_guard("kirocrew-wt-feature") is None
 
@@ -765,11 +773,11 @@ async def test_run_cmd_pins_git_protocols(monkeypatch):
 
     captured = {}
 
-    def fake_sandbox(cmd, mode, *, env=None, **kw):
+    async def fake_sandbox(cmd, *, mode, env=None):
         captured["env"] = env
         raise RuntimeError("stop here")  # short-circuit before spawning
 
-    monkeypatch.setattr(runtime_mod, "sandboxed_spawn_argv", fake_sandbox)
+    monkeypatch.setattr(runtime_mod, "sandboxed_argv_async", fake_sandbox)
     # A fresh trusted-bin cache: `_run_cmd` resolves the bare `git` through it, and an
     # entry another test in this worker left behind would decide the lookup instead.
     monkeypatch.setattr(runtime_mod, "_TRUSTED_BIN_CACHE", {})
@@ -817,11 +825,10 @@ async def test_run_cmd_cancel_with_reaped_child_propagates_cancellation(monkeypa
     async def fake_spawn(*args, **kwargs):
         return FakeProc()
 
-    monkeypatch.setattr(
-        runtime_mod,
-        "sandboxed_spawn_argv",
-        lambda cmd, mode, *, env=None, **kw: (cmd, env, None),
-    )
+    async def fake_prepare(cmd, *, mode, env=None):
+        return cmd, env, None
+
+    monkeypatch.setattr(runtime_mod, "sandboxed_argv_async", fake_prepare)
     monkeypatch.setattr(runtime_mod, "create_subprocess_limited", fake_spawn)
     monkeypatch.setattr(runtime_mod, "_kill_tree", AsyncMock())
     # The shared reap helper also signals the tree; intercept it so the fake
@@ -918,8 +925,9 @@ async def test_sync_fetch_standard_merge_strict(monkeypatch):
     import kiro_crew.apps.builtins.dev_fleet.server as mod
 
     captured: list[tuple[list, str]] = []
+    _pass_hook_scan_through(monkeypatch)
 
-    def fake_sandbox(argv, mode, *, env=None, **kw):
+    async def fake_sandbox(argv, *, mode, env=None, **kw):
         captured.append((list(argv), mode))
         return list(argv), dict(env or {}), None
 
@@ -928,7 +936,7 @@ async def test_sync_fetch_standard_merge_strict(monkeypatch):
         patch.object(worktree_ops_mod, "_venv_python", return_value=Path("/fake/.venv/bin/python")),
         patch.object(runtime_mod, "_trusted_bin", side_effect=lambda n: f"/usr/bin/{n}"),
         patch.object(runtime_mod, "_build_env", return_value={}),
-        patch.object(worktree_ops_mod, "sandboxed_spawn_argv", fake_sandbox),
+        patch.object(worktree_ops_mod, "sandboxed_argv_async", fake_sandbox),
         patch.object(
             runtime_mod, "_start_run", new_callable=AsyncMock, return_value="rid-sync-test"
         ),
@@ -945,6 +953,10 @@ async def test_sync_fetch_standard_merge_strict(monkeypatch):
     for argv, m in captured:
         if "pip" in " ".join(map(str, argv)) or argv[0] == "npm":
             assert m == "strict"
+    # Per step: the network fetch is the only step prepared at "standard".
+    assert [m for _argv, m in captured] == [
+        "standard" if "fetch" in argv else "strict" for argv, _m in captured
+    ]
 
 
 @pytest.mark.asyncio

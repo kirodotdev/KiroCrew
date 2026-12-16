@@ -59,12 +59,14 @@ from kiro_crew.cron_script_grants import (
 )
 from kiro_crew.cron_script_paths import resolve_script_path
 from kiro_crew.cron_script_procs import (
+    _CONFIG_SAVE_REFUSED,
     _abandon_spawn,
     _begin_spawn,
     _drain_after_kill,
     _finish_spawn,
     _kill_proc_group,
     _log_run_timings,
+    _once_more_after_a_config_save,
     _spawn_cancelled,
     _unregister_proc,
 )
@@ -81,7 +83,10 @@ from kiro_crew.sandbox import (
     CRON_SCRIPT_CHILD_ENV,
     SandboxUnavailableError,
     cgroup_scope_argv,
+    launch_refused_pipe,
     popen_limited,
+    published_config_files,
+    refused_by_config_save,
     run_limited,
     wrap_argv,
 )
@@ -193,6 +198,7 @@ def _script_exit_error(returncode: int, tail: str) -> str:
     return f"{head} The end of its error output:\n{kept}\n\n{_SCRIPT_EXIT_NEXT_STEP}"
 
 
+@_once_more_after_a_config_save
 def run_script_sandboxed(
     script_path: str,
     job_id: str,
@@ -461,6 +467,8 @@ def run_script_sandboxed(
     cron_scratch_used = False
     # What a timed-out child printed before it was killed.
     timed_out_output: dict[str, str] = {}
+    # The read end of the launcher's stopped-before-exec pipe (``launch_refused_pipe``).
+    refused_mark: int | None = None
     try:
         try:
             # Tighten the DACL BEFORE writing the secret bytes so the file is
@@ -543,6 +551,7 @@ def run_script_sandboxed(
         # The scratch ROOT is masked for every sandboxed process, so this run's
         # own directory is carved back out as a private read-write window.
         cron_scratch = _allocate_cron_scratch(job_id)
+        seen = published_config_files()
         sandboxed_argv, sandbox_cleanup = wrap_argv(
             argv,
             mode=sandbox_mode,
@@ -637,13 +646,17 @@ def run_script_sandboxed(
                 "error": "Another run of this job is already starting or running",
             }
         spawned_at = time.monotonic()
+        refused_fds: tuple[int, ...] = ()
         try:
+            # Inside the try, so a pipe that cannot be made (EMFILE) releases the claim.
+            refused_mark, refused_fds = launch_refused_pipe(clean_env, sandbox_cleanup)
             proc = popen_limited(
                 sandboxed_argv,
                 stdin=subprocess.PIPE if stdin_payload is not None else None,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=clean_env,
+                pass_fds=refused_fds,
                 start_new_session=True,
                 # Windows ignores start_new_session, so the child would share the
                 # gateway's console group and die on a Ctrl+C typed there. Its own
@@ -664,6 +677,9 @@ def run_script_sandboxed(
             if _abandon_spawn(job_id):
                 return {"status": "cancelled", "error": "Cancelled by user"}
             raise
+        finally:
+            for fd in refused_fds:
+                os.close(fd)
         cron_scratch_used = True
         if _finish_spawn(job_id, proc):
             # The cancel raced the successful spawn, so the child is live and was
@@ -739,12 +755,15 @@ def run_script_sandboxed(
             # past the kept region (see ``_REDACT_STRADDLE_MARGIN``).
             scrubbed = _scrub_grant_values(stderr.rstrip(), resolved_secret_env)
             tail = redact(_safe_tail_redaction_window(scrubbed, _MAX_SCRIPT_STDERR_TAIL))
-            return {
+            failure = {
                 "status": "error",
                 "error": _script_exit_error(proc.returncode, tail),
                 "exit_code": proc.returncode,
                 **output,
             }
+            if refused_by_config_save(stderr, seen, refused_mark):
+                failure[_CONFIG_SAVE_REFUSED] = True
+            return failure
 
         try:
             parsed = json.loads(_envelope_line(stdout, envelope_tag))
@@ -763,6 +782,8 @@ def run_script_sandboxed(
                     if k != "status" and isinstance(v, str):
                         parsed[k] = _scrub_grant_values(v, resolved_secret_env)
             if isinstance(parsed, dict):
+                # A started script cannot ask for the rerun.
+                parsed.pop(_CONFIG_SAVE_REFUSED, None)
                 _log_run_timings(job_id, exited_at - spawned_at, parsed.pop("timings", None))
                 parsed.update(output)
             return parsed
@@ -794,6 +815,8 @@ def run_script_sandboxed(
         # exception the scheduler cannot attribute to this job.
         return {"status": "error", "error": f"{_SANDBOX_UNAVAILABLE_PREFIX}{exc}"}
     finally:
+        if refused_mark is not None:
+            os.close(refused_mark)
         retract_session_token(script_session_token)
         Path(launcher_path).unlink(missing_ok=True)
         Path(secret_path).unlink(missing_ok=True)
@@ -1149,6 +1172,7 @@ def _no_command_shell_message() -> str:
     )
 
 
+@_once_more_after_a_config_save
 def run_command_sandboxed(
     command: str,
     timeout: int = 300,
@@ -1219,6 +1243,8 @@ def run_command_sandboxed(
     # Per-run temp dir, as in run_script_sandboxed.
     cron_scratch: Path | None = None
     cron_scratch_used = False
+    # The read end of the launcher's stopped-before-exec pipe, as in run_script_sandboxed.
+    refused_mark: int | None = None
     try:
         # Inside the claim (see above) AND inside the try: the probe can raise on
         # a host with no OS sandbox backend, and that has to reach the handlers
@@ -1236,6 +1262,7 @@ def run_command_sandboxed(
             return refused
         argv = _command_argv(shell, command)
         cron_scratch = _allocate_cron_scratch(job_id)
+        seen = published_config_files()
         sandboxed_argv, sandbox_cleanup = wrap_argv(
             argv,
             mode="cc",
@@ -1260,6 +1287,7 @@ def run_command_sandboxed(
                 "output": "Cancelled by user",
                 "exit_code": -1,
             }
+        refused_mark, refused_fds = launch_refused_pipe(clean_env, sandbox_cleanup)
         try:
             proc = popen_limited(
                 sandboxed_argv,
@@ -1267,6 +1295,7 @@ def run_command_sandboxed(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=clean_env,
+                pass_fds=refused_fds,
                 start_new_session=True,
                 abort_retry=lambda: _spawn_cancelled(job_id),
                 # Locale decoding, on purpose: an arbitrary command writes in
@@ -1285,6 +1314,9 @@ def run_command_sandboxed(
                     "exit_code": -1,
                 }
             raise
+        finally:
+            for fd in refused_fds:
+                os.close(fd)
         spawn_claimed = False
         cron_scratch_used = True
         if _finish_spawn(job_id, proc):
@@ -1352,13 +1384,16 @@ def run_command_sandboxed(
             if stderr_text:
                 sections.append(f"stderr:\n{stderr_text}")
             # The streams also travel apart, for the failure alert's layout.
-            return {
+            failed = {
                 "status": "error",
                 "output": "\n\n".join(s for s in sections if s),
                 "exit_code": proc.returncode,
                 "stdout": stdout_text,
                 "stderr": stderr_text,
             }
+            if refused_by_config_save(stderr_out, seen, refused_mark):
+                failed[_CONFIG_SAVE_REFUSED] = True
+            return failed
         return {"status": "ok", "output": output, "exit_code": 0}
     except SandboxUnavailableError as exc:
         return {
@@ -1369,6 +1404,8 @@ def run_command_sandboxed(
     except Exception as exc:
         return {"status": "error", "output": f"Error: Command failed: {exc}", "exit_code": -1}
     finally:
+        if refused_mark is not None:
+            os.close(refused_mark)
         if spawn_claimed:
             # Left this function without ever reaching _finish_spawn or
             # _abandon_spawn -- an early return or a raised error. Release the
@@ -1421,8 +1458,10 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _CFN_PHYSICAL_NAME_RE,
         _COULD_CARRY_DATA_OUT,
         _READS_AS_CREDENTIAL,
+        _READS_AS_CREDENTIAL_BESIDE_ITS_NAME,
         _REFUSAL_CODE,
         _RESOURCE_NAME_RE,
+        _RETURNED_KEPT_CHARS,
         Done,
         DoneError,
         Report,
@@ -1433,6 +1472,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _account_resource_apart,
         _changed_by_scan,
         _delivered_text,
+        _keep_returned,
         _redact_deep,
         _redact_pair,
         _refusal_code,
@@ -1504,6 +1544,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     from kiro_crew.cron_script_procs import (  # noqa: F401
         _CANCELLED_PROC_JOBS,
         _KILL_ESCALATION_GRACE_SECS,
+        _P,
         _PROCS_LOCK,
         _RUN_MARKS,
         _RUNNING_PROCS,

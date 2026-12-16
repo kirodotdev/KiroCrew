@@ -20,6 +20,7 @@ import hashlib
 import os
 import stat
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -101,6 +102,28 @@ def _allow_download(monkeypatch) -> None:
 
 def _staging_files(directory: Path) -> list[Path]:
     return sorted(directory.glob("*.part"))
+
+
+def _killed_mid_transfer(artifact: decoder.DecoderArtifact, directory: Path) -> Path:
+    """The staging file a fetch of *artifact* leaves when its process is killed."""
+    before, staged = set(_staging_files(directory)), []
+
+    def _die(url, **_kwargs):
+        staged.extend(set(_staging_files(directory)) - before)
+        raise stt_models.ModelDownloadError("process killed")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(decoder, "stream_pinned_payload", _die)
+        with pytest.raises(stt_models.ModelDownloadError):
+            decoder._download_into(artifact, directory)
+    [path] = staged  # only the in-process cleanup removed it, and a killed process runs none
+    path.write_bytes(b"partial decoder")
+    return path
+
+
+def _age(path: Path, hours: float) -> None:
+    stamp = time.time() - hours * 3600
+    os.utime(path, (stamp, stamp))
 
 
 # ── platform selection ───────────────────────────────────────────────────
@@ -370,6 +393,42 @@ class TestDownloadInto:
 
         assert decoder._fetch_blocking(artifact) == tmp_path / artifact.filename
 
+    def test_a_fetch_first_removes_its_own_artifacts_stale_staging_files(
+        self, monkeypatch, tmp_path
+    ):
+        """The decoder fetch removes what a fetch killed mid-transfer left, the same way."""
+        artifact = _artifact()
+        target = tmp_path / artifact.filename
+        target.write_bytes(b"previous decoder")
+        stale, fresh = (_killed_mid_transfer(artifact, tmp_path) for _ in range(2))
+        others = _killed_mid_transfer(_artifact(filename="ffmpeg-other"), tmp_path)
+        for path, hours in ((stale, 6.02), (others, 6.02), (target, 7), (fresh, 5.98)):
+            _age(path, hours)
+        _serve(monkeypatch, b"tampered bytes")
+
+        with pytest.raises(stt_models.ModelDownloadError):
+            decoder._download_into(artifact, tmp_path)
+
+        assert sorted(tmp_path.iterdir()) == sorted([target, fresh, others])
+        assert target.read_bytes() == b"previous decoder"
+
+    def test_a_running_fetch_keeps_its_file_through_another_fetchs_sweep(
+        self, monkeypatch, tmp_path
+    ):
+        """The age rule is turned off here, so only the running fetch's lock keeps its file."""
+        artifact, meanwhile = _artifact(), []
+        target = tmp_path / artifact.filename
+        monkeypatch.setattr(stt_models, "_STALE_STAGING_SECS", -3600)  # flake-ok: age rule off
+        _serve(monkeypatch, _PAYLOAD)
+
+        def _another_fetch(_done, _total):
+            if not meanwhile:
+                meanwhile.append(decoder._download_into(artifact, tmp_path))
+
+        assert decoder._download_into(artifact, tmp_path, _another_fetch) == target
+        assert meanwhile == [target]
+        assert list(tmp_path.iterdir()) == [target]
+
 
 class TestFailureCode:
     def test_a_refused_payload_is_reported_as_unverified(self):
@@ -409,6 +468,31 @@ class TestFetch:
             "error_code": "",
             "error_detail": "",
         }
+        assert _staging_files(tmp_path) == []
+
+    @pytest.mark.asyncio
+    async def test_a_later_load_removes_what_cut_off_fetches_left(self, monkeypatch, tmp_path):
+        """A fetch removes the retired pins' leftovers, and a load past six hours the rest.
+
+        The releases that pinned the retired names also staged the wheel they unpacked,
+        and a host already on the current pin loads it without another fetch.
+        """
+        artifact = _artifact()
+        _pin(monkeypatch, tmp_path, artifact)
+        for name in decoder.RETIRED_FILENAMES + decoder._RETIRED_WHEEL_FILENAMES:
+            _age(_killed_mid_transfer(_artifact(filename=name), tmp_path), 7)
+        left = _killed_mid_transfer(artifact, tmp_path)
+        _serve(monkeypatch, _PAYLOAD)
+        _allow_download(monkeypatch)
+        store = decoder.DecoderStore()
+        assert await store.ensure() == tmp_path / artifact.filename
+        assert _staging_files(tmp_path) == [left], "minutes old, so it stays"
+
+        _refuse_network(monkeypatch, "an installed decoder is not fetched again")
+        for name in decoder.RETIRED_FILENAMES + decoder._RETIRED_WHEEL_FILENAMES:
+            _age(_killed_mid_transfer(_artifact(filename=name), tmp_path), 7)
+        _age(left, 7)
+        assert await store.ensure() == tmp_path / artifact.filename
         assert _staging_files(tmp_path) == []
 
     @pytest.mark.asyncio

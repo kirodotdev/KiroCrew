@@ -11,6 +11,7 @@ The fix gives the node toolchain its own resolution tier. These tests pin the
 security boundary that makes that safe: the toolchain dirs reach the
 credential-FREE build environment only, never the credential-bearing one.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -27,6 +28,8 @@ from kiro_crew.apps.builtins.dev_fleet import (
     fleet_state,
     http_api,
     live,
+    live_checkout,
+    pod_cli,
     repository,
     runtime,
     server,
@@ -41,6 +44,7 @@ _DEV_FLEET_MODULES = (
     runtime,
     repository,
     live,
+    live_checkout,
     fleet_state,
     worktree_ops,
     worktree_ops_sync,
@@ -146,9 +150,7 @@ def test_warm_build_path_resolves_off_the_event_loop(node_dir):
 
     loop_thread = asyncio.run(go())
     assert ran_on, "node_bin_dirs was never called — the warm did nothing"
-    assert ran_on[0] != loop_thread, (
-        f"the scan ran on the event-loop thread ({loop_thread})"
-    )
+    assert ran_on[0] != loop_thread, f"the scan ran on the event-loop thread ({loop_thread})"
     runtime._BUILD_PATH_CACHE = None
 
 
@@ -172,7 +174,6 @@ def test_warm_build_path_is_idempotent(node_dir):
     "fn",
     [
         "_pod_up_locked",
-        "_pod_down",
         "_pod_provision",
         "_sync_start_locked",
     ],
@@ -184,34 +185,63 @@ def test_every_async_build_env_caller_warms_first(fn):
     assert "_warm_build_path()" in src, f"{fn} builds a build env without warming"
 
 
+def test_every_pod_cli_call_warms_first():
+    """``pod_cli.spawn_here`` is the one way to start the pod CLI (``pod down`` among
+    it, here or in the gateway's relay), so it warms the build path before building the
+    pod CLI's env."""
+    src = inspect.getsource(pod_cli.spawn_here)
+    assert src.index("_warm_build_path()") < src.index("pod_env()")
+
+
 def test_startup_warms_the_build_path():
     assert "_warm_build_path()" in inspect.getsource(server.dev_fleet_startup)
 
 
 # --- the advertised remedy must actually work on retry ---
-def test_invalidate_drops_both_cache_layers(node_dir):
+def test_invalidate_drops_both_cache_layers(node_dir, tmp_path):
     """The banner says "run ensure-node.sh and press Pull + build again".
 
     That is only true if BOTH memo layers are dropped: `_BUILD_PATH_CACHE` and
     `node_bin_dirs`'s lru_cache. Leaving either one makes the remedy inert for
-    the long-lived gateway that printed it.
+    the long-lived gateway that printed it. The memo is the gateway's own
+    resolver's, which the backend SDK's `node_bin_dirs(refresh=True)` drops, so the
+    stand-in replaces that resolver and the build path reaches it through the SDK.
+    The walk waits for the retry's build path: walking at the failure would search
+    before the user ran the remedy and keep that answer.
     """
+    from kiro_crew import env as host_env
+    from kiro_crew.apps.builtins.dev_fleet import _host
+
     cleared: list[str] = []
+    found = [str(node_dir)]
 
     class _Resolver:
         def __call__(self):
-            return (str(node_dir),)
+            return tuple(found)
 
         def cache_clear(self):
             cleared.append("lru")
 
-    with patch.object(runtime, "node_bin_dirs", _Resolver()):
+    with (
+        # The node_dir fixture stubs the module's binding; this test needs the real one.
+        patch.object(runtime, "node_bin_dirs", _host.node_bin_dirs),
+        patch.object(host_env, "node_bin_dirs", _Resolver()),
+        patch.object(runtime, "_NODE_DIRS_STALE", False),
+    ):
         runtime._BUILD_PATH_CACHE = None
-        runtime._build_path()
+        assert runtime._build_path().split(os.pathsep)[0] == str(node_dir)
         assert runtime._BUILD_PATH_CACHE is not None
+        assert cleared == [], "a first build path answers from the kept walk"
         runtime._invalidate_toolchain_cache()
         assert runtime._BUILD_PATH_CACHE is None, "_BUILD_PATH_CACHE not dropped"
-    assert cleared == ["lru"], "node_bin_dirs.cache_clear() was not called"
+        assert cleared == [], "the walk ran at the failure, before the remedy"
+        # The user runs ensure-node.sh, which records a Node the first walk missed.
+        found.insert(0, str(tmp_path / "ensured-node" / "bin"))
+        assert runtime._build_path().split(os.pathsep)[0] == found[0]
+        assert cleared == ["lru"], "node_bin_dirs.cache_clear() was not called"
+        runtime._BUILD_PATH_CACHE = None
+        runtime._build_path()
+        assert cleared == ["lru"], "one invalidation refreshes one build path, not every one"
 
 
 def test_npm_not_found_path_invalidates_so_a_retry_rescans():

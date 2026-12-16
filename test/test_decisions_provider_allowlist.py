@@ -125,6 +125,9 @@ class _FakeRuntime:
     def installed_ids(self):
         return []
 
+    def downloaded_ids(self):
+        return []
+
     def activate(self, m, port):
         self.calls.append(("activate", m.id, port))
 

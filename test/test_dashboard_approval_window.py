@@ -14,6 +14,7 @@ import logging
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from turn_harness import (
@@ -51,6 +52,7 @@ from kiro_crew.constants import (
     CHAT_TURN_TIMEOUT,
     DENY_CAUSE_APPROVAL_NO_BUDGET,
     DENY_CAUSE_APPROVAL_TIMEOUT,
+    DENY_CAUSE_APPROVAL_UNDELIVERABLE,
     STEER_NOTICE_BOUND_SECS,
     TOOL_APPROVAL_TIMEOUT,
 )
@@ -494,6 +496,23 @@ class _BlocksToolA:
         return []
 
 
+def _undeliverable_thread(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A turn ``setup`` linking the slot to a Slack thread its approval card never reaches."""
+
+    async def _undelivered(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner.post_linked_approval", _undelivered)
+
+    def _link(ctx: TurnContext) -> None:
+        ctx.state.slack_client = AsyncMock()
+        ctx.slot._slack_linked = True
+        ctx.slot._slack_channel = "C1"
+        ctx.slot._slack_thread_ts = "1700000000.000100"
+
+    return _link
+
+
 def _echo_last_steer(ctx: TurnContext) -> AcpEvent:
     """The backend's ``steering_consumed`` echo of the steer the turn just sent."""
     assert ctx.provider is not None
@@ -562,6 +581,29 @@ class TestTheRunnersApprovalWindow:
         assert record.notify_approval_stalled == []
         [steer] = _steers(record)
         assert "the turn had no budget left to host its approval prompt" in steer
+
+    @pytest.mark.asyncio
+    async def test_only_a_prompt_that_waits_is_announced_on_the_chat_stream(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A prompt declined for lack of budget is unregistered before its record
+        # could be read: announcing it would mark the chat's stream lost.
+        from kiro_crew.dashboard import crew_api_chat_events
+
+        raised: list[str] = []
+        monkeypatch.setattr(
+            crew_api_chat_events,
+            "approval_raised",
+            lambda _state, _slot, request_id, _future: raised.append(request_id),
+        )
+        await run_turn(
+            _prompt_turn(Wait(_CEILING - 5)),
+            slot=SlotSpec(autonudge=True),
+            config={"agent": {"chat_turn_timeout_secs": _CEILING}},
+        )
+        assert raised == []
+        await run_turn(_prompt_turn(answers={"req-1": REJECTED}))
+        assert raised == ["req-1"]
 
     def test_the_decline_cause_key_is_the_wire_literal_the_dashboard_reads(self) -> None:
         # turnPolicyBlock.ts mirrors this literal; read off the module so the
@@ -660,21 +702,50 @@ class TestTheRunnersApprovalWindow:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("answers", "reason"),
+        ("before", "answers", "linked", "reason", "audited"),
         [
-            ({}, "(declined: the approval prompt went unanswered for 600s)"),
             (
+                (),
+                {},
+                False,
+                "(declined: the approval prompt went unanswered for 600s)",
+                "approval_expired",
+            ),
+            (
+                (Wait(_CEILING - 5),),
+                {},
+                False,
+                "(declined: the turn had no budget left to wait for approval)",
+                DENY_CAUSE_APPROVAL_NO_BUDGET,
+            ),
+            (
+                (),
+                {},
+                True,
+                "(declined: the approval prompt could not be delivered to Slack)",
+                DENY_CAUSE_APPROVAL_UNDELIVERABLE,
+            ),
+            (
+                (),
                 {"req-1": REJECTED},
+                False,
                 "(cancelled — command 'touch' is not on the read-only allowlist)",
+                "command 'touch' is not on the read-only allowlist",
             ),
         ],
-        ids=["expired", "person-rejected"],
+        ids=["expired", "no-budget", "undeliverable", "person-rejected"],
     )
-    async def test_a_declined_shell_calls_row_names_why_it_did_not_run(
-        self, answers: dict[str, str], reason: str
+    async def test_a_declined_shell_calls_row_and_audit_name_why_it_did_not_run(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        before: tuple[Any, ...],
+        answers: dict[str, str],
+        linked: bool,
+        reason: str,
+        audited: str,
     ) -> None:
-        # An expired prompt is the host's decline: its row names the timeout, not
-        # the read-only allowlist, which only says why a card was shown at all.
+        # A host decline is the host's: its row and its audit name the host's cause,
+        # not the read-only allowlist, which only says why a card was shown at all.
         shell = AcpEvent(
             kind=EVENT_PERMISSION_REQUEST,
             request_id="req-1",
@@ -683,9 +754,37 @@ class TestTheRunnersApprovalWindow:
             is_shell=True,
             tool_input='{"command": "touch out.txt"}',
         )
-        record = await run_turn(TurnScript(events=[shell, _AFTER, _DONE], answers=answers))
+        record = await run_turn(
+            TurnScript(
+                events=[*before, shell, _AFTER, _DONE],
+                answers=answers,
+                setup=_undeliverable_thread(monkeypatch) if linked else None,
+            ),
+            config={"agent": {"chat_turn_timeout_secs": _CEILING}},
+        )
         refused = [row["content"] for row in record.rows("tool") if "Refused" in row["content"]]
         assert refused == [f"Refused: Running: touch out.txt {reason}"]
+        [audit] = record.audits(request_id="req-1", outcome="rejected")
+        assert audit["metadata"] == {"reason": audited}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("before", "answers", "audited"),
+        [
+            ((Wait(_CEILING - 5),), {}, DENY_CAUSE_APPROVAL_NO_BUDGET),
+            ((), {"req-1": REJECTED}, "interactive"),
+        ],
+        ids=["no-budget", "person-rejected"],
+    )
+    async def test_a_declined_tool_call_is_audited_as_a_persons_no_only_when_it_was(
+        self, before: tuple[Any, ...], answers: dict[str, str], audited: str
+    ) -> None:
+        record = await run_turn(
+            _prompt_turn(*before, answers=answers),
+            config={"agent": {"chat_turn_timeout_secs": _CEILING}},
+        )
+        [audit] = record.audits(request_id="req-1", outcome="rejected")
+        assert audit["metadata"] == {"reason": audited}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

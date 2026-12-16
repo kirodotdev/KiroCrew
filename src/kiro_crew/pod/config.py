@@ -13,6 +13,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.config.paths import _default_home
 from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
 
@@ -300,6 +301,20 @@ class PodConfig:
     def env_file(self, name: str) -> Path:
         """Per-pod env file holding pinned ``CHECKOUT=`` / ``PORT=`` / ``SEED=``."""
         return self.pods_dir / f"{name}.env"
+
+    def make_owner_only_pods_dir(self) -> None:
+        """Create :attr:`pods_dir` and lock it to its owner before a pod file lands.
+
+        The env file and the Task Scheduler wrapper and definition in it name what
+        the pod runs and how it approves tools. ``KIROCREW_POD_ENV_DIR`` may point
+        this folder at a volume that grants another account write access; on
+        Windows a new file takes the folder's inherited ACL, so the folder itself is
+        what must carry the owner-only grant (``restrict_dir_to_owner``'s ``(OI)(CI)``
+        entries cover every file created afterwards). Fail-loud: an ``OSError``
+        stops the write rather than publishing a pod file another account can edit.
+        """
+        self.pods_dir.mkdir(parents=True, exist_ok=True)
+        platform_compat.restrict_dir_to_owner(self.pods_dir)
 
     def refusal_file(self, name: str) -> Path:
         """Where a TERMINAL boot refusal is recorded for pod *name*.

@@ -79,6 +79,7 @@ from source_corpus import (
     parsed_candidates,
 )
 from spawn_audit_app_spawns import BENIGN_APP_SPAWNS
+from spawn_audit_desktop_spawns import BENIGN_DESKTOP_SPAWNS
 from spawn_audit_helpers import BENIGN_PACKAGE_SPAWNS
 
 _SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
@@ -170,6 +171,8 @@ _SPAWN_NAMES = {
     "popen_limited",
     # kiro_prerequisite's one-shot wrapper; its call sites must stay visible.
     "spawn_supervised_oneshot",
+    # supervised_tree's owned-tree spawn; its call sites must stay visible.
+    "spawn_supervised",
     # platform_compat's timeout-kills-the-tree run; its call sites must stay visible.
     "run_killing_tree_on_timeout",
     "stdlib_run_killing_tree_on_timeout",
@@ -183,12 +186,15 @@ _SPAWN_NAMES = {
 # it to ``sandboxed_spawn_argv`` so this indirection cannot weaken the gate.
 # ``redeem_sandboxed_plan`` is the backend SDK's ``spawn_limited``: it starts only
 # a plan ``sandboxed_argv_async`` issued from the chokepoint's own answer, which
-# ``test_the_limited_spawn_only_redeems_a_chokepoint_plan`` pins.
+# ``test_the_limited_spawn_only_redeems_a_chokepoint_plan`` pins. A call of
+# ``sandboxed_argv_async`` itself is routed by the same pin: an app that unpacks the
+# plan and starts it under its own resource limits still spawns the chokepoint's argv.
 _ROUTED_TOKENS = (
     "sandboxed_spawn_argv",
     "wrap_argv",
     "_prepare_sandboxed_spawn",
     "redeem_sandboxed_plan",
+    "sandboxed_argv_async(",
 )
 
 # Token marking a routed function as also applying a kernel resource ceiling
@@ -676,6 +682,7 @@ _CGROUP_TOKENS = (
     "sandboxed_spawn_argv",
     "_prepare_sandboxed_spawn",
     "redeem_sandboxed_plan",
+    "sandboxed_argv_async(",
 )
 
 
@@ -790,7 +797,8 @@ def test_the_limited_spawn_only_redeems_a_chokepoint_plan():
     back, and only ``issue_sandboxed_plan`` fills that registry. So the one function
     that calls ``issue_sandboxed_plan`` must be ``sandboxed_argv_async``, and it must
     call the chokepoint itself: then the token in a spawning function still means the
-    argv came out of ``sandboxed_spawn_argv``.
+    argv came out of ``sandboxed_spawn_argv``, and so does a call of
+    ``sandboxed_argv_async`` whose plan the caller starts itself.
     """
 
     def calls_issuer(node: ast.AST) -> bool:
@@ -824,6 +832,24 @@ def test_benign_allowlist_has_no_stale_entries():
         "Stale BENIGN_SPAWNS or CALLER_CONFINEMENT_SPAWNS entries (no longer an unrouted "
         "spawn; remove them or they mask future regressions):\n  " + "\n  ".join(sorted(stale))
     )
+
+
+#: The computer-use, speech and voice code ``BENIGN_DESKTOP_SPAWNS`` holds the rows of.
+_DESKTOP_SPAWN_PATHS = (
+    "computer_use/",
+    "apple_speech/",
+    "speech_providers.py",
+    "stt/",
+    "transcribe",
+    "voice_reply.py",
+)
+
+
+def test_a_desktop_row_keys_on_desktop_code():
+    """A row lives in the table of the path it keys on (the comment above ``BENIGN_SPAWNS``),
+    so a spawn primitive at the package root sits in ``BENIGN_OTHER_SPAWNS`` whoever calls it."""
+    misplaced = sorted(r for r in BENIGN_DESKTOP_SPAWNS if not r.startswith(_DESKTOP_SPAWN_PATHS))
+    assert not misplaced, misplaced
 
 
 def test_agent_influenced_sites_are_routed():

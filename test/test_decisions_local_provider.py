@@ -347,12 +347,16 @@ class _FakeRuntime:
             "error": "",
         }
         self.installed: set[str] = set()
+        self.downloaded: set[str] = set()
 
     def status(self):
         return dict(self.state)
 
     def installed_ids(self):
         return sorted(self.installed)
+
+    def downloaded_ids(self):
+        return sorted(self.installed | self.downloaded)
 
     def activate(self, m, port):
         self.calls.append(("activate", m.id, port))
@@ -442,6 +446,31 @@ class TestProviderRouteGet:
         }
         assert payload["runtime"]["state"] == "downloading"
         assert payload["runtime"]["bytes_done"] == 5
+
+    @pytest.mark.asyncio
+    async def test_reports_weights_whose_environment_never_built_as_downloaded(
+        self, audit, runtime
+    ):
+        from kiro_crew.dashboard.handlers.decisions import api_decisions_provider_get
+
+        runtime.downloaded = {"laya"}
+        payload = json.loads((await api_decisions_provider_get(_request())).text)
+        laya = {p["id"]: p for p in payload["presets"]}["laya"]
+        assert (laya["installed"], laya["downloaded"]) == (False, True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "glibc, reported",
+        [((2, 26), {"found": "2.26", "required": "2.28"}), ((2, 28), None), (None, None)],
+    )
+    async def test_reports_a_glibc_too_old_for_the_presets(
+        self, audit, monkeypatch, glibc, reported
+    ):
+        from kiro_crew.dashboard.handlers.decisions import api_decisions_provider_get
+
+        monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: glibc)
+        payload = json.loads((await api_decisions_provider_get(_request())).text)
+        assert payload["host_glibc"] == reported
 
 
 class TestLocalModelStatus:

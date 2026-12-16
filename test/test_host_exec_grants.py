@@ -185,7 +185,10 @@ def test_filesystem_errors_are_contained(crew_home, monkeypatch):
 def test_pod_gate_denies_without_a_grant_and_allows_with_one(crew_home, monkeypatch):
     from kiro_crew.apps.builtins.dev_fleet import agent_pod_api
 
-    monkeypatch.setattr(agent_pod_api, "host_exec_granted", heg.host_exec_granted)
+    # The copy reads its own enable through the context seam, which takes no name.
+    monkeypatch.setattr(
+        agent_pod_api, "host_exec_granted", lambda: heg.host_exec_granted("dev-fleet")
+    )
 
     calls: list[str] = []
 

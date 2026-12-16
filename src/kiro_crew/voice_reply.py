@@ -30,7 +30,13 @@ import tempfile
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import aws_consent, platform_compat, speech_providers, voice_reply_polly_text
+from kiro_crew import (
+    aws_consent,
+    platform_compat,
+    powershell_language_mode,
+    speech_providers,
+    voice_reply_polly_text,
+)
 from kiro_crew.constants import md_link_destination, strip_control_comments
 from kiro_crew.deploy.engine import resolve_aws_bin
 from kiro_crew.emoji_list import STANDARD_EMOJIS
@@ -200,7 +206,15 @@ def resolve_system_tts() -> tuple[str, str] | None:
         # instead would produce a provider that reports available and then
         # fails on every call.
         found = trusted_system_bin("powershell")
-        return (SYSTEM_ENGINE_SAPI, found) if found else None
+        if not found:
+            return None
+        if not powershell_language_mode.full_language(found):
+            # Both SAPI scripts load System.Speech with Add-Type and New-Object,
+            # which Constrained Language Mode refuses: the engine is present and
+            # every call would fail.
+            logger.debug("Windows PowerShell is not in FullLanguage mode; no built-in voice")
+            return None
+        return (SYSTEM_ENGINE_SAPI, found)
     for name in ("espeak-ng", "espeak"):
         found = trusted_system_bin(name)
         if found:

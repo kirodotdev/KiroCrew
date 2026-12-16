@@ -389,6 +389,9 @@ class AcpClient:
         # ``(server, reason code)`` for each server that handoff left out while the
         # wire array still names it, recorded by ``_begin_session_report``.
         self._pi_mcp_refused: tuple[tuple[str, str], ...] = ()
+        # The ``(server, tool)`` pairs switched off for this session, read with the
+        # array: the pi handoff hides each one (``pi_mcp_handoff_payload``).
+        self._pi_switched_off_tools: frozenset[tuple[str, str]] = frozenset()
         # Set by the MiMo Code launch once its routing is read back: a shell call
         # that completes without Crew having been asked about it stops the harness,
         # because that harness's own loopback listener can switch it to auto-allow
@@ -848,6 +851,8 @@ class AcpClient:
         # tool_call_id — the RESULT event carries no title. See
         # _maybe_fire_post_tool_hooks.
         self._observed_tool_calls: dict[str, tuple[str, str]] = {}
+        # And the ``tool_input`` each one's PreToolUse fire got, for its PostToolUse.
+        self._observed_tool_inputs: dict[str, dict | None] = {}
         # This turn's tool-call ids whose SEL record is settled: the call asked the
         # host (its consumer writes the record) or the unasked-call audit wrote it.
         # See _maybe_audit_unasked_tool_call.

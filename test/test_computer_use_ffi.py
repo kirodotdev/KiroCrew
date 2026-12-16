@@ -50,6 +50,7 @@ import ctypes
 import struct
 
 import pytest
+from computer_use_fake_carbon import FakeCarbon
 from computer_use_point_guard_helpers import FakeHitTest
 
 from kiro_crew import platform_compat
@@ -82,6 +83,7 @@ _TID_ARRAY = 19
 _TID_DICT = 18
 _TID_NUMBER = 22
 _TID_BOOL = 21
+_TID_DATA = 20
 _TID_ELEMENT = 400
 # ``AXValue`` — DISTINCT from ``_TID_ELEMENT`` on purpose. Handing an AXValue to a
 # call expecting an element (or the reverse) is a segfault in production, so the
@@ -256,6 +258,7 @@ class _FakeCF:
         self.CFNumberGetValue = _FakeFn(self._number_get)
         self.CFBooleanGetTypeID = _FakeFn(lambda: _TID_BOOL)
         self.CFBooleanGetValue = _FakeFn(lambda ref: bool(heap.payload(ref)))
+        self.CFDataGetTypeID = _FakeFn(lambda: _TID_DATA)
         self.CFDataCreateMutable = _FakeFn(self._data_create)
         self.CFDataGetLength = _FakeFn(self._data_length)
         self.CFDataGetBytePtr = _FakeFn(self._data_bytes)
@@ -763,12 +766,13 @@ class _FakeIO:
 
 
 class _FakeProc:
-    """libproc: ``proc_pidpath``."""
+    """libproc: ``proc_pidpath``, and the process-table reads, which answer nothing."""
 
     def __init__(self) -> None:
         self.paths: dict[int, str] = {}
         self.calls: list[int] = []
         self.proc_pidpath = _FakeFn(self._pidpath)
+        self.proc_pidinfo, self.proc_listallpids = (_FakeFn(lambda *_a: 0) for _ in range(2))
 
     def _pidpath(self, pid, buf, size):
         self.calls.append(_num(pid))
@@ -780,7 +784,7 @@ class _FakeProc:
 
 
 class _Fakes:
-    """The five fakes, the shared heap and the point guard's symbols, as one object."""
+    """The six fakes, the shared heap and the point guard's symbols, as one object."""
 
     def __init__(self) -> None:
         self.heap = _Heap()
@@ -789,6 +793,7 @@ class _Fakes:
         self.cg = _FakeCG(self.heap, self.cf)
         self.io = _FakeIO(self.heap, self.cf)
         self.proc = _FakeProc()
+        self.carbon = FakeCarbon(self.heap, self.cf)
         self.hit = FakeHitTest(self.ax, self.cg)
 
     def by_name(self, path: str):
@@ -802,6 +807,8 @@ class _Fakes:
             return self.cg
         if "imageio" in lowered:
             return self.io
+        if "carbon" in lowered:
+            return self.carbon
         return self.proc
 
     def new_string(self, text: str) -> int:

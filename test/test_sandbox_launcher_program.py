@@ -738,6 +738,51 @@ def test_the_parent_maps_the_child_to_its_own_ids_and_exits_with_its_code(
     assert released == b"x"  # the child was told the maps are written
 
 
+@pytest.mark.parametrize(
+    ("stop", "marked"),
+    [(SystemExit("sandbox: BLOCKED -- cannot pin /x to mask it"), b"x"), (None, b"")],
+    ids=["stops-before-the-exec", "execs"],
+)
+def test_the_child_marks_a_stop_before_the_exec_on_the_spawners_descriptor(
+    stop: SystemExit | None, marked: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The child half of ``main``: the descriptor the spawner named leaves the environment,
+    is not inherited by the exec, and gets one byte only when the launcher stops first."""
+    read_end, write_end = os.pipe()
+    os.set_inheritable(write_end, True)  # as ``pass_fds`` hands it over
+    inherited: list[bool] = []
+
+    def _enter(_launch: program.Launch, c2p_w: int, p2c_r: int) -> None:
+        os.close(c2p_w)
+        os.close(p2c_r)
+
+    def _run(_launch: program.Launch, _argv: list[str]) -> None:
+        inherited.append(os.get_inheritable(write_end))
+        if stop is not None:
+            raise stop
+
+    monkeypatch.setenv("KIROCREW_HOST_PID", "0")
+    monkeypatch.setenv(program.LAUNCH_REFUSED_FD_ENV, str(write_end))
+    monkeypatch.setattr(program.os, "fork", lambda: 0)
+    monkeypatch.setattr(program, "enter_namespaces", _enter)
+    monkeypatch.setattr(program, "run_child", _run)
+    exited: SystemExit | None = None
+    try:
+        program.main(payload(), libc=RecordingLibc(), argv=["/a"])
+    except SystemExit as exc:
+        exited = exc
+    finally:
+        os.close(write_end)
+    try:
+        written = os.read(read_end, 2)
+    finally:
+        os.close(read_end)
+    assert exited is stop
+    assert written == marked
+    assert inherited == [False]
+    assert program.LAUNCH_REFUSED_FD_ENV not in os.environ
+
+
 # A whole child run.
 
 

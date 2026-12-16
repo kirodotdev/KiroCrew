@@ -27,6 +27,7 @@ _DEV_FLEET_STRICT = frozenset(
     }
 )
 _DEV_FLEET_RELAY = frozenset({"/api/apps/dev-fleet/pod-token", "/apps/dev-fleet/api/pod/token"})
+_DEV_FLEET_OWNER_HELD_API = frozenset({"=/api/apps/dev-fleet/pod-relay"})
 
 
 @pytest.fixture
@@ -48,6 +49,7 @@ def test_empty_when_no_builtin_ships_grants(monkeypatch, fresh_cache) -> None:
     assert seam.config_top_keys() == frozenset()
     assert seam.strict_internal_paths() == frozenset()
     assert seam.relay_credential_paths() == frozenset()
+    assert seam.owner_held_api_entries("dev-fleet") == frozenset()
 
 
 def test_a_listed_package_absent_from_the_build_grants_nothing(monkeypatch, fresh_cache) -> None:
@@ -64,6 +66,14 @@ def test_dev_fleet_grants_are_what_the_gateway_applies(fresh_cache) -> None:
     assert seam.config_top_keys() == frozenset({"dev_fleet"})
     assert seam.strict_internal_paths() == _DEV_FLEET_STRICT
     assert seam.relay_credential_paths() == _DEV_FLEET_RELAY
+    assert seam.owner_held_api_entries("dev-fleet") == _DEV_FLEET_OWNER_HELD_API
+    assert seam.owner_held_api_entries("issue-radar") == frozenset()
+
+
+def test_the_exact_entry_mark_is_the_app_scopes() -> None:
+    from kiro_crew.dashboard import token_auth_app_scope
+
+    assert seam._EXACT_API_ENTRY_MARK == token_auth_app_scope.EXACT_API_ENTRY_MARK
 
 
 def test_the_core_tables_carry_the_grants() -> None:
@@ -124,6 +134,13 @@ _VALID = {"app": "dev-fleet"}
         ),
         ({**_VALID, "strict_internal_paths": ("/api/apps/dev-fleet/",)}, "own namespace"),
         ({**_VALID, "relay_credential_paths": ("/api/token/local",)}, "own namespace"),
+        (
+            {**_VALID, "owner_held_api_entries": ("/api/apps/dev-fleet/pod-relay",)},
+            "not an exact entry",
+        ),
+        ({**_VALID, "owner_held_api_entries": ("=/api/apps/issue-radar/x",)}, "not an exact"),
+        ({**_VALID, "owner_held_api_entries": ("=/api/send-message",)}, "not an exact entry"),
+        ({**_VALID, "owner_held_api_entries": ("=/api/apps/dev-fleet/",)}, "not an exact entry"),
     ],
 )
 def test_a_malformed_or_overreaching_row_raises(raw, message) -> None:

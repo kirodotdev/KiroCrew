@@ -137,7 +137,7 @@ def _never_fires_note(job: CronJob) -> str:
 def _sub_floor_timeout_note(timeout_secs_val: object) -> str:
     """Return a caller-facing note when ``timeout_secs`` is below the reaper floor.
 
-    The primary ``asyncio.wait_for`` guard in ``_execute_with_timeout`` honors any
+    The primary deadline wait (``_wait_awake``) in ``_execute_with_timeout`` honors any
     value in ``1..86400``, so a sub-floor budget IS enforced on the normal path.
     The reaper force-kill backstop, however, clamps its deadline to at least
     ``_JOB_TIMEOUT_SECS`` (``max(min(timeout_secs, 86400), _JOB_TIMEOUT_SECS)``),

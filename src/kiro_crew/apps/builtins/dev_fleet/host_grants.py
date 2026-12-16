@@ -28,9 +28,9 @@ HOST_GRANTS = {
     # has no dashboard cookie, the gateway mints its internal secret in-process and never
     # puts it in an agent's env, and ``.local_secret`` is on the sensitive-path denylist.
     #
-    # STRICT, not mixed: no browser calls these. The dashboard's own pod buttons go to
-    # the app backend through the ``/apps/dev-fleet/api/*`` reverse proxy, which is a
-    # different surface with cookie auth. Each handler re-asserts loopback AND
+    # STRICT, not mixed: no browser calls these. The dashboard's own pod buttons call
+    # ``/api/apps/dev-fleet/pod-up``, ``pod-restart`` and ``pod-down``, different routes
+    # (owner only, ``gateway_routes.py``) with cookie auth. Each handler re-asserts loopback AND
     # ``internal_auth`` itself, because a ``local_only=False`` deployment reclassifies
     # strict paths as mixed.
     #
@@ -52,4 +52,8 @@ HOST_GRANTS = {
         "/api/apps/dev-fleet/pod-token",
         "/apps/dev-fleet/api/pod/token",
     ),
+    # The backend's pod reads and pinned stops, which its app token POSTs to the
+    # gateway's ``pod-relay`` route. Shipping the copy approves none of it: the owner
+    # approves it on the app's page, as they approve ``pods``.
+    "owner_held_api_entries": ("=/api/apps/dev-fleet/pod-relay",),
 }

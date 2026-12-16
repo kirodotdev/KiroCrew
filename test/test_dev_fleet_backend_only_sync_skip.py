@@ -50,9 +50,14 @@ def _tree(root: Path, *, populated: bool = True) -> str:
     return str(root)
 
 
+def _static_dist(root) -> Path:
+    """Where a checkout at *root* stages its bundle, the folder the sync names."""
+    return Path(root, "src", "kiro_crew", "static", "dist")
+
+
 def _fingerprint(root: Path, tree_id: str) -> None:
     """Write the build-source fingerprint the skip requires, beside static/dist."""
-    d = Path(root, "src", "kiro_crew", "static", "dist")
+    d = _static_dist(root)
     d.mkdir(parents=True, exist_ok=True)
     (d / np._BUILD_SOURCE_FINGERPRINT).write_text(tree_id, encoding="utf-8")
 
@@ -104,6 +109,7 @@ class TestPreflightEmitsFrontendSkipOnlyWhenProven:
         tree_id="treesha_current",
         ls_rc=0,
         status_dirty=False,
+        static_dist=True,
     ):
         # The probe's own npm ci must never run here; short-circuit it so only
         # the --emit-frontend-skip path is under test.
@@ -123,6 +129,7 @@ class TestPreflightEmitsFrontendSkipOnlyWhenProven:
                 repo,
                 "--ref",
                 "origin/main",
+                *(["--static-dist", str(_static_dist(repo))] if static_dist else []),
                 "--emit-frontend-skip",
             ]
         )
@@ -136,6 +143,16 @@ class TestPreflightEmitsFrontendSkipOnlyWhenProven:
         _fingerprint(tmp_path, "treesha_current")  # matches the git stub's rev-parse
         rc = self._run_main(monkeypatch, repo, changed=[], tree_id="treesha_current")
         assert rc == np.EXIT_FRONTEND_SKIP
+
+    def test_does_not_emit_skip_when_the_sync_names_no_static_dist(self, tmp_path, monkeypatch):
+        """The snapshot knows no checkout layout: with no folder named to read the
+        fingerprint from, even a current build is not proven, so it is rebuilt."""
+        repo = _tree(tmp_path)
+        _fingerprint(tmp_path, "treesha_current")
+        rc = self._run_main(
+            monkeypatch, repo, changed=[], tree_id="treesha_current", static_dist=False
+        )
+        assert rc != np.EXIT_FRONTEND_SKIP
 
     def test_does_not_emit_skip_when_the_build_fingerprint_is_stale(self, tmp_path, monkeypatch):
         """The stale-bundle hole: a prior frontend sync merged new source but its npm ci
@@ -356,18 +373,31 @@ class TestUntrustedStepCannotForgeTheSkipVerdict:
 
 
 class TestFrontendBuildStepsShape:
-    def test_both_steps_present_in_order(self):
+    def test_both_steps_present_in_order(self, tmp_path):
         from kiro_crew.apps.builtins.dev_fleet import worktree_ops
 
-        steps = worktree_ops._frontend_build_steps(
-            npm_bin="/usr/bin/npm", git_bin="/usr/bin/git", repo="/repo"
-        )
+        # Paths that name one place on every OS: the SDK's build argv refuses others.
+        npm, git, repo = (str(tmp_path / name) for name in ("npm", "git", "repo"))
+        steps = worktree_ops._frontend_build_steps(npm_bin=npm, git_bin=git, repo=repo)
         labels = [label for (_argv, _mode, _env, label) in steps]
         assert labels == ["npm ci", "npm build + stage"]
-        assert steps[0][0] == ["/usr/bin/npm", "ci", "--prefix", "website"]
-        assert "build_and_stage" in steps[1][0][2]
+        assert steps[0][0] == [npm, "ci", "--prefix", "website"]
+        build = steps[1][0]
+        program_at = build.index("-c") + 1
+        assert "build_and_stage" in build[program_at]
+        assert build[program_at + 1 :] == [repo, npm, git]
         # The labels the runner is told to suppress must match these exactly.
         assert set(labels) == FRONTEND
+
+    def test_a_path_that_names_no_single_place_is_refused(self, tmp_path):
+        """The build argv is the SDK's, which refuses a relative path before any list
+        is built; the sync turns that into its refusal."""
+        from kiro_crew.apps.builtins.dev_fleet import worktree_ops
+
+        with pytest.raises(ValueError, match="npm"):
+            worktree_ops._frontend_build_steps(
+                npm_bin="npm", git_bin=str(tmp_path / "git"), repo=str(tmp_path)
+            )
 
 
 # -- the fingerprint is stamped only when website/ was clean (GPT finding) --
@@ -460,6 +490,23 @@ class TestFrontendTreeComplete:
         self, tmp_path, monkeypatch, child, optional, code
     ):
         out = self._ls_json(child, optional=optional, code=code)
+        monkeypatch.setattr(np.subprocess, "run", _git(ls_rc=1, ls_out=out))
+        assert np._frontend_tree_complete("/usr/bin/npm", str(tmp_path)) is False
+
+    @pytest.mark.parametrize(
+        "out",
+        [
+            b"null",
+            b"[]",
+            b"5",
+            b'{"error": "ELSPROBLEMS"}',
+            b'{"error": {"code": "ELSPROBLEMS"}, "dependencies": {"a": "1.0.0"}}',
+            b'{"error": {"code": "ELSPROBLEMS"}, "dependencies": ["a"]}',
+            b'{"error": {"code": "ELSPROBLEMS"}, "dependencies": "a"}',
+            b'{"error": {"code": "ELSPROBLEMS"}, "dependencies": null}',
+        ],
+    )
+    def test_a_non_object_ls_answer_is_false_not_an_error(self, tmp_path, monkeypatch, out):
         monkeypatch.setattr(np.subprocess, "run", _git(ls_rc=1, ls_out=out))
         assert np._frontend_tree_complete("/usr/bin/npm", str(tmp_path)) is False
 

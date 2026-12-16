@@ -39,10 +39,12 @@ function TurnElapsed({ startedTs }: { startedTs: number }) {
  * How long the running turn has taken, above the chat composer, for as long as
  * it runs: streaming text included, which hides the footer's "Thinking…" row.
  *
- * Counts up from the gateway's `run_started_ts`, the stamp the run's final
- * `chat_done` measures `run_seconds` from, so a reload or a second window shows
- * the same figure, counted on the gateway's clock so a remote dashboard's skew
- * does not show. Renders nothing while no turn runs or the gateway sent no stamp.
+ * Counts up from the gateway's `turn_started_ts`, the running turn's own start
+ * (a loop's wake turn included, though its run began earlier), so a reload or a
+ * second window shows the same figure, counted on the gateway's clock so a remote
+ * dashboard's skew does not show. Renders nothing while no turn runs or the
+ * gateway sent no stamp. An older gateway's row, which has no `turn_started_ts`,
+ * counts from its `run_started_ts`, as it did before.
  *
  * A short turn shows nothing: the stop button already says a turn runs. The
  * clock appears once the turn passes `chatCompleteOfferSeconds()`, whether or
@@ -56,7 +58,10 @@ const TurnClock = memo(function TurnClock({ slot }: { slot: string | null }) {
   const startedTs = useAppSelector(s => {
     const row = slotRowByKey(s.dashboard.slots ?? [], slot)
     // A turn still waiting in fair admission has not started: no clock counts it.
-    return row?.running && !row.admission_queued && typeof row.run_started_ts === 'number' ? row.run_started_ts : null
+    if (!row?.running || row.admission_queued) return null
+    // An older gateway sends no `turn_started_ts`: its run's start, as before.
+    const started = row.turn_started_ts === undefined ? row.run_started_ts : row.turn_started_ts
+    return typeof started === 'number' ? started : null
   })
   const notifyOn = useChatCompleteNotify()
   const dismissed = useChatCompleteOfferDismissed()

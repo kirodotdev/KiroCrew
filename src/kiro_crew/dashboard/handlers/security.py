@@ -18,7 +18,10 @@ file root IS the state object:
 ``note`` is optional operator prose surfaced in the refusal when the rule fires,
 so the caller reads remediation instead of a raw regex. It is metadata only: it
 never participates in matching. The PATCH edits ``pattern`` and ``note`` through
-the add's own checks, so an edit cannot store what an add refuses.
+the add's own checks, so an edit cannot store what an add refuses. Each
+``user_added`` row of the snapshot also carries ``capped``, computed and never
+stored: true when the matcher checks that pattern only within the first 2,000
+characters of a command.
 
 Mutations run under the shared config lock, write atomically (owner-only
 before the payload is published), and emit a SEL audit entry (``ok`` on
@@ -268,6 +271,7 @@ def build_denied_commands_snapshot() -> dict:
     pin, ceiling or profile.
     """
     from kiro_crew.security import (
+        _DenyMatcher,
         builtin_denied_rules,
         floor_enforced_builtin_command_ids,
         pinned_builtin_command_ids,
@@ -361,6 +365,10 @@ def build_denied_commands_snapshot() -> dict:
                 # key absent here is stored on disk but invisible to every
                 # endpoint, so the Settings row could never render the note.
                 "note": str(entry.get("note", "") or ""),
+                # The matcher's own engine choice, built uncached: a capped rule
+                # matches only within the first 2,000 characters of a command, so
+                # the row must not read as enforcing over the whole of it.
+                "capped": _DenyMatcher(str(entry.get("pattern", "")))._bounded,
             }
         )
 

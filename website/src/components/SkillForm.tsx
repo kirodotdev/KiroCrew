@@ -565,6 +565,12 @@ function asBlockLiteral(key: string, value: string): string | null {
   return /:\s[|>][+-]?(\s|$)/.test(text.split('\n')[0] ?? '') ? text : null
 }
 
+/** Whether a rendered field is a keep-chomped block scalar (`description: |+`), the form
+ *  the writer gives a value ending in two or more line breaks. */
+function writesKeepChomped(rendered: string): boolean {
+  return /^[^\n]*: [|>]\+(\n|$)/.test(rendered)
+}
+
 /* `flowCollectionPadding: false` keeps `tags: [a, b]`, the exact spacing this editor
    has always written. The library pads to `[ a, b ]` by default, which would rewrite
    that line in every file anyone edits -- a gratuitous byte change in a change whose
@@ -700,6 +706,8 @@ function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData)
      measuring it as trailing whitespace instead captured newlines that BELONG to a
      keep-chomped (`|+`) scalar, whose trailing blank lines are content. */
   let lastFieldEnd = 0
+  // Where a value this splice wrote keep-chomped (`|+`) ends in `out`; see below.
+  let keepEnd: number | undefined
 
   for (const pair of items) {
     const key = pairKey(pair)
@@ -753,6 +761,7 @@ function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData)
       continue
     }
     out += rendered
+    if (writesKeepChomped(rendered)) keepEnd = out.length
     // A trailing comment lives OUTSIDE the replaced range, so it is copied
     // through. A bare key's null value ends flush against that comment
     // (`triggers: # none yet` replaces `triggers: `, space included), which would
@@ -764,21 +773,35 @@ function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData)
 
   out += block.slice(cursor)
 
+  /* Under `|+` every blank line below the value is part of it, so a blank line the
+     author left under the field, or one that a field dropped below it now exposes,
+     would join the text the user typed. Drop them, down to the break that ends the
+     value. When only the closing gap follows, the line break before the fence ends the
+     value, so the gap goes as well, unless a field appended below takes it over. */
+  let keepAtEnd = false
+  if (keepEnd !== undefined) {
+    const rest = out.slice(keepEnd)
+    keepAtEnd = !rest.trim()
+    if (!keepAtEnd) out = out.slice(0, keepEnd) + rest.replace(/^[ \t]*(?:\r?\n[ \t]*)*?(?=\r?\n[ \t]*\S)/, '')
+  }
+
   // A managed field the file never declared is appended, in the form's order.
   const added = MANAGED_ORDER
     .filter(key => !written.has(key))
     .map(key => renderManaged(key, data))
     .filter((line): line is string => line !== null)
-  if (!added.length) return out
+  if (!added.length) return keepAtEnd ? out.slice(0, keepEnd) : out
   // Insert BEFORE the gap that precedes the closing fence rather than trimming it:
   // a blank line the author left there is theirs. The gap is the newline-led
   // whitespace AFTER the last field ends -- everything past that point is copied
   // verbatim, so the same run sits at the end of `out`.
   const gap = /(?:\r?\n[ \t]*)*$/.exec(block.slice(lastFieldEnd))?.[0] ?? ''
-  const trailing = gap && out.endsWith(gap) ? gap : ''
+  const trailing = keepAtEnd ? out.slice(keepEnd) : gap && out.endsWith(gap) ? gap : ''
   const head = out.slice(0, out.length - trailing.length)
   const joined = added.join('\n')
-  return head ? `${head}\n${joined}${trailing}` : `${joined}${trailing}`
+  // The same gap would join a keep-chomped value appended last.
+  const after = writesKeepChomped(added[added.length - 1]) ? '' : trailing
+  return head ? `${head}\n${joined}${after}` : `${joined}${after}`
 }
 
 /** Assemble YAML frontmatter + body from structured fields */

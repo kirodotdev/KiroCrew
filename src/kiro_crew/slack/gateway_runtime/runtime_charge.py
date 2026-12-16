@@ -350,9 +350,13 @@ async def _inject_with_retry(
     from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
     from kiro_crew.session_directive import strip_quoted_markers
     from kiro_crew.session_lifecycle import allocation_identity
+    from kiro_crew.unattended_fail_closed import unattended_kwargs
 
     refusals: list[str] = []
     _refuse_person_only = person_only_directive_refuser(parent_key, refusals)
+    # With hooks.fail_closed_unattended on, the report turn is judged as an
+    # unattended one: a governance evaluation that raises refuses its call.
+    unattended = await unattended_kwargs()
     _snf_reloaded = False
     attempt = 0
     while True:
@@ -373,6 +377,7 @@ async def _inject_with_retry(
                 # The parent agent's own spec PreToolUse hooks, read from this
                 # attempt's session (a reload hands the next attempt a new one).
                 spec_hooks=SessionSpecGate(client, parent_key),
+                **unattended,
             )
             # The parent's turn consumed the report: the positive
             # acknowledgement an owed expiry report is cleared on.

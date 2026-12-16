@@ -656,8 +656,39 @@ function registerShell(deps) {
     // Electron no-ops setBadgeCount on unsupported platforms. Keep the clamp in
     // the trusted process so a malformed renderer value cannot set an absurd
     // badge on platforms which do support it.
-    deps.ipcMain.on("badge:set", (_event, count) => {
-      deps.app.setBadgeCount((0, deps.clampBadgeCount)(count));
+    //
+    // Every dashboard window's bell sends its own count, and the dock has one
+    // badge. Keep each window's latest count with its gateway and show the sum
+    // over gateways: windows on one gateway count once (the latest report wins),
+    // and a window whose page is gone stops counting.
+    const badgeReports = new Map(); // WebContents id -> { gateway, count }, oldest report first
+    const badgeSenders = new WeakSet();
+    const applyBadge = () => {
+      const perGateway = new Map();
+      for (const { gateway, count } of badgeReports.values()) perGateway.set(gateway, count);
+      let total = 0;
+      for (const count of perGateway.values()) total += count;
+      deps.app.setBadgeCount((0, deps.clampBadgeCount)(total));
+    };
+    deps.ipcMain.on("badge:set", (event, count) => {
+      // The id is read now: a destroyed WebContents answers nothing.
+      const sender = event.sender;
+      const id = sender.id;
+      if (!badgeSenders.has(sender)) {
+        badgeSenders.add(sender);
+        const drop = () => {
+          if (badgeReports.delete(id)) applyBadge();
+        };
+        sender.once("destroyed", drop);
+        sender.on("render-process-gone", drop);
+      }
+      const win = deps.windows.windowForWebContents(sender);
+      badgeReports.delete(id);
+      badgeReports.set(id, {
+        gateway: win && win._mcBackendUrl,
+        count: (0, deps.clampBadgeCount)(count),
+      });
+      applyBadge();
     });
 
     // This setting deliberately has next-launch semantics. Toggling it never
@@ -898,6 +929,14 @@ function registerShell(deps) {
       assertMainWindowDashboard(event, "minimize-to-tray:set");
       return deps.windows.minimizeToTray.set(on);
     });
+    deps.ipcMain.handle("pet-content-protection:get", async (event) => {
+      assertMainWindowDashboard(event, "pet-content-protection:get");
+      return deps.petContentProtection.get();
+    });
+    deps.ipcMain.handle("pet-content-protection:set", async (event, on) => {
+      assertMainWindowDashboard(event, "pet-content-protection:set");
+      return deps.petContentProtection.set(on);
+    });
 
     // Open a file the chat referenced in the user's own editor, by handing its
     // path to the OS default handler on the machine in front of them.
@@ -992,49 +1031,20 @@ function registerShell(deps) {
       }
     });
 
-    // The OS-native folder chooser behind the project picker's "Open system
-    // folder picker" button. Electron's own dialog draws it from this process,
-    // so it spawns nothing and needs no sandbox allowance.
+    // The OS-native folder chooser behind the "Open system folder picker" and
+    // theme "Browse…" buttons (folder-pick.js). Gated like
+    // `crash-reports:reveal`: a dialog is an action on the machine in front of
+    // the user, and the folder it returns is a path on THIS machine, so it is
+    // only meaningful to a window whose gateway runs here. A connection window
+    // pointed at a remote gateway shares this preload and is refused.
     //
-    // Gated like `crash-reports:reveal`: a dialog is an action on the machine in
-    // front of the user, and the folder it returns is a path on THIS machine, so
-    // it is only meaningful to a window whose gateway runs here. A connection
-    // window pointed at a remote gateway shares this preload and is refused.
-    //
-    // The renderer supplies nothing. The handler reads only the event: the
-    // options are fixed here, so a page cannot choose the default path, the
-    // properties (files, multi-select) or the filters. The answer is the one
-    // absolute folder the user chose, or null for a cancel or a malformed
-    // result; a dialog that fails to open rejects, so the picker can tell the
-    // user instead of reading it as a cancel. The picker validates the path
-    // through the gateway's directory listing before using it. The chosen path
-    // is never logged.
-    deps.ipcMain.handle("dashboard:pick-folder", async (event) => {
+    // The renderer may suggest the folder the chooser starts in, and nothing
+    // else; folder-pick.js checks it is an existing local directory and
+    // otherwise starts in the home folder. The caller validates the chosen
+    // path through the gateway before using it.
+    deps.ipcMain.handle("dashboard:pick-folder", async (event, startFolder) => {
       await (0, deps.assertLocalDashboard)(event, "dashboard:pick-folder");
-      if (deps.folderPickOpen) return null;
-      deps.folderPickOpen = true;
-      try {
-        const owner = deps.windows.windowForWebContents(event.sender);
-        const parent = owner && !(typeof owner.isDestroyed === "function" && owner.isDestroyed())
-          ? owner
-          : null;
-        const options = { properties: ["openDirectory"] };
-        let result;
-        try {
-          result = parent
-            ? await deps.dialog.showOpenDialog(parent, options)
-            : await deps.dialog.showOpenDialog(options);
-        } catch (e) {
-          (0, deps.log)(`dashboard:pick-folder failed: ${e && e.message}`);
-          throw new Error("dashboard:pick-folder could not open the folder dialog");
-        }
-        if (!result || result.canceled || !Array.isArray(result.filePaths)) return null;
-        const picked = result.filePaths[0];
-        if (typeof picked !== "string" || !require("path").isAbsolute(picked)) return null;
-        return picked;
-      } finally {
-        deps.folderPickOpen = false;
-      }
+      return deps.pickFolder(event.sender, startFolder);
     });
 
     // Whether this window may use `dashboard:pick-folder`, so the picker shows

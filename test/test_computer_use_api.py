@@ -199,6 +199,7 @@ class TestPermissionProbe:
             {
                 "accessibility": "missing",
                 "screen_recording": PERMISSION_GRANTED,
+                "responsible": {"kind": "terminal", "name": "Terminal"},
                 "responsible_hint": "Grant them to Terminal",
             }
         ).encode()
@@ -220,10 +221,13 @@ class TestPermissionProbe:
 
         monkeypatch.setattr("asyncio.create_subprocess_exec", _spawn)
         result = await _REAL_PROBE(PLATFORM_MACOS)
+        # The responsible app is passed on as a kind and a name; English from the
+        # child never reaches the page, so the hint field stays empty.
         assert result == {
             "accessibility": "missing",
             "screen_recording": PERMISSION_GRANTED,
-            "responsible_hint": "Grant them to Terminal",
+            "responsible": {"kind": "terminal", "name": "Terminal"},
+            "responsible_hint": "",
         }
 
     @pytest.mark.asyncio

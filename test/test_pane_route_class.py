@@ -208,6 +208,7 @@ def test_the_deny_credential_set_names_the_minting_routes() -> None:
         ("GET", "/api/slack/shared-access"),
         ("PUT", "/api/slack/shared-access"),
         ("POST", "/api/slack/shared-access/users"),
+        ("PUT", "/api/slack/shared-access/users/{user_id}"),
         ("POST", "/api/security/redacted-value"),
     ):
         assert entry in _DENY_CREDENTIAL, f"{entry} must be classified deny-credential"

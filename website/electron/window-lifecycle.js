@@ -75,6 +75,7 @@ const {
 const { attachFrameLoadLogging } = require("./frame-load-log");
 const { attachWindowFocusLog } = require("./window-focus-log");
 const { attachPaneAssetJournal } = require("./pane-asset-journal");
+const { relayPaneLoadFailures } = require("./pane-load-failure");
 const { createMemoryWatchLog } = require("./memory-watch-log");
 const { createCageTrace } = require("./cage-trace");
 const { profilingEnabled } = require("./perf-metrics");
@@ -400,6 +401,7 @@ function createWindowLifecycle(options) {
       get promptRemoteHost() { return promptRemoteHost; },
       get readNaturalScrolling() { return readNaturalScrolling; },
       get refreshToken() { return refreshToken; },
+      get relayPaneLoadFailures() { return relayPaneLoadFailures; },
       get registerCaptureSurface() { return registerCaptureSurface; },
       get rememberedEditorTargets() { return rememberedEditorTargets; },
       get renameCurrentWindow() { return renameCurrentWindow; },

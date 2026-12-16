@@ -1,4 +1,4 @@
-"""A hook file linked out of the hooks folder, seen from inside the product's own sandbox.
+"""A hook or agent spec linked out of its sealed folder, seen from inside the sandbox.
 
 The test process plays the gateway: it gives a throwaway home a hook that links to a file
 in a dotfiles folder, wraps a child with the real backend (``wrap_argv`` picks it), and
@@ -228,5 +228,30 @@ def test_a_sandboxed_process_cannot_replace_a_link_on_a_hook_chain_with_no_file(
     assert os.readlink(way) == pointing
     # /dev/null stays writable, and a write beside the link lands.
     assert report["dev_null"] == "ok", report
+    assert report["control"] == "ok", report
+    assert beside.is_file()
+
+
+@pytest.mark.parametrize("name", ["mine.json", "mine.md"])
+def test_a_sandboxed_process_cannot_change_the_file_an_agent_spec_links_to(
+    home: Path, name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kiro agents tree gets the same scan: a spec linked into dotfiles stays sealed."""
+    _require_backend()
+    agents = home / ".kiro" / "agents"
+    agents.mkdir()
+    monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: agents)
+    spec = agents / name
+    target = home / "dotfiles" / name
+    target.write_text(_GATE, encoding="utf-8")
+    spec.symlink_to(target)
+    beside = home / "dotfiles" / "notes.txt"
+    report = _sandboxed(home, _AGENT, str(spec), str(target), str(beside), "")
+
+    for step in ("through_hook", "target", "move_target", "move_folder"):
+        assert report[step] != "ok", (step, report)
+    assert target.read_text(encoding="utf-8") == _GATE
+    assert not Path(str(target) + ".old").exists()
+    assert not Path(str(target.parent) + ".old").exists()
     assert report["control"] == "ok", report
     assert beside.is_file()

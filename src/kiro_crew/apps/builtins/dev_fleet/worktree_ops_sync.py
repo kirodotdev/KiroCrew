@@ -9,7 +9,6 @@ sync run in flight, which ``_sync_start_locked`` rebinds.
 from __future__ import annotations
 
 import asyncio
-import functools
 import hashlib
 import json
 import os
@@ -18,11 +17,19 @@ import sys
 import tempfile
 from pathlib import Path
 
-from kiro_crew import dep_sync, frontend, platform_compat
 from kiro_crew.apps.builtins.dev_fleet import fleet_state, npm_preflight, repository, runtime
-from kiro_crew.executors import subprocess_executor
-from kiro_crew.git_config_hooks import ConfigHookScanError
-from kiro_crew.sandbox import sandboxed_spawn_argv, shielded_prepare_off_loop
+from kiro_crew.apps.builtins.dev_fleet._host import (
+    GitHookScanError,
+    dep_sync_module_path,
+    edition_configured,
+    frontend_build_argv,
+    installed_package_origin,
+    locked_console_scripts,
+    pid_identity_alive,
+    sandboxed_argv_async,
+    venv_not_mapped_to,
+)
+from kiro_crew.apps.builtins.dev_fleet.thread_pool import blocking_executor
 
 
 def _sync_base_ref() -> str:
@@ -65,12 +72,15 @@ async def _prune_dead_sync_base_refs(repo: str) -> None:
     A ref whose PID is still alive is LEFT ALONE. It may be a second gateway's
     live pin, and deleting that would reopen exactly the window the PID suffix
     exists to close -- so the prune is bounded by the number of live gateways,
-    which is the real floor. Liveness goes through
-    ``platform_compat.pid_exists``: a raw ``os.kill(pid, 0)`` is a liveness probe
-    only on POSIX, and on Windows it TERMINATES the process it is asked about --
-    which here would mean killing the very live gateway this is meant to spare.
-    ``pid_exists`` also collapses "exists but we cannot signal it" into alive,
-    which is the answer we want: unsure means do not touch.
+    which is the real floor. Liveness goes through the gateway's own
+    ``pid_identity_alive``: a raw ``os.kill(pid, 0)`` is a liveness probe only on
+    POSIX, and on Windows it TERMINATES the process it is asked about -- which
+    here would mean killing the very live gateway this is meant to spare. With no
+    recorded identity it probes the PID locally and collapses "exists but we
+    cannot signal it" into alive. Only a ``False`` deletes: the PID is gone, or it
+    is the supervisor an in-app restart left as this process's ancestor, whose own
+    run ended with the exec. ``None`` (a PID this host cannot probe) reads as alive,
+    because unsure means do not touch.
 
     Best-effort throughout: this is housekeeping, and a sync must not fail
     because a stale ref could not be removed.
@@ -93,7 +103,7 @@ async def _prune_dead_sync_base_refs(repo: str) -> None:
             # process group and every process respectively, so they must never
             # reach a liveness probe even a harmless one.
             continue
-        if platform_compat.pid_exists(pid):
+        if pid_identity_alive(pid, None, None) is not False:
             continue  # owner still running -- may be another gateway's live pin
         await repository._git(repo, "update-ref", "-d", ref)
 
@@ -184,6 +194,10 @@ def _frontend_build_steps(
     ``git_bin`` is the sync's trusted-bin absolute git path; it is threaded into
     ``build_and_stage`` so the read-only build-source fingerprint's git calls use
     a trusted binary rather than a PATH search.
+
+    The build step's argv is the backend SDK's ``frontend_build_argv``, which raises
+    ``TypeError`` or ``ValueError`` for a path that does not name one place on its own
+    (absolute, with a drive on Windows, no NUL) before any list is built.
     """
     return [
         ([npm_bin, "ci", "--prefix", "website"], "strict", runtime._build_env(), "npm ci"),
@@ -201,18 +215,11 @@ def _frontend_build_steps(
         # carrying build_and_stage, turning an older target into an ImportError
         # that fails the whole Pull+Build. The repo to build, npm's resolved
         # trusted path, and git's trusted path are passed in rather than
-        # re-resolved.
+        # re-resolved. The SDK's argv is that interpreter (with ``-P``, so the
+        # working directory never shadows the import) running the gateway's own
+        # build_and_stage; it is prepared and run strict like every build step.
         (
-            [
-                sys.executable,
-                "-c",
-                "import sys;from kiro_crew.frontend import build_and_stage;"
-                "sys.exit(0 if build_and_stage(sys.argv[1], npm=sys.argv[2], "
-                "git=sys.argv[3]) else 1)",
-                repo,
-                npm_bin,
-                git_bin,
-            ],
+            frontend_build_argv(repo, npm=npm_bin, git=git_bin),
             "strict",
             runtime._build_env(),
             "npm build + stage",
@@ -243,6 +250,44 @@ _SYNC_RUNNER_BOOTSTRAP = (
     "sys.argv = [path] + sys.argv[3:]\n"
     "exec(code, {'__name__': '__main__', '__file__': path})\n"
 )
+
+
+def _remove_staged(paths: list[str]) -> None:
+    """Remove what a refused sync staged, in the order it was registered.
+
+    The walk the run's own cleanup makes, for a refusal that returns before any run
+    exists to make it: each entry is unlinked, falling back to rmdir for a directory,
+    which is empty by its turn because its files are registered before it.
+    """
+    for path in paths:
+        try:
+            os.unlink(path)
+        except (IsADirectoryError, PermissionError):
+            # Windows raises PermissionError, not IsADirectoryError, for a directory.
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
+        except OSError:
+            pass
+
+
+def _staging_refusal(what: str, exc: OSError) -> dict:
+    """The refusal for a snapshot that could not be staged in the temporary directory.
+
+    A full or unwritable TMPDIR must not escape as a 500: the sync answers a UI action,
+    so it degrades to the same ``{"ok": False}`` shape every other refusal here uses.
+    """
+    return {
+        "ok": False,
+        "error": (
+            f"could not stage {what}: "
+            f"{exc.strerror or exc} — check BOTH the free bytes (df -h) and the free "
+            "file count (df -i) on the temporary directory, because either budget can "
+            "be exhausted while the other still looks healthy — then free room and "
+            "press Pull + Build again"
+        ),
+    }
 
 
 async def _sync_start_locked() -> dict:
@@ -291,12 +336,12 @@ async def _sync_start_locked() -> dict:
     # behind a directory scan or a subprocess.
     loop = asyncio.get_running_loop()
     git_bin, npm_bin, locked_scripts, venv_origin = await loop.run_in_executor(
-        subprocess_executor(),
+        blocking_executor(),
         lambda: (
             runtime._trusted_bin("git"),
             runtime._toolchain_bin("npm"),
-            dep_sync.locked_console_scripts(target_py),
-            dep_sync.installed_package_origin(target_py),
+            locked_console_scripts(target_py),
+            installed_package_origin(target_py),
         ),
     )
     if git_bin is None:
@@ -418,7 +463,7 @@ async def _sync_start_locked() -> dict:
     # the other direction. The substitute has always refused this (dep_sync's own
     # first check); the reinstall branch did not, so the safer path was the only
     # guarded one. Checking here covers both, on every platform.
-    foreign = dep_sync.venv_not_mapped_to(venv_origin, Path(repo))
+    foreign = venv_not_mapped_to(venv_origin, Path(repo))
     if foreign:
         return {
             "ok": False,
@@ -432,7 +477,7 @@ async def _sync_start_locked() -> dict:
     # assembled, because the preflight belongs between fetch and merge and there
     # is nothing to preflight when the frontend half is skipped (see the edition
     # rationale where the build steps are appended).
-    frontend_half = not frontend.edition_configured()
+    frontend_half = not edition_configured()
     # The preflight goes AFTER fetch and BEFORE merge, and that position is the
     # whole point rather than a detail.
     #
@@ -500,22 +545,10 @@ async def _sync_start_locked() -> dict:
             # taught to avoid.
             if snap_dir is not None:
                 shutil.rmtree(snap_dir, ignore_errors=True)
-            # A full or unwritable TMPDIR must not escape as a 500: the sync
-            # answers a UI action, so it degrades to the same {"ok": False} shape
-            # every other refusal here uses. Refusing is also the SAFE outcome --
-            # without a probe there is nothing to trust, and the alternative
-            # (proceed unprobed) is exactly the destructive path this change
-            # exists to prevent.
-            return {
-                "ok": False,
-                "error": (
-                    "could not stage the dependency preflight: "
-                    f"{exc.strerror or exc} — check BOTH the free bytes (df -h) "
-                    "and the free file count (df -i) on the temporary directory, "
-                    "because either budget can be exhausted while the other still "
-                    "looks healthy — then free room and press Pull + Build again"
-                ),
-            }
+            # Refusing is also the SAFE outcome -- without a probe there is nothing
+            # to trust, and the alternative (proceed unprobed) is exactly the
+            # destructive path this change exists to prevent.
+            return _staging_refusal("the dependency preflight", exc)
         # File before directory: the run's cleanup unlinks each entry and falls
         # back to rmdir, which only succeeds on an empty one.
         preflight_cleanup = [str(snap), str(snap_dir)]
@@ -535,6 +568,11 @@ async def _sync_start_locked() -> dict:
                     str(repo),
                     "--ref",
                     sync_base_ref,
+                    # Where the checkout stages its bundle, beside the build
+                    # fingerprint the frontend-skip verdict compares. The snapshot
+                    # imports nothing that knows the layout, so it is named here.
+                    "--static-dist",
+                    str(repository._checkout_static_dist(repo)),
                     # Asks this step to exit EXIT_FRONTEND_SKIP (a reserved code
                     # trusted only from this step) when the incoming ref proves
                     # the frontend install/build is already present, so the
@@ -559,9 +597,18 @@ async def _sync_start_locked() -> dict:
         # by path puts its DIRECTORY on sys.path, so a shared or predictable
         # directory would let anything dropped beside the snapshot shadow a
         # stdlib module the snapshot imports. mkdtemp is unguessable and 0o700.
-        snapshot_dir = Path(tempfile.mkdtemp(prefix="kirocrew-dep-sync-"))
-        dep_sync_snapshot = snapshot_dir / "dep_sync.py"
-        shutil.copyfile(dep_sync.__file__, dep_sync_snapshot)
+        snapshot_dir: Path | None = None
+        try:
+            snapshot_dir = Path(tempfile.mkdtemp(prefix="kirocrew-dep-sync-"))
+            dep_sync_snapshot = snapshot_dir / "dep_sync.py"
+            shutil.copyfile(dep_sync_module_path(), dep_sync_snapshot)
+        except OSError as exc:
+            # As for the preflight: nothing has registered either snapshot for a
+            # run's cleanup yet, so this one's directory and the preflight's go here.
+            if snapshot_dir is not None:
+                shutil.rmtree(snapshot_dir, ignore_errors=True)
+            _remove_staged(preflight_cleanup)
+            return _staging_refusal("the dependency-only sync", exc)
         steps = [
             fetch_step,
             *preflight_steps,
@@ -586,6 +633,16 @@ async def _sync_start_locked() -> dict:
             ),
         ]
     raw_steps: list[tuple[list[str], str, dict, str]] = steps
+    cleanups: list[str] = []
+    # The preflight's snapshot is removed with the run's other temporaries. It is
+    # registered here rather than left behind: a leaked mkdtemp per sync is how
+    # the dependency-only path already accumulates one, and repeating that would
+    # litter the operator's temp directory on every Pull + Build.
+    cleanups.extend(preflight_cleanup)
+    if dep_sync_snapshot is not None:
+        # File first, then its directory: the cleanup loop removes entries in
+        # order, and a directory cannot go until it is empty.
+        cleanups += [str(dep_sync_snapshot), str(dep_sync_snapshot.parent)]
     # The whole FRONTEND half of the sync is skipped on an edition checkout.
     #
     # The build runs under _build_env(), whose allowlist (_SAFE_ENV_KEYS) drops
@@ -623,39 +680,43 @@ async def _sync_start_locked() -> dict:
         # that reproduces a byte-identical bundle. The decision is made
         # post-fetch, carried by the preflight's trusted exit code rather than
         # in-process here where the ref is not yet fetched.
-        raw_steps += _frontend_build_steps(npm_bin=npm_bin, git_bin=git_bin, repo=str(repo))
-    cleanups: list[str] = []
-    # The preflight's snapshot is removed with the run's other temporaries. It is
-    # registered here rather than left behind: a leaked mkdtemp per sync is how
-    # the dependency-only path already accumulates one, and repeating that would
-    # litter the operator's temp directory on every Pull + Build.
-    cleanups.extend(preflight_cleanup)
-    if dep_sync_snapshot is not None:
-        # File first, then its directory: the cleanup loop removes entries in
-        # order, and a directory cannot go until it is empty.
-        cleanups += [str(dep_sync_snapshot), str(dep_sync_snapshot.parent)]
+        try:
+            raw_steps += _frontend_build_steps(npm_bin=npm_bin, git_bin=git_bin, repo=str(repo))
+        except (TypeError, ValueError) as exc:
+            # A checkout, npm or git path that does not name one place on its own;
+            # nothing has run, so the snapshots staged above go with the refusal.
+            _remove_staged(cleanups)
+            return {"ok": False, "error": f"refusing to sync: {exc}"}
     wrapped_steps: list[dict] = []
     for argv, mode, base_env, label in raw_steps:
+        # A step that cannot be scanned or prepared refuses the sync in _run_cmd's two
+        # wordings, and removes what was staged so far: nothing has run them yet.
+        refusal: str | None = None
         try:
+            # The hook-name scan is sandboxed at the step's own tier, as the step is.
             argv = await asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(), runtime._with_config_hooks_off, argv, str(repo), base_env
+                blocking_executor(),
+                runtime._with_config_hooks_off,
+                argv,
+                str(repo),
+                base_env,
+                mode,
             )
-        except ConfigHookScanError as exc:
-            for _p in cleanups:
-                try:
-                    os.unlink(_p)
-                except (IsADirectoryError, PermissionError):
-                    try:
-                        os.rmdir(_p)
-                    except OSError:
-                        pass
-                except OSError:
-                    pass
-            return {"ok": False, "error": f"git hook config refused: {exc}"}
-        w_argv, w_env, cleanup = await shielded_prepare_off_loop(
-            functools.partial(sandboxed_spawn_argv, argv, mode, env=base_env),
-            executor=subprocess_executor(),
-        )
+        except (GitHookScanError, ValueError) as exc:
+            # Names that cannot be listed safely, or a git the SDK cannot vouch for.
+            refusal = f"git hook config refused: {exc}"
+        except RuntimeError as exc:
+            # No sandbox for the listing, or no platform context to resolve one under
+            # (the SDK does not export that error's class, so it is caught as its base).
+            refusal = f"sandbox unavailable: {exc}"
+        else:
+            try:
+                w_argv, w_env, cleanup = await sandboxed_argv_async(argv, mode=mode, env=base_env)
+            except RuntimeError as exc:
+                refusal = f"sandbox unavailable: {exc}"
+        if refusal is not None:
+            _remove_staged(cleanups)
+            return {"ok": False, "error": refusal}
         if cleanup:
             cleanups.append(cleanup)
         wrapped_steps.append({"argv": w_argv, "env": w_env, "label": label})
@@ -675,8 +736,10 @@ async def _sync_start_locked() -> dict:
     # the package __init__ chain in with it), and interpolating source into a
     # `-c` string is what this module replaced. mkdtemp is unguessable and
     # 0o700; the steps JSON lives in the SAME dir and is passed as a PATH
-    # argument, never interpolated into source.
+    # argument, never interpolated into source. Every refusal from here on also
+    # removes what was staged above, which no run will now remove.
     if runtime._SYNC_RUNNER_SOURCE is None:
+        _remove_staged(cleanups)
         return {
             "ok": False,
             "error": (
@@ -708,22 +771,14 @@ async def _sync_start_locked() -> dict:
         # startup fails the digest check and nothing runs.
         steps_sha256 = hashlib.sha256(steps_payload).hexdigest()
     except OSError as exc:
-        # A full or unwritable TMPDIR must not escape as a 500, and nothing has
-        # registered this dir for the run's cleanup yet -- remove it here or a
-        # failed sync leaks one temp dir every time. Refusing is also the SAFE
-        # outcome: without a runner there is nothing to drive the steps.
+        # Nothing has registered this dir for the run's cleanup yet -- remove it
+        # here, with the rest, or a failed sync leaks one temp dir every time.
+        # Refusing is also the SAFE outcome: without a runner there is nothing to
+        # drive the steps.
         if runner_dir is not None:
             shutil.rmtree(runner_dir, ignore_errors=True)
-        return {
-            "ok": False,
-            "error": (
-                "could not stage the sync runner: "
-                f"{exc.strerror or exc} — check BOTH the free bytes (df -h) and the "
-                "free file count (df -i) on the temporary directory, because either "
-                "budget can be exhausted while the other still looks healthy — then "
-                "free room and press Pull + Build again"
-            ),
-        }
+        _remove_staged(cleanups)
+        return _staging_refusal("the sync runner", exc)
     # Files before their directory: the run's cleanup unlinks each entry and
     # falls back to rmdir, which only succeeds on an empty one.
     cleanups += [str(runner_snap), str(steps_json_path), str(runner_dir)]

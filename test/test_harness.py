@@ -47,6 +47,7 @@ from kiro_crew.testing.harness import (
     _wait_for_ready_line,
     crash_dump_diagnostic,
     harness_environment,
+    harness_workspace_root,
     parse_ready_line,
     spawn_feature_gateway,
     terminate_pgid,
@@ -1901,10 +1902,35 @@ def test_harness_environment_can_arm_the_download_path_for_one_gateway(
 def test_harness_environment_pins_home_over_an_inherited_one(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("KIROCREW_HOME", "/operator/real/home")
     monkeypatch.setenv("KIRO_HOME", "/operator/real/kiro")
+    monkeypatch.setenv("KIROCREW_WORKSPACE", "/operator/real/workspace")
     for skip in (True, False):
         env = harness_environment(tmp_path, tmp_path / "src", skip_model_download=skip)
         assert env["KIROCREW_HOME"] == str(tmp_path)
         assert env["KIRO_HOME"] == str(tmp_path / "kiro")
+        assert env["KIROCREW_WORKSPACE"] == str(harness_workspace_root(tmp_path))
+
+
+def test_harness_environment_puts_the_workspace_root_beside_the_home(tmp_path, monkeypatch) -> None:
+    # Outside the suite's floor nothing exports KIROCREW_WORKSPACE, and the fresh
+    # home has no saved workspace_dir, so the gateway's workspace_root() would fall
+    # back to the platform default under the real HOME. Inside the home, the
+    # essential-context guard would refuse every chat folder as managed state.
+    monkeypatch.delenv("KIROCREW_WORKSPACE", raising=False)
+    os_home = tmp_path / "os-home"
+    monkeypatch.setenv("HOME", str(os_home))
+    monkeypatch.setenv("USERPROFILE", str(os_home))
+    home = tmp_path / "harness-home"
+    env = harness_environment(home, tmp_path / "src")
+    for name in ("KIROCREW_HOME", "KIROCREW_WORKSPACE"):
+        monkeypatch.setenv(name, env[name])
+    from kiro_crew.config.loader import workspace_root
+    from kiro_crew.member_essential_context import _refuse_managed_source
+
+    root = workspace_root()
+    assert root == harness_workspace_root(home).resolve()
+    assert not root.is_relative_to(home.resolve())
+    _refuse_managed_source(root / "dashboard_chat")
+    assert not os_home.exists()
 
 
 def test_restart_without_a_supervisor_is_refused_with_the_download_switch() -> None:

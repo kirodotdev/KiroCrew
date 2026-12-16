@@ -22,6 +22,7 @@ from pod_helpers import (  # noqa: F401 -- the fixtures register by import
     requires_posix_pod_lifecycle,
 )
 
+from kiro_crew.apps.builtins.dev_fleet import pod_cli
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops_pods
@@ -129,7 +130,9 @@ def test_each_wait_above_the_stop_is_longer() -> None:
 
 @pytest.mark.asyncio
 async def test_dev_fleet_gives_pod_down_its_whole_bound(tmp_path) -> None:
-    run_cmd = AsyncMock(return_value=(0, "", ""))
+    # The CLI's ``pod down --json`` answer for a stop: the stop runs through
+    # ``pod_cli.down``, which reads that object and spawns through ``runtime._run_cmd``.
+    run_cmd = AsyncMock(return_value=(0, '{"outcome": "stopped"}', ""))
     with (
         patch.object(
             repository_mod,
@@ -138,7 +141,7 @@ async def test_dev_fleet_gives_pod_down_its_whole_bound(tmp_path) -> None:
             return_value=({"path": str(tmp_path)}, None),
         ),
         patch.object(worktree_ops_pods, "_pod_checkout_guard", AsyncMock(return_value=None)),
-        patch.object(worktree_ops_pods, "_pod_env", return_value={}),
+        patch.object(pod_cli, "pod_env", return_value={}),
         patch.object(repository_mod, "_repo", return_value=str(tmp_path)),
         patch.object(runtime_mod, "_warm_build_path", AsyncMock()),
         patch.object(runtime_mod, "_find_cli", return_value=["kirocrew"]),

@@ -1698,6 +1698,7 @@ async def _route_message(
                 thread_ts,
                 msg_ts,
                 sender_id,
+                team_id=team_id,
                 context_builder=orch.ctx_builder,
                 conversation_log=orch.conv_log,
                 # Same approval gating as the native path: respects the

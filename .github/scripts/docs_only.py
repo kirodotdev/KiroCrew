@@ -55,9 +55,11 @@ Usage:
         Electron specs are not selected because Docs Contract Tests runs the
         whole Electron suite.
         Best-effort and over-broad in the safe direction; main's push CI still
-        runs every suite.
+        runs every suite. A reader whose name cannot be listed one per line
+        (a line break, outer whitespace, not normal POSIX form) prints nothing
+        and exits 3, naming the file and the ``ci-full-run`` label.
 
-Exit 0 = answer printed; 2 = usage error.
+Exit 0 = answer printed; 2 = usage error; 3 = a reader cannot be listed.
 """
 
 from __future__ import annotations
@@ -67,6 +69,7 @@ import json
 import os
 import re
 import sys
+from pathlib import PurePosixPath
 
 # The compare endpoint lists at most 300 files; a larger PR is never excused.
 MAX_FILES = 250
@@ -150,6 +153,16 @@ def paths_from_compare(body: str, expect_files: int) -> tuple[list[str], str]:
         if isinstance(entry.get("previous_filename"), str):
             paths.append(entry["previous_filename"])
     return paths, ""
+
+
+def _listable(rel: str) -> bool:
+    """Whether *rel* comes back unchanged from its line of the readers list: one
+    ``str.splitlines`` line, no outer whitespace, its normal POSIX form.
+
+    The same rule as ``listable`` in ``scripts/ci_test_selection_enforce.py``, kept
+    here because PR Readiness and CodeQL check out this file without ``scripts/``.
+    """
+    return rel.splitlines() == [rel] and rel == rel.strip() and PurePosixPath(rel).as_posix() == rel
 
 
 def _repo_root() -> str:
@@ -260,7 +273,20 @@ def readers(changed: list[str], root: str | None = None) -> list[str]:
 
 def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[1] == "readers":
-        for rel in readers(argv[2:]):
+        found = readers(argv[2:])
+        # Docs Contract Tests reads this list one name per line
+        # (scripts/ci_file_shards.py), and a docs-only run has no fuller scope to
+        # fall back to, so the step fails by name rather than reach pytest split.
+        unlistable = [rel for rel in found if not _listable(rel)]
+        if unlistable:
+            print(
+                f"::error::test file {unlistable[0]!r} reads a changed doc, but its name "
+                "cannot be listed one per line; rename it, or add the ci-full-run label "
+                "and push again to run the full suite",
+                file=sys.stderr,
+            )
+            return 3
+        for rel in found:
             print(rel)
         return 0
     if len(argv) < 2 or argv[1] != "classify":

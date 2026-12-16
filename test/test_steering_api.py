@@ -1677,6 +1677,18 @@ class TestDeclarationEdit:
         assert data["code"] == "steering_field_unrepresentable"
 
     @pytest.mark.asyncio
+    async def test_clearing_a_mode_that_would_change_another_field_is_refused(self, fake_home):
+        root = fake_home / ".kiro" / "steering"
+        body = "---\ndescription: |-\n  Ship.\ninclusion: manual\n  # note\n---\n# Doc\n"
+        _write_steering(root, "doc.md", body)
+        async with TestClient(TestServer(_make_app(_state()))) as client:
+            resp = await self._put(client, {"content": body, "inclusion": ""})
+            data = await resp.json()
+        assert resp.status == 400
+        assert data["code"] == "steering_edit_changes_other_field"
+        assert (root / "doc.md").read_text() == body
+
+    @pytest.mark.asyncio
     async def test_content_only_put_leaves_front_matter_alone(self, fake_home):
         """No declaration field in the request means no rewrite at all — the
         plain save path stays byte-exact."""

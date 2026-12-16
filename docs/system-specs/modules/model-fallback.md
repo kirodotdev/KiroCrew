@@ -80,10 +80,12 @@ continue and then fails. On the dashboard each continue is its own turn, so a
 continue that fails before its first token takes the zero-activity ladder above;
 the swap after activity covers a continue that streamed and then failed. The
 sub-agent counts activity across the whole run, so its continue takes the
-post-activity branch. One case is sent again instead: on a run that applied no
-candidate, a continue that a throttle or capacity error refused before any event,
-with no candidate taking the error, waits on the dependency scope and is sent
-again when the coordinator holds the run, at most `TRANSIENT_RETRIES` times
+post-activity branch. A continue goes out again instead when, on a run that
+applied no candidate, a throttle or capacity error that no candidate takes ends a
+continue: the run waits on the dependency scope and sends a continue when the
+coordinator holds the run, at most `TRANSIENT_RETRIES` times for a continue
+refused before any event and as many for one that streamed first, because the
+sub-agent's whole run is one turn and its one continue would never renew
 ([subagent.md](subagent.md)).
 `stream_and_collect` does not swap after activity: its
 retry replays the original prompt, which could repeat a tool's side effect.

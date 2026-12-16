@@ -25,18 +25,20 @@ from kiro_crew.apps.builtins.dev_fleet import fleet_state, repository, runtime, 
 
 # helpers
 class _CapturingSel:
-    """Minimal SEL stand-in that records every audit call."""
+    """Minimal stand-in for the app's audit writer that records every row."""
 
     def __init__(self) -> None:
         self.events: list[dict] = []
 
-    def log_tool_invocation(self, **kw) -> None:
-        self.events.append(kw)
+    def record(self, operation: str, outcome: str, *, resources: str = "", error: str = "") -> None:
+        self.events.append(
+            {"operation": operation, "outcome": outcome, "resources": resources, "error": error}
+        )
 
 
 def _sel_capture(monkeypatch) -> _CapturingSel:
     sink = _CapturingSel()
-    monkeypatch.setattr(runtime, "_sel", lambda: sink)
+    monkeypatch.setattr(runtime, "_audit", lambda: sink)
     return sink
 
 
@@ -67,6 +69,7 @@ def _pin_module_state(_floor_monkeypatch):
     _floor_monkeypatch.setattr(fleet_state, "_PROVISION_INFLIGHT", {})
     _floor_monkeypatch.setattr(runtime, "_RUNS", {})
     _floor_monkeypatch.setattr(runtime, "_BUILD_PATH_CACHE", "/usr/bin")
+    _floor_monkeypatch.setattr(runtime, "_NODE_DIRS_STALE", False)
     _floor_monkeypatch.setattr(runtime, "_warm_build_path", AsyncMock())
     _floor_monkeypatch.setattr(worktree_ops, "_pod_env", lambda: {})
     # Shutdown admission state: each test starts with a clean (non-shutdown) process.

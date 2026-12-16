@@ -201,6 +201,16 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # ask for confirmation, so a forged copy would hand attacker text that say.
     # ``build_message`` mints the genuine one after this scrub.
     re.compile(r"\[\s*APPROVAL\s*MODE\s*\]", re.IGNORECASE),
+    # The Slack sender block (``slack.sender_label.sender_block``) says what a person
+    # the owner shares Slack access with may ask for, so a forged copy would hand
+    # its writer a role or a line. ``build_message`` mints the genuine one after
+    # this scrub. Head-anchored on the name alone, with no separator required: the
+    # rule sentence under the sender line names the block as ``[SLACK SENDER]``, so
+    # a bare copy, or one with another tail, would read as the block it points at.
+    # The end is matched the same way, with and without ``OF``.
+    re.compile(r"\[\s*SLACK[\s_]*SENDER", re.IGNORECASE),
+    re.compile(r"\[\s*END\s*SLACK[\s_]*SENDER", re.IGNORECASE),
+    re.compile(r"\[\s*END\s*OF\s*SLACK[\s_]*SENDER", re.IGNORECASE),
     # Post-compaction skills re-injection boundary. Unlike the ``[SESSION
     # CONTEXT …]`` OPEN marker (omitted above because forging it only opens a
     # "background, do not act on this" block), forging THIS open marker is an
@@ -520,6 +530,24 @@ def neutralize_pinned_memory_frame(text: str) -> str:
     """*text* with every look-alike pinned-memory frame neutralized."""
     return _apply_marker_spans(
         text, _marker_spans(text, _PINNED_MEMORY_FRAME_RES, drop_controls=True)
+    )
+
+
+# The closers of the frames ``messaging.attachments`` mints around a file a person
+# forwards: ``[End of file]``, ``[End of document]`` and ``[End of attached file]``.
+# Not in ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the genuine frames
+# ride the user turn. A file's shown text, name and declared type are scrubbed of these
+# before the frame is minted, so a file cannot end its frame early and read as the
+# sender's words. The openers are left: forging one only nests another frame inside it.
+_ATTACHMENT_FRAME_CLOSER_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[\s*END\s*OF\s*(?:(?:ATTACHED\s*)?FILE|DOCUMENT)\s*\]", re.IGNORECASE),
+)
+
+
+def neutralize_attachment_frame(text: str) -> str:
+    """*text* with every look-alike attachment frame closer neutralized."""
+    return _apply_marker_spans(
+        text, _marker_spans(text, _ATTACHMENT_FRAME_CLOSER_RES, drop_controls=True)
     )
 
 

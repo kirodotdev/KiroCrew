@@ -19,7 +19,9 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE
-from kiro_crew.messaging.approval import APPROVAL_TIMEOUT_S, adoptable_reservation
+from kiro_crew.messaging.approval import APPROVAL_TIMEOUT_S, INPUT_HIDDEN, adoptable_reservation
+from kiro_crew.messaging.approval_scan import _has_hidden_chars
+from kiro_crew.messaging.display_safety import strip_ansi
 from kiro_crew.messaging.renderer import mcp_identity_line, new_approval_nonce, nonce_eq
 from kiro_crew.telegram.renderer_display import _display_safe
 
@@ -396,7 +398,12 @@ async def on_prompt_choice(  # noqa: D401 - imperative reads wrong for a handler
     # Show the arguments. "Approve bash?" is not a decision a user can make;
     # which command it wants to run is. Bounded so the prompt stays one message.
     detail = " ".join((tool_input or "").split())
-    if detail:
+    if _has_hidden_chars(strip_ansi(detail)):
+        # A bidi override or zero-width character would make <pre> read other than
+        # what the tool gets. Tested as the scan's first step (colour escapes
+        # stripped) leaves it, before the steps that can drop it.
+        body = f"{body}\n{html.escape(INPUT_HIDDEN)}"
+    elif detail:
         detail = await asyncio.to_thread(_display_safe, detail)
         if len(detail) > _APPROVAL_INPUT_CHARS:
             detail = detail[: _APPROVAL_INPUT_CHARS - 1].rstrip() + "…"

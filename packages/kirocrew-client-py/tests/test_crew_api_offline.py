@@ -123,6 +123,84 @@ def test_a_call_sends_the_credential_the_version_and_the_escaped_path() -> None:
     assert request.headers["x-request-id"] == "req_x"
 
 
+def test_token_callback_can_exchange_credentials_without_reentering_itself() -> None:
+    seen: list[httpx.Request] = []
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/v1/crew/token":
+            assert "authorization" not in request.headers
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "tok-exchanged",
+                    "token_type": "Bearer",
+                    "expires_in": 300,
+                    "grant_id": "grt_test",
+                    "scope": "models:read",
+                },
+            )
+        assert request.headers["authorization"] == "Bearer tok-exchanged"
+        return httpx.Response(200, json={"object": "list", "data": []})
+
+    def token() -> str:
+        nonlocal calls
+        calls += 1
+        assert calls == 1, "token exchange must not re-enter the token callback"
+        return api.create_entry_token(
+            crew, {"grant_type": "client_credentials", "client_id": "ent_test", "client_secret": "ecs_test"}
+        ).access_token
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        crew = Crew("http://crew.test", token=token, http_client=http)
+        assert api.list_models(crew).data == []
+
+    assert calls == 1
+    assert [(r.method, r.url.path) for r in seen] == [("POST", "/v1/crew/token"), ("GET", "/v1/models")]
+
+
+def test_async_token_callback_can_exchange_credentials_without_reentering_itself() -> None:
+    seen: list[httpx.Request] = []
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/v1/crew/token":
+            assert "authorization" not in request.headers
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "tok-exchanged",
+                    "token_type": "Bearer",
+                    "expires_in": 300,
+                    "grant_id": "grt_test",
+                    "scope": "models:read",
+                },
+            )
+        assert request.headers["authorization"] == "Bearer tok-exchanged"
+        return httpx.Response(200, json={"object": "list", "data": []})
+
+    async def run() -> None:
+        async def token() -> str:
+            nonlocal calls
+            calls += 1
+            assert calls == 1, "token exchange must not re-enter the token callback"
+            return (
+                await aio.create_entry_token(
+                    crew, {"grant_type": "client_credentials", "client_id": "ent_test", "client_secret": "ecs_test"}
+                )
+            ).access_token
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            crew = AsyncCrew("http://crew.test", token=token, http_client=http)
+            assert (await aio.list_models(crew)).data == []
+
+    asyncio.run(run())
+    assert calls == 1
+    assert [(r.method, r.url.path) for r in seen] == [("POST", "/v1/crew/token"), ("GET", "/v1/models")]
+
+
 def test_a_refusal_raises_the_typed_error() -> None:
     body = {"error": {"type": "authentication_error", "code": "invalid_token", "message": "no", "param": None, "request_id": "req_1"}}
     crew = _crew(lambda request: httpx.Response(401, json=body))

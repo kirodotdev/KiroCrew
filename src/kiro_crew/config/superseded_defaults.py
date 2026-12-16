@@ -675,6 +675,24 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         auto_adopt=True,
         applies=_written_before_memory_index_on,
     ),
+    # The lesson origin gate went from off to enforce. Builds before 0.16 wrote
+    # "off" into every full save, so an upgraded install keeps lessons from turns
+    # no person sent becoming standing rules with bytes nobody chose.
+    #
+    # REPORT-ONLY: "off" is the documented rollback of the gate, so a stored off may
+    # be the owner's choice; the report names it so `--keep` reads as one. No stamp
+    # gate: the gateway restamps config.json on start, which would end the report
+    # before anyone answered it, so only `--keep` (or a changed value) silences it.
+    SupersededDefault(
+        dotted_key="memory.lesson_origin_gate",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#48470",
+        note=(
+            "off is the gate's rollback, and with it lessons from turns no person "
+            "sent (another session, an auto-nudge, a cron run) can become standing rules"
+        ),
+    ),
 )
 
 

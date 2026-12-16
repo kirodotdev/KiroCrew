@@ -9,16 +9,20 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
+from dev_fleet_host_fixtures import backend_pointer_fixture  # noqa: F401 - fixture
 
 from kiro_crew.apps.builtins.dev_fleet import fleet_state as fleet_state_mod
 from kiro_crew.apps.builtins.dev_fleet import live as live_mod
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.testing.wait import async_wait_until
+
+# Removal and the fleet payload run in the backend: their pointer reads go to Kiro
+# Crew's route, which names nothing live or staged unless a test says so.
+pytestmark = pytest.mark.usefixtures("backend_pointer")
 
 # --- Worktree teardown guard tests ---
 
@@ -425,7 +429,7 @@ async def test_pod_provision_registers_disk_invalidation(monkeypatch):
     monkeypatch.setattr(wt_ops, "_pod_env", lambda: {})
     monkeypatch.setattr(
         wt_ops,
-        "shielded_prepare_off_loop",
+        "sandboxed_argv_async",
         AsyncMock(return_value=(["kirocrew", "pod", "provision", "feat-x"], {}, None)),
     )
 

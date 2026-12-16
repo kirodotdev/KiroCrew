@@ -14,7 +14,7 @@ import os
 import shlex
 from pathlib import Path
 
-from kiro_crew.agent_scratch import scratch_root
+from kiro_crew.apps.builtins.dev_fleet._vendored import scratch_root
 
 
 def scratch_worktree_entry(entries: list[dict], name: str) -> dict | None:

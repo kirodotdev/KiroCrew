@@ -529,11 +529,7 @@ class WindowsBackend(ComputerUseBackend):
         is documented rather than reported as a grant the operator could change.
         """
         accessibility = PERMISSION_GRANTED if windows_ffi.available() else PERMISSION_UNSUPPORTED
-        return PermissionProbe(
-            accessibility=accessibility,
-            screen_recording=PERMISSION_UNSUPPORTED,
-            responsible_hint="",
-        )
+        return PermissionProbe(accessibility=accessibility, screen_recording=PERMISSION_UNSUPPORTED)
 
     def verify_anchor(self, app: AppRef) -> "str | None":
         """Whether *app* may satisfy an ``allowed_apps`` entry it matched by name.

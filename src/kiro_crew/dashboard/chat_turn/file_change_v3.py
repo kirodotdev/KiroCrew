@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.chat_runner import validate_file_path
+    from kiro_crew.dashboard.chat_runner import _share_as_drive, validate_file_path
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _MAX_RECONSTRUCT_BYTES,
         _MAX_SNAPSHOT_PATH_CHARS,
@@ -82,7 +82,7 @@ def _snapshot_commandless_write(
         or _same_spelling(block_path) != _same_spelling(path)
     ):
         return _snapshot_blockless_replace(raw_params, path)
-    canonical = validate_file_path(path)
+    canonical = validate_file_path(_share_as_drive(path))
     if canonical is None:
         return None
     # The turn-end after is read from disk with newlines folded to LF
@@ -118,7 +118,7 @@ def _snapshot_blockless_replace(raw_params: dict, path: str) -> dict | None:
     """
     if (
         not isinstance(raw_params.get("oldStr"), str)
-        or (canonical := validate_file_path(path)) is None
+        or (canonical := validate_file_path(_share_as_drive(path))) is None
     ):
         return None
     replace = {"oldStr": raw_params["oldStr"], "newStr": raw_params.get("newStr")}

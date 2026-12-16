@@ -365,25 +365,30 @@ async def _light_tier_pins(
     named_elsewhere: bool,
     execution: Any,
     backend: str | None,
+    start_backend: str | None = None,
 ) -> tuple[str, str, str, str, bool]:
     """Fill a ``light`` spawn's unset model and effort: ``(model, effort, note, warning, lean)``.
 
     Applies only to a run the call marked ``light`` while ``agent.subagent_light_tier``
-    is on, and fills only what the call left unset from the ``subagent_light`` role
-    pins, so a model or effort the call names wins. With the setting off the flag is
-    ignored silently, like the setting itself. Anything else that cannot apply keeps
-    the request exactly as it came, and *warning* says what was dropped; this never
-    refuses a spawn. *named_elsewhere* is a run that names an agent, a crew or a
-    backend of its own, which chose its model already. A model id belongs to one
-    backend's list, so the model pin is used only where the run starts on the gateway
-    default backend, the one the pin was written for. Where it starts is resolved
-    first, from the admitted *execution* and the run's own *backend* (``None`` for
-    none), by the resolver allocation uses (``subagent_start_backend``); a start
-    backend that cannot be resolved keeps no model pin. *lean* is True for a run the
-    same gates admit while ``agent.subagent_light_lean_context`` is on: the caller
-    then starts it without the lessons and memory blocks it did not name.
+    is on, and fills only what both the call and the role pin of the kind of work it
+    names (``subagent_<kind>``) left unset from the ``subagent_light`` role pins. A
+    model or effort the call names wins, then the kind's role pin, then the light
+    one. With the setting
+    off the flag is ignored silently, like the setting itself. Anything else that
+    cannot apply keeps the request exactly as it came, and *warning* says what was
+    dropped; this never refuses a spawn. *named_elsewhere* is a run that names an
+    agent, a crew or a backend of its own, which chose its model already. A model
+    id belongs to one backend's list, so the model pin is used only where the run
+    starts on the gateway default backend, the one the pin was written for. Where
+    it starts is *start_backend*, resolved from the admitted *execution* and the
+    run's own *backend* (``None`` for none) by ``subagent_start_backend`` when the
+    caller has not already resolved it. A start backend that cannot be resolved
+    keeps no model pin. *lean* is True for a run the same gates admit while
+    ``agent.subagent_light_lean_context`` is on: the caller then starts it without
+    the lessons and memory blocks it did not name.
     """
     from kiro_crew.mate_worker import subagent_start_backend
+    from kiro_crew.subagent import _kind_role_pins
     from kiro_crew.validation_parts.input_bounds import _MODEL_NAME_RE
 
     if cleaned.get("light") is not True:
@@ -401,16 +406,18 @@ async def _light_tier_pins(
     lean = agent_cfg.subagent_light_lean_context
     light_model = agent_cfg.role_models.get("subagent_light", "")
     light_effort = agent_cfg.role_efforts.get("subagent_light", "")
-    pin_model = "" if model else light_model
-    pin_effort = "" if effort else light_effort
-    on_default_backend = False
-    if pin_model:
+    starts_on = start_backend
+    if starts_on is None:
         try:
             starts_on = await asyncio.to_thread(subagent_start_backend, cfg, execution, backend)
-            on_default_backend = starts_on == agent_cfg.acp_backend
         except Exception:
-            # Unknown, so not provably the default: the warning below says so.
-            on_default_backend = False
+            starts_on = None
+    kind_model, kind_effort = _kind_role_pins(cfg, str(cleaned.get("task_kind") or ""), starts_on)
+    if starts_on is None:
+        kind_model = ""
+    pin_model = "" if model or kind_model else light_model
+    pin_effort = "" if effort or kind_effort else light_effort
+    on_default_backend = starts_on == agent_cfg.acp_backend
     warning = ""
     if pin_model and not (on_default_backend and _MODEL_NAME_RE.match(pin_model)):
         pin_model = ""
@@ -419,8 +426,16 @@ async def _light_tier_pins(
     unset = [
         key
         for key, needed, pin in (
-            ("agent.role_models.subagent_light", not model, light_model),
-            ("agent.role_efforts.subagent_light", not effort, light_effort),
+            (
+                "agent.role_models.subagent_light",
+                not model and not kind_model,
+                light_model,
+            ),
+            (
+                "agent.role_efforts.subagent_light",
+                not effort and not kind_effort,
+                light_effort,
+            ),
         )
         if needed and not pin
     ]
@@ -645,6 +660,7 @@ async def api_spawn(request: web.Request) -> web.Response:
                 "target_member": body.get("target_member", ""),
                 "backend": body.get("backend", ""),
                 "label": body.get("label", ""),
+                "task_kind": body.get("task_kind", ""),
                 **({"light": body["light"]} if isinstance(body.get("light"), bool) else {}),
             },
             SPAWN_RUN_SCHEMA,
@@ -821,6 +837,33 @@ async def api_spawn(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": str(exc), "code": "member_identity_unavailable"}, status=409
         )
+    # The admitted execution can select a crewmate worker backend even when the
+    # request names none. Resolve it off-loop once and use the same answer for
+    # light-tier precedence, receipt reporting and the sharing-plan note.
+    start_backend: str | None = None
+    try:
+        if config is None:
+            config = await asyncio.to_thread(KiroCrewConfig.load)
+        from kiro_crew.mate_worker import subagent_start_backend
+
+        start_backend = await asyncio.to_thread(
+            subagent_start_backend, config, admitted_execution, backend
+        )
+    except Exception:
+        pass
+    # The effort receipt keeps ``None`` for a run that starts on the gateway
+    # default, which its verdicts describe as the Kiro family. A run that names a
+    # kind is judged on the backend the admitted execution moves it to, where its
+    # kind's model is scoped; a run that names none keeps its receipt as it was.
+    receipt_backend = backend
+    if (
+        cleaned.get("task_kind")
+        and backend is None
+        and start_backend is not None
+        and config is not None
+        and start_backend != config.agent.acp_backend
+    ):
+        receipt_backend = start_backend
     max_turns = cleaned.get("max_turns") or 0
     cwd = cleaned.get("cwd") or ""
     model = cleaned.get("model") or ""
@@ -832,6 +875,7 @@ async def api_spawn(request: web.Request) -> web.Response:
         named_elsewhere=bool(agent or crew or cleaned.get("backend")),
         execution=admitted_execution,
         backend=backend,
+        start_backend=start_backend,
     )
     if "light" in body and not isinstance(body["light"], bool):
         light_warning = "light ignored: it must be true or false"
@@ -954,6 +998,7 @@ async def api_spawn(request: web.Request) -> web.Response:
             label=str(cleaned.get("label") or ""),
             # Only when asked, so a spawn without it passes exactly what it did before.
             **({"isolate": str(cleaned["isolate"])} if cleaned.get("isolate") else {}),
+            **({"task_kind": str(cleaned["task_kind"])} if cleaned.get("task_kind") else {}),
             approval_mode=approval_mode or None,
             silent=silent,
             batch_id=batch_id,
@@ -1102,7 +1147,12 @@ async def api_spawn(request: web.Request) -> web.Response:
                 ("effort_pending", effort_pending_note),
             ):
                 text = verdict(
-                    model, reasoning_effort, verdict_agent, crew_agent=claim, backend=backend
+                    model,
+                    reasoning_effort,
+                    verdict_agent,
+                    crew_agent=claim,
+                    backend=receipt_backend,
+                    task_kind=str(cleaned.get("task_kind") or ""),
                 )
                 if text:
                     return field, text
@@ -1133,10 +1183,18 @@ async def api_spawn(request: web.Request) -> web.Response:
         from kiro_crew.subagent import _selection_kind
 
         try:
-            # Only a template run can ever take the shared arm.
+            # Only a template run can ever take the shared arm. This reporting
+            # callback runs in ``asyncio.to_thread``; load a non-crew request's
+            # snapshot here rather than letting the placement helper touch disk.
             if _selection_kind(info) != "template":
                 return ""
-            plan = manager._sharing_plan(info, cfg=config, child_aws_profile=child_aws_profile)
+            plan_cfg = config if config is not None else KiroCrewConfig.load()
+            plan = manager._sharing_plan(
+                info,
+                cfg=plan_cfg,
+                child_aws_profile=child_aws_profile,
+                start_backend=start_backend,
+            )
             pins = (getattr(plan, "eff_model", ""), getattr(plan, "eff_effort", ""))
             if not any(isinstance(p, str) and p for p in pins):
                 return ""

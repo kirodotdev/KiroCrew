@@ -8,15 +8,17 @@ refusals for the live and the running checkout.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
+from dev_fleet_host_fixtures import backend_pointer_fixture  # noqa: F401 - fixture
+from dev_fleet_pod_cli_helpers import _pod_cli_reads_the_runtime  # noqa: F401 - fixture
 from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 
 import kiro_crew.apps.builtins.dev_fleet.server as mod
@@ -26,6 +28,7 @@ from kiro_crew.apps.builtins.dev_fleet import live as live_mod
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
+from kiro_crew.pod import runtime as pinned_rt
 from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
 
 
@@ -156,6 +159,11 @@ def test_auto_prune_cfg_truthy_nonbool_stays_disabled():
         assert enabled is False, f"{bad!r} must not enable auto-prune"
 
 
+#: What ``pod up --checkout`` names back for the stub worktree: the path it pinned.
+_CHECKOUT = os.path.realpath("/repo/kirocrew-wt-x")
+_UP = json.dumps({"checkout": _CHECKOUT})
+
+
 @pytest.mark.asyncio
 async def test_pod_up_fails_closed_when_not_active():
     """rc==0 but the unit is not active -> fail closed (no false 'started')."""
@@ -163,7 +171,7 @@ async def test_pod_up_fails_closed_when_not_active():
         patch.object(
             worktree_ops_mod, "_pod_checkout_guard", new_callable=AsyncMock, return_value=None
         ),
-        patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "{}", "")),
+        patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, _UP, "")),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(
             repository_mod,
@@ -172,7 +180,7 @@ async def test_pod_up_fails_closed_when_not_active():
             return_value=({"path": "/repo/kirocrew-wt-x"}, None),
         ),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "active_names", return_value=set()),
+        patch.object(pinned_rt, "active_names", return_value=set()),
     ):
         result = await mod._pod_up("kirocrew-wt-x")
     assert result["ok"] is False
@@ -183,11 +191,12 @@ async def test_pod_up_fails_closed_when_not_active():
 async def test_pod_up_ok_when_active():
     """rc==0 AND the unit active -> success, parsed JSON merged in.
 
-    The token is minted IN THIS GATEWAY PROCESS (not by the sandboxed `pod up`
-    child, whose foreign namespace the pod refuses to certify), so the child is
-    launched with --no-token and the handle's token is the gateway's mint.
+    The child is launched with --no-token and nothing is minted here, so the handle
+    carries no token: the owner's sign-in is the Open button's, through ``ctx.pods``.
     """
-    run_cmd = AsyncMock(return_value=(0, '{"port": 7999, "token": ""}', ""))
+    handle = {"checkout": _CHECKOUT, "port": 7999, "token": ""}
+    run_cmd = AsyncMock(return_value=(0, json.dumps(handle), ""))
+    mint = MagicMock(return_value="tok-gw")
     with (
         patch.object(
             worktree_ops_mod, "_pod_checkout_guard", new_callable=AsyncMock, return_value=None
@@ -200,20 +209,15 @@ async def test_pod_up_ok_when_active():
             new_callable=AsyncMock,
             return_value=({"path": "/repo/kirocrew-wt-x"}, None),
         ),
-        patch.object(
-            worktree_ops_mod, "_read_pin_strict", return_value=(True, "/repo/kirocrew-wt-x")
-        ),
-        patch.object(runtime_mod.rt, "pod_name_mutex", return_value=MagicMock()),
-        patch.object(runtime_mod.rt, "derive_port", return_value=7999),
-        patch.object(runtime_mod, "_sel", return_value=MagicMock()),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "active_names", return_value={"kirocrew-wt-x"}),
-        patch.object(runtime_mod.rt, "mint_token", return_value="tok-gw"),
+        patch.object(pinned_rt, "active_names", return_value={"kirocrew-wt-x"}),
+        patch.object(pinned_rt, "mint_token", mint),
     ):
         result = await mod._pod_up("kirocrew-wt-x")
     assert result["ok"] is True
     assert result["port"] == 7999
-    assert result["token"] == "tok-gw"
+    assert "token" not in result
+    mint.assert_not_called()
     # The boot child never mints: it is told --no-token.
     assert "--no-token" in run_cmd.await_args.args[0]
 
@@ -224,7 +228,9 @@ async def test_auto_prune_reaper_audits_scan_failure():
     event — the reaper cannot silently skip auditing (Codex HIGH)."""
     events = []
     fake_sel = MagicMock()
-    fake_sel.log_tool_invocation = lambda **kw: events.append(kw)
+    fake_sel.record = lambda operation, outcome, **kw: events.append(
+        {"operation": operation, "outcome": outcome, **kw}
+    )
 
     # The reaper reads its config at the top of every cycle. The first cycle runs
     # with a zero interval; the second read ends the loop, so no timer is patched.
@@ -244,13 +250,13 @@ async def test_auto_prune_reaper_audits_scan_failure():
             new_callable=AsyncMock,
             return_value={"removed": [], "failed": [], "error": "gh down"},
         ),
-        patch.object(runtime_mod, "_sel", return_value=fake_sel),
+        patch.object(runtime_mod, "_audit", return_value=fake_sel),
     ):
         with pytest.raises(asyncio.CancelledError):
             await mod._auto_prune_reaper()
 
     assert len(events) == 1
-    assert events[0]["tool_name"] == "dev_fleet_auto_prune"
+    assert events[0]["operation"] == "dev_fleet_auto_prune"
     assert events[0]["outcome"] == "failure"
     assert "gh down" in events[0]["error"]
 
@@ -432,6 +438,7 @@ async def test_prune_run_caps_concurrency_at_semaphore_limit(reset_prune_state, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("backend_pointer")
 async def test_worktree_remove_serializes_git_mutations(reset_prune_state):
     """Concurrent removals must not overlap inside the git-mutation section — it
     is guarded by _GIT_MUTATION_LOCK so the shared MAIN_REPO .git state is
@@ -484,7 +491,11 @@ async def test_worktree_remove_serializes_git_mutations(reset_prune_state):
         await await_until(entered, what="first removal reached the git section")
         # Positive signal before the absence check: the second removal is parked behind
         # the first on the make-live lock that every removal takes before the git section.
-        await until_parked(live_mod._MAKE_LIVE_LOCK, count=1)
+        # The lock is the app's own LoopBoundLock, which Kiro Crew's until_parked does not
+        # know, so it waits on the running loop's lock inside it: the one the first
+        # removal holds and the second parks on.
+        make_live = live_mod._MAKE_LIVE_LOCK._locks[asyncio.get_running_loop()]
+        await until_parked(make_live, count=1)
         release.set()
         results = await finished(asyncio.gather(first, second), "both removals complete")
     assert all(r.get("ok") for r in results), results
@@ -560,7 +571,6 @@ async def test_prune_run_processes_force_only_names(reset_prune_state):
         patch.object(repository_mod, "_find_worktree", side_effect=fake_find),
         patch.object(worktree_ops_mod, "_prunable", side_effect=fake_prunable),
         patch.object(live_mod, "_live_worktree_path", new_callable=AsyncMock, return_value=None),
-        patch.object(live_mod, "_staged_target", return_value=None),
         patch.object(worktree_ops_mod, "_worktree_remove", side_effect=fake_remove),
     ):
         # No regular candidates; a single kept worktree via force-override.
@@ -604,7 +614,6 @@ async def test_prune_run_unions_regular_and_forced_names(reset_prune_state):
         patch.object(repository_mod, "_find_worktree", side_effect=fake_find),
         patch.object(worktree_ops_mod, "_prunable", side_effect=fake_prunable),
         patch.object(live_mod, "_live_worktree_path", new_callable=AsyncMock, return_value=None),
-        patch.object(live_mod, "_staged_target", return_value=None),
         patch.object(worktree_ops_mod, "_worktree_remove", side_effect=fake_remove),
     ):
         r = await mod._prune_run(["wt-a", "wt-b"], force_names={"wt-forced"})
@@ -621,9 +630,8 @@ async def test_prune_run_unions_regular_and_forced_names(reset_prune_state):
 
 
 @pytest.mark.asyncio
-async def test_worktree_remove_refuses_when_pod_reactivates_before_mutation(
-    reset_prune_state, tmp_path
-):
+@pytest.mark.usefixtures("backend_pointer")
+async def test_worktree_remove_refuses_when_pod_reactivates_before_mutation(reset_prune_state):
     """TOCTOU guard: pod inactivity is verified before _GIT_MUTATION_LOCK is
     acquired; if the pod comes back while the worker queues on the lock, the
     recheck inside the lock must refuse the removal (never delete a live
@@ -660,12 +668,10 @@ async def test_worktree_remove_refuses_when_pod_reactivates_before_mutation(
             fleet_state_mod, "_head_contained_in_pr", new_callable=AsyncMock, return_value=True
         ),
         patch.object(repository_mod, "_git", new_callable=AsyncMock, return_value="a" * 40),
-        patch.object(
-            runtime_mod, "_load_cfg", return_value=SimpleNamespace(pod_root=tmp_path / "absent")
-        ),
+        patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "require_backend", return_value=None),
-        patch.object(runtime_mod.rt, "active_names", side_effect=lambda cfg: next(active_calls)),
+        patch.object(pinned_rt, "require_backend", return_value=None),
+        patch.object(pinned_rt, "active_names", side_effect=lambda cfg: next(active_calls)),
         patch.object(runtime_mod, "_run_cmd", side_effect=fake_run_cmd),
     ):
         res = await mod._worktree_remove("wt-1", force=False)

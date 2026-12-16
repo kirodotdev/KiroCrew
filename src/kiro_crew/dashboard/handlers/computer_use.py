@@ -61,6 +61,7 @@ from kiro_crew import platform_compat
 from kiro_crew.computer_use import enable_state
 from kiro_crew.computer_use import overlay as cursor_overlay
 from kiro_crew.computer_use.dispatch_pool import run_dispatch
+from kiro_crew.computer_use.responsible import KEY_RESPONSIBLE, ResponsibleApp, from_wire
 from kiro_crew.computer_use.screencast import (
     COMPUTER_USE_FRAME_EVENT,
     build_frame_payload,
@@ -81,6 +82,7 @@ from kiro_crew.computer_use.types import (
     STATE_KEY_ENABLED,
     STATE_KEY_EXTRA_DENIED_APPS,
     STATE_KEY_KEEP_SCREEN_AWAKE,
+    STATE_KEY_VIRTUAL_DESKTOP,
     PolicyConfig,
     PolicyStateError,
 )
@@ -239,23 +241,32 @@ async def _dispatch_off_loop(fn, refuse):
 # ── Permission probe (out-of-process, ADVISORY) ──
 
 
-def _permission_block(state: str) -> dict[str, str]:
+def _permission_block(state: str) -> dict[str, Any]:
     """A uniform permission block with both grants reported as *state*.
 
     ``unknown`` (rather than ``missing``) is the degrade value: the rows are
     advisory, and telling a user a grant is missing when we merely failed to ask
-    would send them to System Settings for nothing.
+    would send them to System Settings for nothing. ``responsible_hint`` stays in
+    the block, always empty: the responsible app is ``responsible``, a kind and a
+    name the page renders in the reader's language.
     """
-    return {"accessibility": state, "screen_recording": state, "responsible_hint": ""}
+    return {
+        "accessibility": state,
+        "screen_recording": state,
+        KEY_RESPONSIBLE: ResponsibleApp().as_dict(),
+        "responsible_hint": "",
+    }
 
 
-def _normalize_permissions(raw: object) -> dict[str, str]:
+def _normalize_permissions(raw: object) -> dict[str, Any]:
     """Coerce the probe child's JSON into the payload's permission block.
 
     Tolerant by construction: the probe is a separate process whose exact output
     shape must not be a hard dependency of the Settings page rendering. Accepts
     either a top-level object or one nested under ``permissions``; anything
-    unexpected degrades to ``unknown``.
+    unexpected degrades to ``unknown``. The responsible app is re-checked against
+    the closed kind set and its name cleaned and capped here too, because this is
+    where the child's output becomes the page's.
     """
     if not isinstance(raw, dict):
         return _permission_block(PERMISSION_UNKNOWN)
@@ -266,13 +277,11 @@ def _normalize_permissions(raw: object) -> dict[str, str]:
         value = block.get(key)
         if isinstance(value, str) and value:
             out[key] = value
-    hint = block.get("responsible_hint")
-    if isinstance(hint, str):
-        out["responsible_hint"] = hint
+    out[KEY_RESPONSIBLE] = from_wire(block.get(KEY_RESPONSIBLE)).as_dict()
     return out
 
 
-async def _probe_permissions(platform_id: str) -> dict[str, str]:
+async def _probe_permissions(platform_id: str) -> dict[str, Any]:
     """Probe the platform's capture/automation permissions OUT OF PROCESS.
 
     Spawns ``python -m kiro_crew.computer_use.permission_probe`` instead of calling
@@ -496,6 +505,13 @@ def _coerce_app_patterns(raw: object) -> "list[str] | None":
     return out
 
 
+#: Why the PUT and a reviewed hand edit refuse the private desktop's switch.
+ERR_VIRTUAL_DESKTOP_READ_ONLY = (
+    "virtual_desktop is set only by Start and Stop for the private desktop "
+    "in Settings > Computer Use"
+)
+
+
 class KeystoneFieldRefused(Exception):
     """A keystone field the PUT would refuse: ``(resource, error, code, status)``."""
 
@@ -512,7 +528,16 @@ def keystone_patch(body: dict) -> dict[str, Any]:
     the PUT runs it on its body, and the Settings review of a hand-edited
     ``computer_use.json`` (Settings > Security) runs it on the edited keys, so an
     edit cannot store what the PUT refuses. Raises :class:`KeystoneFieldRefused`.
+
+    ``virtual_desktop`` is refused in any value: the private desktop's Start and Stop
+    setup actions are its only writers, and the read-modify-write keeps it.
     """
+    if STATE_KEY_VIRTUAL_DESKTOP in body:
+        raise KeystoneFieldRefused(
+            f"{STATE_KEY_VIRTUAL_DESKTOP}=read_only",
+            ERR_VIRTUAL_DESKTOP_READ_ONLY,
+            "virtual_desktop_read_only",
+        )
     patch: dict[str, Any] = {}
     if "enabled" in body:
         if not isinstance(body["enabled"], bool):
@@ -720,7 +745,8 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
     screenshot_max_px, screenshot_jpeg_quality, cursor_motion}`` plus the nested
     ``live`` object ``{enabled, max_fps}`` (``config.json``). Returns the
     refreshed GET payload so the panel re-renders from server truth rather than
-    from its own optimistic guess.
+    from its own optimistic guess. A body naming ``virtual_desktop`` is refused with
+    400 (:func:`keystone_patch`).
 
     **Dashboard-browser callers only.** An App-Kit-scoped token is refused with 403
     before the body is even read: ``request["user"]`` is truthy for an app token too,

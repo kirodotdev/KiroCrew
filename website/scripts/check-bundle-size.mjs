@@ -128,6 +128,13 @@ export const CHUNK_BUDGETS = {
   // the same contract as the mermaid entry below.
   'presentation-CEIzNIP1': 700 * KB, // measured 663 KB
 
+  // The same package's word-processing engine and its font-metrics module, reached
+  // ONLY through officeDocRender.ts's lazy `import()` when a workbook or document
+  // opens in the file panel (neither is in dist/index.html's modulepreload list).
+  // Vendor names and sizes, same upgrade contract as the entry above.
+  'document-DtsolMa7': 680 * KB, // measured 646 KB
+  'open-type-metrics-BlHDsmjh': 750 * KB, // measured 716 KB
+
   // The oniguruma regex engine WASM payload backing those grammars
   // (PR #4072); a single prebuilt binary, loaded on demand.
   wasm: 640 * KB, // measured 608 KB

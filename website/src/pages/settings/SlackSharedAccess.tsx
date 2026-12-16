@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Plus, X } from 'lucide-react'
 import { SettingsToggle } from '../../components/settings'
 import { Input, Btn } from '../../components/ui'
+import { NativeSelect } from '../../components/ui/native-select'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { useImeGuard } from '../../hooks/useImeGuard'
@@ -10,7 +11,7 @@ import { api, type SlackSharedAccessData, type SlackSharedUser } from '../../api
 import { ApiError } from '../../api/apiError'
 import { i18nT } from '../../i18n/t'
 import { splitOnPlaceholder } from '../../lib/splitOnPlaceholder'
-import { fmtList } from '../../i18n/format'
+import { fmtList, fmtNumber } from '../../i18n/format'
 
 /** Query key of `GET /api/slack/shared-access`. */
 export const SLACK_SHARED_ACCESS_KEY = ['slack-shared-access'] as const
@@ -138,22 +139,92 @@ function SharedAccessWarning({ id, unchecked }: { id?: string, unchecked: boolea
   )
 }
 
-function SharedUserRow({ user, readOnly, sharing, onRemove, removing }: {
+/** A listed person's role. The owner's own ID has none. */
+type SlackSharedRole = NonNullable<SlackSharedUser['role']>
+
+/** The name a row, a confirm and a control's label call a person by. */
+function personLabel(user: SlackSharedUser): string {
+  return user.stored_name || user.name || user.user_id
+}
+
+/** One list of permission lines with its size, or why none of it applies. */
+function PermissionLines({ label, lines, ok, maxLines, maxChars, className = '' }: {
+  label: string
+  lines: string[]
+  ok: boolean
+  maxLines?: number
+  maxChars?: number
+  className?: string
+}) {
+  if (ok && lines.length === 0) return null
+  return (
+    <div className={`mt-1 text-[12px] text-muted ${className}`}>
+      <span className="font-semibold text-text">{label}</span>
+      {!ok && (
+        /* No hand-off: the member-ID draft, the name drafts and the Slack settings form
+           around them are unsaved; a hand-off to the chat unmounts this panel and loses
+           them. The file name is a literal the owner looks for on disk. */
+        <span className="block">
+          <ErrorNotice impact="partial" variant="inline"
+            message={i18nT('pages.settings.slackSharedAccess.lines_unusable', { file: 'routing/slack-permissions.json' })} />
+        </span>
+      )}
+      {ok && (
+        <>
+          <ol className="list-decimal pl-5 text-text" aria-label={label}>
+            {lines.map((line, i) => <li key={`${i}:${line}`}>{line}</li>)}
+          </ol>
+          {maxLines !== undefined && maxChars !== undefined && (
+            <span className="block">
+              {i18nT('pages.settings.slackSharedAccess.lines_size', {
+                lines: fmtNumber(lines.length),
+                maxLines: fmtNumber(maxLines),
+                chars: fmtNumber(lines.reduce((sum, line) => sum + line.length, 0)),
+                maxChars: fmtNumber(maxChars),
+              })}
+            </span>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+function SharedUserRow({ user, readOnly, sharing, onRemove, removing, limits, onRole, onName, personError, onNameEdit }: {
   user: SlackSharedUser
   readOnly: boolean
   /** Sharing is on: only then can a Slack answer later give this person access. */
   sharing: boolean
   onRemove: (id: string) => void
   removing: boolean
+  limits: SlackSharedAccessData['limits']
+  onRole: (user: SlackSharedUser, role: SlackSharedRole) => void
+  onName: (user: SlackSharedUser, name: string) => void
+  /** Why this person's last role or name change was refused, or ''. */
+  personError: string
+  /** The owner typed in the name field: a refusal about the earlier draft no longer applies. */
+  onNameEdit: () => void
 }) {
-  const label = user.name || user.user_id
+  const label = personLabel(user)
+  const ime = useImeGuard()
+  const storedName = user.stored_name ?? ''
+  const [nameDraft, setNameDraft] = useState(storedName)
+  // A stored name that changed (a save here or in another window) replaces the draft.
+  // A refused name stays in the field, under the notice that says what to fix.
+  useEffect(() => { setNameDraft(storedName) }, [storedName])
+  const saveName = () => {
+    const next = nameDraft.trim()
+    if (next !== storedName) onName(user, next)
+    else setNameDraft(storedName)
+  }
   // While off, a Slack answer gives nobody access: the row says only the reason.
   // The read-only view has no Remove control, so it drops "Remove them to keep them out".
   const later = sharing
     ? ` ${i18nT(readOnly ? 'pages.settings.slackSharedAccess.not_confirmed_ro' : 'pages.settings.slackSharedAccess.not_confirmed')}`
     : ''
   return (
-    <li className="flex items-center gap-2 py-1 text-[13px]">
+    <li className="py-1 text-[13px]">
+      <div className="flex items-center gap-2">
       <span className="min-w-0 flex-1">
         {user.name && <span className="font-semibold text-text">{user.name}</span>}
         <span className="ml-2 font-mono text-[12px] text-muted break-all">{user.user_id}</span>
@@ -182,6 +253,37 @@ function SharedUserRow({ user, readOnly, sharing, onRemove, removing }: {
           aria-label={i18nT('pages.settings.slackPanel.remove', { name: label })}>
           <X size={14} />
         </button>
+      )}
+      </div>
+      {/* The owner's own ID, and a gateway older than roles, send no role. */}
+      {user.role && (readOnly ? (
+        <div className="mt-1 text-[12px] text-muted">
+          {storedName && <span className="mr-2 text-text">{storedName}</span>}
+          {i18nT(user.role === 'member' ? 'pages.settings.slackSharedAccess.role_member' : 'pages.settings.slackSharedAccess.role_guest')}
+        </div>
+      ) : (
+        <div className="mt-1 flex items-center gap-2">
+          <Input value={nameDraft} maxLength={limits?.name} disabled={removing}
+            placeholder={i18nT('pages.settings.slackSharedAccess.name_placeholder')}
+            aria-label={i18nT('pages.settings.slackSharedAccess.name_label', { id: user.user_id })}
+            onChange={e => { setNameDraft(e.target.value); onNameEdit() }}
+            {...ime.bindEnter({ onEnter: saveName, onEscape: () => setNameDraft(storedName), onBlur: saveName })} />
+          <NativeSelect value={user.role} disabled={removing} wrapperStyle={{ flex: '0 0 auto' }}
+            aria-label={i18nT('pages.settings.slackSharedAccess.role_label', { name: label })}
+            onChange={e => onRole(user, e.target.value === 'member' ? 'member' : 'guest')}>
+            <option value="guest">{i18nT('pages.settings.slackSharedAccess.role_guest')}</option>
+            <option value="member">{i18nT('pages.settings.slackSharedAccess.role_member')}</option>
+          </NativeSelect>
+        </div>
+      ))}
+      {/* Under the controls it is about, not at the foot of the section.
+          No hand-off: the member-ID draft, the name drafts and the Slack settings form
+          around them are unsaved; a hand-off to the chat unmounts this panel and loses them. */}
+      {user.role && !readOnly && <ErrorNotice message={personError} variant="inline" />}
+      {user.role && (
+        <PermissionLines label={i18nT('pages.settings.slackSharedAccess.lines_label')}
+          lines={user.lines ?? []} ok={user.lines_ok !== false}
+          maxLines={limits?.person_lines} maxChars={limits?.person_chars} />
       )}
     </li>
   )
@@ -268,6 +370,35 @@ export function SlackSharedAccess() {
     onError: (e, id) => fail(i18nT('pages.settings.slackSharedAccess.save_failed'),
       i18nT('pages.settings.slackSharedAccess.not_applied_remove', { name: data?.users?.find(u => u.user_id === id)?.name || id }))(e),
   })
+  // Why the last role or name change was refused, shown in the row of the person it was for.
+  const [personError, setPersonError] = useState<{ id: string, text: string } | null>(null)
+  // A role or a name goes to the people record, never to config.json, so it has no
+  // saved-but-not-applied state: it is stored or it is not.
+  const personMut = useMutation({
+    mutationFn: ({ id, change }: { id: string, change: { role: SlackSharedRole } | { name: string } }) => api.setSlackSharedPerson(id, change),
+    onMutate: () => { setPersonError(null) },
+    onSuccess: () => {
+      setPersonError(null)
+      setError('')
+      setNotApplied(null)
+      // Keep editing disabled until the saved name replaces the draft.
+      // Refetch errors stay on the query's load-failed path, not the save's.
+      return refresh()
+    },
+    onError: (e, { id }) => {
+      const code = refusalCode(e)
+      setNotApplied(null)
+      // The characters, the reserved word and the file name are literals the server
+      // compares against or the owner looks for on disk, so no catalog carries them.
+      setPersonError({ id, text: code === 'invalid_name'
+        ? i18nT('pages.settings.slackSharedAccess.name_invalid', { max: fmtNumber(data?.limits?.name ?? 80), chars: '< > &', word: 'everyone' })
+        : code === 'record_unreadable'
+          ? i18nT('pages.settings.slackSharedAccess.record_unreadable', { file: 'routing/slack-people.json' })
+          : i18nT('pages.settings.slackSharedAccess.save_failed') })
+      // The role picker goes back to what is stored.
+      void refresh()
+    },
+  })
 
   // No hand-off: this notice sits inside the Slack settings form, whose unsaved
   // fields a hand-off to the chat would unmount and lose.
@@ -291,7 +422,24 @@ export function SlackSharedAccess() {
   const ro = data.read_only !== false
   // An older gateway sends no flag and always checks with Slack.
   const unchecked = data.verify_with_slack === false
-  const busy = rechecking || switchMut.isPending || addMut.isPending || removeMut.isPending
+  const busy = rechecking || switchMut.isPending || addMut.isPending || removeMut.isPending || personMut.isPending
+  const onRole = async (user: SlackSharedUser, role: SlackSharedRole) => {
+    if (role === user.role) return
+    if (role === 'member') {
+      const ok = await confirm({
+        title: i18nT('pages.settings.slackSharedAccess.member_confirm_title', { name: personLabel(user) }),
+        body: (
+          <div className="text-[13px] space-y-1">
+            <p>{i18nT('pages.settings.slackSharedAccess.member_confirm_body')}</p>
+          </div>
+        ),
+        confirmLabel: i18nT('pages.settings.slackSharedAccess.member_confirm_label'),
+        danger: false,
+      })
+      if (!ok || !mounted.current) return
+    }
+    personMut.mutate({ id: user.user_id, change: { role } })
+  }
   const switchHintText = {
     '': '',
     // Each kind holds only while the list still says so (a removal or refetch ends it).
@@ -377,7 +525,7 @@ export function SlackSharedAccess() {
         checked={data.enabled}
         onChange={v => { void onToggle(v) }}
         // Busy while its own change is checked or written: it keeps its tab stop and says so.
-        disabled={ro || addMut.isPending || removeMut.isPending}
+        disabled={ro || addMut.isPending || removeMut.isPending || personMut.isPending}
         busy={rechecking || switchMut.isPending}
         configKey="slack.shared_access.enabled"
         describedBy="slack-shared-access-warning"
@@ -400,15 +548,27 @@ export function SlackSharedAccess() {
       {/* The label changes with the switch; a `key:` highlight link finds this list by its config key. */}
       <div data-setting-label={peopleLabel} data-setting-key="slack.shared_access.user_ids" className="flex flex-col gap-1.5 py-1.5">
         <span className="text-[13px] font-semibold text-text">{peopleLabel}</span>
+        {/* What a role decides today, beside the role controls. An older gateway sends no role. */}
+        {users.some(u => u.role) && <div className="text-[12px] text-text">{i18nT('pages.settings.slackSharedAccess.roles_note')}</div>}
         {users.length === 0
           ? <div className="text-[12px] text-muted">{i18nT('pages.settings.slackSharedAccess.people_empty')}</div>
           : (
             <ul className="divide-y divide-border">
               {users.map(u => (
-                <SharedUserRow key={u.user_id} user={u} readOnly={ro} sharing={data.enabled} removing={busy} onRemove={id => removeMut.mutate(id)} />
+                <SharedUserRow key={u.user_id} user={u} readOnly={ro} sharing={data.enabled} removing={busy} onRemove={id => removeMut.mutate(id)}
+                  limits={data.limits} onRole={(user, role) => { void onRole(user, role) }}
+                  onName={(user, name) => personMut.mutate({ id: user.user_id, change: { name } })}
+                  personError={personError?.id === u.user_id ? personError.text : ''}
+                  onNameEdit={() => setPersonError(p => (p?.id === u.user_id ? null : p))} />
               ))}
             </ul>
           )}
+        {/* Ruled off from the last person's row, so it reads as the whole list's, not theirs. */}
+        {data.everyone && (
+          <PermissionLines className="border-t border-border pt-2" label={i18nT('pages.settings.slackSharedAccess.everyone_label')}
+            lines={Array.isArray(data.everyone.lines) ? data.everyone.lines : []} ok={data.everyone.ok !== false}
+            maxLines={data.limits?.everyone_lines} maxChars={data.limits?.everyone_chars} />
+        )}
         {!ro && (
           <div className="flex items-center gap-2">
             <Input value={draft} placeholder={i18nT('pages.settings.slackSharedAccess.add_placeholder')} className="min-w-0 flex-1"

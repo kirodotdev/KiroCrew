@@ -38,6 +38,7 @@ from kiro_crew.members import select_provider_backend
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.security import redact, refuses
 from kiro_crew.sel import sel
+from kiro_crew.validation import MODEL_PICKER_HIDDEN_MODEL_ID_RE
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -146,6 +147,16 @@ async def set_model_target(
             )
         if not model:
             raise SessionControlError("model is required", code="model_rejected", status=400)
+        if not MODEL_PICKER_HIDDEN_MODEL_ID_RE.fullmatch(model):
+            # The pick is later handed to the target's harness, so it keeps to the
+            # charset of providers' own model catalogs. That is wider than
+            # ``session_create``'s grammar: an advertised id such as ``...-v1:0``
+            # stays a pick this verb takes.
+            raise SessionControlError(
+                "model id has characters a model id does not use; model not changed",
+                code="model_rejected",
+                status=400,
+            )
         if refuses(model, redact):
             # The pick is stored on the slot and broadcast to every dashboard, so a
             # credential-shaped argument is refused rather than persisted.

@@ -35,6 +35,7 @@ from kiro_crew.apps.builtins.dev_fleet import (
     fleet_state,
     http_api,
     live,
+    live_checkout,
     repository,
     runtime,
     server,
@@ -53,6 +54,7 @@ _DEV_FLEET_MODULES = (
     runtime,
     repository,
     live,
+    live_checkout,
     fleet_state,
     worktree_ops,
     worktree_ops_sync,
@@ -888,23 +890,21 @@ async def test_run_cmd_puts_the_neutralizers_in_the_child_env(
     """
     seen: dict[str, str] = {}
 
-    def _prepare(cmd, _mode, env=None, **_kw):
+    async def _prepare(cmd, *, mode, env=None):
         seen.update(env or {})
         return list(cmd), dict(env or {}), None
 
-    monkeypatch.setattr(runtime, "sandboxed_spawn_argv", _prepare)
+    monkeypatch.setattr(runtime, "sandboxed_argv_async", _prepare)
     monkeypatch.setattr(runtime, "_trusted_bin", lambda _name: "/usr/bin/git")
+    # The SDK's hook-name scan checks the git it lists with, and /usr/bin/git is not on
+    # every host; the scan is not what this test reads.
+    monkeypatch.setattr(runtime, "git_hook_disable_args", lambda *_a, **_kw: [])
     # Trusted helpers are APPENDED after the pins and legitimately raise
     # GIT_CONFIG_COUNT past the pinned value, so this states an empty helper set
     # rather than inherit whatever an earlier test left in the module global.
     # Without it the assertion below reads the helper path's count and fails on test
     # ORDER, not on a dropped pin.
     monkeypatch.setattr(runtime, "_GIT_TRUSTED_HELPERS", {})
-
-    async def _off_loop(fn, executor=None):
-        return fn()
-
-    monkeypatch.setattr(runtime, "shielded_prepare_off_loop", _off_loop)
 
     async def _no_child(*_a, **_kw):
         raise AssertionError("the env is read before the child spawns")
@@ -981,17 +981,13 @@ async def test_an_unknown_exit_status_is_reported_as_a_failure(
         async def communicate(self):
             return b"out", b""
 
-    def _prepare(cmd, _mode, env=None, **_kw):
+    async def _prepare(cmd, *, mode, env=None):
         return list(cmd), dict(env or {}), None
 
-    monkeypatch.setattr(runtime, "sandboxed_spawn_argv", _prepare)
+    monkeypatch.setattr(runtime, "sandboxed_argv_async", _prepare)
     monkeypatch.setattr(runtime, "_trusted_bin", lambda _name: "/usr/bin/git")
+    monkeypatch.setattr(runtime, "git_hook_disable_args", lambda *_a, **_kw: [])
     monkeypatch.setattr(runtime, "_GIT_TRUSTED_HELPERS", {})
-
-    async def _off_loop(fn, executor=None):
-        return fn()
-
-    monkeypatch.setattr(runtime, "shielded_prepare_off_loop", _off_loop)
 
     async def _spawn(*_a, **_kw):
         return _Proc()

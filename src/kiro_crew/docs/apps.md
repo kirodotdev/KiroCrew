@@ -153,6 +153,25 @@ Kiro Crew makes the boundary explicit rather than pretending it is not there:
   permissions waiting on an enabled app, the bell gets one note naming the app; it
   opens that page and approves nothing.
 
+An agent's sandboxed shell can change an installed app's files under
+`~/.kiro/crew/apps/<name>/`, all but its `app.json` and the files and folders its
+manifest fences, and Kiro Crew runs that code later. To keep that tree read-only, set
+`agent.sandbox_readonly_paths` to `~/.kiro/crew/apps` and
+`agent.sandbox_readonly_exceptions` to each app's `~/.kiro/crew/apps/<name>/data` with
+`kirocrew config set` ([Read-only paths](configuration.md#read-only-paths)). This does
+not suit every app:
+
+- An app's own backend can then write only in its `data` folder. A Node backend cannot
+  install its packages after an install or update, and starts without them.
+- Add the `data` folder of an app you install later, or that app's backend cannot write
+  there at all.
+- An app whose manifest declares read-only folders or credential files, or whose data
+  Kiro Crew hides itself (Meetings, AWS Control), cannot have the exception: the gateway log names it, the agent's shell cannot write that app's `data`
+  folder, and the app's Python packages cannot be installed. The backend of an app that
+  declares credential files cannot write its `data` folder either.
+- None of this is enforced on Windows, with `agent.sandbox` `off`, or for a macOS spawn
+  delegated to kiro-cli's own sandbox.
+
 The full boundary, including what revocation cannot reach, is in
 [the app platform trust model](https://github.com/kirodotdev/KiroCrew/blob/main/docs/architecture/app-platform-trust-model.md)
 — a contributor document in the repository, and the source of truth for this section.

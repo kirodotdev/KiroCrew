@@ -63,7 +63,6 @@ apps/builtins/dev_fleet/fleet_state.py::_SERVING_REASON
 apps/builtins/dev_fleet/git_facts.py::_BASE_ANCESTORS
 apps/builtins/dev_fleet/git_facts.py::_GIT_FACTS_CACHE
 apps/builtins/dev_fleet/http_api.py::_APP_SECRET
-apps/builtins/dev_fleet/live.py::_REMOVAL_LEASE_CLIENT
 apps/builtins/dev_fleet/repository.py::_DISCOVERY_LOCK
 apps/builtins/dev_fleet/repository.py::_FALLBACK_REPOS
 apps/builtins/dev_fleet/repository.py::_REPO_CFG_UNREADABLE_MSG
@@ -421,7 +420,6 @@ dashboard/warm_task_brief.py::_skips_logged
 dashboard/warm_task_brief_inputs.py::_observed
 dashboard/wire_render.py::_memo
 dashboard/wire_render.py::_scopes
-dashboard/ws_event_scope.py::_declared_cache
 dashboard/ws_event_scope.py::_exposeto_cache
 dashboard/ws_event_scope.py::_sel_last_audit
 dashboard_agentic.py::_UNSEEN_SINCE

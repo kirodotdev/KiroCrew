@@ -1,11 +1,12 @@
-"""Service and process lifecycle tests for the Dev Fleet standalone backend.
+"""Process lifecycle tests for the Dev Fleet standalone backend.
 
-This module pins the live gateway unit, launchd label and pod detection the backend
-derives from its config home, the foreground service backend off POSIX, the systemd
-drop-in rollback and restart start-limit reset, the worktree path lookup that
-make-live relies on, the cleanup hook that kills runs and cancels workers, the app
-factory's hooks and health routes, and ``main()``'s loopback bind and fail-closed
-platform boot. The helper, pod and rebase cases live in
+This module pins the live gateway unit, launchd label and pod detection Kiro Crew's
+cutover derives from its config home, the foreground service backend off POSIX, the
+systemd drop-in rollback and restart start-limit reset (``kiro_crew.gateway_cutover``,
+reached through ``gateway_cutover_facade``), the worktree path lookup that make-live
+relies on, the cleanup hook that kills runs and cancels workers, the app factory's
+hooks and health routes, ``main()``'s loopback bind, and the per-call fail-closed
+refusal that replaced its platform boot. The helper, pod and rebase cases live in
 ``test_dev_fleet_server_coverage.py`` and the HTTP layer in
 ``test_dev_fleet_server_coverage_http_api.py``.
 """
@@ -14,9 +15,9 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import gateway_cutover_facade as cutover_mod
 import pytest
 from dev_fleet_server_coverage_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _pin_module_state,
@@ -26,7 +27,6 @@ from dev_fleet_server_coverage_helpers import (  # noqa: F401 -- the autouse fix
 import kiro_crew.apps.builtins.dev_fleet.server as mod
 from kiro_crew.apps.builtins.dev_fleet import (
     http_api,
-    live,
     repository,
     runtime,
     worktree_ops,
@@ -39,13 +39,13 @@ from kiro_crew.testing.wait import await_until
 # gateway identity helpers
 def test_gateway_unit_name_defaults_to_live_unit(monkeypatch, tmp_path):
     monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path / "home")
-    assert live._gateway_unit_name() == live._live_gateway_unit()
+    assert cutover_mod._gateway_unit_name() == cutover_mod._live_gateway_unit()
 
 
 def test_gateway_unit_name_uses_pod_instance(monkeypatch, tmp_path):
     home = tmp_path / ".kirocrew-pods" / "feat"
     monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: home)
-    assert live._gateway_unit_name() == "kirocrew-pod@feat.service"
+    assert cutover_mod._gateway_unit_name() == "kirocrew-pod@feat.service"
 
 
 def test_gateway_unit_name_falls_back_when_home_unresolvable(monkeypatch):
@@ -53,12 +53,12 @@ def test_gateway_unit_name_falls_back_when_home_unresolvable(monkeypatch):
         raise RuntimeError("no home")
 
     monkeypatch.setattr("kiro_crew.config.loader.config_dir", _boom)
-    assert live._gateway_unit_name() == live._live_gateway_unit()
+    assert cutover_mod._gateway_unit_name() == cutover_mod._live_gateway_unit()
 
 
 def test_gateway_label_defaults_to_live_agent(monkeypatch, tmp_path):
     monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path / "home")
-    assert live._gateway_label() == live._LIVE_GATEWAY_LABEL
+    assert cutover_mod._gateway_label() == cutover_mod._LIVE_GATEWAY_LABEL
 
 
 def test_gateway_label_uses_pod_agent(monkeypatch, tmp_path):
@@ -68,7 +68,7 @@ def test_gateway_label_uses_pod_agent(monkeypatch, tmp_path):
     monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: home)
     monkeypatch.delenv("KIROCREW_POD_UNIT_PREFIX", raising=False)
     expected = f"{launchd.LABEL_PREFIX}.{pod_config.DEFAULT_UNIT_PREFIX}.feat"
-    assert live._gateway_label() == expected
+    assert cutover_mod._gateway_label() == expected
 
 
 def test_gateway_label_honours_unit_prefix_override(monkeypatch, tmp_path):
@@ -76,7 +76,7 @@ def test_gateway_label_honours_unit_prefix_override(monkeypatch, tmp_path):
     home = tmp_path / ".kirocrew-pods" / "feat"
     monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: home)
     monkeypatch.setenv("KIROCREW_POD_UNIT_PREFIX", "altplane")
-    assert live._gateway_label() == f"{launchd.LABEL_PREFIX}.altplane.feat"
+    assert cutover_mod._gateway_label() == f"{launchd.LABEL_PREFIX}.altplane.feat"
 
 
 @pytest.mark.parametrize(
@@ -87,7 +87,7 @@ def test_in_pod_detection(monkeypatch, tmp_path, home_parts, expected):
     monkeypatch.setattr(
         "kiro_crew.config.loader.config_dir", lambda: tmp_path.joinpath(*home_parts)
     )
-    assert live._in_pod() is expected
+    assert cutover_mod._in_pod() is expected
 
 
 def test_in_pod_is_none_when_home_unresolvable(monkeypatch):
@@ -95,12 +95,12 @@ def test_in_pod_is_none_when_home_unresolvable(monkeypatch):
         raise RuntimeError("no home")
 
     monkeypatch.setattr("kiro_crew.config.loader.config_dir", _boom)
-    assert live._in_pod() is None
+    assert cutover_mod._in_pod() is None
 
 
 def test_foreground_backend_is_none_off_posix(monkeypatch):
-    monkeypatch.setattr(live.sys, "platform", "win32")
-    assert live._foreground_backend() is None
+    monkeypatch.setattr(cutover_mod.sys, "platform", "win32")
+    assert cutover_mod._foreground_backend() is None
 
 
 # drop-in rollback + path selector
@@ -310,45 +310,49 @@ def test_main_runs_the_app_on_loopback(monkeypatch):
     assert seen["port"] == http_api.PORT
 
 
-def test_main_boots_platform_before_serving(monkeypatch):
-    """main() must install the platform context BEFORE create_app/run_app.
+def test_main_serves_without_booting_the_platform(monkeypatch):
+    """main() installs no platform context: each backend SDK name resolves its own on
+    first use, so a context that cannot compose does not stop the backend serving."""
+    from kiro_crew.platform.context import PlatformCompositionError
 
-    This module runs as its own subprocess with no inherited platform context, and
-    the first current_context() read would raise on a non-standalone edition.
-    """
+    def _boom():
+        raise PlatformCompositionError("companion missing")
+
     calls: list[str] = []
-
-    def _fake_boot(_cfg):
-        calls.append("boot")
-        return SimpleNamespace()
-
-    monkeypatch.setattr(mod, "boot_platform", _fake_boot)
-    monkeypatch.setattr(mod.KiroCrewConfig, "load", classmethod(lambda cls: SimpleNamespace()))
+    monkeypatch.setattr("kiro_crew.platform.bootstrap.resolve_context_unbooted", _boom)
     monkeypatch.setattr(mod, "create_app", lambda: calls.append("create_app") or MagicMock())
     monkeypatch.setattr(mod.web, "run_app", lambda *a, **k: calls.append("run_app"))
 
     assert mod.main() == 0
-    assert calls == ["boot", "create_app", "run_app"]
+    assert calls == ["create_app", "run_app"]
+    for name in ("boot_platform", "KiroCrewConfig"):
+        assert not hasattr(mod, name), name
 
 
-def test_main_fails_closed_when_platform_cannot_compose(monkeypatch):
-    """A composition failure must ABORT main(), never serve a cold backend.
+@pytest.mark.asyncio
+async def test_a_context_that_cannot_compose_fails_each_call_closed(monkeypatch, tmp_path):
+    """The cost of booting nothing: a profile whose companion cannot compose refuses
+    per call instead of at startup, and no child is spawned. The spawn preparation
+    words it as ``_run_cmd``'s no-sandbox refusal; a git call's hook-name scan, which
+    resolves the context first, raises the composition error itself."""
+    import sys
 
-    Mirrors the CLI entry point's fail-closed posture: a non-standalone profile
-    whose companion cannot compose must not fall through to serving the backend
-    with no security overlay.
-    """
     from kiro_crew.platform.context import PlatformCompositionError
 
-    def _boom(_cfg):
+    def _boom():
         raise PlatformCompositionError("companion missing")
 
-    served: list[str] = []
-    monkeypatch.setattr(mod, "boot_platform", _boom)
-    monkeypatch.setattr(mod.KiroCrewConfig, "load", classmethod(lambda cls: SimpleNamespace()))
-    monkeypatch.setattr(mod, "create_app", lambda: served.append("create_app") or MagicMock())
-    monkeypatch.setattr(mod.web, "run_app", lambda *a, **k: served.append("run_app"))
+    async def _no_spawn(*_a, **_kw):
+        raise AssertionError("nothing may spawn without a platform context")
 
-    with pytest.raises(PlatformCompositionError):
-        mod.main()
-    assert served == []
+    monkeypatch.setattr("kiro_crew.platform.bootstrap.resolve_context_unbooted", _boom)
+    monkeypatch.setattr(runtime, "create_subprocess_limited", _no_spawn)
+
+    rc, out, err = await runtime._run_cmd([sys.executable, "-c", "pass"])
+    assert (rc, out, err) == (-1, "", "sandbox unavailable: companion missing")
+
+    git = tmp_path / "git"
+    git.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    git.chmod(0o755)
+    with pytest.raises(PlatformCompositionError, match="companion missing"):
+        await runtime._run_cmd([str(git), "status"], cwd=str(tmp_path))
