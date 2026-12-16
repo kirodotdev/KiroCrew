@@ -163,6 +163,8 @@ async def test_a_note_that_reached_the_parent_is_not_written_again(note_on_resul
 
 
 @pytest.mark.asyncio
+# The manager opens the task store; the fixture closes it on every exit.
+@pytest.mark.usefixtures("close_subagent_managers")
 @pytest.mark.parametrize(
     "ending, reached, said_again",
     [
