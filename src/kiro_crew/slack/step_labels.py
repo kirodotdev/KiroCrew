@@ -52,17 +52,17 @@ _ASSIGNMENTS = re.compile(
     # PowerShell escapes with backtick, POSIX with backslash: combining them
     # would let a PowerShell backslash hide a backtick-escaped quote.
     r"(?:(?:(?i:\$env:)[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*"
-    r"(?:\"(?:[^\"`]|`(?:[\s\S]|\Z))*(?:\"|\Z)"
-    r"|'[^']*(?:'|\Z)|`(?:[\s\S]|\Z)|[^\s;&|\"'`])*"
+    r"(?:\"(?:[^\"`]|`(?:\r\n|[\s\S]|\Z))*(?:\"|\Z)"
+    r"|'[^']*(?:'|\Z)|`(?:\r\n|[\s\S]|\Z)|[^\s;&|\"'`])*"
     r"|[A-Za-z_][A-Za-z0-9_]*="
-    r"(?:\"(?:[^\"\\]|\\(?:[\s\S]|\Z))*(?:\"|\Z)"
-    r"|'[^']*(?:'|\Z)|\\(?:[\s\S]|\Z)|[^\s;&|\"'\\])*)[ \t]*)+"
+    r"(?:\"(?:[^\"\\]|\\(?:\r\n|[\s\S]|\Z))*(?:\"|\Z)"
+    r"|'[^']*(?:'|\Z)|\\(?:\r\n|[\s\S]|\Z)|[^\s;&|\"'\\])*)[ \t]*)+"
     # cmd values stop only at unquoted, unescaped operators. A backslash is
     # ordinary here, including before a quote; only caret escapes outside it.
     # ``set "X=a ""b"" c"`` opens a quote before the name, and cmd toggles
     # quoting at each ``"``, so the same segments read the rest.
     r"|(?i:set)[ \t]+(?:\"[A-Za-z_][A-Za-z0-9_]*=[^\"\n]*(?:\"|(?=\n|$))"
-    r"|[A-Za-z_][A-Za-z0-9_]*=)(?:\"[^\"\n]*(?:\"|(?=\n|$))|\^[^\n]?|[^\"^&|<>\n])*"
+    r"|[A-Za-z_][A-Za-z0-9_]*=)(?:\"[^\"\n]*(?:\"|(?=\n|$))|\^(?:\r?\n|[^\n])?|[^\"^&|<>\n])*"
     r"[ \t]*)",
     re.MULTILINE,
 )

@@ -68,6 +68,7 @@ class TestSlackStepLabel:
             'A="internal\nconfidential" make',
             "A='internal\nconfidential' make",
             "A=internal\\\nconfidential make",
+            "A=internal\\\r\nconfidential make",
         ):
             assert slack_step_label(raw, "") == "make", raw
         # An unclosed quote holds the rest of the label as the shell reads it.
@@ -160,6 +161,8 @@ class TestSlackStepLabel:
             ("SET API_KEY=dummy && python run.py", "python run.py"),
             ('set "API_KEY=dummy value" && python run.py', "python run.py"),
             ("set NOTE=internal project name && python run.py", "python run.py"),
+            ("set NOTE=internal^\nconfidential && python run.py", "python run.py"),
+            ("set NOTE=internal^\r\nconfidential && python run.py", "python run.py"),
             ('set NOTE="internal & confidential" && python run.py', "python run.py"),
             ('set "NOTE=internal ""confidential"" data" && python run.py', "python run.py"),
             ('set "NOTE=a & b" & python run.py', "& python run.py"),
@@ -180,6 +183,8 @@ class TestSlackStepLabel:
             (r'$env:NOTE="a\`"b c"; python run.py', "python run.py"),
             (r'$env:NOTE="C:\dir\"; python run.py', "python run.py"),
             ("$env:NOTE=a` b`;c; python run.py", "python run.py"),
+            ("$env:NOTE=internal`\nconfidential; python run.py", "python run.py"),
+            ("$env:NOTE=internal`\r\nconfidential; python run.py", "python run.py"),
             ("$env:NOTE='internal\nconfidential'; python run.py", "python run.py"),
             ('$env:NOTE="internal\nconfidential"; python run.py', "python run.py"),
             ("$env:NOTE='unfinished value\npython run.py", FALLBACK_LABEL),
