@@ -70,7 +70,7 @@ import PendingQuestionCard from '../../../components/PendingQuestionCard'
 import FlyingQuote from '../../../components/FlyingQuote'
 import QueueStack, { SubagentDeliveryProgress } from '../../../components/QueueStack'
 import McpLoadingBar from '../McpLoadingBar'
-import SubagentProgressBar from '../SubagentProgressBar'
+import ActivityDock from '../backgroundTasks/ActivityDock'
 import TaskProgressBar from '../TaskProgressBar'
 import type { ChatConfig } from '../ChatSettings'
 import { KnowledgePicker } from '../KnowledgePicker'
@@ -521,7 +521,13 @@ export default function ComposerDockView({
                   and the live panel tab (`tabsCtl`), NOT the Redux
                   `activityTab`, which only tracks programmatic openActivityToTab
                   calls and goes stale when the user clicks a tab in the panel. */}
-              {!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'subagents') && <SubagentProgressBar slot={activeSlot} />}
+              {/* Sub-agents and background tasks share one pane (`ActivityDock`);
+                  with no task to show it is the sub-agent chip alone. */}
+              <ActivityDock
+                slot={activeSlot}
+                showSubagents={!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'subagents')}
+                showTasks={!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'background')}
+              />
               {!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'workflows') && <WorkflowProgressBar slot={activeSlot} />}
               <SubagentDeliveryProgress count={systemDeliveryCount} />
               <QueueStack key={activeSlot} messages={queuedMessages} onCancel={handleCancelQueued} onCancelAll={handleCancelAllQueued} onInterrupt={handleInterruptQueued} onEdit={handleEditQueued} onEditOpen={handleEditOpenQueued} onReorder={handleReorderQueued} pendingIds={queuePendingIds} fuseBelow={shownFollowUpOptions.length === 0 && !knowledgeFetch.pendingKnowledge} />

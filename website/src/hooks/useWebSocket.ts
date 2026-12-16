@@ -3,6 +3,7 @@ import { isRelayCrewWindow } from '../utils/offlineReason'
 import { useEffect, useRef, useCallback } from 'react'
 import { isLookPreviewFrame } from '../utils/lookPreview'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { applyBackgroundTaskMessage, refetchAllBackgroundTasks } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useAppDispatch } from '../store'
 import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
 import { addNotification, ackNotificationByTs, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications } from '../store/notificationsSlice'
@@ -258,6 +259,8 @@ export function useWebSocket() {
       // A refused share is recorded when the gateway starts, which this tab sees
       // as a new connection: the waiting-share count on Customize re-reads it here.
       void queryClient.invalidateQueries({ queryKey: MCP_GATEWAY_STATUS_QUERY_KEY }, { cancelRefetch: false })
+      // Background-task updates missed while the socket was down are not replayed.
+      refetchAllBackgroundTasks(queryClient)
       // The Context tab's usage revisions belong to the previous process too.
       resetContextTraceRefresh()
       // Cache auto-speak preference
@@ -1155,6 +1158,11 @@ export function useWebSocket() {
             break
           }
           case 'heartbeat':
+            break
+          case 'background_task_update':
+          case 'background_tasks_reset':
+          case 'background_wake_state':
+            applyBackgroundTaskMessage(queryClient, type, data)
             break
           case 'context_usage':
             dispatch(sseContextUsage(data as { slot: string; pct?: number; used_tokens?: number; window_tokens?: number; reset?: boolean }))
