@@ -1090,6 +1090,18 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "never logged or audited.",
     ),
     (
+        "Crew API memory recall",
+        "dashboard/crew_api_memory.py",
+        "The text of each row served by POST /v1/crew/memory/recall, to the owner and to an "
+        "app that holds memory.read, memory.global, memory:read and the grant's Global "
+        "memory switch, is checked with the memory redactor at every JSON-escape layer, "
+        "before and after invisible characters are removed: a row that holds a "
+        "credential, including one inside a link, is withheld whole, and so is a row the "
+        "recall cut short; ordinary links are kept. Only Global memory's facts "
+        "and episodes are read; source is the kind alone and score a number; the query is "
+        "never logged or audited.",
+    ),
+    (
         "A conductor mode root's worker list and timeline",
         "dashboard/handlers/crew_workers.py",
         "The side panel's worker cards (a closed worker's saved title, the ledger "

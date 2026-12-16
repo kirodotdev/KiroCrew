@@ -481,6 +481,11 @@ def register_grants_parser(sub: _Commands) -> None:
         metavar="NAME",
         help="Give this entitlement; repeat it (default: none)",
     )
+    approve.add_argument(
+        "--memory-global",
+        action="store_true",
+        help="Let the app search your Global memory (needs memory:read and memory.global)",
+    )
     deny = verbs.add_parser("deny", help="Deny one request", allow_abbrev=False)
     deny.add_argument("request_id", help="The request's id (greq_...)")
     deny.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
