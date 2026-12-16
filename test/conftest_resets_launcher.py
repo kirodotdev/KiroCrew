@@ -8,7 +8,7 @@ owner's functions on ``kiro_crew.agent``'s globals, so the value they fill lives
 included, and ``runtime._GIT_TRUSTED_HELPERS`` the credential helpers its first
 ``git config`` read returned (``None`` until loaded). ``token_mint._SSH_BIN_LOGGED``
 keeps each ssh client answer already logged, which would silence a later test's line.
-``voice_reply._powershell_full_language`` keeps each PowerShell's language-mode answer,
+``powershell_language_mode.full_language`` keeps each PowerShell's language-mode answer,
 ``True`` or ``False``, for the process.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
@@ -36,11 +36,11 @@ def _forget() -> None:
     token_mint = sys.modules.get("kiro_crew.instances.token_mint")
     if token_mint is not None and hasattr(token_mint, "_SSH_BIN_LOGGED"):
         token_mint._SSH_BIN_LOGGED.clear()
-    voice_reply = sys.modules.get("kiro_crew.voice_reply")
-    # A tree without the probe pays nothing.
-    probe = getattr(voice_reply, "_powershell_full_language", None)
-    if probe is not None:
-        probe.cache_clear()
+    language_mode = sys.modules.get("kiro_crew.powershell_language_mode")
+    # A tree without the probe, or a test's stand-in for it, has nothing to clear.
+    clear = getattr(getattr(language_mode, "full_language", None), "cache_clear", None)
+    if clear is not None:
+        clear()
 
 
 @per_test_guard

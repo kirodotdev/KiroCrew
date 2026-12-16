@@ -1106,7 +1106,7 @@ def prune_stale_tombstones(
                     from kiro_crew.subagent_worktree import remove_recorded_worktree
 
                     remove_recorded_worktree(
-                        d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE)
+                        d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE, unmade=True)
                     )
                     shutil.rmtree(d, ignore_errors=True)
                     if not d.exists():

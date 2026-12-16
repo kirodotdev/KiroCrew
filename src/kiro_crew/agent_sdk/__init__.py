@@ -185,6 +185,14 @@ def is_claude_file_write(tool_id: str) -> bool:
     return backend == ACP_BACKEND_CLAUDE and name in CLAUDE_TOOL_IDS_BY_KIRO_TOOL["fs_write"]
 
 
+def is_harness_subagent(tool_id: str) -> bool:
+    """Whether *tool_id* (``<backend>#<tool>``) names its harness's own sub-agent tool."""
+    from kiro_crew.acp.harness_tool_names import HARNESS_TOOL_TABLES, split_harness_tool_id
+
+    tool = split_harness_tool_id(tool_id)
+    return tool is not None and tool[1] in HARNESS_TOOL_TABLES[tool[0]].get("use_subagent", ())
+
+
 def published_stderr_tail(
     lines: list[str], sep: str, last: int, redact: Callable[[str], str] | None = None
 ) -> str:

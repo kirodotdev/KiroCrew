@@ -142,6 +142,8 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", crew_api_chat_names.PATH): _pub(crew_api_chat_names.SCOPE),
     # No scope yet: the machine owner alone reads a chat's items.
     ("GET", crew_api_chat_names.ITEMS_PATH): _pub(),
+    # No scope yet: the machine owner alone follows a chat's running turn.
+    ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): _pub(),
     ("GET", "/v1/crew/artifacts"): _pub("artifacts:read"),
     ("POST", "/v1/crew/artifacts"): _pub("artifacts:write"),
     ("GET", "/v1/crew/artifacts/{artifact_id}"): _pub("artifacts:read"),

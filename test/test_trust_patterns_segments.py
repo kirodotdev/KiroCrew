@@ -241,6 +241,8 @@ class TestMatchesTrustedPatternQuoted:
         patterns = base_trust_patterns("dir") | base_trust_patterns("curl")
         with patch.object(platform_compat, "IS_WINDOWS", True):
             assert _matches_trusted_pattern('dir "C:\\x\\"', patterns) == "dir *"
+            assert _matches_trusted_pattern('dir "C:\\Program Files (x86)"', patterns) == "dir *"
+            assert _matches_trusted_pattern('dir "C:\\x\\(y\\)"', patterns) == "dir *"
             assert _matches_trusted_pattern('curl -d "{\\"a\\":1}" u', patterns) == "curl *"
             assert split_command_segments('dir "C:\\x" ; calc') == (
                 'dir "C:\\x" ; calc',
@@ -294,6 +296,21 @@ class TestMatchesTrustedPatternQuoted:
             assert shell_grant_covers(command, ["echo *"]) is False
             assert split_command_segments(command) is not None
             assert _matches_trusted_pattern('echo "a ; b"', patterns) == "echo *"
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "type (Get-Date)",
+            "type @(hostname)",
+            "type \\(whoami)",
+            'type "a\\" (whoami) \\"b"',
+        ],
+    )
+    def test_on_windows_a_paren_outside_quotes_gets_no_grant(self, command):
+        """PowerShell runs the command inside a ``(`` outside quotes; the grant
+        names only the program before it."""
+        with patch.object(platform_compat, "IS_WINDOWS", True):
+            assert _matches_trusted_pattern(command, base_trust_patterns("type")) is None
 
 
 class TestSplitterPlaceholderForgery:

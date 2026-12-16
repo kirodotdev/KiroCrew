@@ -1576,7 +1576,12 @@ the shared `governance.may_skip_gate` withholds `use_subagent` from every
 `allowedTools` writer, and so from the `subagent` rule on the wire and on disk,
 while the ceiling or any configured profile restricts `capabilities.spawn`
 (governance.md § `allowedTools`). Any other
-shape stays unclassified.
+shape stays unclassified. A sub-agent `toolId` among them (no target, a blank one, or a
+per-agent `subagent_<id>`) still meets `capabilities.spawn` at the gate
+(`hooks.names_subagent_tool`): spawning off refuses it, and so does an `agents` scope that
+refuses some agent (a deny list with entries, or an allow list without `*`), because Crew
+reads no target from it (a per-agent `subagent_<id>` whose `consent.resource`
+names an agent included; `invoke_sub_agent` naming the agent is judged on that name).
 
 kiro-cli also accepts `subagent` for this tool. The KAS projection reads it as
 `use_subagent` in `tools`, `allowedTools` and `excludedTools`
@@ -6522,7 +6527,7 @@ message of spaced fragments from every start before the tail guard refused it.
 
 This leverages kiro-cli's `promptCapabilities.image: true` capability. The LLM receives the image inline — no tool call needed.
 
-**Attached sheets** (`acp/sheet_digest.py`, off by default). With `dashboard.attachment_sheet_digest` on, `build_prompt_blocks` follows the user's text with a short digest of each CSV, TSV or workbook (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) it names that sits directly in the data home's `uploads/` folder (a file attached in dashboard chat): column names, an inferred type per column, a row count and the first `SAMPLE_ROWS` (3) rows. Each step is bounded: `MAX_READ_BYTES` (256 KiB) read per file, `MAX_COLUMNS` (20), `MAX_CELL_CHARS` (40), `MAX_FILES` (3) per prompt and `MAX_DIGEST_CHARS` (4000) per digest. A workbook larger than `MAX_WORKBOOK_BYTES` (8 MiB) is skipped; a smaller one is read through `workbook_rows.read_workbook_rows`, which refuses an archive past `WORKBOOK_MAX_MEMBERS` (1024) members or `WORKBOOK_MAX_EXPANDED_BYTES` (64 MiB) expanded, keeps at most `MAX_READ_BYTES` characters and stops at `WORKBOOK_WALL_SECS` (5 s). It gives one block per sheet, split where each sheet begins, for the first `MAX_SHEETS` (5) sheets, then a line counting the sheets not shown; when the walk stops early only the sheet it stopped in shows a floor, and the count of sheets not shown is a floor too. A path may end a sentence: a trailing `.`, `:`, `!` or `?` is dropped with the wrapping quotes and brackets. A `.csv` is read with `;` when its first non-blank record, read with comma rules, has a single field (a comma inside a quoted field does not count) and, read with `;` and the same quote rules, every non-blank record among the first `MAX_TYPED_ROWS` + 1 has the same number of cells, at least two (`_csv_delimiter`; when only part of the file was read and the read stopped inside a quoted field, the last record is cut short and is left out of this check); every other `.csv` is read with `,` and a `.tsv` with a tab. Every count comes from the file text as written; the column names, types and sample cells come from the same text after `redact_exfiltration_urls` and `redact_credentials`, so a secret in a cell never reaches the prompt. When redaction moves a row or cell break (a key spread over lines), in a CSV, TSV or workbook sheet, the block gives only the row and column counts and a note that the names, types and samples are left out. The digest's typed markers are escaped like the rest of the text. The setting is read per prompt (`digest_enabled`, false on any failure), so a change takes effect on the next message. Off, the agent gets the path alone.
+**Attached sheets** (`acp/sheet_digest.py`, off by default). With `dashboard.attachment_sheet_digest` on, `build_prompt_blocks` follows the user's text with a short digest of each CSV, TSV or workbook (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) it names that sits directly in the data home's `uploads/` folder (a file attached in dashboard chat): column names, an inferred type per column, a row count and the first `SAMPLE_ROWS` (3) rows. Each step is bounded: `MAX_READ_BYTES` (256 KiB) read per file, `MAX_COLUMNS` (20), `MAX_CELL_CHARS` (40), `MAX_FILES` (3) per prompt and `MAX_DIGEST_CHARS` (4000) per digest. A workbook larger than `MAX_WORKBOOK_BYTES` (8 MiB) is skipped; a smaller one is read through `workbook_rows.read_workbook_rows`, which refuses an archive past `WORKBOOK_MAX_MEMBERS` (1024) members or `WORKBOOK_MAX_EXPANDED_BYTES` (64 MiB) expanded, keeps at most `MAX_READ_BYTES` characters and stops at `WORKBOOK_WALL_SECS` (5 s). It gives one block per sheet, split where each sheet begins, for the first `MAX_SHEETS` (5) sheets, then a line counting the sheets not shown; when the walk stops early only the sheet it stopped in shows a floor, and the count of sheets not shown is a floor too. A path may end a sentence: a trailing `.`, `:`, `!` or `?` is dropped with the wrapping quotes and brackets. A `.csv` is read with `;` when its first non-blank record, read with comma rules, has a single field (a comma inside a quoted field does not count) and, read with `;` and the same quote rules, every non-blank record among the first `MAX_TYPED_ROWS` + 1 has the same number of cells, at least two (`_csv_delimiter`; when only part of the file was read and the read stopped inside a quoted field, the last record is cut short and is left out of this check); every other `.csv` is read with `,` and a `.tsv` with a tab. Every count comes from the file text as written; the column names, types and sample cells come from the same text after `redact_exfiltration_urls` and `redact_credentials`, so a secret in a cell never reaches the prompt. When redaction moves a row or cell break (a key spread over lines), in a CSV, TSV or workbook sheet, the block gives only the row and column counts and a note that the names, types and samples are left out. The digest's typed markers are escaped like the rest of the text, and each block goes through `context_assembly.markers._neutralize_context_payload` first, so a header, sample cell or sheet title holding a context boundary marker (`[AGENT SYSTEM PROMPT]`, `[END OF SESSION CONTEXT]` and the rest) shows `[marker-removed]`; a digest with no marker is unchanged. The setting is read per prompt (`digest_enabled`, false on any failure), so a change takes effect on the next message. Off, the agent gets the path alone.
 
 **Text-only turns.** Every prompt entry point (`LLMProvider.stream`, the handle's `prompt`, the direct client's `stream_events`) takes a keyword-only `allow_image` (default `True`) and forwards it down to `build_prompt_blocks`. `False` builds the blocks with `allow_image=False`, whatever the agent advertises: no path in the message is read or inlined, and it stays in the text. `llm_helpers.stream_and_collect` (and `stream_and_collect_json`) forward the same keyword to every attempt. `run_bg_oneliner` sends every background one-liner this way, and the history consolidator every turn it sends, because its prompt is text about a session and any path in it is quoted history (see the history-scrub section of [session](session.md)). The default call shape is unchanged for every other caller.
 
@@ -7059,21 +7064,20 @@ kept, a file stays a file and a symlink a symlink, every overlay name must
 replace something). The x64 overlay's sha256 flag is `--onnx-overlay-sha256`,
 the arm64 one's `--onnx-overlay-linux-arm64-sha256`. An overlaid tarball is then
 no longer the same tar bytes as the build's; every other platform still is.
-The KAS Publish workflow (`.github/workflows/kas-publish.yml`, schedule and
-manual only) publishes a new engine release without a person
-(`packaging/kas-al2/README.md`, "Automated publish"), with three scripts:
-`scripts/kas_bundle_build.py` packages the engine tarballs itself from the
-published `@kiro/agent` npm package (an npm install per platform, kept to the
-server and the dependency closure of its `acp-server.externals.json`, only the
-platform's natives, refused when a Kiro-owned package ships a sourcemap or raw
-source or the server is not minified, staged only outside the checkout);
+Packaging a new engine release and uploading it happen outside this repository
+(the engine's registry is not reachable from GitHub); the publisher uses these
+scripts, and an agent proposes the pin with `scripts/kas_pin_bump.py`; no
+scheduled workflow publishes or bumps KAS (`packaging/kas-al2/README.md`,
+"New engine releases"):
 `scripts/kas_al2_reuse.py` reads the AL2 Node tarballs and onnxruntime overlays
 back out of the AL2 release the pin names (every byte checked against that
 manifest, whose digest is the pin's, and the overlay's file names taken from its
 `provenance.json`), and exits 3 instead when the new release changes the Node or
 the `onnxruntime-node` version, which needs a rebuild; `scripts/kas_pin_bump.py`
 reads both new releases back from the CDN, requires every listed file to serve
-its sha256, rewrites only `KAS_PIN_VERSION`, `KAS_PIN_MANIFEST_SHA256`, the
+its sha256 (with `--find-newest` it first finds the newest release past the pin
+whose normal and AL2 manifests are both served, by probing the unlistable CDN),
+rewrites only `KAS_PIN_VERSION`, `KAS_PIN_MANIFEST_SHA256`, the
 `-al2[.<n>]` suffix of `KAS_PIN_AL2_VERSION` and `KAS_PIN_AL2_MANIFEST_SHA256`,
 and with `--open-pr` pushes `chore/kas-pin-<al2-version>` and opens the pull request
 a person merges; where the workflow token may not open one, it comments once per

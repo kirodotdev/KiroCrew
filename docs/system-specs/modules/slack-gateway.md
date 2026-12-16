@@ -305,7 +305,7 @@ Slack Socket Mode → events.py (dispatch) → handler.py → SessionManager →
 | `slack/reconnect.py` | `reconnect_slack` — `POST /api/slack/reconnect`'s in-place Slack handshake from the saved credentials, the workspace pin that keeps it from switching workspaces, and the hold on Slack work while it runs (see messaging.md, Slack settings API) |
 | `slack/scope_probe.py` | Tracked-channel history-readability probe (`warn_unreadable_tracked_channels`) — warns when the installed token cannot read a tracked channel (e.g. a private channel on an install predating `groups:history`) |
 | `slack/enterprise.py` | Enterprise Grid workspace validation — `validate_enterprise()` (startup auth.test + cache) + `check_message_origin()` (per-message team_id check). SEL audit on all outcomes |
-| `slack/message_gate.py` | `turn_admitted` — asks the edition's message gate (`SlackEnterpriseGate.intercept_message`, which `_route_message` asks for a message) before five other entry points start a turn: `/kirocrew conductor <goal>`, an `action::` button (on a card or the Home tab), an OPTIONS answer, a review-mode revision and the Forward to Agent shortcut. Asked after each one's sender and channel checks and before its first side effect, with no prompt and no message timestamp. Only `PROCESS` starts the turn; any other answer (a gate that raises fails closed to `DROPPED`) returns with nothing posted, edited, claimed or consumed, and one `slack.message.intercept` denied row. Stop, tool approvals, resume and the other slash subcommands never ask |
+| `slack/message_gate.py` | `turn_admitted` — asks the edition's message gate (`SlackEnterpriseGate.intercept_message`, which `_route_message` asks for a message) before five other entry points start a turn: `/kirocrew conductor <goal>`, an `action::` button (on a card or the Home tab), an OPTIONS answer, a review-mode revision and the Forward to Agent shortcut; and before a code channel's `/summarize`, `/wrap-up` and `/create-pr` (the Create PR button included) and its plan-canvas comments start one. Asked after each one's sender and channel checks and before its first side effect, with no prompt and no message timestamp. Only `PROCESS` starts the turn; any other answer (a gate that raises fails closed to `DROPPED`) returns with nothing posted, edited, claimed or consumed (a refused plan-canvas comment is marked read, so a poll does not ask again), and one `slack.message.intercept` denied row. Stop, tool approvals, resume and the other slash subcommands never ask |
 | `slack/team_ids.py` | Channel → Slack workspace (`T…`/`E…`) for the agent child env (`KIROCREW_SLACK_TEAM_ID`, see acp-client "Conversation identity on the child env"). Reads `RealSlackClient._channel_team`, the store that routes outbound calls, which the client registers with `use_channel_team_store` when built; no second copy and no fallback. Imports nothing Slack-specific so the ACP spawn path can read it |
 | `slack/channel_resolver.py` | Channel ID → human-readable name resolution (in-memory + on-disk cache), because `ChannelConfig` stores no name field |
 | `slack/bot_chat.py` | `join_bot_chat` / `leave_bot_chat` / `joined_bot_chat`: `!bot <name>` links the thread to the Bot's open dashboard chat (see the `!bot` row) |
@@ -722,7 +722,11 @@ task, so the check, a staging build and the restart never overlap:
   no policy provider, no `KIROCREW_CDN_BASE` override, `unattended_apply_allowed()`,
   and `desktop_installer_update.local_checks`, the refusals `prepare` makes before
   it reads the feed, so an all-users install under an account that is not an
-  administrator is never restarted for an update it cannot install)
+  administrator is never restarted for an update it cannot install; and the
+  Windows PowerShell the next start's signature check runs (`_powershell`) found
+  and in FullLanguage (`powershell_language_mode.full_language`, one probe per
+  process, shared with voice resolution), so a host without it or in Constrained
+  Language Mode, where that check refuses, is not either)
   takes the same arm and one restart for the version the check offers, unless the
   desktop app runs from the install then (`desktop_app_running`): its next start
   hands the signed installer to the silent helper (the boot hand-off below), which
@@ -1396,6 +1400,14 @@ absence, and one DEBUG line per stop that finished, with its seconds. A stop
 that times out or raises keeps its WARNING instead. Both lines show only at an
 `agent.log_level` that low (INFO for the inventory, DEBUG for the per-stop
 line); the default WARNING drops them.
+
+After the stops, the in-place restart awaits `pre_exec_stops.drain_queued_writes()`,
+the drain the exit path runs before its `os._exit` and the owner's `/kirocrew
+restart` before its `hard_exit`: the session's log, queued trace spans and the
+member event log, each bounded and off the loop, which the exec would otherwise
+drop with the `atexit` handlers it skips. The exec does not drain the `gateway.log`
+tail: that drain stops the log listener, which a failed exec's CRITICAL line still
+needs.
 
 ### Stopping an in-flight update installer
 
@@ -3487,7 +3499,10 @@ the hooks never fire, and `kirocrew-core` lists none of the tools.
   New comments and replies (never our own) become one message per commenter, redacted
   and framed as feedback, delivered through `routing._route_to_slot` like a typed
   message; a commenter who may not use Kiro Crew, or an origin that no longer admits
-  the bot, is skipped and audited. A comment delivered once is never delivered again,
+  the bot, is skipped and audited. Right before the route the edition message gate
+  is asked for each commenter (`message_gate.turn_admitted`); a refused batch is not
+  routed and is marked read, so the poll does not ask again. A comment delivered
+  once is never delivered again,
   whatever a listing shows: delivered ids are stored only after the delivery
   succeeded, never pruned because Slack's listing (the newest 100 threads, 100
   replies each, no resolved threads) left them out, and bounded at 10,200 by dropping
@@ -3630,8 +3645,10 @@ the hooks never fire, and `kirocrew-core` lists none of the tools.
   stops registration for the channel. An invocation arrives over Socket Mode
   (`slash_commands`); a repeat of the same `trigger_id` is dropped; the sender is
   authorized like a message in the channel (allowed user, origin still admits the
-  bot) after the `channels` inbound ceiling; each command becomes a prompt
-  delivered through `routing.deliver_directed`, and a `/wrap-up` that never
+  bot) after the `channels` inbound ceiling; then the edition message gate is asked
+  (`message_gate.turn_admitted`, also for the Create PR button; a refusal arms and
+  replies nothing); each command becomes a prompt delivered through
+  `routing.deliver_directed`, and a `/wrap-up` that never
   reached the session is disarmed. SEL: `slack.code_channel.command`.
 - **Wrap-up and archive.** `code_channel_wrap_up` (asked for by `/wrap-up`, or by
   the turn-end fallback when that turn ends without the call) posts the summary,

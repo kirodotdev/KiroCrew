@@ -10,7 +10,8 @@ of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
 ``_death_reason``, ``_death_summary``, ``_death_tail``, ``_pending_init_notifications``,
-``_delegate_launch_failure_message``, ``_kas_extract_server_path``, ``_pending_requests``,
+``_delegate_launch_failure_message``, ``_kas_extract_server_path``,
+``_launcher_transient_refusal``, ``_pending_requests``,
 ``_routed_requests``, ``_saw_auth_failure``, ``_saw_delegate_launch_failure``,
 ``_saw_kas_engine_refusal``, ``_saw_sandbox_init_failure``,
 ``_stall_turn_sessions``, ``_stderr_lines``,
@@ -1033,6 +1034,21 @@ async def _drain_stderr(self: AcpRuntime) -> None:
                     found = kas_extract_repair.server_path_from_stderr(text)
                     if found:
                         self._kas_extract_server_path = found
+                # The Linux launcher's own refusal of this start, latched in the same
+                # window and whatever ``recording_allowed`` says, when its classification
+                # calls it ``transient``: the start retry
+                # (``runtime_spawn_entry._spawn_admitted_rederiving_once``) reads this,
+                # so a temporary or incognito session takes the same one retry.
+                if (
+                    text.startswith("sandbox:")
+                    and not self._first_session_ready
+                    and not getattr(self, "_launcher_transient_refusal", "")
+                ):
+                    from kiro_crew.sandbox import launcher_refusal
+
+                    refusal = launcher_refusal(text)
+                    if refusal is not None and refusal[0] == "transient":
+                        self._launcher_transient_refusal = refusal[1]
                 # Same sink and the same pre-initialize window again: kiro-cli
                 # prints its refusal of the v3 engine before ``initialize`` and
                 # exits, so the line names this child's startup and nothing later.
