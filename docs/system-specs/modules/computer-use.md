@@ -6364,7 +6364,28 @@ uses is Pillow, for the JPEG).
   `spawn_env`, and that driver's child environment (`driver_runtime/env.py`)
   through the same allowlist, so neither passes it on. Residual: a gateway
   started with the switch set, from a shell or from the desktop app, is a proof
-  row no host has run yet. The launched
+  row no host has run yet. **What the app loads from the home directory.** On the
+  user's own desktop session the app runs outside the agent's sandbox with the
+  gateway's home directory as its working directory (`spawn_detached`), and the
+  allowlist passes the gateway's `HOME`, `TMPDIR` and `XDG_DATA_DIRS` but not
+  `XDG_CONFIG_HOME` or `XDG_DATA_HOME`, so the app uses `~/.config` and
+  `~/.local/share`. The launch itself hands it no variable that points a program
+  at extra code to load (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `GTK_MODULES`,
+  `GTK_PATH`, `PYTHONPATH` and the like are outside the allowlist), no program
+  but the root-owned one a system desktop entry names, and no entry from a
+  user-writable applications folder. The app then reads the home as it does when the user starts it, for
+  example the GTK 3 modules `~/.config/gtk-3.0/settings.ini` names, the GIO
+  handlers in `~/.local/share/applications`, `~/.config/mimeapps.list` and any
+  home folder `XDG_DATA_DIRS` lists, and a Python app's user site under
+  `~/.local/lib`. No sandbox tier seals those files (they are not run-later
+  folders, [security](security.md)), so the agent can write them and what such an
+  app loads can follow an agent write. The Computer Use opt-in accepts this as a
+  stated limit: `allowed_apps` and `extra_denied_apps` say which apps the agent may
+  drive, not what those apps load. An operator who wants those folders kept can
+  list them in `agent.sandbox_readonly_paths`. On the private desktop each app
+  gets that desktop's own home and XDG folders instead (`private_desktop_spawn.app_env`).
+  Pinned by `test_computer_use_launch_linux.py`
+  (`test_a_launched_app_starts_in_the_home_folder_with_no_variable_that_loads_code`). The launched
   window is matched on its executable name AND a program file only root can have
   written (`linux_driver_apps.exe_is_trusted`, through `/proc/<pid>/exe`). The name is
   the one the entry calls the program by or, for an entry that starts its program
