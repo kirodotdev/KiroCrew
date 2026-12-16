@@ -127,6 +127,30 @@ def write_record(ids: list[str], *, stop: bool, build: str, user_stop: bool = Fa
     atomic_write(path, json.dumps(record), restrict_to_owner=True)
 
 
+def record_user_stop() -> None:
+    """Write into a stop's record that the user chose the stop. Raises ``OSError``.
+
+    For a user-stop mark that landed after the record, as in the chats' record
+    (``restart_resume.record_user_stop``). The record keeps its mtime, as its age
+    counts from the stop. A restart's record resumes whatever the mark says, so it
+    is left as it is.
+    """
+    path = record_path()
+    found = _read_json(path)
+    if found is None:
+        return
+    mtime, record = found
+    if (
+        not isinstance(record, dict)
+        or record.get("kind") != "stop"
+        or record.get("user_stop") is True
+    ):
+        return
+    record["user_stop"] = True
+    atomic_write(path, json.dumps(record), restrict_to_owner=True)
+    os.utime(path, (mtime, mtime))
+
+
 def _read_json(path: Path) -> tuple[float, object] | None:
     try:
         with open(path, "rb") as fh:

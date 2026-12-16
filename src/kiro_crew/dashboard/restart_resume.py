@@ -481,6 +481,27 @@ def _stop_record() -> tuple[float, dict[str, object]] | None:
     return mtime, record
 
 
+def record_user_stop() -> None:
+    """Write into the last stop's records that the user chose it. Raises ``OSError``.
+
+    ``kept_grants.boot_verdict`` calls it before it deletes the user-stop mark. A
+    mark can land after the records (a Ctrl+C that forces a stop already under
+    way), and the boot that consumes it can die before it reads them: the records
+    then carry the mark's answer, so the boot after that one resumes nothing
+    either. The chats' record keeps its mtime, as its age counts from the stop.
+    """
+    from kiro_crew import subagent_restart_resume
+
+    try:
+        found = _stop_record()
+        if found is not None and found[1]["names"] and found[1].get("user_stop") is not True:
+            mtime, record = found
+            record["user_stop"] = True
+            _rewrite_last_stop(record, mtime)
+    finally:
+        subagent_restart_resume.record_user_stop()
+
+
 def _user_stopped() -> bool:
     """Whether this boot follows a stop the user chose (``kept_grants.boot_verdict``)."""
     from kiro_crew import kept_grants

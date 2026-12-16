@@ -170,6 +170,29 @@ def test_take_record_follows_the_chats_rules(kind_stop, build, age, user_stop, e
     assert rr.take_record(BUILD) == frozenset(), "a start takes the record once"
 
 
+@pytest.mark.parametrize(("kind_stop", "expected"), [(True, set()), (False, {"a"})])
+def test_a_late_mark_an_earlier_boot_consumed_still_holds_a_stops_runs(kind_stop, expected):
+    """The mark lands after the record, and the boot that consumes it dies before its
+    reconciliation: the verdict wrote the user's stop into a stop's record first,
+    keeping its age, so the boot after it resumes none of that stop's runs. A
+    restart's record is left as it is and resumes."""
+    from kiro_crew import kept_grants
+
+    rr.write_record(["a"], stop=kind_stop, build=BUILD)
+    written = os.stat(rr.record_path()).st_mtime - 600
+    os.utime(rr.record_path(), (written, written))
+    assert kept_grants.mark_user_stop("ctrl_c")
+
+    # The next boot reads the verdict (its grants' restore), then dies.
+    assert kept_grants.boot_verdict() == kept_grants.VERDICT_USER_STOP
+    record, age = json.loads(rr.record_path().read_text()), os.stat(rr.record_path()).st_mtime
+
+    kept_grants._reset_for_tests()
+    assert rr.take_record(BUILD) == frozenset(expected)
+    assert ("user_stop" in record) is kind_stop
+    assert age == pytest.approx(written, abs=1)
+
+
 @pytest.mark.asyncio
 async def test_a_recorded_run_continues_and_its_parent_agent_is_told(monkeypatch):
     _cut_run("run1")

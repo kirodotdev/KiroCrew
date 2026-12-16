@@ -5657,7 +5657,8 @@ leaves an earlier record alone. The next start's `_reconcile_orphans` takes the
 record once (`take_for_boot`: read, then deleted), and resumes from it only what the
 chats' record would, by the same function (`restart_resume.record_resumes`): a restart's record while it is 30 minutes old or less, a
 stop's when this start runs another build or the stop left no user-stop mark (its
-`user_stop` field, else the boot's `kept_grants.boot_verdict`). A crash writes no record. After the
+`user_stop` field, which the verdict also writes into a stop's record before it
+deletes a mark that landed after it, else the boot's `kept_grants.boot_verdict`). A crash writes no record. After the
 notice hold is released, each recorded orphan goes to `resume_and_settle` before
 its notice. `resume_orphan` refuses a run whose result is whole, one that ended
 before the stop and is owed its report (`tombstone.cleared.json`, the shutdown

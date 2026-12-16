@@ -458,14 +458,33 @@ def _mark_via(path: Path) -> str:
     return via[:32] if isinstance(via, str) and via.isascii() else "unknown"
 
 
+def _tell_stop_records() -> None:
+    """Write the user's stop into the records the stop left of what it cut. Never raises.
+
+    The boot's resume step reads a stop's choice from those records, and from this
+    boot's verdict when they do not say. A mark can land after them (a Ctrl+C that
+    forces a stop already under way), and the boot that consumes it can die before
+    that step, so the records take the mark's answer before the mark is deleted.
+    """
+    try:
+        from kiro_crew.dashboard import restart_resume
+
+        restart_resume.record_user_stop()
+    except Exception:
+        logger.warning(
+            "kept grants: could not write the user stop into the stop's records", exc_info=True
+        )
+
+
 def boot_verdict() -> str:
     """Whether this boot follows a stop the user chose. Decided once per process image.
 
-    The first call consumes the mark: with one present it deletes the mark and both
-    records, audits the clear and answers :data:`VERDICT_USER_STOP`, so nothing is
-    restored. Otherwise it answers :data:`VERDICT_KEPT`. An exec starts a new image,
-    so an in-place restart decides again. Never raises; a mark that cannot be read is
-    still a user stop.
+    The first call consumes the mark: with one present it deletes both grant records,
+    writes the user's stop into the records of what the stop cut
+    (:func:`_tell_stop_records`), deletes the mark, audits the clear and answers
+    :data:`VERDICT_USER_STOP`, so nothing is restored. Otherwise it answers
+    :data:`VERDICT_KEPT`. An exec starts a new image, so an in-place restart decides
+    again. Never raises; a mark that cannot be read is still a user stop.
     """
     global _verdict
     with _verdict_lock:
@@ -483,6 +502,7 @@ def boot_verdict() -> str:
                 for name, kind in ((YOLO_RECORD, "yolo"), (CHATS_RECORD, "chats")):
                     _cleared[name] = read_record(name, kind)
                     remove_record(name)
+                _tell_stop_records()
                 _remove(mark)
                 _audit("kept_grants:cleared", "disabled", f"reason:user_stop, via:{via}")
         except Exception:

@@ -228,6 +228,70 @@ async def test_a_mark_that_lands_after_the_record_still_holds_the_resume_back(st
 
 
 @pytest.mark.asyncio
+async def test_a_late_mark_an_earlier_boot_consumed_still_resumes_nothing(stop_home):
+    """The mark lands after the record, and the boot that consumes it dies before its
+    resume step: the verdict wrote the user's stop into the record before it deleted
+    the mark, keeping the record's age, so the boot after it resumes nothing."""
+    from kiro_crew import kept_grants
+
+    orch = _cut_by_a_stop("runaway")
+    await orch._shutdown()
+    assert "user_stop" not in json.loads(stop_home.path.read_text())
+    stopped = os.stat(stop_home.path).st_mtime - 600
+    os.utime(stop_home.path, (stopped, stopped))
+    assert kept_grants.mark_user_stop("ctrl_c")
+
+    # The next boot reads the verdict (its grants' restore), then dies.
+    _new_process()
+    assert kept_grants.boot_verdict() == kept_grants.VERDICT_USER_STOP
+    assert not kept_grants.user_stop_marked()
+    record, age = json.loads(stop_home.path.read_text()), os.stat(stop_home.path).st_mtime
+
+    assert await _boot(orch.dashboard_state, stop_home.started) is None
+    assert record.get("user_stop") is True
+    assert age == pytest.approx(stopped, abs=1)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_record_the_verdict_cannot_rewrite_still_ends_the_mark(stop_home, monkeypatch):
+    """The verdict never raises and the mark still goes, so the grants end as they
+    do with no stop record; the boot that read the verdict resumes nothing."""
+    from kiro_crew import kept_grants
+    from kiro_crew.dashboard import restart_resume
+
+    orch = _cut_by_a_stop("runaway")
+    await orch._shutdown()
+    assert kept_grants.mark_user_stop("ctrl_c")
+
+    def refuse(*_a, **_k):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(restart_resume, "_rewrite_last_stop", refuse)
+    _new_process()
+    assert kept_grants.boot_verdict() == kept_grants.VERDICT_USER_STOP
+    assert not kept_grants.user_stop_marked()
+
+    stop_home.started.reset_mock()
+    await restart_resume.resume_after_restart(orch.dashboard_state)
+    assert not stop_home.started.called
+
+
+def test_the_verdict_writes_the_stop_records_while_the_mark_is_on_disk(stop_home, monkeypatch):
+    """A boot that dies between the two steps leaves the mark for the next boot."""
+    from kiro_crew import kept_grants
+    from kiro_crew.dashboard import restart_resume
+
+    marked: list[bool] = []
+    monkeypatch.setattr(
+        restart_resume, "record_user_stop", lambda: marked.append(kept_grants.user_stop_marked())
+    )
+    assert kept_grants.mark_user_stop("ctrl_c")
+    _new_process()
+    assert kept_grants.boot_verdict() == kept_grants.VERDICT_USER_STOP
+    assert marked == [True]
+
+
+@pytest.mark.asyncio
 async def test_a_stop_record_past_thirty_minutes_resumes_nothing_without_a_mark(stop_home):
     from kiro_crew.dashboard import restart_resume
 
