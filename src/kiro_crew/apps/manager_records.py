@@ -1376,6 +1376,54 @@ def _approved_grants_after_manifest_change(
     }
 
 
+def _approved_grants_after_update(
+    name: str,
+    *,
+    existing_approved: dict[str, list[str]] | None,
+    old_permissions: Any,
+    new_permissions: Any,
+) -> dict[str, list[str]]:
+    """:func:`_approved_grants_after_manifest_change`, plus what the update approves itself.
+
+    An entry the new manifest adds, that the replaced one did not declare and that
+    ``update_held_grants.held_on_update`` does not hold, is approved with the update:
+    it gives the app nothing its page could not already reach. Only an added entry:
+    one the replaced manifest declared and the owner never approved keeps waiting, as
+    does every entry when the replaced manifest cannot be read, and an agent tool the
+    owner turned off (or whose revoked list cannot be read) stays off.
+    """
+    approved = _approved_grants_after_manifest_change(
+        existing_approved=existing_approved,
+        old_permissions=old_permissions,
+        new_permissions=new_permissions,
+    )
+    if old_permissions is None:
+        return approved
+    from kiro_crew.apps.update_held_grants import held_on_update  # noqa: PLC0415 - light
+
+    old_declared = _declared_grant_entries(old_permissions)
+    declared = _declared_grant_entries(new_permissions)
+    revoked: frozenset[str] | None = None
+    result: dict[str, list[str]] = {}
+    for family in STAGED_GRANT_FAMILIES:
+        kept = set(approved[family])
+        before = set(old_declared[family])
+        added = []
+        for entry in declared[family]:
+            if entry in kept or entry in before or held_on_update(family, entry):
+                continue
+            if family == "agentTools":
+                if revoked is None:
+                    revoked = protected_app_state.revoked_agent_tools_or_none(name)
+                    if revoked is None:
+                        break
+                if entry.partition("@")[0] in revoked:
+                    continue
+            added.append(entry)
+        result[family] = [e for e in declared[family] if e in kept or e in added]
+    return result
+
+
 def _held_back_entries(
     approved: dict[str, list[str]] | None, permissions: Any
 ) -> dict[str, list[str]]:

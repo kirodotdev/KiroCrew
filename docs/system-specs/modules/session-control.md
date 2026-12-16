@@ -1533,8 +1533,9 @@ An app that runs one chat session per work item can let the owner's general chat
 those sessions and send them follow-ups. It declares the verbs in
 `permissions.reachableByUserSessions` (`"read"`, `"send"`; `apps/user_session_reach.py`).
 Each verb is an entry of a staged grant family: an install approves what it declares,
-an update that adds a verb holds it back until the owner approves it on the app's page,
-and a stored set from before the family existed approves nothing, so the owner's
+an update that adds a verb approves it too, since it lets the owner's own chats reach the
+app's sessions and gives the app nothing ([app-kit-platform](app-kit-platform.md), "What
+an update approves itself"), and a stored set from before the family existed approves nothing, so the owner's
 approval and every update start the family from nothing too. Before each read,
 summary and send gate (the steer and queue re-gates and the autonudge read included),
 `prewarm_app_reach` reads the live manifest, that approval and the record's `enabled` in

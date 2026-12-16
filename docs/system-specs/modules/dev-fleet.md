@@ -765,7 +765,9 @@ Three more tools have no `pod/*` route; they are served only through the
 - **`pod_api`** (`agent_pod_api.pod_api_response` → `worktree_ops._pod_api` →
   the App Kit context's `ctx.pods.api`, level 79) sends one GET or HEAD to a running
   pod. It needs the manifest's `permissions.pods`, which the owner approves once; an
-  update that adds it holds it until they do. The gateway mints the pod's credential,
+  update that adds it holds it until they do (`pods` is one of the grants an update
+  never approves itself), and the refusal names the app's page
+  (`not_approved: approve it on /apps/detail/dev-fleet`). The gateway mints the pod's credential,
   spends it on that one request over the pod's own unix socket and scrubs it from the
   reply, so neither the agent nor the app holds it. The seam sends nothing but GET
   and HEAD, refuses with nothing sent a route that mints, returns or manages a

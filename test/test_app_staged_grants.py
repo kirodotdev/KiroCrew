@@ -112,7 +112,8 @@ def test_install_stores_the_declared_set_as_approved(tmp_path, app_home):
     assert _allowlist() == (OLD_API,)
 
 
-def test_update_adding_api_and_event_entries_stays_enabled_on_old_grants(tmp_path, app_home):
+def test_update_adding_a_held_api_entry_stays_enabled_on_old_grants(tmp_path, app_home):
+    """``NEW_API`` is a path ``update_held_grants`` holds; the added event is approved."""
     _installed_v1(tmp_path)
 
     result = update_app(
@@ -124,10 +125,10 @@ def test_update_adding_api_and_event_entries_stays_enabled_on_old_grants(tmp_pat
     info = get_app(APP)
     assert info["enabled"] is True
     assert info["version"] == "2.0.0"
-    assert info["approvedGrants"] == {"api": [OLD_API], "events": ["slots:own"]}
+    assert info["approvedGrants"] == {"api": [OLD_API], "events": ["slots:own", "log"]}
     assert _allowlist() == (OLD_API,)
-    assert _events() == (True, ws_event_scope.build_allowed_event_set(["slots:own"]))
-    assert approved_manifest_permissions(info)["events"] == ["slots:own"]
+    assert _events() == (True, ws_event_scope.build_allowed_event_set(["slots:own", "log"]))
+    assert approved_manifest_permissions(info)["events"] == ["slots:own", "log"]
     assert approved_manifest_permissions(info)["api"] == [OLD_API]
 
 
@@ -324,9 +325,12 @@ def test_a_dropped_entry_must_be_approved_again(tmp_path, app_home):
     assert _widen(tmp_path, "v3", "3.0.0").ok
     assert get_app(APP)["approvedGrants"]["api"] == [OLD_API]
 
-    # v4 drops /api/sessions; v5 brings it back, which is a new request.
+    # The owner approves /api/memory; v4 drops both; v5 brings both back. Each is a
+    # new request, and both are areas an update holds (``update_held_grants``), so
+    # both wait for the owner again.
+    assert enable_app(APP, grants_consent={"api": [NEW_API], "events": []}).ok
     assert update_app(_source(tmp_path, "v4", "4.0.0", api=[])).ok
-    result = update_app(_source(tmp_path, "v5", "5.0.0", api=[OLD_API]))
+    result = update_app(_source(tmp_path, "v5", "5.0.0", api=[OLD_API, NEW_API]))
     assert "requests new permissions" in result.message
     assert _allowlist() == ()
 
@@ -366,28 +370,29 @@ def test_unreadable_install_record_grants_nothing(tmp_path, app_home):
     assert _allowlist() == ()
 
 
-def test_self_registration_adding_events_is_held_back(app_home):
+def test_self_registration_adding_a_held_api_entry_is_held_back(app_home):
+    """The added event is approved with the re-registration; ``NEW_API`` waits."""
     name = "ext-keypad"
 
-    def _manifest(events):
-        return {"name": name, "version": "1.0.0", "permissions": {"events": events}}
+    def _manifest(api, events):
+        return {"name": name, "version": "1.0.0", "permissions": {"api": api, "events": events}}
 
-    assert register_external_app(name, "1.0.0", "Keypad", manifest_data=_manifest(["log"])).ok
+    assert register_external_app(name, "1.0.0", "Keypad", manifest_data=_manifest([], ["log"])).ok
     assert get_app(name)["approvedGrants"] == {"api": [], "events": ["log"]}
     result = register_external_app(
-        name, "1.1.0", "Keypad", manifest_data=_manifest(["log", "slots:all"])
+        name, "1.1.0", "Keypad", manifest_data=_manifest([NEW_API], ["log", "slots:all"])
     )
 
     assert result.ok, result.error
     info = get_app(name)
     assert info["enabled"] is True
-    assert info["approvedGrants"] == {"api": [], "events": ["log"]}
+    assert info["approvedGrants"] == {"api": [], "events": ["log", "slots:all"]}
     assert ws_event_scope._read_declared_events(name) == (
         True,
-        ws_event_scope.build_allowed_event_set(["log"]),
+        ws_event_scope.build_allowed_event_set(["log", "slots:all"]),
     )
-    assert enable_app(name, grants_consent={"api": [], "events": ["slots:all"]}).ok
-    assert get_app(name)["approvedGrants"] == {"api": [], "events": ["log", "slots:all"]}
+    assert enable_app(name, grants_consent={"api": [NEW_API], "events": []}).ok
+    assert get_app(name)["approvedGrants"] == {"api": [NEW_API], "events": ["log", "slots:all"]}
 
 
 def test_detail_read_does_not_write_back_over_an_approval(tmp_path, app_home, monkeypatch):
@@ -416,13 +421,17 @@ def test_detail_read_does_not_write_back_over_an_approval(tmp_path, app_home, mo
 
 def test_approving_held_back_events_changes_the_hook_signature(tmp_path, app_home):
     # The hook context's EventBus is built once per load; the reconciler reloads
-    # on a signature change, so approval must change it.
+    # on a signature change, so approval must change it. An update approves a new
+    # event itself, so the event here waits as one an older build held back does.
     from kiro_crew.apps.hooks_integration import hook_signature
 
     _installed_v1(tmp_path)
     assert update_app(
         _source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own", "log"])
     ).ok
+    manager_mod._write_approved_grants(
+        APP, {**manager_mod._read_approved_grants(APP), "events": ["slots:own"]}
+    )
     held = hook_signature(get_app(APP))
     assert enable_app(APP, grants_consent={"api": [], "events": ["log"]}).ok
     approved = hook_signature(get_app(APP))
@@ -431,9 +440,9 @@ def test_approving_held_back_events_changes_the_hook_signature(tmp_path, app_hom
 
 
 def test_approval_covers_only_the_entries_the_owner_was_shown(tmp_path, app_home):
-    # The owner saw /api/memory; an update then added /api/projects before the
+    # The owner saw /api/memory; an update then added /api/secrets before the
     # click. Approving what was shown must leave the newer entry held back.
-    later = "/api/projects"
+    later = "/api/secrets"  # an area an update holds, like NEW_API
     _installed_v1(tmp_path)
     assert _widen(tmp_path).ok
     assert update_app(_source(tmp_path, "v3", "3.0.0", api=[OLD_API, NEW_API, later])).ok
@@ -449,8 +458,9 @@ def test_approval_of_an_entry_no_longer_declared_adds_nothing(tmp_path, app_home
     # An entry shown then dropped from the manifest must not join the approved
     # set, or a later update re-adding it would be granted unseen.
     _installed_v1(tmp_path)
-    assert update_app(_source(tmp_path, "v2", "2.0.0", api=[OLD_API, NEW_API, "/api/x"])).ok
-    assert update_app(_source(tmp_path, "v3", "3.0.0", api=[OLD_API, "/api/x"])).ok
+    held = "/api/secrets"  # an area an update holds, like NEW_API
+    assert update_app(_source(tmp_path, "v2", "2.0.0", api=[OLD_API, NEW_API, held])).ok
+    assert update_app(_source(tmp_path, "v3", "3.0.0", api=[OLD_API, held])).ok
 
     assert enable_app(APP, grants_consent={"api": [NEW_API], "events": []}).ok
 
@@ -753,6 +763,11 @@ def test_approving_part_of_a_long_host_list_keeps_order_and_holds_the_rest(tmp_p
     assert install_app(_link_preview_source(tmp_path, "v1", "1.0.0", hosts[:10_000])).ok
     assert enable_app(APP).ok
     assert update_app(_link_preview_source(tmp_path, "v2", "2.0.0", hosts)).ok
+    # The update approves the added hosts itself; hold them back again, as a set an
+    # older build stored does.
+    manager_mod._write_approved_grants(
+        APP, {**manager_mod._read_approved_grants(APP), "linkPreviewHosts": hosts[:10_000]}
+    )
 
     shown = hosts[10_000::2]
     assert enable_app(APP, grants_consent={"linkPreviewHosts": shown}).ok

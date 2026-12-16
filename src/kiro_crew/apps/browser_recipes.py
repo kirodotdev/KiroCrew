@@ -24,7 +24,9 @@ each time its first click's element is shown.
 
 Each recipe is one entry of the :data:`GRANT_FAMILY` family in the app's
 approved-grants set, spelled :func:`recipe_entry` (its whole definition), so an
-update that changes a step is a new entry the owner has not approved. An install
+update that changes a step is a new entry. The update approves a changed or added
+recipe itself (``apps/update_held_grants.py``), while its watch yes stays the
+owner's. An install
 never approves it (``manager_records._OWNER_APPROVED_FAMILIES``): the trust prompt
 lists the recipes and the owner approves them on the app's page. The family is
 explicit-only, so a set stored before this host knew the key approves none. A

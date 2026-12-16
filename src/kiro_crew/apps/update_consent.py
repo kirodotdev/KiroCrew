@@ -1,9 +1,9 @@
 """Which permissions a new app version asks for that the installed one did not.
 
 An automatic update must never be the moment an app gains a capability. The
-manual Update path handles widening in two ways of its own: added
-``permissions.api`` / ``permissions.events`` entries are held back until the
-owner approves them, and an added ``permissions.sessionApproval`` turns the app
+manual Update path handles widening in two ways of its own: an added staged
+grant entry that ``update_held_grants`` holds waits until the owner approves it
+(the others are approved with the update), and an added ``permissions.sessionApproval`` turns the app
 off until it is re-enabled. Every other permission takes effect with the new
 manifest. An update nobody pressed has no consent moment at all, so the
 automatic path refuses any widening before files move and posts a note instead.
@@ -35,8 +35,8 @@ NOT_NEWER_CODE = "app_update_not_newer"
 
 #: Each added entry is a widening. ``reachableByUserSessions``, ``desktopCapabilities``,
 #: ``browserSites``, ``browser``, ``bots``, ``kiroOperations``, ``githubCli``, ``crewApi``,
-#: ``awsCli`` and ``workflows`` are grants the manual Update holds back until the owner approves them on
-#: the app's page, as it does a new API path.
+#: ``awsCli`` and ``workflows`` are staged grants: the manual Update holds back the added
+#: entries ``update_held_grants`` holds and approves the rest, as it does a new API path.
 _LIST_FIELDS = (
     "api",
     "events",

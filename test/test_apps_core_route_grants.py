@@ -184,14 +184,21 @@ def test_an_enable_from_before_the_marker_holds_again_once_the_owner_enables_it(
 # ── the owner's approval ─────────────────────────────────────────────────────
 
 
-def test_an_update_that_adds_the_entry_waits_for_the_owner(tmp_path):
-    """Adding the declaration to an enabled app grants nothing until the owner
-    approves it on the app's page, the path every new ``permissions.api`` entry
-    takes."""
+def test_an_update_that_adds_the_entry_turns_the_route_on_as_the_token_check_does(tmp_path):
+    """The scaffold namespace is a path an update approves itself
+    (``update_held_grants``); one still waiting turns nothing on until the owner
+    approves it on the app's page, the path every held ``permissions.api`` entry takes."""
+    from kiro_crew.apps import manager_records
+
     _installed(tmp_path, [UNRELATED])
     result = update_app(_source(tmp_path, "v2", APP, [UNRELATED, NAMESPACE], version="2.0.0"))
     assert result.ok, result.error
+    assert core_route_grant(SCAN, NAMESPACE) == RouteGrant(holder=APP)
 
+    # Waiting, as an older build left it.
+    manager_records._write_approved_grants(
+        APP, {**manager_records._read_approved_grants(APP), "api": [UNRELATED]}
+    )
     assert core_route_grant(SCAN, NAMESPACE) == RouteGrant()
 
     approved = enable_app(APP, grants_consent={"api": [NAMESPACE], "events": []})

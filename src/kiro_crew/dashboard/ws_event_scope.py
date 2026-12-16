@@ -72,8 +72,8 @@ log                     Gateway log stream (broad)
 ## Scope declarations are SELF-declared
 
 Every scope above is read from the app's own ``app.json``. A fresh install grants
-what the manifest declares with no consent step, and only an update's added entries
-wait for the owner (``staged_app_grants``), so an app can widen itself by shipping
+what the manifest declares with no consent step, and an update approves the events it
+adds as well (``staged_app_grants``, ``apps.update_held_grants``), so an app can widen itself by shipping
 ``slots:all`` in its manifest -- which is consistent with the trust model
 (installing an app already grants it in-process gateway privilege) but means the
 tiers are a *structuring* mechanism plus an audit trail, not a barrier against a
