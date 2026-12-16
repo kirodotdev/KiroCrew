@@ -1529,8 +1529,13 @@ describe('the committed index', () => {
     expect(byId.has('setting:developer.conductor-mode')).toBe(false)
   })
 
-  it('shows Mates with no prerequisite', () => {
-    expect(byId.get('page.members')!.placements[0].requires).toEqual([])
+  it('puts the Bots and Schedule switches on their rail rows only, so their controls stay guided', () => {
+    for (const page of ['page.members', 'page.schedule']) {
+      expect(byId.get(page)!.placements[0].requires).toEqual([{ kind: 'condition', id: 'page_switched_on' }])
+    }
+    const addBot = byId.get('members.add-menu') as { guide_plan?: unknown; placements: { requires: unknown[] }[] }
+    expect(addBot.placements[0].requires).not.toContainEqual({ kind: 'condition', id: 'page_switched_on' })
+    expect(addBot.guide_plan).toBeDefined()
   })
 
   it('resolves every parent, prerequisite and label it references', () => {
