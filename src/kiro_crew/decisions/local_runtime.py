@@ -851,9 +851,11 @@ def _health_ok(port: int, nonce: str) -> bool:
 def _port_free(port: int) -> bool:
     """Whether a server could listen on *port*, as the model servers bind it.
 
-    Both servers set ``SO_REUSEADDR``, so the probe does too: without it a port
-    left in TIME_WAIT by the previous run reads as taken. Not on Windows, where
-    the option lets a second listener take a port another process holds.
+    On POSIX every launcher's server sets ``SO_REUSEADDR`` (Plumb-4B's class
+    attribute, asyncio's default under uvicorn), so the probe does too: without
+    it a port left in TIME_WAIT by the previous run reads as taken. None of them
+    sets it on Windows, where the option lets a second listener take a port
+    another process holds.
     """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         if sys.platform != "win32":
