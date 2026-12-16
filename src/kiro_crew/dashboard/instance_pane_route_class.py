@@ -227,6 +227,9 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # Mobile / instance session and token mints (the original set).
         ("POST", "/api/auth/mobile-link"),
         ("POST", "/api/tailnet/mobile/qr"),
+        # Whether a sign-in link has been opened. Its body is the link itself, and
+        # a pane cannot mint one, so it has none of its own to ask about.
+        ("POST", "/api/auth/mobile-link/status"),
         ("POST", "/api/instances/{id}/connect"),
         ("POST", "/api/instances/{id}/refresh-token"),
         ("POST", "/api/instances/{id}/embed-token"),

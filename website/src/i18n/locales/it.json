@@ -6986,6 +6986,7 @@
       "copy_link": "Copia link",
       "download": "Scarica Tailscale",
       "hide_qr": "Nascondi",
+      "phone_signed_in": "Il tuo telefono ha effettuato l'accesso.",
       "stop": "Disattiva",
       "recheck": "Ricontrolla",
       "qr_alt": "Codice QR che collega a questa dashboard",

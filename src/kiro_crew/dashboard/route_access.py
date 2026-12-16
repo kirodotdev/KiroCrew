@@ -671,6 +671,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PUT", "/api/slack/shared-access/users/{user_id}"): RouteAccess(
         "slack.shared_access.set_person", UNSTABLE
     ),
+    # Gateway auth middleware, a dashboard session only (an app token is refused),
+    # and only the credential family that lent the link (mobile_link_status.py).
+    # Reads whether that link has been opened; mints and writes nothing.
+    ("POST", "/api/auth/mobile-link/status"): RouteAccess("mobile_link.status", UNSTABLE),
 }
 
 

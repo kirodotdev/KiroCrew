@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   tailnetMobile: vi.fn(),
   tailnetMobileQr: vi.fn(),
   mobileLoginLink: vi.fn(),
+  mobileLinkStatus: vi.fn(),
   sharedCrewCapabilities: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mocks }))
@@ -55,6 +56,8 @@ beforeEach(() => {
   mocks.tailnetMobile.mockReset()
   mocks.tailnetMobileQr.mockReset()
   mocks.mobileLoginLink.mockReset()
+  mocks.mobileLinkStatus.mockReset()
+  mocks.mobileLinkStatus.mockResolvedValue({ redeemed: false })
   mocks.tailnetMobile.mockResolvedValue({ step: 'ready' })
   mocks.sharedCrewCapabilities.mockReset()
   mocks.sharedCrewCapabilities.mockResolvedValue(null)
@@ -330,6 +333,55 @@ describe('MobileConnectModal', () => {
     // and the value stayed rendered (the copy path completed).
     await waitFor(() => expect(screen.getByDisplayValue('https://ext/?token=once')).toBeInTheDocument())
   })
+})
+
+describe('MobileConnectModal — closes once the phone has signed in', () => {
+  // Real timers: the dialog asks the gateway every LINK_STATUS_POLL_MS, so each
+  // case waits out a poll or two.
+  const POLL_WAIT = { timeout: 6000 }
+
+  it('closes by itself when the gateway says the QR code was used', async () => {
+    mocks.tailnetMobileQr.mockResolvedValue({
+      url: 'https://ts/?token=qr-live', image: 'data:image/png;base64,x',
+      ttl_secs: 3600, link_window_secs: 300,
+    })
+    mocks.mobileLinkStatus
+      .mockResolvedValueOnce({ redeemed: false })
+      .mockResolvedValue({ redeemed: true })
+    const onClose = vi.fn()
+    mount(['tailnet_qr'], onClose)
+    fireEvent.click(await screen.findByText('Show QR code'))
+    await screen.findByAltText('QR code for mobile access')
+    expect(onClose).not.toHaveBeenCalled()
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), POLL_WAIT)
+    // The token rides the request body, and only the minted link's token.
+    expect(mocks.mobileLinkStatus).toHaveBeenCalledWith('qr-live')
+  }, 15000)
+
+  it('closes by itself when the gateway says the sign-in link was used', async () => {
+    mocks.mobileLoginLink.mockResolvedValue({ url: 'https://ext/?token=once', expires_in: 300 })
+    mocks.mobileLinkStatus.mockResolvedValue({ redeemed: true })
+    const onClose = vi.fn()
+    mount(['login_link'], onClose)
+    fireEvent.click(screen.getByText('Create sign-in link'))
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), POLL_WAIT)
+    expect(mocks.mobileLinkStatus).toHaveBeenCalledWith('once')
+  }, 15000)
+
+  it('asks nothing before a code exists, and stays open while the code is unused', async () => {
+    mocks.mobileLoginLink.mockResolvedValue({ url: 'https://ext/?token=once', expires_in: 300 })
+    mocks.mobileLinkStatus.mockResolvedValue({ redeemed: false })
+    const onClose = vi.fn()
+    mount(['login_link'], onClose)
+    expect(mocks.mobileLinkStatus).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('Create sign-in link'))
+
+    await waitFor(() => expect(mocks.mobileLinkStatus).toHaveBeenCalled(), POLL_WAIT)
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByDisplayValue('https://ext/?token=once')).toBeInTheDocument()
+  }, 15000)
 })
 
 describe('MobileConnectModal — edition renderer seam', () => {

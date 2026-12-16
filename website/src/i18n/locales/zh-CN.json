@@ -6752,6 +6752,7 @@
       "copy_link": "复制链接",
       "download": "下载 Tailscale",
       "hide_qr": "隐藏",
+      "phone_signed_in": "你的手机已登录。",
       "stop": "关闭",
       "recheck": "重新检查",
       "qr_alt": "指向本仪表板的二维码",

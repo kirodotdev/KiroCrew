@@ -6752,6 +6752,7 @@
       "copy_link": "リンクをコピー",
       "download": "Tailscale をダウンロード",
       "hide_qr": "非表示",
+      "phone_signed_in": "スマートフォンでサインインしました。",
       "stop": "オフにする",
       "recheck": "再確認",
       "qr_alt": "このダッシュボードへのリンクを含む QR コード",

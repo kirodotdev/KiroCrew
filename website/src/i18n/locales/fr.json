@@ -6986,6 +6986,7 @@
       "copy_link": "Copier le lien",
       "download": "Télécharger Tailscale",
       "hide_qr": "Masquer",
+      "phone_signed_in": "Ton téléphone est connecté.",
       "stop": "Désactiver",
       "recheck": "Revérifier",
       "qr_alt": "Code QR renvoyant vers ce tableau de bord",
