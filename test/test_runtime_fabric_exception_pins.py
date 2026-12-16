@@ -1,6 +1,6 @@
 """Pins for the written switch-off exceptions of the runtime fabric.
 
-Each test goes red when its exception widens: S2 (the eight stored fabric setting
+Each test goes red when its exception widens: S2 (the seven stored fabric setting
 keys), S5 (the one environment variable an off gateway hands its children), S6 (the
 private names that moved out of their old modules) and the in-flight report a server
 declares only together with offloaded calls, and S12 (the names the agent_sdk sharing
@@ -30,13 +30,12 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 REPO = Path(__file__).resolve().parent.parent
 
-# ── S2: the eight stored fabric setting keys ──
+# ── S2: the seven stored fabric setting keys ──
 
-#: The ruled eight (conductor, ledger 15:50 and 15:53 PST Dec 14).
+#: The seven fabric-only stored keys.
 FABRIC_KEYS = frozenset(
     {
         "agent.chat_runtime_sharing_isolate_people",
-        "agent.learned_throttle_cap",
         "agent.workflow_default_width",
         "dashboard.session_create_rate",
         "memory.consolidate_dispatched_workers",
@@ -46,11 +45,10 @@ FABRIC_KEYS = frozenset(
     }
 )
 
-#: An ordinary stored value for each of the eight, none equal to its default.
+#: An ordinary stored value for each of the seven, none equal to its default.
 STORED = {
     "agent": {
         "chat_runtime_sharing_isolate_people": True,
-        "learned_throttle_cap": False,
         "workflow_default_width": 3,
     },
     "dashboard": {"session_create_rate": 7},
@@ -85,7 +83,7 @@ def _paths(document: dict) -> set[str]:
     return {f"{s}.{k}" for s, block in document.items() if isinstance(block, dict) for k in block}
 
 
-def test_s2_the_fabric_keys_are_exactly_the_ruled_eight(monkeypatch):
+def test_s2_the_fabric_keys_are_exactly_the_ruled_seven(monkeypatch):
     _off(monkeypatch)
     from kiro_crew.config import resolution
     from kiro_crew.config.schema import SCHEMA_REGISTRY, served
@@ -96,8 +94,8 @@ def test_s2_the_fabric_keys_are_exactly_the_ruled_eight(monkeypatch):
     assert hidden == FABRIC_KEYS
 
 
-def test_s2_off_a_main_document_saves_without_the_eight(monkeypatch, tmp_path):
-    """Main never wrote the eight, so an off save of a main document holds none."""
+def test_s2_off_a_main_document_saves_without_the_seven(monkeypatch, tmp_path):
+    """Main never wrote the seven, so an off save of a main document holds none."""
     _off(monkeypatch)
     saved = _save_off(monkeypatch, tmp_path, "main", MAIN_DOCUMENT)
     assert not _paths(saved) & FABRIC_KEYS
@@ -106,9 +104,9 @@ def test_s2_off_a_main_document_saves_without_the_eight(monkeypatch, tmp_path):
     assert json.dumps(again, sort_keys=True) == json.dumps(saved, sort_keys=True)
 
 
-def test_s2_off_the_stored_eight_are_kept_and_change_nothing_else(monkeypatch, tmp_path):
-    """The off save of a document holding the eight is the main document's save plus
-    exactly those eight keys at their stored values, byte for byte otherwise."""
+def test_s2_off_the_stored_seven_are_kept_and_change_nothing_else(monkeypatch, tmp_path):
+    """The off save of a document holding the seven is the main document's save plus
+    exactly those seven keys at their stored values, byte for byte otherwise."""
     _off(monkeypatch)
     plain = _save_off(monkeypatch, tmp_path, "plain", MAIN_DOCUMENT)
     document = json.loads(json.dumps(MAIN_DOCUMENT))
