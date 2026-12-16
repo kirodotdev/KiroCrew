@@ -75,7 +75,7 @@ def test_a_root_whose_owner_fails_the_check_is_not_locked_and_is_named(
     monkeypatch.setattr(paths, "scratch_root_owner_refusal", lambda r: reason)
     root = tmp_path / "theirs"
     root.mkdir()
-    caplog.set_level(logging.WARNING, logger=workspace_root_lock.__name__)
+    caplog.set_level(logging.WARNING, logger="kiro_crew.config.loader")
 
     assert workspace_root_lock.lock_relocated_workspace_root(root) is False
 
@@ -85,7 +85,7 @@ def test_a_root_whose_owner_fails_the_check_is_not_locked_and_is_named(
 
 def test_a_drive_root_is_never_locked(calls, caplog: pytest.LogCaptureFixture) -> None:
     root = Path(Path.cwd().anchor)
-    caplog.set_level(logging.WARNING, logger=workspace_root_lock.__name__)
+    caplog.set_level(logging.WARNING, logger="kiro_crew.config.loader")
 
     assert workspace_root_lock.lock_relocated_workspace_root(root) is False
 
@@ -100,7 +100,7 @@ def test_a_lock_that_fails_is_named_not_raised(
         raise OSError("owner-only DACL could not be applied")
 
     monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", fail)
-    caplog.set_level(logging.WARNING, logger=workspace_root_lock.__name__)
+    caplog.set_level(logging.WARNING, logger="kiro_crew.config.loader")
 
     assert workspace_root_lock.lock_relocated_workspace_root(tmp_path) is False
 
