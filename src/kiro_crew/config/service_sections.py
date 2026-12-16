@@ -169,8 +169,8 @@ class CronConfig:
         metadata=_meta(
             "Wait for host sign-in",
             "On, a scheduled agent job waits while this host's own sign-in has expired. "
-            "Off, it starts anyway, and a tool that needs that sign-in fails. Settings "
-            "lists it, in the edition's own words, only on an edition with a host sign-in.",
+            "Off, it starts anyway, and a tool that needs that sign-in fails. The Schedule "
+            "page shows it, in the edition's own words, only on an edition with a host sign-in.",
         ),
     )
 

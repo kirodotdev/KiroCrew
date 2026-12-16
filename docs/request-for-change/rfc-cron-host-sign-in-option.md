@@ -61,7 +61,7 @@ so no probe runs.
 
 The setting means something only on an edition that has a host sign-in, and
 only that edition can name the sign-in (the internal edition calls it Midway).
-The Settings page must not list it elsewhere. `credential_freshness()` cannot
+The dashboard must not show it elsewhere. `credential_freshness()` cannot
 answer that cheaply: it reads the credential, and the page builds its list on
 every load.
 
@@ -85,7 +85,7 @@ class HostSignInSetting:
   without a non-empty `label` lists nothing either.
 
 `dashboard/handlers/config_all_settings.py` lists `cron.wait_for_host_sign_in`
-(Settings > Advanced) only when the seam answers, and shows the edition's
+in `GET /api/config/schema` only when the seam answers, and shows the edition's
 `label` and `help` in place of the core's. The core's own schema text names no
 sign-in: label `Wait for host sign-in`. Where the key is not listed, the generic
 PATCH route refuses it too. A hand-written value in `config.json` still works on
@@ -94,7 +94,10 @@ any edition; on the public edition it changes nothing, because
 
 ## 3. What the person sees
 
-Settings > Advanced, on the internal edition:
+One switch on the Schedule page (`/schedule`, List view), above the jobs list,
+where people already manage scheduled jobs. The Settings > Advanced list is not
+routed (#38312), and no routed Settings section holds scheduled-job settings.
+The row draws nothing unless the schema lists the key. On the internal edition:
 
 > **Run scheduled jobs only with active Midway**
 > Off: jobs start anyway, and tools that need Midway fail.

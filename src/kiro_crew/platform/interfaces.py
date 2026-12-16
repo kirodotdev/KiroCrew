@@ -608,7 +608,7 @@ class IdentityProvider(Protocol):
         """The Settings text for ``cron.wait_for_host_sign_in``, in the edition's words.
 
         WIRED: ``dashboard/handlers/config_all_settings.py`` lists
-        ``cron.wait_for_host_sign_in`` on the settings page only when this
+        ``cron.wait_for_host_sign_in`` (the Schedule page's switch) only when this
         answers, and shows its ``label`` and ``help`` there, since only an
         edition whose tools sign in with the host's own credential can hold a
         run for it (:meth:`credential_freshness`) and only it can name that

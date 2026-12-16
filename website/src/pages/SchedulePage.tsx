@@ -44,6 +44,7 @@ import CronFolderHeader from '../components/CronFolderHeader'
 import CronBatchActionsMenu from '../components/CronBatchActionsMenu'
 import { useScheduleBatchActions, BatchRunConfirmDialog, TelegramResultNotice } from './SchedulePageBatchActions'
 import ScheduleCrewmateRosterNotice from './ScheduleCrewmateRosterNotice'
+import ScheduleHostSignInRow from './ScheduleHostSignInRow'
 import ScheduleBotSections, { crewmateForJob, crewmateLabel } from './ScheduleBotSections'
 import { JobRunText } from './SchedulePageJobRunText'
 import { JobWhen, jobWhenTitle } from './ScheduleJobWhen'
@@ -783,6 +784,7 @@ export default function SchedulePage() {
           {/* Only when a listed job needs the roster: with no crewmate job the
               failed read costs the page nothing worth reporting. */}
           <ScheduleCrewmateRosterNotice read={crewmateRosterRead} show={jobs.some(j => j.member_id) && !detailDialogOpen} errorMessage={queryErrorMessage} />
+          {jobsView === 'list' && <ScheduleHostSignInRow />}
           {lateFailures.map(f => (
             <ErrorNotice
               key={f.id}

@@ -1071,11 +1071,13 @@ Wired sites:
   never hardcodes or interprets any credential path/content — the bytes are
   only hashed. Read through `safe_context_call` (fallback `[]`), so a
   pre-method companion adapter degrades to no-watcher instead of raising.
-- `dashboard/handlers/config_all_settings.py` — the Settings page lists
+- `dashboard/handlers/config_all_settings.py` — `GET /api/config/schema` lists
   `cron.wait_for_host_sign_in` only when `IdentityProvider.host_sign_in_setting()`
   (v1 method addition; Default returns `None`) answers a `HostSignInSetting`
   with a non-empty `label`, and shows that `label` and `help` in place of the
-  core's generic text, since only the edition can name its sign-in. Read under
+  core's generic text, since only the edition can name its sign-in; the
+  Schedule page's switch (`website/src/pages/ScheduleHostSignInRow.tsx`) draws
+  only a listed key, with that text. Read under
   `safe_context_call` (fallback `None`, so a companion built before the method
   lists nothing). A static answer: the method reads no credential.
 - `slack/gateway_runtime/cron_fire.py` — before a scheduled agent turn (a
