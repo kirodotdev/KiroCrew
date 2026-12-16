@@ -1274,6 +1274,13 @@ def _windows_bash_prefix() -> str | None:
     return None
 
 
+#: The second line of every Windows spec hook command. PowerShell ``-Command``
+#: (kiro-cli v2) exits 1 for any failing program, so a deny hook's 2 would read
+#: as a warning; this line exits with the hook's own code. cmd.exe runs only the
+#: first line of a ``/c`` command, so the other two readers never run it.
+_WINDOWS_EXIT_CODE_LINE = "\nexit $LASTEXITCODE"
+
+
 def _spec_hook_command(path: str) -> str:
     """The command a validated hook *path* is written into a kiro-cli spec as.
 
@@ -1284,10 +1291,16 @@ def _spec_hook_command(path: str) -> str:
     the file association, which gives the script neither the event on stdin nor its exit
     code. Without that bash it is written like any other path, with a warning. A path with
     a space is handed to System32's ``cmd.exe /d /c`` double-quoted, the one form all three
-    run as the one program it names; any other Windows path is written as it is.
+    run as the one program it names; any other Windows path is written as it is. Each
+    Windows form ends with :data:`_WINDOWS_EXIT_CODE_LINE`.
     """
     if not platform_compat.IS_WINDOWS:
         return shlex.quote(path)
+    return _windows_spec_hook_form(path) + _WINDOWS_EXIT_CODE_LINE
+
+
+def _windows_spec_hook_form(path: str) -> str:
+    """The line cmd.exe runs for *path*: :func:`_spec_hook_command` on Windows."""
     if path.lower().endswith(".sh"):
         prefix = _windows_bash_prefix()
         if prefix is not None:
@@ -1301,6 +1314,17 @@ def _spec_hook_command(path: str) -> str:
     if " " not in path:
         return path
     return f'{_windows_cmd_prefix()}{path}"'
+
+
+def _spec_hook_line(command: str) -> str:
+    """A spec hook's *command* as cmd.exe runs it: without the PowerShell exit line.
+
+    Kiro Crew runs a spec hook through ``cmd.exe``, so it reads, vets and matches the
+    command it runs. Only on Windows, where the writer adds the line.
+    """
+    if platform_compat.IS_WINDOWS and command.endswith(_WINDOWS_EXIT_CODE_LINE):
+        return command[: -len(_WINDOWS_EXIT_CODE_LINE)]
+    return command
 
 
 def _spec_hook_script(command: str) -> str:
