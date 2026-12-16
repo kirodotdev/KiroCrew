@@ -14,8 +14,8 @@ superseded-by: []
 
 # RFC: An app update approves what gives the app nothing new
 
-Status: accepted. The owner, buluoray, decided it on 2026-12-15
-([decision on #54000](https://github.com/kirodotdev/KiroCrew/pull/54000#issuecomment-7757630825)), after updating Dev
+Status: accepted. Accepted 2026-12-15 by maintainer buluoray in
+[the owner decision on #54000](https://github.com/kirodotdev/KiroCrew/pull/54000#issuecomment-7760251887). The owner decided it after updating Dev
 Fleet from 1.0.1 to 1.1.5. The pod tools did not come back until they found "Approve new
 permissions" on the app's detail page. Their words: the person has no need to approve
 these new permissions, unless they are Crew's own important permission APIs. They added

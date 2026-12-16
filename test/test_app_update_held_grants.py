@@ -121,7 +121,7 @@ def test_a_self_registration_approves_a_covered_entry_and_holds_a_new_one(app_ho
 
 
 def test_api_reach_is_what_the_owner_approved_and_the_old_manifest_declared():
-    # The stored set names /api/chat, but the replaced manifest no longer declared it,
+    # The stored set names /api/chat, but the replaced manifest does not declare it,
     # so the token could not reach it and a path under it is new reach.
     approved = _approved_grants_after_update(
         APP,
