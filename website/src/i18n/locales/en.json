@@ -3232,6 +3232,7 @@
       "download": "Download Tailscale",
       "hide_qr": "Hide",
       "phone_signed_in": "Your phone is signed in.",
+      "sign_in_check_failed": "Could not check whether your phone has signed in.",
       "stop": "Turn off",
       "recheck": "Re-check",
       "qr_alt": "QR code linking to this dashboard",

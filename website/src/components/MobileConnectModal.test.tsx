@@ -359,6 +359,50 @@ describe('MobileConnectModal — closes once the phone has signed in', () => {
     expect(mocks.mobileLinkStatus).toHaveBeenCalledWith('qr-live')
   }, 15000)
 
+  it('says so when it cannot find out whether the QR code was used, until a read succeeds', async () => {
+    mocks.tailnetMobileQr.mockResolvedValue({
+      url: 'https://ts/?token=qr-live', image: 'data:image/png;base64,x',
+      ttl_secs: 3600, link_window_secs: 300,
+    })
+    mocks.mobileLinkStatus
+      .mockRejectedValueOnce(Object.assign(new Error('HTTP 500'), { status: 500 }))
+      .mockResolvedValue({ redeemed: false })
+    const onClose = vi.fn()
+    mount(['tailnet_qr'], onClose)
+    fireEvent.click(await screen.findByText('Show QR code'))
+
+    const notice = await screen.findByTestId('mobile-connect-qr-status-error')
+    expect(notice).toHaveTextContent('Could not check whether your phone has signed in.')
+    // The code is still there to scan, and the dialog did not close on a failure.
+    expect(screen.getByAltText('QR code for mobile access')).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+
+    await waitFor(() => expect(screen.queryByTestId('mobile-connect-qr-status-error')).toBeNull(), POLL_WAIT)
+  }, 15000)
+
+  it('says so when it cannot find out whether the sign-in link was used', async () => {
+    mocks.mobileLoginLink.mockResolvedValue({ url: 'https://h/?token=once', expires_in: 900 })
+    mocks.mobileLinkStatus.mockRejectedValue(Object.assign(new Error('HTTP 500'), { status: 500 }))
+    const onClose = vi.fn()
+    mount(['login_link'], onClose)
+    fireEvent.click(await screen.findByText('Create sign-in link'))
+
+    expect(await screen.findByTestId('mobile-connect-link-status-error')).toHaveTextContent(
+      'Could not check whether your phone has signed in.',
+    )
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('says nothing when the gateway answers that the link is not this session\'s', async () => {
+    mocks.mobileLoginLink.mockResolvedValue({ url: 'https://h/?token=once', expires_in: 900 })
+    mocks.mobileLinkStatus.mockRejectedValue(Object.assign(new Error('HTTP 404'), { status: 404 }))
+    mount(['login_link'])
+    fireEvent.click(await screen.findByText('Create sign-in link'))
+
+    await waitFor(() => expect(mocks.mobileLinkStatus).toHaveBeenCalled())
+    expect(screen.queryByTestId('mobile-connect-link-status-error')).toBeNull()
+  })
+
   it('closes by itself when the gateway says the sign-in link was used', async () => {
     mocks.mobileLoginLink.mockResolvedValue({ url: 'https://ext/?token=once', expires_in: 300 })
     mocks.mobileLinkStatus.mockResolvedValue({ redeemed: true })

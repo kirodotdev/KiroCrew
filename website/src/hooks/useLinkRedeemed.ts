@@ -50,6 +50,17 @@ function isFinalRefusal(error: unknown): boolean {
   return status === 403 && authRequired !== true
 }
 
+/**
+ * True when a failed read is one the surface should show. Two are not: the
+ * 404 for a link this session did not lend, which is the gateway's ordinary
+ * "not yours" and is not journaled either, and the 403 that starts a session
+ * renewal, which the transport already handles.
+ */
+function isWorthShowing(error: unknown): boolean {
+  const { status, authRequired } = (error ?? {}) as { status?: unknown; authRequired?: unknown }
+  return status !== 404 && !(status === 403 && authRequired === true)
+}
+
 /** True while another read could still turn up a sign-in. */
 function stillWaiting(query: Query<LinkStatus>): boolean {
   if (query.state.data?.redeemed) return false
@@ -74,14 +85,22 @@ function stillWaiting(query: Query<LinkStatus>): boolean {
  * `url`) starts unredeemed in the same render instead of inheriting the last
  * code's answer for a frame. The key holds a credential, like the mint answer
  * it comes from, so the entry is dropped as soon as nothing shows the code.
+ *
+ * `error` is the latest read's failure while the answer is still unknown, for
+ * the surface to show: without it a gateway that cannot answer would leave the
+ * code up with nothing to say why it never closes. It clears as soon as a
+ * later read succeeds.
  */
-export function useLinkRedeemed(url: string | undefined, windowSecs: number): boolean {
+export function useLinkRedeemed(
+  url: string | undefined,
+  windowSecs: number,
+): { redeemed: boolean; error: Error | null } {
   const token = linkToken(url)
   // When this code came on screen. Held outside the query so a failed first
   // read, or a refetch after the entry was dropped, cannot restart the window.
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a new token is a new code, shown from now
   const shownSince = useMemo(() => Date.now(), [token])
-  const { data } = useQuery<LinkStatus>({
+  const { data, error } = useQuery<LinkStatus>({
     queryKey: ['mobile-link-status', token],
     enabled: token !== undefined,
     queryFn: async () => {
@@ -99,5 +118,6 @@ export function useLinkRedeemed(url: string | undefined, windowSecs: number): bo
     staleTime: Infinity,
     refetchOnReconnect: false,
   })
-  return data?.redeemed === true
+  const redeemed = data?.redeemed === true
+  return { redeemed, error: !redeemed && error && isWorthShowing(error) ? error : null }
 }

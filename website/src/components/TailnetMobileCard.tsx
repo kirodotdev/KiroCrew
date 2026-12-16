@@ -313,7 +313,7 @@ export function TailnetMobileCard() {
   const [qr, setQr] = useState<TailnetMobileQr | null>(null)
   // Once the phone has opened the code, the code comes off screen and the card
   // says so, until the next code is made.
-  const phoneSignedIn = useLinkRedeemed(qr?.url, qr?.link_window_secs ?? 300)
+  const { redeemed: phoneSignedIn, error: signInCheckError } = useLinkRedeemed(qr?.url, qr?.link_window_secs ?? 300)
   // One state, so a later error never keeps an earlier one's Fix this.
   const [failure, setFailure] = useState<ActionFailure>(NO_FAILURE)
   const { confirm, confirmDialog } = useConfirm()
@@ -808,6 +808,15 @@ export function TailnetMobileCard() {
                   {i18nT('components.tailnetMobile.hide_qr')}
                 </Btn>
               </div>
+              {/* The card would otherwise keep the code up with nothing to say
+                  why it never turns into the signed-in line. */}
+              <ErrorNotice
+                className="mt-2"
+                message={signInCheckError ? i18nT('components.tailnetMobile.sign_in_check_failed') : null}
+                report={reportForError(signInCheckError)}
+                askAgent
+                testId="tailnet-mobile-sign-in-check-error"
+              />
             </div>
           ) : null}
 

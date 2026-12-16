@@ -7782,6 +7782,7 @@
       "fix_overrides_values": "config.local.json <local/> ayarlıyor; config.json <applies/> uygulardı",
       "hide_qr": "Gizle",
       "phone_signed_in": "Telefonunuzda oturum açıldı.",
+      "sign_in_check_failed": "Telefonunuzda oturum açılıp açılmadığı kontrol edilemedi.",
       "install_body": "Tailscale bu bilgisayarı ve telefonunuzu aynı özel ağa yerleştirir; böylece pano, genel internete hiçbir şey açılmadan erişilebilir kalır. Yükleyin, telefonunuzda aynı hesapla oturum açın, ardından buraya dönün.",
       "install_teaser": "Bunu telefonunuzda kullanın",
       "install_teaser_hint": "Tailscale gerekir",

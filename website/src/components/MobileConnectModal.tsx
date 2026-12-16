@@ -180,12 +180,32 @@ function CopyBtn({ value, label, onResult }: { value: string; label: string; onR
 }
 
 /** Closes the dialog once the phone has opened the code on screen: the code
- *  has done its job, and closing is what tells the user the scan worked. */
+ *  has done its job, and closing is what tells the user the scan worked.
+ *  Returns the read's failure, if any, for the section to show. */
 function useCloseOnceRedeemed(url: string | undefined, windowSecs: number, onClose: () => void) {
-  const redeemed = useLinkRedeemed(url, windowSecs)
+  const { redeemed, error } = useLinkRedeemed(url, windowSecs)
   useEffect(() => {
     if (redeemed) onClose()
   }, [redeemed, onClose])
+  return error
+}
+
+/** Says the dialog could not find out whether the code was used, so a dialog
+ *  that stays open after the phone signed in is explained. */
+function LinkStatusError({ error, onClose, testId }: { error: Error | null; onClose: () => void; testId: string }) {
+  const { t } = useTranslation()
+  if (!error) return null
+  return (
+    <ErrorNotice
+      variant="inline"
+      className="text-[11.5px] mt-2"
+      message={t('components.tailnetMobile.sign_in_check_failed')}
+      askAgent
+      report={findReport(error.message)}
+      onHandoff={onClose}
+      testId={testId}
+    />
+  )
 }
 
 /** Tailnet QR: mint on explicit click when the machine state is `ready`;
@@ -207,7 +227,7 @@ function TailnetQrSection({ onClose }: { onClose: () => void }) {
     retry: false,
   })
   const mintQr = useMutation({ mutationFn: () => api.tailnetMobileQr(sessionKey) })
-  useCloseOnceRedeemed(mintQr.data?.url, mintQr.data?.link_window_secs ?? 300, onClose)
+  const qrStatusError = useCloseOnceRedeemed(mintQr.data?.url, mintQr.data?.link_window_secs ?? 300, onClose)
   const [qrCopyFailed, setQrCopyFailed] = useState(false)
 
   const ready = status?.step === 'ready'
@@ -282,6 +302,7 @@ function TailnetQrSection({ onClose }: { onClose: () => void }) {
               testId="mobile-connect-qr-copy-error"
             />
           )}
+          <LinkStatusError error={qrStatusError} onClose={onClose} testId="mobile-connect-qr-status-error" />
         </div>
       )}
       {mintQr.isError && (
@@ -346,7 +367,7 @@ function LoginLinkSection({ standalone, onClose }: { standalone: boolean; onClos
   const activeSlot = useAppSelector(s => s.chat.activeSlot)
   const sessionKey = activeSlot ? `dashboard:${activeSlot}` : undefined
   const createLink = useMutation({ mutationFn: () => api.mobileLoginLink(sessionKey) })
-  useCloseOnceRedeemed(createLink.data?.url, createLink.data?.expires_in ?? 900, onClose)
+  const linkStatusError = useCloseOnceRedeemed(createLink.data?.url, createLink.data?.expires_in ?? 900, onClose)
   const [linkCopyFailed, setLinkCopyFailed] = useState(false)
   const showLinkQr = Boolean(createLink.data?.image)
 
@@ -399,6 +420,7 @@ function LoginLinkSection({ standalone, onClose }: { standalone: boolean; onClos
           testId="mobile-connect-link-copy-error"
         />
       )}
+      <LinkStatusError error={linkStatusError} onClose={onClose} testId="mobile-connect-link-status-error" />
       {createLink.isError && (
         /* Blame configuration ONLY when the server said so; a policy denial
            and both dead-end 403s are terminal (retrying cannot succeed);

@@ -6987,6 +6987,7 @@
       "download": "Télécharger Tailscale",
       "hide_qr": "Masquer",
       "phone_signed_in": "Ton téléphone est connecté.",
+      "sign_in_check_failed": "Impossible de vérifier si ton téléphone est connecté.",
       "stop": "Désactiver",
       "recheck": "Revérifier",
       "qr_alt": "Code QR renvoyant vers ce tableau de bord",

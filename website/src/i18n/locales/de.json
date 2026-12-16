@@ -6870,6 +6870,7 @@
       "download": "Tailscale herunterladen",
       "hide_qr": "Ausblenden",
       "phone_signed_in": "Dein Telefon ist angemeldet.",
+      "sign_in_check_failed": "Es konnte nicht geprüft werden, ob dein Telefon angemeldet ist.",
       "stop": "Deaktivieren",
       "recheck": "Erneut prüfen",
       "qr_alt": "QR-Code mit Link zu diesem Dashboard",

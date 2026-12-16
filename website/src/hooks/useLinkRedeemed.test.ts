@@ -57,7 +57,7 @@ describe('useLinkRedeemed', () => {
   it('asks nothing while there is no code', async () => {
     const { result } = mountHook(undefined)
     await poll()
-    expect(result.current).toBe(false)
+    expect(result.current.redeemed).toBe(false)
     expect(mocks.mobileLinkStatus).not.toHaveBeenCalled()
   })
 
@@ -71,11 +71,11 @@ describe('useLinkRedeemed', () => {
     const { result } = mountHook(URL_A)
     await firstRead()
     expect(mocks.mobileLinkStatus).toHaveBeenCalledWith('aaa.sig')
-    expect(result.current).toBe(false)
+    expect(result.current.redeemed).toBe(false)
 
     mocks.mobileLinkStatus.mockResolvedValue({ redeemed: true })
     await poll()
-    expect(result.current).toBe(true)
+    expect(result.current.redeemed).toBe(true)
 
     const calls = mocks.mobileLinkStatus.mock.calls.length
     await poll()
@@ -97,7 +97,7 @@ describe('useLinkRedeemed', () => {
     await firstRead()
     for (let i = 0; i < 4; i++) await poll()
     expect(mocks.mobileLinkStatus).toHaveBeenCalledTimes(1)
-    expect(result.current).toBe(false)
+    expect(result.current.redeemed).toBe(false)
   })
 
   it('stops asking when a later read is refused, not only the first', async () => {
@@ -108,7 +108,7 @@ describe('useLinkRedeemed', () => {
     const calls = mocks.mobileLinkStatus.mock.calls.length
     for (let i = 0; i < 4; i++) await poll()
     expect(mocks.mobileLinkStatus).toHaveBeenCalledTimes(calls)
-    expect(result.current).toBe(false)
+    expect(result.current.redeemed).toBe(false)
   })
 
   it.each([
@@ -120,7 +120,7 @@ describe('useLinkRedeemed', () => {
     mocks.mobileLinkStatus.mockRejectedValueOnce(failure)
     const { result } = mountHook(URL_A)
     await firstRead()
-    expect(result.current).toBe(false)
+    expect(result.current.redeemed).toBe(false)
 
     await poll()
     mocks.mobileLinkStatus.mockRejectedValueOnce(failure)
@@ -128,7 +128,44 @@ describe('useLinkRedeemed', () => {
     mocks.mobileLinkStatus.mockResolvedValue({ redeemed: true })
     await poll()
     expect(mocks.mobileLinkStatus).toHaveBeenCalledTimes(4)
-    expect(result.current).toBe(true)
+    expect(result.current.redeemed).toBe(true)
+  })
+
+  it.each([
+    ['a gateway fault', refusal(500)],
+    ['a dropped connection', new TypeError('Failed to fetch')],
+    ['an expired session', refusal(401)],
+  ])('hands %s to the surface, and takes it back once a read succeeds', async (_what, failure) => {
+    mocks.mobileLinkStatus.mockRejectedValueOnce(failure)
+    const { result } = mountHook(URL_A)
+    await firstRead()
+    expect(result.current).toEqual({ redeemed: false, error: failure })
+
+    if ((failure as { status?: number }).status === 401) return // final: nothing is asked again
+    await poll()
+    expect(result.current).toEqual({ redeemed: false, error: null })
+  })
+
+  it.each([
+    ['a link this session did not lend', refusal(404)],
+    ['a session renewal', Object.assign(refusal(403), { authRequired: true })],
+  ])('keeps %s to itself', async (_what, failure) => {
+    mocks.mobileLinkStatus.mockRejectedValueOnce(failure)
+    const { result } = mountHook(URL_A)
+    await firstRead()
+    expect(result.current).toEqual({ redeemed: false, error: null })
+  })
+
+  it('reports no failure once the code was used, even if a later read fails', async () => {
+    mocks.mobileLinkStatus.mockResolvedValue({ redeemed: true })
+    const { result } = mountHook(URL_A, 1)
+    await firstRead()
+    mocks.mobileLinkStatus.mockRejectedValue(refusal(500))
+    await act(() => vi.advanceTimersByTimeAsync(1500))
+    focusManager.setFocused(false)
+    focusManager.setFocused(true)
+    await firstRead()
+    expect(result.current).toEqual({ redeemed: true, error: null })
   })
 
   it('a failed first read does not restart the click window', async () => {
@@ -172,7 +209,7 @@ describe('useLinkRedeemed', () => {
     act(() => focusManager.setFocused(true))
     await firstRead()
     expect(mocks.mobileLinkStatus).toHaveBeenCalledTimes(calls + 1)
-    expect(result.current).toBe(true)
+    expect(result.current.redeemed).toBe(true)
 
     // Answered: coming back again asks nothing.
     act(() => focusManager.setFocused(false))
@@ -195,18 +232,18 @@ describe('useLinkRedeemed', () => {
     mocks.mobileLinkStatus.mockResolvedValue({ redeemed: true })
     const { result, rerender } = mountHook(URL_A)
     await firstRead()
-    expect(result.current).toBe(true)
+    expect(result.current.redeemed).toBe(true)
 
     mocks.mobileLinkStatus.mockReset()
     mocks.mobileLinkStatus.mockResolvedValue({ redeemed: false })
     rerender({ url: URL_B })
-    expect(result.current).toBe(false)
+    expect(result.current.redeemed).toBe(false)
     await firstRead()
     await poll()
     await poll()
     expect(mocks.mobileLinkStatus).toHaveBeenCalledTimes(3)
     expect(mocks.mobileLinkStatus.mock.calls.every(([token]) => token === 'bbb.sig')).toBe(true)
-    expect(result.current).toBe(false)
+    expect(result.current.redeemed).toBe(false)
   })
 
   it("a late answer for the last code does not mark the new one used", async () => {
@@ -222,7 +259,7 @@ describe('useLinkRedeemed', () => {
     await firstRead()
     await act(async () => { answerA({ redeemed: true }) })
     await firstRead()
-    expect(result.current).toBe(false)
+    expect(result.current.redeemed).toBe(false)
   })
 
   it('stops asking when the surface showing the code goes away', async () => {
