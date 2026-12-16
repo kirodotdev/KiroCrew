@@ -1,4 +1,4 @@
-"""The sign-in callback guard covers ``[::1]`` as well as ``127.0.0.1`` (#52290).
+"""The sign-in callback guard covers ``[::1]`` as well as ``127.0.0.1``.
 
 The callback URL says ``localhost``, which a client may send to ``[::1]`` first,
 while the SSM tunnel binds IPv4 only. These tests use real loopback sockets on
