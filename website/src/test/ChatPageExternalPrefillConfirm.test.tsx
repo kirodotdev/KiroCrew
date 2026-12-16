@@ -489,6 +489,22 @@ describe('useExternalPrefillReviewDialog', () => {
     await waitFor(() => expect(run).toHaveBeenCalledTimes(1))
   })
 
+  it('keeps the page dialog when a second chat panel mounts beside it and unmounts', async () => {
+    markExternalPrefill('slot-1')
+    const run = vi.fn(() => true)
+    function Panel() { return <>{useExternalPrefillReviewDialog('slot-2')}</> }
+    function Harness({ panel }: { panel: boolean }) {
+      const reviewDialog = useExternalPrefillReviewDialog('slot-1')
+      const press = () => { if (passExternalPrefillReview(['slot-1'], run)) run() }
+      return <><button onClick={press}>press send</button>{reviewDialog}{panel && <Panel />}</>
+    }
+    const { rerender } = render(<Harness panel />)
+    rerender(<Harness panel={false} />)
+    await act(async () => { fireEvent.click(screen.getByText('press send')) })
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(run).not.toHaveBeenCalled()
+  })
+
   it('refuses a marked send when no dialog is mounted to ask', () => {
     markExternalPrefill('slot-1')
     const run = vi.fn()

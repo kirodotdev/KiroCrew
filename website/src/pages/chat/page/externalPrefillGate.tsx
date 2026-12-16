@@ -4,7 +4,7 @@ import { Btn } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
 import { useComposerDraftSelector, type ComposerDraftStore } from '../../../chat-core/composer/draftStore'
 import { CONFIRM_DEAD_TIME_MS } from '../../../components/useOverLimitSendConfirm'
-import { clearExternalPrefill, runConfirmedExternalPrefill, setExternalPrefillReviewer, useExternalPrefill } from '../../../utils/externalPrefill'
+import { clearExternalPrefill, runConfirmedExternalPrefill, addExternalPrefillReviewer, useExternalPrefill } from '../../../utils/externalPrefill'
 
 const isNonBlank = (text: string) => text.trim() !== ''
 
@@ -35,17 +35,19 @@ export function useExternalPrefillReviewDialog(activeSlot: string | null): React
   const [held, setHeld] = useState<{ slot: string; run: () => unknown; text: string } | null>(null)
   const open = marked && held !== null && held.slot === activeSlot
   const heldRef = useRef(held); heldRef.current = held
+  const activeSlotRef = useRef(activeSlot); activeSlotRef.current = activeSlot
   // When the dialog last showed or the window last regained focus. Submit is ignored
   // for CONFIRM_DEAD_TIME_MS after it, so the click that opened the dialog cannot
   // be followed by a click on Submit before anyone read the prompt.
   const armedAt = useRef(0)
 
   useEffect(() => {
-    setExternalPrefillReviewer((slot, run, text) => {
+    return addExternalPrefillReviewer((slot, run, text) => {
+      if (slot !== activeSlotRef.current) return false
       armedAt.current = Date.now()
       setHeld({ slot, run, text })
+      return true
     })
-    return () => setExternalPrefillReviewer(null)
   }, [])
 
   useEffect(() => {

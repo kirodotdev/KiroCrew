@@ -75,19 +75,24 @@ export function useExternalPrefill(slotKey: string | null): boolean {
  * to the review dialog instead of going out, and runs only once the person
  * presses Submit. Returns true when the send may go ahead.
  */
-type Reviewer = (slotKey: string, run: () => unknown, text: string) => void
-let reviewer: Reviewer | null = null
+/** A mounted review dialog. Returns true when it took the held send (the slot is its own). */
+type Reviewer = (slotKey: string, run: () => unknown, text: string) => boolean
+// A set, not one slot: a second chat (an app's ChatPanel) can mount beside the
+// main one, and its unmount must not remove the main page's dialog.
+const reviewers = new Set<Reviewer>()
 let confirmedSlot: string | null = null
 
-export function setExternalPrefillReviewer(next: Reviewer | null): void {
-  reviewer = next
+/** Register a review dialog; the returned function removes only this one. */
+export function addExternalPrefillReviewer(next: Reviewer): () => void {
+  reviewers.add(next)
+  return () => { reviewers.delete(next) }
 }
 
 export function passExternalPrefillReview(slots: readonly (string | null)[], run: () => unknown, text = ''): boolean {
   const slot = slots.find(s => s !== null && marked.has(s)) ?? null
   if (slot === null || confirmedSlot === slot) return true
-  // With no dialog mounted to ask, the send is refused rather than sent unreviewed.
-  reviewer?.(slot, run, text)
+  // With no dialog mounted for this slot, the send is refused rather than sent unreviewed.
+  for (const reviewer of reviewers) if (reviewer(slot, run, text)) break
   return false
 }
 
