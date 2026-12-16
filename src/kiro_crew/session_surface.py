@@ -67,10 +67,13 @@ def is_task_review_session_key(session_key: str) -> bool:
     ``task-review-<token>`` that shows it (``slot_ownership.task_review_session_key``),
     so its owner steers it as they steer a ``dashboard:`` chat. The shape alone: a
     process the dashboard publishes nothing to can ask this, and the dashboard still
-    decides whether that tab is open and the session is its own.
+    decides whether that tab is open and the session is its own. A task's name can
+    hold colons, so a run's own key can have this shape too.
     """
     task, sep, token = session_key.removeprefix("taskrunner:").rpartition(":chat:")
-    return session_key.startswith("taskrunner:") and bool(task and sep and token)
+    return (
+        session_key.startswith("taskrunner:") and bool(task and sep and token) and ":" not in token
+    )
 
 
 def dashboard_tab_name(session_key: str) -> str:

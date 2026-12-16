@@ -235,7 +235,12 @@ def test_the_key_the_dashboard_mints_for_a_result_chat_has_the_shape_the_tool_ad
         session_surface.is_task_review_session_key(task_review_session_key("run:a:b", "3f9a"))
         is True
     )
-    for key in ("taskrunner:task-7c2e", "taskrunner:task-7c2e:chat:", "taskrunner::chat:3f9a"):
+    for key in (
+        "taskrunner:task-7c2e",
+        "taskrunner:task-7c2e:chat:",
+        "taskrunner::chat:3f9a",
+        "taskrunner:task-7c2e:chat:3f9a:task3",
+    ):
         assert session_surface.is_task_review_session_key(key) is False
     for key in ("dashboard:chat-1", "slack:taskrunner:t:chat:3f9a", ""):
         assert session_surface.is_task_review_session_key(key) is False
