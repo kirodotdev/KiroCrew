@@ -99,9 +99,15 @@ interface Opts {
    * transcript is lost.
    */
   keepDrainOnUnmount?: () => boolean
+  /**
+   * Raise the `dictation` sound for a capture that stopped on its own. Omitted,
+   * the hook dispatches it itself; `useVoiceInput` passes it so a press still
+   * deciding whether it is a recording can hold the sound back.
+   */
+  onStopAlert?: () => void
 }
 
-export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, onLevel, onDevice, onEndpoint, onDownload, sampleRef, keepDrainOnUnmount }: Opts) {
+export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, onLevel, onDevice, onEndpoint, onDownload, sampleRef, keepDrainOnUnmount, onStopAlert }: Opts) {
   const [recording, setRecording] = useState(false)
   const [draining, setDrainingState] = useState(false)
   // Read at unmount, where the state is out of reach.
@@ -183,6 +189,12 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
   onDownloadRef.current = onDownload
   const keepDrainRef = useRef(keepDrainOnUnmount)
   keepDrainRef.current = keepDrainOnUnmount
+  const onStopAlertRef = useRef(onStopAlert)
+  onStopAlertRef.current = onStopAlert
+  const alertStopped = useCallback(() => {
+    if (onStopAlertRef.current) onStopAlertRef.current()
+    else dispatchMcNotification(DICTATION_STOPPED_KIND)
+  }, [])
 
   const endCaptureOnce = useCallback((notify = true) => {
     if (captureStoppedRef.current) return
@@ -393,7 +405,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           // failed session has no finals to deliver -- from clearing the one
           // explanation the user got.
           reportedError = true
-          if (!captureStoppedRef.current) dispatchMcNotification(DICTATION_STOPPED_KIND)
+          if (!captureStoppedRef.current) alertStopped()
           onErrorRef.current?.(
             streamErrorMessage(String(msg.code || ''), String(msg.message || '')) ||
             i18nT('hooks.useStreamingStt.stt_error'),
@@ -477,7 +489,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       const combined = joinTranscript(parts)
       const transcript = { parts, finals: parts.length }
       if (!captureStoppedRef.current) {
-        dispatchMcNotification(DICTATION_STOPPED_KIND)
+        alertStopped()
         if (!reportedError) onErrorRef.current?.(i18nT('hooks.useStreamingStt.stt_connection_lost'))
       }
       if (combined) onFinalRef.current(combined, transcript)
@@ -523,7 +535,9 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     try {
       if (ctx.state === 'suspended') await ctx.resume()
     } catch {
-      if (sessionRef.current === session) {
+      // A cancel closes the context, which rejects this pending resume: that is
+      // the discard, not a failure to report.
+      if (sessionRef.current === session && !session.cancelled) {
         onErrorRef.current?.(i18nT('hooks.useStreamingStt.audio_start_failed'))
         cleanup()
       }
@@ -577,7 +591,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       buffer.push(chunk)
       bufferedBytes += chunk.byteLength
       if (bufferedBytes >= MAX_BUFFERED_BYTES && !captureStoppedRef.current) {
-        dispatchMcNotification(DICTATION_STOPPED_KIND)
+        alertStopped()
         stop()
       }
     }
@@ -609,7 +623,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       }
     }).catch(() => { /* onclose delivers the transcript and owns teardown */ })
     return true
-  }, [cleanup, commitStop, sampleRef, stop, armPreReadyWait, setDraining])
+  }, [cleanup, commitStop, sampleRef, stop, armPreReadyWait, setDraining, alertStopped])
 
 
   /**

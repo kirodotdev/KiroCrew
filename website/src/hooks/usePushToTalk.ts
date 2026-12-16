@@ -424,7 +424,9 @@ export function usePushToTalk(voice: VoiceControls, { disabled, shiftDraftStop =
       session.launch('gesture')
       armTimerRef.current = setTimeout(() => {
         armTimerRef.current = null
-        if (phaseRef.current === 'arming') session.beginHold()
+        if (phaseRef.current !== 'arming') return
+        session.beginHold()
+        voiceRef.current.confirm?.()
       }, holdMs)
     }
 
@@ -454,6 +456,7 @@ export function usePushToTalk(voice: VoiceControls, { disabled, shiftDraftStop =
         // latch, which is what tells a late-resolving startup to leave it alone.
         // Toggle mode arrives here for every release, since it never arms a hold.
         session.setOwner('latch')
+        voiceRef.current.confirm?.()
       } else {
         // Pure push-to-talk: a tap means nothing, so discard. `cancel()` drops
         // the streaming buffer before its `ready` frame — nothing was sent.
@@ -497,9 +500,11 @@ export function usePushToTalk(voice: VoiceControls, { disabled, shiftDraftStop =
     const owner = session.owner()
     session.setOwner(null)
     if (pending) {
-      // Startup still in flight: commit buffered audio only if capture began,
-      // otherwise abort it — `stop()` cannot reach a socket that does not exist.
-      if (voiceRef.current.recording) voiceRef.current.stop()
+      // Startup still in flight: commit buffered audio only if capture began
+      // and the press is no longer arming, otherwise abort it — `stop()` cannot
+      // reach a socket that does not exist, and a press still arming never
+      // became a recording (#53821: its held failure must not be reported).
+      if (voiceRef.current.recording && phaseRef.current !== 'arming') voiceRef.current.stop()
       else voiceRef.current.cancel()
     } else if (owner !== null) {
       // A settled session with an owner. Commit a hold or a latch — that audio is

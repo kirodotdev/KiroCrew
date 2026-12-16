@@ -771,7 +771,7 @@ export function useComposerVoice(host: ComposerVoiceHost) {
    * dialog. Clicking the mic button is a deliberate request and still explains
    * itself.
    */
-  const startVoice = useCallback((opts?: { silent?: boolean }): Promise<void> | void => {
+  const startVoice = useCallback((opts?: { silent?: boolean; provisional?: boolean }): Promise<void> | void => {
     // A typing-locked composer takes no dictation: the transcript would edit a
     // read-only draft. The mic button and the push-to-talk key both come here.
     if (startBlockedRef.current) return
@@ -833,7 +833,7 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     setPolishError(null)
     setMicOwner(instanceId, sessionIdRef.current)
     const gen = ++startGenRef.current
-    const started = voice.start()
+    const started = voice.start({ provisional: !!opts?.provisional })
     // The release effect re-checks once the engine has reported the outcome.
     // Only THIS start's settle clears the latch it set.
     return Promise.resolve(started).finally(() => { if (gen === startGenRef.current) startingRef.current = false })
@@ -953,9 +953,13 @@ export function useComposerVoice(host: ComposerVoiceHost) {
       recording: voice.recording,
       // silent: a bare modifier is also an ordinary typing modifier, so a
       // keystroke must never raise the voice-setup modal on its own.
-      start: () => startVoice({ silent: true }),
+      // provisional: the press may still turn out to be a shortcut such as
+      // Option+Left Arrow, so a failure waits for `confirm` (a hold or a latch)
+      // and goes unreported when the press is discarded (#53821).
+      start: () => startVoice({ silent: true, provisional: true }),
       stop: stopVoice,
       cancel: cancelVoice,
+      confirm: voice.confirm,
     },
     { disabled: !voiceInputSupported || !host.pushToTalk, shiftDraftStop: submitOnRelease },
   )

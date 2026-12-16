@@ -59,6 +59,12 @@ export interface VoiceControls {
    * discarded press transmits nothing.
    */
   cancel: () => void
+  /**
+   * The press that opened capture turned out to be a recording (a hold or a
+   * latch), so a failure held while it was still deciding is reported now.
+   * Optional: only the keyboard start is provisional (#53821).
+   */
+  confirm?: () => void
 }
 
 /** The gesture phase both transports share. */

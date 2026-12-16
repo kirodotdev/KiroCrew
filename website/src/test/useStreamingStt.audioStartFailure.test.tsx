@@ -161,6 +161,32 @@ describe('audio start-up failures', () => {
     expect(onError).not.toHaveBeenCalledWith(i18nT(MODULE_FAILED))
   })
 
+  it('reports nothing when a cancel closes the context under a pending resume (#53821)', async () => {
+    // A push-to-talk press discarded as a shortcut (Option+Left Arrow) cancels
+    // while start() still awaits resume(). Closing the context rejects that
+    // resume; the rejection is the discard, not a browser refusal to report.
+    audio.state = 'suspended'
+    let rejectResume: (e: unknown) => void = () => {}
+    let resumeCalled = false
+    audio.resume = () => { resumeCalled = true; return new Promise<void>((_, reject) => { rejectResume = reject }) }
+    const { useStreamingStt } = await import('../hooks/useStreamingStt')
+    const onError = vi.fn()
+    const hook = renderHook(() => useStreamingStt({ onPartial: vi.fn(), onFinal: vi.fn(), onError }))
+    let starting: Promise<boolean> | undefined
+    act(() => { starting = hook.result.current.start() })
+    await waitFor(() => expect(resumeCalled).toBe(true), START_FAILURE_WAIT)
+
+    act(() => { hook.result.current.cancel() })
+    let started: boolean | undefined
+    await act(async () => {
+      rejectResume(new DOMException('context closed', 'InvalidStateError'))
+      started = await starting
+    })
+
+    expect(started).toBe(false)
+    expect(onError).not.toHaveBeenCalled()
+  })
+
   it('keeps the two messages distinct and resolved in the English catalog', () => {
     const moduleText = i18nT(MODULE_FAILED)
     const startText = i18nT(START_FAILED)

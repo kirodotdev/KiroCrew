@@ -4,6 +4,7 @@ import { settleInThisTest } from '../lib/moduleStateReset'
 import { ApiError } from '../api/apiError'
 import { downloadBlob } from '../utils/download'
 import { streamingSupported, useStreamingStt } from './useStreamingStt'
+import { dispatchMcNotification, DICTATION_STOPPED_KIND } from './notificationEvent'
 import { acquireMicStream, activeDeviceId, humanizeMicError, createLevelMeter, createAudioSample, getPreferredMicId, setPreferredMicId } from './mic'
 import { beginTranscription, settleTranscription, subscribeTranscripts, failedCapture, discardFailedCapture, takeFailedCapture } from './voiceTranscriptInbox'
 import type { ShownSpan } from './voiceTranscriptInbox'
@@ -201,6 +202,38 @@ export function useVoiceInput(
   keptRef.current = kept
   const errorRef = useRef(error)
   errorRef.current = error
+  /**
+   * The error and the stopped-dictation sound of a provisional start, held
+   * until the press that opened it says what it was (#53821). The push-to-talk
+   * key opens capture on its keydown, before anyone knows whether the press is
+   * a hold, a tap or a shortcut such as Option+Left Arrow, so a capture that
+   * fails in that window (a speech model not downloaded yet) must not report
+   * the failure for a keystroke that was only moving the caret. `confirm()` (a
+   * hold or a latch) and `stop()` report what was held; `cancel()` (a discarded
+   * press) drops it and marks the start `discarded`, so a failure that start
+   * raises later (its socket or audio context closing under it) is dropped too.
+   * Reset by each start that passes the latch: held for a provisional one, null
+   * for every other, which reports at once.
+   */
+  const heldRef = useRef<{ error: string | null; sound: boolean; discarded?: boolean } | null>(null)
+  const reportError = useCallback((msg: string) => {
+    const held = heldRef.current
+    if (!held) setError(msg)
+    else if (!held.discarded) held.error = msg
+  }, [])
+  const streamOnStopAlert = useCallback(() => {
+    const held = heldRef.current
+    if (!held) dispatchMcNotification(DICTATION_STOPPED_KIND)
+    else if (!held.discarded) held.sound = true
+  }, [])
+  const confirm = useCallback(() => {
+    const held = heldRef.current
+    // A discarded start stays discarded: its late failures still go unreported.
+    if (!held || held.discarded) return
+    heldRef.current = null
+    if (held.error) setError(held.error)
+    if (held.sound) dispatchMcNotification(DICTATION_STOPPED_KIND)
+  }, [])
   const [level, setLevel] = useState(0)
   const [deviceLabel, setDeviceLabel] = useState('')
   // The deviceId the live track is ACTUALLY capturing from (may be '' when
@@ -305,8 +338,8 @@ export function useVoiceInput(
   }, [])
   const streamOnError = useCallback((msg: string) => {
     if (handedOffRef.current) handedOffRef.current.error = msg
-    else setError(msg)
-  }, [])
+    else reportError(msg)
+  }, [reportError])
   const optsPartial = opts.onPartial
   const streamOnPartial = useCallback(
     (text: string, parts: TranscriptParts, closed?: boolean) => {
@@ -349,6 +382,7 @@ export function useVoiceInput(
     onDownload: setDownload,
     sampleRef,
     keepDrainOnUnmount: streamKeepDrain,
+    onStopAlert: streamOnStopAlert,
   })
 
   // Stop any in-flight streaming session when the user toggles streaming off
@@ -583,8 +617,10 @@ export function useVoiceInput(
     warmTimerRef.current = setTimeout(releaseWarm, WARM_IDLE_MS)
   }, [streamEnabled, acquireWarm, releaseWarm])
 
-  const start = useCallback(async () => {
+  /** `provisional`: a push-to-talk press still deciding what it is (see `heldRef`). */
+  const start = useCallback(async (opts?: { provisional?: boolean }) => {
     setError(null)
+    const hold = () => { heldRef.current = opts?.provisional ? { error: null, sound: false } : null }
     if (streamEnabled) {
       // Re-entrancy guard for the async startup window (mirrors the batch path
       // below): a second slot's click during streamStart() must not open a
@@ -593,6 +629,7 @@ export function useVoiceInput(
       // stream actually starts — so a mid-startup slot switch can't misattribute
       // this stream to the slot now on screen.
       if (startingRef.current) return
+      hold()
       startupTransportRef.current = 'stream'
       startingRef.current = true
       // Stop spoken replies before capture can feed them back into dictation.
@@ -624,6 +661,7 @@ export function useVoiceInput(
       return
     }
     if (!voiceInputSupported || startingRef.current) return
+    hold()
     startupTransportRef.current = 'batch'
     startingRef.current = true
     window.dispatchEvent(new CustomEvent('voice-stop'))
@@ -723,12 +761,14 @@ export function useVoiceInput(
       warmRef.current = null
       warmPromiseRef.current = null
       setSessionOwner(null)
-      setError(humanizeMicError(e))
+      reportError(humanizeMicError(e))
     }
     if (gen === startGenRef.current) startingRef.current = false
-  }, [streamEnabled, streamStart, streamStop, acquireWarm])
+  }, [streamEnabled, streamStart, streamStop, acquireWarm, reportError])
 
   const stop = useCallback(() => {
+    // A stop keeps the capture, so it was a recording: report what was held.
+    confirm()
     // Routed on the utterance in flight, never on the preference: the preference
     // names the transport the NEXT utterance will take, so a flip mid-utterance
     // sends the commit to the other transport's mechanism — closing a socket that
@@ -748,7 +788,7 @@ export function useVoiceInput(
       mediaRef.current = null
     }
     setRecording(false)
-  }, [streamEnabled, streamStop])
+  }, [streamEnabled, streamStop, confirm])
 
   // Cancel (discard) — end capture WITHOUT transcribing. Esc routes here so a
   // mistaken or abandoned dictation is thrown away instead of committed; the
@@ -757,6 +797,10 @@ export function useVoiceInput(
   // stop the socket and clear the live hypothesis — the caller additionally
   // disarms the draining final and restores the pre-dictation composer text.
   const cancel = useCallback(() => {
+    // A discarded press was never a recording, so its held failure goes with it,
+    // and so does any failure it raises after this. Any other start keeps
+    // reporting at once.
+    if (heldRef.current) heldRef.current = { error: null, sound: false, discarded: true }
     if (warmTimerRef.current) { clearTimeout(warmTimerRef.current); warmTimerRef.current = null }
     // Read BEFORE the latch is released below: a startup still in flight is the
     // request this discard is ending, and its transport is the only honest answer
@@ -948,5 +992,5 @@ export function useVoiceInput(
   const shownError = error ?? kept?.message ?? null
   const shownKept = error ? null : keptRecording
 
-  return { recording: isRecording, muted, setMuted, transcribing: transcribing || !!streamDraining, transport: ownTransport, drainCancellable, sessionOwner, streamEnabled, toggle, start, stop, cancel, prewarm, error: shownError, keptRecording: shownKept, level, deviceLabel, deviceId, clearError, partial, download, sampleRef, switchDevice, deviceSwitchIsLive }
+  return { recording: isRecording, muted, setMuted, transcribing: transcribing || !!streamDraining, transport: ownTransport, drainCancellable, sessionOwner, streamEnabled, toggle, start, stop, cancel, confirm, prewarm, error: shownError, keptRecording: shownKept, level, deviceLabel, deviceId, clearError, partial, download, sampleRef, switchDevice, deviceSwitchIsLive }
 }
