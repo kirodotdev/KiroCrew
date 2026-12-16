@@ -76,10 +76,11 @@ def reclaim_blocker(home: Path, links: ProcLinks) -> str | None:
 def unused(homes: list[Path]) -> list[Path]:
     """The *homes* nothing is seen using, from one ``/proc`` pass.
 
-    Every one of them off systemd: launchd and Task Scheduler keep a per-pod
-    definition, whose presence already says a name is installed.
+    Windows has no ``/proc``, so there each HOME's ``gateway.lock`` alone decides.
+    macOS still returns every one of them unprobed, so a HOME that a gateway
+    started by hand serves is listed there.
     """
-    if runtime.IS_MACOS or runtime.IS_WINDOWS or not homes:
+    if runtime.IS_MACOS or not homes:
         return homes
     links = proc_links()
     return [h for h in homes if reclaim_blocker(h, links) is None]
