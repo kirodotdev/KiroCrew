@@ -16,7 +16,7 @@ import contextlib
 import json
 import random
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Optional
 
 import pytest
 
@@ -98,8 +98,21 @@ async def _settled(session: http_front._VirtualSession) -> None:
     assert asyncio.all_tasks() == {asyncio.current_task()}
 
 
-def _waiting_drains(writer: Any) -> Callable[[], int]:
+class _Drains:
+    """Calls to a writer's ``drain``: ``pending()`` have not returned, ``started`` began."""
+
+    pending = 0
+    started = 0
+
+    def __call__(self) -> int:
+        return self.pending
+
+
+def _waiting_drains(writer: Any, task_name: Optional[str] = None) -> _Drains:
     """How many ``drain`` calls on *writer* have started and not returned.
+
+    With *task_name*, only those awaited by the task of that name: a drain a background
+    task waits in holds nobody, so it must not count as the pump being held.
 
     A drain returns at once while the transport is below its mark, so one that has not
     returned is parked for room. That is the product's own state, and it holds on any
@@ -107,17 +120,34 @@ def _waiting_drains(writer: Any) -> Callable[[], int]:
     when the writer parks (macOS holds far less than Linux), so a byte count cannot.
     """
     drain = writer.drain
-    pending = [0]
+    count = _Drains()
 
     async def counted() -> None:
-        pending[0] += 1
+        task = asyncio.current_task()
+        mine = task_name is None or (task is not None and task.get_name() == task_name)
+        count.pending += mine
+        count.started += mine
         try:
             await drain()
         finally:
-            pending[0] -= 1
+            count.pending -= mine
 
     writer.drain = counted
-    return lambda: pending[0]
+    return count
+
+
+async def _an_hour_on() -> None:
+    """Move the loop's clock an hour on and let every timer due sooner fire."""
+    loop = asyncio.get_running_loop()
+    passed = asyncio.Event()
+    loop.call_later(60, passed.set)  # ours, due before the hour: it fires after theirs
+    real_time = loop.time
+    loop.time = lambda: real_time() + 3600  # type: ignore[method-assign]
+    try:
+        await passed.wait()
+        await asyncio.sleep(0)  # a yield: a cancel that timer made reaches its task
+    finally:
+        del loop.time
 
 
 def _answers(daemon: _Daemon) -> list[Any]:
@@ -274,7 +304,7 @@ async def test_a_serve_that_stops_reading_stops_the_pump(
     session = await _opened(daemon)
     transport = session.writer.transport  # type: ignore[union-attr]
     high = transport.get_write_buffer_limits()[1]
-    parked = _waiting_drains(session.writer)  # the pump's drain waits until serve reads
+    parked = _waiting_drains(session.writer, "mcp-http-pump")  # held until serve reads
     #: Set when a drain was cancelled with the session open: it gave up on no room.
     gave_up = asyncio.Event()
     drain = session.writer.drain  # type: ignore[union-attr]
@@ -309,18 +339,8 @@ async def test_a_serve_that_stops_reading_stops_the_pump(
         or transport.get_write_buffer_size() > bound
         or gave_up.is_set()
     )
-    # A drain bounded by a timer would end here: move the loop's clock an hour on, and
-    # wait for a timer of ours due before it, so every timer due sooner has fired.
-    loop = asyncio.get_running_loop()
-    passed = asyncio.Event()
-    loop.call_later(60, passed.set)
-    real_time = loop.time
-    loop.time = lambda: real_time() + 3600  # type: ignore[method-assign]
-    try:
-        await passed.wait()
-        await asyncio.sleep(0)  # a yield: a cancel that timer made reaches the pump
-    finally:
-        del loop.time
+    # A drain bounded by a timer would end here.
+    await _an_hour_on()
     assert not gave_up.is_set()
     assert transport.get_write_buffer_size() <= bound
     if end == "close while parked":
@@ -373,6 +393,8 @@ async def test_a_per_chat_relay_waits_for_each_refusal(
             daemon.writer.write_eof()
 
     flood_waits = _waiting_drains(daemon.writer)
+    pump_waits = _waiting_drains(virtual.writer, "mcp-http-pump")  # type: ignore[union-attr]
+    front_drains = _waiting_drains(virtual.writer)  # type: ignore[union-attr]
     flooding = asyncio.ensure_future(flood())
     # The relay parked in a refusal's drain, so the copy's queue filled behind it and
     # the pump parked too; a refusal left to a task would let the relay go on.
@@ -381,14 +403,20 @@ async def test_a_per_chat_relay_waits_for_each_refusal(
             chat.events.full()
             # Less the one the relay holds and the one the pump took out to refuse.
             and virtual.events.qsize() >= http_front._MAX_QUEUED_EVENTS - 2
+            and pump_waits() > 0
+            and front_drains() > 1  # the relay's and the pump's
             and flood_waits() > 0
         )
         or len(chat._refusals) > 1
         or transport.get_write_buffer_size() > bound
     )
+    started = front_drains.started
+    await _an_hour_on()  # a relay held by a timer would go on, and drain again
+    assert front_drains.started == started
     assert not chat._refusals
     assert transport.get_write_buffer_size() <= bound
     assert not copy._pump.done()
+    assert pump_waits() > 0 and flood_waits() > 0
     gate.set()
     await asyncio.wait_for(flooding, 30)
     await async_wait_until(lambda: daemon.torn_down)
