@@ -10483,7 +10483,14 @@ slots' logs before the seam existed (§41, "Crew log"), one to four distinct
 guest type; `legacy_log_entry_types_error`; a malformed list drops the row). Unlike the
 prefixes, its reader fails closed: `legacy_log_entry_types` raises `PinTableUnreadable`
 when the table is absent or unreadable or the name's row was dropped, since a missing
-row would read as one naming none. `load_adoption_pins` answers a `PinTable`, the row
+row would read as one naming none. A row may also carry `disclosure {permissions?,
+agentTools?}`, written by `adoption_pin.py compute` from the pinned `app.json` through the
+catalog's own projection (`official_catalog.pin_disclosure`) and checked by `verify`
+against the tree whose digest is `treeSha256` (`disclosure_error` checks only its shape; a
+malformed one drops the row). An official catalog row older than this build's pin takes
+the pin's commit and version only from a row that carries it, and its trust card then
+shows that disclosure, so the card lists what the install approves
+(`official_catalog.newer_adoption_pin`). `load_adoption_pins` answers a `PinTable`, the row
 dict that also says whether the table read as written (`readable`) and which names'
 rows were dropped (`dropped`), for that reader alone. `adoption_pin.py compute` and
 `verify` carry both keys from the name's current row, since nothing in the tree measures
