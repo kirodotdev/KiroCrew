@@ -23,12 +23,13 @@ rows).
 from __future__ import annotations
 
 import re
+import shlex
 from collections.abc import Callable
 
 from ..trust_patterns import ENV_ASSIGNMENT_RE
 from . import rm_floor as _rm
 from . import shell_normalizer as _shell
-from .argv_rules_windows import WINDOWS_PREDICATES
+from .argv_rules_windows import WINDOWS_PREDICATES, with_path_backslashes_as_slashes
 from .denied_rules import _SHELL_TITLE_PREFIX, BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES
 from .shell_normalizer import _strip_win_program_suffix
 
@@ -696,7 +697,10 @@ def _commands(command: str) -> "list[tuple[str, list[str]]]":
                     if flag in ("-c", "--command") and len(value) < len(command):
                         values.add(value)
             elif _strip_win_program_suffix(program.lower()) == "cmd":  # ``cmd /c format D:``
-                line = " ".join(_cmd_line_args(args) or [])
+                # One word is the quoted line itself; several are re-quoted, so a
+                # quoted path or quoted text stays one argument when read again.
+                rest = _cmd_line_args(args) or []
+                line = rest[0] if len(rest) == 1 else shlex.join(rest)
                 if line and len(line) < len(command):
                     values.add(line)
     for value in values:  # each strictly shorter than *command*, so the recursion ends
@@ -855,6 +859,7 @@ def _could_name(program: str) -> "re.Pattern[str]":
 
 
 _COULD_NAME = {program: _could_name(program) for program, _ in _PREDICATES.values()}
+_WINDOWS_PROGRAMS = frozenset(program for program, _ in WINDOWS_PREDICATES.values())
 
 #: rule id -> catalog pattern, for every rule matched here.
 ARGV_RULE_BY_ID: dict[str, str] = {
@@ -897,12 +902,20 @@ def argv_rule_hit(command: str, enabled_patterns: "set[str] | frozenset[str]") -
         commands = [
             (name, a) for p, a in _commands(command) if (name := _program_name(p)) in wanted
         ]
+        # The Windows rows read a path's backslashes as separators, as their tools do.
+        slashed = with_path_backslashes_as_slashes(command)
+        win_commands = commands
+        if slashed != command and wanted & _WINDOWS_PROGRAMS:
+            win_commands = [
+                (name, a) for p, a in _commands(slashed) if (name := _program_name(p)) in wanted
+            ]
     except Exception:  # noqa: BLE001 - an unreadable command is not refused here
         return None
     for rule_id, pattern in ARGV_RULE_BY_ID.items():
         if pattern not in enabled_patterns:
             continue
         program, test = _PREDICATES[rule_id]
-        if any(p == program and test(p, args) for p, args in commands):
+        pool = win_commands if rule_id in WINDOWS_PREDICATES else commands
+        if any(p == program and test(p, args) for p, args in pool):
             return rule_id
     return None

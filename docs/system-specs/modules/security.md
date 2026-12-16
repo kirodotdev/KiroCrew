@@ -6939,8 +6939,13 @@ and a system-folder `chmod`: `format` on a drive letter, any `diskpart`, `Clear-
 `wmic shadowcopy … delete`, a `bcdedit` switch that changes the boot store (`/enum`
 and `/export` still run), and `icacls` (a change switch) or `takeown /f` on a drive root,
 the Windows folder or a Program Files folder, by drive letter or `%SystemRoot%`-style
-variable. They hold on every platform, since the text check does not know which shell
-runs the line. The line after `cmd /c` or `/k` is read as a command for every row here.
+variable. A switch written with `-` (`bcdedit -set`) is the same switch, and a folder
+name must end at a separator, so `C:\WindowsTools` is not the Windows folder. These rows
+are matched on a reading of the command where a backslash before a path-name character
+is a `/` (`argv_rules_windows.with_path_backslashes_as_slashes`), since the POSIX reader
+would drop it. They hold on every platform, since the text check does not know which
+shell runs the line. The line after `cmd /c` or `/k` is read as a command for every row
+here; its words are re-quoted, so a quoted path or quoted text stays one argument.
 Not read: a PowerShell `-Command` body (#42583) and a program path written with
 unquoted backslashes. An override card names the disk, format, wipe and shadow-copy rows
 `wipe`, the `icacls` and `takeown` rows `permissions`, and the `bcdedit` row with the

@@ -44,6 +44,13 @@ _VSS = "vss" + "admin"
         ("icacls C:\\ /grant Everyone:F", "win-icacls-system"),
         ('icacls "C:\\Program Files (x86)" /setowner me', "win-icacls-system"),
         ('takeown /F "C:\\Program Files" /R', "win-takeown-system"),
+        ("takeown /f C:\\Windows /r", "win-takeown-system"),
+        ("icacls %ProgramFiles%\\App /grant x:F", "win-icacls-system"),
+        # A dash switch is the same switch to these tools.
+        ("bcdedit -set {default} recoveryenabled No", "win-bcdedit-change"),
+        ("bcdedit -deletevalue {current} safeboot", "win-bcdedit-change"),
+        # A quoted path inside a ``cmd /c`` line stays one argument.
+        ('cmd /c icacls "C:\\Program Files" /grant Everyone:F', "win-icacls-system"),
     ],
 )
 def test_destructive_windows_call_is_refused(cmd: str, rule: str) -> None:
@@ -70,12 +77,18 @@ def test_destructive_windows_call_is_refused(cmd: str, rule: str) -> None:
         "icacls C:\\Users\\me\\proj /grant me:F",
         "icacls D:\\work\\proj /reset",
         "takeown /f C:\\Users\\me\\proj",
+        'icacls "C:\\WindowsTools" /grant me:F',
+        'takeown /f "C:\\WindowsTools" /r',
+        "icacls C:\\WindowsTools\\bin /grant me:F",
+        "icacls C:\\ProgramFilesBackup /grant me:F",
         f"{_FMT} report.txt",
         # The name as data.
         f"echo {_FMT} C:",
         f"grep -n {_DP} notes.md",
         f"git commit -m '{_VSS} delete shadows is what ransomware runs'",
         "cmd /c dir",
+        f'cmd /c echo "hello & {_DP} /s wipe.txt"',
+        "bcdedit -enum",
     ],
 )
 def test_ordinary_windows_work_still_runs(cmd: str) -> None:

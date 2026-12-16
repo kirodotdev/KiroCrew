@@ -2,11 +2,13 @@
 
 Each test reads one program's own arguments, as :mod:`kiro_crew.security.argv_rules`
 hands them over: the words after the program, in the case they were written in.
-The rows are in :mod:`kiro_crew.security.denied_rules_catalog_windows`.
+The rows are the ``local-destructive-win-*`` rows of
+:mod:`kiro_crew.security.denied_rules_catalog`.
 
-A path is read two ways, because the shell reader drops an unquoted backslash
-(``C:\\Windows\\System32`` arrives as ``C:WindowsSystem32``) and keeps a quoted one
-(``"C:\\Program Files"``). Both spellings name the same folder here.
+The POSIX shell reader drops an unquoted backslash, so ``C:\\Windows\\System32``
+would arrive as ``C:WindowsSystem32``. :func:`with_path_backslashes_as_slashes` gives
+the reading these rows are matched on, where each backslash before a path-name
+character is a ``/``, as it is to the Windows tools.
 """
 
 from __future__ import annotations
@@ -14,18 +16,22 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
+from .shell_normalizer_windows_paths import _PATH_SEPARATOR_BACKSLASH_RE
+
 #: A drive letter alone (``D:``, ``d:\\``), the target ``format`` takes.
 _DRIVE = re.compile(r"[a-z]:/?")
 
 #: A drive root, or a path at or under the Windows folder or a Program Files folder,
-#: written from a drive letter or through the variable that names it.
-#: shortcut: the reader may have dropped the backslash, so a folder name glued to the
-#: drive (``c:windowssystem32``) is read as a prefix and ``C:\\WindowsApps`` counts
-#: too; read the raw text instead if that ever refuses a real user folder.
+#: written from a drive letter or through the variable that names it. Each folder
+#: name ends at a ``/`` or the end of the word, so ``C:\\WindowsTools`` is not one.
+#: A drive root may end in a blank: ``C:\\ /grant`` is one word, its backslash
+#: having escaped the blank.
 _WIN_SYSTEM_PATH = re.compile(
-    r"(?:[a-z]:|%systemdrive%|\$env:systemdrive)/?(?:\s|$)"
-    r"|(?:[a-z]:|%systemdrive%|\$env:systemdrive)/?(?:windows|program files)"
-    r"|(?:%|\$env:)(?:systemroot|windir|programfiles)"
+    r"(?:(?:[a-z]:|%systemdrive%|\$env:systemdrive)/?(?:\s|$)"
+    r"|(?:[a-z]:|%systemdrive%|\$env:systemdrive)/(?:windows|program files(?: \(x86\))?)"
+    r"(?:/|$)"
+    r"|(?:%(?:systemroot|windir|programfiles(?:\(x86\))?)%"
+    r"|\$env:(?:systemroot|windir|programfiles))(?:/|$))"
 )
 
 #: ``icacls`` switches that change an ACL; the others only read or save one.
@@ -45,8 +51,21 @@ _BCDEDIT_CHANGES = frozenset(
 )
 
 
+def with_path_backslashes_as_slashes(text: str) -> str:
+    """*text* with each backslash before a path-name character read as ``/``.
+
+    A backslash before a blank, a quote or a separator is left as the shell's escape.
+    """
+    return _PATH_SEPARATOR_BACKSLASH_RE.sub("/", text)
+
+
 def _norm(word: str) -> str:
-    return word.lower().replace("\\", "/").strip("\"'")
+    """*word* lowercased, unquoted, with a leading ``-`` switch written as ``/``.
+
+    The Windows tools here take ``-set`` as well as ``/set``.
+    """
+    low = word.lower().replace("\\", "/").strip("\"'")
+    return "/" + low[1:] if low.startswith("-") else low
 
 
 def is_system_path(word: str) -> bool:
@@ -59,7 +78,7 @@ def _formats_a_drive(_program: str, args: "list[str]") -> bool:
 
 
 def _any_call(_program: str, args: "list[str]") -> bool:
-    return not {"/?", "-?"} & set(args)
+    return "/?" not in {_norm(a) for a in args}
 
 
 def _wipes_free_space(_program: str, args: "list[str]") -> bool:
@@ -67,7 +86,7 @@ def _wipes_free_space(_program: str, args: "list[str]") -> bool:
 
 
 def _deletes_shadows(_program: str, args: "list[str]") -> bool:
-    words = [_norm(a) for a in args if not a.startswith(("/", "-"))]
+    words = [w for w in map(_norm, args) if not w.startswith("/")]
     return words[:1] in (["delete"], ["resize"])
 
 
@@ -81,16 +100,14 @@ def _changes_boot_store(_program: str, args: "list[str]") -> bool:
 
 
 def _icacls_changes_system(_program: str, args: "list[str]") -> bool:
-    paths = [a for a in args if not a.startswith("/")][:1]
+    paths = [a for a in args if not _norm(a).startswith("/")][:1]
     # ``C:\\ /grant`` arrives as the one word ``C: /grant``: its backslash escaped the blank.
-    changes = any(w.startswith(_ICACLS_CHANGES) for a in args for w in _norm(a).split())
+    changes = any(_norm(w).startswith(_ICACLS_CHANGES) for a in args for w in a.split())
     return changes and any(is_system_path(p) for p in paths)
 
 
 def _takeown_takes_system(_program: str, args: "list[str]") -> bool:
-    return any(
-        _norm(flag) == "/f" and is_system_path(path) for flag, path in zip(args, args[1:])
-    )
+    return any(_norm(flag) == "/f" and is_system_path(path) for flag, path in zip(args, args[1:]))
 
 
 #: rule id -> (the program it is about, the test on that program's arguments).
