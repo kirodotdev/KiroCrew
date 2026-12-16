@@ -26,9 +26,12 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Callable
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.memory_graph_files import is_graph_layout_file
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.snapshot_components import (
+    _CARRIED_DOCUMENT_COMPONENTS,
+    _MAX_CARRIED_BYTES,
     COMPONENTS,
     SECURITY_SENSITIVE_FILES,
     _facade,
@@ -1247,17 +1250,25 @@ def _records_omission_of(skips: frozenset[PurePath] | None, rel: str) -> bool:
 
 
 def _bundle_lacks_all(bundle: Path, paths: list[str]) -> bool:
-    """Whether the published *bundle* is known to hold nothing at or under any of *paths*.
+    """Whether *bundle* is known to lack all requested paths and their carried documents.
 
     The ``--keep`` prune asks this of an OLDER bundle after a run that omitted *paths*
     (data-home-relative). Its manifest must be readable with a ``skipped`` list, and no
-    regular-file member may sit at or under any requested path. A skip record alone
-    does not prove absence: ``db_unpinned_source`` can accompany a staged byte copy.
+    regular-file member may sit at or under any requested path. A carried document
+    counts as data unless its bounded, readable JSON object has an empty ``grants``
+    object. A skip record alone does not prove absence: ``db_unpinned_source`` can
+    accompany a staged byte copy.
 
     False otherwise, an unreadable archive or manifest included: a surplus bundle costs
     disk, and a prune on a guess can cost the last copy of the data.
     """
     wanted = [PurePath(p) for p in paths]
+    carried = {
+        PurePath(_CARRIED_DOCUMENT_COMPONENTS[p])
+        for p in paths
+        if p in _CARRIED_DOCUMENT_COMPONENTS
+    }
+    wanted.extend(carried)
     manifest_read = False
     try:
         with tarfile.open(bundle) as tf:
@@ -1275,11 +1286,41 @@ def _bundle_lacks_all(bundle: Path, paths: list[str]) -> bool:
                     manifest_read = True
                     continue
                 rel = PurePath(*parts[1:])
+                if rel in carried and not any(
+                    rel == PurePath(p) or PurePath(p) in rel.parents for p in paths
+                ):
+                    if _carried_document_grants(tf, member) != {}:
+                        return False
+                    continue
                 if member.isfile() and any(rel == p or p in rel.parents for p in wanted):
                     return False
     except (OSError, EOFError, tarfile.TarError, zlib.error):
         return False
     return manifest_read
+
+
+def _carried_document_grants(archive: tarfile.TarFile, member: tarfile.TarInfo) -> dict | None:
+    """The ``grants`` object of the carried document *member*, or None when unsure.
+
+    None for a member that is not a bounded regular file of JSON whose ``grants`` is an
+    object. Both `--keep` checks read None as doubt and keep older bundles on it.
+    """
+    limit = _MAX_CARRIED_BYTES
+    if not member.isfile() or member.size > limit:
+        return None
+    handle = archive.extractfile(member)
+    if handle is None:
+        return None
+    with closing(handle):
+        raw = bounded_read(handle, limit + 1)
+    if len(raw) > limit:
+        return None
+    try:
+        document = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    grants = document.get("grants") if isinstance(document, dict) else None
+    return grants if isinstance(grants, dict) else None
 
 
 def _bundle_carries_data(archive: tarfile.TarFile) -> bool:
@@ -1290,11 +1331,21 @@ def _bundle_carries_data(archive: tarfile.TarFile) -> bool:
     manifest. ``snapshot_main`` asks this of the bundle it just wrote, through the
     read-back probe that already walked every header, so the ``--keep`` prune never
     counts such a bundle as a backup.
+
+    A root carried document is written even when it carries nothing, so it counts as
+    data only when it provably holds a grant (`_carried_document_grants`). One that
+    cannot be read does not, so doubt keeps the older bundles, as in `_bundle_lacks_all`.
     """
+    carried = set(_CARRIED_DOCUMENT_COMPONENTS.values())
     for member in archive:
         parts = PurePosixPath(member.name).parts
-        if member.isfile() and len(parts) >= 2 and parts[1:] != ("MANIFEST.json",):
-            return True
+        if not member.isfile() or len(parts) < 2 or parts[1:] == ("MANIFEST.json",):
+            continue
+        if len(parts) == 2 and parts[1] in carried:
+            if _carried_document_grants(archive, member):
+                return True
+            continue
+        return True
     return False
 
 
