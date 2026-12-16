@@ -386,6 +386,45 @@ async def test_spawn_copy_wraps_then_starts_under_the_engines_rlimit_profile(
 
 
 @pytest.mark.asyncio
+async def test_a_copy_is_spawned_in_its_own_process_group(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Windows ignores ``start_new_session``; the flag is 0 on POSIX, so a stand-in shows it."""
+    from kiro_crew import platform_compat
+
+    seen: dict[str, Any] = {}
+
+    async def limited(*argv: str, **kwargs: Any) -> Any:
+        seen.update(kwargs)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(platform_compat, "CREATE_NEW_PROCESS_GROUP", 0x200)
+    monkeypatch.setattr(sandbox_mod, "create_subprocess_limited", limited)
+    wrap_file = tmp_path / "launcher.sh"
+    wrap_file.write_text("")
+    monkeypatch.setattr(
+        per_chat_copy,
+        "wrap_argv_for_copy",
+        lambda launch, cmd, args, **kw: ([cmd, *args], str(wrap_file)),
+    )
+    launch = per_chat_copy.parse_launch(_wire())
+    assert launch is not None
+    key = PoolKey(
+        server_name="browser",
+        command_args_hash="a" * 8,
+        effective_env_hash="e" * 8,
+        work_dir=str(tmp_path),
+        binary_version="1.0",
+        os_uid=1000,
+    )
+    with pytest.raises(OSError):
+        await per_chat_copy.spawn_copy(
+            key, launch, "srv", ["--stdio"], {"A": "1"}, str(tmp_path), 10.0, "g", "a"
+        )
+    assert seen.get("creationflags") == 0x200
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("where", ["declared", "engine"])
 async def test_a_copy_is_never_given_a_resolved_vault_secret(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, where: str
