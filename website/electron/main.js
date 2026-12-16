@@ -511,7 +511,8 @@ if (!app.requestSingleInstanceLock()) {
 
   // Chromium reads the integrated-auth allowlist at network-service start, so
   // an edition's baked allowlist must reach the command line before app ready.
-  // The public build bakes none and this appends nothing.
+  // The public build bakes none and this appends nothing; Windows then follows
+  // its security-zone policy (see auth-allowlist.js).
   applyAuthServerAllowlist({
     appendSwitch: (name, value) => app.commandLine.appendSwitch(name, value),
     log: glog,
