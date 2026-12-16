@@ -656,8 +656,39 @@ function registerShell(deps) {
     // Electron no-ops setBadgeCount on unsupported platforms. Keep the clamp in
     // the trusted process so a malformed renderer value cannot set an absurd
     // badge on platforms which do support it.
-    deps.ipcMain.on("badge:set", (_event, count) => {
-      deps.app.setBadgeCount((0, deps.clampBadgeCount)(count));
+    //
+    // Every dashboard window's bell sends its own count, and the dock has one
+    // badge. Keep each window's latest count with its gateway and show the sum
+    // over gateways: windows on one gateway count once (the latest report wins),
+    // and a window whose page is gone stops counting.
+    const badgeReports = new Map(); // WebContents id -> { gateway, count }, oldest report first
+    const badgeSenders = new WeakSet();
+    const applyBadge = () => {
+      const perGateway = new Map();
+      for (const { gateway, count } of badgeReports.values()) perGateway.set(gateway, count);
+      let total = 0;
+      for (const count of perGateway.values()) total += count;
+      deps.app.setBadgeCount((0, deps.clampBadgeCount)(total));
+    };
+    deps.ipcMain.on("badge:set", (event, count) => {
+      // The id is read now: a destroyed WebContents answers nothing.
+      const sender = event.sender;
+      const id = sender.id;
+      if (!badgeSenders.has(sender)) {
+        badgeSenders.add(sender);
+        const drop = () => {
+          if (badgeReports.delete(id)) applyBadge();
+        };
+        sender.once("destroyed", drop);
+        sender.on("render-process-gone", drop);
+      }
+      const win = deps.windows.windowForWebContents(sender);
+      badgeReports.delete(id);
+      badgeReports.set(id, {
+        gateway: win && win._mcBackendUrl,
+        count: (0, deps.clampBadgeCount)(count),
+      });
+      applyBadge();
     });
 
     // This setting deliberately has next-launch semantics. Toggling it never

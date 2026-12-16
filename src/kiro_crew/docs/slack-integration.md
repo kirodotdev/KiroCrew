@@ -422,6 +422,25 @@ confirmed by Slack: remove them, or fix what their row says, first.
   line that is already covered is not saved twice and a wider line can replace
   several. Lines are saved now and do not yet limit what a listed person can do.
   A role decides the agent's memory tools only (see **Memory by role** below).
+- **Moving old permission lessons.** Before roles and lines, a grant such as
+  "Sam may ask to build PRs" was kept as a saved lesson. To turn those into
+  roles and lines, first give each person a name on the setup page, then say
+  "move my permission lessons" in your DM with the bot. The bot posts one card
+  per person. Each card shows every lesson whole, where it came from, and what
+  the press would save: the role `member`, or lines. It has three buttons:
+  **Save and remove the lessons**, **Save, keep the lessons** and **Cancel**.
+  Nothing is saved or removed until you press one. A lesson is removed only
+  after the save, only by the first button, and only while its stored text is
+  still the text on the card; the pressed card keeps that text, so you can save
+  the lesson again from it. A lesson's "may not" half is not kept, because lines
+  only allow, and the card says so. The bot cannot tell whose words a lesson
+  holds: a lesson a helper agent saved from a thread a listed person wrote in
+  can be on a card, so save only a grant you gave. A lesson is left out, and the
+  bot is told why, when a member saved it as their own tip, when it is longer
+  than 1,500 characters, or when it holds text the bot would redact. One ask
+  covers at most 20 lessons and a card shows at most 8; ask again for the rest.
+  The move works on Kiro Crew's own lesson store only: with a memory provider
+  that keeps the lessons, nothing is moved.
 - **Checking with Slack.** Set `slack.shared_access.verify_with_slack` to `true`
   to have each ID checked with Slack (`users.info`, which needs `users:read`)
   before it is used: same workspace as the bot (`auth.test`), a person rather than

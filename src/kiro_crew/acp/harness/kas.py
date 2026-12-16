@@ -136,6 +136,7 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
     ACP_BACKENDS_HOST_AUTH_CALLBACK,
     KAS_CLIENT_CAPABILITIES,
+    KIRO_CLI_CLIENT_APPLICATION_ENV,
     METHOD_KAS_MCP_GOVERNANCE_DISABLED,
     METHOD_KAS_MCP_STATUS,
     METHOD_KAS_SESSION_DELETE,
@@ -909,6 +910,10 @@ class KasHarness(MembershipHarness):
             # After the operator's child_env_defaults, so a configured value wins.
             engine_malloc_arena_env(env)
         env.setdefault("KIRO_DISABLE_SESSION_TITLE_LLM", "true")
+        # Inherited from a Crew-run kiro-cli, this marker would keep a KAS stub up
+        # once its reconnect ends, so KAS never sees "Not connected" and never
+        # queues the re-attempt (``mcp_gateway.stub``, ``acp.mcp_reattempt``).
+        env.pop(KIRO_CLI_CLIENT_APPLICATION_ENV, None)
         apply_node_compile_cache(env, engine_bundle=engine_bundle)
 
     @property
