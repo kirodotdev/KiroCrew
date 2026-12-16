@@ -462,7 +462,8 @@ async def test_a_copy_close_ends_each_refusal_parked_on_a_serve_that_stopped_rea
     monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
     wire.install(monkeypatch, http_front)
     monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)  # serve's reader pauses at 8 KB
-    daemon = _Daemon(gate=asyncio.Event())  # serve never reads again
+    # serve never reads again, and its end stays open: only the front's abort wakes a drain.
+    daemon = _Daemon(gate=asyncio.Event(), keep_open=True)
     virtual = await _opened(daemon)
     copy = http_per_chat.copy_for("k-park", "browser", "rk", lambda: (virtual, None))
     copy.virtual = virtual
