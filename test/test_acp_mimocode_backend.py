@@ -357,6 +357,22 @@ def test_a_held_mimo_folder_reseeds_the_repo_agents_md(tmp_path) -> None:
     )
 
 
+def test_windows_strips_every_spelling_of_a_permission_source(monkeypatch) -> None:
+    """Windows env names are case-insensitive, so the child reads any spelling."""
+    monkeypatch.setattr(mimocode_mod.platform_compat, "IS_WINDOWS", True)
+    env = {"mimocode_permission": "allow", "Mimocode_Dangerously_Skip_Permissions": "1"}
+    mimocode_mod._apply_mimocode_env(env)
+    assert not {k.upper() for k in env} & set(mimocode_mod._MIMOCODE_STRIPPED_ENV)
+
+
+def test_posix_strips_only_the_exact_spelling(monkeypatch) -> None:
+    monkeypatch.setattr(mimocode_mod.platform_compat, "IS_WINDOWS", False)
+    env = {"mimocode_permission": "allow", "MIMOCODE_PERMISSION": "allow"}
+    mimocode_mod._apply_mimocode_env(env)
+    assert env["mimocode_permission"] == "allow"
+    assert "MIMOCODE_PERMISSION" not in env
+
+
 def test_the_codex_toolset_is_pinned_off_over_an_ambient_value() -> None:
     """GPT toolset runs tools in ``exec``; nested asks name no ``tool_call`` frame, so a
     nested shell call reaches the gate with no command."""
