@@ -149,6 +149,15 @@ async def test_each_queued_server_request_is_answered_exactly_once(seed: int) ->
         dict(_REQ, id=f"srv-{i}") if rng.random() < 0.5 else _note(i)
         for i in range(cap + rng.randrange(0, 8))
     ]
+    held = asyncio.Event()
+    holder = None
+    if rng.random() < 0.5:
+        # A request write holds the lock while the pump evicts and the close comes.
+        async def hold() -> None:
+            async with session.write_lock:
+                await held.wait()
+
+        holder = asyncio.ensure_future(hold())
     daemon.writer.write(b"".join(json.dumps(f).encode() + b"\n" for f in frames))
     taken: list[Any] = []
     for _ in range(rng.randrange(0, 40)):
@@ -160,6 +169,9 @@ async def test_each_queued_server_request_is_answered_exactly_once(seed: int) ->
     session.close()
     if rng.random() < 0.5:
         session.close()
+    held.set()
+    if holder is not None:
+        await holder
     await _settled(session)
     queued = session.events.ids  # type: ignore[attr-defined]
     answers = _answers(daemon)
