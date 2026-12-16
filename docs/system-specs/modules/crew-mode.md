@@ -4396,7 +4396,11 @@ the card removed, with their ids, readings and current value. A card's goal
 text and key results are cleaned as the record stores them
 (`member_goals.clean_text`, which keeps an emoji-block code point this Python's table
 leaves unassigned unless the text would need redaction once it is out), so its after-read
-shows the write.
+shows the write. The `set_goal` and `set_key_results` answers name in `warnings` each
+control, joiner or bidi control that cleaning took out, by code point
+(`mcp_mate._cleaning_warnings`), and the owner's `goals/long-term` and `goals/key-results`
+writes answer them as `dropped_characters`, which the Goals tab shows as a note where the
+save leaves the user.
 
 The side panel's **Dashboard** tab shows no goal summary: it is the Bot's
 own page, and the goal, its milestones and the reports are on the Goals tab

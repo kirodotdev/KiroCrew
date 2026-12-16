@@ -647,6 +647,48 @@ def test_a_token_a_kept_emoji_would_split_is_cleaned_as_before_and_masked() -> N
     assert TOKEN[12:] not in shown and shown.startswith("rotate ")
 
 
+def test_goals_tab_saves_and_goal_cards_name_the_invisible_characters_taken_out(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A Goals tab save answers each control, joiner or bidi control its cleaning took out,
+    by code point, and a clean text answers none; ``set_goal`` and ``set_key_results``
+    name them to the Bot whose card shows the text without them."""
+    _seed()
+    slug = _slug(ORDINARY)
+    state = _reminder_state(tmp_path)
+    path = f"/api/members/{slug}/goals"
+    goal = {"member": ORDINARY, "long_term": "Ship\u200d the badge\u202e"}
+    status, body = _owner(state, "PUT", f"{path}/long-term", goal)
+    assert (status, _goal(body), body.get("dropped_characters")) == (
+        200,
+        "Ship the badge",
+        ["U+200D", "U+202E"],
+    )
+    items = [{"text": "docs\u2066", "target": "40\x7f"}]
+    status, body = _owner(state, "PUT", f"{path}/key-results", {"member": ORDINARY, "items": items})
+    (kr,) = body["key_results"]
+    assert (status, kr["text"], kr["target"]) == (200, "docs", "40")
+    assert body.get("dropped_characters") == ["U+2066", "U+007F"]
+    status, body = _owner(state, "PUT", f"{path}/long-term", {"member": ORDINARY, "long_term": "x"})
+    assert status == 200 and "dropped_characters" not in body
+
+    seen = _capture_proposals(monkeypatch)
+    slot = _thread(state, ORDINARY)
+    monkeypatch.setattr(mcp_mate, "_strict_session_key", lambda: (f"dashboard:{slot.key}", ""))
+    monkeypatch.setattr(
+        mcp_mate, "_post", lambda _path, body, session_key: _call(state, PROPOSE, body, slot.key)[1]
+    )
+    out = json.loads(mcp_mate._call_tool("set_goal", {"long_term": "Ship\u200d the badge\u2067"}))
+    assert out.get("warnings") == ["the goal was kept without U+200D, U+2067"]
+    assert catalog.validate_params(seen[-1]["kind"], seen[-1]["params"])["long_term"] == (
+        "Ship the badge"
+    )
+    items = [{"text": "docs\u2066", "target": "40"}, {"text": "pages", "target": "12"}]
+    out = json.loads(mcp_mate._call_tool("set_key_results", {"items": items}))
+    assert out.get("warnings") == ["key result 1 was kept without U+2066"]
+    assert "warnings" not in json.loads(mcp_mate._call_tool("set_goal", {"long_term": "Plain"}))
+
+
 def _capture_proposals(monkeypatch) -> list[dict]:
     from kiro_crew.dashboard.handlers import change_cards as card_routes
 

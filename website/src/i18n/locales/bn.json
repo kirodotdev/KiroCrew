@@ -20920,6 +20920,8 @@
       "bot_sessions_this_switch_desc": "{{name}} কাজের জন্য যে সেশন খোলে, সেগুলোও “সেশন” পেজে {{name}} ফোল্ডারে দেখা যায়।",
       "bot_sessions_this_switch_all_on": "{{place}}-এ সব bot-এর জন্য চালু আছে।",
       "goals_save_failed": "পরিবর্তনটি সংরক্ষণ করা যায়নি। আবার চেষ্টা করো।",
+      "goals_saved_without": "{{dropped}} ছাড়া সংরক্ষণ করা হয়েছে।",
+      "goals_dropped_invisible": "অদৃশ্য অক্ষর ({{code}})",
       "goals_page_gone": "এটি অন্য কোথাও সরানো হয়েছে, তাই সংরক্ষণ করা যাবে না। রাখতে চাইলে তোমার লেখাটি কপি করে নাও।",
       "goals_page_gone_draft": "তোমার সংরক্ষণ না করা লেখা",
       "goals_page_gone_discard": "বাতিল করে ফিরে যাও",

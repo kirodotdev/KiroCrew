@@ -11629,6 +11629,8 @@
       "profile_starters_reason_credential": "Looks like a password or key: {{line}}",
       "profile_starters_reason_dropped_characters": "Removed {{dropped}}: {{line}}",
       "profile_starters_dropped_invisible": "an invisible character ({{code}})",
+      "goals_saved_without": "Saved without {{dropped}}.",
+      "goals_dropped_invisible": "an invisible character ({{code}})",
       "toggle_roster": "Toggle bots",
       "fresh_start": "Fresh start",
       "fresh_start_failed": "Fresh start didn't finish. The conversation was kept.",

@@ -15622,6 +15622,8 @@
       "goals_reports_none_turn_on": "Henüz rapor yok. <schedules/> bölümünde Haftalık rapor veya Aylık değerlendirme seçeneğini açın.",
       "goals_save": "Kaydet",
       "goals_save_failed": "Bu değişiklik kaydedilemedi. Lütfen yeniden deneyin.",
+      "goals_saved_without": "{{dropped}} olmadan kaydedildi.",
+      "goals_dropped_invisible": "görünmez bir karakter ({{code}})",
       "goals_spend": "Kullanılan kredi",
       "goals_spend_at_least": "En az {{credits}} kredi",
       "goals_spend_hint": "{{name}} için görev yürüten oturumların bildirdiği krediler.",
