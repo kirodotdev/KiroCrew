@@ -60,9 +60,10 @@ class TestSlackStepLabel:
         assert slack_step_label("PYTHONPATH=src FOO='a b' pytest -q", "") == "pytest -q"
         assert slack_step_label("export TOKEN_DIR=/x/y && make", "") == "make"
         assert slack_step_label("cd src; X=1 make test", "") == "cd src; make test"
+        # Quotes after plain text or an escape end the value; suffixes stay visible.
+        assert slack_step_label('A=x"a b"y make', "") == '"a b"y make'
+        assert slack_step_label(r"A='it'\''s' make", "") == "'s' make"
         for raw in (
-            'A=x"a b"y make',
-            r"A='it'\''s' make",
             r'A="a \"b\" c" make',
             r"A=a\ b\;c make",
             'A="internal\nconfidential" make',
@@ -166,7 +167,8 @@ class TestSlackStepLabel:
             ('set NOTE="internal & confidential" && python run.py', "python run.py"),
             ('set "NOTE=internal ""confidential"" data" && python run.py', "python run.py"),
             ('set "NOTE=a & b" & python run.py', "& python run.py"),
-            ('set NOTE=a"b & | < > c"d && python run.py', "python run.py"),
+            # A quote after plain text ends the value; the suffix stays visible.
+            ('set NOTE=a"b & | < > c"d && python run.py', '"b & | < > c"d && python run.py'),
             ("set NOTE=a^&b^|c^<d^>e && python run.py", "python run.py"),
             ('set NOTE=a^"b & python run.py', "& python run.py"),
             ("set NOTE=a^^& python run.py", "& python run.py"),
@@ -222,6 +224,19 @@ class TestSlackStepLabel:
             ),
             ('pwsh -c "cd a; $env:X=1" ; Remove-Item b', 'pwsh -c "cd a; " ; Remove-Item b'),
             ('cmd /c "cd a & set X=1" & del b', 'cmd /c "cd a & " & del b'),
+            ('sh -c "cd a; X=1" && rm -rf "build"', 'sh -c "cd a; " && rm -rf "build"'),
+            (
+                'pwsh -c "cd a; $env:X=1" ; Remove-Item "b"',
+                'pwsh -c "cd a; " ; Remove-Item "b"',
+            ),
+            ('cmd /c "cd a & set X=1" & del "b"', 'cmd /c "cd a & " & del "b"'),
+            # An escape before the enclosing quote also ends quote concatenation.
+            (r'sh -c "cd a; X=\1" && rm -rf "build"', 'sh -c "cd a; " && rm -rf "build"'),
+            (
+                'pwsh -c "cd a; $env:X=`1" ; Remove-Item "b"',
+                'pwsh -c "cd a; " ; Remove-Item "b"',
+            ),
+            ('cmd /c "cd a & set X=^1" & del "b"', 'cmd /c "cd a & " & del "b"'),
         ):
             assert slack_step_label(raw, "") == want, raw
 

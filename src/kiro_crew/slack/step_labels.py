@@ -45,25 +45,26 @@ HOST_PLACEHOLDER = "[host]"
 _ASSIGNMENTS = re.compile(
     r"(?P<lead>(?:^|[;&|({!]|\b(?:sudo|time|then|do|else|env)\b(?:[ \t]+-\S+)*)[ \t]*)"
     r"(?:(?:(?i:export)[ \t]+)?"
-    # Adjacent segments include doubled quotes and POSIX quote concatenation.
-    # Escapes cannot start an ordinary segment. A quoted span and an escaped
-    # line break run on across lines, as both shells read them. Only a quote
-    # that opens the value may stay unclosed and take the rest of the label;
-    # a later quote must close, or the value stops before it. Otherwise the
-    # closing quote of an enclosing string (``sh -c "cd a; X=1" && rm x``)
-    # would read as an unclosed quote in ``X=1`` and hide the command after.
+    # Quotes are read only at the value's start or directly after a quoted
+    # segment (including doubled quotes). Only the opening segment may run
+    # unclosed; subsequent segments must close. Quoted spans and escaped line
+    # breaks may cross lines. Escape and plain-character alternatives are
+    # disjoint, and neither can start a quoted segment.
+    # shortcut: a quote after plain text or an escape ends the value, leaving
+    # its suffix visible; use a shell-aware parser for full concatenation.
+    # This keeps an enclosing string's closing quote from hiding later commands.
     # PowerShell escapes with backtick, POSIX with backslash: combining them
     # would let a PowerShell backslash hide a backtick-escaped quote.
     # Each escape reads what follows one way only (CRLF whole, never CR then
     # LF), so an unclosed quote fails in linear time, not 2**n.
     r"(?:(?:(?i:\$env:)[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*"
-    r"(?:\"(?:[^\"`]|`(?:\r\n|\r(?!\n)|[^\r]|\Z))*(?:\"|\Z)|'[^']*(?:'|\Z))?"
-    r"(?:\"(?:[^\"`]|`(?:\r\n|\r(?!\n)|[^\r]|\Z))*\""
-    r"|'[^']*'|`(?:\r\n|\r(?!\n)|[^\r]|\Z)|[^\s;&|\"'`])*"
+    r"(?:(?:\"(?:[^\"`]|`(?:\r\n|\r(?!\n)|[^\r]|\Z))*(?:\"|\Z)|'[^']*(?:'|\Z))"
+    r"(?:\"(?:[^\"`]|`(?:\r\n|\r(?!\n)|[^\r]|\Z))*\"|'[^']*')*)?"
+    r"(?:`(?:\r\n|\r(?!\n)|[^\r]|\Z)|[^\s;&|\"'`])*"
     r"|[A-Za-z_][A-Za-z0-9_]*="
-    r"(?:\"(?:[^\"\\]|\\(?:\r\n|\r(?!\n)|[^\r]|\Z))*(?:\"|\Z)|'[^']*(?:'|\Z))?"
-    r"(?:\"(?:[^\"\\]|\\(?:\r\n|\r(?!\n)|[^\r]|\Z))*\""
-    r"|'[^']*'|\\(?:\r\n|\r(?!\n)|[^\r]|\Z)|[^\s;&|\"'\\])*)[ \t]*)+"
+    r"(?:(?:\"(?:[^\"\\]|\\(?:\r\n|\r(?!\n)|[^\r]|\Z))*(?:\"|\Z)|'[^']*(?:'|\Z))"
+    r"(?:\"(?:[^\"\\]|\\(?:\r\n|\r(?!\n)|[^\r]|\Z))*\"|'[^']*')*)?"
+    r"(?:\\(?:\r\n|\r(?!\n)|[^\r]|\Z)|[^\s;&|\"'\\])*)[ \t]*)+"
     # cmd values stop only at unquoted, unescaped operators. A backslash is
     # ordinary here, including before a quote; only caret escapes outside it.
     # ``set "X=a ""b"" c"`` opens a quote before the name, and cmd toggles
@@ -75,8 +76,9 @@ _ASSIGNMENTS = re.compile(
     # another shell's statement or a sentence goes on (``SET a=b; SELECT``);
     # cmd's own ``PATH=C:\a;C:\b`` lists put no space there.
     r"|(?:set|SET)[ \t]+(?:\"[A-Za-z_][A-Za-z0-9_]*=[^\"\n]*(?:\"|(?=\n|$))"
-    r"|[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*(?:\"|(?=\n|$)))?)"
-    r"(?:\"[^\"\n]*\"|\^(?:\r\n|\r(?!\n)|[^\r]|\Z)|;(?=[^ \t\r\n])|[^\"^&|<>;\n])*"
+    r"(?:\"[^\"\n]*\")*"
+    r"|[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*(?:\"|(?=\n|$))(?:\"[^\"\n]*\")*)?)"
+    r"(?:\^(?:\r\n|\r(?!\n)|[^\r]|\Z)|;(?=[^ \t\r\n])|[^\"^&|<>;\n])*"
     r"[ \t]*)",
     re.MULTILINE,
 )
