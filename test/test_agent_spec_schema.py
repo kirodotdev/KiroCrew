@@ -226,3 +226,29 @@ def test_the_printed_schema_gives_the_checkers_verdict_on_each_entry(
     jsonschema.Draft202012Validator.check_schema(published)
     assert (schema.check_spec(spec) == []) is clean
     assert jsonschema.Draft202012Validator(published).is_valid(spec) is clean
+
+
+_ALIAS_PAIRS = {
+    "pair-equal": ({"includeMcpJson": True, "useLegacyMcpJson": True}, False),
+    "pair-different": ({"includeMcpJson": False, "useLegacyMcpJson": True}, False),
+    "canonical-only": ({"includeMcpJson": True}, True),
+    "alias-only": ({"useLegacyMcpJson": False}, True),
+}
+
+
+@pytest.mark.parametrize(("spec", "clean"), list(_ALIAS_PAIRS.values()), ids=list(_ALIAS_PAIRS))
+def test_a_key_set_beside_its_alias_is_refused_by_both_readings(spec: dict, clean: bool) -> None:
+    """kiro-cli reads the two spellings as one field and drops an agent that sets both.
+
+    The markdown form is not judged for it: kiro-cli reads only the JSON form, and
+    Crew's KAS projection carries one key.
+    """
+    assert (schema.check_spec(spec) == []) is clean
+    assert jsonschema.Draft202012Validator(schema.json_schema()).is_valid(spec) is clean
+    assert schema.check_spec(spec, markdown=True) == []
+
+
+def test_the_alias_pairs_are_the_ones_the_mode_explainer_reads() -> None:
+    from kiro_crew.dashboard import side_readonly_spec
+
+    assert schema._ALIASED_FIELDS == side_readonly_spec._ALIASED_SPEC_KEYS

@@ -3,8 +3,9 @@
 ``kirocrew agent validate`` and ``kirocrew agent validate --print-schema`` both
 answer from :data:`FIELDS`, so a field added to the table is checked and
 published together. The schema also carries the rules :func:`check_spec` applies
-to each ``mcpServers``, ``tools`` and ``allowedTools`` entry, so an editor
-applying it gives the checker's verdict on them. The table lists the top-level
+to each ``mcpServers``, ``tools`` and ``allowedTools`` entry and to a key set
+beside its alias (:data:`_ALIASED_FIELDS`), so an editor applying it to a JSON
+spec gives the checker's verdict on them. The table lists the top-level
 fields kiro-cli documents (``docs/reference/kiro-cli/custom-agents``) plus the
 few Kiro Crew itself writes; it is not a claim that kiro-cli accepts nothing
 else, which is why :func:`check_spec` can be told to let unknown fields pass.
@@ -76,6 +77,11 @@ FIELDS: tuple[SpecField, ...] = (
 
 _BY_NAME = {field.name: field for field in FIELDS}
 
+#: ``(key, alias)`` pairs kiro-cli reads as one field: its strict parser refuses a
+#: JSON spec that sets both as a duplicate field and drops the whole agent, as
+#: ``dashboard/side_readonly_spec.py`` records in ``_ALIASED_SPEC_KEYS``.
+_ALIASED_FIELDS: tuple[tuple[str, str], ...] = (("includeMcpJson", "useLegacyMcpJson"),)
+
 #: The json-schema fragment for each kind that has one.
 _SCHEMA_FRAGMENTS: dict[str, dict[str, Any]] = {
     "string": {"type": "string"},
@@ -142,7 +148,8 @@ def json_schema() -> dict[str, Any]:
     """The JSON Schema (draft 2020-12) of an agent spec, built from :data:`FIELDS`.
 
     Its ``mcpServers``, ``tools`` and ``allowedTools`` entries carry the rules
-    :func:`check_spec` applies to them (:func:`_entry_fragments`).
+    :func:`check_spec` applies to them (:func:`_entry_fragments`), and a key set
+    beside its alias is refused.
     """
     entries = _entry_fragments()
     return {
@@ -154,6 +161,7 @@ def json_schema() -> dict[str, Any]:
             for f in FIELDS
         },
         "additionalProperties": False,
+        "allOf": [{"not": {"required": [key, alias]}} for key, alias in _ALIASED_FIELDS],
     }
 
 
@@ -238,11 +246,15 @@ def _server_problems(servers: Mapping[str, Any]) -> list[tuple[str, str]]:
     return problems
 
 
-def check_spec(spec: Any, *, allow_unknown: bool = False) -> list[tuple[str, str]]:
+def check_spec(
+    spec: Any, *, allow_unknown: bool = False, markdown: bool = False
+) -> list[tuple[str, str]]:
     """Every problem in a parsed spec, as ``(field path, message)`` pairs in field order.
 
     *allow_unknown* stops an unlisted top-level field from being reported, for a
-    kiro-cli newer than this table. Never raises.
+    kiro-cli newer than this table. *markdown* says the spec is the markdown form,
+    where a key set beside its alias is not reported: kiro-cli reads only the JSON
+    form, and Crew's KAS projection carries one key. Never raises.
     """
     if not isinstance(spec, dict):
         return [("", "the spec must be an object")]
@@ -256,6 +268,15 @@ def check_spec(spec: Any, *, allow_unknown: bool = False) -> list[tuple[str, str
         reason = _shape_problem(known.kind, spec[key])
         if reason:
             problems.append((key, reason))
+    for key, alias in _ALIASED_FIELDS:
+        if not markdown and key in spec and alias in spec:
+            problems.append(
+                (
+                    alias,
+                    f"is the older spelling of {key}, which is also set; kiro-cli drops an "
+                    f"agent that sets both, so keep only {key}",
+                )
+            )
     servers = spec.get("mcpServers")
     if isinstance(servers, dict):
         problems.extend(_server_problems(servers))
