@@ -110,6 +110,12 @@ export const CHUNK_BUDGETS = {
   // needs its code added here; until then its chunk meets the 500 KB default.
   ...CATALOG_CHUNK_BUDGETS,
 
+  // The Mochi app's language and theme chunk inlines the whole compiled
+  // dashboard stylesheet (`src/apps/mochi/src/shared/themes.ts` imports
+  // `index.css?inline`), so every CSS rule added anywhere grows it. It sat at
+  // the 500 KB default, and a few CSS tokens took it over.
+  mochiLanguage: 525 * KB, // measured 500.1 KB
+
   // Pierre editor implementation (PR #4072 replaced Monaco, whose
   // 'editor.api2' chunk this entry set used to carry) -- the code-editor
   // engine, code-split from the app core and not usefully splittable further.

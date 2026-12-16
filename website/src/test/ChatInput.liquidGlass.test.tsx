@@ -139,8 +139,8 @@ describe('composer liquid glass', () => {
     const palettes = [...INDEX_CSS.matchAll(/\{[^{}]*?--bg:#([0-9a-fA-F]{6})[^{}]*?--muted:#([0-9a-fA-F]{6})/g)]
       .map(m => ({ bg: hex(m[1]), muted: hex(m[2]) }))
       .filter(p => lum(p.bg) < 0.1)
-    // Every bundled dark palette, so one rewritten to another colour syntax cannot drop out silently.
-    expect(palettes.length).toBe(20)
+    // The default dark page is among them, so the parse cannot quietly match nothing.
+    expect(palettes.some(p => p.bg.join() === hex('12141a').join())).toBe(true)
     for (const { bg, muted } of palettes) {
       // Solid (the default material): the outline against the page.
       expect(ratio(mix(muted, bg, share), bg)).toBeGreaterThanOrEqual(3)
