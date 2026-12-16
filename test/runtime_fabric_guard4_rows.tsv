@@ -13,7 +13,7 @@ kiro_crew.acp.chat_runtime_sharing	per_session_fields	93eb0e7533599619	main	L1b	
 kiro_crew.acp.chat_runtime_sharing	set_share_principal_reader	0f2b412bf482eb0a	shaped	L1b	I1: a call into a function that returns at its first line off (a new function whose off body is `pass`: nothing runs off; its caller's row judges the call)			
 kiro_crew.acp.chat_runtime_sharing	share_principal_of	c7396a00e27e622d	shaped	L1b	no off reference			
 kiro_crew.acp.child_env_defaults	_configured_defaults	b8d794b2f25176d0	ungated	L1	same-as-main (reason 4) (ungated-read-1.md)	kiro_crew.acp.child_env_defaults:_configured_defaults	fadf2e1189979073	b857e892d5a1426a
-kiro_crew.acp.client_class	AcpClient.__init__	c347c9018bf3a99c	ungated	?	same-as-main (reason 2) (ungated-read-1.md)	kiro_crew.acp.client_class:AcpClient.__init__	0b1bfa3be808e221	6be26717c5c89496
+kiro_crew.acp.client_class	AcpClient.__init__	30c68f28dc99bb5c	ungated	?	same-as-main (reason 2) (ungated-read-1.md)	kiro_crew.acp.client_class:AcpClient.__init__	af1de7f587a96b68	6be26717c5c89496
 kiro_crew.acp.client_claude_session	_claude_session_meta	7bb272255977ab0f	main	L5b-1		kiro_crew.acp.client_claude_session:_claude_session_meta	7bb272255977ab0f	e3b0c44298fc1c14
 kiro_crew.acp.client_mcp_array	_begin_session_report	4bb732c9e240fc44	shaped	L5b-1	equals main once single-use locals are inlined	kiro_crew.acp.client_mcp_array:_begin_session_report	915bc8a8009e0c2a	f46b87fe6a304098
 kiro_crew.acp.client_mcp_array	_guard_unresolved_mcp_refs	a550dbd7cb7f90b4	shaped	L5b-1	equals main once single-use locals are inlined	kiro_crew.acp.client_mcp_array:_guard_unresolved_mcp_refs	12151360dfd570c5	740d16dd899e5ea4
