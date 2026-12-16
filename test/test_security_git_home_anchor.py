@@ -15,6 +15,7 @@ import pytest
 
 from kiro_crew import security
 from kiro_crew.security import paths, paths_git_home
+from kiro_crew.testing.links import make_dir_link
 
 _LEAVES = (".git-credentials", ".ssh/id_ed25519", ".netrc")
 
@@ -65,10 +66,7 @@ def test_a_linked_home_is_covered_under_both_spellings(homes, monkeypatch, tmp_p
     """The mask denies the paths it is handed, so it needs the link's spelling too."""
     _profile, git_home = homes
     link = tmp_path / "githome-link"
-    try:
-        link.symlink_to(git_home, target_is_directory=True)
-    except OSError:
-        pytest.skip("this host cannot create a directory symlink")
+    make_dir_link(link, git_home)
     monkeypatch.setenv("HOME", str(link))
     assert _covered(link) == [True, True, True]
     assert _covered(git_home) == [True, True, True]
@@ -84,10 +82,7 @@ def test_a_linked_leaf_under_git_home_is_refused_at_its_real_path(
     (store / "id_ed25519").write_text("dummy", encoding="utf-8")
     (git_home / ".ssh" / "id_ed25519").unlink()
     (git_home / ".ssh").rmdir()
-    try:
-        (git_home / ".ssh").symlink_to(store, target_is_directory=True)
-    except OSError:
-        pytest.skip("this host cannot create a directory symlink")
+    make_dir_link(git_home / ".ssh", store)
     monkeypatch.setenv("HOME", str(git_home))
     assert security.is_sensitive_path(str(store / "id_ed25519"))
 
