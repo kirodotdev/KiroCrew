@@ -44,7 +44,13 @@ class _Runtime:
 
 
 def _scenario(
-    runtime, *, owner_person=ALICE, key_person=ALICE, closed=False, backend=ACP_BACKEND_KAS
+    runtime,
+    *,
+    owner_person=ALICE,
+    key_person=ALICE,
+    closed=False,
+    backend=ACP_BACKEND_KAS,
+    config=None,
 ):
     """Place OWNER's lease on *runtime*, keyed for *key_person*, then open a task."""
 
@@ -62,7 +68,7 @@ def _scenario(
             if closed:
                 table.close_to_joins(runtime.pid)
             session = await pb.open_person_background(
-                OWNER, agent="kirocrew-lite", background_backend=backend
+                OWNER, agent="kirocrew-lite", background_backend=backend, config=config
             )
             return table, placed, session
         finally:
@@ -102,7 +108,7 @@ def test_anything_but_the_owner_s_own_open_kas_process_takes_the_bg_runtime(case
         try:
             # No reader: the owner is no known person, so nothing is joined.
             opened = pb.open_person_background(
-                OWNER, agent="kirocrew-lite", background_backend=ACP_BACKEND_KAS
+                OWNER, agent="kirocrew-lite", background_backend=ACP_BACKEND_KAS, config=None
             )
             assert asyncio.run(opened) is None
         finally:
@@ -139,7 +145,7 @@ def test_the_last_holder_s_task_ends_the_process():
 
             placed = await table.acquire(key, OWNER, spawn, cap=10)
             session = await pb.open_person_background(
-                OWNER, agent="kirocrew-lite", background_backend=ACP_BACKEND_KAS
+                OWNER, agent="kirocrew-lite", background_backend=ACP_BACKEND_KAS, config=None
             )
             await table.release(placed.lease)  # the chat leaves mid-task
             runtime.kill.assert_not_awaited()
@@ -164,7 +170,7 @@ def test_a_one_liner_for_a_chat_never_touches_the_bg_runtime(monkeypatch):
     handle.prompt = prompt
     opened: list[str] = []
 
-    async def fake_open(owner, start_priority, background_backend):
+    async def fake_open(owner, start_priority, background_backend, config):
         opened.append(owner)
         return handle
 
@@ -188,7 +194,7 @@ def test_a_consolidation_for_a_chat_runs_in_a_session_destroyed_after(monkeypatc
         destroy=AsyncMock(),
     )
 
-    async def fake_open(owner, start_priority, background_backend):
+    async def fake_open(owner, start_priority, background_backend, config):
         return person
 
     monkeypatch.setattr(bt, "_open_person_background", fake_open)
@@ -234,7 +240,7 @@ def test_a_consolidation_whose_spec_is_not_confirmed_after_start_uses_the_bg_ses
         destroy=AsyncMock(),
     )
 
-    async def fake_open(owner, start_priority, background_backend):
+    async def fake_open(owner, start_priority, background_backend, config):
         return person
 
     seen: list[tuple[str, bool]] = []
@@ -290,7 +296,7 @@ def test_a_repair_landing_during_the_after_start_read_leaves_the_person_session_
         destroy=AsyncMock(),
     )
 
-    async def fake_open(owner, start_priority, background_backend):
+    async def fake_open(owner, start_priority, background_backend, config):
         return person
 
     monkeypatch.setitem(bt._lite_rewrites, "begun", bt._lite_rewrites["begun"])
@@ -395,7 +401,7 @@ def test_a_consolidation_on_a_person_s_process_runs_the_real_kas_check(monkeypat
         destroy=AsyncMock(),
     )
 
-    async def fake_open(owner, start_priority, background_backend):
+    async def fake_open(owner, start_priority, background_backend, config):
         return person
 
     monkeypatch.setattr(bt, "_open_person_background", fake_open)
@@ -430,31 +436,44 @@ def test_a_consolidation_on_a_person_s_process_runs_the_real_kas_check(monkeypat
     person.destroy.assert_awaited_once()
 
 
-def test_a_task_on_a_person_s_process_runs_on_the_background_role_s_model(monkeypatch):
-    """The session is put on the background agent's model, as the ``_bg`` start
-    selects it, never left on what the person's chat process gives it."""
+class _ManagerCfg:
+    """The session manager's config: the background agent's model pin is ``role-pin``."""
+
+    def __init__(self) -> None:
+        self.asked: list[tuple] = []
+
+    def acp_effective_model(self, agent, override, namespace=None):
+        self.asked.append((agent, override))
+        return "role-pin" if agent == "kirocrew-lite" else "chat-pin"
+
+
+def _pins(monkeypatch) -> list[tuple]:
+    """Record each model pin sent; a read of the config file on disk fails the test."""
     from kiro_crew.acp import session_handle_model_selection as selection
     from kiro_crew.config import loader
 
-    asked: list[tuple] = []
     applied: list[tuple] = []
-
-    class _Cfg:
-        agent = SimpleNamespace(acp_backend=ACP_BACKEND_KAS)
-
-        def acp_effective_model(self, agent, override, namespace=None):
-            asked.append((agent, override))
-            return "role-pin" if agent == "kirocrew-lite" else "chat-pin"
 
     async def apply(handle, configured_model, *, backend):
         applied.append((handle, configured_model, backend))
 
-    monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda cls: _Cfg()))
+    def disk(cls):
+        raise AssertionError("the person path read config.json from disk")
+
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(disk))
     monkeypatch.setattr(selection, "apply_configured_model", apply)
+    return applied
+
+
+def test_a_task_on_a_person_s_process_runs_on_the_background_role_s_model(monkeypatch):
+    """The session is put on the background agent's model from the manager's own config,
+    as the ``_bg`` start selects it, never left on what the person's chat process gives it."""
+    applied = _pins(monkeypatch)
+    cfg = _ManagerCfg()
     runtime = _Runtime()
-    _table, _placed, session = _scenario(runtime)
+    _table, _placed, session = _scenario(runtime, config=cfg)
     assert session is not None
-    assert asked == [("kirocrew-lite", None)]
+    assert cfg.asked == [("kirocrew-lite", None)]
     assert applied == [(runtime.handle, "role-pin", ACP_BACKEND_KAS)]
 
 
@@ -481,7 +500,8 @@ def _manager_reads(case):
 
 
 def _with_owner_on(runtime, coro_fn):
-    """Run *coro_fn* with OWNER's lease on *runtime*, keyed for ALICE."""
+    """Run *coro_fn* with OWNER's lease on *runtime*, keyed for ALICE: its result, and
+    the leases on *runtime* after it (OWNER's alone, whether or not a task joined)."""
 
     async def run():
         table = FabricRuntimeOwnership()
@@ -493,7 +513,7 @@ def _with_owner_on(runtime, coro_fn):
                 return runtime
 
             await table.acquire(SimpleNamespace(trust_scope=(ALICE, "", "")), OWNER, spawn, cap=10)
-            return await coro_fn()
+            return await coro_fn(), table.leases_on_runtime(runtime)
         finally:
             sharing_fabric.set_share_principal_reader(None)
             pb.table = ro.table
@@ -526,14 +546,18 @@ def test_a_one_liner_joins_only_when_the_manager_s_background_backend_is_kas(
         yield SimpleNamespace(kind=bt.EVENT_COMPLETE, stop_reason="end_turn", text="")
 
     bg.prompt = runtime.handle.prompt = prompt
-    sessions = SimpleNamespace(get_bg_session=AsyncMock(return_value=bg), **_manager_reads(manager))
-    text = _with_owner_on(
+    applied = _pins(monkeypatch)
+    sessions = SimpleNamespace(
+        get_bg_session=AsyncMock(return_value=bg), _cfg=_ManagerCfg(), **_manager_reads(manager)
+    )
+    text, leases = _with_owner_on(
         runtime,
         lambda: bt.run_bg_oneliner(
             sessions, "name it", crew_log_session_key=OWNER, memory_gate=False
         ),
     )
-    assert text == "Title"
+    assert text == "Title" and leases == 1
+    assert [pin for _h, pin, _b in applied] == (["role-pin"] if joined else [])
     assert runtime.create_session.await_count == int(joined)
     assert sessions.get_bg_session.await_count == int(not joined)
 
@@ -557,8 +581,11 @@ def test_a_background_turn_joins_only_when_the_manager_s_background_backend_is_k
     monkeypatch.setattr(bt, "_lite_spec_unconfirmed", AsyncMock(return_value=False))
     runtime = _Runtime()
     bg_client = object()
+    applied = _pins(monkeypatch)
     sessions = SimpleNamespace(
-        get_or_create=AsyncMock(return_value=(bg_client, False, False)), **_manager_reads(manager)
+        get_or_create=AsyncMock(return_value=(bg_client, False, False)),
+        _cfg=_ManagerCfg(),
+        **_manager_reads(manager),
     )
 
     async def turn():
@@ -572,7 +599,9 @@ def test_a_background_turn_joins_only_when_the_manager_s_background_backend_is_k
         ) as client:
             return client
 
-    client = _with_owner_on(runtime, turn)
+    client, leases = _with_owner_on(runtime, turn)
+    assert leases == 1
+    assert [pin for _h, pin, _b in applied] == (["role-pin"] if joined else [])
     assert runtime.create_session.await_count == int(joined)
     assert sessions.get_or_create.await_count == int(not joined)
     assert (client is bg_client) is not joined

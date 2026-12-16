@@ -41,6 +41,7 @@ async def _for_turn(**kw: Any) -> Any:
         "agent": None,
         "memory_store": "",
         "spawn_backend": "kas",
+        "config": "cfg",
         "open_person": AsyncMock(return_value="person"),
     }
     args.update(kw)
@@ -53,7 +54,12 @@ async def test_no_owner_or_another_agent_keeps_the_shared_session(monkeypatch) -
     opener = AsyncMock(return_value="person")
     assert (
         await pbt.person_background_for_turn(
-            "", agent=None, memory_store="", spawn_backend=None, open_person=opener
+            "",
+            agent=None,
+            memory_store="",
+            spawn_backend=None,
+            config=None,
+            open_person=opener,
         )
         is None
     )
@@ -77,7 +83,7 @@ async def test_a_tool_less_background_agent_opens_the_owners_person_session(monk
     _verdict(monkeypatch, True)
     opener = AsyncMock(return_value="person")
     assert await _for_turn(agent=BACKGROUND_AGENT, open_person=opener) == "person"
-    opener.assert_awaited_once_with("dashboard:chat-1", StartPriority.BACKGROUND, "kas")
+    opener.assert_awaited_once_with("dashboard:chat-1", StartPriority.BACKGROUND, "kas", "cfg")
 
 
 @pytest.mark.asyncio
@@ -278,6 +284,31 @@ async def test_a_cancel_during_the_close_is_raised_after_destroy_and_accounting(
     record = MagicMock()
     destroy = AsyncMock()
     person = SimpleNamespace(handle=_CutHandle(cancel=True), runtime="runtime", destroy=destroy)
+    with pytest.raises(asyncio.CancelledError):
+        await _run_turn(person, record)
+    destroy.assert_awaited_once()
+    record.assert_called_once()
+    persist.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_close_that_raises_still_destroys_the_session_and_raises(monkeypatch) -> None:
+    """As main's ``sessions.release`` in a ``finally``: the lease goes back on every exit."""
+    _cut_deps(monkeypatch)
+    monkeypatch.setattr(pbt, "_close_cut_turn", AsyncMock(side_effect=RuntimeError("holder walk")))
+    destroy = AsyncMock()
+    person = SimpleNamespace(handle=_CutHandle(), runtime="runtime", destroy=destroy)
+    with pytest.raises(RuntimeError, match="holder walk"):
+        await _run_turn(person, MagicMock())
+    destroy.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_destroy_still_records_the_billed_turn(monkeypatch) -> None:
+    persist = _cut_deps(monkeypatch)
+    record = MagicMock()
+    destroy = AsyncMock(side_effect=asyncio.CancelledError)
+    person = SimpleNamespace(handle=_CutHandle(), runtime="runtime", destroy=destroy)
     with pytest.raises(asyncio.CancelledError):
         await _run_turn(person, record)
     destroy.assert_awaited_once()
