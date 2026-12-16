@@ -64,7 +64,7 @@ html:root .liquid-glass.crew-chip[aria-pressed="true"] .crew-chip-text {
    ring is left alone. */
 html:root .liquid-glass.crew-chip {
   --crew-chip-mix: 0%;
-  --crew-chip-edge: var(--border);
+  --crew-chip-edge: var(--pane-edge);
   background: color-mix(in srgb, var(--aim) var(--crew-chip-mix), var(--bg-elevated)) !important;
   background-clip: padding-box !important;
 }
@@ -92,7 +92,7 @@ html:root .liquid-glass.crew-chip[aria-disabled="true"] {
    a faint tint and a half-accent edge, never the solid edge. */
 html:root .liquid-glass.crew-chip:not(:disabled):not([aria-disabled="true"]):hover {
   --crew-chip-mix: 6%;
-  --crew-chip-edge: color-mix(in srgb, var(--aim) 50%, var(--border));
+  --crew-chip-edge: color-mix(in srgb, var(--aim) 50%, var(--pane-edge));
 }
 
 html:root .liquid-glass.crew-chip:not(:disabled):not([aria-disabled="true"]):active {

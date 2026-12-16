@@ -139,7 +139,8 @@ describe('composer liquid glass', () => {
     const palettes = [...INDEX_CSS.matchAll(/\{[^{}]*?--bg:#([0-9a-fA-F]{6})[^{}]*?--muted:#([0-9a-fA-F]{6})/g)]
       .map(m => ({ bg: hex(m[1]), muted: hex(m[2]) }))
       .filter(p => lum(p.bg) < 0.1)
-    expect(palettes.length).toBeGreaterThan(10)
+    // Every bundled dark palette, so one rewritten to another colour syntax cannot drop out silently.
+    expect(palettes.length).toBe(20)
     for (const { bg, muted } of palettes) {
       // Solid (the default material): the outline against the page.
       expect(ratio(mix(muted, bg, share), bg)).toBeGreaterThanOrEqual(3)
@@ -250,9 +251,9 @@ describe('composer liquid glass', () => {
   // approval takes the shadow slot for its warm glow.
   it('rings the composer pane edge while its editor has focus, and changes nothing else', () => {
     expect(INDEX_CSS).toContain('.liquid-glass:has([data-composer-input]:focus-visible){ outline:2px solid color-mix(in srgb, var(--text-strong) 60%, transparent) !important; outline-offset:-2px !important }')
-    // The ring is the last rule of the stylesheet's glass part, after every
-    // solid block, so the pane outline there cannot cover it.
-    expect(INDEX_CSS.lastIndexOf('.liquid-glass:has([data-composer-input]:focus-visible)')).toBeGreaterThan(INDEX_CSS.lastIndexOf('.liquid-glass{ outline:1px solid var(--text) !important'))
+    // Specificity, not source order, keeps it over the solid blocks' `!important`
+    // pane outline: (0,3,0) against at most (0,2,1) for the mirror's selector.
+    expect(INDEX_CSS).not.toMatch(/html\[data-reduce-transparency="on"\] \.liquid-glass[^{]*:has\(/)
     expect(INDEX_CSS).toMatch(/\.glass-shadow \{ box-shadow: 0 0 18px rgba\(0, 0, 0, 0\.06\); transition: box-shadow 0\.18s ease; \}/)
     expect(INDEX_CSS).toMatch(/\[data-mode="dark"\] \.glass-shadow \{ box-shadow: 0 0 18px rgba\(0, 0, 0, 0\.30\); \}/)
     expect(INDEX_CSS).toMatch(/\.glass-shadow\.approval-glow \{ box-shadow: var\(--approval-shadow\); \}/)

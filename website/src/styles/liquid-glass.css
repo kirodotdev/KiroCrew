@@ -451,8 +451,9 @@
    resting edge (`--glass-edge` / `--pane-edge`, at least 3:1). It is
    --text-strong, not --text: a theme with a dim --text (solarized) got a ring
    fainter than its resting edge. The dark bands (`--glass-band-plain`) are
-   white at 26%, up from 22%, so the top and bottom edges hold 3:1 on the
-   lighter dark palettes (nord) too. The selector names the editor (`data-composer-input`, the textarea and the rich
+   white at 26%, up from 22%: with the specular layer under them the top and
+   bottom edges measured 3.3:1 or more on rendered pixels, nord included (the
+   1px core alone is about 2-2.4:1). The selector names the editor (`data-composer-input`, the textarea and the rich
    editor alike), so a focused button inside the dock keeps the app's own
    `:focus-visible` ring instead. `!important` and the `:has()` specificity
    beat the solid blocks' pane outline above. */
