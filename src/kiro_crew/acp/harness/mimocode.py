@@ -35,7 +35,7 @@ import subprocess as subprocess_mod
 import sys
 from collections import Counter
 from pathlib import Path, PurePosixPath
-from typing import Any, Collection, NamedTuple
+from typing import Any, Collection, NamedTuple, Sequence
 
 import kiro_crew.agent_sdk.project_config_gate as project_config_gate
 from kiro_crew import acp_tool_gate, platform_compat
@@ -278,7 +278,7 @@ def _mimocode_reported_version(session: ProcessSession, argv: list[str]) -> tupl
 
 async def _mimocode_version_refusal(
     session: ProcessSession,
-    mimocode_bin: str,
+    command: Sequence[str],
     *,
     sandbox_mode: str,
     hidden: tuple[str, ...],
@@ -294,7 +294,7 @@ async def _mimocode_version_refusal(
     the read-back's sandbox and mask, off the loop.
     """
     version_argv, cleanup = await wrap_argv_async(
-        [mimocode_bin, *_MIMOCODE_VERSION_ARGS],
+        [*command, *_MIMOCODE_VERSION_ARGS],
         mode=sandbox_mode,
         strip_python_env=True,
         extra_hidden_dirs=hidden,
@@ -1069,6 +1069,13 @@ class MimoCodeLaunch(ProcessAdapter):
         mimocode_bin, argv, spawn_label, stderr_label = await launch_mod.resolve_self_served_launch(
             self.backend
         )
+        # On Windows an npm ``.cmd`` shim would start every child through cmd.exe, which
+        # drops a UNC work dir, so the probe, the read-back and the session run
+        # ``node mimo.js`` instead. OFF-LOOP: it stats the npm layout.
+        command = await asyncio.to_thread(
+            launch_mod.self_served_command, self.backend, mimocode_bin
+        )
+        argv = [*command, *argv[1:]]
         # Translate the agent spec into this session's MCP array HERE, as the claude
         # adapter does: the translation reads disk, and the shared session/new site
         # would put an executor hop on every backend's path (harness-parity H13). The
@@ -1094,7 +1101,7 @@ class MimoCodeLaunch(ProcessAdapter):
         # read-back it was never measured against never runs.
         version_issue, version_remedy = await _mimocode_version_refusal(
             session,
-            mimocode_bin,
+            command,
             sandbox_mode=ctx.sandbox_mode,
             hidden=hidden,
             expose=expose,
@@ -1168,7 +1175,7 @@ class MimoCodeLaunch(ProcessAdapter):
         # binary the credential homes the mask denies it, moments before the masked
         # spawn.
         readback_argv, readback_cleanup = await wrap_argv_async(
-            [mimocode_bin, *_MIMOCODE_CONFIG_READBACK_ARGS],
+            [*command, *_MIMOCODE_CONFIG_READBACK_ARGS],
             mode=ctx.sandbox_mode,
             strip_python_env=True,
             extra_hidden_dirs=hidden,

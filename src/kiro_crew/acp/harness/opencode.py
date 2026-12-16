@@ -23,7 +23,7 @@ import logging
 import os
 import re
 import subprocess as subprocess_mod
-from typing import Any, Collection
+from typing import Any, Collection, Sequence
 
 import kiro_crew.agent_sdk.project_config_gate as project_config_gate
 from kiro_crew import acp_tool_gate, platform_compat
@@ -235,7 +235,7 @@ def _opencode_reported_major(session: ProcessSession, argv: list[str]) -> int | 
 
 async def _opencode_version_refusal(
     session: ProcessSession,
-    opencode_bin: str,
+    command: Sequence[str],
     *,
     sandbox_mode: str,
     hidden: tuple[str, ...],
@@ -261,7 +261,7 @@ async def _opencode_version_refusal(
     version_argv, cleanup = await launch_mod.wrap_harness_child(
         wrap_argv_async,
         ACP_BACKEND_OPENCODE,
-        [opencode_bin, *_OPENCODE_VERSION_ARGS],
+        [*command, *_OPENCODE_VERSION_ARGS],
         mode=sandbox_mode,
         strip_python_env=True,
         extra_hidden_dirs=hidden,
@@ -968,7 +968,7 @@ def refuse_native_mount_of_unhonoured(session: ProcessSession) -> None:
 
 async def _wrapped_opencode_read_back(
     session: ProcessSession,
-    opencode_bin: str,
+    command: Sequence[str],
     config_content: str,
     sandbox_mode: str,
     hidden: tuple[str, ...],
@@ -988,7 +988,7 @@ async def _wrapped_opencode_read_back(
     readback_argv, readback_cleanup = await launch_mod.wrap_harness_child(
         wrap_argv_async,
         ACP_BACKEND_OPENCODE,
-        [opencode_bin, *_OPENCODE_CONFIG_READBACK_ARGS],
+        [*command, *_OPENCODE_CONFIG_READBACK_ARGS],
         mode=sandbox_mode,
         strip_python_env=True,
         extra_hidden_dirs=hidden,
@@ -1047,6 +1047,13 @@ class OpencodeLaunch(ProcessAdapter):
         opencode_bin, argv, spawn_label, stderr_label = await launch_mod.resolve_self_served_launch(
             self.backend
         )
+        # On Windows an npm ``.cmd`` shim would start every child through cmd.exe, which
+        # drops a UNC work dir, so the probe, the read-back and the session run the file
+        # it launches. OFF-LOOP: it stats the npm layout.
+        command = await asyncio.to_thread(
+            launch_mod.self_served_command, self.backend, opencode_bin
+        )
+        argv = [*command, *argv[1:]]
         # Translate the agent spec into this session's MCP array HERE, for exactly
         # the reason the claude adapter does it in its own launch: the translation
         # reads disk, and doing it at the shared session/new call site would put an
@@ -1063,7 +1070,7 @@ class OpencodeLaunch(ProcessAdapter):
         # read-back it was never measured against never runs.
         version_issue, version_remedy = await _opencode_version_refusal(
             session,
-            opencode_bin,
+            command,
             sandbox_mode=ctx.sandbox_mode,
             hidden=hidden,
             expose=expose,
@@ -1145,7 +1152,7 @@ class OpencodeLaunch(ProcessAdapter):
                 )
         routing_issue, routing_remedy = await _wrapped_opencode_read_back(
             session,
-            opencode_bin,
+            command,
             self._config_content,
             ctx.sandbox_mode,
             hidden,
@@ -1202,7 +1209,7 @@ class OpencodeLaunch(ProcessAdapter):
             if servers_off != self._config_content:
                 off_issue, _remedy = await _wrapped_opencode_read_back(
                     session,
-                    opencode_bin,
+                    command,
                     servers_off,
                     ctx.sandbox_mode,
                     hidden,

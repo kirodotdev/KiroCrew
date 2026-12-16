@@ -579,7 +579,7 @@ def test_the_version_gate_holds_the_0_1_line(monkeypatch, tmp_path, stdout, refu
     client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_MIMOCODE)
     issue, remedy = asyncio.run(
         mimocode_mod._mimocode_version_refusal(
-            client, "/opt/bin/mimo", sandbox_mode="standard", hidden=(), expose=()
+            client, ["/opt/bin/mimo"], sandbox_mode="standard", hidden=(), expose=()
         )
     )
     assert bool(issue) is refused

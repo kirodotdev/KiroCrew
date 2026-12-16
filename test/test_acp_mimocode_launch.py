@@ -194,6 +194,30 @@ def test_the_launch_reads_back_the_mimocode_seed_and_arms_the_tripwire(
     assert rig.reclaimed() == [rig.LAUNCHERS["wrap_version"], rig.LAUNCHERS["wrap_readback"]]
 
 
+def test_a_windows_npm_shim_is_replaced_by_node_and_its_script(monkeypatch, tmp_path) -> None:
+    """A ``.cmd`` shim starts through ``cmd.exe``, which drops a UNC work dir (#52287).
+
+    Both children and the session run ``node mimo.js``, the script the shim launches,
+    with the ``node.exe`` npm put beside the shim, as the shim itself would.
+    """
+    npm_dir = tmp_path / "npm"
+    script = npm_dir / "node_modules" / "@mimo-ai" / "cli" / "mimo.js"
+    script.parent.mkdir(parents=True)
+    script.write_text("// launcher\n", encoding="utf-8")
+    node = npm_dir / "node.exe"
+    node.write_bytes(b"MZ")
+    shim = npm_dir / "mimo.cmd"
+    shim.write_text("@echo off\n", encoding="utf-8")
+    monkeypatch.setattr(launch_mod.platform_compat, "IS_WINDOWS", True)
+    rig = _MimoCodeLaunchRig(monkeypatch, tmp_path)
+    rig.BIN = str(shim)
+    plan = rig.run()
+    command = [str(node), str(script)]
+    assert rig.event("wrap_version")[2][0] == [*command, "--version"]
+    assert rig.event("wrap_readback")[2][0] == [*command, "debug", "config"]
+    assert plan.argv == [*command, "acp"]
+
+
 def test_both_children_run_bounded_in_the_session_work_dir_without_a_shell(
     monkeypatch, tmp_path
 ) -> None:

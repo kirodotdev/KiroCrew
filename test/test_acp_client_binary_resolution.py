@@ -21,6 +21,7 @@ from kiro_crew.acp.client import (
     _resolve_vendored_claude_acp,
     _vendored_acp_roots,
 )
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_GOOSE, ACP_BACKEND_OPENCODE
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 
@@ -276,6 +277,55 @@ class TestResolveClaudeAcpBin:
         assert launch_mod._npm_windows_shim_target(
             str(shim), "claude-agent-acp", _CLAUDE_ACP_PKG_ENTRY
         ) == str(entry)
+
+
+class TestSelfServedCommand:
+    """``self_served_command`` maps only an npm ``.cmd`` shim on Windows (#52287)."""
+
+    @staticmethod
+    def _shim(tmp_path, entry: str) -> tuple[Path, Path]:
+        target = tmp_path / "node_modules" / entry
+        target.parent.mkdir(parents=True)
+        target.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+        shim = tmp_path / "opencode.cmd"
+        shim.write_text("@echo off\n", encoding="utf-8")
+        return shim, target
+
+    def test_off_windows_the_binary_is_kept(self, tmp_path, monkeypatch):
+        from kiro_crew.acp import launch as launch_mod
+
+        shim, _target = self._shim(tmp_path, "opencode-ai/bin/opencode.exe")
+        monkeypatch.setattr(launch_mod.platform_compat, "IS_WINDOWS", False)
+        assert launch_mod.self_served_command(ACP_BACKEND_OPENCODE, str(shim)) == [str(shim)]
+
+    def test_an_older_script_entry_runs_with_the_node_on_path(self, tmp_path, monkeypatch):
+        from kiro_crew.acp import launch as launch_mod
+
+        shim, target = self._shim(tmp_path, "opencode-ai/bin/opencode")
+        monkeypatch.setattr(launch_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(launch_mod, "_resolve_node_for_script", lambda script: None)
+        monkeypatch.setattr(launch_mod.shutil, "which", lambda name, path=None: "/opt/node")
+        assert launch_mod.self_served_command(ACP_BACKEND_OPENCODE, str(shim)) == [
+            "/opt/node",
+            str(target),
+        ]
+
+    def test_a_script_entry_with_no_node_keeps_the_shim(self, tmp_path, monkeypatch):
+        from kiro_crew.acp import launch as launch_mod
+
+        shim, _target = self._shim(tmp_path, "opencode-ai/bin/opencode")
+        monkeypatch.setattr(launch_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(launch_mod, "_resolve_node_for_script", lambda script: None)
+        monkeypatch.setattr(launch_mod.shutil, "which", lambda name, path=None: None)
+        assert launch_mod.self_served_command(ACP_BACKEND_OPENCODE, str(shim)) == [str(shim)]
+
+    def test_a_row_without_npm_entries_keeps_the_shim(self, tmp_path, monkeypatch):
+        from kiro_crew.acp import launch as launch_mod
+
+        monkeypatch.setattr(launch_mod.platform_compat, "IS_WINDOWS", True)
+        shim = tmp_path / "goose.cmd"
+        shim.write_text("@echo off\n", encoding="utf-8")
+        assert launch_mod.self_served_command(ACP_BACKEND_GOOSE, str(shim)) == [str(shim)]
 
 
 class TestResolveClaudeCodeExecutable:

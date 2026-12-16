@@ -288,6 +288,45 @@ def _npm_windows_shim_target(shim: str, bin_name: str, package_target: Path) -> 
     return str(target) if target.is_file() else None
 
 
+def self_served_command(backend: str, binary: str) -> list[str]:
+    """The argv prefix that runs *backend*'s resolved *binary* without ``cmd.exe``.
+
+    On Windows ``npm i -g`` installs the harness as a ``.cmd`` shim, and
+    ``CreateProcess`` starts a ``.cmd`` through ``cmd.exe``. ``cmd.exe`` cannot keep a
+    UNC working directory: it runs in ``%SystemRoot%`` instead, so a config read-back
+    started there resolves no project layer for a mapped-drive project. For a row with
+    ``npm_bin_entries``, a shim npm wrote (:func:`_npm_windows_shim_target`) becomes
+    the file it launches: a ``.exe`` runs as it is, any other entry is a Node script
+    run by the ``node.exe`` beside the shim, as the shim itself prefers, else the node
+    the other npm adapters find.
+
+    ``[binary]`` off Windows, for anything that is not such a shim, and when no node
+    is found for a script entry, which is the shim launch as before. Blocking (stats
+    files); callers run it off the loop.
+    """
+    shim = Path(binary)
+    if not platform_compat.IS_WINDOWS or shim.suffix.lower() not in (".cmd", ".bat"):
+        return [binary]
+    launch = launch_for(backend)
+    for entry in launch.npm_bin_entries:
+        target = _npm_windows_shim_target(binary, launch.binary, Path(entry))
+        if target is None:
+            continue
+        if Path(target).suffix.lower() == ".exe":
+            return [target]
+        # Read through the client at call time, as ``_resolve_self_served_bin`` does.
+        from kiro_crew.acp.client import augmented_path
+
+        beside = shim.parent / "node.exe"
+        node = (
+            (str(beside) if beside.is_file() else None)
+            or _resolve_node_for_script(target)
+            or shutil.which("node", path=augmented_path(os.environ.get("PATH", "")))
+        )
+        return [node, target] if node else [binary]
+    return [binary]
+
+
 #: Sentinel for "not yet resolved": every host's cached resolution starts here, and the
 #: install probe compares a cache against this one object by identity.
 _UNRESOLVED: object = object()
@@ -597,7 +636,9 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
     while the gateway runs resolves on the next probe. No ``node_modules`` rung and no
     node resolution, because every harness this serves is a binary that speaks ACP
     itself rather than a Node entry script -- which is exactly what membership in
-    ``ACP_BACKEND_LAUNCH`` asserts.
+    ``ACP_BACKEND_LAUNCH`` asserts. The one exception is after this ladder: on Windows
+    an npm ``.cmd`` shim it finds may be started as the file it launches, a Node
+    script among them (:func:`self_served_command`).
 
     The binary name and the override variable come from that record, so a harness is
     resolved by its row rather than by a function of its own.
