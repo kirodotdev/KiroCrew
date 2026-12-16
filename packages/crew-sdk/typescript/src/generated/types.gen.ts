@@ -1385,6 +1385,14 @@ export type OwnerApprovalList = {
 export type OwnerApprovalState = 'pending' | 'allowed' | 'denied' | 'expired';
 
 /**
+ * The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/versions).
+ */
+export type OwnerArtifactVersions = {
+    slug: string;
+    versions: Array<number>;
+};
+
+/**
  * This grant's quota and usage.
  */
 export type Quota = {
@@ -3731,6 +3739,58 @@ export type DecideOwnerApprovalResponses = {
 };
 
 export type DecideOwnerApprovalResponse = DecideOwnerApprovalResponses[keyof DecideOwnerApprovalResponses];
+
+export type ListOwnerArtifactVersionsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The artifact's slug, the id GET /api/artifacts lists.
+         */
+        artifact_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/artifacts/{artifact_id}/versions';
+};
+
+export type ListOwnerArtifactVersionsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+};
+
+export type ListOwnerArtifactVersionsError = ListOwnerArtifactVersionsErrors[keyof ListOwnerArtifactVersionsErrors];
+
+export type ListOwnerArtifactVersionsResponses = {
+    /**
+     * The version numbers the artifact keeps
+     */
+    200: OwnerArtifactVersions;
+};
+
+export type ListOwnerArtifactVersionsResponse = ListOwnerArtifactVersionsResponses[keyof ListOwnerArtifactVersionsResponses];
 
 export type ListOwnerBotsData = {
     body?: never;

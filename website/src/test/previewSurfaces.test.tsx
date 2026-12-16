@@ -53,6 +53,7 @@ import {
   PREVIEW_REMOTE_CREW_CHAT,
   PREVIEW_VISUAL_REFRESH,
   PREVIEW_CREW_REPLY_STATUS,
+  PREVIEW_CREW_API_DATA,
   PREVIEW_WEBHOOKS,
   PREVIEW_DASHBOARD_STALE_FIELDS,
   PREVIEW_DASHBOARD_STALE_WAKE,
@@ -734,6 +735,18 @@ describe('Settings > Developer > Feature Previews', () => {
     const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
       .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
     expect(written).toEqual([PREVIEW_CREW_REPLY_STATUS])
+  })
+
+  it('has a Pages read through the Crew API switch that starts off and writes only its own key', async () => {
+    expect(readPreviewFlag(PREVIEW_CREW_API_DATA)).toBe(false)
+    renderTab()
+    const toggle = () => screen.getByRole('switch', { name: /^pages read through the crew api$/i })
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    await act(async () => { toggle().click() })
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
+      .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
+    expect(written).toEqual([PREVIEW_CREW_API_DATA])
   })
 
   it('reads the retired instance-sessions key as on, and clears it when turned off', async () => {

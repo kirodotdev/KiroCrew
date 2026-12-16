@@ -863,19 +863,17 @@ session" in an Older Sessions row's text and hover title, in the session grid's
 picker rows (`components/SessionGridView.tsx`) and in the Sessions page rows
 (`pages/SessionsPage.tsx`), never its slot key. The same holds for the
 palette's recent rows, live and older (`components/commandPalette/providers/recentsProvider.ts`),
-its session search rows (`components/commandPalette/providers/sessionsProvider.ts`) and the
-composer's "Continue a previous chat" suggestions
-(`pages/chat/page/ComposerDockView.tsx`). All of them read
-`utils/sessionDisplayTitle.ts`. Only the shown label changes. Each surface's
+and its session search rows (`components/commandPalette/providers/sessionsProvider.ts`).
+All of them read `utils/sessionDisplayTitle.ts`. Only the shown label changes. Each surface's
 search reads the same fields as before, a pick or click opens the key, and
 resume, open and copy send the key with the same payload title as before. Session
 search still ranks an untitled row that holds a message by its key, and its
 highlights index the shown label; a never-used session (titled only by its key and
 with no message, by the one test Older Sessions shares) is not a hit for any query, `title:`
 included, and is left out of the word weights. Where nothing else on the row tells
-untitled sessions apart, the key leads the row's second line, never its name: a session search hit with no
-body snippet (the query highlighted there) and a "Continue a previous chat"
-suggestion (beside its date).
+untitled sessions apart, the key leads the row's second line, never its name. That is
+the case for a session search hit with no body snippet, where the query is highlighted
+instead.
 
 The live session list follows the same rule: a sidebar row
 (`chat-sidebar/SessionRow.tsx`) and its drag preview (`chat-sidebar/dnd/targets.tsx`)

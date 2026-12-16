@@ -718,6 +718,15 @@ class OwnerApprovalDecision(BaseModel):
     decision: Literal["allow", "deny"]
 
 
+class OwnerArtifactVersions(BaseModel):
+    """
+    The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/versions).
+    """
+
+    slug: str
+    versions: list[int]
+
+
 class SummaryItem(BaseModel):
     text: str
     type: Literal["summary_text"]

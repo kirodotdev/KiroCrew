@@ -8095,9 +8095,8 @@ an approval, an open dialog or `[data-escape-owner]` surface (the file preview,
 the chat search) and cancels an in-flight optimize; only a press none of them
 took and nothing marked `defaultPrevented` closes the panel, through the same
 close as the strip's close control, and the gate then marks it
-`defaultPrevented`. The welcome screen's previous-chat suggestions and the
-phone nav drawer answer Escape on the Escape stack ahead of the message box, so
-they close first and the next press closes the panel. The redaction details
+`defaultPrevented`. The phone nav drawer answers Escape on the Escape stack
+ahead of the message box, so it closes first and the next press closes the panel. The redaction details
 card takes that press on the stack too, but closing it returns focus to its
 tag, so an Escape closes the panel once the message box has focus again. The
 page's hint and link card skip that press and close on the next one; the

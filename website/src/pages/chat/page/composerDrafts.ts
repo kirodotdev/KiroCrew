@@ -137,7 +137,6 @@ interface ComposerDraftLifecycleOptions {
   raisePrefillHint: () => void
   setPrefillHint: Dispatch<SetStateAction<boolean>>
   setActionError: Dispatch<SetStateAction<{ title?: string; message: string; preserveOnSwitch?: boolean } | null>>
-  updateHistoryQuery: (text: string) => void
 }
 
 /**
@@ -161,7 +160,6 @@ export function useComposerDraftLifecycle({
   raisePrefillHint,
   setPrefillHint,
   setActionError,
-  updateHistoryQuery,
 }: ComposerDraftLifecycleOptions) {
   const { drafts, fileDrafts, pasteDrafts, sessionRefDrafts, pickedFileTokens, saveDraftsTimer, saveDraftsDebounced, flushDrafts } = stores
   const {
@@ -186,9 +184,8 @@ export function useComposerDraftLifecycle({
     // Keyed exactly like the draft above: an emptied composer holds no dictated
     // words, so the slot's next message starts unmarked.
     noteComposerEdit(s, text)
-    updateHistoryQuery(text)
     reconcileFileChipsRef.current?.(text)
-  }, [saveDraftsDebounced, updateHistoryQuery, inputRef, composerSlotRef, drafts])
+  }, [saveDraftsDebounced, inputRef, composerSlotRef, drafts])
   // Create-carry. The composer stays bound to the old slot until a create
   // resolves, so anything typed in that window (a fast typist after the new-chat
   // shortcut, or a click into the composer while the POST is slow) lands in the

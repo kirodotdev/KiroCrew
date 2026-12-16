@@ -257,8 +257,8 @@ export interface ChatState {
    *  from it (`forkMayOpen`): the click made later wins. */
   activatedRequestSeq?: number
   /** The resume that opened its session last, and the session that was
-   *  active when it did, so the swap in `handleResumeSession` retires only
-   *  the tab that resume replaced. `leaveSplit` marks a resume whose caller
+   *  active when it did, so a caller can tell whether its own resume took
+   *  the view. `leaveSplit` marks a resume whose caller
    *  asked the chat page to leave Split View once it takes the view. */
   lastResumeActivation?: { requestId: string; replaced: string | null; leaveSplit?: boolean } | null
   /** The last session the user OPENED by a gesture, set when that open starts

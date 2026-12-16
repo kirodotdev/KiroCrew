@@ -2050,6 +2050,14 @@
       "guidable": true
     },
     {
+      "id": "developer.pages-read-through-the-crew-api",
+      "label": "Pages read through the Crew API",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.pages-read-through-the-crew-api",
+      "hint": "An artifact's version list is read through the Crew API. It shows the same versions as before. Off: every page reads as it does today.",
+      "guidable": true
+    },
+    {
       "id": "developer.phone-widgets",
       "label": "Phone widgets",
       "tab": "developer",
