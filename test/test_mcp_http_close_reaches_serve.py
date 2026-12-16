@@ -344,6 +344,34 @@ async def test_a_write_queued_behind_a_parked_drain_fails_as_a_closed_session(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("net", ["os sockets", "memory wire"])
+async def test_a_write_after_the_close_fails_at_once_behind_a_parked_drain(
+    monkeypatch: pytest.MonkeyPatch, net: str
+) -> None:
+    """A ``_write`` that arrives after the close does not wait for the write lock."""
+    if net != "os sockets":
+        wire.install(monkeypatch, http_front)
+    monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)  # serve's reader pauses at 8 KB
+    gate = asyncio.Event()
+    daemon = _Daemon(gate=gate)  # serve reads nothing: the first write parks in its drain
+    session = await _opened(daemon)
+    drains = _waiting_drains(session.writer)
+    session.writer.write(b'{"n":0}\n' * 1_000_000)  # type: ignore[union-attr]
+    first = asyncio.ensure_future(session._write(_note(1)))
+    await async_wait_until(lambda: drains() > 0)
+    session.close()
+    late = asyncio.ensure_future(session._write(_note(2)))
+    for _ in range(3):
+        await asyncio.sleep(0)  # a yield, not a wait: a late write ends without the lock
+    assert late.done() and isinstance(late.exception(), ConnectionError)
+    assert not first.done() and drains() > 0  # the first is still parked
+    assert session.serve_timer is not None and not session.serve_timer.cancelled()
+    gate.set()
+    await asyncio.gather(first, return_exceptions=True)
+    await _settled(session)
+
+
+@pytest.mark.asyncio
 async def test_a_second_close_is_a_no_op() -> None:
     daemon = _Daemon()
     session = await _opened(daemon)
