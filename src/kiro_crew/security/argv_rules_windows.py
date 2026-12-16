@@ -243,6 +243,8 @@ _KNOWN_SWITCHES = frozenset(
     {
         *("/force", "/removedata", "/removeoem", "/full", "/passthru", "/asjob"),
         *("/compress", "/uselargefrs", "/isdax", "/disableheatgathering", "/whatif"),
+        # PowerShell's common switches.
+        *("/verbose", "/debug", "/confirm"),
         *("/q", "/y", "/r", "/t", "/c", "/l", "/x", "/all", "/quiet", "/oldest"),
     }
 )

@@ -152,6 +152,8 @@ def test_destructive_windows_call_is_refused(cmd: str, rule: str) -> None:
         f"{_VSS} resize shadowstorage /for=C: /on=C: /maxsize=UNBOUNDED",
         "Format-Volume -DriveLetter E -FileSystem NTFS -WhatIf",
         "Clear-Disk -Number 1 -RemoveData -WhatIf",
+        "Format-Volume -DriveLetter E -FileSystem NTFS -Verbose -WhatIf",
+        "Clear-Disk -Number 2 -RemoveData -Confirm -WhatIf",
         # Help forms only print usage.
         "bcdedit /? /createstore",
         f"{_VSS} delete shadows /?",

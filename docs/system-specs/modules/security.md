@@ -6952,8 +6952,8 @@ drive first. An app's own folder
 under Program Files and another drive's root are not system folders here, and a call
 asking for help (`/?`, `-?`) or a `-WhatIf` dry run is never refused by these rows. Such
 a word counts as the switch only as a whole argument after a word that takes no value
-(a non-option word, a `-Name:value` word or a known switch), so a label `"-WhatIf"` is
-the label. A `bcdedit /set` reads only its setting name and value, so a description
+(a non-option word, a `-Name:value` word or a known switch, PowerShell's `-Verbose`,
+`-Debug` and `-Confirm` included), so a label `"-WhatIf"` is the label. A `bcdedit /set` reads only its setting name and value, so a description
 that says "device" is data. A switch written with `-` (`bcdedit -set`) is the same switch, and a folder
 name must end at a separator, so `C:\WindowsTools` is not the Windows folder. These rows
 are matched on a reading of the command where a backslash before a path-name character
