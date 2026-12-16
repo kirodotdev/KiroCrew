@@ -32,11 +32,13 @@ _FACTORIES = pytest.mark.parametrize("build", [async_web_client, sync_web_client
 
 
 @pytest.fixture(autouse=True)
-def _socket_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(web_api, "_route", None)
+def _socket_mode(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor_monkeypatch.setattr(web_api, "_route", None)
     # The environment's bypass list only, whatever this host's own settings say.
-    monkeypatch.setattr(urllib.request, "proxy_bypass", urllib.request.proxy_bypass_environment)
-    monkeypatch.setattr(http_proxy, "_os_bypass", lambda: None)
+    _floor_monkeypatch.setattr(
+        urllib.request, "proxy_bypass", urllib.request.proxy_bypass_environment
+    )
+    _floor_monkeypatch.setattr(http_proxy, "_os_bypass", lambda: None)
 
 
 def _os(monkeypatch: pytest.MonkeyPatch, proxies: dict[str, str]) -> None:

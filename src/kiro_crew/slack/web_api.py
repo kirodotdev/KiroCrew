@@ -280,25 +280,21 @@ def system_proxy(url: str = WebClient.BASE_URL) -> Optional[str]:
 
     Read only when the environment sets no proxy variable besides ``NO_PROXY``,
     as Socket Mode reads it: any proxy variable leaves the choice to ``slack_sdk``,
-    and Linux has no system settings. A host on ``NO_PROXY`` or on the
-    system bypass list stays direct. The HTTPS, then HTTP, entry is used. When
+    and Linux has no system settings. The pick is
+    :func:`kiro_crew.http_proxy.resolve_proxy`'s: a host on ``NO_PROXY`` or on the
+    system bypass list stays direct, and the HTTPS, then HTTP, entry is used. When
     the settings name only a proxy ``slack_sdk`` cannot speak (SOCKS), that entry
     is still handed over, with a warning that names it: each call then fails at
     the proxy instead of connecting around it.
     """
-    env = http_proxy.proxy_environment()
-    if http_proxy.names_proxy(env):
+    if http_proxy.names_proxy(http_proxy.proxy_environment()):
         return None
-    proxies = http_proxy._system_proxies()
-    configured = next(
-        (proxies[key] for key in ("https", "http", "socks") if proxies.get(key)), None
-    )
-    if configured is None or http_proxy.is_bypassed(url, env):
-        return None
-    usable = http_proxy.usable_entry(proxies)
-    if usable is None:
-        logger.warning("Slack Web API: %s", http_proxy.ProxyUnavailable(configured))
-    return usable or configured
+    try:
+        return http_proxy.resolve_proxy(url)
+    except http_proxy.ProxyUnavailable as unusable:
+        logger.warning("Slack Web API: %s", unusable)
+        proxies = http_proxy._system_proxies()
+        return next((proxies[key] for key in ("https", "http", "socks") if proxies.get(key)), None)
 
 
 async def system_proxy_off_loop() -> str:
