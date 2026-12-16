@@ -24,6 +24,7 @@ import { __resetExternalPrefillForTests, markExternalPrefill, useExternalPrefill
 import { carryComposerDraft, type DraftCarryStores } from '../pages/chat/composerDraftCarry'
 import { i18nT } from '../i18n/t'
 import { useExternalPrefillReviewDialog } from '../pages/chat/page/externalPrefillGate'
+import { CONFIRM_DEAD_TIME_MS } from '../components/useOverLimitSendConfirm'
 
 
 vi.mock('react-virtuoso', () => ({
@@ -185,6 +186,13 @@ const enter = () => act(async () => { fireEvent.keyDown(composer(), { key: 'Ente
 const dialog = () => screen.queryByRole('dialog')
 const footerButton = (name: string) => within(screen.getByRole('dialog')).getAllByRole('button').find(b => b.textContent === name) as HTMLButtonElement
 
+/** Clicks Submit as a person would once the dialog's arm delay has passed. */
+async function submitPastArmDelay() {
+  const realNow = Date.now.bind(Date) // flake-ok: shifted by a fixed offset; only the gap past the arm time matters
+  vi.spyOn(Date, 'now').mockImplementation(() => realNow() + CONFIRM_DEAD_TIME_MS)
+  await act(async () => { fireEvent.click(footerButton('Submit')) })
+}
+
 async function openColdLink() {
   const store = await renderAt(coldUrl)
   await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
@@ -256,7 +264,7 @@ describe('ChatPage: a prompt prefilled by an external link asks before it is sen
     await openColdLink()
     await enter()
     await screen.findByRole('dialog')
-    await act(async () => { fireEvent.click(footerButton('Submit')) })
+    await submitPastArmDelay()
     await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
     expect(sendChat.mock.calls[0][0]).toBe(PROMPT)
     await waitFor(() => expect(dialog()).toBeNull())
@@ -272,7 +280,7 @@ describe('ChatPage: a prompt prefilled by an external link asks before it is sen
     fireEvent.change(composer(), { target: { value: `${PROMPT} (edited)` } })
     await enter()
     await screen.findByRole('dialog')
-    await act(async () => { fireEvent.click(footerButton('Submit')) })
+    await submitPastArmDelay()
     await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
     expect(sendChat.mock.calls[0][0]).toBe(`${PROMPT} (edited)`)
   })
@@ -422,9 +430,38 @@ describe('useExternalPrefillReviewDialog', () => {
     render(<Harness />)
     await act(async () => { fireEvent.click(screen.getByText('press steer')) })
     expect(steer).not.toHaveBeenCalled()
-    await act(async () => { fireEvent.click(footerButton('Submit')) })
+    await submitPastArmDelay()
     await waitFor(() => expect(steer).toHaveBeenCalledWith({ auto: true }))
     expect(steer).toHaveBeenCalledTimes(1)
+    expect(isExternalPrefill('slot-1')).toBe(false)
+  })
+
+  it('ignores Submit until the arm delay has passed since the dialog opened or the window regained focus', async () => {
+    markExternalPrefill('slot-1')
+    const run = vi.fn(() => true)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    function Harness() {
+      const reviewDialog = useExternalPrefillReviewDialog('slot-1')
+      const press = () => { if (passExternalPrefillReview(['slot-1'], run)) run() }
+      return <><button onClick={press}>press send</button>{reviewDialog}</>
+    }
+    render(<Harness />)
+    await act(async () => { fireEvent.click(screen.getByText('press send')) })
+    await act(async () => { fireEvent.click(footerButton('Submit')) })
+    clock.mockReturnValue(1_000 + CONFIRM_DEAD_TIME_MS - 1)
+    await act(async () => { fireEvent.click(footerButton('Submit')) })
+    expect(run).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+
+    // Coming back to the window starts the delay again.
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    clock.mockReturnValue(1_000 + 2 * CONFIRM_DEAD_TIME_MS - 2)
+    await act(async () => { fireEvent.click(footerButton('Submit')) })
+    expect(run).not.toHaveBeenCalled()
+
+    clock.mockReturnValue(1_000 + 2 * CONFIRM_DEAD_TIME_MS - 1)
+    await act(async () => { fireEvent.click(footerButton('Submit')) })
+    await waitFor(() => expect(run).toHaveBeenCalledTimes(1))
     expect(isExternalPrefill('slot-1')).toBe(false)
   })
 

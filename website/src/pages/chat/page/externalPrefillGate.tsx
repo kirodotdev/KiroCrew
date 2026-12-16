@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import Modal from '../../../components/Modal'
 import { Btn } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
+import { CONFIRM_DEAD_TIME_MS } from '../../../components/useOverLimitSendConfirm'
 import { clearExternalPrefill, runConfirmedExternalPrefill, setExternalPrefillReviewer, useExternalPrefill } from '../../../utils/externalPrefill'
 
 /**
@@ -29,14 +30,29 @@ export function useExternalPrefillReviewDialog(activeSlot: string | null): React
   const [held, setHeld] = useState<{ slot: string; run: () => unknown; text: string } | null>(null)
   const open = marked && held !== null && held.slot === activeSlot
   const heldRef = useRef(held); heldRef.current = held
+  // When the dialog opened or the window last regained focus. Submit is ignored
+  // for CONFIRM_DEAD_TIME_MS after it, so the click that opened the dialog cannot
+  // be followed by a click on Submit before anyone read the prompt.
+  const armedAt = useRef(0)
 
   useEffect(() => {
-    setExternalPrefillReviewer((slot, run, text) => setHeld({ slot, run, text }))
+    setExternalPrefillReviewer((slot, run, text) => {
+      armedAt.current = Date.now()
+      setHeld({ slot, run, text })
+    })
     return () => setExternalPrefillReviewer(null)
   }, [])
 
+  useEffect(() => {
+    if (!open) return
+    const rearm = () => { armedAt.current = Date.now() }
+    window.addEventListener('focus', rearm)
+    return () => window.removeEventListener('focus', rearm)
+  }, [open])
+
   const close = useCallback(() => setHeld(null), [])
   const submit = useCallback(async () => {
+    if (Date.now() - armedAt.current < CONFIRM_DEAD_TIME_MS) return
     const pending = heldRef.current
     setHeld(null)
     if (!pending) return
