@@ -18,7 +18,7 @@ import types
 
 import pytest
 
-from kiro_crew.computer_use import launch_windows
+from kiro_crew.computer_use import desktop_env, launch_windows
 
 pytestmark = pytest.mark.xdist_group("computer_use_launch")
 
@@ -115,12 +115,28 @@ def test_a_windows_launch_gets_the_desktop_allowlist_not_the_gateway_environment
     # system names, and never a variable the gateway holds for itself.
     for name in ("DUMMY_GATEWAY_SECRET", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN"):
         monkeypatch.setenv(name, "dummy")
+    # Off Windows the names are case-sensitive, so PATH goes first: only the mixed-case
+    # spellings Windows uses are left for the case-insensitive match to find.
+    monkeypatch.delenv("PATH", raising=False)
+    monkeypatch.delenv("PATHEXT", raising=False)
     monkeypatch.setenv("Path", "C:\\Windows\\System32")
+    monkeypatch.setenv("PathExt", ".COM;.EXE")
     monkeypatch.setenv("SYSTEMROOT", "C:\\Windows")
+    monkeypatch.setenv("ALLUSERSPROFILE", "C:\\ProgramData")
     seen = _spawn(monkeypatch, tmp_path, windows=False)
     env = {k.upper(): v for k, v in seen["env"].items()}
     assert "DUMMY_GATEWAY_SECRET" not in env
     assert "AWS_SECRET_ACCESS_KEY" not in env
     assert "GITHUB_TOKEN" not in env
     assert env["PATH"] == "C:\\Windows\\System32"
+    assert env["PATHEXT"] == ".COM;.EXE"
     assert env["SYSTEMROOT"] == "C:\\Windows"
+    assert env["ALLUSERSPROFILE"] == "C:\\ProgramData"
+
+
+def test_the_windows_only_names_stay_off_the_shared_allowlist():
+    # The Linux launch and the driver child read ALLOWED_NAMES alone, so they are
+    # unchanged by what only the Windows launch adds.
+    assert not desktop_env.WINDOWS_LAUNCH_NAMES & desktop_env.ALLOWED_NAMES
+    base = {"ALLUSERSPROFILE": "C:\\ProgramData", "COMPUTERNAME": "HOST", "DISPLAY": ":1"}
+    assert desktop_env.desktop_env(base, case_insensitive=True) == {"DISPLAY": ":1"}

@@ -74,7 +74,7 @@ import os
 import subprocess
 from ctypes import wintypes  # type aliases only; imports cleanly on every platform
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import desktop_env, windows_rights_by_open
@@ -85,6 +85,10 @@ from kiro_crew.computer_use.types import (
     LaunchIdentity,
     NoSuchLaunchTarget,
 )
+from kiro_crew.platform_compat_runtime import _NO_CWD_LOOKUP, _NO_CWD_LOOKUP_OURS
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -1217,6 +1221,23 @@ def _no_activate_startupinfo() -> Any:
     )
 
 
+def _launch_env(base: Mapping[str, str]) -> dict[str, str]:
+    """The environment a launched app gets: the desktop allowlist, never the gateway's.
+
+    It keeps ``PATH``, ``PATHEXT`` and a ``NoDefaultCurrentDirectoryInExePath`` the
+    user set (their own program lookup), the Windows system names, and drops the
+    gateway's secrets and Kiro Crew's own lookup marker.
+    """
+    env = desktop_env.desktop_env(base, case_insensitive=True)
+    for name, value in base.items():
+        if name.upper() not in desktop_env.WINDOWS_LAUNCH_NAMES:
+            continue
+        if name.upper() == _NO_CWD_LOOKUP.upper() and value == _NO_CWD_LOOKUP_OURS:
+            continue
+        env[name] = value
+    return env
+
+
 def spawn_detached(executable: str) -> None:
     """Start *executable* with NO arguments, fully detached from the gateway.
 
@@ -1247,10 +1268,7 @@ def spawn_detached(executable: str) -> None:
     subprocess.Popen(  # noqa: S603 - argv is exactly [executable], verified by resolve_target
         [executable],
         cwd=os.path.dirname(executable) or None,
-        # The desktop allowlist, never the whole gateway environment. It keeps PATH and
-        # PATHEXT (the user's own program lookup, not the setting Kiro Crew keeps for its
-        # own starts) and the Windows system names, and drops the gateway's secrets.
-        env=desktop_env.desktop_env(os.environ, case_insensitive=True),
+        env=_launch_env(os.environ),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
