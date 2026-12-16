@@ -20710,6 +20710,8 @@
       "bot_sessions_this_switch_desc": "Sitzungen, die {{name}} für seine Arbeit öffnet, erscheinen auch auf der Seite „Sitzungen“ im Ordner {{name}}.",
       "bot_sessions_this_switch_all_on": "Für alle Bots eingeschaltet unter {{place}}.",
       "goals_save_failed": "Die Änderung konnte nicht gespeichert werden. Bitte versuche es noch einmal.",
+      "goals_saved_without": "Ohne {{dropped}} gespeichert.",
+      "goals_dropped_invisible": "ein unsichtbares Zeichen ({{code}})",
       "goals_page_gone": "Das wurde an anderer Stelle entfernt und kann nicht gespeichert werden. Kopiere deinen Text, wenn du ihn behalten möchtest.",
       "goals_page_gone_draft": "Dein ungespeicherter Text",
       "goals_page_gone_discard": "Verwerfen und zurück",

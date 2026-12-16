@@ -21196,6 +21196,8 @@
       "bot_sessions_this_switch_desc": "Les sessions que {{name}} ouvre pour son travail s’affichent aussi sur la page « Sessions », dans un dossier {{name}}.",
       "bot_sessions_this_switch_all_on": "Activé pour tous les bots dans {{place}}.",
       "goals_save_failed": "Impossible d'enregistrer ce changement. Réessaie.",
+      "goals_saved_without": "Enregistré sans {{dropped}}.",
+      "goals_dropped_invisible": "un caractère invisible ({{code}})",
       "goals_page_gone": "Cet élément a été supprimé ailleurs et ne peut pas être enregistré. Copie ton texte si tu veux le garder.",
       "goals_page_gone_draft": "Ton texte non enregistré",
       "goals_page_gone_discard": "Abandonner et revenir",

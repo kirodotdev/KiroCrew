@@ -20710,6 +20710,8 @@
       "bot_sessions_this_switch_desc": "{{name}} अपने काम के लिए जो सत्र खोलता है, वे भी “सत्र” पेज पर {{name}} फ़ोल्डर में दिखते हैं।",
       "bot_sessions_this_switch_all_on": "{{place}} में सभी bot के लिए चालू है।",
       "goals_save_failed": "यह बदलाव सहेजा नहीं जा सका। फिर से कोशिश करो।",
+      "goals_saved_without": "{{dropped}} के बिना सहेजा गया।",
+      "goals_dropped_invisible": "अदृश्य अक्षर ({{code}})",
       "goals_page_gone": "यह कहीं और हटा दिया गया है, इसलिए इसे सहेजा नहीं जा सकता। अगर तुम इसे रखना चाहते हो, तो अपना टेक्स्ट कॉपी कर लो।",
       "goals_page_gone_draft": "तुम्हारा बिना सहेजा टेक्स्ट",
       "goals_page_gone_discard": "छोड़ो और वापस जाओ",

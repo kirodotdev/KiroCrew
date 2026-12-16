@@ -20224,6 +20224,8 @@
       "bot_sessions_this_switch_desc": "{{name}} が作業のために開いたセッションも、「セッション」ページの {{name}} フォルダーに表示されます。",
       "bot_sessions_this_switch_all_on": "{{place}} ですべての bot に対してオンになっています。",
       "goals_save_failed": "変更を保存できませんでした。もう一度お試しください。",
+      "goals_saved_without": "{{dropped}}を除いて保存しました。",
+      "goals_dropped_invisible": "見えない文字（{{code}}）",
       "goals_page_gone": "この項目は別の場所で削除されたため、保存できません。残したい場合はテキストをコピーしてください。",
       "goals_page_gone_draft": "保存されていないテキスト",
       "goals_page_gone_discard": "破棄して戻る",

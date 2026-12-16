@@ -447,6 +447,10 @@ check-ins and Heartbeat are on its Schedules tab ([Proactive](#proactive)).
   characters, and the tool's answer names each control character, joiner or
   bidi control taken out of it. A goal that cannot be measured has none. You can edit or remove
   any of them; a removal can be undone right after, readings included.
+
+A goal or milestone saved on the tab names each control character, joiner or
+bidi control the save took out, by its code point, and the answer to the Bot's
+`set_goal` or `set_key_results` card names the ones its card's text left out.
 - **Reports.** The newest weekly reports and monthly reviews, each linking its
   artifact. With none yet, a link to **Schedules** shows where to turn them on;
   the Check-ins card there links back here.

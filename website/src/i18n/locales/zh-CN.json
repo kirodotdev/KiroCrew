@@ -20224,6 +20224,8 @@
       "bot_sessions_this_switch_desc": "{{name}} 为工作打开的会话也会显示在“会话”页面，放在 {{name}} 文件夹中。",
       "bot_sessions_this_switch_all_on": "已在 {{place}} 中为所有 bot 打开。",
       "goals_save_failed": "无法保存这项更改，请重试。",
+      "goals_saved_without": "已保存，但移除了{{dropped}}。",
+      "goals_dropped_invisible": "不可见字符（{{code}}）",
       "goals_page_gone": "这一项已在别处删除，无法保存。需要的话，请先复制你的文字。",
       "goals_page_gone_draft": "你未保存的文字",
       "goals_page_gone_discard": "放弃并返回",

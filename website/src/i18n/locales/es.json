@@ -21196,6 +21196,8 @@
       "bot_sessions_this_switch_desc": "Las sesiones que {{name}} abre para su trabajo también aparecen en la página Sesiones, en una carpeta {{name}}.",
       "bot_sessions_this_switch_all_on": "Activado para todos los bots en {{place}}.",
       "goals_save_failed": "No se pudo guardar el cambio. Inténtalo de nuevo.",
+      "goals_saved_without": "Se guardó sin {{dropped}}.",
+      "goals_dropped_invisible": "un carácter invisible ({{code}})",
       "goals_page_gone": "Esto se eliminó en otro lugar, así que no se puede guardar. Copia tu texto si quieres conservarlo.",
       "goals_page_gone_draft": "Tu texto sin guardar",
       "goals_page_gone_discard": "Descartar y volver",

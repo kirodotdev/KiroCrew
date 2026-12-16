@@ -20224,6 +20224,8 @@
       "bot_sessions_this_switch_desc": "{{name}}이(가) 작업하려고 연 세션도 '세션' 페이지의 {{name}} 폴더에 표시됩니다.",
       "bot_sessions_this_switch_all_on": "{{place}}에서 모든 bot에 켜져 있습니다.",
       "goals_save_failed": "변경 사항을 저장하지 못했습니다. 다시 시도해 주세요.",
+      "goals_saved_without": "{{dropped}} 없이 저장했습니다.",
+      "goals_dropped_invisible": "보이지 않는 문자({{code}})",
       "goals_page_gone": "이 항목은 다른 곳에서 삭제되어 저장할 수 없습니다. 보관하려면 텍스트를 복사하세요.",
       "goals_page_gone_draft": "저장되지 않은 텍스트",
       "goals_page_gone_discard": "버리고 돌아가기",

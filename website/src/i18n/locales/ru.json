@@ -21682,6 +21682,8 @@
       "bot_sessions_this_switch_desc": "Сессии, которые {{name}} открывает для работы, тоже видны на странице «Сессии», в папке {{name}}.",
       "bot_sessions_this_switch_all_on": "Включено для всех bot в разделе {{place}}.",
       "goals_save_failed": "Не удалось сохранить изменение. Попробуй ещё раз.",
+      "goals_saved_without": "Сохранено без {{dropped}}.",
+      "goals_dropped_invisible": "невидимого символа ({{code}})",
       "goals_page_gone": "Это удалено в другом месте, поэтому сохранить не получится. Скопируй свой текст, если хочешь его сохранить.",
       "goals_page_gone_draft": "Твой несохранённый текст",
       "goals_page_gone_discard": "Отменить и вернуться",

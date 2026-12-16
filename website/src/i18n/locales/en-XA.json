@@ -14065,6 +14065,8 @@
       "profile_starters_reason_credential": "[Ĺøøķş ĺìķè à þàşşẁøŕð øŕ ķèý: {{line}} ·····················]",
       "profile_starters_reason_dropped_characters": "[Ŕèɱøṽèð {{dropped}}: {{line}} ···············]",
       "profile_starters_dropped_invisible": "[àñ ìñṽìşìƀĺè çĥàŕàçţèŕ ({{code}}) ··················]",
+      "goals_saved_without": "[Şàṽèð ẁìţĥøùţ {{dropped}}. ··············]",
+      "goals_dropped_invisible": "[àñ ìñṽìşìƀĺè çĥàŕàçţèŕ ({{code}}) ··················]",
       "toggle_roster": "[Ţøğğĺè ƀøţş ··········]",
       "fresh_start": "[Ƒŕèşĥ şţàŕţ ··········]",
       "fresh_start_failed": "[Ƒŕèşĥ şţàŕţ ðìðñ'ţ ƒìñìşĥ. Ţĥè çøñṽèŕşàţìøñ ẁàş ķèþţ. ···················]",
