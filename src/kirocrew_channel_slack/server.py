@@ -85,6 +85,8 @@ TITLE_MAX = 200
 INSTRUCTIONS = (
     "Slack. A conversation is a Slack channel or DM id, as the message you got names it. "
     "Threads exist: reply_in_thread with a top-level message id opens a thread under it. "
+    "Reply in the thread a message came from. A thread is about one topic: post news "
+    "about another topic in that topic's own thread or the channel, not where you were asked. "
     "Reactions, edits of your own messages, history and threads exist{search}. "
     "{session}"
     "A person's attached file shows as a (file) line with its id; download_file saves it "
