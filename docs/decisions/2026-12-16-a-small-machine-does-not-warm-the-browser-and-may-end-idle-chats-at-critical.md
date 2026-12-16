@@ -1,6 +1,6 @@
 # A small machine does not warm the headless browser at gateway start and may end idle chats at critical
 
-Decided by: Ray Xu (maintainer, @buluoray), owner of the small-machine work
+Decided by: buluoray (maintainer), owner of the small-machine work
 Date: 2026-12-16
 
 ## Decision
