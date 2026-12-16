@@ -1272,8 +1272,13 @@ async def test_discarding_an_expired_conversation_clears_its_sid_and_keeps_repla
 # ── every decision logs one line ───────────────────────────────────────────
 
 
-def _cap_lines(caplog) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("Context cap:")]
+def _cap_lines(caplog, slot_key: str) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == chat_runner.logger.name
+        and r.getMessage().startswith(f"Context cap: slot {slot_key}:")
+    ]
 
 
 def _raise(*_a, **_kw):
@@ -1308,6 +1313,7 @@ async def test_every_decision_logs_one_line(tmp_path, caplog, cap_clock, arrange
     sessions = _Sessions(_Provider(412_000) if live else None)
     sessions._sessions[KEY].last_used = cap_clock.monotonic() - idle
     state, slot = _conductor(tmp_path, sessions)
+    slot.key = f"cap-decision-log-{arrange}"
     stored = {"no_stored_reading": None, "expired_under": 160_000}.get(arrange, 375_000)
     _stored(state, slot, stored, cap_clock)
     cfg: Any = _cfg()
@@ -1332,7 +1338,7 @@ async def test_every_decision_logs_one_line(tmp_path, caplog, cap_clock, arrange
     )
 
     assert got == result
-    lines = _cap_lines(caplog)
+    lines = _cap_lines(caplog, slot.key)
     assert len(lines) == 1, lines
-    assert lines[0].startswith("Context cap: slot member-kirocrew-conductor")
+    assert lines[0].startswith(f"Context cap: slot {slot.key}:")
     assert detail in lines[0]
