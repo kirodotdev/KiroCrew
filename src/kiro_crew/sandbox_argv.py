@@ -1038,8 +1038,9 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     session_endpoints = (
         _session_service_endpoints(uid, os.environ) if namespace and not keep_session else ((), ())
     )
-    # Call-time import, as for ``dataclasses`` below.
+    # Call-time imports, as for ``dataclasses`` below.
     from kiro_crew.config.paths import data_home_display
+    from kiro_crew.sandbox_tmux import _tmux_socket_dir
 
     config_file = data_home_display("config.json") if namespace else ""
     host = sandbox_plan.PlanHost(
@@ -1111,6 +1112,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         session_services_kept=keep_session,
         # The launcher's refusals already name the default home's file.
         config_file_display="" if config_file == "~/.kiro/crew/config.json" else config_file,
+        tmux_tmpdir=_tmux_socket_dir(uid) if namespace else "",
     )
     # Call-time import, so the facade's census of this module's names is unchanged.
     import dataclasses
@@ -1734,6 +1736,11 @@ def sandbox_exec_argv(
     # position so the scrub cannot drop it — an in-sandbox wrap_argv
     # passthrough compares it against the requested tier to detect downgrades.
     level_assign = f"{_IN_SANDBOX_LEVEL_VAR}={sandbox_level}"
+    # tmux as in the namespace launcher's ``scrub_env``: no inherited server, and the per-uid
+    # socket directory. Not in the ``env -u`` set above, which the kiro-cli delegation shares.
+    from kiro_crew.sandbox_tmux import _tmux_socket_dir
+
+    tmux_dir = "" if (uid := platform_compat.effective_uid()) is None else _tmux_socket_dir(uid)
     # SECURITY: BOTH wrappers this function prepends are pinned here, at the layer
     # that prepends them, so no spawn site has to remember to re-pin (the caller's
     # ``env`` may carry a config-declared PATH, and CPython resolves a slash-less
@@ -1754,8 +1761,10 @@ def sandbox_exec_argv(
         [
             outer_env,
             *unset_args,
+            *("-u", "TMUX", "-u", "TMUX_PANE"),
             marker,
             level_assign,
+            *([f"TMUX_TMPDIR={tmux_dir}"] if tmux_dir else []),
             sandbox_exec,
             "-f",
             path,

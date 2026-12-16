@@ -847,8 +847,8 @@ async def _flush_loop(self: DashboardState) -> None:
 
 def flush_slot_now(
     self: DashboardState, slot: _ChatSlot, takeover_basis: TakeoverBasis | None = None
-) -> None:
-    _persistence_for(self).flush_slot_now(self, slot, takeover_basis=takeover_basis)
+) -> bool:
+    return _persistence_for(self).flush_slot_now(self, slot, takeover_basis=takeover_basis)
 
 
 def _flush_dirty_slots(self: DashboardState) -> None:

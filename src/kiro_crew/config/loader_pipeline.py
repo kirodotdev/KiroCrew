@@ -153,6 +153,7 @@ from kiro_crew.config.sections import (
     _safe_float,
     _safe_int,
     _validate_activation,
+    build_channel_servers_config,
     coerce_effort,
 )
 from kiro_crew.config.superseded_defaults import (
@@ -1080,6 +1081,7 @@ def build_config(
     session_environments_data = _coerced_section(data, "session_environments", _degraded)
     messaging_data = _coerced_section(data, "messaging", _degraded)
     telemetry_data = _coerced_section(data, "telemetry", _degraded)
+    channel_servers_data = _coerced_section(data, "channel_servers", _degraded)
     watchdog_data = _coerced_section(data, "watchdog", _degraded)
     work_ledger_data = _coerced_section(data, "work_ledger", _degraded)
     power_data = _coerced_section(data, "power", _degraded)
@@ -1357,6 +1359,7 @@ def build_config(
         power=_build_power_config(power_data),
         resource_limits=ResourceLimitsConfig.from_raw(resource_limits_data),
         telemetry=_build_telemetry_config(telemetry_data),
+        channel_servers=build_channel_servers_config(channel_servers_data),
         memory=_build_memory_config(memory_data),
         knowledge=_build_knowledge_config(knowledge_data),
         telegram=_build_telegram_config(telegram_data),

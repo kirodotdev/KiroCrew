@@ -388,6 +388,12 @@ async def _stop_services_and_sessions(
         self.heartbeat_svc.stop()
         await self.heartbeat_svc.wait_closed()
 
+    # Channel MCP servers run in their own process groups: stop them here, or a
+    # server would keep reading its chat app after the gateway is gone.
+    from kiro_crew.channel_host.boot import stop_channel_host
+
+    await stop_channel_host(self)
+
     # Stop the pooled MCP gateway broker + its backends. gatewayd is
     # spawned with start_new_session (and no PR_SET_PDEATHSIG), so on a
     # clean Kiro Crew exit it and its pooled MCP subprocesses would

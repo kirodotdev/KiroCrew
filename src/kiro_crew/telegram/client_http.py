@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 import aiohttp
 
+from kiro_crew.http_proxy import env_or_system_proxy, proxy_for_url
 from kiro_crew.messaging.outbound_files import OutboundFile, upload_filename
 from kiro_crew.metrics.provider import get_recorder
 
@@ -179,11 +180,14 @@ def _proxy_for(self: TelegramClient, url: str) -> str | None:
     A loopback destination must never traverse a remote forward proxy: the
     request URL carries the bot token, so routing a ``http://127.0.0.1``
     call through ``HTTPS_PROXY`` would leak the token off-box in plaintext.
-    For every non-loopback host the configured proxy is used unchanged.
+    Every other host is checked as the other channel clients check theirs
+    (:func:`kiro_crew.http_proxy.proxy_for_url`): a ``NO_PROXY`` host is reached
+    directly, and a proxy the client cannot use (SOCKS) raises the
+    credential-redacted ``ProxyUnavailable`` instead of connecting around it.
     """
     if _url_is_loopback(url):
         return None
-    return self._proxy
+    return proxy_for_url(self._proxy, url)
 
 
 async def _call_raw(self: TelegramClient, method: str, params: dict, timeout: int = 15) -> Any:
@@ -454,9 +458,5 @@ async def _api_request(
 
 
 def _resolve_proxy() -> str | None:
-    """Resolve outbound proxy from environment."""
-    for var in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
-        val = os.environ.get(var)
-        if val:
-            return val
-    return None
+    """The outbound proxy: a proxy variable, else the OS settings (a blocking read)."""
+    return env_or_system_proxy()

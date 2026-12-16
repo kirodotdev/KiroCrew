@@ -1,7 +1,10 @@
 """The one place the Crew builds a Slack Web API client.
 
 In socket mode (``slack.transport: socket``, the default) a client is
-``slack_sdk``'s own, on the token it is given, exactly as before.
+``slack_sdk``'s own, on the token it is given. ``slack_sdk`` reads the proxy
+variables itself and nothing else, so when the environment names no proxy the
+client is handed the Windows or macOS system proxy (:func:`system_proxy`), the
+route Socket Mode takes (:mod:`kiro_crew.slack.socket_mode_proxy`).
 
 In relay mode (``slack.transport: relay``) the Crew holds no Slack token. Every
 client is pointed at the Kiro relay's answer door, ``https://slack.<suffix>/api/``,
@@ -24,10 +27,14 @@ relay. Its rules, mirrored here so a refusal is clean and local:
 - No ``team_id`` is sent: the relay's install is one workspace and refuses a call
   that names another (an Enterprise Grid ``team_id`` is not resolved in relay mode).
 - A ``429`` is waited out as its ``Retry-After`` says, then tried again.
+- No system proxy is added: like the relay connection itself
+  (``relay_client.connection.env_proxy_for``), a relay call takes its proxy from
+  the proxy variables only.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
@@ -42,6 +49,8 @@ from slack_sdk.http_retry.builtin_async_handlers import (
 from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 from slack_sdk.web import SlackResponse, WebClient
 from slack_sdk.web.async_client import AsyncSlackResponse, AsyncWebClient
+
+from kiro_crew import http_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -266,6 +275,55 @@ class _RelayWebClient(WebClient):
         )
 
 
+def system_proxy(url: str = WebClient.BASE_URL) -> Optional[str]:
+    """The system proxy to hand a ``slack_sdk`` web client that calls *url*, or ``None``.
+
+    Read only when the environment sets no proxy variable besides ``NO_PROXY``,
+    as Socket Mode reads it: any proxy variable leaves the choice to ``slack_sdk``,
+    and Linux has no system settings. The pick is
+    :func:`kiro_crew.http_proxy.resolve_proxy`'s: a host on ``NO_PROXY`` or on the
+    system bypass list stays direct, and the HTTPS, then HTTP, entry is used. When
+    the settings name only a proxy ``slack_sdk`` cannot speak (SOCKS), that entry
+    is still handed over, with a warning that names it: each call then fails at
+    the proxy instead of connecting around it.
+    """
+    if http_proxy.names_proxy(http_proxy.proxy_environment()):
+        return None
+    try:
+        return http_proxy.resolve_proxy(url)
+    except http_proxy.ProxyUnavailable as unusable:
+        logger.warning("Slack Web API: %s", unusable)
+        proxies = http_proxy._system_proxies()
+        return next((proxies[key] for key in ("https", "http", "socks") if proxies.get(key)), None)
+
+
+async def system_proxy_off_loop() -> str:
+    """:func:`system_proxy` for a caller on the event loop, ``""`` for none.
+
+    Reading the system settings blocks, so it runs in a worker thread. The caller
+    hands the answer to a factory as ``proxy``, where ``""`` says the choice is
+    made and nothing is read again. Relay mode reads no system proxy.
+    """
+    if _route is not None:
+        return ""
+    proxy: Optional[str] = await asyncio.to_thread(system_proxy)
+    return proxy or ""
+
+
+def proxy_kwargs(**kwargs: Any) -> dict[str, Any]:
+    """*kwargs* for a ``slack_sdk`` web client, plus ``proxy`` when one applies.
+
+    ``proxy`` absent or ``None`` reads :func:`system_proxy` here, which blocks: a
+    caller on the event loop passes :func:`system_proxy_off_loop`'s answer
+    instead. An empty answer leaves ``proxy`` out, so such a client gets the
+    arguments it would get with no system proxy at all.
+    """
+    proxy = kwargs.pop("proxy", None)
+    if proxy is None:
+        proxy = system_proxy(kwargs.get("base_url") or WebClient.BASE_URL)
+    return {**kwargs, "proxy": proxy} if proxy else kwargs
+
+
 def async_web_client(token: str, **kwargs: Any) -> AsyncWebClient:
     """A Slack Web API client: on *token* in socket mode, on the relay in relay mode."""
     route = _route
@@ -273,7 +331,7 @@ def async_web_client(token: str, **kwargs: Any) -> AsyncWebClient:
         # Looked up at call time, so a test that replaces the SDK class reaches it.
         from slack_sdk.web.async_client import AsyncWebClient as SdkAsyncWebClient
 
-        return SdkAsyncWebClient(token=token, **kwargs)
+        return SdkAsyncWebClient(token=token, **proxy_kwargs(**kwargs))
     handlers = list(kwargs.pop("retry_handlers", None) or async_default_handlers())
     handlers.append(AsyncRateLimitErrorRetryHandler(max_retry_count=_RATE_LIMIT_RETRIES))
     return _RelayAsyncWebClient(route, retry_handlers=handlers, **kwargs)
@@ -286,7 +344,7 @@ def sync_web_client(token: str, **kwargs: Any) -> WebClient:
         # Looked up at call time, so a test that replaces the SDK module reaches it.
         from slack_sdk.web import WebClient as SdkWebClient
 
-        return SdkWebClient(token=token, **kwargs)
+        return SdkWebClient(token=token, **proxy_kwargs(**kwargs))
     handlers = list(kwargs.pop("retry_handlers", None) or default_retry_handlers())
     handlers.append(RateLimitErrorRetryHandler(max_retry_count=_RATE_LIMIT_RETRIES))
     return _RelayWebClient(route, retry_handlers=handlers, **kwargs)
