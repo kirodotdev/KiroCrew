@@ -455,6 +455,8 @@ function createWindowLifecycle(options) {
       // preference. The bridge is the only owner that can identify it.
       transientFullScreen:
         mainWindow?._mcHtmlFullScreen?.raisedWindow() === true,
+      // The fallback restore frame while maximized (window-state.js explains).
+      saved: store.get("windowState"),
     });
     if (state) store.set("windowState", state);
   }
@@ -488,6 +490,8 @@ function createWindowLifecycle(options) {
     }
 
     mainWindow = new BaseWindow(opts);
+    // Maximized has no constructor option; the bounds above stay its restore frame.
+    if (state.maximized) mainWindow.maximize();
     if (IS_WINDOWS && typeof mainWindow.setMenuBarVisibility === "function") {
       mainWindow.setMenuBarVisibility(false);
     }
