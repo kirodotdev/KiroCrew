@@ -599,6 +599,28 @@ async def test_a_max_size_artifact_fits_beside_the_in_flight_budget() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_relayed_pane_is_refused_a_document_its_relay_cannot_serve() -> None:
+    """The hub's doc relay 502s a body past SCAN_MAX_BYTES; the mint says too_large."""
+    from kiro_crew.dashboard.instance_pane_body_redaction import SCAN_MAX_BYTES
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+
+    req = _mint_req({"html": "x" * (SCAN_MAX_BYTES + 1)})
+    req.headers = {PANE_RELAY_MARKER: "1"}
+    resp = await sd.api_stash_sandbox_doc(req)
+    assert resp.status == 413
+    assert json.loads(resp.body)["code"] == "too_large"
+    assert not sd._stash
+
+    # At the relay's limit it still mints, and a direct request is not held to it.
+    at_limit = _mint_req({"html": "x" * SCAN_MAX_BYTES})
+    at_limit.headers = {PANE_RELAY_MARKER: "1"}
+    assert (await sd.api_stash_sandbox_doc(at_limit)).status == 200
+    direct = _mint_req({"html": "x" * (SCAN_MAX_BYTES + 1)})
+    direct.headers = {}
+    assert (await sd.api_stash_sandbox_doc(direct)).status == 200
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("payload", [{}, {"html": ""}, {"html": 5}, []])
 async def test_a_request_without_usable_html_is_refused(payload: object) -> None:
     resp = await sd.api_stash_sandbox_doc(_mint_req(payload))

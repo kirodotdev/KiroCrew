@@ -49,6 +49,8 @@ from typing import NamedTuple
 from aiohttp import web
 
 from kiro_crew.constants import ARTIFACT_MAX_CONTENT_BYTES
+from kiro_crew.dashboard.instance_pane_body_redaction import SCAN_MAX_BYTES
+from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
 from kiro_crew.dashboard.origin import frame_ancestors_value
 from kiro_crew.sel import sel
 
@@ -257,6 +259,12 @@ async def api_stash_sandbox_doc(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "document is not encodable", "code": "bad_encoding"}, status=400
         )
+    # A frame in a relayed pane fetches the document through the hub's doc relay,
+    # which reads a text body whole to scan it and answers one past
+    # SCAN_MAX_BYTES with a bare 502 inside the frame. Refuse it here instead, so
+    # the viewer gets the too-large notice and its Download.
+    if relayed_by_pane(request) and len(raw) > SCAN_MAX_BYTES:
+        return web.json_response({"error": "document too large", "code": "too_large"}, status=413)
 
     # An MCP App keeps what its frame grants (see McpAppPolicy). A malformed
     # policy refuses the mint rather than being trimmed, so the caller learns its
