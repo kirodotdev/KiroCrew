@@ -25,6 +25,7 @@ from terminal_handler_helpers import (  # noqa: F401 -- the autouse fixture regi
     _make_session,
 )
 
+from kiro_crew import supervised_tree
 from kiro_crew.dashboard.handlers import terminal
 from kiro_crew.testing.wait import await_until
 
@@ -570,7 +571,7 @@ class TestApiTerminalWs:
         spawn.assert_awaited_once()
         assert "preexec_fn" not in spawn.call_args.kwargs
         args = spawn.call_args.args
-        assert args[0] == sys.executable
+        assert args[0] == supervised_tree.supervisor_interpreter()
         assert "--ctty-fd=0" in args, "fd 0 is the PTY the child must claim"
         # start_new_session is the setsid the claim depends on, and it is applied
         # by _posixsubprocess in C rather than by Python in a fork child.

@@ -70,7 +70,13 @@ its persisted `timeout_secs` supplies a per-wake deadline.
 `sandbox._rlimit_spec()` renders them as the `RLIMIT_NAME:value` policy string that
 `_spawn_exec_shim.py` applies **after `exec`**, in the single-threaded child.
 `sandbox.create_subprocess_limited()` is the accessor every agent-influenced ASYNC spawn
-uses: it prepends the shim via `spawn_shim_argv()` and passes `preexec_fn=None`.
+uses: it prepends the shim via `spawn_shim_argv()` and passes `preexec_fn=None`. The
+shim's interpreter is `supervised_tree.supervisor_interpreter()`: on Linux
+`/proc/self/exe`, the program the gateway runs, never a virtual environment's
+`bin/python` or a standard library its `pyvenv.cfg` names, both writable to the
+sandbox; `sys.executable` where there is no `/proc`
+([security](../system-specs/modules/security.md), "On Linux the interpreters a
+sandboxed spawn starts outside the sandbox").
 
 Seven profiles:
 

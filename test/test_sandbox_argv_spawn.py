@@ -27,6 +27,7 @@ from test_sandbox_launcher_program import RecordingLibc, payload
 import kiro_crew.sandbox as sandbox_mod
 from kiro_crew import sandbox_launcher
 from kiro_crew import sandbox_launcher_program as launcher_program
+from kiro_crew import supervised_tree
 from kiro_crew.sandbox import (
     _build_launcher_script,
     _resolve_agent_executable,
@@ -456,7 +457,7 @@ class TestNamespaceArgv:
     @patch("kiro_crew.sandbox._resolve_agent_executable", return_value="/usr/local/bin/kiro-cli")
     def test_wraps_with_python_launcher(self, mock_resolve):
         result = namespace_argv(["kiro-cli", "acp"], "strict")
-        assert result[0] == sys.executable
+        assert result[0] == supervised_tree.running_interpreter_path()
         assert result[1] == "-I"
         assert result[2] == "-S"
         assert result[3].endswith(".py")

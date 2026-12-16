@@ -1774,7 +1774,9 @@ line, and that setup reinstalls the refused file (`token_mint.with_proxy_output`
 For any other
 missing program, a refused plugin or `aws` is named when it is what hid that
 program: the program sits in the refused tool's dir (such as
-`/opt/homebrew/bin`) and that dir is not on the child's `PATH`. The diagnosis
+`/opt/homebrew/bin`) and that dir is not on the child's `PATH`. A refused `aws`
+is named, for an ownership refusal, with every file and folder the check refuses
+on the way to it (`cloud.ssm.refused_components_sentence`). The diagnosis
 ladder's `ssh_unreachable` reason adds the same text for a host whose
 `ProxyCommand` runs the plugin.
 
@@ -1928,7 +1930,7 @@ prints at once. Doctor and these verbs name the one AWS CLI install guide
 
 | Method and path | Purpose |
 |---|---|
-| `GET /api/cloud/preflight?profile=&region=` | AWS reachability + the prerequisite checklist (the doctor checks as JSON). An installed plugin whose folder the gateway's children do not get on their `PATH` keeps `session_manager_plugin: true` and adds `session_manager_plugin_left_off_path`, `_folder` and `_reason` (each `""` otherwise), and `session_manager_plugin_left_off_code`, `"strict_policy"` when the strict check (`KIROCREW_PROVIDER_BIN_STRICT`) left the folder off, else `""`. |
+| `GET /api/cloud/preflight?profile=&region=` | AWS reachability + the prerequisite checklist (the doctor checks as JSON). An installed plugin whose folder the gateway's children do not get on their `PATH` keeps `session_manager_plugin: true` and adds `session_manager_plugin_left_off_path`, `_folder` and `_reason` (each `""` otherwise), and `session_manager_plugin_left_off_code`, `"strict_policy"` when the strict check (`KIROCREW_PROVIDER_BIN_STRICT`) left the folder off, else `""`. A refused plugin or `aws` CLI carries `session_manager_plugin_refused_components` or `aws_cli_refused_components`: for an ownership refusal, every file and folder the check refuses on the way, as `{path, reason}` (`ssm.refused_components_to_name`; `[]` otherwise), which the Add Crew row shows one per line under its sentence. |
 | `GET /api/cloud/identity` | The launching machine's own Kiro sign-in (from `kiro-cli whoami`), so the launch form can preselect a sign-in target. A suggestion only: never a credential and never the launch's authority. |
 | `GET /api/cloud/instance-types?profile=&region=` | The EC2 instance types the Region offers for a Crew host, `{region, instance_types: [{instance_type, vcpu, memory_gib, arch, zones}]}` (`cloud/instance_types.py`, cached five minutes). Backs the launch form's Custom instance type; the form says offered is not in stock. |
 | `GET /api/cloud/iam-policy` | The minimum IAM policy document to paste into the user's account. |

@@ -363,7 +363,7 @@ def aws_cli_refusal() -> Optional[PluginRefusal]:
     puts the same refused file back. ``remedy_command`` is always "": the ownership
     command is known to clear a refusal only inside AWS's plugin install tree.
     """
-    return _tool_refusal("aws", lambda _candidate, _reason: "")
+    return _tool_refusal("aws", lambda _candidate, _reason: "", list_components=True)
 
 
 def _tool_refusal(
@@ -446,11 +446,14 @@ def refused_components_to_name(refusal: PluginRefusal) -> tuple[tuple[str, str],
 
 def _refused_list(refusal: PluginRefusal) -> str:
     """One sentence naming every refused component with its path, or ""."""
-    components = refused_components_to_name(refusal)
-    if not components:
-        return ""
-    named = "; ".join(f"{path}: {reason}" for path, reason in components)
-    return f" The ownership check refuses each of these: {named}."
+    named = "; ".join(f"{path}: {reason}" for path, reason in refused_components_to_name(refusal))
+    return f" The ownership check refuses each of these: {named}." if named else ""
+
+
+def refused_components_sentence(candidate: str, reason: str) -> str:
+    """:func:`_refused_list` for a refusal known only by *candidate* and *reason*."""
+    components = _refused_components(candidate, reason)
+    return _refused_list(PluginRefusal(candidate, reason, "", refused_components=components))
 
 
 #: The provenance check's POSIX refusals, each matched against its whole wording

@@ -7583,7 +7583,9 @@ card (`website/src/pages/overview/MemoryFailuresCard.tsx`) lists them under ever
 memory mode, vector or not. "Draft lesson" opens an editable draft built from the
 finding's name. A row whose log entries named no tool kind (`unknown`, no MCP tool or
 rule) reads "Unnamed tool" with the `source` most of its rows carry under it, since a
-non-MCP row's `operation` is its command line and is never read. Only "Save lesson" writes, through `POST /api/lessons` with category
+non-MCP row's `operation` is its command line and is never read. The dashboard file viewer's
+read route (`/api/file-read`) and its path-chip lookup (`/api/file-kinds`) log their refusals and
+failures with the tool kind `file_viewer`, so they show under that name. Only "Save lesson" writes, through `POST /api/lessons` with category
 `tool`, so the write takes the same validation, injection scan and dedup as a typed
 lesson, and a refusal keeps the draft with its reason. There is no MCP tool or CLI for
 the findings: the sandbox withholds the security log from foreign-harness children, and
@@ -9084,6 +9086,29 @@ skill picker, the `$` picker and the command palette leave `kiro-org` and
 `kiro-cloud` rows out (`isListOnlySkill` in `website/src/lib/skillsPayload.ts`). When a
 `skills.extra_paths` entry names the replica, the usable Kiro Crew row for the same
 file is the one kept (`_row_rank`), with the cloud key as an alias. Pinned by `test/test_kiro_cloud_skills.py` and `test/test_kas_skill_scope.py`.
+
+**Kiro cloud steering (`replica_steering_roots`, `handlers/steering_cloud.py`).** KAS
+also loads `<layer>/steering/**/*.md` from the replica, as global steering beside
+`~/.kiro/steering` (kiro-agent `node-steering-document-source.ts`,
+`globalSteeringDirs`). Crew reads those trees under the same guards as the skills
+(the sync lock, an unreadable `state.json`, the organization layer only while
+`state.json` lists it), shared through `_replica_trees`, for one thing: `GET
+/api/steering` appends them to the Steering tab's list as sources `kiro-org` and
+`kiro-cloud` (labels Organization and Your account), with name, description and
+declared mode, `editable: false` and `readable: false`, at most `STEERING_MAX_FILES`
+of them under a bound of their own, so a full local listing never hides them.
+When that bound or a walk budget cuts the list short, `GET /api/steering` returns
+`cloud_truncated: true` and the tab says the list is incomplete. No route serves a body (the key resolves for nothing). The write routes accept only the
+`user` and `workspace` sources: `POST` with either cloud source answers 400
+`invalid_source`, and `PUT` / `DELETE` on either key answer 404 `steering_not_found`,
+the same as an unknown key. The rows are added after
+`list_steering_blocking`, so the per-chat steering list and its switch
+(`chat_steering.py`) never see them and Crew's own steering load never carries their
+text. KAS follows links inside the tree; Crew lists only regular files with one
+name, so it skips every link and every hardlinked file, lists nothing under a layer
+or steering folder that is itself a link, and reads each head through the guarded
+reader that judges the inode it opened. Pinned by `test/test_kiro_cloud_steering.py` and
+`test/test_chat_steering_off.py`.
 
 **KAS-refused skills (`kas_skill_scope.refused_skill_copies`).** KAS drops, without a word, a SKILL.md that kiro-cli loads: no front matter, no `name` or `description`, front matter its YAML parser rejects (an unquoted `: ` in a value), and, in its default trees only, a name outside `[a-z0-9-]` (1-64, no edge or double hyphen) or a description over 1024 UTF-16 units (in kiro-agent: `validateSkillMd` and `readSkill`). kiro-cli falls back to the path and "No description available". For each in-scope skill (the scope above, or every default-tree skill when there is no rule) that no path KAS reads loads, Crew writes a copy to `<data home>/kas-skills/<sha256 of the path and the copy name, 16 hex>/SKILL.md` (0600 in a 0700 dir, rewritten at every session start) and appends it to the agent's `resources` as `skill://`. The copy's front matter carries a sanitized name not used by any skill KAS loads (`-2`, `-3` on a clash) and a description: the original's, else the body's first line, else "No description available", cut to 1024. The body is the original's after one line naming the original path, so relative paths still resolve. The name and description are written double-quoted, so a value like `1e3` stays a string. A skill whose own name, folder or path a `deny` or `ask` rule of the spec's `permissions` matches under `skill` gets no copy, since the copy's new name would slip that rule. The copy names join the rule's `exclude`. The original is read through `hooks.safe_read_prefix`, which asks `kas_prompt_paths.is_unsafe_prompt_path` about the descriptor's kernel path after the open, so a SKILL.md linked into `/proc` or `~/.config/gh` gets no copy even when the link is swapped mid-read; a file over 1 MiB, unreadable, or not writable gets no copy, and a failure here costs the copies, never the session. One KAS session start reads each skill file once for its own agent and every sub-agent target (`build_reuse.one_build`; `_kept_skill_read`, `_kept_files`), and writes a copy it needs twice under the same name and text once. What each read decided (`_skill_facts`: the size, whether KAS loads the skill, and its name when KAS accepts it, the only kind a copy's name can clash with) is kept across starts under the file's device, inode, size and modification and change times as they were just before that read, so a new chat over an unchanged tree reads only the skills it copies, each through the fence afresh; a refusal is not kept, nor is a file changed in the two seconds before that read.
 

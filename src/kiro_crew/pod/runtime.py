@@ -126,6 +126,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
     )
     from kiro_crew.pod.runtime_lifecycle import (  # noqa: F401
         DRAIN_TIMEOUT_SECS,
+        HOME_IN_USE_MARKER,
         RECLAIMED_MARKER,
         cgroup_procs_file,
         drain_cgroup,
@@ -1814,6 +1815,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
     ),
     "kiro_crew.pod.runtime_lifecycle": (
         "DRAIN_TIMEOUT_SECS",
+        "HOME_IN_USE_MARKER",
         "RECLAIMED_MARKER",
         "_CGROUP_ROOT",
         "_install_pod_dropin",

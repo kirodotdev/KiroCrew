@@ -68,6 +68,7 @@ from ._shared import (
     body_not_object_error,
     string_field_error,
 )
+from .steering_cloud import list_cloud_steering_blocking
 
 logger = logging.getLogger(__name__)
 
@@ -1240,6 +1241,12 @@ async def api_steering(request: web.Request) -> web.Response:
     # A tree walk + per-file stat/head-read over two roots is browser-triggerable
     # blocking FS work: keep it off the event loop (same pool as /api/skills).
     result = await _offload(list_steering_blocking, project_dir)
+    # Kiro cloud's documents, list-only. Added here and not in the scan above: that
+    # scan also feeds the per-chat steering list, whose rows a chat can switch off.
+    # Under a bound of their own, so a full local listing never hides them.
+    cloud_files, truncated = await _offload(list_cloud_steering_blocking, STEERING_MAX_FILES)
+    result["cloud_truncated"] = truncated
+    result["files"] += cloud_files
     # Why there is no project, not just that there isn't one: the tab disables
     # workspace scope either way, but "no project set" and "your open chats are
     # on different projects" are different problems, and a UI told only ``None``
