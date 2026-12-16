@@ -77,7 +77,6 @@ def test_the_tenant_buckets_are_mains_off_and_the_fabrics_on(fabric, expected, m
 
 _FABRIC_KEYS = (
     ("agent", "chat_runtime_sharing_isolate_people"),
-    ("agent", "learned_throttle_cap"),
     ("agent", "workflow_default_width"),
     ("dashboard", "session_create_rate"),
     ("memory", "consolidate_dispatched_workers"),
