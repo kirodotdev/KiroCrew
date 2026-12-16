@@ -33,6 +33,8 @@
             "_kiro/memory/getImportPrompt",
             "_kiro/memory/getSyncStatus",
             "_kiro/memory/sync",
+            "_kiro/codeReview/list",
+            "_kiro/codeReview/get",
             "_kiro/codeIntelligence",
             "_kiro/environment/start_ssh_session",
             "_kiro/environment/get_network_configuration",
@@ -82,19 +84,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "~/.kiro/logs/20261215T215808042-289041/kiro.log",
+                "filePath": "~/.kiro/logs/20261216T071331948-2127520/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "~/.kiro/logs/20261215T215808042-289041/mcp.log",
+                "filePath": "~/.kiro/logs/20261216T071331948-2127520/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "~/.kiro/logs/20261215T215808042-289041/powers.log",
+                "filePath": "~/.kiro/logs/20261216T071331948-2127520/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "~/.kiro/logs/20261215T215808042-289041"
+            "logDir": "~/.kiro/logs/20261216T071331948-2127520"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
@@ -221,8 +223,7 @@
                     "origin": "bundled"
                   }
                 },
-                "source": "bundled",
-                "welcomeMessage": "Transform any idea into fully working code. What do you want to build today?"
+                "source": "bundled"
               }
             },
             "description": "Plan-only mode that helps break ideas down into an implementation plan without making any changes",
@@ -304,6 +305,57 @@
         "description": "Let other sessions message this session, and let it message them",
         "id": "sessionToolsMessaging",
         "name": "Session messaging",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "currentValue": "off",
+        "description": "Let this session list, search and read your other sessions",
+        "id": "sessionToolsAwareness",
+        "name": "Session awareness",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "currentValue": "off",
+        "description": "Let this session create cloud sessions and message them",
+        "id": "sessionToolsCloud",
+        "name": "Cloud sessions",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "currentValue": "off",
+        "description": "Let this session create sessions on this machine and message them",
+        "id": "sessionToolsLocal",
+        "name": "Local sessions",
         "options": [
           {
             "name": "On",

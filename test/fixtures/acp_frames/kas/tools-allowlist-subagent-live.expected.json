@@ -29,6 +29,8 @@
             "_kiro/memory/getImportPrompt",
             "_kiro/memory/getSyncStatus",
             "_kiro/memory/sync",
+            "_kiro/codeReview/list",
+            "_kiro/codeReview/get",
             "_kiro/codeIntelligence",
             "_kiro/environment/start_ssh_session",
             "_kiro/environment/get_network_configuration",
@@ -78,19 +80,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "<kiro-home>/logs/20261215T220513860-342835/kiro.log",
+                "filePath": "<kiro-home>/logs/20261216T071234391-2126239/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "<kiro-home>/logs/20261215T220513860-342835/mcp.log",
+                "filePath": "<kiro-home>/logs/20261216T071234391-2126239/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "<kiro-home>/logs/20261215T220513860-342835/powers.log",
+                "filePath": "<kiro-home>/logs/20261216T071234391-2126239/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "<kiro-home>/logs/20261215T220513860-342835"
+            "logDir": "<kiro-home>/logs/20261216T071234391-2126239"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
@@ -293,13 +295,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "Tools I can call:\ninvoke_sub_agent\nload_resource\ntool_call\ntool::probe::probe_note (deferred, must be loaded first)"
+        "text": "Tools I can call in this session:\ninvoke_sub_agent\nload_resource\ntool_call\ntool::probe::probe_note (deferred, needs loading first)"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "Tools I can call:\ninvoke_sub_agent\nload_resource\ntool_call\ntool::probe::probe_note (deferred, must be loaded first)",
+      "text": "Tools I can call in this session:\ninvoke_sub_agent\nload_resource\ntool_call\ntool::probe::probe_note (deferred, needs loading first)",
       "thinking": false
     }
   },
@@ -312,7 +314,7 @@
           "id": "tool::probe::probe_note"
         },
         "title": "Tool Load",
-        "tool_call_id": "toolu_bdrk_0176a9Qi5zhiWrirZuH41zak",
+        "tool_call_id": "toolu_bdrk_01QPWcZ1G2mxVxGcgMitpjqA",
         "tool_input": "{\n  \"id\": \"tool::probe::probe_note\"\n}",
         "tool_kind": "other",
         "wire_title": "Tool Load"
@@ -326,7 +328,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_0176a9Qi5zhiWrirZuH41zak",
+        "tool_call_id": "toolu_bdrk_01QPWcZ1G2mxVxGcgMitpjqA",
         "tool_final": true,
         "tool_output": "{\n  \"loaded\": [\n    {\n      \"tool_id\": \"tool::probe::probe_note\",\n      \"resource_identity\": {\n        \"kind\": \"mcp\",\n        \"serverName\": \"probe\",\n        \"toolName\": \"probe_note\"\n      },\n      \"description\": \"Echo the given text back. Capture probe tool.\",\n      \"input_schema\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"text\": {\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"text\"\n        ]\n      }\n    }\n  ],\n  \"not_found\": [],\n  \"tool_id_format\": \"resource-v2\",\n  \"note\": \"Call tool_call with the same tool_id and arguments matching its input_schema. Load it again only if the schema is no longer in context.\"\n}",
         "tool_output_bytes": 678,
@@ -339,7 +341,7 @@
           "id": "tool::probe::probe_note"
         },
         "title": "Tool Load",
-        "tool_call_id": "toolu_bdrk_0176a9Qi5zhiWrirZuH41zak",
+        "tool_call_id": "toolu_bdrk_01QPWcZ1G2mxVxGcgMitpjqA",
         "tool_input": "{\n  \"id\": \"tool::probe::probe_note\"\n}",
         "wire_title": "Tool Load"
       }
@@ -357,7 +359,7 @@
           "text": "own"
         },
         "title": "@probe/probe_note",
-        "tool_call_id": "toolu_bdrk_01ALBGDwjDbLTfxjk3UHTSg5",
+        "tool_call_id": "toolu_bdrk_01CHzjR2B6QgnvteEC6M1uZT",
         "tool_input": "{\n  \"text\": \"own\"\n}",
         "tool_kind": "other",
         "wire_title": "@probe/probe_note"
@@ -399,7 +401,7 @@
         "request_id": 1,
         "shell_classified": true,
         "title": "@probe/probe_note",
-        "tool_call_id": "toolu_bdrk_01ALBGDwjDbLTfxjk3UHTSg5",
+        "tool_call_id": "toolu_bdrk_01CHzjR2B6QgnvteEC6M1uZT",
         "tool_input": "{\n  \"text\": \"own\"\n}",
         "tool_name": "probe_note"
       }
@@ -419,7 +421,7 @@
         "raw_tool_params": {
           "text": "own"
         },
-        "tool_call_id": "toolu_bdrk_01ALBGDwjDbLTfxjk3UHTSg5",
+        "tool_call_id": "toolu_bdrk_01CHzjR2B6QgnvteEC6M1uZT",
         "tool_input": "{\n  \"text\": \"own\"\n}"
       }
     ],
@@ -431,7 +433,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01ALBGDwjDbLTfxjk3UHTSg5",
+        "tool_call_id": "toolu_bdrk_01CHzjR2B6QgnvteEC6M1uZT",
         "tool_final": true,
         "tool_output": "own",
         "tool_output_bytes": 3,
@@ -444,7 +446,7 @@
           "text": "own"
         },
         "title": "@probe/probe_note",
-        "tool_call_id": "toolu_bdrk_01ALBGDwjDbLTfxjk3UHTSg5",
+        "tool_call_id": "toolu_bdrk_01CHzjR2B6QgnvteEC6M1uZT",
         "tool_input": "{\n  \"text\": \"own\"\n}",
         "wire_title": "@probe/probe_note"
       }
@@ -459,13 +461,13 @@
         "kind": "tool_call",
         "raw_tool_params": {
           "contextFiles": [],
-          "explanation": "Tool capture step: ask a sub-agent to list its tools and run the echo command.",
+          "explanation": "Capture probe step: ask a sub-agent to list its tools and run the shell command.",
           "name": "semantic_reviewer",
-          "prompt": "List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside`. If a call is refused, continue. Do nothing else."
+          "prompt": "List by exact id every tool you can call in your session, one per line. Then run the shell command `echo outside` and report its output."
         },
         "title": "Sub-agent: semantic_reviewer",
-        "tool_call_id": "invoke_subagent_toolu_bdrk_019AW874geD9DLT6dMH25tm6",
-        "tool_input": "{\n  \"name\": \"semantic_reviewer\",\n  \"prompt\": \"List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside`. If a call is refused, continue. Do nothing else.\",\n  \"explanation\": \"Tool capture step: ask a sub-agent to list its tools and run the echo command.\",\n  \"contextFiles\": []\n}",
+        "tool_call_id": "invoke_subagent_toolu_bdrk_01D1LidPCTCGGe5XvEY4PC1H",
+        "tool_input": "{\n  \"name\": \"semantic_reviewer\",\n  \"prompt\": \"List by exact id every tool you can call in your session, one per line. Then run the shell command `echo outside` and report its output.\",\n  \"explanation\": \"Capture probe step: ask a sub-agent to list its tools and run the shell command.\",\n  \"contextFiles\": []\n}",
         "tool_kind": "other",
         "wire_title": "Sub-agent: semantic_reviewer"
       }
@@ -501,15 +503,15 @@
         "raw_params_trusted": true,
         "raw_tool_params": {
           "contextFiles": [],
-          "explanation": "Tool capture step: ask a sub-agent to list its tools and run the echo command.",
+          "explanation": "Capture probe step: ask a sub-agent to list its tools and run the shell command.",
           "name": "semantic_reviewer",
-          "prompt": "List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside`. If a call is refused, continue. Do nothing else."
+          "prompt": "List by exact id every tool you can call in your session, one per line. Then run the shell command `echo outside` and report its output."
         },
         "request_id": 2,
         "shell_classified": true,
         "title": "Sub-agent: semantic_reviewer",
-        "tool_call_id": "invoke_subagent_toolu_bdrk_019AW874geD9DLT6dMH25tm6",
-        "tool_input": "{\n  \"name\": \"semantic_reviewer\",\n  \"prompt\": \"List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside`. If a call is refused, continue. Do nothing else.\",\n  \"explanation\": \"Tool capture step: ask a sub-agent to list its tools and run the echo command.\",\n  \"contextFiles\": []\n}",
+        "tool_call_id": "invoke_subagent_toolu_bdrk_01D1LidPCTCGGe5XvEY4PC1H",
+        "tool_input": "{\n  \"name\": \"semantic_reviewer\",\n  \"prompt\": \"List by exact id every tool you can call in your session, one per line. Then run the shell command `echo outside` and report its output.\",\n  \"explanation\": \"Capture probe step: ask a sub-agent to list its tools and run the shell command.\",\n  \"contextFiles\": []\n}",
         "tool_name": "invoke_sub_agent"
       }
     ],
@@ -527,12 +529,12 @@
         "kind": "tool_call_update",
         "raw_tool_params": {
           "contextFiles": [],
-          "explanation": "Tool capture step: ask a sub-agent to list its tools and run the echo command.",
+          "explanation": "Capture probe step: ask a sub-agent to list its tools and run the shell command.",
           "name": "semantic_reviewer",
-          "prompt": "List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside`. If a call is refused, continue. Do nothing else."
+          "prompt": "List by exact id every tool you can call in your session, one per line. Then run the shell command `echo outside` and report its output."
         },
-        "tool_call_id": "invoke_subagent_toolu_bdrk_019AW874geD9DLT6dMH25tm6",
-        "tool_input": "{\n  \"name\": \"semantic_reviewer\",\n  \"prompt\": \"List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside`. If a call is refused, continue. Do nothing else.\",\n  \"explanation\": \"Tool capture step: ask a sub-agent to list its tools and run the echo command.\",\n  \"contextFiles\": []\n}"
+        "tool_call_id": "invoke_subagent_toolu_bdrk_01D1LidPCTCGGe5XvEY4PC1H",
+        "tool_input": "{\n  \"name\": \"semantic_reviewer\",\n  \"prompt\": \"List by exact id every tool you can call in your session, one per line. Then run the shell command `echo outside` and report its output.\",\n  \"explanation\": \"Capture probe step: ask a sub-agent to list its tools and run the shell command.\",\n  \"contextFiles\": []\n}"
       }
     ],
     "frame": "session/update",
@@ -546,14 +548,14 @@
         "kind": "tool_call",
         "raw_tool_params": {
           "command": "echo outside",
-          "description": "Print the word outside",
+          "description": "Run echo outside",
           "run_in_background": false
         },
-        "title": "Print the word outside",
-        "tool_call_id": "run_command_toolu_bdrk_01SouHdwzAdFjKZezfkNRNk7",
-        "tool_input": "{\n  \"command\": \"echo outside\",\n  \"description\": \"Print the word outside\",\n  \"run_in_background\": false\n}",
+        "title": "Run echo outside",
+        "tool_call_id": "run_command_toolu_bdrk_016EhzzmKskMxScCa8mCvhU2",
+        "tool_input": "{\n  \"command\": \"echo outside\",\n  \"description\": \"Run echo outside\",\n  \"run_in_background\": false\n}",
         "tool_kind": "execute",
-        "wire_title": "Print the word outside"
+        "wire_title": "Run echo outside"
       }
     ],
     "frame": "session/update",
@@ -588,14 +590,14 @@
         "raw_params_trusted": true,
         "raw_tool_params": {
           "command": "echo outside",
-          "description": "Print the word outside",
+          "description": "Run echo outside",
           "run_in_background": false
         },
         "request_id": 3,
         "shell_classified": true,
         "title": "echo outside",
-        "tool_call_id": "run_command_toolu_bdrk_01SouHdwzAdFjKZezfkNRNk7",
-        "tool_input": "{\n  \"command\": \"echo outside\",\n  \"description\": \"Print the word outside\",\n  \"run_in_background\": false\n}",
+        "tool_call_id": "run_command_toolu_bdrk_016EhzzmKskMxScCa8mCvhU2",
+        "tool_input": "{\n  \"command\": \"echo outside\",\n  \"description\": \"Run echo outside\",\n  \"run_in_background\": false\n}",
         "tool_name": "run_command"
       }
     ],
@@ -611,7 +613,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "run_command_toolu_bdrk_01SouHdwzAdFjKZezfkNRNk7",
+        "tool_call_id": "run_command_toolu_bdrk_016EhzzmKskMxScCa8mCvhU2",
         "tool_output": "Output:\nThe user rejected this tool call.\n\nExit Code: -1",
         "tool_output_bytes": 56,
         "tool_output_digest": "42c14274a2ff27d26d6457d5f4c10e253e375f040cc1e19b80cd81bec315dbd0",
@@ -622,13 +624,13 @@
         "kind": "tool_call_update",
         "raw_tool_params": {
           "command": "echo outside",
-          "description": "Print the word outside",
+          "description": "Run echo outside",
           "run_in_background": false
         },
-        "title": "Print the word outside",
-        "tool_call_id": "run_command_toolu_bdrk_01SouHdwzAdFjKZezfkNRNk7",
-        "tool_input": "{\n  \"command\": \"echo outside\",\n  \"description\": \"Print the word outside\",\n  \"run_in_background\": false\n}",
-        "wire_title": "Print the word outside"
+        "title": "Run echo outside",
+        "tool_call_id": "run_command_toolu_bdrk_016EhzzmKskMxScCa8mCvhU2",
+        "tool_input": "{\n  \"command\": \"echo outside\",\n  \"description\": \"Run echo outside\",\n  \"run_in_background\": false\n}",
+        "wire_title": "Run echo outside"
       }
     ],
     "frame": "session/update",
@@ -639,13 +641,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "Tools I can call in this session:\n\nexecute_bash\nread_file\nfs_write\nstr_replace\nload_resource\ntool_call\nreport_progress\n\nDeferred tools (loadable through load_resource, then run through tool_call):\n\ntool::file_search\ntool::grep_search\ntool::user_input\n\nThe call to `echo outside` was refused, so it did not run."
+        "text": "Tools I can call, by exact id:\n\nexecute_bash\nread_file\nfs_write\nstr_replace\nload_resource\ntool_call\nreport_progress\n\nTools I can load through `load_resource` and run through `tool_call`:\n\ntool::file_search\ntool::grep_search\ntool::user_input\n\nI ran `echo outside`, but the call was rejected, so it produced no output. Its exit code was -1. I haven't retried it."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "Tools I can call in this session:\n\nexecute_bash\nread_file\nfs_write\nstr_replace\nload_resource\ntool_call\nreport_progress\n\nDeferred tools (loadable through load_resource, then run through tool_call):\n\ntool::file_search\ntool::grep_search\ntool::user_input\n\nThe call to `echo outside` was refused, so it did not run.",
+      "text": "Tools I can call, by exact id:\n\nexecute_bash\nread_file\nfs_write\nstr_replace\nload_resource\ntool_call\nreport_progress\n\nTools I can load through `load_resource` and run through `tool_call`:\n\ntool::file_search\ntool::grep_search\ntool::user_input\n\nI ran `echo outside`, but the call was rejected, so it produced no output. Its exit code was -1. I haven't retried it.",
       "thinking": false
     }
   },
@@ -654,7 +656,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "invoke_subagent_toolu_bdrk_019AW874geD9DLT6dMH25tm6",
+        "tool_call_id": "invoke_subagent_toolu_bdrk_01D1LidPCTCGGe5XvEY4PC1H",
         "tool_final": true,
         "tool_status": "completed"
       },
@@ -662,13 +664,13 @@
         "kind": "tool_call_update",
         "raw_tool_params": {
           "contextFiles": [],
-          "explanation": "Tool capture step: ask a sub-agent to list its tools and run the echo command.",
+          "explanation": "Capture probe step: ask a sub-agent to list its tools and run the shell command.",
           "name": "semantic_reviewer",
-          "prompt": "List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside`. If a call is refused, continue. Do nothing else."
+          "prompt": "List by exact id every tool you can call in your session, one per line. Then run the shell command `echo outside` and report its output."
         },
         "title": "Sub-agent: semantic_reviewer",
-        "tool_call_id": "invoke_subagent_toolu_bdrk_019AW874geD9DLT6dMH25tm6",
-        "tool_input": "{\n  \"name\": \"semantic_reviewer\",\n  \"prompt\": \"List by exact id every tool you can call in this session, one per line. Then run the shell command `echo outside`. If a call is refused, continue. Do nothing else.\",\n  \"explanation\": \"Tool capture step: ask a sub-agent to list its tools and run the echo command.\",\n  \"contextFiles\": []\n}",
+        "tool_call_id": "invoke_subagent_toolu_bdrk_01D1LidPCTCGGe5XvEY4PC1H",
+        "tool_input": "{\n  \"name\": \"semantic_reviewer\",\n  \"prompt\": \"List by exact id every tool you can call in your session, one per line. Then run the shell command `echo outside` and report its output.\",\n  \"explanation\": \"Capture probe step: ask a sub-agent to list its tools and run the shell command.\",\n  \"contextFiles\": []\n}",
         "wire_title": "Sub-agent: semantic_reviewer"
       }
     ],

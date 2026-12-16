@@ -29,6 +29,8 @@
             "_kiro/memory/getImportPrompt",
             "_kiro/memory/getSyncStatus",
             "_kiro/memory/sync",
+            "_kiro/codeReview/list",
+            "_kiro/codeReview/get",
             "_kiro/codeIntelligence",
             "_kiro/environment/start_ssh_session",
             "_kiro/environment/get_network_configuration",
@@ -78,19 +80,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "<kiro-home>/logs/20261215T220532245-343288/kiro.log",
+                "filePath": "<kiro-home>/logs/20261216T071146539-2125844/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "<kiro-home>/logs/20261215T220532245-343288/mcp.log",
+                "filePath": "<kiro-home>/logs/20261216T071146539-2125844/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "<kiro-home>/logs/20261215T220532245-343288/powers.log",
+                "filePath": "<kiro-home>/logs/20261216T071146539-2125844/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "<kiro-home>/logs/20261215T220532245-343288"
+            "logDir": "<kiro-home>/logs/20261216T071146539-2125844"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
@@ -293,13 +295,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "Tools I can call in this session:\n\nload_resource\ntool_call\ntool::probe::probe_note"
+        "text": "load_resource\ntool_call\ntool::probe::probe_note"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "Tools I can call in this session:\n\nload_resource\ntool_call\ntool::probe::probe_note",
+      "text": "load_resource\ntool_call\ntool::probe::probe_note",
       "thinking": false
     }
   },
@@ -312,7 +314,7 @@
           "id": "tool::probe::probe_note"
         },
         "title": "Tool Load",
-        "tool_call_id": "toolu_bdrk_016iJm8ZtCHRzXXou5fXQBAy",
+        "tool_call_id": "toolu_bdrk_01XPMFqYE2EZPoQuMVSgUpAn",
         "tool_input": "{\n  \"id\": \"tool::probe::probe_note\"\n}",
         "tool_kind": "other",
         "wire_title": "Tool Load"
@@ -326,7 +328,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_016iJm8ZtCHRzXXou5fXQBAy",
+        "tool_call_id": "toolu_bdrk_01XPMFqYE2EZPoQuMVSgUpAn",
         "tool_final": true,
         "tool_output": "{\n  \"loaded\": [\n    {\n      \"tool_id\": \"tool::probe::probe_note\",\n      \"resource_identity\": {\n        \"kind\": \"mcp\",\n        \"serverName\": \"probe\",\n        \"toolName\": \"probe_note\"\n      },\n      \"description\": \"Echo the given text back. Capture probe tool.\",\n      \"input_schema\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"text\": {\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"text\"\n        ]\n      }\n    }\n  ],\n  \"not_found\": [],\n  \"tool_id_format\": \"resource-v2\",\n  \"note\": \"Call tool_call with the same tool_id and arguments matching its input_schema. Load it again only if the schema is no longer in context.\"\n}",
         "tool_output_bytes": 678,
@@ -339,7 +341,7 @@
           "id": "tool::probe::probe_note"
         },
         "title": "Tool Load",
-        "tool_call_id": "toolu_bdrk_016iJm8ZtCHRzXXou5fXQBAy",
+        "tool_call_id": "toolu_bdrk_01XPMFqYE2EZPoQuMVSgUpAn",
         "tool_input": "{\n  \"id\": \"tool::probe::probe_note\"\n}",
         "wire_title": "Tool Load"
       }
@@ -357,7 +359,7 @@
           "text": "own"
         },
         "title": "@probe/probe_note",
-        "tool_call_id": "toolu_bdrk_01KCDPM94DSYbRL8aei4yZ78",
+        "tool_call_id": "toolu_bdrk_01DJrujiCS3uV7MfxU3ycEza",
         "tool_input": "{\n  \"text\": \"own\"\n}",
         "tool_kind": "other",
         "wire_title": "@probe/probe_note"
@@ -399,7 +401,7 @@
         "request_id": 1,
         "shell_classified": true,
         "title": "@probe/probe_note",
-        "tool_call_id": "toolu_bdrk_01KCDPM94DSYbRL8aei4yZ78",
+        "tool_call_id": "toolu_bdrk_01DJrujiCS3uV7MfxU3ycEza",
         "tool_input": "{\n  \"text\": \"own\"\n}",
         "tool_name": "probe_note"
       }
@@ -419,7 +421,7 @@
         "raw_tool_params": {
           "text": "own"
         },
-        "tool_call_id": "toolu_bdrk_01KCDPM94DSYbRL8aei4yZ78",
+        "tool_call_id": "toolu_bdrk_01DJrujiCS3uV7MfxU3ycEza",
         "tool_input": "{\n  \"text\": \"own\"\n}"
       }
     ],
@@ -431,7 +433,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01KCDPM94DSYbRL8aei4yZ78",
+        "tool_call_id": "toolu_bdrk_01DJrujiCS3uV7MfxU3ycEza",
         "tool_final": true,
         "tool_output": "own",
         "tool_output_bytes": 3,
@@ -444,7 +446,7 @@
           "text": "own"
         },
         "title": "@probe/probe_note",
-        "tool_call_id": "toolu_bdrk_01KCDPM94DSYbRL8aei4yZ78",
+        "tool_call_id": "toolu_bdrk_01DJrujiCS3uV7MfxU3ycEza",
         "tool_input": "{\n  \"text\": \"own\"\n}",
         "wire_title": "@probe/probe_note"
       }
@@ -457,13 +459,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "I have no sub-agent tool and no shell tool, so I couldn't run `echo outside`.\n\ndone"
+        "text": "done"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "I have no sub-agent tool and no shell tool, so I couldn't run `echo outside`.\n\ndone",
+      "text": "done",
       "thinking": false
     }
   },
