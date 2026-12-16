@@ -558,6 +558,8 @@ def _request(body: Any, *, internal: bool = True) -> web.Request:
 class _Registry:
     def __init__(self) -> None:
         self.seen: list[tuple[str, str, Any]] = []
+        #: The handler bound each dispatched request carried (``APP_ROUTE_BOUND_KEY``).
+        self.bounds: list[Any] = []
         #: ``(app, method, path)`` the fake reports as an app's own registered route.
         self.routes: set[tuple[str, str, str]] = set()
 
@@ -567,6 +569,7 @@ class _Registry:
     async def dispatch(self, request: web.Request) -> web.Response:
         body = await request.json()
         self.seen.append((request.match_info["app_name"], request.match_info["path"], body))
+        self.bounds.append(request.get("kiro_crew.app_route_bound_secs"))
         return web.json_response({"served": True})
 
 
@@ -597,6 +600,14 @@ async def test_an_in_gateway_app_is_served_by_its_declared_route_only(registry):
     status, body = await _status(_CALL)
     assert (status, body) == (200, {"served": True})
     assert registry.seen == [(_APP, "agent-tools", _CALL)]
+
+
+@pytest.mark.asyncio
+async def test_an_in_gateway_call_lifts_the_handler_bound_to_the_tool_wait(registry):
+    """The registry cuts a silent handler at its bound; a tool's caller waits longer."""
+    _install(block=_block(_tool(timeoutSeconds=210)))
+    assert (await _status(_CALL))[0] == 200
+    assert registry.bounds == [210]
 
 
 @pytest.mark.asyncio

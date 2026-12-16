@@ -2069,6 +2069,18 @@ An item whose `method` is not one of those five, whose `path` is not a string of
 most 512 characters, or whose `handler` is not callable is skipped with a warning.
 The built-ins' `AppRoute` class is still accepted.
 
+A handler that has not started its response after 45 seconds is cancelled, and the
+client gets a 504 with the code `app_route_timeout`. A response whose first bytes are
+already sent, such as a stream or a long download, runs on. A route that needs longer
+before it can answer, such as a large upload, gives its item a fourth attribute,
+`timeout_secs`, a whole number of seconds from 1 to 3600. Any other value logs a
+warning and the route keeps the 45 second bound. A call to one of your
+`agentTools` waits as long as the tool's `timeoutSeconds`, so its handler gets that
+bound when it is longer. A GET handler is also cancelled when its client disconnects;
+handlers for the other methods run to their end. The `asyncio.to_thread` and
+`run_in_executor(None, ...)` calls a handler makes run on a thread pool of the app
+routes' own, so they wait only behind other apps' calls, not the gateway's.
+
 The gateway serves its own routes under some first segments of your namespace, for
 example `config`, `enable`, `update`, `token`, `frames`, `artifacts` and, from level 12,
 `kiro`. Its route answers first, so a route of yours that one of them also matches is not

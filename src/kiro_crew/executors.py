@@ -48,6 +48,10 @@ is an ``EnqueueOnlyThreadPoolExecutor``, whose ``submit`` only enqueues.  The ma
   compiles a GPU pipeline) and a caller that times out does not free the
   thread, so a wedged load may only starve other STT work, never the
   PTY-teardown workers of :func:`subprocess_executor`.
+* the ``mc-app`` pool -- the default-executor calls an installed app's route
+  handler makes (:data:`APP_ROUTE_SCOPE`, ``configure_default_executor(app_pool=True)``),
+  so an app whose handlers wait on slow reads queues its own calls, not the
+  gateway's.
 
 Long-term, this work should move into a dedicated supervised process (the
 VS Code extension-host model), so a wedge there cannot touch the dashboard
@@ -63,7 +67,7 @@ import logging
 import os
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
@@ -77,6 +81,7 @@ logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 __all__ = [
+    "APP_ROUTE_SCOPE",
     "CronQueueTimeout",
     "configure_default_executor",
     "maintenance_executor",
@@ -454,7 +459,38 @@ _crew_log_pool: ThreadPoolExecutor | None = None
 _update_pool: ThreadPoolExecutor | None = None
 
 
-def configure_default_executor() -> None:
+#: The app whose route handler is running in this context, or None. Set by
+#: ``RouteRegistry._call_handler`` around the handler. A task the handler starts and a
+#: thread ``asyncio.to_thread`` runs for it copy the context, so they carry it too.
+APP_ROUTE_SCOPE: ContextVar[str | None] = ContextVar("kiro_crew_app_route_scope", default=None)
+
+
+class _AppRoutingExecutor(EnqueueOnlyThreadPoolExecutor):
+    """The default executor, which sends calls made under :data:`APP_ROUTE_SCOPE` to its app pool.
+
+    ``asyncio.to_thread`` and ``run_in_executor(None, ...)`` call ``submit`` on the
+    loop's thread in the caller's context, so the scope read here is the caller's.
+    The app pool has the same cap as this one, so an app's handlers lose no
+    capacity they had: they only stop sharing it with the gateway's own calls. The
+    loop shuts this executor down when it closes, and that shuts the app pool down
+    with it.
+    """
+
+    def __init__(self, *, app_pool: EnqueueOnlyThreadPoolExecutor, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._app_pool = app_pool
+
+    def submit(self, fn: Callable[..., _T], /, *args: Any, **kwargs: Any) -> Any:
+        if APP_ROUTE_SCOPE.get() is not None:
+            return self._app_pool.submit(fn, *args, **kwargs)
+        return super().submit(fn, *args, **kwargs)
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        super().shutdown(wait, cancel_futures=cancel_futures)
+        self._app_pool.shutdown(wait, cancel_futures=cancel_futures)
+
+
+def configure_default_executor(*, app_pool: bool = False) -> None:
     """Name the event loop's default executor threads.
 
     Call once per event loop at startup, BEFORE any ``asyncio.to_thread`` or
@@ -467,12 +503,27 @@ def configure_default_executor() -> None:
     * Names threads ``mc-default`` so they appear labeled in profilers like
       py-spy, instead of the anonymous ``ThreadPoolExecutor-N_M``.
     * Its ``submit`` only enqueues (:class:`EnqueueOnlyThreadPoolExecutor`).
+    * With *app_pool*, the calls an app's route handler makes run on a second pool
+      of the same cap, named ``mc-app`` (:class:`_AppRoutingExecutor`). Only the
+      gateway, which serves app routes, asks for it; the pool is built here at
+      startup because building one starts threads, which the loop must not wait on.
 
     It does NOT keep the default executor free for the loop's own I/O: most
     blocking call sites still route onto it.
     """
     loop = asyncio.get_running_loop()
-    pool = EnqueueOnlyThreadPoolExecutor(max_workers=None, thread_name_prefix="mc-default")
+    pool: EnqueueOnlyThreadPoolExecutor
+    if app_pool:
+        apps = EnqueueOnlyThreadPoolExecutor(max_workers=None, thread_name_prefix="mc-app")
+        try:
+            pool = _AppRoutingExecutor(
+                app_pool=apps, max_workers=None, thread_name_prefix="mc-default"
+            )
+        except BaseException:
+            apps.shutdown(wait=False)
+            raise
+    else:
+        pool = EnqueueOnlyThreadPoolExecutor(max_workers=None, thread_name_prefix="mc-default")
     loop.set_default_executor(pool)
 
 

@@ -21,6 +21,7 @@ from aiohttp import web
 from kiro_crew.apps.context import AppContext
 from kiro_crew.apps.manifest import CORE_APP_ROUTE_SEGMENTS
 from kiro_crew.apps.module_loader import load_app_module, unload_app_modules
+from kiro_crew.executors import APP_ROUTE_SCOPE
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -33,12 +34,32 @@ class AppRoute:
     method: str  # HTTP method (uppercase): GET, POST, PUT, DELETE, PATCH
     path: str  # relative path starting with / (e.g. "/status", "/tasks/{task_id}")
     handler: Callable[[web.Request, AppContext], Awaitable[web.Response]]
+    #: Seconds the handler may run before its response starts, in place of
+    #: :data:`_APP_ROUTE_TIMEOUT_SECS`: a whole number from 1 to
+    #: :data:`_MAX_ROUTE_TIMEOUT_SECS`, for a route such as a large upload.
+    timeout_secs: int | None = None
 
 
 #: Methods a route may declare. The catch-all dispatches on these and nothing else.
 _ROUTE_METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH"})
 #: Longest route path accepted from an app (relative to its namespace).
 _MAX_ROUTE_PATH = 512
+
+#: Seconds an app's route handler may run before the first bytes of its response go
+#: out. A handler still silent then is cancelled and the client gets a 504, before a
+#: remote tunnel gives up on the request at about 100 s and leaves the handler
+#: running. A response already started (a stream, a long download) is not cut. The
+#: relay to an app's own backend process bounds a request the same way
+#: (``routes_proxy._PROXY_TIMEOUT``).
+_APP_ROUTE_TIMEOUT_SECS: float = 45.0
+#: The highest ``timeout_secs`` a route may ask for.
+_MAX_ROUTE_TIMEOUT_SECS = 3600
+#: Seconds between checks of a GET handler's connection for a client that left.
+_DISCONNECT_POLL_SECS = 1.0
+#: Request key a core route that hands its request to :meth:`RouteRegistry.dispatch`
+#: sets to the seconds its own caller waits (an agent tool's ``timeoutSeconds``). The
+#: handler's bound is then at least that long.
+APP_ROUTE_BOUND_KEY = "kiro_crew.app_route_bound_secs"
 
 
 def _route_fields(route: object) -> tuple[str, str, Callable[..., Any]] | None:
@@ -65,6 +86,34 @@ def _route_fields(route: object) -> tuple[str, str, Callable[..., Any]] | None:
     if not callable(handler):
         return None
     return method.upper(), path, handler
+
+
+def _route_timeout_secs(app_name: str, route: object) -> int | None:
+    """The ``timeout_secs`` one route item asks for, or None for the default bound.
+
+    Read structurally, as :func:`_route_fields` reads the rest, so an app's own route
+    class may carry it. Anything but a whole number from 1 to
+    :data:`_MAX_ROUTE_TIMEOUT_SECS` (a ``bool`` included) logs one warning and keeps
+    the default: the route still registers.
+    """
+    value = getattr(route, "timeout_secs", None)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        shown = type(value).__name__
+    elif 1 <= value <= _MAX_ROUTE_TIMEOUT_SECS:
+        return value
+    else:
+        shown = str(value)
+    logger.warning(
+        "App %s route: timeout_secs must be a whole number of seconds from 1 to %d, "
+        "not %s; the %g s default applies",
+        app_name,
+        _MAX_ROUTE_TIMEOUT_SECS,
+        shown,
+        _APP_ROUTE_TIMEOUT_SECS,
+    )
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +148,83 @@ def _compile_pattern(path: str) -> tuple[re.Pattern[str], list[str]]:
     return pattern, params
 
 
+class _HandlerWatch:
+    """Ends one app handler at its bound, or when its GET client has left.
+
+    Both end it the same way, by expiring the ``asyncio.timeout`` the handler runs
+    under, so the cancel and its ``uncancel`` stay the standard library's. At the
+    deadline a handler whose response has already started is left to run.
+    """
+
+    def __init__(
+        self,
+        request: web.Request,
+        bound: asyncio.Timeout,
+        limit: float,
+        *,
+        watch_client: bool,
+    ) -> None:
+        self._request = request
+        self._bound = bound
+        self._loop = asyncio.get_running_loop()
+        self.client_gone = False
+        self._fired = False
+        self._deadline: asyncio.TimerHandle | None = self._loop.call_later(limit, self._at_deadline)
+        self._poll: asyncio.TimerHandle | None = None
+        if watch_client:
+            self._poll = self._loop.call_later(_DISCONNECT_POLL_SECS, self._check_client)
+
+    def _fire(self) -> None:
+        self._fired = True
+        self.stop()
+        self._bound.reschedule(self._loop.time())
+
+    def _at_deadline(self) -> None:
+        self._deadline = None
+        if self._fired:
+            return
+        if self._request.writer.output_size > 0:
+            return  # the response has started: a stream or a long download runs on
+        self._fire()
+
+    def _check_client(self) -> None:
+        self._poll = None
+        if self._fired:
+            return
+        transport = self._request.transport
+        if transport is None or transport.is_closing():
+            self.client_gone = True
+            self._fire()
+            return
+        self._poll = self._loop.call_later(_DISCONNECT_POLL_SECS, self._check_client)
+
+    def stop(self) -> None:
+        for handle in (self._deadline, self._poll):
+            if handle is not None:
+                handle.cancel()
+        self._deadline = self._poll = None
+
+
+def _ended_by_watch(
+    app_name: str, route_name: str, limit: float, watch: _HandlerWatch
+) -> web.Response:
+    """The answer for a handler :class:`_HandlerWatch` ended."""
+    if watch.client_gone:
+        # Nobody reads this answer; aiohttp drops it on the closed connection.
+        logger.debug("App %s route %s: client left, handler cancelled", app_name, route_name)
+        return web.Response(status=499, reason="Client Closed Request")
+    logger.warning("App %s route %s timed out: no response after %g s", app_name, route_name, limit)
+    return web.json_response(
+        {
+            "error": "app route timed out",
+            "code": "app_route_timeout",
+            "app": app_name,
+            "route": route_name,
+        },
+        status=504,
+    )
+
+
 def _has_params(path: str) -> bool:
     """Check if a path contains {param} segments."""
     return bool(_PARAM_RE.search(path))
@@ -131,6 +257,7 @@ class _RegisteredRoute:
     has_params: bool
     compiled: re.Pattern[str] | None = None
     param_names: list[str] | None = None
+    timeout_secs: int | None = None  # None: _APP_ROUTE_TIMEOUT_SECS
 
 
 class RouteRegistry:
@@ -224,6 +351,7 @@ class RouteRegistry:
                 path=path,
                 handler=handler,
                 has_params=_has_params(path),
+                timeout_secs=_route_timeout_secs(app_name, route),
             )
             if rr.has_params:
                 rr.compiled, rr.param_names = _compile_pattern(path)
@@ -308,21 +436,43 @@ class RouteRegistry:
         request: web.Request,
         ctx: AppContext,
     ) -> web.Response:
-        """Run an app's route handler behind core's exception boundary.
+        """Run an app's route handler behind core's exception boundary and bounds.
 
         An app handler that raises is the app's bug, but without this boundary
         aiohttp writes a full ``Error handling request`` traceback per request and
         the dashboard gets an opaque 500. Here it becomes one WARNING naming the
         app and route and a 502 JSON body. ``HTTPException``
-        is a handler's deliberate response and ``CancelledError`` is a client
-        disconnect or shutdown: both propagate unchanged.
+        is a handler's deliberate response and ``CancelledError`` is a shutdown,
+        or a disconnect on a server that cancels handlers itself: both propagate
+        unchanged.
+
+        The handler runs under three bounds. One that has not started its response
+        within its limit (``timeout_secs``, else :data:`_APP_ROUTE_TIMEOUT_SECS`, and
+        never below :data:`APP_ROUTE_BOUND_KEY`) is cancelled, with one WARNING and
+        a 504 JSON body. A GET handler is cancelled
+        when its client disconnects, since the gateway's server does not cancel
+        handlers itself; other methods run on, as their work may change state. And
+        the default-executor calls it makes run on the ``mc-app`` pool
+        (``executors.APP_ROUTE_SCOPE``).
         """
+        route_name = f"{route.method} {route.path}"
+        limit = max(
+            route.timeout_secs or _APP_ROUTE_TIMEOUT_SECS, request.get(APP_ROUTE_BOUND_KEY) or 0
+        )
+        watch: _HandlerWatch | None = None
+        scope = APP_ROUTE_SCOPE.set(app_name)
         try:
-            return await route.handler(request, ctx)
+            async with asyncio.timeout(None) as bound:
+                watch = _HandlerWatch(request, bound, limit, watch_client=route.method == "GET")
+                try:
+                    return await route.handler(request, ctx)
+                finally:
+                    watch.stop()
         except (web.HTTPException, asyncio.CancelledError):
             raise
         except Exception as exc:
-            route_name = f"{route.method} {route.path}"
+            if isinstance(exc, TimeoutError) and watch is not None and bound.expired():
+                return _ended_by_watch(app_name, route_name, limit, watch)
             logger.warning(
                 "App %s route %s failed: %s: %s",
                 app_name,
@@ -340,6 +490,8 @@ class RouteRegistry:
                 },
                 status=502,
             )
+        finally:
+            APP_ROUTE_SCOPE.reset(scope)
 
     async def dispatch(self, request: web.Request) -> web.Response:
         """Catch-all handler that dispatches to registered app routes.

@@ -163,6 +163,7 @@ async def api_app_agent_tool_call(request: web.Request) -> web.StreamResponse:
         )
     _audit("granted", resource)
     from kiro_crew.apps.hooks_integration import get_route_registry
+    from kiro_crew.apps.route_registry import APP_ROUTE_BOUND_KEY
 
     registry = get_route_registry()
     in_gateway = registry is not None and registry.serves(tool.app, "POST", tool.route)
@@ -180,4 +181,6 @@ async def api_app_agent_tool_call(request: web.Request) -> web.StreamResponse:
     # can answer, never a core route under /api/apps/<app>/.
     request.match_info["app_name"] = tool.app
     request.match_info["path"] = tool.route
+    # The tool's caller waits its declared timeoutSeconds, so its handler may too.
+    request[APP_ROUTE_BOUND_KEY] = tool.decl.timeout_seconds
     return await registry.dispatch(request)

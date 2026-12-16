@@ -9660,6 +9660,31 @@ WARNING naming the app, the route and the core route. It does not mark the app d
 a mark from route registration counts as a wiring failure and would tear down an app
 whose other routes work.
 
+**Route handler bounds.** `RouteRegistry._call_handler` runs each handler inside
+`asyncio.timeout(None)`, and a `_HandlerWatch` expires that timeout in two cases. At
+the route's limit, when `request.writer.output_size` is still 0, the handler is
+cancelled and answered 504 `{"error": "app route timed out", "code":
+"app_route_timeout", "app", "route"}` with one WARNING. A response with bytes already
+out (a stream, a long download) is left to run. The limit is
+`_APP_ROUTE_TIMEOUT_SECS` (45 s), or the item's own `timeout_secs` (read
+structurally by `_route_timeout_secs`: an `int` from 1 to `_MAX_ROUTE_TIMEOUT_SECS`,
+3600; anything else, a `bool` included, logs one warning and keeps the default), and
+never below `request[APP_ROUTE_BOUND_KEY]`. The agent tool call route sets that key to
+the tool's `timeoutSeconds`, because its caller waits that long. For a GET, the watch
+also checks `request.transport` every `_DISCONNECT_POLL_SECS` (1 s) and cancels the
+handler once the transport is gone or closing, because the gateway's server runs
+with aiohttp's `handler_cancellation` off. That answer (499) is never read. Other
+methods run on after a disconnect, since their work may change state. A `TimeoutError`
+the handler raises itself, with the bound not expired, stays the 502 path. The same
+function sets `executors.APP_ROUTE_SCOPE` to the app's name around the handler. The
+gateway's default executor (`configure_default_executor(app_pool=True)`,
+`_AppRoutingExecutor`) sends every `submit` made under that scope to its `mc-app`
+pool, which has the default pool's cap (`min(32, cpu_count + 4)`). So
+`asyncio.to_thread` and `run_in_executor(None, ...)` calls from app handlers, and from
+tasks they start, queue behind each other and never behind the gateway's own calls.
+The loop's shutdown of the default executor shuts the app pool down too. Other
+processes that call `configure_default_executor()` keep one pool.
+
 **Owner gate.** `AppContext.require_owner(request, operation)` is
 `require_owner_dashboard_request` with the audit operation `<ctx.name>.<operation>`.
 It returns `None` for the owner and the host's own refusal (403 `owner_only`, or the
@@ -9737,7 +9762,8 @@ Writers: `apps/app_sdk_level.py`, `apps/route_registry.py`, `apps/context.py`,
 `website/public/vendor/kirocrew-app-sdk.mjs`, `website/public/vendor/kirocrew-ui.mjs`,
 `website/src/pages/chat/useChatPageSessionController.ts`,
 `website/src/pages/chat/page/launchIntake.ts`, `website/src/appNav.ts`,
-`website/src/components/appstore/appManifest.ts`.
+`website/src/components/appstore/appManifest.ts`, `executors.py`,
+`dashboard/handlers/app_agent_tools.py`, `slack/gateway_runtime/process_entry.py`.
 
 ## 32a. App Kit seam level 2: agent turns and untrusted text
 

@@ -315,8 +315,9 @@ async def run_gateway(
     # asyncio.to_thread and run_in_executor(None, ...) route onto the loop's
     # default executor, which Python names threads anonymously.  This names
     # them ``mc-default`` so profilers like py-spy can attribute blocking work
-    # to this gateway.  Must run BEFORE any to_thread offload.
-    configure_default_executor()
+    # to this gateway.  Must run BEFORE any to_thread offload.  The gateway serves
+    # app routes, so it also gives their calls a pool of their own (``mc-app``).
+    configure_default_executor(app_pool=True)
 
     # ── Inherited agent scratch temp ──
     # Started from inside an agent session, the gateway inherits that session's
