@@ -4490,13 +4490,12 @@ initialization drain.
 `KasHarness.session_mcp_servers` marks each of Crew's own stdio elements
 `_meta.kiro.type: "registry"` (`mark_control_plane_pointers`) only when
 `marks_pointers` says the pointer would reach this gateway, and returns the array
-unchanged otherwise. All three must hold: the engine is at or above
+unchanged otherwise. Both must hold: the engine is at or above
 `POINTER_MIN_ENGINE_VERSION` (0.66.117; read from
 `KasHarness.bundle_engine_version`, else `relay_engine_version`; a version gate
 because no engine announces `mcpRegistryPointers`, though both 0.66.117 and 0.66.145
-read the mark); this gateway holds the loopback listener (`set_listening`, so a port
-another process holds is never handed the calls); and the route is not the kiro-cli
-relay on Windows, where the engine below kiro-cli is not looked for. The listener is
+read the mark); and this gateway holds the loopback listener (`set_listening`, so a port
+another process holds is never handed the calls). The listener is
 bound only where `agent.mcp_registry_mode` is declared, or the security policy's
 `mcp_registry_mode` declares it ([governance](governance.md)), so a host that does not
 declare it sends what it sent before the mark existed. Read from the pinned engine
@@ -4578,8 +4577,16 @@ the one `node` process at or below the started pid, found by a walk that stops a
 every `node` process and kept for as long as that process lives. That passes Crew's
 Linux sandbox launcher, kiro-cli on the relay and a host's kiro-cli shims, and never
 names a process the engine started. Where the walk finds none or several, or the host
-lists neither another process's children nor its executable (Windows, a kernel
-without the per-task `children` files), the started pid stands and only it is served.
+lists neither another process's children nor its executable (a kernel without the
+per-task `children` files), the started pid stands and only it is served. Windows
+reads a tree whose every edge is proven (`_windows_process_descendant_identities`: two
+Toolhelp snapshots that agree on every edge and start id, each child created after
+its parent, so a process naming a parent pid it never had is not in it), and each
+executable from the kernel's image path through a handle that holds the process the
+walk proved (`windows_process_image_path`). The started pid stands there as well when
+any image or snapshot cannot be read, or when a process whose place is unproven could
+sit beside the engine; one proven to be below the engine is not read, as on the other
+hosts.
 The site attests every request by its TCP peer through
 `platform_compat.get_tcp_peer_pid` and serves it only when that pid is one of those
 engines (an exact match) and hosts exactly one recorded session (`resolve`). It
@@ -4662,7 +4669,7 @@ asks the site for `web_port()`, a second listener on `127.0.0.1` at a port the k
 picks, logs one line, and runs the start once more. `web_entries` records each of
 Crew's stdio elements as `register` does and sends it as an `http` entry carrying
 `TOKEN_HEADER`; every other element goes out unchanged. With no port to bind, and on
-Windows (the engine below kiro-cli is not looked for), the refusal stands.
+Windows (this retry has not been run there), the refusal stands.
 
 The site attests the TCP peer as above, then serves the launch of the session the
 token names under that engine pid (`resolve_token`), so one engine process may host
