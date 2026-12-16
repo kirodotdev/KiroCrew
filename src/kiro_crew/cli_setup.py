@@ -744,10 +744,12 @@ def _verify_slack_secret(key: str, token: str) -> tuple[bool | None, str]:
     vault secret it names; one that cannot be resolved is rejected without a
     call to Slack.
     """
+    from kiro_crew.slack.web_api import proxy_kwargs
+
     token = resolve_env_credential(key, token)
     if not token:
         return False, "the secret:// reference cannot be resolved from the vault"
-    client = WebClient(token=token, timeout=_SLACK_VERIFY_TIMEOUT)
+    client = WebClient(token=token, **proxy_kwargs(timeout=_SLACK_VERIFY_TIMEOUT))
     try:
         if key == CRED_SLACK_APP_TOKEN:
             client.apps_connections_open(app_token=token)
@@ -781,9 +783,11 @@ def _verify_slack_owner_id(bot_token: str, owner_id: str) -> tuple[bool | None, 
             "not a member ID — 'C…' is a channel and 'B…' is a bot; yours starts "
             "with U (or W on Enterprise Grid), from your profile → ⋯ More → Copy member ID"
         )
+    from kiro_crew.slack.web_api import proxy_kwargs
+
     client = WebClient(
         token=resolve_env_credential(CRED_SLACK_BOT_TOKEN, bot_token),
-        timeout=_SLACK_VERIFY_TIMEOUT,
+        **proxy_kwargs(timeout=_SLACK_VERIFY_TIMEOUT),
     )
     try:
         resp = client.users_info(user=owner_id)
