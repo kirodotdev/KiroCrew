@@ -55,6 +55,12 @@ _VSS = "vss" + "admin"
             "-NewFileSystemLabel 'Backup -WhatIf' -Force -Confirm:$false",
             "win-format-volume",
         ),
+        # ``-WhatIf`` as a parameter's value is that value, not the switch.
+        (
+            'Format-Volume -DriveLetter D -NewFileSystemLabel "-WhatIf" -FileSystem NTFS -Force',
+            "win-format-volume",
+        ),
+        ('Format-Volume -FileSystemLabel "-WhatIf" -FileSystem NTFS -Force', "win-format-volume"),
         # ``..`` is resolved before the Temp exemption and the drive is kept.
         ("icacls C:\\Windows\\Temp\\..\\System32 /grant Everyone:F /T", "win-icacls-system"),
         ("takeown /f C:\\Windows\\Temp\\..\\System32 /r", "win-takeown-system"),
@@ -132,6 +138,9 @@ def test_destructive_windows_call_is_refused(cmd: str, rule: str) -> None:
         f'cmd /c "echo help {_FMT} | {_DP}"',
         f"type C:\\ops\\{_FMT}\\list-volumes.txt | {_DP}",
         f'type "C:\\ops\\{_FMT}\\list-volumes.txt" | {_DP}',
+        # A word in a value or a file name is not the setting or the verb.
+        'bcdedit /set {current} description "Windows 11 dev device"',
+        f"(echo select vdisk file=C:\\VMs\\clean.vhdx & echo attach vdisk) | {_DP}",
         # Turning recovery back on and undoing a setting.
         "bcdedit /set {default} recoveryenabled Yes",
         "bcdedit /set {default} bootstatuspolicy displayallfailures",

@@ -42,7 +42,7 @@ _SYSTEM_FOLDERS = frozenset({"c:", "c:/windows", "c:/program files", "c:/program
 _GLUED_SWITCH = re.compile(r"\s+/\S.*$")
 
 #: The words in a diskpart line that erase or rewrite a disk, partition or volume.
-_DISKPART_DESTRUCTIVE = frozenset({"clean", "format", "delete", "convert"})
+_DISKPART_VERBS = (["clean"], ["format"], ["delete"], ["convert"])
 
 
 #: ``icacls`` switches that change an ACL; the others only read or save one.
@@ -122,8 +122,9 @@ def diskpart_line_destroys(text: str) -> bool:
                 # one diskpart command at a time: ``echo help clean`` asks for help, while
                 # ``(echo help & echo clean)`` prints help and then runs ``clean``.
                 for fed_line in re.split(r"[&,;\n]", " ".join(stages[:at])):
-                    words = _fed_words(fed_line)
-                    if words[:1] != ["help"] and not _DISKPART_DESTRUCTIVE.isdisjoint(words):
+                    # The verb is the command's first word: ``select vdisk file=clean.vhdx``
+                    # selects, and ``help clean`` asks for help.
+                    if _fed_words(fed_line)[:1] in _DISKPART_VERBS:
                         return True
     return False
 
@@ -204,15 +205,17 @@ def _wmic_deletes_shadows(_program: str, args: "list[str]") -> bool:
 
 
 def _changes_boot_store(_program: str, args: "list[str]") -> bool:
-    words = _switch_words(args)
+    words = [_norm(a) for a in args]
     if not _BCDEDIT_REMOVES.isdisjoint(words):
         return True
     if "/set" not in words:
         return False
-    for setting, value in zip(words, [*words[1:], ""]):
-        if setting in _BCDEDIT_BOOT_TARGETS or value in _BCDEDIT_RECOVERY_OFF.get(setting, ()):
-            return True
-    return False
+    # ``/set [{id}] <setting> <value>``: the value is data (a description may say "device").
+    rest = words[words.index("/set") + 1 :]
+    if rest[:1] and rest[0].startswith("{"):
+        rest = rest[1:]
+    setting, value = (rest + ["", ""])[:2]
+    return setting in _BCDEDIT_BOOT_TARGETS or value in _BCDEDIT_RECOVERY_OFF.get(setting, ())
 
 
 def _icacls_changes_system(_program: str, args: "list[str]") -> bool:
@@ -235,12 +238,37 @@ _ArgvTest = Callable[[str, "list[str]"], bool]
 #: Switches that make a call print help or what it would do, and change nothing.
 _DRY_RUN = frozenset({"/?", "/whatif", "/whatif:$true"})
 
+#: Options of these tools that take no value, so a word after one is not its value.
+_KNOWN_SWITCHES = frozenset(
+    {
+        *("/force", "/removedata", "/removeoem", "/full", "/passthru", "/asjob"),
+        *("/compress", "/uselargefrs", "/isdax", "/disableheatgathering", "/whatif"),
+        *("/q", "/y", "/r", "/t", "/c", "/l", "/x", "/all", "/quiet", "/oldest"),
+    }
+)
+
 
 def _unless_help(test: _ArgvTest) -> _ArgvTest:
     """*test*, except that a call asking for help (``/?``, ``-?``) or a PowerShell dry
     run (``-WhatIf``) only prints what it would do."""
-    # Whole arguments only: a quoted label ``'Backup -WhatIf'`` is data, not the switch.
-    return lambda program, args: _DRY_RUN.isdisjoint(map(_norm, args)) and test(program, args)
+    return lambda program, args: not _asks_dry_run(args) and test(program, args)
+
+
+def _asks_dry_run(args: "list[str]") -> bool:
+    """True when a whole argument is ``/?``, ``-?`` or ``-WhatIf`` used as a switch.
+
+    It is a switch only after a word that takes no value: a non-option word, a
+    ``-Name:value`` word or a known switch. After ``-NewFileSystemLabel`` it is the
+    label, and after an unknown option it may be that option's value, so it does not
+    count; a quoted ``'Backup -WhatIf'`` is one argument and never matches.
+    """
+    words = [_norm(a) for a in args]
+    for previous, word in zip(["", *words], words):
+        if word not in _DRY_RUN:
+            continue
+        if not previous.startswith("/") or ":" in previous or previous in _KNOWN_SWITCHES:
+            return True
+    return False
 
 
 #: rule id -> (the program it is about, the test on that program's arguments).
