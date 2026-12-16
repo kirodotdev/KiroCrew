@@ -16,6 +16,7 @@ from kiro_crew.config.loader_pipeline import ConfigDocument, build_config
 from kiro_crew.config.schema import SCHEMA_REGISTRY
 from kiro_crew.dashboard.handlers import config_all_settings as all_settings
 from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG, _editable_config_spec
+from kiro_crew.platform.interfaces import HostSignInSetting
 
 _BY_PATH = {e.path: e for e in SCHEMA_REGISTRY}
 
@@ -61,32 +62,35 @@ async def _send(body: dict) -> tuple[int, dict]:
 # ── Which keys are listed, and how ──
 
 
-class _HostSignIn:
-    def __init__(self, has: object) -> None:
-        self._has = has
+_EDITION_TEXT = HostSignInSetting(label="Edition label", help="Edition help.")
 
-    def has_host_credential(self) -> object:
-        if isinstance(self._has, Exception):
-            raise self._has
-        return self._has
+
+class _HostSignIn:
+    def __init__(self, answer: object) -> None:
+        self._answer = answer
+
+    def host_sign_in_setting(self) -> object:
+        if isinstance(self._answer, Exception):
+            raise self._answer
+        return self._answer
 
 
 @pytest.mark.parametrize(
     ("identity", "listed"),
     [
         (None, False),  # the public edition's default
-        (_HostSignIn(True), True),
-        (_HostSignIn(False), False),
+        (_HostSignIn(_EDITION_TEXT), True),
+        (_HostSignIn(None), False),
+        (_HostSignIn(HostSignInSetting(label="", help="x")), False),
         (_HostSignIn(AttributeError("a companion built before the method")), False),
     ],
 )
-def test_the_sign_in_wait_is_listed_only_where_the_edition_has_a_host_sign_in(
-    identity, listed
-) -> None:
+def test_the_sign_in_wait_is_listed_only_where_the_edition_names_it(identity, listed) -> None:
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.platform.bootstrap import build_default_context
     from kiro_crew.platform.context import reset_context, set_context
 
+    entry = _BY_PATH["cron.wait_for_host_sign_in"]
     base = build_default_context(KiroCrewConfig())
     if identity is not None:
         import dataclasses
@@ -94,15 +98,19 @@ def test_the_sign_in_wait_is_listed_only_where_the_edition_has_a_host_sign_in(
         base = dataclasses.replace(base, identity=identity)
     set_context(base)
     try:
-        record = all_settings.descriptor(_BY_PATH["cron.wait_for_host_sign_in"])
-        spec = all_settings.generic_spec("cron.wait_for_host_sign_in")
+        record = all_settings.descriptor(entry)
+        spec = all_settings.generic_spec(entry.path)
+        shown = all_settings.attach_descriptor({"label": entry.label, "help": entry.help}, entry)
     finally:
         reset_context()
     if listed:
         assert record == {"mode": "edit", "control": "bool", "resettable": True}
         assert spec == {"type": "bool", "generic": True}
+        # The page shows the edition's words, not the core's.
+        assert (shown["label"], shown["help"]) == ("Edition label", "Edition help.")
     else:
         assert (record, spec) == (None, None)
+        assert "allSettings" not in shown and shown["label"] == entry.label
 
 
 def test_a_secret_a_section_and_a_map_are_not_listed() -> None:

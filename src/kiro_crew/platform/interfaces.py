@@ -604,17 +604,27 @@ class IdentityProvider(Protocol):
         """
         ...
 
-    def has_host_credential(self) -> bool:
-        """Whether the edition's tools sign in with the host's own credential at all.
+    def host_sign_in_setting(self) -> "HostSignInSetting | None":
+        """The Settings text for ``cron.wait_for_host_sign_in``, in the edition's words.
 
         WIRED: ``dashboard/handlers/config_all_settings.py`` lists
-        ``cron.wait_for_host_sign_in`` on the settings page only when this is
-        ``True``, since only such an edition can hold a run for the sign-in
-        (:meth:`credential_freshness`). A static answer: never read the
-        credential here. Public default = ``False``. v1 method addition (no
+        ``cron.wait_for_host_sign_in`` on the settings page only when this
+        answers, and shows its ``label`` and ``help`` there, since only an
+        edition whose tools sign in with the host's own credential can hold a
+        run for it (:meth:`credential_freshness`) and only it can name that
+        sign-in. A static answer: never read the credential here. ``None``:
+        not listed. Public default = ``None``. v1 method addition (no
         ``CONTRACT_VERSION`` bump).
         """
         ...
+
+
+@dataclass(frozen=True)
+class HostSignInSetting:
+    """The text :meth:`IdentityProvider.host_sign_in_setting` returns, shown as it is."""
+
+    label: str
+    help: str
 
 
 @dataclass(frozen=True)

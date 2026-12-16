@@ -167,9 +167,10 @@ class CronConfig:
     wait_for_host_sign_in: bool = field(
         default=True,
         metadata=_meta(
-            "Run scheduled jobs only while signed in",
-            "On, a scheduled agent job waits while this computer's sign-in has expired. "
-            "Off, it starts anyway, and a tool that needs the sign-in fails.",
+            "Wait for host sign-in",
+            "On, a scheduled agent job waits while this host's own sign-in has expired. "
+            "Off, it starts anyway, and a tool that needs that sign-in fails. Settings "
+            "lists it, in the edition's own words, only on an edition with a host sign-in.",
         ),
     )
 

@@ -445,24 +445,28 @@ def _is_string_list(entry: Any) -> bool:
     return entry.type == "array" and item is not None and item.type == "string"
 
 
-#: Keys that mean something only where the edition's tools sign in with the
-#: host's own credential (``IdentityProvider.has_host_credential``).
-_HOST_SIGN_IN_PATHS = frozenset({"cron.wait_for_host_sign_in"})
+#: The key that means something only where the edition's tools sign in with the
+#: host's own credential; the edition names it (``IdentityProvider.host_sign_in_setting``).
+_HOST_SIGN_IN_PATH = "cron.wait_for_host_sign_in"
 
 
-def _has_host_credential() -> bool:
+def _host_sign_in_text() -> tuple[str, str] | None:
+    """The edition's ``(label, help)`` for the key, or ``None`` when it has no host sign-in."""
     from kiro_crew.platform.context import current_context, safe_context_call
 
-    return (
-        safe_context_call(lambda: current_context().identity.has_host_credential(), fallback=False)
-        is True
+    text = safe_context_call(
+        lambda: current_context().identity.host_sign_in_setting(), fallback=None
     )
+    label, help_text = getattr(text, "label", None), getattr(text, "help", None)
+    if isinstance(label, str) and label.strip() and isinstance(help_text, str):
+        return label, help_text
+    return None
 
 
 def _shown(entry: Any) -> bool:
     if "*" in entry.path or entry.sensitive or entry.deprecated:
         return False
-    if entry.path in _HOST_SIGN_IN_PATHS and not _has_host_credential():
+    if entry.path == _HOST_SIGN_IN_PATH and _host_sign_in_text() is None:
         return False
     if entry.type in _SCALAR_TYPES and not entry.has_children:
         return True
@@ -703,4 +707,8 @@ def attach_descriptor(serialized: dict[str, Any], entry: Any) -> dict[str, Any]:
     record = descriptor(entry)
     if record is not None:
         serialized["allSettings"] = record
+        if entry.path == _HOST_SIGN_IN_PATH:
+            text = _host_sign_in_text()
+            if text is not None:
+                serialized["label"], serialized["help"] = text
     return serialized

@@ -24,6 +24,7 @@ if TYPE_CHECKING:
         BrowserCredentialTarget,
         CredentialFreshness,
         DecisionModelEntry,
+        HostSignInSetting,
         ImportSource,
         InboundToken,
         McpScope,
@@ -318,9 +319,9 @@ class DefaultIdentityProvider:
         # can hold a scheduled run. A companion reads its host credential here.
         return None
 
-    def has_host_credential(self) -> bool:
+    def host_sign_in_setting(self) -> Optional[HostSignInSetting]:
         # No host sign-in, so the setting that decides the hold is not listed.
-        return False
+        return None
 
 
 class DefaultAgentIdentityProvider:
