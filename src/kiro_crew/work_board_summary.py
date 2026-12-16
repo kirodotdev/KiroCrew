@@ -259,7 +259,8 @@ def fit_summary(doc: dict[str, Any], budget: int | None = None) -> str:
     """
     from kiro_crew import mcp_work
 
-    limit = mcp_work._READ_BUDGET_CHARS if budget is None else budget
+    named = doc.pop("read_budget", mcp_work._READ_BUDGET_CHARS)  # the route's, for a KAS caller
+    limit = named if budget is None else budget
     text = mcp_work._render(doc)
     rows = doc.get("needs_you")
     if len(text) <= limit or not isinstance(rows, list) or not rows:

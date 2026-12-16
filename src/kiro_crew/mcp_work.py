@@ -726,7 +726,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         if runtime_fabric_on():
             from kiro_crew.mcp_work_eval import accept_eval_on  # noqa: PLC0415 -- on only
 
-            return accept_eval_on(args, resp, from_ledger, caller_key)
+            return accept_eval_on(args, resp, from_ledger, caller_key, budget)
         return _accept_eval(args, resp if from_ledger else None, budget)
 
     if name == "work_brief":
