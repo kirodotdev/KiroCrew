@@ -7352,7 +7352,11 @@ traversable. The policy is every file under the data home `0600` and every direc
   component below the home, so a symlinked directory planted there is left alone instead
   of redirecting a create or a `chmod` elsewhere.
 - **The root.** `ensure_data_home()` makes the data home itself `0700` in every CLI
-  prologue, and `config_dir()` creates it `0700`.
+  prologue, and `config_dir()` creates it `0700`. For the default home a missing
+  `~/.kiro` is created `0700` as well (`mkdirs_owner_only`), because the agents,
+  settings and steering folders made in it later hold what kiro-cli runs; an existing
+  `~/.kiro` keeps its mode, and a `KIROCREW_HOME` override's missing parents keep the
+  umask default.
 - **What already exists.** `tighten_data_home()` runs once per gateway start, on a worker
   thread kicked by both dashboard entrypoints after the listener serves
   (`_kick_owner_only_sweep`), never on the boot path: its cost grows with the user's
