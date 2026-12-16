@@ -111,10 +111,10 @@ SHIPPED_PINS = [
     {
         "name": "pptx-maker",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-pptx-maker",
-        "commit": "1928fde9dd1b7008d1ed8656c0b8898d4b5a3bf0",
-        "version": "0.3.8",
-        "treeSha256": "1f4ef9f5eae637124092f2459587d312b8f0f9775161b70e2bff4b14ea460d2d",
-        "archiveSha256": "92f0d4b15e4ac461e0078f735e1c36c9d7ce5f7b83e81345b2070096cebdd0c6",
+        "commit": "619101b818fd78c6fa3c3d53ea002ca492d19b64",
+        "version": "0.3.9",
+        "treeSha256": "32e884ad2f3532d2047c7f831b0ee5279b4a60f493b245eb5efeb555d8c72129",
+        "archiveSha256": "fcad6aeb716b30105995eb844e23e50b018396443c5642c560479ed7cc0b261b",
         "minAppSdkLevel": 21,
         "legacyNav": {"route": "/pptx-maker", "icon": "Presentation"},
         # ``adoption_pin.py freeze pptx-maker``: the copy at the parent of the commit
@@ -1225,6 +1225,7 @@ SHIPPED_DISCLOSURES = {
             ]
         },
     },
+    "pptx-maker": {"permissions": {"api": ["/api/apps/pptx-maker", "/api/apps/pptx-maker/*"]}},
 }
 for _row in SHIPPED_PINS:
     if _row["name"] in SHIPPED_DISCLOSURES:
