@@ -22,6 +22,7 @@ import asyncio
 import logging
 
 from kiro_crew.config import loader_locations
+from kiro_crew.config.workspace_root_lock import lock_relocated_workspace_root
 
 logger = logging.getLogger(__name__)
 
@@ -33,25 +34,28 @@ _RECHECK_SECS = 1.0
 async def wait_for_saved_workspace() -> None:
     """Return once the saved workspace root is there, or is not worth waiting for.
 
-    Then resolve it once off the event loop, so the task runner's resolve after
-    this finds the Windows owner-only lock already applied.
+    Then lock the root owner-only on Windows, before the task runner uses it.
     """
     await _wait_for_pending_root()
-    await resolve_workspace_root_off_loop()
+    await lock_workspace_root_off_loop()
 
 
-async def resolve_workspace_root_off_loop() -> None:
-    """Run one creating ``workspace_root()`` in a worker thread.
+def _resolve_and_lock() -> None:
+    lock_relocated_workspace_root(loader_locations.workspace_root())
 
-    The first owner-only lock of a populated Windows root outside the profile
-    (:mod:`kiro_crew.config.workspace_root_lock`) propagates over every file
-    under it; on the loop that would stall the boot for as long. A failure is
-    left to the synchronous resolve after this, which reports it.
+
+async def lock_workspace_root_off_loop() -> None:
+    """Resolve the workspace root and lock it (:mod:`.config.workspace_root_lock`).
+
+    In a worker thread: the owner check can block on a domain SID lookup, and the
+    first lock of a populated root propagates over every file under it. A root
+    that cannot be resolved is left to the task runner's resolve after this,
+    which reports it.
     """
     try:
-        await asyncio.to_thread(loader_locations.workspace_root)
+        await asyncio.to_thread(_resolve_and_lock)
     except (OSError, RuntimeError):
-        logger.debug("off-loop workspace resolve failed", exc_info=True)
+        logger.debug("workspace root lock skipped", exc_info=True)
 
 
 async def _wait_for_pending_root() -> None:

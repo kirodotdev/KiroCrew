@@ -24,7 +24,6 @@ from kiro_crew.config.paths import (
     config_dir,
     config_package_dir,
 )
-from kiro_crew.config.workspace_root_lock import lock_relocated_workspace_root
 from kiro_crew.user_json import strip_utf8_bom
 
 if TYPE_CHECKING:
@@ -82,9 +81,6 @@ def _resolve_workspace_root(root: Path, *, create: bool = True) -> Path:
             raise NotADirectoryError(
                 errno.ENOTDIR, _workspace_blocker_message(root, blocker), str(blocker)
             ) from exc
-        # The session folders and the outbox are created under the root and
-        # inherit its ACL, so locking the root covers them too.
-        lock_relocated_workspace_root(root)
     return Path(os.path.realpath(str(root)))
 
 
@@ -192,10 +188,7 @@ def pending_saved_workspace_root() -> Path | None:
     try:
         _resolve_workspace_root(root)
     except OSError:
-        # Created but refused (the Windows owner-only lock): it is there, so
-        # waiting cannot help; ``workspace_root`` falls back on its own.
-        if os.path.isdir(root):
-            return None
+        pass
     else:
         return None
     # The blocker exists by name, so one that does not exist when followed is a

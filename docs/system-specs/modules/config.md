@@ -643,30 +643,28 @@ Each session/task gets an isolated subdirectory under this root via `_session_wo
 it before session subdirectories are derived; `workspace_root(create=False)`
 resolves it without creating it (the doctor's census uses that).
 
-On Windows, a root outside the user profile is locked owner-only on every
-creating resolve, new or existing (`config/workspace_root_lock.py`). A drive root
-or a Windows system folder (`paths._is_unsafe_home`) is refused first, since locking
-it would rewrite the whole drive's or the OS's access list. Otherwise it takes the
-relocated scratch root's first two steps: `scratch_root_owner_refusal`, then
-`restrict_dir_to_owner` (an inheritable owner-only DACL, so the session folders and
-`outbox` created under it carry no foreign grant). The owner check is fail-closed: a
-FAT/exFAT root, a share root the file server owns, and a root whose descriptor this
-account cannot read are refused. The scratch root's ancestor writer
-check is not run: a workspace holds persistent work, and that check refuses every
-root nested under a user-made folder on a secondary drive. A refusal raises
-`PermissionError` naming the root: a saved root then falls back to the default as
-above (a refused root the check just created exists, so the boot does not wait for
-it), and a `KIROCREW_WORKSPACE` root stops the gateway. The first lock of a populated
-root propagates over every file under it, so the gateway boot runs its first resolve
-in a worker thread (`workspace_boot_wait.resolve_workspace_root_off_loop`, awaited at
-the end of `wait_for_saved_workspace`). A resolve made on an event loop makes no
-Windows ACL call at all, since a descriptor read can block on a domain SID lookup:
-it returns only a root an off-loop pass in this process already checked and locked
-(`workspace_root_lock._locked_roots`). Any other root is checked and locked in a
-worker thread, one at a time, and refused for that call. A saved root then falls
-back to the default until the lock lands, and stays there when it fails. The default under the profile and every POSIX
-root are left as they are. A session folder that already carries an explicit foreign
-grant keeps it; the lock rewrites only inherited entries.
+On Windows, the gateway boot locks a workspace root outside the user profile
+owner-only, new or existing (`config/workspace_root_lock.py`). It runs once per
+gateway process in a worker thread, at the end of `wait_for_saved_workspace`
+(`workspace_boot_wait.lock_workspace_root_off_loop`), which the boot awaits right
+before the task runner is built, so the root is locked before any session uses it.
+`workspace_root()` itself makes no ACL call: it runs on the event loop, the owner
+check's descriptor read can block on a domain SID lookup, and the first lock of a
+populated root propagates over every file under it.
+
+The lock takes the relocated scratch root's first two steps:
+`scratch_root_owner_refusal`, then `restrict_dir_to_owner` (an inheritable
+owner-only DACL, so the session folders and `outbox` created under it carry no
+foreign grant). The scratch root's ancestor writer check is not run: it refuses
+every root nested under a user-made folder on a secondary drive. A root that cannot
+be locked safely is left as it is and named in a warning with the reason: a drive
+root or Windows system folder (`paths._is_unsafe_home`), a root this account does
+not own or whose owner cannot be read (a share, FAT/exFAT), and a lock that fails.
+Nothing is refused, and the root resolves as before. The default under the profile
+and every POSIX root are left as they are. A session folder that already carries an
+explicit foreign grant keeps it; the lock rewrites only inherited entries. A
+standalone `kirocrew chat` or `kirocrew run` with no gateway does not lock the root,
+and a root saved while the gateway runs is locked at the next boot.
 
 ## Project Directory Resolution
 

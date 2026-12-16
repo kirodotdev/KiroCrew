@@ -367,9 +367,7 @@ _OWNER_CONFIG_IMPORTS = {
     "kiro_crew.config.loader_locations": {
         "kiro_crew.config.loosening_provenance",
         "kiro_crew.config.paths",
-        "kiro_crew.config.workspace_root_lock",
     },
-    "kiro_crew.config.workspace_root_lock": set(),
     "kiro_crew.config.write_provenance": {"kiro_crew.config.paths"},
     "kiro_crew.config.loader_document": {
         "kiro_crew.config.loader_locations",
