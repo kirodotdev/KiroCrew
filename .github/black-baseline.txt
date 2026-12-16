@@ -318,7 +318,6 @@ test/test_heartbeat_retention.py
 test/test_history.py
 test/test_history_atomic_rewrite.py
 test/test_history_race.py
-test/test_hook_matcher_modes.py
 test/test_hooks_json_shared_file.py
 test/test_host_service_guard.py
 test/test_image_artifacts.py
