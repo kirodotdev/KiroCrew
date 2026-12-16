@@ -2,8 +2,8 @@
 
 PowerShell, the shell on a default Windows install, ends a statement at a lone
 carriage return (one no line feed follows), while bash reads that character as part
-of a word. :func:`_powershell_statements` splits a command there, so the deny gate
-can judge each statement on its own.
+of a word. :func:`_powershell_statements` splits a command there, so the deny gate's
+self-protection floor can read each statement on its own.
 """
 
 from __future__ import annotations

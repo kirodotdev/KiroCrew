@@ -4887,21 +4887,19 @@ continue to apply.
 
 **PowerShell statement ends (Windows)**: PowerShell ends a statement at a lone
 carriage return (one no line feed follows), where bash reads that character as
-part of a word. On Windows, `is_denied` splits a command there and judges each
-statement on its own as well (`shell_normalizer_line_ends._powershell_statements`),
-so `echo hi` + CR + the product's `stop`, `restart` or token mint gets the rule id
-the `;` spelling gets. The split ignores quotes and comments on purpose: PowerShell
+part of a word. On Windows, when the self-protection floor refuses nothing in the
+whole command, `is_denied` splits the command there
+(`shell_normalizer_line_ends._powershell_statements`) and runs that floor on each
+statement, so `echo hi` + CR + the product's `stop`, `restart` or token mint gets
+the rule id the `;` spelling gets. The refusal is the floor's own, built and
+audited against the command as submitted; the floor is never waived, and no other
+tier reads the statements. The split ignores quotes and comments on purpose: PowerShell
 reads both its own way (a backslash is text, a backtick escapes, a `#` comment
 ends at the carriage return), so no quote reading can hide a statement
 (`echo hi\` + CR, `echo "a\"` + CR, `echo hi # "` + CR). A lone carriage return
 inside a quoted value is split too, which can only add a refusal. A CRLF pair
 splits nothing, and a call judged for a POSIX shell (`posix_shell`) or off Windows
-is not split. While the statements are judged (`deny_gate._STATEMENT_OF`) the deny
-and push-allow emitters write nothing, and a refusal is recorded once against the
-command as submitted, so a feature-branch push in one statement logs no allowed
-push for a command the gate refuses. A waiver a statement uses still writes its
-`deny_exception` row, against the command as submitted, and a failed write keeps
-the refusal. Pinned by
+is not split. Pinned by
 `test/test_denied_commands_security_lone_cr.py`
 ([#52034](https://github.com/kirodotdev/KiroCrew/issues/52034)).
 

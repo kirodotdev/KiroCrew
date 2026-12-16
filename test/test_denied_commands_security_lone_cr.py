@@ -73,8 +73,8 @@ def test_a_crlf_pair_in_a_message_value_stays_allowed_on_windows(
 def test_a_statement_refusal_is_audited_once_for_the_whole_command(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A feature-branch push judged as a statement must not record an allowed push for
-    # a command the gate refuses.
+    # The refusal is audited once, against the command as submitted, and the push
+    # before the carriage return records no allowed push.
     from kiro_crew.security import deny_gate
 
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
@@ -90,36 +90,6 @@ def test_a_statement_refusal_is_audited_once_for_the_whole_command(
     written = [(getattr(e, "event_type", ""), getattr(e, "operation", "")) for e in rows]
     assert [kind for kind, _ in written if "push" in kind] == []
     assert [op for kind, op in written if kind == "deny_event"] == [cmd]
-
-
-@pytest.mark.parametrize("writes", [True, False], ids=["audit-written", "audit-fails"])
-def test_a_waiver_a_statement_uses_is_audited_against_the_whole_command(
-    monkeypatch: pytest.MonkeyPatch, writes: bool
-) -> None:
-    # An owner's override of a rule only a statement matches is granted only when its
-    # ``deny_exception`` row is written, and that row names the command as submitted.
-    from kiro_crew.security import deny_gate
-
-    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
-    rows: "list[object]" = []
-
-    class _Log:
-        def log(self, event: object, **_kwargs: object) -> None:
-            if not writes:
-                raise OSError("audit write failed")
-            rows.append(event)
-
-    monkeypatch.setattr(deny_gate, "SecurityEventLog", _Log)
-    rule, cmd = r"^rm\s", "echo hi\rrm -r build"
-    assert is_denied(cmd, denied_regexes=[rule]) is not None
-    verdict = is_denied(cmd, denied_regexes=[rule], waived=frozenset({rule}))
-    exceptions = [e for e in rows if getattr(e, "event_type", "") == "deny_exception"]
-    if writes:
-        assert verdict is None
-        assert [e.operation for e in exceptions] == [cmd]  # type: ignore[attr-defined]
-    else:
-        assert verdict is not None
-        assert exceptions == []
 
 
 @pytest.mark.parametrize("lead", ("echo hi", "printf x", "cat x"))

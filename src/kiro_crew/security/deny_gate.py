@@ -55,10 +55,6 @@ if TYPE_CHECKING:
 
 #: Set while :func:`would_deny` decides, so the audit emitters write nothing.
 _AUDIT_MUTED: "ContextVar[bool]" = ContextVar("deny_gate_audit_muted", default=False)
-#: The submitted command while :func:`is_denied` judges its PowerShell statements: the
-#: deny and push-allow emitters write nothing, and a granted exception is recorded
-#: against the submitted command.
-_STATEMENT_OF: "ContextVar[str | None]" = ContextVar("deny_gate_statement_of", default=None)
 
 
 def _audit_clip(text: str) -> str:
@@ -80,7 +76,7 @@ def _schedule_push_allow_audit(command: str) -> None:
     no-blocking-call-on-event-loop guideline).  Falls back to an inline
     synchronous write when no event loop is running (sync/test contexts).
     """
-    if _AUDIT_MUTED.get() or _STATEMENT_OF.get() is not None:
+    if _AUDIT_MUTED.get():
         return
     try:
         loop = asyncio.get_running_loop()
@@ -894,31 +890,6 @@ def is_denied(
     if _nested_past_cap(tool_name):
         _emit_deny_event(tool_name, _DEPTH_REFUSAL, lower)
         return _reason(_DEPTH_REFUSAL, _DEPTH_NOTE)
-    # On Windows PowerShell ends a statement at a lone carriage return; each statement
-    # is judged alone too, which can only add a refusal. A POSIX shell joins them. The
-    # audit names only the command as submitted (``_STATEMENT_OF``).
-    if "\r" in tool_name and not posix_shell:
-        refused, judging = None, _STATEMENT_OF.set(tool_name)
-        try:
-            for statement in _submodule("shell_normalizer_line_ends")._powershell_statements(
-                tool_name
-            ):
-                refused = is_denied(
-                    statement,
-                    extra_patterns,
-                    denied_regexes=denied_regexes,
-                    reason_notes=reason_notes,
-                    waived=waived,
-                    rm_floor=rm_floor,
-                    posix_shell=posix_shell,
-                )
-                if refused is not None:
-                    break
-        finally:
-            _STATEMENT_OF.reset(judging)
-        if refused is not None:
-            _emit_deny_event(tool_name, refused.splitlines()[0], lower)
-            return refused
     if denied_regexes is None:
         denied_regexes = _rules.catalog_effective_denied()
     # Which entries are shipped-only, as the resolver recorded it. A list that
@@ -1114,6 +1085,14 @@ def is_denied(
     floor_hit = _self_protection_floor_hit(lower, tool_name, floor_enabled)
     if floor_hit is None:
         floor_hit = _windows_ssh_self_hit(lower, tool_name, floor_enabled)
+    if floor_hit is None and "\r" in tool_name and not posix_shell:
+        # On Windows PowerShell ends a statement at a lone carriage return, so the floor
+        # reads each statement too; that can only add a refusal.
+        lines = _submodule("shell_normalizer_line_ends")._powershell_statements(tool_name)
+        floor_hit = next(
+            (h for s in lines if (h := _self_protection_floor_hit(s.lower(), s, floor_enabled))),
+            None,
+        )
     if (
         floor_hit is not None
         and floor_hit[0] == "sandbox-escape-ssh-self"
@@ -1563,7 +1542,7 @@ def _emit_deny_event(
     affect the deny decision (denials are inherently fail-closed; the
     block stands regardless of audit success).
     """
-    if _AUDIT_MUTED.get() or _STATEMENT_OF.get() is not None:
+    if _AUDIT_MUTED.get():
         return
     try:
         sel = SecurityEventLog()
@@ -1644,7 +1623,7 @@ def _emit_deny_exception_event(
                 caller_identity="",
                 agent="kirocrew",
                 source="security",
-                operation=_STATEMENT_OF.get() or tool_name,
+                operation=tool_name,
                 outcome="allowed",
                 resources=resources,
                 metadata=metadata,
