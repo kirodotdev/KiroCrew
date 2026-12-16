@@ -40,6 +40,45 @@ def edition_folder_free() -> frozenset[str]:
     )
 
 
+def edition_per_chat(names: Collection[str]) -> frozenset[str]:
+    """*names* the edition keeps in each chat (``per_chat_mcp_servers``). BLOCKING.
+
+    A name matches the edition's list by itself or its canonical alias. A name
+    the operator lets receive the gateway's ssh-agent socket
+    (``ssh_auth_sock_consent.mcp_gateway_backends_granted``, matched by the name or
+    its alias, the name gatewayd serves the backend under) is left out: shared, its
+    backend still gets the socket. So is a name with a vault reference in any
+    declaration, which keeps its gateway routing: only the gateway resolves
+    ``secret://``. An older edition, or a hook that fails, keeps none.
+    """
+    from kiro_crew import ssh_auth_sock_consent
+    from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def _read() -> frozenset[str]:
+        reader = getattr(current_context().mcp_tooling, "per_chat_mcp_servers", None)
+        listed = reader() if callable(reader) else ()
+        return frozenset(n for n in listed if isinstance(n, str) and n)
+
+    listed: frozenset[str] = safe_context_call(
+        _read,
+        fallback_factory=frozenset,
+        log_message="per_chat_mcp_servers lookup failed; keeping no server per chat",
+    )
+    if not listed:
+        return frozenset()
+    kept = frozenset(n for n in names if roots_observed(n, listed))
+    if not kept:
+        return kept
+    vault = read_declarations(kiro_agents_dir(), mate_agents_dir()).vault
+    granted = ssh_auth_sock_consent.mcp_gateway_backends_granted()
+    return frozenset(
+        n
+        for n in kept
+        if n not in granted and mcp_server_alias(n) not in granted and not roots_observed(n, vault)
+    )
+
+
 def folder_free_source(
     name: str,
     edition: frozenset[str] | None = None,
