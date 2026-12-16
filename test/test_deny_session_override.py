@@ -830,6 +830,7 @@ class TestDenyKeyFamily:
             "aws-destructive-ssm-start-session",
             "credential-exfil-export-aws-access",
             "credential-exfil-export-aws-secret",
+            "local-destructive-win-bcdedit-change",
         }
         missing = [
             r.id

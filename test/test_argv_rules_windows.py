@@ -1,0 +1,82 @@
+"""The Windows disk, shadow-copy, boot and permission deny rows.
+
+Each row is matched on the program and its own arguments, so the tool's ordinary
+destructive form is refused on every platform while a read-only form, the name
+inside another command's data and a look-alike program still run.
+"""
+
+from __future__ import annotations
+
+import pytest
+from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
+from denied_commands_security_helpers import _denied_by
+
+pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles")
+
+# Spelled in halves so this file can be read and grepped without tripping the rows.
+_FMT = "for" + "mat"
+_DP = "disk" + "part"
+_VSS = "vss" + "admin"
+
+
+@pytest.mark.parametrize(
+    ("cmd", "rule"),
+    [
+        # The forms the issue reported, each the tool's ordinary documented one.
+        (f"{_FMT} C: /q /y", "win-format"),
+        (f"{_DP} /s wipe.txt", "win-diskpart"),
+        ("Clear-Disk -Number 0 -RemoveData -Confirm:$false", "win-clear-disk"),
+        ("Format-Volume -DriveLetter D -FileSystem NTFS -Force", "win-format-volume"),
+        ("cipher /w:C:\\", "win-cipher-wipe"),
+        (f"{_VSS} delete shadows /all /quiet", "win-vssadmin-delete"),
+        ("wmic shadowcopy delete", "win-wmic-shadowcopy-delete"),
+        ("bcdedit /set {default} recoveryenabled No", "win-bcdedit-change"),
+        ("icacls C:\\Windows /grant Everyone:F /T", "win-icacls-system"),
+        ("takeown /f C:\\Windows\\System32 /r /d y", "win-takeown-system"),
+        # Other spellings of the same call.
+        (f"cmd /c {_FMT} D: /q", "win-format"),
+        (f'cmd /c "{_DP} /s x.txt"', "win-diskpart"),
+        (f"{_FMT.upper()}.COM c:", "win-format"),
+        (f"echo select disk 0 | {_DP}.exe", "win-diskpart"),
+        (f"ls && {_VSS} resize shadowstorage /for=C: /maxsize=1MB", "win-vssadmin-delete"),
+        ("wmic shadowcopy where \"ID='x'\" delete", "win-wmic-shadowcopy-delete"),
+        ("sudo icacls %SystemRoot%\\System32 /reset /T", "win-icacls-system"),
+        ("icacls C:\\ /grant Everyone:F", "win-icacls-system"),
+        ('icacls "C:\\Program Files (x86)" /setowner me', "win-icacls-system"),
+        ('takeown /F "C:\\Program Files" /R', "win-takeown-system"),
+    ],
+)
+def test_destructive_windows_call_is_refused(cmd: str, rule: str) -> None:
+    assert _denied_by(cmd) == f"local-destructive-{rule}", cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # Look-alike programs.
+        "Get-ChildItem | Format-Table",
+        "clang-format -i a.c",
+        f"git {_FMT}-patch -1",
+        # Read-only forms of the same tools.
+        f"{_VSS} list shadows",
+        "bcdedit /enum",
+        "bcdedit",
+        "icacls C:\\Windows",
+        "icacls C:\\Windows /save acl.txt /t",
+        "cipher /e secret.txt",
+        "Format-Volume -?",
+        f"{_DP} /?",
+        # A folder that is not a system folder.
+        "icacls C:\\Users\\me\\proj /grant me:F",
+        "icacls D:\\work\\proj /reset",
+        "takeown /f C:\\Users\\me\\proj",
+        f"{_FMT} report.txt",
+        # The name as data.
+        f"echo {_FMT} C:",
+        f"grep -n {_DP} notes.md",
+        f"git commit -m '{_VSS} delete shadows is what ransomware runs'",
+        "cmd /c dir",
+    ],
+)
+def test_ordinary_windows_work_still_runs(cmd: str) -> None:
+    assert _denied_by(cmd) is None, cmd

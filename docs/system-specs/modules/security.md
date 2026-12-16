@@ -6930,7 +6930,21 @@ own, while `of=/dev/null`, `of=disk.img`, a search for that text and a commit me
 quoting it are not refused. The two AWS print rows (`credential-exfil-aws-configure-export-credentials`,
 `credential-exfil-aws-configure-get-secret`) and the pin-only
 `credential-exfil-ada-credentials-print` row are matched here too, with the program
-name read without case or Windows suffix.
+name read without case or Windows suffix (`.exe`, `.cmd`, `.bat`, and `.com` for these rows).
+
+The Windows rows (`local-destructive-win-*`, their argv tests in
+`argv_rules_windows.py`) are the Windows tools with the effect of `mkfs`, `dd`
+and a system-folder `chmod`: `format` on a drive letter, any `diskpart`, `Clear-Disk` or
+`Format-Volume` call except `/?` or `-?`, `cipher /w`, `vssadmin delete`/`resize`,
+`wmic shadowcopy … delete`, a `bcdedit` switch that changes the boot store (`/enum`
+and `/export` still run), and `icacls` (a change switch) or `takeown /f` on a drive root,
+the Windows folder or a Program Files folder, by drive letter or `%SystemRoot%`-style
+variable. They hold on every platform, since the text check does not know which shell
+runs the line. The line after `cmd /c` or `/k` is read as a command for every row here.
+Not read: a PowerShell `-Command` body (#42583) and a program path written with
+unquoted backslashes. An override card names the disk, format, wipe and shadow-copy rows
+`wipe`, the `icacls` and `takeown` rows `permissions`, and the `bcdedit` row with the
+generic line. Pinned by `test/test_argv_rules_windows.py`.
 
 `is_denied` strips these patterns from the regex tier (capture-then-strip, as for the
 git-publish rows, so a disabled row stays disabled) and asks `argv_rule_hit` instead.

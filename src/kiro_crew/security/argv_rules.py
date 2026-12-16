@@ -28,6 +28,7 @@ from collections.abc import Callable
 from ..trust_patterns import ENV_ASSIGNMENT_RE
 from . import rm_floor as _rm
 from . import shell_normalizer as _shell
+from .argv_rules_windows import WINDOWS_PREDICATES
 from .denied_rules import _SHELL_TITLE_PREFIX, BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES
 from .shell_normalizer import _strip_win_program_suffix
 
@@ -694,6 +695,10 @@ def _commands(command: str) -> "list[tuple[str, list[str]]]":
                 for flag, value in zip(args, args[1:]):
                     if flag in ("-c", "--command") and len(value) < len(command):
                         values.add(value)
+            elif _strip_win_program_suffix(program.lower()) == "cmd":  # ``cmd /c format D:``
+                line = " ".join(_cmd_line_args(args) or [])
+                if line and len(line) < len(command):
+                    values.add(line)
     for value in values:  # each strictly shorter than *command*, so the recursion ends
         out.extend(_commands(value))
     return out
@@ -811,8 +816,11 @@ def _runs_aws_handout_helper(_program: str, args: "list[str]") -> bool:
 
 
 def _program_name(program: str) -> str:
-    """The name a rule names *program* by: ``python3`` and ``python3.12`` are ``python``."""
-    name = _strip_win_program_suffix(program.lower())
+    """The name a rule names *program* by: ``python3`` and ``python3.12`` are ``python``.
+
+    ``format.com`` is read as ``format`` too, as Windows runs it.
+    """
+    name = _strip_win_program_suffix(program.lower()).removesuffix(".com")
     return "python" if _PYTHON.fullmatch(name) else name
 
 
@@ -828,6 +836,7 @@ _PREDICATES: dict[str, tuple[str, Callable[[str, list[str]], bool]]] = {
     "credential-exfil-aws-configure-get-secret": ("aws", _gets_a_secret),
     "credential-exfil-ada-credentials-print": ("ada", _runs_subcommand("credentials", "print")),
     "credential-exfil-aws-handout-helper": ("python", _runs_aws_handout_helper),
+    **WINDOWS_PREDICATES,
     **{
         f"local-destructive-{verb}-{root.strip('/')}": (verb, _changes_system_dir(root))
         for verb in ("chmod", "chown")

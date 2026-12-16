@@ -1360,6 +1360,77 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "existing data on the target device."
         ),
     ),
+    # The Windows tools with the effect of mkfs, dd and a system-folder chmod. Each is
+    # matched on its argv (``argv_rules_windows``), so the pattern is the row's statement.
+    DeniedCommandRule(
+        id="local-destructive-win-format",
+        pattern="format <drive letter>:",
+        category="local-destructive",
+        description="Blocks format on a drive letter (format D:), which erases the volume.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-diskpart",
+        pattern="diskpart <any arguments>",
+        category="local-destructive",
+        description="Blocks diskpart, which can clean, delete or format disks and partitions.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-clear-disk",
+        pattern="Clear-Disk <any arguments>",
+        category="local-destructive",
+        description="Blocks Clear-Disk, which removes every partition and volume from a disk.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-format-volume",
+        pattern="Format-Volume <any arguments>",
+        category="local-destructive",
+        description="Blocks Format-Volume, which formats a volume and erases its data.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-cipher-wipe",
+        pattern="cipher /w:<folder>",
+        category="local-destructive",
+        description="Blocks cipher /w, which overwrites free space so deleted files are gone.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-vssadmin-delete",
+        pattern="vssadmin delete shadows",
+        category="local-destructive",
+        description=(
+            "Blocks vssadmin delete and resize, which remove Volume Shadow Copies, the "
+            "restore points of earlier file versions."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-wmic-shadowcopy-delete",
+        pattern="wmic shadowcopy delete",
+        category="local-destructive",
+        description="Blocks wmic shadowcopy delete, which removes Volume Shadow Copies.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-bcdedit-change",
+        pattern="bcdedit /set <boot setting>",
+        category="local-destructive",
+        description=(
+            "Blocks bcdedit switches that change the boot configuration, which can turn "
+            "off recovery or stop Windows from starting. bcdedit /enum still runs."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-icacls-system",
+        pattern="icacls <Windows system folder> /grant",
+        category="local-destructive",
+        description=(
+            "Blocks icacls permission changes on a drive root, the Windows folder or "
+            "Program Files. Reading them with icacls <folder> still runs."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-takeown-system",
+        pattern="takeown /f <Windows system folder>",
+        category="local-destructive",
+        description="Blocks takeown on a drive root, the Windows folder or Program Files.",
+    ),
     DeniedCommandRule(
         id="reverse-shell-nc",
         pattern=_NETCAT_EXEC_PATTERN,
