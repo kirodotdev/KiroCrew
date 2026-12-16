@@ -481,11 +481,15 @@ async def _run_task(args: argparse.Namespace) -> None:
     # and would stall the loop.
     await asyncio.to_thread(vector_memory.init)
     # Embeddings are always-on: wire the factory; bind embed_fn when the model
-    # is already present. Deliberately NO download kick here — `kirocrew run`
-    # is a one-shot CLI and must not start a 610MB download it will abandon at
-    # exit; the long-lived gateway owns the background download.
+    # is already present, or when an Ollama server makes the vectors (no model
+    # file). Deliberately NO download kick here — `kirocrew run` is a one-shot
+    # CLI and must not start a 610MB download it will abandon at exit; the
+    # long-lived gateway owns the background download.
+    # Imported here so the facade keeps its frozen import inventory.
+    from kiro_crew.embeddings import ollama_backend_selected
+
     vector_memory.embed_fn_factory = make_sync_embed_fn
-    if model_file_present():
+    if model_file_present() or ollama_backend_selected():
         vector_memory.embed_fn = make_sync_embed_fn()
     else:
         print(

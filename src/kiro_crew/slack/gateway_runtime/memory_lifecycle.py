@@ -666,11 +666,18 @@ async def _start_embeddings(self: GatewayOrchestrator) -> None:
     recall embeds only through a bound embed_fn and never reaches that lazy
     rebind, and the repair loop binds a store only when it has a row with no
     vector, so a fresh install would rank session-start memory by keyword.
+    Without the file, an Ollama server backend is bound at once too: it uses no
+    model file.
     """
+    from kiro_crew.embeddings import ollama_backend_selected
+
     self.vector_memory.embed_fn_factory = make_sync_embed_fn
     if model_file_present():
         self.vector_memory.embed_fn = make_sync_embed_fn()
         logger.info("In-process embeddings ready (model already present)")
+    elif ollama_backend_selected():
+        # The download below declines this provider and logs that it does.
+        self.vector_memory.embed_fn = make_sync_embed_fn()
     elif embedding_model_is_custom():
         # No download will fix this — the operator has to correct the path.
         # resolve_custom_model() already logged the specific reason.
