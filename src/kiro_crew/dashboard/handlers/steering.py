@@ -52,6 +52,7 @@ from kiro_crew.atomic_write import (
 )
 from kiro_crew.context import steering_target_admissible, steering_target_refusal
 from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
+from kiro_crew.dashboard.handlers.prompts_reading import _code_parser
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.frontmatter import STEERING_LOADER, set_frontmatter_fields, split_frontmatter
@@ -255,10 +256,24 @@ def steering_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]:
 
 
 def _first_line(text: str) -> str:
-    """Cheap description: the first markdown heading, else the first prose line."""
-    for line in text.splitlines():
+    """Cheap description: the first markdown heading, else the first prose line, outside code.
+
+    A CommonMark parse finds the fenced and indented code, only once a line that may be code
+    (a fence, or four columns in) comes first.
+    """
+    lines = text.splitlines()
+    code: list[list[int]] | None = None
+    for number, line in enumerate(lines):
         stripped = line.strip()
         if not stripped or stripped == "---":
+            continue
+        lead = line.expandtabs(4)
+        if code is None and (
+            len(lead) - len(lead.lstrip(" ")) >= 4 or stripped.startswith(("```", "~~~"))
+        ):
+            tokens = _code_parser().parse("\n".join(lines))  # one line break per line, as above
+            code = [t.map for t in tokens if t.map and t.type in ("code_block", "fence")]
+        if code and any(start <= number < end for start, end in code):
             continue
         if stripped.startswith("#"):
             return re.sub(r"^#+\s*", "", stripped).strip()[:_STEERING_META_MAX_CHARS]
@@ -342,6 +357,9 @@ def _head_meta(path: Path, within_root: Path, cap: int = 2048) -> dict[str, str]
         # the bug this function exists to fix.
         opens_fence = head.startswith("---\n") or head.startswith("---\r\n")
         body = "" if (truncated and opens_fence) else head
+    else:
+        # The body starts on the closer's line: ``--- # end of front matter`` keeps the comment.
+        body = "".join(body.splitlines(keepends=True)[1:])
     declared = fields.get("inclusion", "").strip()
     return {
         "description": _first_line(body),
