@@ -2403,7 +2403,25 @@ against sweep completeness, and are torn down at `close_all`.
     pre-turn drain drops its late frames only after that turn's prompt is
     built. So such a failure also arms the one-shot re-injection flag, at the
     cost of one extra startup context if KAS never finished. A reported
-    `failed` (a refusal) arms nothing. A harness-managed backend
+    `failed` (a refusal) arms nothing. KAS runs this `/compact` as one
+    summarization call under a fixed engine timeout
+    (`KAS_COMPACT_ENGINE_LIMIT_SECS`, 300 s, a mirror of the engine bundle's
+    constant), and it loads the session before that timer starts. So on KAS
+    alone (`session_compaction_kas_budget`) the compaction runs under
+    `max(budget, KAS_COMPACT_ENGINE_LIMIT_SECS + KAS_COMPACT_LOAD_GRACE_SECS)`
+    instead of the host budget: a summary the engine finishes a few seconds
+    past 300 s counts as a success, and a KAS timeout still reports itself at
+    the engine limit. The permit wait keeps the host budget. A KAS failure that
+    took at least the engine limit (`failed_by_timeout`: KAS reports its own
+    timeout as a plain `failed`, a refusal arrives at once) also arms
+    `CompactionState.timeout_backoff`: the gate answers `cooldown` until the
+    reading grows `KAS_TIMEOUT_BACKOFF_GROWTH_PCT_POINTS` (10) past the one that
+    failed or `KAS_TIMEOUT_BACKOFF_SECS` (30 min) pass, because the next turn
+    end would send the same call on a larger context and run out the same
+    clock. The entry is bound to the provider it was armed on, so a recycled
+    session on the key is not held. Effective compaction or session teardown clears it.
+    Every other backend keeps the host budget and the 60 s failure cooldown.
+    A harness-managed backend
     outside `ACP_BACKENDS_COMPACT` stays declined, with or without an explicit
     threshold.
   - `ACP_BACKENDS_CONTEXT_RECYCLE` (deepseek) is **recycled**. Its ACP surface
