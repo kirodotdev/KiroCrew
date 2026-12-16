@@ -1,12 +1,14 @@
-"""Ratchet: a change may not add a bare by-name rename to a product file under ``src/``.
+"""Ratchet: a change may not add a bare by-name rename to a product or test file.
 
 On Windows a rename onto a file fails with ``PermissionError`` (WinError 5 / 32) while
 any other handle is open on either path: an AV scanner, the search indexer, a reader
 in another thread. A bare ``os.replace`` then loses the write on the first fault, so
-product writers rename through ``atomic_write.replace_with_retry`` (or
-``rename_with_retry`` for a move that must never overwrite).
+writers rename through ``atomic_write.replace_with_retry`` (or ``rename_with_retry``
+for a move that must never overwrite). A test is a writer too: a fixture file it
+rewrites after the code under test read it is what a scanner holds next.
 
-This module counts, per product file, the calls that rename by name and do not
+This module counts, per product file under ``src/`` and per file under ``test/``,
+the calls that rename by name and do not
 retry: ``os.replace(a, b)``, ``os.rename(a, b)``, and the one-argument
 ``path.replace(b)`` / ``path.rename(b)``. A rename through ``src_dir_fd`` /
 ``dst_dir_fd`` is POSIX-only and not counted. The tree already holds many; each file a
@@ -18,8 +20,9 @@ change touches is held to its count at the merge-base.
   process can know yet) carries ``# rename-ok: <reason>`` on its line.
 
 ``test_windows_replace_retry_sweep.py`` checks the writers already converted; this one
-stops a new bare rename landing beside them. Test files are not counted: the
-flake-pattern ratchet owns them (K23 covers the reader side of the same race).
+stops a new bare rename landing beside them. The flake-pattern ratchet's K23 covers
+the reader side of the same race. A test that stands in for a foreign writer racing
+the code keeps its bare rename with ``# rename-ok: <reason>``.
 """
 
 from __future__ import annotations
@@ -54,7 +57,11 @@ _Site = tuple[str, str]
 
 
 def _counted(rel: str) -> bool:
-    return rel.startswith("src/") and rel.endswith(".py") and not _is_python_test_file(rel)
+    if not rel.endswith(".py"):
+        return False
+    if rel.startswith("test/"):
+        return True
+    return rel.startswith("src/") and not _is_python_test_file(rel)
 
 
 def _rename_ok(line: str) -> bool:
@@ -160,7 +167,7 @@ def change_risen(root: Path, base: str) -> dict[str, tuple[int, int]]:
     }
 
 
-def test_no_changed_product_file_gains_a_bare_rename() -> None:
+def test_no_changed_product_or_test_file_gains_a_bare_rename() -> None:
     root = repo_root()
     base, how = ratchet_scope.change_merge_base(BASE_ENV, cwd=root)
     if base is None:
@@ -171,7 +178,7 @@ def test_no_changed_product_file_gains_a_bare_rename() -> None:
         f"  {path}: {now} > {allowed}" for path, (now, allowed) in sorted(risen.items())
     )
     assert not risen, (
-        "this change adds a bare by-name rename to a product file; on Windows it loses the "
+        "this change adds a bare by-name rename to a product or test file; on Windows it loses the "
         "write to any handle held on either path (WinError 5 / 32). Rename through "
         "kiro_crew.atomic_write.replace_with_retry (or rename_with_retry), or carry "
         f"`# rename-ok: <reason>` on its line. Counts against {base[:12]} ({how}):\n{detail}"
@@ -211,10 +218,12 @@ def test_a_rename_ok_needs_a_reason() -> None:
     assert count("import os\ndef f(a, b):\n    os.replace(a, b)  # rename-ok: tmp\n") == 1
 
 
-def test_only_product_files_under_src_are_counted() -> None:
+def test_product_files_under_src_and_files_under_test_are_counted() -> None:
     assert _counted("src/kiro_crew/eval/tasks.py")
     assert not _counted("src/kiro_crew/apps/builtins/x/tests/test_a.py")
-    assert not _counted("test/test_a.py")
+    assert _counted("test/test_a.py")
+    assert _counted("test/helpers_a.py")
+    assert not _counted("test/fixtures/a.json")
     assert not _counted("scripts/a.py")
 
 
@@ -260,6 +269,12 @@ def test_the_git_fixture_ignores_ambient_git_state(request, monkeypatch, tmp_pat
 def test_a_new_bare_rename_in_a_changed_file_is_named(git_repo) -> None:
     (git_repo / "src" / "kiro_crew" / "b.py").write_text(_WRITER.format(name="b"), encoding="utf-8")
     assert change_risen(git_repo, _base(git_repo)) == {"src/kiro_crew/b.py": (1, 0)}
+
+
+def test_a_new_bare_rename_in_a_test_file_is_named(git_repo) -> None:
+    (git_repo / "test").mkdir()
+    (git_repo / "test" / "test_x.py").write_text(_WRITER.format(name="x"), encoding="utf-8")
+    assert change_risen(git_repo, _base(git_repo)) == {"test/test_x.py": (1, 0)}
 
 
 def test_a_legacy_site_and_a_converted_one_keep_the_change_green(git_repo) -> None:

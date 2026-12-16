@@ -767,10 +767,16 @@ Two checks hold the line:
 - **Writer (product code).** Rename through `kiro_crew.atomic_write.replace_with_retry`
   (`rename_with_retry` for a move that must not overwrite). `test/test_bare_rename_ratchet.py`
   fails a change that adds a bare `os.replace` / `os.rename` / one-argument
-  `path.replace` / `path.rename` to a product file under `src/`, against that file's
-  count at the merge-base. A rename that is safe bare carries
-  `# rename-ok: <reason>` on its line. `test/test_windows_replace_retry_sweep.py`
+  `path.replace` / `path.rename` to a product file under `src/` or a test file under
+  `test/`, against that file's count at the merge-base. A rename that is safe bare
+  carries `# rename-ok: <reason>` on its line. `test/test_windows_replace_retry_sweep.py`
   lists the writers already converted; add a converted writer there.
+- **Writer (tests).** A test that rewrites a file the code under test has already
+  read renames through `replace_with_retry` as well. The read leaves the file to a
+  scanner, and the test's own `staged.replace(config)` between two builds then fails
+  with `[WinError 5]` (`test_context_one_config_memo_entry.py` on main, PR #52703,
+  PR #53701). A test that stands in for a foreign writer racing the code may keep the
+  bare rename with `# rename-ok: <reason>`.
 
 ### Host tool dialects
 

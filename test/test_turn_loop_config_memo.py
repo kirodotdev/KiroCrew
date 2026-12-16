@@ -25,6 +25,7 @@ from chat_runner_coverage_helpers import _slot, _state
 from chat_test_helpers import _make_app, _make_state
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import load_memo, paths
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_runner
@@ -51,7 +52,7 @@ def _write_config(home: Path, section: str, field: str, value: object) -> None:
     data.setdefault(section, {})[field] = value
     staged = home / "config.json.tmp"
     staged.write_text(json.dumps(data))
-    staged.replace(config)
+    replace_with_retry(staged, config)
 
 
 def _rebuilds_from(monkeypatch: pytest.MonkeyPatch, site: str) -> list[str]:
