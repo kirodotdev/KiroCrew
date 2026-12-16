@@ -2,11 +2,11 @@
 """A tool switched off on a server pi is handed is hidden there, not left reachable.
 
 pi mounts only what its sealed handoff file names (``harness.pi.pi_mcp_handoff_payload``).
-An ordinary pi chat receives a user's servers as pooled broker stubs, so a
-``disabledTools`` list in the agent spec or ``~/.kiro/settings/mcp.json`` reached pi
-nowhere and every tool of that server was declared to the model (#51901). The handoff
-now gives each switched-off tool ``hidden`` exposure in the server's ``toolExposure``,
-which pi registers but neither declares nor lets a call reach.
+An ordinary pi chat receives a user's servers as pooled broker stubs, and the handoff
+is the only place a ``disabledTools`` list in the agent spec or
+``~/.kiro/settings/mcp.json`` can reach pi. It gives each switched-off tool ``hidden``
+exposure in the server's ``toolExposure``, which pi registers but neither declares nor
+lets a call reach.
 """
 
 from __future__ import annotations
