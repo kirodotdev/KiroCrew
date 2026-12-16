@@ -34,6 +34,10 @@ _LOOPBACK_HOST_NAMES = {"localhost", "ip6-localhost", "ip6-loopback"}
 #: The loopback spellings a listed origin may use (``urlsplit`` drops the brackets).
 #: Any other listed host is a name, also checked against the gateway's own origins.
 _LISTED_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+#: NAT64's well-known prefix (RFC 6052): the low 32 bits are the IPv4 it reaches.
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+#: The IPv4-compatible form (``::a.b.c.d``): the low 32 bits are an IPv4 address too.
+_V4_COMPAT = ipaddress.IPv6Network("::/96")
 
 # Code points a browser refuses in a host once it is percent-decoded.
 _FORBIDDEN_DECODED_HOST_CHARS = frozenset("%/@?#[]:\\<>^| ")
@@ -66,8 +70,9 @@ def target_is_public(url: str) -> bool:
     dashboard) so the ``kirocrew-core`` shim stays free of dashboard deps.
 
     ``is_global`` subsumes loopback/link-local/private/CGNAT/reserved in one
-    predicate, applied to the address and any embedded IPv4 (``ipv4_mapped`` /
-    ``sixtofour``). The host is first run through ``security.canonicalize_ip`` so
+    predicate, applied to the address and any embedded IPv4 (``ipv4_mapped``,
+    ``sixtofour``, and the low 32 bits of a NAT64 ``64:ff9b::/96`` or IPv4-compatible
+    ``::/96`` literal). The host is first run through ``security.canonicalize_ip`` so
     an alternate IPv4 encoding the browser would still normalize -- decimal
     (``2852039166``), hex (``0x...``), octal, short/mixed, IPv6-mapped -- is
     resolved to dotted-quad and caught rather than mistaken for a DNS name. DNS
@@ -130,6 +135,8 @@ def _judge(url: str) -> tuple[bool, str | None]:
         embedded = getattr(addr, embedding, None)
         if embedded is not None:
             candidates.append(embedded)
+    if addr in _NAT64 or addr in _V4_COMPAT:
+        candidates.append(ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF))
     return all(c.is_global for c in candidates), None
 
 
