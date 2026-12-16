@@ -534,11 +534,7 @@ export function LaunchFormCard({
                     aria-describedby={startUrlError ? IDENTITY_START_URL_ERROR_ID : undefined}
                     className="mt-1 w-full px-2 py-1.5 text-[13px] font-mono bg-bg border border-border rounded text-text outline-hidden focus-visible:border-accent aria-invalid:border-danger"
                   />
-                  {startUrlError && (
-                    <span id={IDENTITY_START_URL_ERROR_ID} className="block mt-1 text-danger">
-                      {startUrlError}
-                    </span>
-                  )}
+                  {startUrlError && <ErrorNotice id={IDENTITY_START_URL_ERROR_ID} variant="inline" className="mt-1" message={startUrlError} />}
                 </label>
                 <div className="block text-[12px] text-muted">
                   <span className="inline-flex items-center gap-1.5">
