@@ -7,6 +7,10 @@ ahead of that ladder, so each must skip a non-owner or arming one for the owner
 approves every allow-listed peer's tool calls. Each case drives the real dispatcher, shared pipeline and
 ``TurnDriver`` with one scripted permission request.
 
+Under ``approval_mode = "auto"`` with no grant armed, the owner's call and a
+non-owner's call are both approved: the owner check removes only the grants, never
+the configured mode (docs/system-specs/modules/messaging.md, "owner or not").
+
 The last rows drive a shell call through the real PreToolUse gate instead. A
 non-owner's mutating command is not approved, while a read-only one still runs
 with no prompt: the gate's read-only tier approves ahead of the owner check.
@@ -60,7 +64,9 @@ def _prime_channel_roster(channel: str, **owner: Any) -> None:
     live.watch().prime(dataclasses.replace(base, **{channel: section}))
 
 
-def _build_shared_channel(channel: str, provider: Any, sender: str) -> tuple[Any, Any, Any, str]:
+def _build_shared_channel(
+    channel: str, provider: Any, sender: str, approval_mode: str = "interactive"
+) -> tuple[Any, Any, Any, str]:
     """The dispatcher, one inbound from *sender*, its module and its renderer name."""
     cfg = _cfg(channel)
     section = getattr(cfg, channel)
@@ -77,7 +83,7 @@ def _build_shared_channel(channel: str, provider: Any, sender: str) -> tuple[Any
             cfg=cfg,
             agent=None,
             conv_log=None,
-            approval_mode="interactive",
+            approval_mode=approval_mode,
         )
         inbound = WebexInbound(person_email=sender, room_id="ROOM", text="hi", room_type="direct")
         renderer_attr = "WebexRenderer"
@@ -94,7 +100,7 @@ def _build_shared_channel(channel: str, provider: Any, sender: str) -> tuple[Any
             allowed_emails={OWNER, PEER},
             agent=None,
             conv_log=None,
-            approval_mode="interactive",
+            approval_mode=approval_mode,
         )
         inbound = TeamsInbound(
             conversation_id="CONV",
@@ -142,12 +148,18 @@ class _ShellProvider(_Provider):
 
 
 def _drive_shared_channel(
-    channel: str, monkeypatch: pytest.MonkeyPatch, *, sender: str, grant: bool, command: str = ""
+    channel: str,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    sender: str,
+    grant: bool,
+    command: str = "",
+    approval_mode: str = "interactive",
 ) -> _Provider:
     monkeypatch.setattr("kiro_crew.teams.approvals.APPROVAL_TIMEOUT_SECS", 0.01)
     monkeypatch.setattr("kiro_crew.messaging.approval.APPROVAL_TIMEOUT_S", 0.01)
     provider = _ShellProvider(command) if command else _Provider()
-    d, inbound, mod, renderer_attr = _build_shared_channel(channel, provider, sender)
+    d, inbound, mod, renderer_attr = _build_shared_channel(channel, provider, sender, approval_mode)
     if command:
         d.ctx_builder.hooks = HookManager()
     monkeypatch.setattr(mod, renderer_attr, lambda *a, **kw: _Renderer())
@@ -198,10 +210,12 @@ class _PermissionProvider(FakeProvider):
         self.rejected.append(request_id)
 
 
-def _drive_telegram(*, sender: int, grant: str, command: str = "") -> _PermissionProvider:
+def _drive_telegram(
+    *, sender: int, grant: str, command: str = "", approval_mode: str = "interactive"
+) -> _PermissionProvider:
     d, _cli, sess = _dispatcher({7, 8})
     d._live_cfg().telegram.owner_user_id = 7
-    d.approval_mode = "interactive"
+    d.approval_mode = approval_mode
     if command:
         d.ctx_builder.hooks = HookManager()
     provider = _PermissionProvider(command)
@@ -237,6 +251,29 @@ def test_telegram_non_owner_is_denied_under_a_grant(grant: str) -> None:
 @pytest.mark.parametrize("grant", ["yolo", "trusted"])
 def test_telegram_owner_still_rides_the_grant(grant: str) -> None:
     provider = _drive_telegram(sender=7, grant=grant)
+    assert provider.approved == ["rq1"]
+    assert provider.rejected == []
+
+
+def _drive_auto(channel: str, monkeypatch: pytest.MonkeyPatch, *, owner: bool) -> Any:
+    """One tool call under ``approval_mode = "auto"``, no grant armed."""
+    if channel == "telegram":
+        return _drive_telegram(sender=7 if owner else 8, grant="", approval_mode="auto")
+    return _drive_shared_channel(
+        channel, monkeypatch, sender=OWNER if owner else PEER, grant=False, approval_mode="auto"
+    )
+
+
+@pytest.mark.parametrize("channel", ["telegram", "teams", "webex"])
+def test_auto_approves_the_owners_call(channel: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = _drive_auto(channel, monkeypatch, owner=True)
+    assert provider.approved == ["rq1"]
+    assert provider.rejected == []
+
+
+@pytest.mark.parametrize("channel", ["telegram", "teams", "webex"])
+def test_auto_approves_a_non_owners_call(channel: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = _drive_auto(channel, monkeypatch, owner=False)
     assert provider.approved == ["rq1"]
     assert provider.rejected == []
 
