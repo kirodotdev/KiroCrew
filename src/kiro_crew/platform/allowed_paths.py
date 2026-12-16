@@ -211,18 +211,29 @@ def covered(patterns: Iterable[str], path: str, *, windows: bool = ON_WINDOWS) -
     return any(matches(p, form, windows=windows) for p in patterns)
 
 
+#: The last code point one UTF-16 code unit holds; NTFS folds no character past it.
+_BMP_MAX = 0xFFFF
+
+
 def ntfs_fold(text: str) -> str:
     """*text* with each non-ASCII letter replaced by its simple upper case.
 
     NTFS compares names by simple upper-casing, so ``ä`` and ``Ä`` name one file.
     A character whose upper case is ASCII (``ſ``, ``ı``) or more than one code
     point (``ß``) is kept, because NTFS keeps those apart from ``s``, ``i``, ``ss``.
-    ASCII is kept as is: :func:`to_glob_path` already folds it.
+    A character outside the Basic Multilingual Plane is kept too: NTFS upper-cases
+    UTF-16 code units, so a surrogate pair (``𐐨``, ``𐐀``) never folds. ASCII is
+    kept as is: :func:`to_glob_path` already folds it.
     """
     out = []
     for char in text:
         upper = char.upper()
-        folds = not char.isascii() and len(upper) == 1 and not upper.isascii()
+        folds = (
+            not char.isascii()
+            and len(upper) == 1
+            and not upper.isascii()
+            and max(ord(char), ord(upper)) <= _BMP_MAX
+        )
         out.append(upper if folds else char)
     return "".join(out)
 

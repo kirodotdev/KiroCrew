@@ -53,6 +53,8 @@ def test_a_windows_deny_covers_a_non_ascii_case_variant(windows_reading, tmp_pat
         ("sample.txt", "ſample.txt"),
         ("i.txt", "ı.txt"),
         ("ss.txt", "ß.txt"),
+        # NTFS folds UTF-16 code units, so a surrogate pair keeps its case.
+        ("\U00010400.txt", "\U00010428.txt"),
     ],
 )
 def test_a_windows_deny_leaves_other_names_clear(windows_reading, tmp_path, deny, target):
