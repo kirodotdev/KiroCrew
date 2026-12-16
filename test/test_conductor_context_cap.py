@@ -1076,7 +1076,14 @@ async def test_a_trimmed_bot_keeps_its_identity_soul_and_rules(
 # ── a chat with no live session: it expired, or a restart lost it ──────────
 
 
-def _stored(state, slot, tokens: int | None, *, ago: float | None = 3_600.0) -> None:
+@pytest.fixture
+def cap_clock(manual_clock, monkeypatch):
+    """The runner's wall and monotonic clocks, frozen: every idle gap a check reads is exact."""
+    manual_clock.install(monkeypatch, chat_runner)
+    return manual_clock
+
+
+def _stored(state, slot, tokens: int | None, clock: Any, *, ago: float | None = 3_600.0) -> None:
     """The reading the chat's last turn stored (``context_snapshots.json``), *ago* s back.
 
     ``tokens=None`` stores none. ``ago=None`` stores one with no time, as a reading
@@ -1094,15 +1101,15 @@ def _stored(state, slot, tokens: int | None, *, ago: float | None = 3_600.0) -> 
             "used_tokens": tokens,
         }
         if ago is not None:
-            snapshot["at"] = time.time() - ago
+            snapshot["at"] = clock.time() - ago
         state._context_snapshots[slot.key] = snapshot
 
 
-def _expired_bot(tmp_path, tokens: int | None, *, ago: float | None = 3_600.0):
+def _expired_bot(tmp_path, tokens: int | None, clock: Any, *, ago: float | None = 3_600.0):
     """A Bot's chat whose session is gone, its KAS session still mapped."""
     sessions = _Sessions(None)
     state, slot = _bot(tmp_path, sessions)
-    _stored(state, slot, tokens, ago=ago)
+    _stored(state, slot, tokens, clock, ago=ago)
     return sessions, state, slot
 
 
@@ -1135,10 +1142,10 @@ def _expired_bot(tmp_path, tokens: int | None, *, ago: float | None = 3_600.0):
 )
 @pytest.mark.asyncio
 async def test_a_bot_with_no_live_session_is_decided_from_its_stored_reading(
-    tmp_path, tokens, ago, arrange, result
+    tmp_path, cap_clock, tokens, ago, arrange, result
 ):
     """The claim would reload the mapped session; the cap reads what it last stored."""
-    sessions, state, slot = _expired_bot(tmp_path, tokens, ago=ago)
+    sessions, state, slot = _expired_bot(tmp_path, tokens, cap_clock, ago=ago)
     if arrange == "nothing_mapped":
         sessions.sid = ""
     elif arrange == "kiro_cli_session":
@@ -1157,29 +1164,29 @@ async def test_a_bot_with_no_live_session_is_decided_from_its_stored_reading(
 @pytest.mark.parametrize("kiro_agent", ["kirocrew", None], ids=["another-template", "unresolved"])
 @pytest.mark.asyncio
 async def test_a_bot_on_another_template_with_no_live_session_keeps_its_session(
-    tmp_path, kiro_agent
+    tmp_path, cap_clock, kiro_agent
 ):
     """With nothing live, the agent the turn resolved names the Bot's chat, or does not."""
-    sessions, state, slot = _expired_bot(tmp_path, 900_000)
+    sessions, state, slot = _expired_bot(tmp_path, 900_000, cap_clock)
 
     assert await _check(state, slot, kiro_agent=kiro_agent) == "out_of_scope"
     assert sessions.discards == []
 
 
 @pytest.mark.asyncio
-async def test_a_goal_conductor_with_no_live_session_is_decided_the_same_way(tmp_path):
+async def test_a_goal_conductor_with_no_live_session_is_decided_the_same_way(tmp_path, cap_clock):
     sessions = _Sessions(None)
     state, slot = _conductor(tmp_path, sessions)
-    _stored(state, slot, 375_000)
+    _stored(state, slot, 375_000, cap_clock)
 
     assert await _check(state, slot, kiro_agent=CONDUCTOR) == "trimmed"
     assert sessions.discards == [(KEY, True, True)]
 
 
 @pytest.mark.asyncio
-async def test_an_expired_bots_trim_starts_a_seeded_session(tmp_path, snapshot_reads):
+async def test_an_expired_bots_trim_starts_a_seeded_session(tmp_path, cap_clock, snapshot_reads):
     """The trim drops the mapped sid, so the claim starts a session and replays the seed."""
-    sessions, state, slot = _expired_bot(tmp_path, 375_000)
+    sessions, state, slot = _expired_bot(tmp_path, 375_000, cap_clock)
     _transcript(state, rows=40)
 
     assert await _check(state, slot, kiro_agent=MATE_CONDUCTOR) == "trimmed"
@@ -1189,9 +1196,9 @@ async def test_an_expired_bots_trim_starts_a_seeded_session(tmp_path, snapshot_r
 
 
 @pytest.mark.asyncio
-async def test_a_trim_waits_for_a_start_that_is_loading_the_saved_conversation(tmp_path):
+async def test_a_trim_waits_for_a_start_that_is_loading_the_saved_conversation(tmp_path, cap_clock):
     """A resume prefetch would register the old conversation again after the discard."""
-    sessions, state, slot = _expired_bot(tmp_path, 375_000)
+    sessions, state, slot = _expired_bot(tmp_path, 375_000, cap_clock)
     sessions.restoring = True
 
     assert await _check(state, slot, kiro_agent=MATE_CONDUCTOR) == "busy"
@@ -1201,9 +1208,12 @@ async def test_a_trim_waits_for_a_start_that_is_loading_the_saved_conversation(t
 
 
 @pytest.mark.asyncio
-async def test_the_reading_a_turn_stored_decides_once_its_session_is_gone(tmp_path):
+async def test_the_reading_a_turn_stored_decides_once_its_session_is_gone(
+    tmp_path, cap_clock, monkeypatch
+):
     """Through the real writer: the turn end's reading and its time are what the cap reads."""
     from kiro_crew.dashboard.state import DashboardState
+    from kiro_crew.dashboard.state_parts.dashboard_services import _persistence_for
 
     sessions = _Sessions(None)
     state = _state(tmp_path)
@@ -1212,6 +1222,7 @@ async def test_the_reading_a_turn_stored_decides_once_its_session_is_gone(tmp_pa
     slot.agent, slot.mode = BOT, "member"
     with state._context_snapshots_lock:
         state._context_snapshots_loaded = True
+    monkeypatch.setattr(_persistence_for(state), "_wall_time_provider", cap_clock.time)
     DashboardState.broadcast_context_usage(
         state,
         slot.key,
@@ -1220,16 +1231,15 @@ async def test_the_reading_a_turn_stored_decides_once_its_session_is_gone(tmp_pa
     # The cache is warm a moment after the turn ended.
     assert await _check(state, slot, kiro_agent=MATE_CONDUCTOR) == "below_marks"
     # An hour later, the session has expired.
-    with state._context_snapshots_lock:
-        state._context_snapshots[slot.key]["at"] -= 3_600.0
+    cap_clock.advance(3_600.0)
 
     assert await _check(state, slot, kiro_agent=MATE_CONDUCTOR) == "trimmed"
 
 
 @pytest.mark.asyncio
-async def test_a_stored_reading_from_before_a_trim_is_damped(tmp_path, snapshot_reads):
+async def test_a_stored_reading_from_before_a_trim_is_damped(tmp_path, cap_clock, snapshot_reads):
     """The seeded session's first turn stored no reading, and that session is gone too."""
-    sessions, state, slot = _expired_bot(tmp_path, 375_000)
+    sessions, state, slot = _expired_bot(tmp_path, 375_000, cap_clock)
     _transcript(state, rows=4, size=10)
     assert await _check(state, slot, kiro_agent=MATE_CONDUCTOR) == "trimmed"
     assert (await _replay(state, slot)).startswith(chat_runner.CONTEXT_CAP_TRIM_NOTE)
@@ -1289,16 +1299,17 @@ def _raise(*_a, **_kw):
     ],
 )
 @pytest.mark.asyncio
-async def test_every_decision_logs_one_line(tmp_path, caplog, arrange, result, detail):
+async def test_every_decision_logs_one_line(tmp_path, caplog, cap_clock, arrange, result, detail):
     """Early returns included: one line naming the decision and, once read, its inputs."""
     import logging
 
     live = arrange in ("live_warm", "reset_queued", "busy", "live_cold")
     idle = 0.0 if arrange == "live_warm" else 3_600.0
-    sessions = _Sessions(_Provider(412_000) if live else None, idle_secs=idle)
+    sessions = _Sessions(_Provider(412_000) if live else None)
+    sessions._sessions[KEY].last_used = cap_clock.monotonic() - idle
     state, slot = _conductor(tmp_path, sessions)
     stored = {"no_stored_reading": None, "expired_under": 160_000}.get(arrange, 375_000)
-    _stored(state, slot, stored)
+    _stored(state, slot, stored, cap_clock)
     cfg: Any = _cfg()
     if arrange == "unreadable_config":
         cfg = None
