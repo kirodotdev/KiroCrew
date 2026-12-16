@@ -122,7 +122,8 @@ Onto that base:
    pass then decides afresh (`mcp_cleanup.adopt_copied_launch`). An unstamped entry
    (one the user wrote into the spec) keeps its own launch: a `url` never displaces
    its `command`. Neither does a name whose launch the `~/.kiro/crew/mcp.json` store
-   declares: step 4 decides it.
+   declares, nor any name in a pass that could not read the store, which may declare
+   it: step 4 decides it.
    A stdio entry's `command`, `args` and `env` are reconciled as one unit: the
    three are written for one program. A source naming the program the entry
    already runs (the discovery module's `_commands_diverged`, which reads the
@@ -157,7 +158,8 @@ Onto that base:
    and logs a warning, instead of dropping the server. Two kinds of entry are not
    switched: one carrying a provenance record (an agent-only declaration), and one
    whose command the `~/.kiro/crew/mcp.json` store declares, which step 4 writes as
-   before. The unit is projected, not merged: a key the source dropped is removed.
+   before. In a pass that could not read the store, no entry's launch is reconciled
+   at all (url or command unit): the store may declare it, so it waits for a read. The unit is projected, not merged: a key the source dropped is removed.
    A name the edition supplies through `extra_mcp_servers()` keeps its whole
    command unit (`command`, `args` and `env`), because that invocation is the
    edition's (`_refresh_dynamic_fields()` refreshes its `command` and `args`, and
@@ -171,7 +173,10 @@ Onto that base:
    retired, so it is left alone. Empty in this build.
 4. **`~/.kiro/crew/mcp.json`** via `update()` on an existing entry, so
    Kiro Crew's `command`/`args`/`env` win while user-set fields such as
-   `autoApprove` survive. A name no earlier step claimed in this pass (a server
+   `autoApprove` survive. An entry stamped `x-kirocrew-copied` takes a declaring store
+   entry's whole launch first (`mcp_cleanup.adopt_copied_launch`, as in step 2),
+   so a scope global's `url`, `type` or `headers` never stay beside the store's
+   `command`, nor its `command` beside the store's `url`. A name no earlier step claimed in this pass (a server
    only the store declares) is reconciled first by the step 2 rule: `timeout`,
    `disabled` and (from a declaring entry) `disabledTools` follow the store, and
    one the store has since dropped is removed, so a tool switched back on in the

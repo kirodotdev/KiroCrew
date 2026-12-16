@@ -47,6 +47,7 @@ from kiro_crew.crew_log.errors import (
     CODE_BAD_DATA,
     CODE_NO_LEDGER,
     CrewLogError,
+    IndeterminateAppend,
 )
 from kiro_crew.crew_log.schema import APP_SOURCE_PREFIX, KIND_MEMBER
 from kiro_crew.crew_log.store import CrewLog, crew_log_path, segment_first_seqs
@@ -486,6 +487,14 @@ class MemberLog:
                 # held by another process burns a core to no purpose. Capped so a
                 # long wait still makes several attempts.
                 delay = min(delay * 2, APPEND_CONTENTION_MAX_DELAY)
+            except (IndeterminateAppend, OSError):
+                # The write itself failed after the claim, and nothing reloads on
+                # this exit either. Another process's next append scans the tail
+                # under the log's lock and truncates a torn one, so letting go is
+                # safe; keeping the lease would drop its events until this
+                # process next appends, with the disk healthy again.
+                self._crew_log.release_ownership()
+                raise
 
     # Read
     def history(self, before: int | None, limit: int | None) -> list[Event]:

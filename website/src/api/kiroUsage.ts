@@ -89,6 +89,7 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
     email: str(u.email),
     accountType: str(u.account_type),
     startUrl: str(u.start_url),
+    userId: str(u.user_id),
   }
   const bars = {
     ...(windows.length > 0 ? { windows } : {}),

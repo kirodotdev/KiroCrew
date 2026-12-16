@@ -20,6 +20,7 @@ import { fmtCurrency, fmtDateFields, fmtNumber, fmtPercent, fmtTime } from '../i
 import { i18nT } from '../i18n/t'
 import { usePersistedBool } from '../hooks/usePersistedBool'
 import { useTeammatePrincipal, useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
+import AccountUserIdCopy from './AccountUserIdCopy'
 import Clickable from './Clickable'
 import ErrorNotice from './ErrorNotice'
 import { UsageWindowBars } from './KiroUsageWindows'
@@ -423,6 +424,11 @@ export function AccountIdentity({ usage, handoff, onClose }: { usage: KiroAccoun
             {provider && (
               <div className="mt-2.5 inline-flex items-center rounded-full border border-border bg-bg px-2.5 py-1 text-[12px] text-muted">
                 {i18nT('app.signed_in_with', { provider })}
+              </div>
+            )}
+            {reading?.userId && (
+              <div>
+                <AccountUserIdCopy userId={reading.userId} handoff={handoff} onClose={onClose} />
               </div>
             )}
             <CrewAccountNote handoff={handoff} onClose={onClose} />

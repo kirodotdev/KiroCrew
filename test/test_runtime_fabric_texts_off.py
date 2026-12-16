@@ -343,7 +343,7 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # config/prompt.md is 3b5a03a20bf's; docs/subagents.md is 41bd444e32e's; docs/agent-spec-fields.md,
 # docs/session-control.md, docs/work-ledger.md and
 # builtin_skills/goal-conductor/SKILL.md are a3ac3685ab4's; docs/configuration.md is
-# 659b86d2618's.
+# a85b31e8927's.
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "2bd45f40d0ebe6cebc822705bb1e3f421e2ba97ea2160fec30b62ab251846cd5",
@@ -354,7 +354,7 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "27c93701d71a1b13a492a25ed1a239e6bf419873f81e85821f06414b3d2740fa",
-    "docs/configuration.md": "336917219fadc250d837290466e6c5dbfbf3f8fea51a6bd8feb03ec7992750d7",
+    "docs/configuration.md": "9311b14a4fddd9147b887b996070c728ad08e2c14155306cc35652b8aec98880",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "693d153af4f2f1e7121f7c72ff9b0001e844f965fc8104168af296fc8d9f6e51",
     "docs/session-control.md": "9450f56c95a34be805351b739934097b1bd3b3818168694eb5abeeab58b9f1f0",

@@ -2290,7 +2290,11 @@
       "usage_window_weekly": "সাপ্তাহিক সীমা",
       "usage_window_monthly": "মাসিক সীমা",
       "usage_window_pack": "অতিরিক্ত প্যাক",
-      "usage_window_used": "{{percent}} ব্যবহার হয়েছে"
+      "usage_window_used": "{{percent}} ব্যবহার হয়েছে",
+      "user_id": "ইউজার ID",
+      "copy_user_id": "ইউজার ID কপি করো",
+      "user_id_copied": "কপি হয়েছে",
+      "user_id_copy_failed": "কপি করা যায়নি"
     },
     "agentDropdownList": {
       "active_in_this_session": "এই সেশনে সক্রিয়",

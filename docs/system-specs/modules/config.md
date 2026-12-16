@@ -2073,8 +2073,11 @@ has two shapes: `{key: value}` for a dataclass-backed section, and
 `{record_name: {key: value}}` for the maps of named records (`agents`,
 `workspaces`, `memory_stores`), whose records are parsed field-by-field and
 re-emitted with `asdict` and so lose unmodelled keys the same way a section
-does. `hooks` needs neither: it is emitted raw and round-trips whole. A record
-deleted in memory stays deleted — restore fills into existing records only.
+does. A record map nested inside a section, `slack.channels.<id>` (rebuilt from
+`slack_channels` with `asdict`), takes the record shape under its dotted path:
+`{"slack.channels": {<id>: {key: value}}}` (`_NESTED_RECORD_MAPS`). `hooks`
+needs neither: it is emitted raw and round-trips whole. A record deleted in
+memory stays deleted — restore fills into existing records only.
 
 A top-level key the core does not model is captured into `_extra_sections` and
 round-tripped, and by default also reported as `Config: unrecognized top-level
