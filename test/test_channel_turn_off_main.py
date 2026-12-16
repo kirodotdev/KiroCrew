@@ -58,7 +58,7 @@ from kiro_crew.messaging.dispatch_recovery import resent
 
 assert "kiro_crew.messaging.driver_fabric" not in sys.modules
 driver = SimpleNamespace(still_due=lambda: True)
-print(resent(driver, {}, "hello") is None, "kiro_crew.messaging.driver_fabric" in sys.modules)
+print(resent(driver, "hello") is None, "kiro_crew.messaging.driver_fabric" in sys.modules)
 """
 
 
