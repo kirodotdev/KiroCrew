@@ -18,7 +18,6 @@ import re
 import socket
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -30,6 +29,7 @@ from kiro_crew import (
     sandbox_mount_sweep,
     sandbox_plan,
     sandbox_seatbelt,
+    supervised_tree,
 )
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.write_provenance import launcher_record as _published_file_record
@@ -1494,7 +1494,11 @@ def namespace_argv(
     os.close(fd)
     platform_compat.chmod_safe(path, 0o700)
 
-    return [sys.executable, *_LAUNCHER_INTERPRETER_FLAGS, path, *resolved_argv]
+    # The program the gateway runs, by its path: ``env``, ``systemd-run`` or a supervisor
+    # execs this argv in turn, and in a virtual environment ``sys.executable`` is its
+    # ``bin/python``, which the sandbox leaves writable.
+    interpreter = supervised_tree.running_interpreter_path()
+    return [interpreter, *_LAUNCHER_INTERPRETER_FLAGS, path, *resolved_argv]
 
 
 def _pinned_env_bin() -> str:
