@@ -66,6 +66,8 @@ import { sameSubagentsApartFrom } from '../../lib/subagentListEquality'
 import { i18nT } from '../../i18n/t'
 import { UI_LOCATION_ATTR, uiLocation } from '../../uiLocations/uiLocation'
 import PinnedMemoryTab, { PINNED_MEMORY_VIEW, useChatPinnedMemoryShown } from './PinnedMemoryTab'
+import BackgroundTasksPanel, { BackgroundTasksLauncherBadge } from './backgroundTasks/BackgroundTasksPanel'
+import { useBackgroundTasksRead } from './backgroundTasks/backgroundTasksData'
 import { AddMenuItem, NEW_MENU_DESC_KEY, NEW_MENU_LABEL_KEY, newMenuSections, type AddMenuKind, type SidePanelWithholdable } from './SidePanelAddMenu'
 import { DraggableTabItem, TabChip } from './SidePanelTabChip'
 import type { MarkdownPanelHandle } from '../../components/MarkdownPanel'
@@ -480,7 +482,10 @@ export default function SidePanel({
     summaryOn: summaryMeta ? summaryMeta.enabled === true : undefined, summaryWithheld: !!hiddenViews?.has('summary'),
     crewFirst: (crewMode || (freshChat && tabs.some(t => t.id === 'workers'))) && crewModeOffered && !hiddenViews?.has('workers'),
   })
-  const menuSections = newMenuSections({ terminalEnabled, summaryEnabled: summaryEnabled && !summaryPinned, hasWorkflowRuns, hiddenViews, crewMode, searchAvailable: !!onOpenHistorySearch })
+  const backgroundTasksRead = useBackgroundTasksRead(slot)
+  // A failed read still offers the view, which says the read failed.
+  const backgroundTasksOn = backgroundTasksRead.list !== null || backgroundTasksRead.failed
+  const menuSections = newMenuSections({ terminalEnabled, summaryEnabled: summaryEnabled && !summaryPinned, hasWorkflowRuns, hiddenViews, crewMode, searchAvailable: !!onOpenHistorySearch, backgroundTasks: backgroundTasksOn })
   // The empty-state launcher shows the same entries flat: its two-column grid
   // has nowhere to put a separator, but it must not disagree with the menu
   // about ORDER, so it reads the groups rather than its own list.
@@ -1171,7 +1176,7 @@ export default function SidePanel({
                     <div className="flex items-center gap-2.5 w-full text-text">
                       <span className="shrink-0 opacity-80">{item.icon}</span>
                       <span className="text-[13px] font-medium">{i18nT(NEW_MENU_LABEL_KEY[item.kind])}</span>
-                      <LauncherBadge kind={item.kind} slot={slot} />
+                      {item.kind === 'background' ? <BackgroundTasksLauncherBadge slot={slot} /> : <LauncherBadge kind={item.kind} slot={slot} />}
                     </div>
                     {descKey && (
                       <div className="text-[11px] text-muted leading-snug">{i18nT(descKey)}</div>
@@ -1279,6 +1284,15 @@ export default function SidePanel({
                 <ErrorBoundary scope="crew-workers" fallback={<ErrorNotice className="m-3" message={i18nT('commandCenter.workers_error')} askAgent />}>
                   <CrewWorkersTab slot={slot ?? null} active={!panelHidden} onAct={onComposerInsert} onOpenSteering={openContextTab} />
                 </ErrorBoundary>
+              </div>
+            )
+          }
+          // Every background task of the chat (`BackgroundTasksPanel`).
+          if (t.kind === 'background') {
+            if (!isActive || panelHidden) return null
+            return (
+              <div key={`${t.id}:${slot}`} className="absolute inset-0">
+                <BackgroundTasksPanel slot={slot ?? null} coversChat={fillWidth != null && !isBottom} />
               </div>
             )
           }

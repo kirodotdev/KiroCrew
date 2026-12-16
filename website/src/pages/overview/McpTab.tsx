@@ -778,9 +778,8 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
           continue
         }
         const change: McpApplyChange = { name: s.name }
-        // Always include effective presence so the backend never sees
-        // undefined scope fields and defaults them (which would remove
-        // the server from globals even if the user only edited tools).
+        // Always include effective presence, so every scope gets the value
+        // the page shows, also when the user only edited tools.
         // effectivePresence(s, undefined) correctly returns the server's
         // current on-disk presence.
         const eff = effectivePresence(s, p)

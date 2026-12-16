@@ -520,5 +520,9 @@
   "pages.wrapped.solo_unit",
   "pages.wrapped.toast_saved_all",
   "pages.wrapped.toast_saved_zip",
-  "pages.wrapped.toast_site_saved"
+  "pages.wrapped.toast_site_saved",
+  "pages.chat.backgroundTasks.count_running",
+  "pages.chat.backgroundTasks.count_done",
+  "pages.chat.backgroundTasks.count_failed",
+  "pages.chat.backgroundTasks.count_stopped"
 ]

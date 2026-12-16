@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, type MutableRefObject } from 'react'
 
 import { useLatchedRunning } from '../../../hooks/useLatchedRunning'
+import { useBackgroundTasksPreview } from '../backgroundTasks/preview'
 import { useSlotDeferredValue } from '../../../hooks/useSlotDeferredValue'
 import { mcpAppKey } from '../../../store/chatSlice'
 import type { ChatMessage } from '../../../types'
@@ -101,7 +102,10 @@ export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, act
   // streaming flush replaces `messages`, so this memo re-runs per flush — the
   // grouper reconciles against the previous result so settled turns keep their
   // object identity and memo(TurnBlock) / mergeTurnThinking bail out.
-  const groupTurns = useMemo(() => createTurnGrouper(), [])
+  // The background-tasks preview splits a turn the agent started on its own
+  // from the turn above; off, the grouping is main's.
+  const backgroundTasks = useBackgroundTasksPreview()
+  const groupTurns = useMemo(() => createTurnGrouper({ backgroundTasks }), [backgroundTasks])
   const groupedTurns = useMemo(() => groupTurns(messages), [groupTurns, messages])
 
   // LATCHED running for the DISPLAY layer only, scoped to the slot that raised

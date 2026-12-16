@@ -83,6 +83,7 @@ def read_server_entries(folder: str, path: Path, refusal: BaseException) -> dict
     import codecs
     import json
 
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
     from kiro_crew.hooks import _opened_file_matches_validated_path, validate_file_path
     from kiro_crew.jsonl_util import open_regular_nofollow
 
@@ -91,7 +92,7 @@ def read_server_entries(folder: str, path: Path, refusal: BaseException) -> dict
             return None
     except OSError:
         return None
-    canonical = validate_file_path(str(path))
+    canonical = validate_file_path(_share_as_drive(str(path)))
     root = os.path.realpath(folder)
     if canonical is None:
         return None

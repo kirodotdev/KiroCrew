@@ -258,7 +258,7 @@ export function useVirtualChat<T>(
   // owner below.
   const shift = useShiftCapture({
     items, getKey, sessionId, heightScopeKey, itemCount, onTopReached, windowRange, windowRangeRef,
-    scrollerRef, elIndexRef, itemsRef, getKeyRef, getStableIdRef, anchorIdOf, follow,
+    scrollerRef, elIndexRef, itemsRef, getKeyRef, getStableIdRef, getAltIdRef, anchorIdOf, follow,
   })
   // TRIGGER 1 re-base in the capture render itself. Rendering the prepend with
   // the PREVIOUS range mounts the rows that now sit at those indices -- the
