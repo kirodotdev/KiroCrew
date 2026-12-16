@@ -44,6 +44,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.chat_utils import slot_transcript_key
 from kiro_crew.dashboard.handlers.telemetry_folder_spend import _with_folder_spend_per_view
+from kiro_crew.dashboard.handlers.telemetry_gauge_cycle import newest_cycle
 from kiro_crew.dashboard.handlers.telemetry_percentile_range import clipped
 from kiro_crew.dashboard.handlers.usage import (
     SPEND_WINDOW_DAYS,
@@ -1173,18 +1174,19 @@ def _gauge_series(
     out: list[dict[str, Any]] = []
     for name in sorted(other_gauge):
         samples = other_gauge[name]
+        current = newest_cycle(samples)
         pids = {pid for pid, _ in samples}
         if len(pids) <= 1:
             # One process in the window (the common case): same shape as before.
             latest = next((v for (_, k), v in samples.items() if k == ""), None)
-            by_attr = {k: round(v[1], 3) for (_, k), v in samples.items() if k}
+            by_attr = {k: round(v[1], 3) for (_, k), v in current.items() if k}
             headline = (
                 latest[1] if latest is not None else max(samples.values(), key=lambda t: t[0])[1]
             )
         else:
             # Concurrent processes exported this gauge. The headline is the
             # newest process's reading (after a restart that is the live one),
-            # and by_attr carries every process's own newest sample under a
+            # and by_attr carries every process's own newest cycle under a
             # pid= key so no process masquerades as another.
             newest_pid = max(
                 pids,
@@ -1203,7 +1205,7 @@ def _gauge_series(
                 )[1]
             )
             by_attr = {}
-            for (pid, k), v in sorted(samples.items()):
+            for (pid, k), v in sorted(current.items()):
                 sig = f"pid={pid or 'unknown'}" + (f",{k}" if k else "")
                 by_attr[sig] = round(v[1], 3)
         out.append(

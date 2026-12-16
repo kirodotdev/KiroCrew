@@ -1269,7 +1269,13 @@ coercion helper; gauges emit `kind: "gauge"` with `latest` (the newest sample,
 never a sum). Gauge samples are keyed per exporting shard PID so
 concurrent processes (gateway + MCP daemons) never collapse into one series: a
 single-PID window keeps the plain shape, a multi-PID window reports the newest
-process's reading as `latest` and a `pid=`-keyed `by_attr` breakdown. Malformed
+process's reading as `latest` and a `pid=`-keyed `by_attr` breakdown. Every gauge
+is observable, so each export cycle carries all of a process's current readings:
+`by_attr` lists only the sets each process reported in its newest cycle of that gauge
+(`telemetry_gauge_cycle.newest_cycle`), so a set with no current reading (a
+dictation provider switched away from, an MCP gateway class with no backend left
+or none it could measure) is not listed beside its replacement, while `latest`
+keeps the rule above. Malformed
 shard records degrade per-point (a garbage value skips that point, a garbage
 timestamp sorts oldest) rather than failing the endpoint. Percentiles are interpolated from bucket counts (made
 meaningful by the DELTA temporality + explicit-bucket View), then clipped into the
