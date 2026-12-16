@@ -29,8 +29,11 @@ def _ingest(name: str, mimetype: str):
 
 
 def _stream(path: str) -> str:
-    with open(f"{path}:Zone.Identifier", encoding="ascii", newline="") as fh:
-        return fh.read()
+    try:
+        with open(f"{path}:Zone.Identifier", encoding="ascii", newline="") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        pytest.fail(f"{path} has no Zone.Identifier stream")
 
 
 @pytest.fixture
