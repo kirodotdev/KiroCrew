@@ -66,6 +66,19 @@ other `api` path.
 The reading fails closed: a family that is not in `ROUTINE_FAMILIES` is held, so a grant
 family added later waits for the owner until someone decides otherwise there.
 
+## What this amends
+
+Earlier accepted RFCs say an update holds what it adds. This decision replaces that rule
+for every family it approves, and leaves each one as written for a family it holds:
+
+- `rfc-app-agent-tools-third-party-grant.md`, item 4 ("an update that adds or changes a tool
+  holds that tool back until the owner approves it on the app page"): an update now
+  approves an added or changed tool, except one the owner turned off.
+- `rfc-app-contribution-points.md`: an update now approves an added link-preview host or
+  pattern, link-open host, message action, composer action or selection action.
+- `rfc-app-sdk-browser.md`: an update now approves an added `permissions.browser` verb.
+  `browserSites` stays held.
+
 ## What does not change
 
 - An install. The trust card is the consent and approves what it shows, as today.

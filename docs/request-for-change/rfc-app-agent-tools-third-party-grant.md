@@ -64,6 +64,8 @@ text (answer 3).
    tool stops listing at the next `tools/list`, and a call to it is refused.
 4. **Ask again only on change.** Unchanged: an update that adds or changes a
    tool holds that tool back until the owner approves it on the app page.
+   (Amended 2026-12-15 by [rfc-app-update-held-grants.md](rfc-app-update-held-grants.md):
+   an update now approves an added or changed tool, except one the owner turned off.)
 5. **Existing paths only.** Calls keep going through `POST /api/app-tools/call`
    with its schema checks, the signed proxy, redaction and caps. A third-party
    tool called from a session that another app owns is refused 403
