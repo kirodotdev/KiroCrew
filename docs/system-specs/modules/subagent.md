@@ -2412,6 +2412,19 @@ that answers:
    raises `SpawnApprovalUnreachable`, and `subagent_manager/admission/pump.py`
    turns it into an immediate refusal audited with `reason="no_approval_surface"`.
 
+**The prompt's task text.** Every surface above, and the crew log's
+`approval/requested` reason, gets one string built by
+`subagent_manager/admission/spawn_preview.spawn_approval_reason`: the task is
+redacted (exfiltration URLs, then credentials), screened, then clipped. A task
+holding a control or format character anywhere (`_has_hidden_chars`, the same
+screen tool approvals use) shows `spawn_run(task hidden: it holds characters that
+change how it reads)` instead of its text. A task longer than 80 characters is cut
+with `clip_preview` and names what is left out, inside the parentheses so the
+dashboard's `spawnApprovalText.ts` parser still finds the task:
+`spawn_run(<preview> … [+N characters, read the whole task on the dashboard])`.
+The sub-agent itself always gets the whole `info.task`. Pinned by
+`test_spawn_approval_preview.py`.
+
 The backstop keeps two audiences apart on purpose.
 The **operator** WARNING log names every auto-approve rung that would have let the
 spawn through (`approval_mode="auto"`, parent-session **Trust**,
