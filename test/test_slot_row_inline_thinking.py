@@ -11,6 +11,9 @@ and an ``[OPTIONS:]`` line the model only planned inside it is no ask.
 
 from __future__ import annotations
 
+import time
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -19,7 +22,14 @@ import pytest
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.session_map import SessionMap
 
-_TS = [f"2026-12-09T10:00:0{i}+00:00" for i in range(6)]
+#: Fixed stamps, read against a projection clock frozen one minute later, so an
+#: ``[OPTIONS:]`` reply is fresh on any day the suite runs (an ending older than
+#: ``OPTIONS_WAITING_MAX_AGE_SECS`` is not waiting).
+_T0 = datetime(2026, 12, 9, 10, 0, 0, tzinfo=timezone.utc)
+_TS = [(_T0 + timedelta(seconds=i)).isoformat() for i in range(6)]
+_CLOCK = SimpleNamespace(
+    time=lambda: (_T0 + timedelta(minutes=1)).timestamp(), monotonic=time.monotonic
+)
 
 #: The scratchpad plans an ask; the answer the bubble draws asks nothing.
 _PLANNED_ASK = (
@@ -45,6 +55,7 @@ _REAL_ASK = (
 def _state(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> DashboardState:
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     monkeypatch.setattr("kiro_crew.session_map.config_dir", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.dashboard.slot_projection.time", _CLOCK)
     sessions = MagicMock(count=0)
     sessions._session_map = SessionMap()
     state = DashboardState(
