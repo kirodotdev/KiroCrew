@@ -188,7 +188,7 @@ async def publish() -> bool:
     started yet (``run_gatewayd`` starts it after the front) answers the ask when it
     does, inside that one bound. Runtime Fabric only.
     """
-    pool = _TARGET.get("pool")
+    pool: Any = _TARGET.get("pool")
     if _TARGET.get("path") is None or _WRITER.get("ended") or not runtime_fabric_on():
         return False
     answer: "asyncio.Future[bool]" = asyncio.get_running_loop().create_future()
