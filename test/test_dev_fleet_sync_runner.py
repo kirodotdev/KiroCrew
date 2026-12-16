@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from conftest import make_dir_link
-from kiro_crew import platform_compat
+from kiro_crew import atomic_write, platform_compat
 from kiro_crew.apps.builtins.dev_fleet import npm_preflight, sync_runner
 from kiro_crew.testing.clock import ManualClock
 
@@ -37,13 +37,13 @@ def _hold_the_tree(monkeypatch, stash: Path, times: int, *, windows: bool = True
     """Refuse the move-aside of *stash* *times* times (-1: always), as Windows does.
 
     This host cannot hold a Windows handle, so ``os.rename`` raises the sharing
-    violation for that one source path and ``_IS_WINDOWS`` is set. The runner's
-    clock is a ``ManualClock``, so no test waits on the wall clock. Returns the
-    clock and the attempt counter.
+    violation for that one source path and the runner is told it is on Windows.
+    The runner's clock is a ``ManualClock``, so no test waits on the wall clock.
+    Returns the clock and the attempt counter.
     """
-    monkeypatch.setattr(sync_runner, "_IS_WINDOWS", windows)
+    monkeypatch.setattr(sync_runner, "_IS_WINDOWS", windows, raising=False)
     clock = ManualClock()
-    clock.install(monkeypatch, sync_runner)
+    monkeypatch.setattr(sync_runner, "time", clock.as_time_module(), raising=False)
     real = os.rename
     seen = {"n": 0}
 
@@ -186,15 +186,20 @@ class TestNodeModulesTransaction:
         _tree(stash, "good")
         clock, seen = _hold_the_tree(monkeypatch, stash, times=2)
 
-        with sync_runner.NodeModulesTransaction(str(stash), 47) as txn:
-            assert (backup / "sentinel").read_text() == "good"
-            assert not stash.exists()
-            txn.rc = 1
+        txn = sync_runner.NodeModulesTransaction(str(stash), 47)
+        try:
+            txn.__enter__()
+        except PermissionError:
+            pytest.fail("a hold shorter than the retry window ended the move-aside")
 
         assert seen["n"] == 3
-        assert clock.sleeps == (sync_runner._RENAME_BACKOFF_SECONDS,) * 2
-        # The failed step put the tree back, as with no hold.
+        assert clock.sleeps == (0.05, 0.05)
+        assert (backup / "sentinel").read_text() == "good"
+        assert not stash.exists()
+        # The failed step puts the tree back, as it does with no hold.
+        txn.__exit__(None, None, None)
         assert (stash / "sentinel").read_text() == "good"
+        assert not backup.exists()
 
     def test_enter_raises_and_leaves_the_tree_when_the_hold_outlasts_the_window(
         self, tmp_path, monkeypatch
@@ -208,10 +213,12 @@ class TestNodeModulesTransaction:
         with pytest.raises(PermissionError):
             sync_runner.NodeModulesTransaction(str(stash), 47).__enter__()
 
-        attempts = sync_runner._RENAME_MAX_ATTEMPTS
-        assert attempts == 10
-        assert seen["n"] == attempts
-        assert clock.sleeps == (0.05,) * (attempts - 1)
+        # The window is the core helper's: this module repeats the two numbers
+        # because it cannot import ``atomic_write``.
+        attempts = atomic_write._REPLACE_MAX_ATTEMPTS
+        pause = atomic_write._REPLACE_BACKOFF_SECONDS
+        assert seen["n"] == attempts == 10
+        assert clock.sleeps == (pause,) * (attempts - 1) == (0.05,) * 9
         assert (stash / "sentinel").read_text() == "good"
         assert not backup.exists()
 
