@@ -51,7 +51,7 @@ from kiro_crew.context_assembly.markers import neutralize_attachment_frame
 from kiro_crew.doc_parser import extract_text, is_parseable_document
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime
 from kiro_crew.messaging.split import close_open_fence
-from kiro_crew.messaging.zone_mark import mark_from_internet
+from kiro_crew.platform_compat_native import IS_WINDOWS
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -363,6 +363,24 @@ def _make_temp(suffix: str) -> str:
     return dest
 
 
+def _mark_from_internet(path: str) -> None:
+    """Give a kept file the Windows internet-zone stream (blocking; call offloaded).
+
+    ``Zone.Identifier`` with ``ZoneId=3`` is the mark a browser download carries;
+    Explorer, SmartScreen and Office read it to warn before opening the file or
+    to open it in Protected View. Best-effort: a volume without alternate
+    streams (FAT, exFAT, some shares) refuses the write, and the file is still
+    handed over. This module's own readers open the main stream only.
+    """
+    if not IS_WINDOWS:
+        return
+    try:
+        with open(f"{path}:Zone.Identifier", "w", encoding="ascii", newline="") as fh:
+            fh.write("[ZoneTransfer]\r\nZoneId=3\r\n")
+    except OSError:
+        logger.debug("could not write Zone.Identifier on %s", path, exc_info=True)
+
+
 async def _fetch(download: DownloadFn, url: str, suffix: str) -> str:
     """Download to a fresh temp file and return its path. Raises on failure."""
     # Offloaded: this runs on the gateway event loop, and TMPDIR is not
@@ -665,7 +683,7 @@ async def ingest_attachments(
                         dest = neutral
                     # Kept under the sender's own extension, so Windows must know
                     # it came from outside. Offloaded: it opens a file.
-                    await asyncio.to_thread(mark_from_internet, dest)
+                    await asyncio.to_thread(_mark_from_internet, dest)
                     out.file_paths.append(dest)
                     # Scrubbed whole: its own ] can complete a closer the name left open.
                     header = neutralize_attachment_frame(f"[Attached file: {shown_name}]")

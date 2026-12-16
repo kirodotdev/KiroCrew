@@ -8,12 +8,13 @@ file elsewhere. Both land under ``tmp_path``.
 from __future__ import annotations
 
 import asyncio
+import builtins
 import os
 import tempfile
 
 import pytest
 
-from kiro_crew.messaging import zone_mark
+from kiro_crew.messaging import attachments
 from kiro_crew.messaging.attachments import Attachment, cleanup, ingest_attachments
 
 
@@ -48,7 +49,7 @@ def temp_here(tmp_path, monkeypatch):
     ],
 )
 def test_kept_file_is_marked_internet_zone_on_windows(temp_here, monkeypatch, name, mimetype):
-    monkeypatch.setattr(zone_mark, "IS_WINDOWS", True)
+    monkeypatch.setattr(attachments, "IS_WINDOWS", True, raising=False)
     result = _ingest(name, mimetype)
     [kept] = result.file_paths
     try:
@@ -61,7 +62,7 @@ def test_kept_file_is_marked_internet_zone_on_windows(temp_here, monkeypatch, na
 
 
 def test_no_mark_written_off_windows(temp_here, monkeypatch):
-    monkeypatch.setattr(zone_mark, "IS_WINDOWS", False)
+    monkeypatch.setattr(attachments, "IS_WINDOWS", False, raising=False)
     result = _ingest("setup.exe", "application/octet-stream")
     [kept] = result.file_paths
     try:
@@ -71,11 +72,15 @@ def test_no_mark_written_off_windows(temp_here, monkeypatch):
 
 
 def test_a_volume_without_streams_still_hands_the_file_over(temp_here, monkeypatch):
-    def _refuse(*_args, **_kwargs):
-        raise OSError("streams not supported")
+    real_open = builtins.open
 
-    monkeypatch.setattr(zone_mark, "IS_WINDOWS", True)
-    monkeypatch.setattr(zone_mark, "open", _refuse, raising=False)
+    def _no_streams(file, *args, **kwargs):
+        if str(file).endswith(":Zone.Identifier"):
+            raise OSError("streams not supported")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(attachments, "IS_WINDOWS", True, raising=False)
+    monkeypatch.setattr(attachments, "open", _no_streams, raising=False)
     result = _ingest("setup.exe", "application/octet-stream")
     try:
         assert len(result.file_paths) == 1 and result.rejections == []
