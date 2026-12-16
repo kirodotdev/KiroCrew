@@ -114,11 +114,22 @@ show that call running again. The slots row and terminal
 with the process-local `chunk_generation()` as `turn_gen`. While a turn is in
 flight the row also carries `run_started_ts`, the epoch second
 (`run_clock.wall_now()`, read with the `_run_started_at` stamp the run's final
-`chat_done` measures `run_seconds` from) that the chat's running-turn clock
-(`TurnClock.tsx`) counts up from, once the turn has run past
-`chatCompleteOfferSeconds()` (a shorter turn shows no clock); it is null while
-no turn is in flight or the run has no stamp. A slot-detail history
-reply carries the pair when its `running` value describes a numbered turn or an
+`chat_done` measures `run_seconds` from), null while no turn is in flight or the
+run has no stamp. While a turn task runs in the slot, the row also carries
+`turn_started_ts`, the epoch second that turn started
+(`_ChatSlot.turn_started_wall`): the start of the task holding the slot, or,
+when that task is the previous turn's own retry (`_turn_lineage`), that turn's
+start. The chat's running-turn clock (`TurnClock.tsx`) counts up from
+`turn_started_ts` once the turn has run past `chatCompleteOfferSeconds()` (a
+shorter turn shows no clock), and from `run_started_ts` only on an older
+gateway's row, which has no `turn_started_ts`. So a loop's wake turn, a
+sub-agent synthesis turn and a person's message each count from their own
+start, whether their run continues or restarts, while the run's final
+`chat_done` still reports `run_seconds` for the whole run. `turn_started_ts` is
+null while no turn task runs in the slot: during a send's admission-only
+reservation, and while the slot still holds a finished task. A slot-detail
+history reply carries the `turn`/`turn_gen` pair when its `running` value
+describes a numbered turn or an
 ended turn. During the send handler's admission-only reservation, `running` is
 true before a numbered turn exists, so slot detail omits both fields and the
 dashboard's identity-less compatibility rule trusts `running` without pairing it
