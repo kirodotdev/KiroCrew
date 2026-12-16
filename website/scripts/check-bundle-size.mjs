@@ -210,7 +210,11 @@ export const CHUNK_BUDGETS = {
   //
   // Lowered again, same 5% rule, when the side panel, the app host, the command
   // palette and the guide engine moved to their first use: 1,527,550 B.
-  'first-load-shared': 1567 * KB, // measured 1,527,550 B
+  //
+  // Re-measured on an analyze build of main @ 688661ebe4, same 5% rule: 1,603,772 B,
+  // 836 B under the 1567 KB ceiling, its headroom spent by first-load growth
+  // across many features since the last cut.
+  'first-load-shared': 1645 * KB, // measured 1,603,772 B
   // The dashboard's own first-load code, cut by import depth into four parts of
   // near-equal size; `main` is the top part, holding the entry. Because the cut
   // is by size, growth anywhere in it raises all four by about a quarter each.
