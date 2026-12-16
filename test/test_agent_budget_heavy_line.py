@@ -155,6 +155,128 @@ def test_with_nothing_held_a_heavy_claim_is_granted_wherever_it_was(weight, lift
         assert outcomes[0] == outcomes[1], (free, machine, floor)
 
 
+@pytest.mark.parametrize("weight", [25, 32, 48])
+def test_with_nothing_held_a_claim_above_the_heavy_line_is_granted_up_to_the_limit(weight):
+    """A claim the line cannot hold fits an empty budget while it is no heavier than
+    the limit (48 here, a line of 24): the line keeps the burst only beside holders."""
+    budget = _budget(48, 48)
+    limit = budget.limit()
+    assert budget._line(1.5, limit) < weight <= limit
+    assert budget._fits(weight, limit)
+
+    async def run() -> bool:
+        task = asyncio.create_task(budget.acquire("solo", own_engine=_heavy(weight)))
+        await _settle()
+        granted = "solo" in budget._held
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return granted
+
+    assert asyncio.run(run())
+
+
+async def _behind(budget, head_weight, *claims):
+    """Queue an own-engine head of *head_weight*, then each of *claims* (name, kwargs);
+    the names granted, the head's grant and the waiters left."""
+    tasks = [asyncio.create_task(budget.acquire("head", own_engine=_heavy(head_weight)))]
+    await _settle()
+    for name, kwargs in claims:
+        tasks.append(asyncio.create_task(budget.acquire(name, **kwargs)))
+        await _settle()
+    seen = ("head" in budget._held, sorted(k for k in budget._held if k != "head"))
+    waiting = len(budget._waiters)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    return (*seen, waiting)
+
+
+@pytest.mark.parametrize("weight", [49, 60])
+def test_a_claim_above_the_machine_ceiling_holds_nobody_behind_it(weight):
+    budget = _budget(48, 48)
+    assert weight > budget.limit() == 48
+    lean = ("lean", {"lean": True})
+    heavy = ("heavy", {"own_engine": _heavy(8)})
+    assert asyncio.run(_behind(budget, weight, lean, heavy)) == (False, ["heavy", "lean"], 1)
+
+
+@pytest.mark.parametrize("weight", [49, 60])
+def test_known_gap_a_claim_above_the_machine_ceiling_itself_waits(weight):
+    """Pins what remains: nothing refuses it, so it waits (it holds nobody)."""
+    budget = _budget(48, 48)
+    assert asyncio.run(_behind(budget, weight)) == (False, [], 1)
+
+
+def test_a_claim_above_the_current_limit_but_under_the_machine_still_holds_the_line():
+    budget = _budget(30, 48)
+    assert 30 == budget.limit() < 40 <= 48
+    assert asyncio.run(_behind(budget, 40, ("lean", {"lean": True}))) == (False, [], 2)
+
+
+def test_with_the_machine_unknown_a_heavy_head_still_holds_the_line():
+    budget = _budget(48, 0)
+    assert asyncio.run(_behind(budget, 60, ("lean", {"lean": True}))) == (False, [], 2)
+
+
+def test_a_persons_claim_behind_an_over_ceiling_head_is_granted():
+    budget = _budget(48, 48)
+    person = ("person", {"priority": PRIORITY_PERSON})
+    assert asyncio.run(_behind(budget, 60, person)) == (False, ["person"], 1)
+
+
+def test_a_head_of_exactly_the_machine_ceiling_holds_the_line_and_is_granted_when_empty():
+    budget = _budget(48, 48)
+    assert budget.limit() == 48
+
+    async def run() -> tuple[Any, ...]:
+        await budget.acquire("held")
+        head = asyncio.create_task(budget.acquire("head", own_engine=_heavy(48)))
+        await _settle()
+        lean = asyncio.create_task(budget.acquire("lean", lean=True))
+        await _settle()
+        before = ("head" in budget._held, "lean" in budget._held)
+        budget.release("held")
+        await _settle()
+        after = ("head" in budget._held, "lean" in budget._held)
+        for task in (head, lean):
+            task.cancel()
+        await asyncio.gather(head, lean, return_exceptions=True)
+        return before, after
+
+    assert asyncio.run(run()) == ((False, False), (True, False))
+
+
+@pytest.mark.parametrize("machine", [2, 3])
+def test_a_four_slot_head_on_a_host_below_the_floor_holds_the_line_and_is_granted(machine):
+    """The limit is floored at MIN_SLOTS, so a claim above the machine reading but not
+    above the floor fits once the budget empties: it holds the lean claims behind it."""
+    budget = _budget(100, machine, floor=MIN_SLOTS)
+    assert budget.limit() == MIN_SLOTS
+
+    async def run() -> tuple[Any, ...]:
+        await budget.acquire("held")
+        head = asyncio.create_task(budget.acquire("head", own_engine=_heavy(MIN_SLOTS)))
+        await _settle()
+        lean = [asyncio.create_task(budget.acquire(f"lean{i}", lean=True)) for i in range(5)]
+        await _settle()
+        before = ("head" in budget._held, sum(f"lean{i}" in budget._held for i in range(5)))
+        budget.release("held")
+        await _settle()
+        after = ("head" in budget._held, sum(f"lean{i}" in budget._held for i in range(5)))
+        for task in (head, *lean):
+            task.cancel()
+        await asyncio.gather(head, *lean, return_exceptions=True)
+        return before, after
+
+    assert asyncio.run(run()) == ((False, 0), (True, 0))
+
+
+def test_a_claim_above_the_floor_and_the_machine_holds_nobody_on_a_tiny_host():
+    budget = _budget(100, 2, floor=MIN_SLOTS)
+    assert budget.limit() == MIN_SLOTS < 5
+    assert asyncio.run(_behind(budget, 5, ("lean", {"lean": True}))) == (False, ["lean"], 1)
+
+
 # -- invariant 3: in_use stays the sum of the held weights ---------------------------
 
 

@@ -395,6 +395,8 @@ class AgentBudget:
         #: Whether the last reading was a free reading: only then may a claim weigh
         #: less than one slot (module doc).
         self._lean_priced = False
+        #: The machine's slots at the reading (0: unknown); a claim above it and the floor holds nobody.
+        self._machine = 0
         #: The line under which a lean claim takes the lean price, set at the reading.
         self._lean_limit = 0.0
         #: Held keys weighing :data:`LEAN_WEIGHT`, kept as a count.
@@ -640,7 +642,7 @@ class AgentBudget:
             from kiro_crew import limits_off, platform_compat
 
             lifted = self._memory_lifted()
-            machine = self._read_machine()
+            machine = self._machine = self._read_machine()
             # A Mac's reading is never taken (module doc).
             free = NOT_READ if platform_compat.IS_MACOS else self._read_free()
             if free >= 0:
@@ -1206,10 +1208,10 @@ class AgentBudget:
         return self.in_use + weight <= self._line(weight, limit)
 
     def _line(self, weight: float, limit: float) -> float:
-        """A claim heavier than a slot fits the lean line, floored at half *limit* and MIN_SLOTS."""
+        """A heavy claim fits the lean line, floored at half *limit*, MIN_SLOTS and its weight."""
         if weight <= 1.0 or not self._lean_priced:
             return limit
-        return min(limit, max(self._lean_limit, limit // 2, MIN_SLOTS))
+        return min(limit, max(self._lean_limit, limit // 2, MIN_SLOTS, weight))
 
     def _claim_again(self, key: str) -> bool:
         # Another claim on a held key: its slot keeps the weight it was granted.
@@ -1448,7 +1450,8 @@ class AgentBudget:
                     continue
                 # Full: only a later child its parent can carry may pass the head,
                 # so the line keeps its order for everyone else.
-                ahead = max(ahead, weight)
+                if self._machine <= 0 or weight <= max(self._floor, self._machine):
+                    ahead = max(ahead, weight)
                 index += 1
                 continue
             if ahead and self.in_use + ahead > limit:
