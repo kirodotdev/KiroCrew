@@ -26,7 +26,7 @@ import logging
 from contextlib import ExitStack
 from typing import TYPE_CHECKING
 
-from kiro_crew import cron_script
+from kiro_crew import cron_script, platform_compat
 from kiro_crew.cron_history import CronRunRecord
 from kiro_crew.cron_service.claims import _RunClaim
 from kiro_crew.cron_service.execution import run_parks_one_shot
@@ -95,7 +95,7 @@ def start_reaper(self: CronService, sessions: SessionManager) -> None:
 async def _reaper_loop(self: CronService) -> None:
     """Periodically force-kill cron jobs that exceed the timeout.
 
-    Defense-in-depth: catches cases where ``asyncio.wait_for`` in
+    Defense-in-depth: catches cases where the deadline wait in
     ``_execute_with_timeout`` fails to fire (event-loop saturation,
     orphaned tasks).
     """
@@ -108,6 +108,8 @@ async def _reaper_loop(self: CronService) -> None:
         await asyncio.sleep(seams._REAPER_INTERVAL)
         now = seams.time.time()
         now_mono = seams.time.monotonic()
+        # The clock each run's start is stamped on (_run_job_isolated).
+        now_awake = platform_compat.awake_now()
         if now_mono >= next_residue_prune:
             backlog = await _prune_run_residue(self, now)
             wait = _RESIDUE_PRUNE_SOON_SECS if backlog else _RESIDUE_PRUNE_INTERVAL_SECS
@@ -141,12 +143,13 @@ async def _reaper_loop(self: CronService) -> None:
             if self.discard_finished_run(job_id):
                 continue
             elapsed = now - claim.claimed_at
-            # Decide and report on the monotonic clock, so a backward
-            # wall-clock step never logs or persists a negative duration. A
-            # claim with no monotonic stamp (a manual run still in its store
-            # refresh) falls back to wall-clock elapsed, so reaping never stops.
+            # Decide and report on the awake clock the run's deadline wait ends
+            # on, so a backward wall-clock step never logs or persists a negative
+            # duration and a host sleep is not run time. A claim with no start
+            # stamp (a manual run still in its store refresh) falls back to
+            # wall-clock elapsed, so reaping never stops.
             started_mono = claim.started_monotonic
-            elapsed_mono = now_mono - started_mono if started_mono is not None else elapsed
+            elapsed_mono = now_awake - started_mono if started_mono is not None else elapsed
             job = jobs_by_id.get(job_id)
             deadline = (
                 max(min(job.timeout_secs, 86400), seams._JOB_TIMEOUT_SECS)
@@ -294,7 +297,7 @@ async def _force_reap(
             if park_one_shot:
                 job.enabled = False
             # A reaped run that started counts toward auto-pause, like the
-            # wait_for timeout arm; one that never started does not. The same
+            # deadline wait's timeout arm; one that never started does not. The same
             # test decides whether the user is told (below).
             counted = (
                 taken.started_monotonic is not None

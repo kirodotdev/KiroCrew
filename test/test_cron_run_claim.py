@@ -480,7 +480,7 @@ def _overdue_claim(trigger: str = "scheduled") -> _RunClaim:
     return _RunClaim(
         trigger=trigger,
         claimed_at=time.time() - _JOB_TIMEOUT_SECS - 60,
-        started_monotonic=time.monotonic() - _JOB_TIMEOUT_SECS - 60,
+        started_monotonic=platform_compat.awake_now() - _JOB_TIMEOUT_SECS - 60,
         jitter=0.0,
         task=_live_task(),
     )
@@ -544,7 +544,7 @@ class TestTheSweepReapsOnlyTheClaimItMeasured:
             # and the due-scan claims the job again: a fresh run, seconds old.
             assert svc._runs.release("j2", stale_b) is True
             replacement = svc._claim_run("j2", "scheduled")
-            replacement.started_monotonic = time.monotonic()
+            replacement.started_monotonic = platform_compat.awake_now()
             replacement.jitter = 0.0
             replacement.task = _live_task()
             release.set()
@@ -585,7 +585,7 @@ class TestTheSweepReapsOnlyTheClaimItMeasured:
         replacement = svc._claims["j2"] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - 2,
-            started_monotonic=time.monotonic() - 2,
+            started_monotonic=platform_compat.awake_now() - 2,
             task=_live_task(),
         )
 

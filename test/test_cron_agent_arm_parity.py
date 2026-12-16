@@ -309,19 +309,16 @@ class _Arm:
 
 
 class _DeadlineWhen:
-    """``run_execution``'s ``asyncio``, whose run deadline lands once *signal* is set.
+    """``run_execution``'s deadline wait, whose run deadline lands once *signal* is set.
 
-    The scheduler bounds a run with ``asyncio.wait_for``. This one cancels the run
-    when *signal* is set and reports the deadline as ``wait_for`` would, so the
+    The scheduler bounds a run with ``_wait_awake``. This one cancels the run
+    when *signal* is set and reports the deadline as ``_wait_awake`` would, so the
     deadline lands at the same point of the run on any runner. A run that ends
-    first returns or raises as it would under ``wait_for``.
+    first returns or raises as it would under ``_wait_awake``.
     """
 
     def __init__(self, signal: asyncio.Event) -> None:
         self._signal = signal
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(asyncio, name)
 
     async def wait_for(self, run: Awaitable[Any], timeout: float) -> Any:
         del timeout
@@ -643,7 +640,7 @@ def _run(tmp_path: Path, agents: list[str], scenario: _Scenario) -> tuple[_Outco
         # The budget only names the deadline in the run's alert.
         job.timeout_secs = 1
         deadline = patch.object(
-            run_execution, "asyncio", _DeadlineWhen(arm.unanswered_stream_began)
+            run_execution, "_wait_awake", _DeadlineWhen(arm.unanswered_stream_began).wait_for
         )
     with deadline:
         arm.run(job, scenario.runs)
