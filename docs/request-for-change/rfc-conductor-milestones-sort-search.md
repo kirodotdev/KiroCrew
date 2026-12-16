@@ -3,8 +3,8 @@ title: Conductor mode Milestones list in time order, with a sort menu and a sear
 status: in-progress
 author: SimonePomata, with Kiro Crew
 created: 2026-12-12
-last-audited: 2026-12-12
-audited-at: 17a29cbe
+last-audited: 2026-12-16
+audited-at: 688661eb
 doc-pr: 51586
 implementation-prs: [50271]
 tracking-issues: [50123]
@@ -17,8 +17,8 @@ superseded-by: []
 **Status:** in-progress. Asks a maintainer for the design sign-off that
 [#50123](https://github.com/kirodotdev/KiroCrew/issues/50123) (`tier:T3`) waits
 for. [#50271](https://github.com/kirodotdev/KiroCrew/pull/50271) builds all of
-it; nothing of it is on main. Code read at main `17a29cbe` and at #50271 head
-`50b2fd4e`. Where this document and the code differ, the code wins.
+it; nothing of it is on main. Code read at main `688661eb` and at #50271 head
+`2132cd3a05`. Where this document and the code differ, the code wins.
 
 ## Summary
 
@@ -115,6 +115,12 @@ first" row. The menu reuses `FilterMenuContent` and `DropdownMenuRadioItem`, so
 the cost is seven catalog keys per locale and one `switch` in `sortMilestones`.
 The menu is closed until clicked, so it takes one icon of space.
 
+The menu has more options than the Workers tab's three-option switch
+(`default`, `newest`, `oldest`, #51277, `CREW_WORKER_SORTS` in
+`CrewWorkerList.tsx`) because milestones mix open and closed items with
+several stamps (start, close, last report) and people need each of those
+orders, while workers are one list ordered by one stamp.
+
 What three options (Default, Recently updated, Name) would lose:
 
 - Started (Oldest). With the new default, this is the only way back to main's
@@ -158,13 +164,13 @@ the board API are unchanged.
 ## Exit criteria
 
 1. Under the default, the done fold lists the newest `closed_at` first and the
-   open list keeps dispatch order (`ConductorModeCrewPanel.sort.test.tsx`).
+   open list keeps dispatch order (`ConductorModeCrewPanel.milestones-sort.test.tsx`).
 2. Stamps at mixed offsets order by instant (`ConductorModeCrewPanel.test.ts`,
    `milestonesByDispatch`).
 3. Each of the seven sorts orders the open list and both folds as specified, and
    the choice survives a remount (same files).
 4. A search narrows the rows, opens the folds, shows "N of M shown", and leaves
-   the Recap unchanged (`ConductorModeCrewPanel.sort.test.tsx`).
+   the Recap unchanged (`ConductorModeCrewPanel.milestones-sort.test.tsx`).
 
 ## Backward compatibility
 
