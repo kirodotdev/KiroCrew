@@ -1585,10 +1585,12 @@ class LoopStallWatchdog:
                 skew + mono_delta,
                 mono_delta,
                 mono - self._last_beat,
-                f", and for the next {RESUME_GRACE_SECS:.0f}s the stall exit allows "
-                f"{RESUME_GRACE_SECS:.0f}s more silence while the host settles"
-                if granted
-                else " and nothing exits",
+                (
+                    f", and for the next {RESUME_GRACE_SECS:.0f}s the stall exit allows "
+                    f"{RESUME_GRACE_SECS:.0f}s more silence while the host settles"
+                    if granted
+                    else " and nothing exits"
+                ),
             )
 
     def _grant_resume_grace(self, mono: float) -> bool:
