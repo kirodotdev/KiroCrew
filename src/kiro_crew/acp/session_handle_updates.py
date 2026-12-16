@@ -650,6 +650,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
             # attributable to it restarts it (``acp.tool_silence``).
             _silence_class, _silence_server = self._silence_class_for(ev)
             _dispatch_ts = time.monotonic()
+            _awake_ts = platform_compat.awake_now()
             inflight_tool = ToolCallState(
                 title=ev.title,
                 command=ev.tool_input,
@@ -666,8 +667,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 interactive_risk=(interactive.risk if interactive else INTERACTIVE_NONE),
                 silence_class=_silence_class,
                 silence_server=_silence_server,
-                last_activity_ts=platform_compat.awake_now(),
-                activity_parked=self._park_baseline(_dispatch_ts),
+                last_activity_ts=_awake_ts,
+                activity_parked=self._park_baseline(_awake_ts),
             )
             # The shared hand-off rule stores the call by id and makes it the
             # judged one (the interactive classification rides as the aux
