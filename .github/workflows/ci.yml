@@ -1226,7 +1226,11 @@ jobs:
         # uv resolves/installs the heavy deps far faster than pip and caches
         # across runs. --system targets the setup-python interpreter (no venv);
         # --group pulls [dependency-groups].dev from pyproject.
-        run: uv pip install --system -e ".[voice]" --group dev
+        # voice-codex brings aiortc and PyAV, which ship typed stubs; without
+        # them mypy reads every av/aiortc name as Any, and a stub change there
+        # breaks mypy for anyone with the extra while this job stays green.
+        # This job runs on Linux only, where both publish wheels.
+        run: uv pip install --system -e ".[voice,voice-codex]" --group dev
 
       # Python vulnerability visibility. The repository had none: the step this
       # replaces ran an unpinned `pip install pip-audit`, and pip-audit is now

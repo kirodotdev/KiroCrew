@@ -791,6 +791,12 @@ class SubagentInfo:
     # chain member can start. ``""`` when no runtime hop is in flight.
     _failover_verdict: str = ""
     _failover_detail: str = ""
+    # The running execution deadline (``asyncio.timeout`` around ``_run_inner``),
+    # so a wait for a spent usage limit's reset can move it out by the time it parks
+    # (``subagent_manager/usage_limit_park``). ``None`` while not executing.
+    _exec_timeout: Any = None
+    # True while the run waits for a spent usage limit's reset: the stall flag skips it.
+    _usage_limit_wait: bool = False
     _force_dedicated: bool = False
     # Why the last sharing check said no ("" when it said yes), for the run's
     # placement log line (``run_start._should_use_session_sharing_impl``).

@@ -574,7 +574,8 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
     ``reachableByUserSessions`` is a list of verbs and ``desktopCapabilities`` a list
     of capabilities, each kept to the known ones; ``browser`` (``apps/browser_sdk.py``)
     is a list of verbs too, ``kiroOperations`` a list of the valid operation names
-    (``apps/kiro_operations.py``), ``githubCli`` a list of the catalog's ``gh``
+    (``apps/kiro_operations.py``), ``harnessRequirements`` a list of the guarantee
+    names this host knows (``apps/harness_requirements.py``), ``githubCli`` a list of the catalog's ``gh``
     commands (``apps/github_cli_commands.py``), ``crewApi`` a list of Crew API scopes
     (``apps/crew_api_grant.py``) and ``workflows`` a list of the valid workflow ids
     (``apps/app_workflows.py``). ``chatLaunch`` is kept only as it
@@ -607,6 +608,11 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
 
     if operations := declared_operations(permissions.get(KIRO_OPERATIONS_KEY)):
         disclosed[KIRO_OPERATIONS_KEY] = operations
+    from kiro_crew.apps.harness_requirements import GRANT_KEY as HARNESS_REQUIREMENTS_KEY
+    from kiro_crew.apps.harness_requirements import declared_requirements
+
+    if requirements := declared_requirements(permissions.get(HARNESS_REQUIREMENTS_KEY)):
+        disclosed[HARNESS_REQUIREMENTS_KEY] = requirements
     from kiro_crew.apps.github_cli_commands import GRANT_FAMILY as GITHUB_CLI_KEY
     from kiro_crew.apps.github_cli_commands import declared_commands as github_cli_commands
 

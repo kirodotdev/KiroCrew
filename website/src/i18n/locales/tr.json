@@ -2422,6 +2422,8 @@
         "install_outcome": "Kapalı olarak yüklenir; daha sonra kendi sayfasından açarsınız.",
         "kiro_operations_heading": "Bu uygulamanın sizin adınıza çağırmak için izin isteyeceği Kiro işlemleri",
         "kiro_operations_note": "Yükleme bunların hiçbirini onaylamaz: onayı uygulamanın sayfasında verirsiniz. Ardından {{productName}} her çağrıyı Kiro oturumunuzla yapar ve uygulama yalnızca yanıtı alır.",
+        "harness_requirements_heading": "Bu uygulamanın arka plan ajanlarının çalışabileceği yerler",
+        "harness_requirements_note": "Bu uygulama, arka plan ajanlarının yalnızca araç listelerine bağlı tutuldukları yerlerde çalışmasını isteyebilir. Böyle bir çalışma, varsayılanınızdan farklı bir ajan altyapısı kullanabilir. Yükleme bunu onaylamaz: onayı uygulamanın sayfasında verirsiniz.",
         "local_source_switch": "“{{app}}” bu bilgisayardaki bir klasörden yüklenmiş. Bu depoya güvenmek, o kopyayı depodaki sürümle değiştirir ve uygulamanın verilerini korur. Bundan sonra güven, klasör yerine depoyu kapsar.",
         "mcp_inventory_desc": "MCP sunucularınızın ve bunların araçlarının adlarını görür; komutlarını, ayarlarını veya kimlik bilgilerini asla görmez. Araçlarını listelemek için açtığınız bir sunucuyu başlatabilir; kapattığınız bir sunucuyu ise asla başlatmaz.",
         "mcp_inventory_heading": "Bu uygulama MCP sunucularınızı da görebilir",
@@ -8492,11 +8494,9 @@
       "error_no_name": "Dosyanın ön bilgi bölümüne, dosya adına ({{stem}}) ayarlanmış bir `name:` satırı ekleyin.",
       "error_unreadable": "Dosyanın var olduğunu, bağlantı değil gerçek bir dosya olduğunu, boyutunun 32 KB altında olduğunu ve UTF-8 olarak kaydedildiğini denetleyin.",
       "ignored": "Yok sayılan ayarlar: {{keys}}",
-      "intro_access": "Dosyalar yalnızca not ekler; bir çalışana yeni araçlar veya erişim veremez.",
+      "intro_access": "Dosyalar yalnızca not ekler, asla araç veya erişim vermez.",
       "item_chip_hint": "{{path}} dosyasından çalışan yönergeleri",
-      "layer_global": "genel",
       "load_failed": "Yönerge dosyaları yüklenemedi.",
-      "no_files": "Henüz yönerge dosyası yok. {{global}} altına veya çalışma alanının {{project}} klasörüne bir tane ekleyin.",
       "omitted": "{{n}} dosya daha listelenmiyor. Şef bunlardan birini yine de adıyla kullanabilir.",
       "rules_label": "Şef kuralları",
       "rules_global": "Genel",
@@ -8513,8 +8513,10 @@
       "title": "Çalışan yönerge dosyaları",
       "how_picks": "Şef her turda aşağıdaki adları ve açıklamaları okur. Her görev için açıklaması işe uyan dosyayı seçer, hiçbiri uymazsa hiçbirini seçmez.",
       "board_label": "Panodaki her görev, hangi yönergeyle çalıştığını gösteren bir etiket taşır.",
-      "layer_workspace": "çalışma alanı",
-      "hides_global": "Aynı adlı genel dosyayı gizler."
+      "hides_global": "Aynı adlı genel dosyayı gizler.",
+      "how_picks_toggle": "Conductor nasıl seçer",
+      "files_global_scope": "Her conductor sohbetine sunulur.",
+      "files_project_scope": "Bu çalışma alanındaki conductor sohbetlerine sunulur."
     },
     "uninstalledBuiltinSkillsList": {
       "title": "Silinen yerleşik beceriler",
@@ -9790,6 +9792,8 @@
       "grants_reconsent_host_exports_with_pictures": "Yedek kopyalar: {{productName}} bunları uygulama için, metinlerindeki kimlik bilgilerini kaldırarak oluşturur. Görüntüler olduğu gibi aktarılır.",
       "grants_reconsent_keep": "{{name}} için önceden onayladığınız izinleri korumak üzere bunu yok sayın.",
       "grants_reconsent_kiro_operations": "Kiro işlemleri: uygulama bunları Kiro oturumunuzla sizin adınıza çağırabilir. Yanıtları alır, oturum bilgilerini asla almaz.",
+      "grants_reconsent_harness_requirements": "Bu uygulama, arka plan ajanlarının yalnızca araç listelerine bağlı tutuldukları yerlerde çalışmasını isteyebilir. Böyle bir çalışma, varsayılanınızdan farklı bir ajan altyapısı kullanabilir.",
+      "harness_requirements_card_heading": "Bu uygulamanın arka plan ajanlarının isteyebileceği garantiler",
       "grants_reconsent_link_full_url": "Tam bağlantı adresleri: uygulamanın üzerine gelme kartları, bağlantının ? veya # işaretinden sonraki, oturum açma kodu içerebilen kısmını da görür.",
       "grants_reconsent_link_hosts": "Bağlantı ana makineleri: uygulamanın üzerine gelme kartlarının sohbet mesajlarındaki bu sitelere giden bağlantıları görmesine izin verir.",
       "grants_reconsent_link_open_full_url": "Açılan bağlantıların tam adresleri: uygulama, bağlantının ? veya # işaretinden sonraki, oturum açma kodu içerebilen kısmını da görür.",
@@ -14221,7 +14225,9 @@
         "worker_grill": "Zor bir seçimden önce hızlı işçi denetimi",
         "worker_grill_desc": "Geri alınması zor bir seçimden önce bir şef, iki veya üç çalışana olguları denetletip size kısa bir özet sunabilir.",
         "usage_limit_windows": "Kullanım sınırı süreleri",
-        "usage_limit_windows_desc": "Bir Kiro kullanım sınırı süresini (5 saatlik, haftalık veya aylık) bildirdiğinde, hata kartı hangisinin dolduğunu ve ne zaman sıfırlanacağını söyler; kullanım rozeti ve açılır penceresi her süre için bir çubuk gösterir."
+        "usage_limit_windows_desc": "Bir Kiro kullanım sınırı süresini (5 saatlik, haftalık veya aylık) bildirdiğinde, hata kartı hangisinin dolduğunu ve ne zaman sıfırlanacağını söyler; kullanım rozeti ve açılır penceresi her süre için bir çubuk gösterir.",
+        "usage_limit_pause": "Kullanım sınırınız sıfırlanana kadar ajan çalışmasını duraklat",
+        "usage_limit_pause_desc": "Planınızın kullanım sınırı dolduğunda ve ne zaman sıfırlanacağını bildirdiğinde, {{productName}}'un kendi alt ajanları, zamanlanmış işleri ve arka plan görevleri başarısız olmak yerine sıfırlanmayı bekler. Her sınır için tek bir bildirim alırsınız."
       },
       "kasBundleCard": {
         "engine_builtin": "Yerleşik altyapı",

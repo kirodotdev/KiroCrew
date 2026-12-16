@@ -14,6 +14,8 @@ import copy
 from typing import Any
 
 import pytest
+from governance_chokepoints_helpers import _isolate  # noqa: F401
+from governance_chokepoints_helpers import _install
 
 from kiro_crew import cli_chat
 from kiro_crew.acp._dispatch import build_permission_event, kas_consent_tool
@@ -50,7 +52,13 @@ def _subagent_params(**kiro_overrides: Any) -> dict[str, Any]:
     }
 
 
-def _event(params: dict[str, Any], *, kas: bool = True, shell_cache: dict | None = None):
+def _event(
+    params: dict[str, Any],
+    *,
+    kas: bool = True,
+    shell_cache: dict | None = None,
+    identity_unreadable_cache: dict | None = None,
+):
     event, _ = build_permission_event(
         JsonRpcMessage(id=7, method="session/request_permission", params=params),
         tool_input_cache={},
@@ -58,6 +66,7 @@ def _event(params: dict[str, Any], *, kas: bool = True, shell_cache: dict | None
         raw_params_cache={},
         mcp_server_name_cache={},
         tool_name_cache={},
+        identity_unreadable_cache=identity_unreadable_cache,
         kas_consent_meta=kas,
     )
     return event
@@ -162,6 +171,62 @@ class TestEveryOtherShapeStaysUnclassified:
         )
         assert result.action == TOOL_DENY
         assert "could not be verified" in (result.reason or "")
+
+
+class TestAnUnclassifiedSubagentRequestMeetsTheSharedGate:
+    """The no-target and blank-target requests above, handed over as a KAS session
+    hands them (with its identity store), meet ``capabilities.spawn`` at the shared
+    gate, before any grant: spawning off refuses them on every path."""
+
+    _SHAPES = pytest.mark.parametrize(
+        "consent",
+        [{"capability": "subagent"}, {"capability": "subagent", "resource": " "}],
+        ids=["no-target", "blank-target"],
+    )
+
+    @staticmethod
+    def _judge(consent: dict[str, Any]):
+        from kiro_crew.hooks import hook_gate_kwargs
+
+        event = _event(_subagent_params(consent=consent), identity_unreadable_cache={})
+        assert event.spawn_target == ""
+        gate = HookManager(HooksConfig(auto_approve_tools=["*"]))
+        return gate.on_tool_call(event.title, session_key="cli_chat", **hook_gate_kwargs(event))
+
+    @_SHAPES
+    def test_spawning_off_refuses_it(self, consent):
+        _install(
+            {
+                "version": 1,
+                "boot": {"fail_closed": True},
+                "capabilities": {"spawn": {"enabled": False}},
+            }
+        )
+        result = self._judge(consent)
+        assert result.action == TOOL_DENY
+        assert "spawn policy" in (result.reason or "")
+
+    @_SHAPES
+    def test_an_ungoverned_host_judges_it_as_before(self, consent):
+        _install(None)
+        assert self._judge(consent).action != TOOL_DENY
+
+    def test_another_backends_frame_is_judged_as_before(self):
+        """The engine's ``toolId`` is read as KAS's only on KAS."""
+        from kiro_crew.hooks import hook_gate_kwargs
+
+        _install(
+            {
+                "version": 1,
+                "boot": {"fail_closed": True},
+                "capabilities": {"spawn": {"enabled": False}},
+            }
+        )
+        event = _event(_subagent_params(consent={"capability": "subagent"}), kas=False)
+        result = HookManager().on_tool_call(
+            event.title, session_key="cli_chat", **hook_gate_kwargs(event)
+        )
+        assert "spawn policy" not in (result.reason or "")
 
 
 def test_a_real_shell_with_no_command_is_still_denied():
