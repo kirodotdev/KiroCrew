@@ -316,6 +316,34 @@ async def test_a_register_refused_closes_with_no_pump(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("net", ["os sockets", "memory wire"])
+async def test_a_write_queued_behind_a_parked_drain_fails_as_a_closed_session(
+    monkeypatch: pytest.MonkeyPatch, net: str
+) -> None:
+    """A close half-closes the writer: the next ``_write`` to take the lock must not write."""
+    if net != "os sockets":
+        wire.install(monkeypatch, http_front)
+    monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)  # serve's reader pauses at 8 KB
+    gate = asyncio.Event()
+    daemon = _Daemon(gate=gate)  # serve reads nothing: the first write parks in its drain
+    session = await _opened(daemon)
+    drains = _waiting_drains(session.writer)
+    # Lines serve has not read, past any socket's buffers: the next drain parks.
+    session.writer.write(b'{"n":0}\n' * 1_000_000)  # type: ignore[union-attr]
+    first = asyncio.ensure_future(session._write(_note(1)))
+    await async_wait_until(lambda: drains() > 0)
+    second = asyncio.ensure_future(session._write({"jsonrpc": "2.0", "method": "n"}))
+    await asyncio.sleep(0)  # a yield: the second waits on the write lock
+    assert session.write_lock.locked() and not second.done()
+    session.close()
+    gate.set()
+    await asyncio.gather(first, return_exceptions=True)
+    with pytest.raises(ConnectionError):
+        await second
+    await _settled(session)
+
+
+@pytest.mark.asyncio
 async def test_a_second_close_is_a_no_op() -> None:
     daemon = _Daemon()
     session = await _opened(daemon)
@@ -455,6 +483,8 @@ async def test_a_serve_that_stops_reading_stops_the_pump(
         # The backend's stdout as the daemon forwards it: each line waits for room.
         with contextlib.suppress(ConnectionError):
             for i in ids:
+                if daemon.writer.is_closing():
+                    return  # serve ended and closed its end: a backend writes no more
                 daemon.writer.write(json.dumps(dict(_REQ, id=i)).encode() + b"\n")
                 await daemon.writer.drain()
             daemon.writer.write_eof()

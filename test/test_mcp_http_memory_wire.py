@@ -64,6 +64,16 @@ async def test_a_close_with_unread_bytes_drops_what_it_wrote_only_when_it_resets
 
 
 @pytest.mark.asyncio
+async def test_a_write_after_write_eof_raises_as_the_stdlibs_transports_do(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, writer, _, _ = await _pair(monkeypatch)
+    writer.write_eof()
+    with pytest.raises(RuntimeError, match="after write_eof"):
+        writer.write(b"x")
+
+
+@pytest.mark.asyncio
 async def test_an_abort_resets_the_peer(monkeypatch: pytest.MonkeyPatch) -> None:
     _, writer, reader, _ = await _pair(monkeypatch)
     writer.transport.abort()

@@ -860,9 +860,10 @@ class _VirtualSession:
 
     async def _write(self, frame: dict[str, Any]) -> None:
         writer = self.writer
-        if writer is None or self.closed:
-            raise ConnectionError("the MCP session is closed")
         async with self.write_lock:
+            # Checked under the lock: a close while this waited half-closed the writer.
+            if writer is None or self.closed:
+                raise ConnectionError("the MCP session is closed")
             writer.write(json.dumps(frame, separators=(",", ":")).encode("utf-8") + b"\n")
             await writer.drain()
 

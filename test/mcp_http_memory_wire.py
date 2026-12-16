@@ -93,7 +93,9 @@ class _End(asyncio.Transport):
         return not self._reading_paused and not self._closing
 
     def write(self, data: Any) -> None:
-        if self._lost or self._closing or self._eof or not data:
+        if self._eof:
+            raise RuntimeError("Cannot call write() after write_eof()")  # as the stdlib's
+        if self._lost or self._closing or not data:
             return
         peer = self.peer
         if peer is None or peer._lost:
