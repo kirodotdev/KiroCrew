@@ -27,6 +27,7 @@ from kiro_crew.acp.types import (
     EVENT_PERMISSION_REQUEST,
     EVENT_STEER_CONSUMED,
     EVENT_TEXT_CHUNK,
+    EVENT_TOOL_RESULT,
     METHOD_REQUEST_PERMISSION,
     METHOD_SESSION_STEERING,
     JsonRpcMessage,
@@ -995,6 +996,80 @@ async def test_a_steer_after_the_tool_finished_is_sent():
         steer = _spawn(spawned, client.steer("now"))
         wire.answer(await wire.next_steering_id(), "injected")
         assert await await_until(steer, what="the steer") is True
+        wire.end_turn()
+        kinds = [e.kind for e in await await_until(turn, what="the turn")]
+        assert EVENT_STEER_CONSUMED in kinds
+
+
+def _settled_tool(status: str, tool_call_id: str = "tc1") -> JsonRpcMessage:
+    """One ``tool_call`` that is the call's whole report, as claude-agent-acp sends
+    a sub-agent launch that fails: no ``tool_call_update`` follows it."""
+    return _tool_update(
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": tool_call_id,
+            "name": "Agent",
+            "title": "Agent",
+            "kind": "think",
+            "status": status,
+            "rawInput": {"description": "review", "prompt": "review the diff"},
+            "content": [
+                {"type": "content", "content": {"type": "text", "text": "Agent type not found"}}
+            ],
+            "_meta": {"claudeCode": {"toolName": "Agent"}},
+        }
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["failed", "completed"])
+async def test_a_steer_after_a_call_that_arrived_settled_is_sent_at_once(status):
+    async with _Tasks() as spawned:
+        client = _client()
+        post_tool_hooks = AsyncMock()
+        client._maybe_fire_post_tool_hooks = post_tool_hooks  # type: ignore[method-assign]
+        wire = _Wire(client)
+        turn = await _start_turn(client, spawned)
+        wire.inbound.put_nowait(_settled_tool(status))
+        await _wait_closed(client, "tc1")
+        assert client._tool_dispatched is False
+
+        steer = _spawn(spawned, client.steer("now"))
+        wire.answer(await wire.next_steering_id(), "injected")
+        assert await await_until(steer, what="the steer") is True
+        assert client._steers_held == []
+        wire.end_turn()
+        events = await await_until(turn, what="the turn")
+        results = [e for e in events if e.kind == EVENT_TOOL_RESULT]
+        assert [(e.tool_call_id, e.tool_status, e.tool_output) for e in results] == [
+            ("tc1", status, "Agent type not found")
+        ]
+        post_tool_hooks.assert_awaited_once_with(results[0])
+        assert EVENT_STEER_CONSUMED in [e.kind for e in events]
+
+
+@pytest.mark.asyncio
+async def test_a_held_steer_waits_for_the_running_call_and_not_one_that_arrived_settled():
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start_turn(client, spawned)
+        wire.inbound.put_nowait(_open_tool("tc1"))
+        await async_wait_until(lambda: client._active_tool_calls.possibly_open)
+        assert await client.steer("after the shell") is True
+
+        wire.inbound.put_nowait(_settled_tool("failed", "tc2"))
+        await _wait_closed(client, "tc2")
+        assert list(client._active_tool_calls) == ["tc1"]
+        assert client._held_steer_task is None
+        assert wire.steering_frames() == []
+
+        wire.inbound.put_nowait(_close_tool("tc1"))
+        wire.answer(await wire.next_steering_id(), "injected")
+        assert _steered_texts(wire) == ["after the shell"]
+        await async_wait_until(
+            lambda: client._steers_accepted, describe=lambda: client._steers_held
+        )
         wire.end_turn()
         kinds = [e.kind for e in await await_until(turn, what="the turn")]
         assert EVENT_STEER_CONSUMED in kinds
