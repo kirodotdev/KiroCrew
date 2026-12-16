@@ -28,8 +28,8 @@ The manager fields this module reads (it writes none): ``_agents``, ``_await_lat
 ``_create_shared_session``, ``_ctx_builder``, ``_ensure_dedicated_start_priced``,
 ``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_global_approval_mode``,
 ``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``, ``_parent_steering_dirs``,
-``_provider_label_of``, ``_sessions``, ``_sharing_plan``, ``_write_state_off_loop``,
-``hook_store``.
+``_provider_label_of``, ``_sessions``, ``_sharing_plan``, ``_shutting_down``,
+``_write_state_off_loop``, ``hook_store``.
 """
 
 from __future__ import annotations
@@ -424,6 +424,77 @@ def _timed_out_start_sample(exc: BaseException) -> int:
     return 0
 
 
+def _is_start_request_timeout(exc: BaseException) -> bool:
+    """Whether *exc* is a control-plane timeout a new start may clear, such as ``set_mode``'s.
+
+    The dashboard chat's predicate (``_on_request_timeout``): a transient
+    ``AcpRequestTimeout`` that is not a ``session/new`` or ``session/load`` stall
+    (``session_start_failed``, the adaptive controller's congestion signal) and not
+    a missed MCP-readiness deadline. ``AcpRuntimeOverloaded`` is not transient.
+    """
+    from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout
+
+    return (
+        isinstance(exc, AcpRequestTimeout)
+        and _facade().acp_error_is_transient(exc)
+        and getattr(exc, "session_start_failed", False) is not True
+        and getattr(exc, "mcp_readiness_timeout", False) is not True
+    )
+
+
+def _claim_with_one_retry(
+    self: RunEventCoordinator, info: SubagentInfo, claim: Callable[[], Any]
+) -> Callable[[], Any]:
+    """*claim*, run once more when a control-plane timeout ended its process's start.
+
+    A dedicated claim runs the whole ACP start: spawn, ``session/new`` and the
+    agent's ``session/set_mode``. A timeout there means no prompt was sent. The
+    failed claim dispatches a kill of its process before it raises, and the retry
+    waits ``transient_retry_delay(1)`` before it starts the replacement. The
+    caller passes the returned claim both as the first claim and as the re-claim
+    ``reproject_claimed_session`` makes for a stale session, so the run gets one
+    retry across both. A timeout after that retry ends the run with an error that
+    says the start was retried.
+    """
+    retried = False
+
+    async def claim_or_retry() -> Any:
+        nonlocal retried
+        try:
+            return await claim()
+        except Exception as exc:
+            if not _is_start_request_timeout(exc):
+                raise
+            if retried:
+                raise RuntimeError(
+                    f"start_timeout: the session start timed out again after one retry: {exc}"
+                ) from exc
+            if (
+                info.user_stopped
+                or info.reaped
+                or info._reap_started
+                or info.done
+                or self._manager._shutting_down
+            ):
+                raise
+            first = exc
+        retried = True
+        _sa = _facade()
+        delay = _sa.transient_retry_delay(1)
+        _sa.logger.warning(
+            "Subagent %s: its session start timed out before any prompt; "
+            "starting it once more in %.1fs: %s",
+            info.id,
+            delay,
+            first,
+        )
+        await self._manager._fire_event("subagent_retrying", info, {"attempt": 1, "max": 1})
+        await asyncio.sleep(delay)
+        return await claim_or_retry()
+
+    return claim_or_retry
+
+
 async def _start_session(
     self: RunEventCoordinator,
     info: SubagentInfo,
@@ -513,12 +584,9 @@ async def _start_session(
                 )
 
             # Same claim-time re-check as the dedicated arm below.
+            fallback_claim = _claim_with_one_retry(self, info, _fallback_claim)
             client, is_new, _resumed = await _sa.reproject_claimed_session(
-                self._manager._sessions,
-                session_key,
-                agent,
-                await _fallback_claim(),
-                _fallback_claim,
+                self._manager._sessions, session_key, agent, await fallback_claim(), fallback_claim
             )
             is_cc = self._manager._is_cc_provider(client)
         else:
@@ -570,8 +638,9 @@ async def _start_session(
 
         # Decided again under the lease: the pre-claim reset is declined for a
         # session another turn holds, and this claim may have waited for it.
+        claim = _claim_with_one_retry(self, info, _claim)
         client, is_new, _resumed = await _sa.reproject_claimed_session(
-            self._manager._sessions, session_key, agent, await _claim(), _claim
+            self._manager._sessions, session_key, agent, await claim(), claim
         )
         is_cc = self._manager._is_cc_provider(client)
     if is_new:
