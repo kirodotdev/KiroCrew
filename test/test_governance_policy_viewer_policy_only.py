@@ -15,8 +15,8 @@ import json
 import pytest
 from source_corpus import parsed_candidates
 
+from kiro_crew import edition_locks
 from kiro_crew.dashboard.handlers.security import build_governance_policy_snapshot
-from kiro_crew.edition_locks import POLICY_ONLY_SCOPES
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
 from kiro_crew.platform.bootstrap import build_default_context
@@ -135,7 +135,8 @@ def _scopes_passed_to_policy_permits() -> set[str]:
 
 def test_every_scope_policy_permits_answers_is_declared_policy_only():
     asked = _scopes_passed_to_policy_permits()
+    declared = edition_locks.POLICY_ONLY_SCOPES
 
     assert "capabilities.computer_use" in asked, "the source scan found nothing"
-    assert asked - _ALSO_PROFILE_READ <= POLICY_ONLY_SCOPES
-    assert POLICY_ONLY_SCOPES <= set(SCOPE_CATALOG)
+    assert asked - _ALSO_PROFILE_READ <= declared
+    assert declared <= set(SCOPE_CATALOG)
