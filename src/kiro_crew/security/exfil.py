@@ -1072,7 +1072,8 @@ _IMDS_IPV6 = "fd00:ec2::254"
 # This gate refuses ONLY what it can resolve STATICALLY, without running anything: an
 # octet made of literal digits and pure-ARITHMETIC expansions (``$((..))`` / ``$[..]``,
 # and a PowerShell ``$(..)`` subexpression whose body is arithmetic, such as ``$(254)``
-# or ``$(250+4)``; evaluated by ``_safe_arith`` -- ``+ - * / %`` over PLAIN-DECIMAL and
+# or ``$(250+4)``, held to Int32 values and exact division; evaluated by ``_safe_arith``
+# -- ``+ - * / %`` over PLAIN-DECIMAL and
 # ``0x``-HEX int constants only, via a Python ``ast``, size-bounded). If the four octets
 # resolve to exactly ``169.254.169.254`` the token is refused. Any octet whose value is
 # UNKNOWN without running the shell -- a ``$VAR``, ``${..}``, a non-arithmetic ``$(..)``
@@ -1120,44 +1121,60 @@ def _arith_span(command: str, i: int) -> "tuple[int, str] | None":
     # Bound every lookahead to the arithmetic cap: an unbalanced ``$((`` must not
     # scan to end-of-string, or a command of many ``$((`` would be quadratic.
     limit = min(n, i + _ARITH_MAX_LEN + 4)
-    if command[i + 1 : i + 3] == "((":
-        depth = 0
-        j = i + 1
-        while j < limit:
-            if command[j] == "(":
-                depth += 1
-            elif command[j] == ")":
-                depth -= 1
-                if depth == 0:
-                    return (j + 1, command[i + 3 : j - 1])  # strip ``$((`` and ``))``
-            j += 1
-        return None  # unbalanced within the cap -> not a resolvable span
     if command[i + 1] == "[":
         close = command.find("]", i + 2, limit)
         if close == -1:
             return None
         return (close + 1, command[i + 2 : close])
-    if command[i + 1] == "(":
-        # PowerShell ``$(254)`` / ``$(250+4)``: a subexpression evaluates to its value,
-        # so a single-paren span counts ONLY when its body is pure integer arithmetic.
-        # Anything else (``$(printf 4)``, ``$(Get-Octet)``) stays an unknown value.
-        depth = 0
-        j = i + 1
-        while j < limit:
-            if command[j] == "(":
-                depth += 1
-            elif command[j] == ")":
-                depth -= 1
-                if depth == 0:
-                    expr = command[i + 2 : j]
-                    return (j + 1, expr) if _safe_arith(expr) is not None else None
-            j += 1
+    if command[i + 1] != "(":
+        return None
+    paren = _balanced_close(command, i + 1, limit)
+    if paren is None:
+        return None  # unbalanced within the cap -> not a resolvable span
+    if command[i + 2] == "(":
+        return (paren + 1, command[i + 3 : paren - 1])  # strip ``$((`` and ``))``
+    # PowerShell ``$(254)`` / ``$(250+4)``: a subexpression evaluates to its value, so
+    # a single-paren span counts ONLY when its body is integer arithmetic PowerShell
+    # computes exactly as the shell evaluator does (see ``_eval_arith``). Anything
+    # else (``$(printf 4)``, ``$(Get-Octet)``, ``$(509/2)``) stays an unknown value.
+    expr = command[i + 2 : paren]
+    return (paren + 1, expr) if _safe_arith(expr, powershell=True) is not None else None
+
+
+def _balanced_close(command: str, start: int, limit: int) -> "int | None":
+    """Index of the ``)`` that closes the ``(`` at *start*, scanning below *limit*."""
+    depth = 0
+    for j in range(start, limit):
+        if command[j] == "(":
+            depth += 1
+        elif command[j] == ")":
+            depth -= 1
+            if depth == 0:
+                return j
     return None
 
 
-def _eval_arith(node: ast.AST) -> "int | None":
+#: PowerShell holds an integer literal and result as Int32 below this magnitude; past
+#: it a value widens to Int64 or Double, whose arithmetic this evaluator does not model.
+_POWERSHELL_INT_LIMIT = 2**31
+
+
+def _eval_arith(node: ast.AST, powershell: bool = False) -> "int | None":
     """Evaluate a parsed arithmetic node to an int, or None if it is not pure integer
-    arithmetic over ``+ - * / %`` (shell ``$((..))`` is integer, truncating)."""
+    arithmetic over ``+ - * / %`` (shell ``$((..))`` is integer, truncating).
+
+    With *powershell*, only what PowerShell computes to the same int resolves: every
+    value stays inside Int32 and a ``/`` divides exactly, because PowerShell turns
+    ``509/2`` into the Double ``254.5`` where the shell truncates to ``254``. Inside
+    those bounds both dialects give the same value, so a span that resolves here
+    resolves identically under the shell rules ``_resolve_octet`` applies."""
+    value = _eval_arith_node(node, powershell)
+    if powershell and value is not None and abs(value) >= _POWERSHELL_INT_LIMIT:
+        return None
+    return value
+
+
+def _eval_arith_node(node: ast.AST, powershell: bool) -> "int | None":
     if (
         isinstance(node, ast.Constant)
         and isinstance(node.value, int)
@@ -1165,15 +1182,17 @@ def _eval_arith(node: ast.AST) -> "int | None":
     ):
         return node.value
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-        v = _eval_arith(node.operand)
+        v = _eval_arith(node.operand, powershell)
         if v is None:
             return None
         return v if isinstance(node.op, ast.UAdd) else -v
     if isinstance(node, ast.BinOp) and isinstance(
         node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod)
     ):
-        left = _eval_arith(node.left)
-        right = _eval_arith(node.right)
+        if powershell and isinstance(node.op, ast.FloorDiv):
+            return None  # ``//`` is not a PowerShell operator
+        left = _eval_arith(node.left, powershell)
+        right = _eval_arith(node.right, powershell)
         if left is None or right is None:
             return None
         if isinstance(node.op, ast.Add):
@@ -1184,6 +1203,8 @@ def _eval_arith(node: ast.AST) -> "int | None":
             return left * right
         if right == 0:
             return None  # shell errors on /0; treat as unresolvable
+        if powershell and isinstance(node.op, ast.Div) and left % right:
+            return None  # shortcut: fractional intermediates need a Double evaluator
         # Truncate toward zero in INTEGERS only. ``int(left / right)`` goes through a
         # float and loses precision above 2**53, so a large plain-decimal expression
         # bash resolves to .254 would not (over- or under-resolving the octet); this
@@ -1197,7 +1218,7 @@ def _eval_arith(node: ast.AST) -> "int | None":
     return None
 
 
-def _safe_arith(expr: str) -> "int | None":
+def _safe_arith(expr: str, *, powershell: bool = False) -> "int | None":
     """Value of a plain-decimal / ``0x``-hex integer expression over ``+ - * / %``, or
     None otherwise. This is a Python ``ast``, NOT a bash arithmetic emulator: a leading-
     zero octal literal, a base-N (``N#..``) literal and 64-bit wraparound are NOT read
@@ -1210,7 +1231,7 @@ def _safe_arith(expr: str) -> "int | None":
         tree = ast.parse(expr, mode="eval")
     except (SyntaxError, ValueError):
         return None
-    return _eval_arith(tree.body)
+    return _eval_arith(tree.body, powershell)
 
 
 def _resolve_octet(octet: str) -> "int | None":
