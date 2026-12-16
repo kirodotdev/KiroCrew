@@ -88,6 +88,7 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 | [`GET /v1/crew/owner/approvals`](owner-approvals.md#get-v1crewownerapprovals) | List tool approvals | Available now: owner only | stable |
 | [`GET /v1/crew/owner/approvals/{approval_id}`](owner-approvals.md#get-v1crewownerapprovalsapproval_id) | Read one tool approval | Available now: owner only | stable |
 | [`POST /v1/crew/owner/approvals/{approval_id}/decision`](owner-approvals.md#post-v1crewownerapprovalsapproval_iddecision) | Answer a tool approval | Available now: owner only | stable |
+| [`GET /v1/crew/owner/artifacts/{artifact_id}/versions`](owner-artifacts.md#get-v1crewownerartifactsartifact_idversions) | An artifact's versions (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/connectors`](owner-connectors.md#get-v1crewownerconnectors) | List consented connectors | Planned | stable |
 | [`GET /v1/crew/owner/connectors/{client_id}`](owner-connectors.md#get-v1crewownerconnectorsclient_id) | Read a connector's manifest and hash | Planned | stable |
 | [`GET /v1/crew/owner/bundles`](owner-bundles.md#get-v1crewownerbundles) | List capability bundles that came from apps | Planned | stable |

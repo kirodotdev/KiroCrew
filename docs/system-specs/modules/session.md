@@ -54,6 +54,25 @@ walks every dashboard symbol and pins each direct or shared-helper reader by
 `(module, symbol)` to the predicate it uses; the same census enumerates every
 non-null `slot.task` publisher so a new unguarded admission site fails the test.
 
+Continue's guard (`_has_conversation`, whose rows rule is
+`state_parts/transcript_rows.holds_conversation`) also counts a window that holds
+tool rows but no floor when rows older than the window exist (`_disk_older_count`
+or `_disk_older_durable_count`, read after the window so a lazy window has loaded
+them). A turn of 499 or more tool rows pushes its own request out of the 500-row
+window, and `is_turn_interrupted` still reads a trailing error row there as an
+interruption, so the bulk Resume offers the chat. An error row or notices alone
+over older rows stay refused with `slot_empty`. `continue_slot_turn` applies the
+same guard and reads that request from the saved rows off the loop
+(`card_send.older_request_is_card`) only for its Dashboard-card mark, which the
+continuation keeps. On a window with no floor, a request the read does not find
+(a heartbeat prompt opened the turn, or the request is more than
+`PROMPT_ABOVE_SCAN_ROWS` rows up) is taken as a card's, so the continuation never
+gets a person's authority the request may not have had. When the read fails or an
+older-row count moved before the guard runs, the window alone decides. The slot
+row carries the guard's answer as `has_conversation`, which
+`selectContinuable` takes when the rows the tab loaded hold no floor, and the bulk
+Resume's notice gives `slot_empty` a sentence of its own.
+
 A dashboard turn also says which Bot it runs as. Once `_turn_admit` has settled the
 turn's execution (after the memory mode is tightened), it calls
 `running_bot_turns.begin(turn, execution)`, and the `finally` of `_run_chat` calls
@@ -2397,7 +2416,13 @@ against sweep completeness, and are torn down at `close_all`.
     `/compact`. Like that restart, it
     is first held by `_await_cotenants` while session-sharing sub-agents run on
     the parent's process; the hold's waiting notices and stop reason do not call
-    it a failed compaction, since this arm attempts none. The arm falls THROUGH
+    it a failed compaction, since this arm attempts none. A force Stop that lands
+    during the hold makes either restart stale, and the compaction settles
+    `cancelled` (cooldown, no recycle). Every failure arm that writes the
+    reinjection mark (the failed in-place `/compact`, before its restart or KAS's
+    failure verdict, and claude's timed-out `/compact`) reads the Stop again once
+    the write returns, so a Stop that lands during the write settles `cancelled`
+    as well. The arm falls THROUGH
     the gate rung rather than returning from it, so `unconfirmed`, `in_progress`
     and `cooldown` still run first — an ambiguous reading must not spend a
     recycle.
@@ -6811,8 +6836,8 @@ a trust root on its own; publication therefore also writes a
   sibling's key out of the roster and declare it. A pid demonstrably hosting
   several sessions therefore also requires an `X-Session-Token` resolving to
   exactly the declared key (`dashboard/token_auth_callers.py`); the token's MAC uses the
-  agent-unreadable SEL trust root and names one session, which the kernel's
-  proof of the PROCESS cannot do on a shared runtime. A 1:1 pid requires no
+  SEL trust root (refused to the file tools, `VISIBLE` to a sandboxed shell) and
+  names one session, which the kernel's proof of the PROCESS cannot do on a shared runtime. A 1:1 pid requires no
   token: only one session lives there, so there is no other identity to mistake
   it for. Both admitted paths record which roster shape they judged, so the SEL
   trail distinguishes a declaration checked against a full membership from one

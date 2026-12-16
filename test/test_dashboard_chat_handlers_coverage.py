@@ -269,6 +269,27 @@ class TestHasConversation:
         )
         assert ch._has_conversation(slot) is False
 
+    @pytest.mark.parametrize(
+        ("tail", "older", "expected"),
+        [
+            # A long turn pushed its request out of the window; its tool rows remain.
+            (["tool"] * 499 + ["error"], 78, True),
+            (["tool"] * 3, 78, True),
+            # An error row or notices alone are no turn of their own.
+            (["error"], 78, False),
+            (["notice", "notice"], 78, False),
+            # With no rows older than the window, tool rows have no request under them.
+            (["tool"] * 3 + ["error"], 0, False),
+        ],
+    )
+    def test_tool_rows_count_only_over_older_rows(self, tail, older, expected):
+        slot = _ChatSlot("s1")
+        for role in tail:
+            meta = {"kind": "gateway_restart_interruption"} if role == "error" else None
+            slot.messages.append({"role": role, "content": "x", "meta": meta})
+        slot._disk_older_count = slot._disk_older_durable_count = older
+        assert ch._has_conversation(slot) is expected
+
 
 # ── _wire_model_id ───────────────────────────────────────────────────────────
 

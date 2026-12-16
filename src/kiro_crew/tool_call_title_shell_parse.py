@@ -298,6 +298,39 @@ def _split_value_bundles(args: list[str], flags_with_vals: Collection[str]) -> l
     return out
 
 
+def _drop_number_values(
+    args: list[str], number_flags: Collection[str], value_flags: Collection[str]
+) -> list[str]:
+    """*args* without each number that follows one of *number_flags*.
+
+    Such an option takes the next word as its value only when that word is a
+    number: ``-C 3 TODO`` shows three lines of context and ``-C TODO`` searches
+    ``TODO``. The option counts alone and as the last letter of a bundle
+    (``-iC 3``). *value_flags* are the options that always take the next word:
+    that word is their value and passes through whole, even when it reads like
+    one of *number_flags* (``-G -C 3`` filters file names by ``-C`` and searches
+    ``3``). The words after ``--`` pass through whole.
+    """
+    every = (*value_flags, *number_flags)
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            out.extend(args[i:])
+            break
+        out.append(a)
+        option = a if a in every else _bundle_value_flag(a, every)
+        if option in number_flags:
+            if i + 1 < len(args) and is_digits(args[i + 1]):
+                i += 1
+        elif option is not None and i + 1 < len(args):
+            out.append(args[i + 1])
+            i += 1
+        i += 1
+    return out
+
+
 def _split_at_double_dash(
     args: list[str], flags_with_vals: Collection[str]
 ) -> tuple[list[str], list[str]]:
@@ -755,12 +788,43 @@ def _find_excluded_tests(tail: list[str]) -> set[int]:
     return excluded
 
 
-def parse_find_query_and_path(tail: list[str]) -> tuple[str | None, str | None]:
-    path: str | None = None
-    for a in tail:
-        if not a.startswith("-") and a not in ("!", "(", ")"):
-            path = short_display_path(a)
+def _find_start_path(tail: list[str]) -> str | None:
+    """The first start path of a ``find`` command, or ``None`` when it gives none.
+
+    Start paths stand before the expression. The walk skips what may precede
+    them: ``-D`` and the debug option after it, ``-O`` with its level (``-O3``)
+    and any word made only of the letters ``H L P E X d s x`` (the symbolic-link
+    options, and the BSD and macOS options ``-E``, ``-X``, ``-d``, ``-s`` and
+    ``-x``, alone or bundled as ``-Ex``). ``-f``, alone or last in such a bundle
+    (``-Ef``), names a start path with the word after it. A ``--`` that follows
+    the options is stepped over. The word reached is the start path when it does
+    not begin with ``-`` and is not ``!``, ``(`` or ``)``; otherwise the command
+    has no start path and searches the current folder, so the word after a test
+    such as ``-type`` is never a folder.
+    """
+    i = 0
+    while i < len(tail):
+        a = tail[i]
+        if a == "-D":
+            i += 2
+        elif a.startswith("-O") and is_digits(a[2:]):
+            i += 1
+        elif len(a) > 1 and a.startswith("-") and all(c in "HLPEXdsx" for c in a[1:]):
+            i += 1
+        elif a.startswith("-") and a.endswith("f") and all(c in "HLPEXdsx" for c in a[1:-1]):
+            return tail[i + 1] if i + 1 < len(tail) else None
+        else:
             break
+    if i < len(tail) and tail[i] == "--":
+        i += 1
+    if i < len(tail) and not tail[i].startswith("-") and tail[i] not in ("!", "(", ")"):
+        return tail[i]
+    return None
+
+
+def parse_find_query_and_path(tail: list[str]) -> tuple[str | None, str | None]:
+    start = _find_start_path(tail)
+    path = short_display_path(start) if start is not None else None
     query: str | None = None
     excluded = _find_excluded_tests(tail)
     for i, a in enumerate(tail):

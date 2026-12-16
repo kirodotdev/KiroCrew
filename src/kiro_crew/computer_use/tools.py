@@ -343,7 +343,7 @@ def dispatch_tool(
 
     *session_key* is the identity the shim resolved with
     ``mcp_core._resolve_session_key_strict`` (env var, or ``KIROCREW_HOST_PID``
-    plus the HMAC sidecar signed with the keystone-protected ``sel_hmac.key``). It
+    plus the HMAC sidecar signed with ``sel_hmac.key``, VISIBLE in-sandbox). It
     is used for the AUDIT RECORD, not for authorization: an empty value does not
     refuse, because a cron job driving the
     desktop is a supported flow. It is still never inferred here — the lenient

@@ -32,6 +32,17 @@ from kiro_crew.browser_harness.supervisor import HarnessSupervisor
 from kiro_crew.security import paths_lists
 from kiro_crew.testing.wait import async_wait_until, await_until
 
+try:
+    from kiro_crew.browser_harness import user_browser_proof
+except ImportError:  # prove.py's run with the fix reverted
+    user_browser_proof = None  # type: ignore[assignment]
+
+
+def _held_outside_the_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every port a fake ``DevToolsActivePort`` names is held outside the agent's sandbox."""
+    if user_browser_proof is not None:
+        monkeypatch.setattr(user_browser_proof, "listener_refusal", lambda url, timeout: "")
+
 
 @pytest.fixture
 def short_home() -> Any:
@@ -1330,6 +1341,7 @@ def _auto_fallback_sup(
         return chrome_url["url"]
 
     monkeypatch.setattr(supervisor, "_devtools_ws_url", devtools)
+    _held_outside_the_sandbox(monkeypatch)
     used: list[str] = []
 
     async def launch(choice_: Any, state: Any, names: Any = frozenset()) -> Any:
@@ -1463,6 +1475,7 @@ def _win_auto_sup(
         return f"ws://127.0.0.1:1/devtools/browser/{kind}" if kind in live else None
 
     monkeypatch.setattr(supervisor, "_devtools_ws_url", devtools)
+    _held_outside_the_sandbox(monkeypatch)
     used: list[str] = []
     real_launch = sup._launch_chromium
     real_user_url = sup._user_browser_ws_url

@@ -100,6 +100,7 @@ class TestIsDeniedForwarding:
             denied_regexes=None,
             reason_notes=None,
             waived=frozenset(),
+            posix_shell=False,
         ):
             calls.append(
                 {
@@ -140,6 +141,7 @@ class TestIsDeniedForwarding:
             denied_regexes=None,
             reason_notes=None,
             waived=frozenset(),
+            posix_shell=False,
         ):
             calls.append({"reason_notes": reason_notes})
             return None

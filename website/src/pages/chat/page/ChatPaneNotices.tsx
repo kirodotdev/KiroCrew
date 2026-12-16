@@ -301,8 +301,7 @@ export default function ChatPaneNotices({
         </div>
       )}
       {/* Every resume entry point converges here (#5925): the sidebar row,
-          this page's own "Continue a previous chat" list, the notification
-          panel's Resume button and the two command-palette providers all end
+          the notification panel's Resume button and the two command-palette providers all end
           on /chat -- and the two providers are plain modules with no component
           of their own, so one shared site is what lets them narrate at all.
 

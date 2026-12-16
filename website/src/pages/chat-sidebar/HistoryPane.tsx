@@ -160,8 +160,8 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                   pane starts CLOSED (`historyOpen` defaults false), so a notice
                   inside it can only ever be seen by someone who had already
                   opened it -- which is nobody arriving from the command palette,
-                  a notification, or ChatPage's own "Continue a previous chat"
-                  list. One always-visible site serves all of them. */}
+                  or a notification. One always-visible site serves all of
+                  them. */}
             </div>
             {/* scroll-shadow already fades the top/bottom edge as its
              *  scrollability cue, so the bar itself is redundant here. */}

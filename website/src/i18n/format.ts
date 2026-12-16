@@ -657,6 +657,20 @@ export function fmtList(
   ).format(items.filter((item) => item !== ''))
 }
 
+/** `fmtList` as parts, so a caller can set the items apart from the words that
+ *  join them (command names in mono, "or" in prose). */
+export function fmtListParts(
+  items: readonly string[],
+  options?: { type?: 'conjunction' | 'disjunction' | 'unit'; style?: 'long' | 'short' | 'narrow' },
+): { type: 'element' | 'literal'; value: string }[] {
+  const type = options?.type ?? 'conjunction'
+  const style = options?.style ?? 'long'
+  const locale = activeLocale()
+  return memo('list', locale, { type, style }, () =>
+    new Intl.ListFormat(locale, { localeMatcher: 'lookup', type, style }),
+  ).formatToParts(items.filter((item) => item !== ''))
+}
+
 /**
  * Languages whose sentences end with a full-width stop and run on with no space
  * before the next sentence (`…です。次は…`, `…状态。如果…`).

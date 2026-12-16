@@ -842,6 +842,84 @@
       }
     },
     {
+      "name": "find: no start path names no folder",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find -name '*.py'"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "*.py"
+        },
+        "more": 0,
+        "title": "Search '*.py'",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "find: a test's value is not a start path",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find -type f -name '*.py'"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "*.py"
+        },
+        "more": 0,
+        "title": "Search '*.py'",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "find: a link option before the start path keeps the folder",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find -L src -name '*.py'"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "*.py",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search '*.py' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "find: a -- before the start path keeps the folder",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "find -- src -name '*.py'"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "*.py",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search '*.py' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
       "name": "find: a negated -path is what it skips, not the query",
       "input": {
         "kind": "execute",
@@ -2718,6 +2796,66 @@
         },
         "more": 0,
         "title": "Search 'readme' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "ag: a context length after -C is not the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ag -C 3 TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "ack: a context length after --context is not the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ack --context 3 TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "ag: a -C that is another option's value takes no number",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "ag -G -C 3 TODO"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "3",
+          "path": "TODO"
+        },
+        "more": 0,
+        "title": "Search '3' in TODO",
         "kind": "search",
         "derived": true
       }

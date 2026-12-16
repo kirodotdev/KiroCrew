@@ -29,6 +29,11 @@ from kiro_crew.browser_harness.supervisor import HarnessSupervisor
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
 
+try:
+    from kiro_crew.browser_harness import user_browser_proof
+except ImportError:  # prove.py's run with the fix reverted
+    user_browser_proof = None  # type: ignore[assignment]
+
 POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="pipe fds and AF_UNIX are POSIX")
 
 
@@ -763,6 +768,8 @@ async def test_user_browser_url_names_what_the_person_must_do(
         return answers.pop(0)
 
     monkeypatch.setattr(supervisor, "_devtools_ws_url", _url)
+    if user_browser_proof is not None:
+        monkeypatch.setattr(user_browser_proof, "listener_refusal", lambda url, timeout: "")
     with pytest.raises(supervisor.BrowserUnavailable, match="Chrome is not accepting"):
         await sup._user_browser_ws_url(_choice("user_chrome", tmp_path))
     assert sup._connection == supervisor.DISCONNECTED

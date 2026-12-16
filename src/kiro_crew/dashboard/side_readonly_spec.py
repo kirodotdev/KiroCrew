@@ -635,7 +635,8 @@ def _read_base_spec(base_name: str, project_dir: str | None) -> tuple[dict[str, 
 
     Mirrors kiro-cli's own order: ``$PWD/.kiro/agents`` (the session's project,
     which is also the cwd the side session is spawned in) before the user-level
-    registry. A user-scope base no regular spec claims is read through links by
+    registry. A user-scope base no regular spec claims, or several claim with no pin,
+    is read through links by
     :func:`kiro_crew.member_essential_context.linked_global_template_spec`. Every
     read goes through the hardened, size-capped reader every other agent-spec
     consumer uses. Function-local imports keep this module off the gateway boot
@@ -644,6 +645,7 @@ def _read_base_spec(base_name: str, project_dir: str | None) -> tuple[dict[str, 
     """
     from kiro_crew.agent import session_agent_spec_path
     from kiro_crew.agent_discovery import _read_agent_spec, project_agent_files, project_agent_name
+    from kiro_crew.agent_files import is_mate_service_agent
     from kiro_crew.member_essential_context import linked_global_template_spec
 
     if project_dir:
@@ -661,6 +663,11 @@ def _read_base_spec(base_name: str, project_dir: str | None) -> tuple[dict[str, 
                 return data, str(Path(project_dir).resolve())
     try:
         user_path = session_agent_spec_path(base_name)
+    except ValueError as exc:  # two safe specs declare the same name
+        if is_mate_service_agent(base_name):  # not the folder the parse read below reads
+            raise ReadOnlySpecError("base_spec_unreadable", str(exc)) from exc
+        user_path = None  # the parse read below takes identical copies as one spec
+    try:
         linked = (
             None
             if user_path is not None
@@ -668,7 +675,7 @@ def _read_base_spec(base_name: str, project_dir: str | None) -> tuple[dict[str, 
                 base_name, operation="side_readonly_spec", source="dashboard"
             )
         )
-    except ValueError as exc:  # two safe specs declare the same name
+    except ValueError as exc:  # differing copies, or a broken pin
         raise ReadOnlySpecError("base_spec_unreadable", str(exc)) from exc
     if linked is not None:
         return linked[1], None

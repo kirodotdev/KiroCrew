@@ -41,8 +41,11 @@ from typing import TYPE_CHECKING, Any
 import yarl
 from aiohttp import web
 
+from kiro_crew.dashboard.prompt_above import PROMPT_ABOVE_SCAN_ROWS, newest_durable_prompt_before
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
+    from kiro_crew.history import ConversationLog
 
 logger = logging.getLogger(__name__)
 
@@ -251,6 +254,16 @@ def latest_user_row_is_card(messages: list[dict]) -> bool:
         if row.get("role") == "user":
             return (row.get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True
     return False
+
+
+def older_request_is_card(conv_log: ConversationLog, key: str, before: int) -> bool | None:
+    """Whether the newest request among *key*'s saved rows ``[0, before)`` is a card's.
+
+    :func:`latest_user_row_is_card` for a window a long turn has pushed its request out
+    of. BLOCKING. None when no request is found within ``PROMPT_ABOVE_SCAN_ROWS`` rows.
+    """
+    found = newest_durable_prompt_before(conv_log, key, before, budget=PROMPT_ABOVE_SCAN_ROWS)
+    return None if found is None else (found[1].get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True
 
 
 def card_turn_running(session_key: str) -> bool:

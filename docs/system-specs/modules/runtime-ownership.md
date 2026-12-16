@@ -818,9 +818,10 @@ answering, and every caller that reaches it at all is warned. It never raises: a
 identity source that can raise turns a resolvable session into a crashed tool call.
 
 **The mapping** — `session_pid_sig` publishes `session_pid_<pid>.txt` with a
-`session_pid_<pid>.sig` MAC sidecar keyed by the agent-unreadable SEL trust root
-with the pid bound into the MAC. The `.txt` carries a `tenants=<n>` line and one
-`tenant=<key>` line per member.
+`session_pid_<pid>.sig` MAC sidecar keyed by a subkey of the SEL trust root
+with the pid bound into the MAC. The root key is refused to the agent's file
+tools and `VISIBLE` to a sandboxed shell, the residual `AGENTS.md` carries.
+The `.txt` carries a `tenants=<n>` line and one `tenant=<key>` line per member.
 
 Read it through the mapping readers, not the string ones. `read_session_pid_mapping`
 (lenient) and `verify_session_pid_mapping` (MAC-verified) return a
