@@ -39,6 +39,13 @@ def _far() -> float:
     return time.monotonic() + 30  # flake-ok: a deadline no read here reaches
 
 
+_PIPE_WAIT_LINUX_ONLY = pytest.mark.skipif(
+    os.name == "nt",
+    reason="pipes are not selectable on Windows; the probe itself runs on Linux only",
+)
+
+
+@_PIPE_WAIT_LINUX_ONLY
 def test_two_lines_in_one_write_are_read_one_at_a_time(fabric, pipe) -> None:
     r, w = pipe
     os.write(w, b'{"a":1}\n{"b":2}\n')
@@ -48,6 +55,7 @@ def test_two_lines_in_one_write_are_read_one_at_a_time(fabric, pipe) -> None:
     assert buf == bytearray()
 
 
+@_PIPE_WAIT_LINUX_ONLY
 def test_a_closed_pipe_before_the_newline_is_no_line(fabric, pipe) -> None:
     r, w = pipe
     os.write(w, b'{"partial":')
