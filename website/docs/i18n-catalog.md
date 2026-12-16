@@ -117,6 +117,13 @@ and unmirrored directional icons, so an RTL catalog would render correct text in
 visibly wrong shell. Adding one needs `dir="rtl"` plus a logical-property
 conversion (`ps-*`/`pe-*`, `start-*`/`end-*`) first, not just a catalog.
 
+Content direction is independent of the interface language. Hebrew and mixed-script
+chat prose, titles and drafts use local automatic direction inside the English
+shell. Markdown preserves authored `dir`/`lang` attributes; technical code and paths
+retain LTR isolation. This does not register a Hebrew interface locale or change
+the document direction. The renderer and composer contract is in
+[frontend-conventions](frontend-conventions.md).
+
 Adding a language is a **data change**: no component changes. A left-to-right
 language takes these edits, all in one commit:
 
