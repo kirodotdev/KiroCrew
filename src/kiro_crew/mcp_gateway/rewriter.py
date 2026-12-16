@@ -570,6 +570,7 @@ def rewrite_agents(
     cwd_answers: Mapping[str, str] | None = None,
     cwd_bindings: Mapping[str, str] | None = None,
     folder_free: frozenset[str] = frozenset(),
+    per_chat: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Populate ``overlay_dir`` with rewritten copies of ``source_dir/*.json``.
 
@@ -613,6 +614,9 @@ def rewrite_agents(
             unapproved target is discarded for a full pass, and the object
             records what the pass captured and refused for the caller to
             persist. ``None`` enforces nothing.
+        per_chat: Names the edition keeps in each chat
+            (``folder_use.edition_per_chat``): never wrapped, whatever
+            *stub_servers* says.
 
     Returns:
         A ``(results, target_env)`` tuple:
@@ -629,13 +633,13 @@ def rewrite_agents(
     from kiro_crew.agent_discovery import read_agent_spec_strict
 
     # Compute the name-wide outcome before either wrapping site or the cache.
-    # Probes still resolve every launch, regardless of the folder decision.
+    # Probes still resolve every launch, regardless of the folder decision or
+    # the edition's per-chat list.
     from kiro_crew.mcp_gateway.folder_use import read_declarations, roots_requesting
 
     configured_stub_set = stub_servers or frozenset()
-    observed_roots = (
-        frozenset() if getattr(approvals, "probe", False) else roots_requesting(socket_path)
-    )
+    probe = getattr(approvals, "probe", False)
+    observed_roots = frozenset() if probe else roots_requesting(socket_path)
     roots_excluded = (
         read_declarations(source_dir, mate_source_dir).per_chat(
             configured_stub_set,
@@ -646,7 +650,7 @@ def rewrite_agents(
         )
         if observed_roots
         else frozenset()
-    )
+    ) | (frozenset() if probe else per_chat)
     # The gateway start's pass records every launch with no review, so on that
     # pass a launch that names the chat's folder stays per chat on every start,
     # not only when it is first shared: only a ``not_used`` answer given for this
@@ -655,7 +659,7 @@ def rewrite_agents(
     # reads are added to it on every wrapping pass. The app refresh's probe and
     # rewrite carry the start's ``auto`` policy (``_refresh_mcp_overlays``), so
     # the live refresh wraps exactly what the start wrapped.
-    folder_pass = bool(configured_stub_set) and not getattr(approvals, "probe", False)
+    folder_pass = bool(configured_stub_set) and not probe
     folder_census = folder_pass and getattr(approvals, "auto", False)
 
     # An install upgraded from an older release can still carry a settings
