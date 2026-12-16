@@ -1015,6 +1015,7 @@ def _prefetch_recent_session(
         Callable[[ConversationLog, str, dict, str, tuple[str, str] | None], list[dict] | None]
         | None
     ) = None,
+    snooze_room: bool = True,
 ) -> tuple[
     dict | None, list[dict] | None, tuple[str, str] | None, str | None, bool, list[dict] | None
 ]:
@@ -1028,7 +1029,8 @@ def _prefetch_recent_session(
     log, the key, the metadata, the slot name and the member identity, it returns the bounded tail
     rows to stand in for the window (the transcript is then not read, and the
     messages value is ``None``), or ``None`` to read the window as usual. The
-    sixth value is that tail.
+    sixth value is that tail. A snoozed session counts as pinned while
+    *snooze_room* (``channel_slots.snooze_room``).
 
     Returns ``(None, None, None, None, False, None)`` for a session this pass must skip (not
     folder'd / pinned under ``folders_only``, closed with ✕, or outside the
@@ -1052,7 +1054,10 @@ def _prefetch_recent_session(
         # metadata for exactly this reason ("don't create a phantom slot"); this
         # makes the recent-sessions path agree with it.
         return None, None, None, None, False, None
-    if not recent_session_wanted(meta, session, folders_only=folders_only, cutoff=cutoff):
+    # A snoozed session is kept as a pinned one is, so its wake can fire.
+    if not recent_session_wanted(
+        meta, session, folders_only=folders_only, cutoff=cutoff, snooze_room=snooze_room
+    ):
         return None, None, None, None, False, None
     _seed_session_tree(meta)
     slot_name = _recent_session_slot_name(key) or ""

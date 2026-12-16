@@ -42,6 +42,10 @@ _LINES: dict[str, tuple[bytes, tuple[dict, str]]] = {
     "json that is not an object": (b"[1, 2]\n", ({}, METADATA_LINE_READABLE)),
     "bytes that are not json": (b"{torn\n", ({}, METADATA_LINE_CORRUPT)),
     "bytes that are not utf-8": (b"\xff\xfe{}\n", ({}, METADATA_LINE_CORRUPT)),
+    "a line nested past the decoder limit": (
+        b"[" * 1_000_000 + b"]" * 1_000_000 + b"\n",
+        ({}, METADATA_LINE_CORRUPT),
+    ),
 }
 
 
@@ -51,6 +55,52 @@ def test_the_line_parses_to_its_record_and_state(case: str) -> None:
     assert (
         parse_metadata_line(raw.split(b"\n", 1)[0] + (b"\n" if b"\n" in raw else b"")) == expected
     )
+
+
+def test_an_integer_past_the_digit_limit_is_corrupt() -> None:
+    limit = sys.get_int_max_str_digits()
+    if limit == 0:
+        pytest.skip("this interpreter has no integer digit limit")
+    raw = b'{"_type":"metadata","value":' + b"1" * (limit + 1) + b"}\n"
+    assert parse_metadata_line(raw) == ({}, METADATA_LINE_CORRUPT)
+
+
+def test_update_metadata_if_heals_a_line_nested_past_decoder_limit(tmp_path: Path) -> None:
+    log = ConversationLog(tmp_path)
+    path = log._path(_KEY)
+    message = b'{"role":"user","content":"kept"}\n'
+    path.write_bytes(b"[" * 1_000_000 + b"]" * 1_000_000 + b"\n" + message)
+
+    assert log.update_metadata_if(
+        _KEY,
+        {"snoozed_until": 123.0},
+        guard=lambda _metadata: True,
+        durable=True,
+    )
+
+    metadata_line, stored_message = path.read_bytes().splitlines(keepends=True)
+    metadata = json.loads(metadata_line)
+    assert metadata["_type"] == "metadata"
+    assert metadata["snoozed_until"] == 123.0
+    assert metadata["memory_mode"] == execution_context.STRICTEST_MEMORY_MODE
+    assert stored_message == message
+
+
+def test_a_nested_line_over_rows_that_are_not_utf8_is_no_metadata_head() -> None:
+    from kiro_crew.history_projection import _head_and_undecodable_rows
+
+    rows = b'{"role":"user","content":"\xff"}\n'
+    nested = b"[" * 1_000_000 + b"]" * 1_000_000 + b"\n"
+
+    assert _head_and_undecodable_rows(nested + rows) is None
+    assert _head_and_undecodable_rows(b"{torn\n" + rows) is None
+
+
+def test_a_nested_line_is_not_reserialized() -> None:
+    from kiro_crew.history_projection import _reserialized
+
+    assert _reserialized("[" * 1_000_000 + "]" * 1_000_000) is None
+    assert _reserialized("{torn") is None
 
 
 @pytest.mark.parametrize("case", sorted(_LINES))

@@ -48,13 +48,17 @@ if TYPE_CHECKING:
         effective_session_key,
         first_row_time,
         foreground_slot_keys,
+        kept_like_pinned,
+        kept_only_by_snooze,
         live_loop_slot_keys,
         logger,
         notify_left_in_history,
         recent_candidates,
+        recent_enough,
         redact_display_content,
         slot_closed_since,
         slot_transcript_key,
+        snooze_room,
         stored_loop_slot_keys,
     )
 
@@ -301,25 +305,41 @@ def _open_slot_restore_plan(
     conv_log: ConversationLog,
     keys: list[object],
     transcripts: "dict[str, str] | None" = None,
+    *,
+    budget_room: int,
 ) -> tuple[list[object], set[str] | None]:
     """Order the open-tab keys focus first and read which tabs a loop drives. BLOCKING.
 
     The tab focused at the last shutdown comes first, then the tabs that were
-    visible beside it, then the rest newest first. Newest is the transcript's
-    mtime, which advances on every message, so the tabs the restore budget keeps
-    are the ones most recently used. The second value is the set of slot keys an
-    armed auto-nudge loop drives or a restart record names (always restored),
+    visible beside it, then the rest newest first. When the keys outnumber
+    *budget_room*, the tabs the restore budget still admits, newest is the later
+    of the transcript mtime and a validated wake time that is not in the future. Thus
+    the budget keeps a recently woken tab as recently used without rewriting
+    its message time or mtime. When every key fits, the order picks no tab for
+    History, so newest is the mtime alone and the plan reads no metadata line.
+    The second value is the set of slot
+    keys an armed auto-nudge loop drives or a restart record names (always restored),
     or ``None`` when the loop
     store cannot be read; the restore then applies no budget rather than leave a
     loop's tab unbuilt, which ends the loop.
     """
+    # Imported here: this function runs in the chat_persistence namespace (see
+    # this package's __init__), and that module does not import wake_activity.
+    from kiro_crew.dashboard.snooze_values import wake_activity
 
     def _mtime(raw: object) -> float:
         key = _sanitize_open_slot_key(raw)
         if key is None:
             return 0.0
-        mtime = conv_log.session_mtime(_open_slot_transcript_key(transcripts, key))
-        return float(mtime) if isinstance(mtime, (int, float)) else 0.0
+        transcript_key = _open_slot_transcript_key(transcripts, key)
+        mtime = conv_log.session_mtime(transcript_key)
+        modified = float(mtime) if isinstance(mtime, (int, float)) else 0.0
+        if not budget_cuts:
+            return modified
+        meta, readable = conv_log.get_metadata_status(transcript_key)
+        return max(modified, wake_activity(meta) if readable else 0.0)
+
+    budget_cuts = len(keys) > budget_room
 
     focus, visible = _read_open_slot_focus()
     rank: dict[str, int] = {}
@@ -382,11 +402,17 @@ def _over_restore_budget(state: DashboardState, key: str, looped: set[str] | Non
 
 
 def _kept_past_budget(
-    conv_log: ConversationLog, key: str, transcripts: "dict[str, str] | None" = None
+    conv_log: ConversationLog,
+    key: str,
+    transcripts: "dict[str, str] | None" = None,
+    *,
+    room: bool = True,
 ) -> bool:
     """Whether slot *key* takes the normal path past the budget. BLOCKING.
 
-    True for a pinned tab, for a tab in a folder (the recent-sessions restore
+    True for a pinned tab, for a snoozed tab while *room*
+    (``channel_slots.snooze_room``; this read only filters, and the async restore
+    reads the room again right before it builds such a tab), for a tab in a folder (the recent-sessions restore
     and the channel reconciler rebuild every foldered tab whatever its age, so
     leaving one out here would neither hold the budget nor keep it in History),
     for a crew worker tab bound to an open work item (the wake gate reads a
@@ -397,7 +423,9 @@ def _kept_past_budget(
     remote authority restore) or goes.
     """
     meta, readable = conv_log.get_metadata_status(_open_slot_transcript_key(transcripts, key))
-    if not readable or not meta or bool(meta.get("pinned")) or bool(meta.get("folder_id")):
+    if not readable or not meta or bool(meta.get("folder_id")):
+        return True
+    if kept_like_pinned(meta.get("pinned"), meta.get("snoozed_until"), snooze_room=room):
         return True
     return crew_bound_on_disk(key)
 
@@ -459,7 +487,12 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
     kiro_model_map = _build_kiro_model_map()
     # Past the budget only a pinned or crew-bound tab is still built. The rest
     # stay in history, out of the reopen seed.
-    keys, looped = _open_slot_restore_plan(state.conversation_log, keys, transcripts)
+    keys, looped = _open_slot_restore_plan(
+        state.conversation_log,
+        keys,
+        transcripts,
+        budget_room=RESTORE_SLOT_BUDGET - state.live_slot_count(),
+    )
     skipped = 0
     # Which key the loop is on, so an abort can name the ones it never read. A
     # generator is ABANDONED by a GeneratorExit thrown AT its yield rather than by
@@ -476,7 +509,9 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
             # be unreadable.
             if _over_restore_budget(state, key, looped):
                 try:
-                    pinned = _kept_past_budget(state.conversation_log, key, transcripts)
+                    pinned = _kept_past_budget(
+                        state.conversation_log, key, transcripts, room=snooze_room(state)
+                    )
                 except Exception:
                     logger.debug("restore_open_slots: pin read failed for %s", key, exc_info=True)
                     pinned = True
@@ -793,7 +828,11 @@ async def restore_open_slots_async(
             kiro_model_map = await asyncio.to_thread(_build_kiro_model_map)
             # main's restore budget plan, kept.
             keys, looped = await asyncio.to_thread(
-                _open_slot_restore_plan, conv_log, keys, transcripts
+                _open_slot_restore_plan,
+                conv_log,
+                keys,
+                transcripts,
+                budget_room=RESTORE_SLOT_BUDGET - state.live_slot_count(),
             )
             for reached, raw in _restore_queue(state, keys):
                 key = _sanitize_open_slot_key(raw)
@@ -802,10 +841,11 @@ async def restore_open_slots_async(
                 if key is None or key in state._slots:
                     continue
                 # Same budget as the inline driver, with the pin read off the loop.
-                if _over_restore_budget(state, key, looped):
+                over_budget = _over_restore_budget(state, key, looped)
+                if over_budget:
                     try:
                         pinned = await asyncio.to_thread(
-                            _kept_past_budget, conv_log, key, transcripts
+                            _kept_past_budget, conv_log, key, transcripts, room=snooze_room(state)
                         )
                     except Exception:
                         logger.debug(
@@ -840,6 +880,21 @@ async def restore_open_slots_async(
                         if meta and not meta.get("created_at")
                         else ""
                     )
+                    # The room read before the prefetch can be gone: a session
+                    # created during these awaits may hold the last place. A tab
+                    # past the budget that only its snooze keeps is skipped then,
+                    # as an over-budget tab. A work-bound worker is kept anyway.
+                    # The room read is the last step before the build, and
+                    # ``crew_bound_on_disk`` is awaited before it.
+                    if (
+                        over_budget
+                        and kept_only_by_snooze(meta or {}, recent=False)
+                        and not await asyncio.to_thread(crew_bound_on_disk, key)
+                        and not snooze_room(state)
+                    ):
+                        skipped += 1
+                        await asyncio.sleep(0)
+                        continue
                     restored += _apply_restored_open_slot(
                         state,
                         key,
@@ -967,7 +1022,12 @@ def _restore_recent_sessions_steps(
         if slot_name is None or slot_name in state._slots:
             continue
         meta, messages, _member_id, agent, effort_marker, _tail = _prefetch_recent_session(
-            conv_log, key, s, folders_only=folders_only, cutoff=cutoff
+            conv_log,
+            key,
+            s,
+            folders_only=folders_only,
+            cutoff=cutoff,
+            snooze_room=snooze_room(state),
         )
         if meta is None or messages is None:
             continue
@@ -1067,7 +1127,12 @@ async def restore_recent_sessions_async(
         # reopen that fails takes its slot back, and the loop below asks at its turn.
         named = [s for s in sessions if _recent_session_slot_name(s.get("key", "")) is not None]
         sessions = await asyncio.to_thread(
-            recent_candidates, conv_log, named, folders_only=folders_only, cutoff=cutoff
+            recent_candidates,
+            conv_log,
+            named,
+            folders_only=folders_only,
+            cutoff=cutoff,
+            snooze_room=snooze_room(state),
         )
         for s in sessions:
             key = s.get("key", "")
@@ -1084,6 +1149,7 @@ async def restore_recent_sessions_async(
                 # A tab a loop drives keeps its window (the next fire reads it),
                 # and so does every tab while which ones a loop drives is unknown.
                 row_tail=None if looped is None or slot_name in looped else _recent_row_tail,
+                snooze_room=snooze_room(state),
             )
             if meta is None or (messages is None and tail is None):
                 continue
@@ -1109,6 +1175,18 @@ async def restore_recent_sessions_async(
             if slot_closed_since(state, slot_name, started):
                 logger.info(
                     "Restore abandoned: session %s was closed while the restore ran",
+                    slot_name,
+                )
+                continue
+            #   * a session created during the read may hold the last place, and
+            #     a tab only its snooze keeps is built only while one is left.
+            if kept_only_by_snooze(
+                meta,
+                recent=recent_enough(s, meta, cutoff, folders_only=folders_only),
+            ) and not snooze_room(state):
+                logger.info(
+                    "Restore skipped: no room left for snoozed session %s while its "
+                    "transcript loaded",
                     slot_name,
                 )
                 continue

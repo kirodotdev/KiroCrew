@@ -29,6 +29,7 @@ from kiro_crew.dashboard.cron_inject import (
     prefetch_cron_dismissed,
     read_cron_tab_rows,
     restore_cron_turn_timeout,
+    seed_adopted_cron_tab,
     seed_minted_cron_tab,
     stored_cron_line,
     take_stored_created_at,
@@ -434,10 +435,14 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
             # Read before the mint, so the folder and marks are on the tab before
             # any await (a flush there would otherwise save the tab without them).
             stored_line = await stored_cron_line(state, job_id)
+            # Only a minted tab is filed and marked from the line; a live tab it
+            # adopts takes the line's snooze pair alone (seed_adopted_cron_tab).
+            minted = state.get_slot(slot_name) is None
             slot = state.get_or_create_slot(name=slot_name, agent="", origin=SlotOrigin.CRON)
             if not slot.linked_session_key:
                 slot.linked_session_key = session_key
-                take_stored_created_at(slot, stored_line)
+                if minted:
+                    take_stored_created_at(slot, stored_line)
                 # A cron link is exempt from the channel class, so this records nothing
                 # in practice -- it is here so that EVERY assignment site reaches the
                 # recorder and the derived pin needs no exception for this one.
@@ -476,7 +481,10 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
                 # The folder the closed tab was filed in, and its pin, tags, colour
                 # and project directory, set before the read below so a flush during
                 # it keeps them.
-                seed_minted_cron_tab(state, slot, stored_line)
+                if minted:
+                    seed_minted_cron_tab(state, slot, stored_line)
+                else:
+                    seed_adopted_cron_tab(state, slot, stored_line)
                 if state.conversation_log is not None:
                     try:
                         _meta, _readable = await asyncio.to_thread(

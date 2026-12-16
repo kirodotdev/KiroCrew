@@ -7,7 +7,8 @@ from creeping up to that ceiling and staying there:
 * the open-tab restore stops building ordinary tabs at :data:`RESTORE_SLOT_BUDGET`
   (newest first), so a restart cannot bring back more tabs than leave room to
   work; a pinned tab, a tab an armed auto-nudge loop drives and a crew worker tab
-  bound to an open work item are always built;
+  bound to an open work item are always built, and so is a snoozed tab while the
+  count is under ``MAX_LIVE_SLOTS``;
 * :func:`idle_slot_sweep_loop` archives idle tabs through the tab-close path,
   but only while the count is at or above :data:`SWEEP_HIGH_WATER`. A tab whose
   folder sets a Chat expiry time follows that instead, at any count.
@@ -35,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew.dashboard.slot_ownership import app_owns_slot_session
 from kiro_crew.dashboard.slot_projection import summary_rows
+from kiro_crew.dashboard.snooze_values import kept_like_pinned, wake_activity
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, _normalize_slot_key
 
 if TYPE_CHECKING:
@@ -272,7 +274,16 @@ def _parse_ts(raw: Any) -> float:
 
 
 def slot_last_activity(slot: "_ChatSlot") -> float:
-    """The epoch of the slot's newest timestamped message, else its creation; 0 if unknown."""
+    """The epoch of the slot's newest timestamped message, else its creation; 0 if unknown.
+
+    A slot woken from a snooze is no older than its wake (``snooze_woke_at``), so
+    the sweep that a snooze kept it from does not archive it the moment it wakes.
+    """
+    woke_at = wake_activity({"snooze_woke_at": getattr(slot, "snooze_woke_at", None)})
+    return max(_newest_activity(slot), woke_at)
+
+
+def _newest_activity(slot: "_ChatSlot") -> float:
     # The summary rows, so a sweep over every slot reads a pending restored
     # row's tail rather than loading its whole window to find one timestamp.
     for m in reversed(summary_rows(slot) or []):
@@ -452,6 +463,24 @@ def kas_run_held(state: "DashboardState", slot: "_ChatSlot") -> bool:
     return key in idle_held_sessions(state) or key in background_tasks.busy_session_keys()
 
 
+def slot_kept_like_pinned(slot: "_ChatSlot") -> bool:
+    """``kept_like_pinned`` read from a live slot, the same way every idle pass reads it."""
+    return kept_like_pinned(slot.pinned, getattr(slot, "snoozed_until", None))
+
+
+def cleanup_keeps_at_pop(name: str, slot: "_ChatSlot", cutoff: float) -> bool:
+    """Whether Clean up must keep *slot* at its synchronous pop check.
+
+    Like :func:`_still_idle_check`, this reads activity again so a wake or turn
+    that lands after selection keeps the tab.
+    """
+    return (
+        name in service_subscribed_slot_keys()
+        or slot_kept_like_pinned(slot)
+        or slot_last_activity(slot) >= cutoff
+    )
+
+
 def select_idle_slot_keys(
     state: "DashboardState",
     *,
@@ -466,7 +495,8 @@ def select_idle_slot_keys(
 ) -> tuple[list[str], bool]:
     """Pick the live slots idle since before *cutoff*.
 
-    Skips pinned slots, slots in *looped* (an armed auto-nudge loop is idle by
+    Skips pinned and snoozed slots (``snooze_values.kept_like_pinned``: a snoozed
+    tab is idle by design until its wake), slots in *looped* (an armed auto-nudge loop is idle by
     nature between cycles, and archiving its tab ends the loop for good), slots
     in *subscribed*, whose session holds an MCP resource subscription (the same
     reason; every slot while it is ``None``, unknown), when *request_app* is set
@@ -492,7 +522,7 @@ def select_idle_slot_keys(
         slot = state._slots.get(name)
         if (
             slot is None
-            or slot.pinned
+            or slot_kept_like_pinned(slot)
             or name in looped
             or subscribed is None
             or name in subscribed
@@ -561,7 +591,7 @@ def _still_idle_check(
         if (
             state._slots.get(name) is not slot
             or slot.running
-            or slot.pinned
+            or slot_kept_like_pinned(slot)
             or slot._app
             or looped is None
             or name in looped
@@ -643,7 +673,7 @@ async def sweep_idle_slots(
     be read), or a crew worker tab
     bound to an open work item. The same re-check runs right before
     ``close_slot`` (whose first step retires the slot's loop) and again right
-    before the pop, so a slot that started a turn, got pinned, gained a loop, an
+    before the pop, so a slot that started a turn, got pinned or snoozed, gained a loop, an
     approval, a child or a viewer, moved to another folder, or saw new activity is kept,
     and each is held to the Chat expiry time saved by then. One notification
     reports what the high-water rule archived; the folder rule posts none, since

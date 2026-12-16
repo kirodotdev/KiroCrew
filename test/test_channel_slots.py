@@ -159,6 +159,29 @@ class TestEligibility:
         )
         assert len(out) == 1
 
+    @pytest.mark.parametrize(
+        ("snoozed_until", "room", "kept"),
+        [
+            (NOW + 3600, True, True),
+            (NOW - 3600, True, True),
+            (NOW + 3600, False, False),
+            (True, True, False),
+            ("soon", True, False),
+        ],
+        ids=["due-later", "already-due", "no-room", "bool", "string"],
+    )
+    def test_snoozed_survives_the_window_while_there_is_room(
+        self, snoozed_until: object, room: bool, kept: bool
+    ) -> None:
+        sessions = [_session("slack:1.1", modified=NOW - 7200)]
+        out = channel_slots.eligible_channel_sessions(
+            sessions,
+            metadata={"slack:1.1": {"snoozed_until": snoozed_until}},
+            cutoff=NOW - 1800,
+            snooze_room=room,
+        )
+        assert bool(out) is kept
+
     def test_foldered_survives_the_window(self) -> None:
         sessions = [_session("slack:1.1", modified=NOW - 7200)]
         out = channel_slots.eligible_channel_sessions(
@@ -444,9 +467,7 @@ class TestSurfaceChannelSession:
         the key must not invent one: the tab shows the history without claiming
         to be two-way, rather than routing replies to a session the channel
         never reads."""
-        slot = channel_slots.surface_channel_session(
-            dashboard_state, _session("slack_1.1"), {}, []
-        )
+        slot = channel_slots.surface_channel_session(dashboard_state, _session("slack_1.1"), {}, [])
         assert slot is not None
         assert slot.linked_session_key == ""
 
@@ -636,6 +657,232 @@ class _FakeLog:
 
 @pytest.mark.usefixtures("frozen_clock")
 class TestReconcilePass:
+    def test_an_old_snoozed_session_is_surfaced_with_its_snooze_and_its_wake_fires(
+        self, dashboard_state: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import session_snooze, snooze_values
+
+        due = NOW + 3600
+        dashboard_state.conversation_log = _FakeLog(
+            [
+                _session("slack:1.1", modified=NOW - 99999),
+                _session("slack:2.2", modified=NOW - 99999),
+            ],
+            # The real log folds both spellings onto one file; the fake needs both keys,
+            # because the wake reads the line under the slot's own transcript key.
+            {
+                "slack:1.1": {"snoozed_until": due, "snooze_woke_at": NOW - 86400},
+                "slack_1.1": {"snoozed_until": due, "snooze_woke_at": NOW - 86400},
+            },
+        )
+        dashboard_state.push_slots_update = lambda: None  # type: ignore[method-assign]
+        assert asyncio.run(channel_slots.reconcile_channel_slots(dashboard_state, 30)) == 1
+        slot = dashboard_state._slots["slack_1.1"]
+        assert (slot.snoozed_until, slot.snooze_woke_at) == (due, NOW - 86400)
+
+        written: list[dict[str, Any]] = []
+        log = dashboard_state.conversation_log
+
+        def _write(key: str, fields: dict, guard: Any, **kwargs: Any) -> bool:
+            assert guard(log.get_metadata(key))
+            written.append(fields)
+            kwargs["after_commit_under_lock"]()
+            return True
+
+        monkeypatch.setattr(log, "update_metadata_if", _write, raising=False)
+        monkeypatch.setattr(snooze_values, "clock", lambda: due)
+        assert asyncio.run(session_snooze.wake_due_sessions(dashboard_state)) == ["slack_1.1"]
+        # The wake writes the pair's two keys and nothing else.
+        assert written == [{"snoozed_until": None, "snooze_woke_at": due}]
+        assert (slot.snoozed_until, slot.snooze_woke_at) == (None, due)
+
+    def test_one_pass_builds_no_more_snoozed_sessions_than_the_room_holds(
+        self, dashboard_state: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each build of a session kept only by its snooze reads the live count first.
+
+        The count rises with every build, so two old snoozed sessions on a count one
+        below the cap build one. A pinned old session is outside the bound.
+        """
+        from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
+
+        old = NOW - 99999
+        snoozed = {"snoozed_until": NOW + 3600}
+        dashboard_state.conversation_log = _FakeLog(
+            [
+                _session("slack:1.1", modified=old),
+                _session("slack:2.2", modified=old),
+                _session("slack:3.3", modified=old),
+            ],
+            {"slack:1.1": snoozed, "slack:2.2": snoozed, "slack:3.3": {"pinned": True}},
+        )
+        built = 0
+        real_surface = channel_slots.surface_channel_session
+
+        def _counting_surface(*args: Any, **kwargs: Any) -> Any:
+            nonlocal built
+            slot = real_surface(*args, **kwargs)
+            built += 1 if slot else 0
+            return slot
+
+        monkeypatch.setattr(channel_slots, "surface_channel_session", _counting_surface)
+        dashboard_state.live_slot_count = lambda: MAX_LIVE_SLOTS - 1 + built  # type: ignore[method-assign]
+        dashboard_state.push_slots_update = lambda: None  # type: ignore[method-assign]
+        assert asyncio.run(channel_slots.reconcile_channel_slots(dashboard_state, 30)) == 2
+        # The first snoozed session took the last place. The pinned one still builds at
+        # the cap, and the second snoozed one waits for a later pass.
+        assert {k for k in dashboard_state._slots if k.startswith("slack_")} == {
+            "slack_1.1",
+            "slack_3.3",
+        }
+
+    def test_a_place_taken_during_the_pass_stops_a_snooze_only_build(
+        self, dashboard_state: Any
+    ) -> None:
+        """The room is counted before the transcript reads. A session created
+        during them takes the last place, so the tab only its snooze keeps waits
+        for a later pass, while a pinned one still builds."""
+        from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
+
+        old = NOW - 99999
+        log = _FakeLog(
+            [_session("slack:1.1", modified=old), _session("slack:2.2", modified=old)],
+            {"slack:1.1": {"snoozed_until": NOW + 3600}, "slack:2.2": {"pinned": True}},
+        )
+        dashboard_state.conversation_log = log
+        dashboard_state.live_slot_count = lambda: MAX_LIVE_SLOTS - 1  # type: ignore[method-assign]
+        dashboard_state.push_slots_update = lambda: None  # type: ignore[method-assign]
+        real_read = log.read_messages
+
+        def _read_then_fill_the_room(key: str) -> Any:
+            dashboard_state.live_slot_count = lambda: MAX_LIVE_SLOTS  # type: ignore[method-assign]
+            return real_read(key)
+
+        log.read_messages = _read_then_fill_the_room  # type: ignore[method-assign]
+        assert asyncio.run(channel_slots.reconcile_channel_slots(dashboard_state, 30)) == 1
+        assert {k for k in dashboard_state._slots if k.startswith("slack_")} == {"slack_2.2"}
+
+    def test_default_filing_keeps_snoozed_sessions_under_the_live_cap(
+        self, dashboard_state: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A session that only its snooze keeps is surfaced without default filing."""
+        from channel_folders_helpers import _write_config
+
+        from kiro_crew.dashboard import channel_folders
+        from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
+
+        _write_config("discord", "Discord")
+        asyncio.run(channel_folders.ensure_channel_folder(dashboard_state, "discord", "Discord"))
+        old = NOW - 99999
+        keys = ["discord:kirocrew:direct:U1", "discord:kirocrew:direct:U2"]
+        snoozed = {"snoozed_until": NOW + 3600}
+        log = _FakeLog([_session(k, modified=old) for k in keys], {k: dict(snoozed) for k in keys})
+        filed: list[str] = []
+
+        def _update_metadata_if(key: str, fields: dict, guard: Any, **_kw: Any) -> bool:
+            if not guard(log.get_metadata(key)):
+                return False
+            filed.append(key)
+            log._meta.setdefault(key, {}).update(fields)
+            return True
+
+        log.update_metadata_if = _update_metadata_if  # type: ignore[attr-defined]
+        dashboard_state.conversation_log = log
+        built = 0
+        real_surface = channel_slots.surface_channel_session
+
+        def _counting_surface(*args: Any, **kwargs: Any) -> Any:
+            nonlocal built
+            slot = real_surface(*args, **kwargs)
+            built += 1 if slot else 0
+            return slot
+
+        monkeypatch.setattr(channel_slots, "surface_channel_session", _counting_surface)
+        dashboard_state.live_slot_count = lambda: MAX_LIVE_SLOTS - 1 + built  # type: ignore[method-assign]
+        dashboard_state.push_slots_update = lambda: None  # type: ignore[method-assign]
+
+        assert asyncio.run(channel_slots.reconcile_channel_slots(dashboard_state, 30)) == 1
+        names = {channel_slots.channel_slot_name(k): k for k in keys}
+        [built_name] = [n for n in names if n in dashboard_state._slots]
+        assert dashboard_state._slots[built_name].folder_id == ""
+        assert filed == []
+        for key in keys:
+            assert "folder_id" not in log._meta[key]
+            assert "channel_folder_filed" not in log._meta[key]
+
+    def test_a_filing_await_cannot_take_a_snoozed_build_past_the_live_cap(
+        self, dashboard_state: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from channel_folders_helpers import _write_config
+
+        from kiro_crew.dashboard import channel_folders
+        from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
+
+        _write_config("discord", "Discord")
+        asyncio.run(channel_folders.ensure_channel_folder(dashboard_state, "discord", "Discord"))
+        key = "discord:kirocrew:direct:U1"
+        log = _FakeLog(
+            [_session(key, modified=NOW - 99999)],
+            {key: {"snoozed_until": NOW + 3600}},
+        )
+        filed: list[str] = []
+        taken = 0
+
+        def _update_metadata_if(name: str, fields: dict, guard: Any, **_kw: Any) -> bool:
+            nonlocal taken
+            taken = 1
+            if not guard(log.get_metadata(name)):
+                return False
+            filed.append(name)
+            log._meta.setdefault(name, {}).update(fields)
+            return True
+
+        log.update_metadata_if = _update_metadata_if  # type: ignore[attr-defined]
+        dashboard_state.conversation_log = log
+        built = 0
+        real_surface = channel_slots.surface_channel_session
+
+        def _counting_surface(*args: Any, **kwargs: Any) -> Any:
+            nonlocal built
+            slot = real_surface(*args, **kwargs)
+            built += 1 if slot else 0
+            return slot
+
+        monkeypatch.setattr(channel_slots, "surface_channel_session", _counting_surface)
+        dashboard_state.live_slot_count = (  # type: ignore[method-assign]
+            lambda: MAX_LIVE_SLOTS - 1 + built + taken
+        )
+        dashboard_state.push_slots_update = lambda: None  # type: ignore[method-assign]
+
+        asyncio.run(channel_slots.reconcile_channel_slots(dashboard_state, 30))
+
+        assert dashboard_state.live_slot_count() <= MAX_LIVE_SLOTS
+        assert filed == []
+
+    def test_a_recent_wake_is_not_deferred_as_snooze_only_at_the_live_cap(
+        self, dashboard_state: Any
+    ) -> None:
+        from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
+
+        key = "slack:1.1"
+        dashboard_state.conversation_log = _FakeLog(
+            [_session(key, modified=NOW - 7200)],
+            {
+                key: {
+                    "snoozed_until": NOW + 3600,
+                    "snooze_woke_at": NOW - 60,
+                }
+            },
+        )
+        dashboard_state.live_slot_count = lambda: MAX_LIVE_SLOTS  # type: ignore[method-assign]
+        dashboard_state.push_slots_update = lambda: None  # type: ignore[method-assign]
+
+        surfaced, complete = asyncio.run(channel_slots._reconcile_with_status(dashboard_state, 30))
+
+        assert surfaced == 1
+        assert complete is True
+        assert "slack_1.1" in dashboard_state._slots
+
     def test_surfaces_eligible_and_pushes_once(self, dashboard_state: Any) -> None:
         dashboard_state.conversation_log = _FakeLog(
             [
@@ -894,9 +1141,9 @@ class TestReconcilePass:
         dashboard_state.push_slots_update = lambda: None  # type: ignore[method-assign]
 
         asyncio.run(channel_slots.reconcile_channel_slots(dashboard_state, 30))
-        assert log._meta["slack:1.1"].get("closed") is True, (
-            "a close written after the snapshot must survive the stale clear"
-        )
+        assert (
+            log._meta["slack:1.1"].get("closed") is True
+        ), "a close written after the snapshot must survive the stale clear"
 
     def test_overlapping_reconciles_are_serialized(self, dashboard_state: Any) -> None:
         """The periodic loop and a dispatcher-triggered immediate pass must not
@@ -1270,7 +1517,9 @@ class TestReconcileMore:
     ) -> None:
         dashboard_state.conversation_log = _FakeLog([_session("slack:1.1")], {})
         dashboard_state.push_slots_update = lambda: None  # type: ignore[method-assign]
-        monkeypatch.setattr(channel_slots, "surface_channel_session", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(
+            channel_slots, "surface_channel_session", lambda *_args, **_kwargs: None
+        )
 
         surfaced, complete = asyncio.run(channel_slots._reconcile_with_status(dashboard_state, 30))
 
@@ -1439,9 +1688,7 @@ class TestFailedTranscriptReadDefers:
         assert "slack_1.1" not in state._slots
 
     @pytest.mark.asyncio
-    async def test_a_genuinely_empty_transcript_still_surfaces(
-        self, dashboard_state: Any
-    ) -> None:
+    async def test_a_genuinely_empty_transcript_still_surfaces(self, dashboard_state: Any) -> None:
         state = dashboard_state
         _map_stems(state, "slack:1.1")
         state.conversation_log.list_sessions_status = lambda: ([_session("slack_1.1")], True)

@@ -279,6 +279,8 @@ async def _close_through(world: Any, monkeypatch: Any, path: str) -> None:
     monkeypatch.setattr(
         chat_handlers, "select_idle_slot_keys", lambda *_a, **_k: ([world.key], False)
     )
+    # The stub selects a tab with fresh rows, and Clean up reads activity again at the pop.
+    monkeypatch.setattr("kiro_crew.dashboard.slot_retention.slot_last_activity", lambda _slot: 1.0)
     app = web.Application(middlewares=[_identity])
     app["state"] = world.state
     app.router.add_post("/api/chat/slots/cleanup", chat_handlers.api_chat_slots_cleanup)

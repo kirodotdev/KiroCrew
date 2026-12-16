@@ -221,7 +221,7 @@ async def test_restore_publishes_its_keys_before_the_plan_is_built(state, monkey
 
     seen = []
 
-    def plan(_log, keys, _transcripts):
+    def plan(_log, keys, _transcripts, *, budget_room):
         seen.append(state.restoring_open_slot_keys)
         return [], None
 

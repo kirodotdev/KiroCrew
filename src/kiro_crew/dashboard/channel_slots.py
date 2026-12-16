@@ -68,6 +68,12 @@ from kiro_crew.dashboard.channel_folders import (
     folder_id_for_name,
     lookup_channel_folder,
 )
+from kiro_crew.dashboard.channel_slot_eligibility import (  # noqa: F401 (import path)
+    eligible_channel_sessions,
+    kept_only_by_snooze,
+    recent_enough,
+    snooze_room,
+)
 from kiro_crew.dashboard.channel_titles import rename_channel_title_live  # noqa: F401 (import path)
 from kiro_crew.dashboard.chat_utils import (
     _sync_dashboard_slots,
@@ -273,48 +279,6 @@ def project_channel_row_live(
         except Exception:
             logger.debug("channel turn projection: slot push failed", exc_info=True)
     return mid or None
-
-
-def eligible_channel_sessions(
-    sessions: list[dict[str, Any]],
-    *,
-    metadata: dict[str, dict[str, Any]],
-    cutoff: float | None,
-    mtimes: dict[str, float] | None = None,
-) -> list[dict[str, Any]]:
-    """Filter a ``list_sessions()`` result down to channel sessions to surface.
-
-    *metadata* maps session key -> ``get_metadata()`` result. *mtimes* maps the
-    same keys to their session-file mtimes, the fallback close instant for a
-    ``closed`` flag with no ``closed_at`` stamp (see :func:`_close_stands`);
-    with it absent, every close stands. *cutoff* is a unix timestamp; sessions
-    older than it are dropped unless pinned or foldered. ``None`` disables the
-    recency filter (mirrors ``restore_window_minutes=0``).
-
-    Pure and side-effect free so the eligibility rules are directly testable.
-    """
-    out: list[dict[str, Any]] = []
-    for s in sessions:
-        key = s.get("key", "")
-        if not key or not is_channel_session_key(key):
-            continue
-        meta = metadata.get(key) or {}
-        # A close only stands until the channel outruns it: activity newer
-        # than the close re-qualifies the session (and the reconciler then
-        # clears the stale flag — see reconcile_channel_slots).
-        if _close_stands(s, meta, mtimes or {}):
-            continue
-        # An ephemeral (incognito/temporary) session must never be surfaced as
-        # a durable slot; either the metadata line or the listing row can carry
-        # the mode, so both are classified.
-        modes = (meta.get("memory_mode"), s.get("memory_mode"))
-        if any(is_incognito_transcript(m) for m in modes):
-            continue
-        exempt = bool(meta.get("pinned")) or bool(meta.get("folder_id"))
-        if not exempt and cutoff is not None and float(s.get("modified", 0) or 0) < cutoff:
-            continue
-        out.append(s)
-    return out
 
 
 def needs_default_filing(meta: dict[str, Any]) -> bool:
@@ -1206,6 +1170,7 @@ async def _reconcile_channel_slots_locked(
         metadata=metadata,
         cutoff=cutoff,
         mtimes=mtimes,
+        snooze_room=snooze_room(state),
     )
     # Skip transcript reads for sessions that already own a slot — the steady state.
     pending = [s for s in eligible if channel_slot_name(s.get("key", "")) not in state._slots]
@@ -1355,9 +1320,11 @@ async def _reconcile_channel_slots_locked(
         # Per-SESSION, not per-namespace: `folder_ids` is resolved once per
         # channel, so this is what keeps an already-filed conversation from
         # being handed another conversation's folder.
+        meta = metadata.get(key) or {}
         to_file = (
             folder_ids.get(channel_namespace_of(key), "")
-            if needs_default_filing(metadata.get(key) or {})
+            if needs_default_filing(meta)
+            and not kept_only_by_snooze(meta, recent=recent_enough(s, meta, cutoff))
             else ""
         )
         # Populated by the filing branch below with the ids it actually
@@ -1480,6 +1447,16 @@ async def _reconcile_channel_slots_locked(
                         key,
                     )
                     to_file = ""
+        # The pass-level room read above only filters: a session created during
+        # the awaits can have taken the last place. A tab only its snooze keeps
+        # is built while a place is left, so ask again after the last await. No
+        # await sits between this read and the slot insert.
+        if kept_only_by_snooze(meta, recent=recent_enough(s, meta, cutoff)) and not snooze_room(
+            state
+        ):
+            logger.debug("channel reconcile: no room left for snoozed %s, deferring", key)
+            complete = False
+            continue
         try:
             slot = surface_channel_session(
                 state,

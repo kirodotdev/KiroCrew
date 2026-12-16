@@ -54,10 +54,11 @@ def parse_metadata_line(raw_first: bytes) -> tuple[dict[str, Any], str]:
 
     An empty line and a line that is JSON but not a metadata object both read as
     ``({}, METADATA_LINE_READABLE)``. Bytes that are not UTF-8 or not JSON are
-    ``METADATA_LINE_CORRUPT``: every line writer encodes UTF-8 and replaces the file
-    atomically, so such bytes are damage (a torn or foreign write), never a write in
-    flight, and no retry reads them. A damaged line cannot establish whether this was a
-    member session, so identity-sensitive readers refuse on that state.
+    ``METADATA_LINE_CORRUPT``. JSON nested or sized past the decoder's limits is
+    damage too. Every line writer encodes UTF-8 and replaces the file atomically, so
+    such bytes are damage (a torn or foreign write), never a write in flight, and no
+    retry reads them. A damaged line cannot establish whether this was a member
+    session, so identity-sensitive readers refuse on that state.
     """
     try:
         first = raw_first.decode("utf-8").strip()
@@ -67,7 +68,7 @@ def parse_metadata_line(raw_first: bytes) -> tuple[dict[str, Any], str]:
         return {}, METADATA_LINE_READABLE
     try:
         data = json.loads(first)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return {}, METADATA_LINE_CORRUPT
     if isinstance(data, dict) and data.get("_type") == "metadata":
         return data, METADATA_LINE_READABLE

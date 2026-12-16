@@ -43,7 +43,7 @@ from kiro_crew.dashboard.state import (
     note_crew_log_class,
     row_mid,
 )
-from kiro_crew.dashboard.tab_marks import seed_tab_marks
+from kiro_crew.dashboard.tab_marks import SNOOZE_MARK_READERS, seed_tab_marks
 from kiro_crew.dashboard.transcript_binding import seed_project_line
 from kiro_crew.history import append_rows_if_absent_off_loop, latest_transcript_ts
 from kiro_crew.history_files import transcript_stem
@@ -761,8 +761,10 @@ def _bind_cron_slot(
         # later readable restore clears the flag. Link + hydration move together.
         slot.linked_session_key = link_key
         # ``stored_line`` is the ``cron:{id}`` line, so a run's own tab takes nothing.
-        if link_key == f"cron:{job.id}":
+        if link_key == f"cron:{job.id}" and minted:
             take_stored_created_at(slot, stored_line)
+        elif link_key == f"cron:{job.id}":
+            seed_adopted_cron_tab(state, slot, stored_line)
         # A cron link is exempt from the channel class, so this records nothing in
         # practice. It is here so EVERY assignment site reaches the recorder and the
         # derived pin needs no exception for this one.
@@ -1524,13 +1526,17 @@ async def prefetch_cron_dismissed(state: DashboardState, job_id: str) -> object:
 async def stored_cron_line(state: DashboardState, job_id: str) -> dict[str, Any]:
     """Off-loop read of the job's closed tab's metadata line; ``{}`` if unread.
 
-    Read only while the job has no tab, the one case :func:`_bind_cron_slot`
-    mints it and needs the line's folder, pin, tags, colour and project
-    directory. A failed or unreadable read answers ``{}``: the tab lands unfiled
+    Read only while the job has no tab or its tab has no link, the two cases
+    :func:`_bind_cron_slot` binds the transcript. A minted tab needs the line's
+    folder, pin, tags, colour and project directory, and an adopted tab needs its
+    snooze pair. A failed or unreadable read answers ``{}``: the tab lands unfiled
     and unmarked.
     """
     log = state.conversation_log
-    if log is None or state.get_slot(f"cron-{job_id}") is not None:
+    if log is None:
+        return {}
+    tab = state.get_slot(f"cron-{job_id}")
+    if tab is not None and tab.linked_session_key:
         return {}
     try:
         meta, readable = await asyncio.to_thread(log.get_metadata_status, f"cron:{job_id}")
@@ -1548,6 +1554,17 @@ def take_stored_created_at(slot: Any, line: Mapping[str, Any] | None) -> None:
     created = (line or {}).get("created_at")
     if isinstance(created, str) and created:
         slot.created_at = created
+
+
+def seed_adopted_cron_tab(state: DashboardState, slot: Any, line: Mapping[str, Any] | None) -> None:
+    """Replace an adopted tab's old snooze pair with *line*'s pair.
+
+    The adopted tab keeps its folder and its own marks, but it still holds its old
+    transcript's pair. Clean up and the idle sweep read that copy before the hydrate
+    batch reads the line. No readable line clears the old pair and leaves the tab
+    unstamped for that later hydrate.
+    """
+    seed_tab_marks(state, slot, line or {}, SNOOZE_MARK_READERS)
 
 
 def seed_minted_cron_tab(state: DashboardState, slot: Any, line: Mapping[str, Any]) -> None:

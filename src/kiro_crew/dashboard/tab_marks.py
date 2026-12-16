@@ -2,7 +2,9 @@
 
 The metadata line holds the pin, the tags, the colour, the row mute, "mute sessions
 it opens" and the auto-compact threshold as the tab's own settings, not the
-conversation's: across live tabs on one conversation they stay per tab. A binder
+conversation's: across live tabs on one conversation they stay per tab. The snooze
+pair is the conversation's: every live tab on the transcript holds the line's pair
+(``snooze_siblings``), so a new tab must start from the line's pair too. A binder
 that mints a tab for a closed chat and reads its line by hand, instead of through
 the codec's restore (the workflow result tab, a re-minted cron tab, a re-surfaced
 channel tab), seeds them here, or the tab's first full save writes the line without
@@ -20,6 +22,8 @@ from kiro_crew.dashboard.slot_persistence import metadata_codec as codec
 #: The codec readers of the tab's own marks, which validate each value as a restore does.
 _MARK_READERS = (
     codec._read_pinned,
+    codec._read_snoozed_until,
+    codec._read_snooze_woke_at,
     codec._read_tags,
     codec._read_color_index,
     codec._read_color_hex,
@@ -33,11 +37,17 @@ _MARK_READERS = (
 #: the auto-compact threshold, where a live alias's newer value stays.
 CHANNEL_MARK_READERS = (
     codec._read_pinned,
+    codec._read_snoozed_until,
+    codec._read_snooze_woke_at,
     codec._read_color_index,
     codec._read_color_hex,
     codec._read_muted,
     codec._read_mutes_opened,
 )
+
+#: The pair a live tab takes when the cron binder links it to the job's transcript. The
+#: tab keeps its own settings, but the snooze is the transcript's, as for a sibling tab.
+SNOOZE_MARK_READERS = (codec._read_snoozed_until, codec._read_snooze_woke_at)
 
 
 def seed_tab_marks(
