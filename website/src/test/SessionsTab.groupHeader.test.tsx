@@ -216,3 +216,47 @@ describe('Group by: a group header totals every session row it shows', () => {
     expect(cell(groupHeaders().get('kirocrew')!, 'Memory')).toBe('932.0MB') // 500 + 400 + the top-level 32
   })
 })
+
+const tint = (td: Element | undefined) => td?.className.match(/bg-accent\/\[[0-9.]+\]/)?.[0] ?? ''
+const tintOf = (tr: Element, label: string) => tint(tr.querySelectorAll('td')[columnOf(label)])
+
+describe('Group by: a group header wears no member\'s heat', () => {
+  // Two agents' chats with near-equal totals: kirocrew's first row is the largest
+  // session on the page, oracle's first row is a small one.
+  const chats = () => payload([
+    session('a', { title: 'Big kirocrew chat', pid: 3001, rss_mb: 2000, cpu_cores: 1.5 }),
+    session('b', { title: 'Small kirocrew chat', pid: 3002, rss_mb: 10, cpu_cores: 0.01 }),
+    session('c', { title: 'Small oracle chat', agent: 'oracle', pid: 3003, rss_mb: 50, cpu_cores: 0.02 }),
+    session('d', { title: 'Big oracle chat', agent: 'oracle', pid: 3004, rss_mb: 1900, cpu_cores: 1.4 }),
+  ])
+
+  it.each([
+    ['payload order', []],
+    ['Memory, most first', [{ id: 'rssMb', desc: true }]],
+  ])('tints no header and keeps each member row\'s tint, sorted by %s', async (_order, sorting) => {
+    mockSessionsMemory.mockResolvedValue(chats())
+    renderGrouped('agent', { sorting })
+    await waitFor(() => expect(screen.getByText('Big oracle chat')).toBeInTheDocument())
+    const headers = groupHeaders()
+    expect(cell(headers.get('kirocrew')!, 'Memory')).toBe('2,010.0MB')
+    expect(cell(headers.get('oracle')!, 'Memory')).toBe('1,950.0MB')
+    // A group row's own figures are its first member's, whatever the sort: 2,000 MB
+    // for kirocrew, 50 MB for oracle. The header is not tinted by either.
+    for (const tr of headers.values()) {
+      expect(tintOf(tr, 'Memory')).toBe('')
+      expect(tintOf(tr, 'CPU (cores)')).toBe('')
+    }
+    expect(tintOf(rowOf('Big kirocrew chat'), 'Memory')).toBe('bg-accent/[0.22]')
+    expect(tintOf(rowOf('Big oracle chat'), 'CPU (cores)')).toBe('bg-accent/[0.22]')
+    expect(tintOf(rowOf('Small oracle chat'), 'Memory')).toBe('')
+  })
+
+  it.each(['agent', 'none'] as const)('keeps every row\'s own tint, a nested session\'s included (Group by %s)', async groupBy => {
+    mockSessionsMemory.mockResolvedValue(payload([conductor(), worker(1, { rss_mb: 100, cpu_cores: 0.05 })]))
+    renderGrouped(groupBy)
+    await waitFor(() => expect(screen.getByText('Worker 1')).toBeInTheDocument())
+    expect(tintOf(rowOf('Release Bot'), 'Memory')).toBe('bg-accent/[0.22]') // 500 of 500 MB
+    expect(tintOf(rowOf('Worker 1'), 'Memory')).toBe('bg-accent/[0.05]') // 100 of 500 MB
+    expect([...groupHeaders().values()].map(tr => tintOf(tr, 'Memory'))).toEqual(groupBy === 'none' ? [] : [''])
+  })
+})

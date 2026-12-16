@@ -607,8 +607,12 @@ export default function SessionsTab({ planeStateRef }: Props) {
                     // heatClass() picks one of the HEAT literals above; the lint
                     // cannot read through the call, so the values are checked at
                     // their declaration instead.
-                    const heat =
-                      cell.column.id === 'rssMb'
+                    // A group row's `original` is its first member's row, so its
+                    // own figures would tint the group's total with one member's
+                    // heat; the tint ranks rows, and a group header is not one.
+                    const heat = grouped
+                      ? ''
+                      : cell.column.id === 'rssMb'
                         // eslint-disable-next-line shadcn/require-static-classes -- see above
                         ? heatClass(r.rssMb, maxima.rssMb)
                         : cell.column.id === 'cpuCores'
