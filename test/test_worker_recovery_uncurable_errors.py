@@ -43,10 +43,21 @@ _AUTO = pytest.mark.parametrize("auto_resume", [True, False], ids=["auto on", "a
 
 
 class _OpenSlot(_Slot):
+    """A clean slot, as one restored from disk is: not dirty until something edits it."""
+
     __slots__ = ("_dirty",)
 
+    def __init__(self, key: str) -> None:
+        super().__init__(key)
+        self._dirty = False
 
-async def _saved(_state: Any, _slot: Any) -> bool:
+
+#: ``_dirty`` of each slot at the moment the recovery saved it.
+_SAVED_DIRTY: list[bool] = []
+
+
+async def _saved(_state: Any, slot: Any) -> bool:
+    _SAVED_DIRTY.append(slot._dirty)
     return True
 
 
@@ -382,3 +393,75 @@ def test_a_refused_report_is_a_death_report_and_breaks_a_repeat() -> None:
     assert not fabric.breaks_repeat("Still working.", "Waiting for the provider.")
     same = fabric.repeats_status("report", "blocked", "blocked", "a plain report")
     assert same is True and fabric.repeats_status("report", "blocked", "blocked", refused) is False
+
+
+# ── the mark: on disk after a crash, dirty on a restored slot, and a Stop still told ──
+
+
+def _marked(rows: list[dict]) -> bool:
+    return any("recovery_stop_told" in (r.get("meta") or {}) for r in rows)
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
+@_AUTO
+@pytest.mark.parametrize("kind", ["usage_limit", "context_overflow"])
+async def test_a_refused_death_is_marked_on_disk_before_a_crash(
+    tmp_path, monkeypatch, kind, auto_resume
+) -> None:
+    """The gateway dies with nothing flushed: the start reads the transcript from disk,
+    finds the mark the death saved, and sends and says nothing more."""
+    from unittest.mock import AsyncMock, patch
+
+    from test_worker_recovery_stop_once import _restart
+
+    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.dashboard.chat_utils import _history_key_for
+
+    monkeypatch.setattr(wr, "auto_resume_on", lambda: auto_resume)
+    bells, reports = _replay_world(monkeypatch)
+    suite, state, slot, calls, mode = await _replay_chat(tmp_path, monkeypatch)
+    mode["kind"] = kind
+    real_save, saved_to_disk = wr.save_now, []
+
+    async def save_and_read(st: Any, sl: Any) -> bool:  # what the disk holds once it returns
+        landed = await real_save(st, sl)
+        saved_to_disk.append(st.conversation_log.read_messages(_history_key_for(sl.key)))
+        return landed
+
+    monkeypatch.setattr(wr, "save_now", save_and_read)
+    with patch("kiro_crew.dashboard.chat_runner._recovery_delay", AsyncMock(return_value=None)):
+        await _run_chat(state, slot, "hello")
+        await suite._drain_bg(state)
+        await _start(suite, state, monkeypatch, restart=False)
+        told = (len(calls), list(bells), list(reports))
+        assert told[1] == ["chat_stopped_error"] and len(told[2]) == 1
+        assert [_marked(r) for r in saved_to_disk] == [True]  # the save itself carried it
+        await _restart(suite, state, monkeypatch, crash=True)
+        await _start(suite, state, monkeypatch, restart=False)
+    assert (len(calls), bells, reports) == told
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_refused_turn_makes_a_clean_restored_slot_dirty(monkeypatch) -> None:
+    """The mark edits a loaded row: a clean restored slot's save skips unless it is dirty."""
+    _SAVED_DIRTY.clear()
+    death = _Death(monkeypatch, {"kind": "usage_limit"}, "chat_stopped_error", True)
+    assert death.rung == ["chat_stopped_error"] and _SAVED_DIRTY == [True]
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@_AUTO
+def test_a_persons_stop_over_a_marked_turn_is_still_told_once(monkeypatch, auto_resume) -> None:
+    item_id = _bound_item()
+    rec, resumed, filed = _counting_harness(monkeypatch)
+    _patch_ring(monkeypatch, rung := [])
+    monkeypatch.setattr(wr, "auto_resume_on", lambda: auto_resume)
+    monkeypatch.setattr(wr, "save_now", _saved)
+    slot = rec.state._slots["w"] = _OpenSlot(rec.state._slots["w"].key)
+    mark = {"kind": "usage_limit", "recovery_stop_told": True}
+    slot.messages.append({"role": "error", "content": "the card", "meta": mark})
+    asyncio.run(rec._resume("w", "stopped", ""))
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item.summary.startswith(wr.RECOVERY_PERSON_STOPPED) and item.status == "blocked"
+    assert resumed == [] and len(filed) == 1 and len(rung) == 1
