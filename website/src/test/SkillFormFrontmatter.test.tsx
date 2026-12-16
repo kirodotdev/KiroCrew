@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { parse } from 'yaml'
 
 import {
   assembleSkillContent,
@@ -403,6 +404,30 @@ describe('structured editor preserves unmodelled frontmatter', () => {
     const out = assembleSkillContent({ ...parseSkillContent(raw, 'derived'), tags: 'a' })
     expect(out).toContain('note: |+\n  text\n\n')
     expect(parseFrontmatter(out).meta.note).toBe('text\n\n')
+  })
+
+  it('keeps the blank lines below a typed keep-chomped description out of its value', () => {
+    /* A description typed with trailing blank lines is written `|+`, and under keep
+       chomping every blank line below it is content, so the author's blank line under
+       the field joined the typed text: `New\n\n` was saved as `New\n\n\n`. */
+    const layouts: [string, string[], { always?: boolean }][] = [
+      ['a blank line before the closing fence', ['description: d', ''], {}],
+      ['a blank line before an unmodelled field', ['description: d', '', 'note: x'], {}],
+      ['a blank line below a field cleared in the same save', ['description: d', 'always: true', ''], { always: false }],
+      ['a blank line below a description the file never declared', ['note: x', ''], {}],
+    ]
+    for (const [label, lines, patch] of layouts) {
+      const raw = ['---', 'name: s', ...lines, '---', '', '# Body'].join('\n')
+      const out = assembleSkillContent({ ...parseSkillContent(raw, 's'), ...patch, description: 'New\n\n' })
+      // Read with the newline that ends the block's last line, as the skill loader does.
+      const block = out.slice(4, out.indexOf('\n---', 3))
+      expect(parse(`${block}\n`).description, label).toBe('New\n\n')
+    }
+    /* A field appended below takes the closing gap over, so the author's blank line stays,
+       also when the old value was a block, whose range already ends past its line break. */
+    const raw = ['---', 'name: s', 'description: |', '  d', '', '---', '', '# Body'].join('\n')
+    const out = assembleSkillContent({ ...parseSkillContent(raw, 's'), description: 'New\n\n', tags: 'a' })
+    expect(out).toContain('description: |+\n  New\n\ntags: [a]\n\n---')
   })
 
   it('does not move block-scalar trailing spaces when appending a field', () => {
