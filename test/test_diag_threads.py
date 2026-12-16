@@ -490,7 +490,7 @@ def test_a_heartbeat_drift_past_the_threshold_emits_one_loop_stall_event() -> No
     try:
         # Backdate the heartbeat so the probe sees a stall on its next tick, then
         # let it tick on inside the same stall: each later tick must stay silent.
-        dt._probe._beat_at = time.monotonic() - 5.0
+        dt._probe._beat_at = dt.platform_compat.awake_now() - 5.0
         wait_until(
             lambda: any(kind == "loop_stall" for kind, _p in events), describe=lambda: events
         )
@@ -520,7 +520,7 @@ def test_a_recovered_heartbeat_allows_a_later_episode_to_be_captured() -> None:
     dt.start_probe(emit_event=lambda kind, _p: events.append(kind), stall_after=0.5)
     try:
         for episode in (1, 2):
-            dt._probe._beat_at = time.monotonic() - 5.0
+            dt._probe._beat_at = dt.platform_compat.awake_now() - 5.0
             # The probe thread captures the stall on its next tick.
             wait_until(lambda n=episode: events.count("loop_stall") >= n, describe=lambda: events)
             _beat_steadily(10)  # a healthy loop again: closes the episode
@@ -541,7 +541,7 @@ def test_a_probe_restarted_mid_stall_still_reports_its_first_stall() -> None:
     first: list[str] = []
     dt.start_probe(emit_event=lambda kind, _p: first.append(kind), stall_after=0.15)
     try:
-        dt._probe._beat_at = time.monotonic() - 5.0
+        dt._probe._beat_at = dt.platform_compat.awake_now() - 5.0
         # The stall fires; the probe is stopped without recovering.
         wait_until(lambda: "loop_stall" in first, describe=lambda: first)
     finally:
@@ -551,7 +551,7 @@ def test_a_probe_restarted_mid_stall_still_reports_its_first_stall() -> None:
     second: list[str] = []
     dt.start_probe(emit_event=lambda kind, _p: second.append(kind), stall_after=0.15)
     try:
-        dt._probe._beat_at = time.monotonic() - 5.0
+        dt._probe._beat_at = dt.platform_compat.awake_now() - 5.0
         wait_until(lambda: "loop_stall" in second, describe=lambda: second)
         _await_probe_ticks(10)
     finally:

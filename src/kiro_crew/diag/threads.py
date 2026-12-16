@@ -129,7 +129,10 @@ class _Probe:
         self._window_from = 0.0
         # Heartbeat state. ``_beat_at`` is a plain float store: the GIL makes the
         # write atomic between the loop thread and this one, which is the same
-        # guarantee LoopStallWatchdog.beat relies on.
+        # guarantee LoopStallWatchdog.beat relies on. Both ends read
+        # ``platform_compat.awake_now``, the clock the loop watchdog measures
+        # silence on: ``time.monotonic()`` counts a host sleep on Windows, and a
+        # resume is not a loop stall.
         self._beat_at = 0.0
         self._stall_after = DEFAULT_STALL_AFTER
         self._stall_open = False
@@ -156,7 +159,7 @@ class _Probe:
         self._stop.clear()
         now = time.time()
         self._window_from = now
-        self._beat_at = time.monotonic()
+        self._beat_at = platform_compat.awake_now()
         # Reset the per-run observation state. The probe is a module singleton, so
         # a stop that happened DURING a stall would otherwise leave the episode
         # latch closed and the next run would treat its first real stall as a
@@ -241,7 +244,7 @@ class _Probe:
 
     def beat(self) -> None:
         """Record that the event loop is alive now (called from the loop)."""
-        self._beat_at = time.monotonic()
+        self._beat_at = platform_compat.awake_now()
 
     def _check_stall(self, now: float) -> None:
         beat_at = self._beat_at
@@ -276,7 +279,7 @@ class _Probe:
             with self._lock:
                 self._readings.append((time.time(), reading))
             try:
-                self._check_stall(time.monotonic())
+                self._check_stall(platform_compat.awake_now())
             except Exception:  # noqa: BLE001 - never let the watch kill the probe
                 logger.debug("diag stall check raised", exc_info=True)
 
