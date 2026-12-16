@@ -8075,7 +8075,9 @@ never written over the original. A failed read of the original fails the job (it
 with `retry_after_secs` waits that long (at most 300 s); three `unavailable` answers in a
 row pause the job. Job state and ledger file IO runs off the gateway loop. State lives in `memory_provider_migrations/` (`<job>.json`,
 `<job>.ledger.jsonl`; counts, ids and hashes, never text), the last 20 jobs kept; a job
-found running at start reads as `paused` and resumes from its checkpoint. The directory
+found running at start was interrupted: a real move reads as `paused` and resumes from its
+checkpoint, while a dry-run plan or a file import reads as `cancelled` (plan again, or import
+the file again), since the resume route refuses both. The directory
 is READONLY in the sandbox and withheld from a foreign harness: a writable ledger would
 let an agent choose what a rollback deletes. A move never switches memory, and no job
 deletes from Crew's own memory; moving into it is refused while a provider replaces it.
