@@ -1227,6 +1227,22 @@ class TestServiceAndDashboardCharacterization:
         assert [kw["outcome"] for kind, kw in _dashboard["order"] if kind == "sel"] == ["error"]
         assert client.sent[-1][0] == "⚠️ Could not generate dashboard link: boom"
 
+    def test_the_local_fallback_names_the_held_loopback_literal(
+        self, _dashboard: dict[str, Any]
+    ) -> None:
+        # While another process holds the loopback family the gateway could not
+        # bind, the fallback link names the literal the gateway holds.
+        from kiro_crew.dashboard.urls import parse_dashboard_url
+        from kiro_crew.instances import run_marker
+
+        _, port = parse_dashboard_url("")
+        # ``getattr``: prove.py runs this against the base, which has no writer.
+        getattr(run_marker, "write_login_host", lambda *_a: None)(port, "127.0.0.1")
+        client = self._dm_dashboard(_dashboard, "/kirocrew dashboard", "")
+        assert client.sent[-1][0] == (
+            f"🔗 Dashboard link (valid 1h):\nhttp://127.0.0.1:{port}/?token=tok123"
+        )
+
 
 class TestHostListingAudienceCharacterization:
     """The host-wide listings: who may receive them, and what a refusal says."""
