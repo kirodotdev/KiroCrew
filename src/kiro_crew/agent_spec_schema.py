@@ -2,7 +2,9 @@
 
 ``kirocrew agent validate`` and ``kirocrew agent validate --print-schema`` both
 answer from :data:`FIELDS`, so a field added to the table is checked and
-published together and the two cannot disagree. The table lists the top-level
+published together. The schema also carries the rules :func:`check_spec` applies
+to each ``mcpServers``, ``tools`` and ``allowedTools`` entry, so an editor
+applying it gives the checker's verdict on them. The table lists the top-level
 fields kiro-cli documents (``docs/reference/kiro-cli/custom-agents``) plus the
 few Kiro Crew itself writes; it is not a claim that kiro-cli accepts nothing
 else, which is why :func:`check_spec` can be told to let unknown fields pass.
@@ -19,7 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from kiro_crew.mcp_cleanup import mcp_entry_is_registry_governed
+from kiro_crew.mcp_cleanup import MCP_REGISTRY_TYPE, mcp_entry_is_registry_governed
 
 #: Value shapes a field can take. ``any`` states nothing about the value; ``tools``
 #: is a list of strings or the single string ``"*"`` (every tool).
@@ -87,13 +89,70 @@ _SCHEMA_FRAGMENTS: dict[str, dict[str, Any]] = {
 }
 
 
+def _space_class() -> str:
+    """Every character ``str.isspace`` reads as whitespace, for a regex character class.
+
+    The checker judges whitespace with ``isspace`` and ``strip``, and ECMA-262's
+    ``\\s``, which editors apply, is a different set, so the schema lists these.
+    ``isspace`` holds no character past the BMP.
+    """
+    return "".join(chr(code) for code in range(0x10000) if chr(code).isspace())
+
+
+def _entry_fragments() -> dict[str, dict[str, Any]]:
+    """The fragments of the fields :func:`check_spec` also judges entry by entry.
+
+    A ``tools`` / ``allowedTools`` entry is not empty, holds no whitespace and names
+    a server after ``@`` (:func:`_tool_entry_problem`). An ``mcpServers`` entry is an
+    object whose typed keys have their shapes and that launches (a non-blank
+    ``command`` or ``url``), defers to the registry or only mutes
+    (:func:`_server_problems`).
+    """
+    space = _space_class()
+    entry = {
+        "type": "string",
+        "minLength": 1,
+        "not": {"anyOf": [{"pattern": f"[{space}]"}, {"pattern": "^@/"}, {"const": "@"}]},
+    }
+    non_blank = {"type": "string", "pattern": f"[^{space}]"}
+    server = {
+        "type": "object",
+        "properties": {
+            "command": {"type": "string"},
+            "url": {"type": "string"},
+            "args": {"type": "array", "items": {"type": "string"}},
+            "env": {"type": "object"},
+            "disabled": {"type": "boolean"},
+        },
+        "anyOf": [
+            {"required": ["command"], "properties": {"command": non_blank}},
+            {"required": ["url"], "properties": {"url": non_blank}},
+            {"required": ["type"], "properties": {"type": {"const": MCP_REGISTRY_TYPE}}},
+            {"required": ["disabled"], "properties": {"disabled": {"const": True}}},
+        ],
+    }
+    return {
+        "mcpServers": {"type": "object", "additionalProperties": server},
+        "tools": {"oneOf": [{"const": "*"}, {"type": "array", "items": entry}]},
+        "allowedTools": {"type": "array", "items": entry},
+    }
+
+
 def json_schema() -> dict[str, Any]:
-    """The JSON Schema (draft 2020-12) of an agent spec, built from :data:`FIELDS`."""
+    """The JSON Schema (draft 2020-12) of an agent spec, built from :data:`FIELDS`.
+
+    Its ``mcpServers``, ``tools`` and ``allowedTools`` entries carry the rules
+    :func:`check_spec` applies to them (:func:`_entry_fragments`).
+    """
+    entries = _entry_fragments()
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "Agent spec",
         "type": "object",
-        "properties": {f.name: {**_SCHEMA_FRAGMENTS[f.kind], "description": f.doc} for f in FIELDS},
+        "properties": {
+            f.name: {**entries.get(f.name, _SCHEMA_FRAGMENTS[f.kind]), "description": f.doc}
+            for f in FIELDS
+        },
         "additionalProperties": False,
     }
 

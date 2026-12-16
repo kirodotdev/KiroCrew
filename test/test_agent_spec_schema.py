@@ -7,6 +7,9 @@ healthy spec (including the shapes Kiro Crew itself writes) reports nothing.
 
 from __future__ import annotations
 
+import jsonschema
+import pytest
+
 from kiro_crew import agent_spec_schema as schema
 
 
@@ -129,7 +132,12 @@ def test_the_schema_is_built_from_the_same_table() -> None:
     built = schema.json_schema()
     assert set(built["properties"]) == {f.name for f in schema.FIELDS}
     assert built["additionalProperties"] is False
-    assert built["properties"]["allowedTools"]["items"] == {"type": "string"}
+    space = "".join(chr(code) for code in range(0x10000) if chr(code).isspace())
+    assert built["properties"]["allowedTools"]["items"] == {
+        "type": "string",
+        "minLength": 1,
+        "not": {"anyOf": [{"pattern": f"[{space}]"}, {"pattern": "^@/"}, {"const": "@"}]},
+    }
     assert {"const": "*"} in built["properties"]["tools"]["oneOf"]
     assert all(f.kind in schema.KINDS for f in schema.FIELDS)
     assert all(built["properties"][f.name]["description"] == f.doc for f in schema.FIELDS)
@@ -152,3 +160,69 @@ def _sample(kind: str):
         "hooks": {},
         "any": {"anything": 1},
     }[kind]
+
+
+#: MCP server entries and tool entries, each with the checker's verdict (True: no
+#: problem). The printed schema must give the same verdict on each.
+_ENTRY_VERDICTS = {
+    "no-servers": ({"mcpServers": {}}, True),
+    "server-launches": (
+        {"mcpServers": {"git": {"command": "git-mcp", "args": [], "env": {}, "timeout": 1}}},
+        True,
+    ),
+    "server-url": ({"mcpServers": {"remote": {"url": "https://example.com/mcp"}}}, True),
+    "server-blank-command-and-url": (
+        {"mcpServers": {"git": {"command": " ", "url": "https://example.com/mcp"}}},
+        True,
+    ),
+    "server-mutes-only": ({"mcpServers": {"git": {"disabled": True}}}, True),
+    "server-defers-to-registry": ({"mcpServers": {"git": {"type": "registry"}}}, True),
+    "server-off-but-launches": ({"mcpServers": {"git": {"command": "g", "disabled": False}}}, True),
+    "server-empty": ({"mcpServers": {"git": {}}}, False),
+    "server-string": ({"mcpServers": {"git": "git-mcp"}}, False),
+    "server-blank-command": ({"mcpServers": {"git": {"command": "\u3000"}}}, False),
+    "server-blank-url": ({"mcpServers": {"git": {"url": " \t"}}}, False),
+    "server-other-type": ({"mcpServers": {"git": {"type": "stdio"}}}, False),
+    "server-disabled-false-only": ({"mcpServers": {"git": {"disabled": False}}}, False),
+    "server-disabled-string": (
+        {"mcpServers": {"git": {"command": "g", "disabled": "false"}}},
+        False,
+    ),
+    "server-disabled-int": ({"mcpServers": {"git": {"disabled": 1}}}, False),
+    "server-command-int": ({"mcpServers": {"git": {"command": 5}}}, False),
+    "server-url-int": ({"mcpServers": {"git": {"command": "g", "url": 5}}}, False),
+    "server-muted-command-int": ({"mcpServers": {"git": {"disabled": True, "command": 5}}}, False),
+    "server-args-string": ({"mcpServers": {"git": {"command": "g", "args": "--x"}}}, False),
+    "server-args-int": ({"mcpServers": {"git": {"command": "g", "args": [1]}}}, False),
+    "server-env-list": ({"mcpServers": {"git": {"command": "g", "env": ["A=1"]}}}, False),
+    "every-tool": ({"tools": "*"}, True),
+    "whole-server-refs": (
+        {"tools": ["@git", "@git/", "@git/*", "*"], "allowedTools": ["@git-*/*"]},
+        True,
+    ),
+    "non-ascii-tool": ({"tools": ["@srv/\u00e9", "@@srv"]}, True),
+    "format-characters": ({"tools": ["@srv/\ufeff\u200b"]}, True),
+    "tool-empty": ({"tools": [""]}, False),
+    "tool-blank": ({"allowedTools": ["  "]}, False),
+    "tool-space": ({"tools": ["@my server"]}, False),
+    "tool-trailing-newline": ({"tools": ["read\n"]}, False),
+    "tool-no-break-space": ({"tools": ["@git\u00a0status"]}, False),
+    "tool-ideographic-space": ({"allowedTools": ["read\u3000"]}, False),
+    "tool-separator-control": ({"tools": ["read\x1f"]}, False),
+    "tool-next-line": ({"tools": ["read\x85"]}, False),
+    "tool-bare-at": ({"tools": ["@"]}, False),
+    "tool-at-slash": ({"allowedTools": ["@/"]}, False),
+    "tool-at-slash-tool": ({"tools": ["@/run"]}, False),
+}
+
+
+@pytest.mark.parametrize(
+    ("spec", "clean"), list(_ENTRY_VERDICTS.values()), ids=list(_ENTRY_VERDICTS)
+)
+def test_the_printed_schema_gives_the_checkers_verdict_on_each_entry(
+    spec: dict, clean: bool
+) -> None:
+    published = schema.json_schema()
+    jsonschema.Draft202012Validator.check_schema(published)
+    assert (schema.check_spec(spec) == []) is clean
+    assert jsonschema.Draft202012Validator(published).is_valid(spec) is clean
