@@ -159,3 +159,40 @@ async def test_the_boot_runs_the_first_resolve_off_the_event_loop(
 
     assert len(resolved_on) == 1
     assert resolved_on[0] != loop_thread
+
+
+def test_a_root_with_no_access_list_is_left_alone(
+    calls, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(paths, "scratch_root_owner_refusal", lambda r: paths.NO_ACL_REFUSAL)
+
+    loader._resolve_workspace_root(tmp_path / "exfat" / "ws")
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_resolve_on_the_event_loop_locks_in_a_worker_thread(
+    calls, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    release = threading.Event()
+    done = threading.Event()
+    locked_on: list[int] = []
+
+    def slow_lock(root: Path) -> None:
+        try:
+            locked_on.append(threading.get_ident())
+            assert release.wait(timeout=30)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", slow_lock)
+    root = tmp_path / "populated"
+
+    # Returns while the lock is still held open by ``release``.
+    loader._resolve_workspace_root(root)
+    release.set()
+
+    assert done.wait(timeout=30)
+    assert locked_on and locked_on[0] != threading.get_ident()
+    assert [step for step, _ in calls] == ["owner"]

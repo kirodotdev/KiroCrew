@@ -13,16 +13,25 @@ check, is not taken: a workspace is the user's persistent work, and refusing eve
 root nested under a user-made ``D:\\work`` would move or stop it, while the leaf lock
 already keeps other accounts out of the root and everything under it. A drive root
 or a Windows system folder is refused before any lock, since locking one would
-rewrite the access list of the whole drive or of the OS. POSIX and a root under the
-profile are left as they are.
+rewrite the access list of the whole drive or of the OS. A FAT/exFAT root has no
+access list, so it is left as it is, as are POSIX and a root under the profile.
 """
 
 from __future__ import annotations
 
+import asyncio
 import errno
+import logging
 import os
 import sys
+import threading
+from collections.abc import Callable
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+# Held while a lock started from the event loop runs, so two never overlap.
+_BACKGROUND_LOCK = threading.Lock()
 
 
 def _is_under_profile(root: Path) -> bool:
@@ -42,17 +51,27 @@ def lock_relocated_workspace_root(root: Path) -> None:
     Runs whether the folder was just created or already existed. The first lock of a
     populated root propagates over every file under it, so the gateway's boot runs
     its first resolve in a worker thread
-    (:func:`kiro_crew.workspace_boot_wait.resolve_workspace_root_off_loop`).
+    (:func:`kiro_crew.workspace_boot_wait.resolve_workspace_root_off_loop`), and a
+    call made on an event loop hands the lock to a worker thread
+    (:func:`_lock_in_background`).
     """
     if sys.platform != "win32" or _is_under_profile(root):
         return
     from kiro_crew import platform_compat
-    from kiro_crew.config.paths import _is_unsafe_home, scratch_root_owner_refusal
+    from kiro_crew.config.paths import (
+        NO_ACL_REFUSAL,
+        _is_unsafe_home,
+        scratch_root_owner_refusal,
+    )
 
     if _is_unsafe_home(Path(os.path.realpath(str(root)))):
         refusal: str | None = "a drive root or system folder cannot be made owner-only"
     else:
         refusal = scratch_root_owner_refusal(root)
+    if refusal == NO_ACL_REFUSAL:
+        # FAT/exFAT has no access list to lock; refusing would only stop a root
+        # that works today.
+        return
     if refusal is not None:
         raise PermissionError(
             errno.EACCES,
@@ -60,6 +79,39 @@ def lock_relocated_workspace_root(root: Path) -> None:
             "account owns (re-run `kirocrew setup` or set KIROCREW_WORKSPACE)",
             str(root),
         )
+    if _on_event_loop():
+        _lock_in_background(root, platform_compat.restrict_dir_to_owner)
+        return
     # ``restrict_dir_to_owner`` skips a DACL that already matches, so a later
     # resolve pays one descriptor read.
     platform_compat.restrict_dir_to_owner(root)
+
+
+def _on_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _lock_in_background(root: Path, lock: Callable[[Path], None]) -> None:
+    """Run *lock* in a worker thread, so a first lock never stalls the event loop.
+
+    A runtime resolve (a provider factory after the saved root changed) can reach
+    this on the loop. Folders made under the root before the lock lands are
+    covered by it, since its propagation rewrites inherited entries. One lock runs
+    at a time; a resolve while one runs skips, and the next resolve retries.
+    """
+    if not _BACKGROUND_LOCK.acquire(blocking=False):
+        return
+
+    def run() -> None:
+        try:
+            lock(root)
+        except OSError as exc:
+            logger.warning("cannot make the workspace root %s owner-only: %s", root, exc)
+        finally:
+            _BACKGROUND_LOCK.release()
+
+    threading.Thread(target=run, name="workspace-root-lock", daemon=True).start()
