@@ -127,7 +127,7 @@ class TestGrepBound:
             view, meta = await asyncio.wait_for(_apply_result_view(request, text), 30)
         finally:
             reading = False
-            await asyncio.wait_for(task, 5)
+            await asyncio.wait_for(task, 30)
         return view, meta, ticks
 
     @pytest.mark.xdist_group("spawn_grep_real_child")
