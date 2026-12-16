@@ -12581,6 +12581,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}} hat die Berechtigungen abgelehnt, die diese Anmeldung angefordert hat.",
       "mint_failure_callback_unauthorized_client": "{{provider}} lässt diese App nicht zur Anmeldung zu.",
       "mint_failure_callback_refused": "{{provider}} hat die Anmeldung nicht abgeschlossen. Versuche erneut, eine Verbindung herzustellen.",
+      "mint_failure_callback_port_busy": "Die Anmeldung konnte den lokalen Port {{port}} nicht öffnen. Ein anderes Programm verwendet ihn, oder Windows hat ihn reserviert. Schließe dieses Programm oder prüfe unter Windows die reservierten Bereiche mit netsh interface ipv4 show excludedportrange protocol=tcp (und ipv6). Stelle die Verbindung dann erneut her.",
       "sign_in_redirect_exact": "Weiterleitungsadresse dieser Anmeldung",
       "sign_in_redirect_any_port": "Diese Anmeldung kehrt über einen jedes Mal neu gewählten Port zu diesem Computer zurück. Erlaube deshalb diese Weiterleitungsadressen auf jedem Port.",
       "needs_attention": "Aktion erforderlich",
@@ -13374,6 +13375,28 @@
         "wire_label": "API-Format",
         "wire_openai_chat": "Protokoll OpenAI Chat Completions",
         "wire_openai_responses": "Protokoll OpenAI Responses"
+      },
+      "strandsPythonEnv": {
+        "behind": "{{productName}} legt jetzt neuere Versionen fest: {{packages}}. Aktualisiere, um sie zu installieren.",
+        "details": "Details",
+        "duration_hint": "Dauert einige Minuten.",
+        "error_no_release": "Der Paketindex hat die Versionen nicht, die {{productName}} braucht. Leere den Paketindex, um PyPI zu verwenden, oder probiere einen anderen Spiegel.",
+        "error_other": "Die Einrichtung wurde nicht abgeschlossen. Öffne die Details und versuche es dann erneut oder mit einem anderen Spiegel.",
+        "error_timeout": "Die Einrichtung hat länger als 15 Minuten gedauert. Prüfe das Netzwerk, oder probiere einen Spiegel näher an diesem Computer.",
+        "error_unreachable": "Der Paketindex war nicht erreichbar. Prüfe das Netzwerk oder den Proxy dieses Computers, oder probiere einen anderen Spiegel.",
+        "index_desc": "Ein https-Spiegel für pip, für einen Computer, der PyPI nicht erreicht. Leer lassen, um PyPI zu verwenden.",
+        "index_invalid": "Gib eine Adresse ein, die mit https:// beginnt.",
+        "index_invalid_credential": "Entferne Benutzername und Passwort aus der Adresse.",
+        "index_label": "Paketindex (optional)",
+        "install": "Python-Umgebung einrichten",
+        "installing": "Die Python-Umgebung wird eingerichtet.",
+        "not_ready": "Installiert {{packages}} in den eigenen Ordner von {{productName}}. Dein System-Python bleibt unverändert.",
+        "read_failed": "Die Python-Umgebung konnte nicht gelesen werden",
+        "ready": "Python-Umgebung bereit: {{packages}}.",
+        "retry": "Erneut versuchen",
+        "start_failed": "Die Einrichtung konnte nicht gestartet werden",
+        "title": "Python-Umgebung",
+        "upgrade": "Python-Umgebung aktualisieren"
       },
       "kiroAccountCredits": {
         "title": "Credits"

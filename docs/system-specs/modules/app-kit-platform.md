@@ -12464,8 +12464,10 @@ with a data directory at neither spelling refuses the spawn,
 because the `data/` it gets next would hold the directory unmasked for that agent's whole
 session. `install_app` calls `app_data_dir` right after publishing the tree, before any
 record write that can fail, and removes the tree when it cannot, so that state is the
-instant between the two or an install killed there; installing the app again (after an
-uninstall when it has a record) clears it. A link at any component from the data home down refuses the spawn too, and
+instant between the two, an install killed there, or a `data/` deleted or moved by hand.
+The app's next backend start (`start_app_backend` makes `data/logs`) or hook load
+(`_prepare_hook_load`) creates `data/` again, so the refusal tells the owner to disable and
+re-enable the app in Apps › Library, or to install it again when no record lists it. A link at any component from the data home down refuses the spawn too, and
 every directory seen is noted as a required mask target. The namespace launcher skips an
 absent directory, so without this a directory the backend made after an agent spawned
 would be in that agent's view. The

@@ -13213,6 +13213,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}} отклонил разрешения, которые запросил этот вход.",
       "mint_failure_callback_unauthorized_client": "{{provider}} не разрешает этому приложению выполнять вход.",
       "mint_failure_callback_refused": "{{provider}} не завершил вход. Попробуй подключиться снова.",
+      "mint_failure_callback_port_busy": "Вход не смог открыть локальный порт {{port}}. Его использует другая программа, или Windows зарезервировала его. Закрой эту программу или в Windows проверь зарезервированные диапазоны командой netsh interface ipv4 show excludedportrange protocol=tcp (и ipv6). Затем подключись снова.",
       "sign_in_redirect_exact": "Адрес перенаправления для этого входа",
       "sign_in_redirect_any_port": "Этот вход возвращается на этот компьютер через порт, который каждый раз выбирается заново, поэтому разреши эти адреса перенаправления на любом порту.",
       "needs_attention": "Требует внимания",
@@ -14030,6 +14031,28 @@
         "wire_label": "Формат API",
         "wire_openai_chat": "Протокол OpenAI Chat Completions",
         "wire_openai_responses": "Протокол OpenAI Responses"
+      },
+      "strandsPythonEnv": {
+        "behind": "{{productName}} теперь закрепляет более новые версии: {{packages}}. Обнови, чтобы установить их.",
+        "details": "Подробности",
+        "duration_hint": "Занимает несколько минут.",
+        "error_no_release": "В индексе пакетов нет версий, которые нужны {{productName}}. Очисти индекс пакетов, чтобы использовать PyPI, или попробуй другое зеркало.",
+        "error_other": "Настройка не завершилась. Открой подробности, затем попробуй ещё раз или возьми другое зеркало.",
+        "error_timeout": "Настройка заняла больше 15 минут. Проверь сеть или попробуй зеркало ближе к этому компьютеру.",
+        "error_unreachable": "Не удалось подключиться к индексу пакетов. Проверь сеть или прокси этого компьютера или попробуй другое зеркало.",
+        "index_desc": "Зеркало https для pip — для компьютера без доступа к PyPI. Оставь пустым, чтобы использовать PyPI.",
+        "index_invalid": "Введи адрес, который начинается с https://.",
+        "index_invalid_credential": "Убери имя пользователя и пароль из адреса.",
+        "index_label": "Индекс пакетов (необязательно)",
+        "install": "Настроить среду Python",
+        "installing": "Настраиваем среду Python.",
+        "not_ready": "Ставит {{packages}} в собственную папку {{productName}}. Системный Python не меняется.",
+        "read_failed": "Не удалось прочитать среду Python",
+        "ready": "Среда Python готова: {{packages}}.",
+        "retry": "Повторить",
+        "start_failed": "Не удалось начать настройку",
+        "title": "Среда Python",
+        "upgrade": "Обновить среду Python"
       },
       "kiroAccountCredits": {
         "title": "Кредиты"

@@ -12265,6 +12265,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}} 拒绝了此次登录请求的权限。",
       "mint_failure_callback_unauthorized_client": "{{provider}} 不允许此应用登录。",
       "mint_failure_callback_refused": "{{provider}} 未完成登录。请重新连接。",
+      "mint_failure_callback_port_busy": "登录无法打开本地端口 {{port}}。该端口正被其他程序占用，或已被 Windows 保留。请关闭该程序，或在 Windows 上运行 netsh interface ipv4 show excludedportrange protocol=tcp 及其 ipv6 版本查看保留范围。然后重新连接。",
       "sign_in_redirect_exact": "此次登录的重定向地址",
       "sign_in_redirect_any_port": "此次登录会通过每次选择的端口返回到这台计算机，因此请在任意端口上允许以下重定向地址。",
       "needs_attention": "需要处理",
@@ -13046,6 +13047,28 @@
         "wire_label": "API 格式",
         "wire_openai_chat": "OpenAI Chat Completions 接口",
         "wire_openai_responses": "OpenAI Responses 接口"
+      },
+      "strandsPythonEnv": {
+        "behind": "{{productName}} 现在固定了更新的版本：{{packages}}。升级后会装上它们。",
+        "details": "详情",
+        "duration_hint": "需要几分钟。",
+        "error_no_release": "该软件包索引没有 {{productName}} 需要的版本。清空软件包索引改用 PyPI，或换一个镜像。",
+        "error_other": "配置没有完成。打开详情看看，再试一次或换一个镜像。",
+        "error_timeout": "配置超过了 15 分钟。请检查网络，或换一个离这台电脑更近的镜像。",
+        "error_unreachable": "连不上软件包索引。请检查这台电脑的网络或代理，或换一个镜像。",
+        "index_desc": "pip 使用的 https 镜像，适用于连不上 PyPI 的电脑。留空则使用 PyPI。",
+        "index_invalid": "请输入以 https:// 开头的网址。",
+        "index_invalid_credential": "请把用户名和密码从网址里去掉。",
+        "index_label": "软件包索引（可选）",
+        "install": "配置 Python 环境",
+        "installing": "正在配置 Python 环境。",
+        "not_ready": "会把 {{packages}} 装进 {{productName}} 自己的文件夹。系统的 Python 不会被改动。",
+        "read_failed": "无法读取 Python 环境",
+        "ready": "Python 环境已就绪：{{packages}}。",
+        "retry": "重试",
+        "start_failed": "无法开始配置",
+        "title": "Python 环境",
+        "upgrade": "升级 Python 环境"
       },
       "kiroAccountCredits": {
         "title": "额度"

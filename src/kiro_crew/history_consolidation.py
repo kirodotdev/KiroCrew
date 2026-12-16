@@ -832,18 +832,16 @@ class HistoryConsolidator:
         """Fire preferences/projects consolidation if message threshold exceeded.
 
         Called on the event loop after every completed turn, so it never reads
-        the transcript itself: the turn that just ended moved the file, the
-        message cache misses, and counting rows there would parse the whole
-        file on the loop. The count runs in a worker thread through
-        :meth:`_count_off_loop`, one at a time per transcript. A turn that ends
-        while a count is in flight starts nothing: the next turn's count
-        includes its rows, and the idle and session-end passes extract
+        the transcript or the config itself: the turn that just ended moved the
+        file, the message cache misses, and counting rows there would parse the
+        whole file on the loop. The write switch and the count run in worker
+        threads through :meth:`_threshold_pass`, one at a time per transcript. A
+        turn that ends while a count is in flight starts nothing: the next turn's
+        count includes its rows, and the idle and session-end passes extract
         preferences and projects from the same tail.
         """
         self._last_activity[key] = _time.time()
         self._seeded_keys.discard(key)  # a key with live activity is not a restored seed
-        if _persistence_disabled():
-            return
         if self._busy(key):
             return
         # A key inside its retry deadline would be refused after the count, so
@@ -858,8 +856,10 @@ class HistoryConsolidator:
             self._start_counted(claim, self._threshold_pass(key, claim))
 
     async def _threshold_pass(self, key: str, claim: _CountClaim) -> None:
-        """Count *key*'s rows off the loop, then run a prefs pass at the threshold."""
+        """Read the write switch and count *key*'s rows off the loop, then run a prefs pass."""
         try:
+            if await asyncio.to_thread(_persistence_disabled):
+                return
             floor = self._prefs_offset.get(key)
             floor_generation = self._prefs_generation.get(key)
             seed = None
@@ -1235,12 +1235,10 @@ class HistoryConsolidator:
         """
         if self._busy(key):
             return
-        if _persistence_disabled():
-            return
         # Idle expiry reaches this on the event loop long after the parsed
         # transcript cache has dropped the entry, so the eligibility reads below
-        # are cold full parses. They run in _session_end_pass's worker thread;
-        # the loop only pays for a stat and a metadata-line read.
+        # are cold full parses. They and the write switch (a config load) run in
+        # _session_end_pass's worker threads; the loop pays a stat and a metadata read.
         if not self._log._path(key).exists():
             return
         # This path consults no time-based throttle at all — every session expiry
@@ -1287,6 +1285,8 @@ class HistoryConsolidator:
         in :meth:`_count_off_loop`.
         """
         try:
+            if await asyncio.to_thread(_persistence_disabled):
+                return
             claim.reader = asyncio.ensure_future(
                 asyncio.to_thread(self._session_end_eligibility, key)
             )

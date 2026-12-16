@@ -12265,6 +12265,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}} がこのサインインで要求した権限を拒否しました。",
       "mint_failure_callback_unauthorized_client": "{{provider}} はこのアプリのサインインを許可していません。",
       "mint_failure_callback_refused": "{{provider}} がサインインを完了しませんでした。もう一度接続してください。",
+      "mint_failure_callback_port_busy": "サインインでローカルポート {{port}} を開けませんでした。別のプログラムが使用しているか、Windows によって予約されています。そのプログラムを終了するか、Windows では netsh interface ipv4 show excludedportrange protocol=tcp とその ipv6 版で予約済みの範囲を確認してください。その後、もう一度接続してください。",
       "sign_in_redirect_exact": "このサインインのリダイレクト先アドレス",
       "sign_in_redirect_any_port": "このサインインは毎回選ばれるポートでこのコンピューターに戻るため、次のリダイレクト先アドレスを任意のポートで許可してください。",
       "needs_attention": "注意が必要",
@@ -13046,6 +13047,28 @@
         "wire_label": "API 形式",
         "wire_openai_chat": "OpenAI Chat Completions 形式",
         "wire_openai_responses": "OpenAI Responses 形式"
+      },
+      "strandsPythonEnv": {
+        "behind": "{{productName}} はより新しいリリースを固定しました: {{packages}}。アップグレードするとインストールされます。",
+        "details": "詳細",
+        "duration_hint": "数分かかります。",
+        "error_no_release": "このパッケージインデックスには {{productName}} が必要とするリリースがありません。パッケージインデックスを空にして PyPI を使うか、別のミラーを試してください。",
+        "error_other": "準備は完了しませんでした。詳細を開いてから、もう一度試すか別のミラーを使ってください。",
+        "error_timeout": "準備が 15 分を超えました。ネットワークを確認するか、このコンピューターに近いミラーを試してください。",
+        "error_unreachable": "パッケージインデックスに接続できませんでした。このコンピューターのネットワークやプロキシを確認するか、別のミラーを試してください。",
+        "index_desc": "PyPI に接続できないコンピューター向けの、pip 用 https ミラー。空欄なら PyPI を使います。",
+        "index_invalid": "https:// で始まるアドレスを入力してください。",
+        "index_invalid_credential": "アドレスからユーザー名とパスワードを削除してください。",
+        "index_label": "パッケージインデックス（任意）",
+        "install": "Python 環境を準備",
+        "installing": "Python 環境を準備しています。",
+        "not_ready": "{{packages}} を {{productName}} 専用のフォルダーにインストールします。システムの Python は変更されません。",
+        "read_failed": "Python 環境を読み取れませんでした",
+        "ready": "Python 環境の準備ができています: {{packages}}。",
+        "retry": "再試行",
+        "start_failed": "準備を開始できませんでした",
+        "title": "Python 環境",
+        "upgrade": "Python 環境をアップグレード"
       },
       "kiroAccountCredits": {
         "title": "クレジット"

@@ -12897,6 +12897,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}} ha rifiutato le autorizzazioni richieste da questo accesso.",
       "mint_failure_callback_unauthorized_client": "{{provider}} non consente a questa app di accedere.",
       "mint_failure_callback_refused": "{{provider}} non ha completato l’accesso. Prova a connetterti di nuovo.",
+      "mint_failure_callback_port_busy": "L’accesso non è riuscito ad aprire la porta locale {{port}}. Un altro programma la sta usando oppure Windows l’ha riservata. Chiudi quel programma oppure, su Windows, controlla gli intervalli riservati con netsh interface ipv4 show excludedportrange protocol=tcp (e ipv6). Poi connetti di nuovo.",
       "sign_in_redirect_exact": "Indirizzo di reindirizzamento di questo accesso",
       "sign_in_redirect_any_port": "Questo accesso torna su questo computer tramite una porta scelta ogni volta, quindi consenti questi indirizzi di reindirizzamento su qualsiasi porta.",
       "needs_attention": "Richiede attenzione",
@@ -13702,6 +13703,28 @@
         "wire_label": "Formato API",
         "wire_openai_chat": "Protocollo OpenAI Chat Completions",
         "wire_openai_responses": "Protocollo OpenAI Responses"
+      },
+      "strandsPythonEnv": {
+        "behind": "{{productName}} ora fissa versioni più recenti: {{packages}}. Aggiorna per installarle.",
+        "details": "Dettagli",
+        "duration_hint": "Richiede qualche minuto.",
+        "error_no_release": "L’indice dei pacchetti non ha le versioni che servono a {{productName}}. Svuota l’indice dei pacchetti per usare PyPI, o prova un altro mirror.",
+        "error_other": "La configurazione non è terminata. Apri i dettagli, poi riprova o usa un altro mirror.",
+        "error_timeout": "La configurazione ha superato i 15 minuti. Controlla la rete, o prova un mirror più vicino a questo computer.",
+        "error_unreachable": "Impossibile raggiungere l’indice dei pacchetti. Controlla la rete o il proxy di questo computer, o prova un altro mirror.",
+        "index_desc": "Un mirror https per pip, per un computer che non raggiunge PyPI. Lascia vuoto per usare PyPI.",
+        "index_invalid": "Inserisci un indirizzo che inizi con https://.",
+        "index_invalid_credential": "Togli nome utente e password dall’indirizzo.",
+        "index_label": "Indice dei pacchetti (facoltativo)",
+        "install": "Configura ambiente Python",
+        "installing": "Configurazione dell’ambiente Python in corso.",
+        "not_ready": "Installa {{packages}} nella cartella di {{productName}}. Il Python di sistema non cambia.",
+        "read_failed": "Impossibile leggere l’ambiente Python",
+        "ready": "Ambiente Python pronto: {{packages}}.",
+        "retry": "Riprova",
+        "start_failed": "Impossibile avviare la configurazione",
+        "title": "Ambiente Python",
+        "upgrade": "Aggiorna ambiente Python"
       },
       "kiroAccountCredits": {
         "title": "Crediti"

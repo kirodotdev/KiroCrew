@@ -227,7 +227,8 @@ _ASK_FIELDS: tuple[str, ...] = ("item_id", "what", "why", "options", "pick", "pi
 #: the model receives (:func:`_render`). kiro-cli cuts a tool result at 100,000
 #: chars and ``MAX_RESPONSE_LEN`` truncates at the same length; a cut tears the
 #: JSON and loses whatever was serialized last, which on a board is the newest
-#: item. The margin leaves room for the runtime's own framing.
+#: item. The margin leaves room for the runtime's own framing. A caller on KAS,
+#: whose cut is smaller, gets a smaller ``read_budget`` from the read route.
 _READ_BUDGET_CHARS = 90_000
 
 #: An acceptance larger than this, serialized, is replaced by an elision marker
@@ -583,7 +584,11 @@ def _fit_answers(document: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> 
     return _keep(kept)
 
 
-def _accept_eval(args: dict[str, Any], board: dict[str, Any] | None = None) -> str:
+def _accept_eval(
+    args: dict[str, Any],
+    board: dict[str, Any] | None = None,
+    budget: int = _READ_BUDGET_CHARS,
+) -> str:
     """Evaluate ``args["items"]``, or with none the ``done`` items of *board*.
 
     *board* is the caller's own full ledger read. Which of its items are evaluated
@@ -591,7 +596,7 @@ def _accept_eval(args: dict[str, Any], board: dict[str, Any] | None = None) -> s
     ride back under ``skipped`` beside the evaluator's ``results``. Each answer about
     a board item also carries :func:`kiro_crew.work_verify.row_facts` for it, so a
     caller that made no read of its own still sees what the worker reported, and
-    that reply is fitted to the read budget (:func:`_fit_answers`).
+    that reply is fitted to *budget* (:func:`_fit_answers`).
     """
     skipped: list[dict[str, Any]] = []
     if board is None:
@@ -615,7 +620,7 @@ def _accept_eval(args: dict[str, Any], board: dict[str, Any] | None = None) -> s
             facts = work_verify.row_facts(board)
             for answer in (*document["results"], *skipped):
                 answer.update(facts.get(str(answer.get("id")), {}))
-            return _fit_answers(document)
+            return _fit_answers(document, budget)
     # Evidence quotes gh / edition output, so it is redacted like every reply here.
     return redact(json.dumps(document, indent=2, ensure_ascii=False))
 
@@ -717,11 +722,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
             if resp.get("error"):
                 return _refusal("could not evaluate your work ledger", resp)
             return _render(resp)
+        budget = resp.pop("read_budget", _READ_BUDGET_CHARS)
         if runtime_fabric_on():
             from kiro_crew.mcp_work_eval import accept_eval_on  # noqa: PLC0415 -- on only
 
             return accept_eval_on(args, resp, from_ledger, caller_key)
-        return _accept_eval(args, resp if from_ledger else None)
+        return _accept_eval(args, resp if from_ledger else None, budget)
 
     if name == "work_brief":
         # The brief route reads under the board lock the writes and the ledger read
@@ -796,7 +802,8 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         # The ledger holds worker-authored prose written from untrusted work, and a
         # patrol cycle re-reads it into context every round: redacted, and fitted
         # under the runtime's tool-result cut so a cut never tears the JSON.
-        return fit_ledger(resp)
+        budget = resp.pop("read_budget", _READ_BUDGET_CHARS)
+        return fit_ledger(resp, budget)
 
     if name == "work_ledger_rebuild":
         if runtime_fabric_on():
