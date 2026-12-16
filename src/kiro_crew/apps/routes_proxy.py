@@ -375,14 +375,18 @@ async def handle_app_api_proxy(
             status=502,
         )
 
-    # Build target URL — preserve the exact wire encoding of path and query
-    # params so the gateway's HMAC signature matches what the backend sees on
-    # self.path. `request.query_string` is DECODED by aiohttp, so signing it causes
-    # HMAC verification to fail closed (401) whenever query parameters contain
-    # percent-encodable characters like spaces, non-ASCII, or '+'. The gateway's
-    # own ``?token=`` credential is dropped first, so what is signed is what is sent.
+    # Build target URL. ``path`` is the percent-decoded string the checks above
+    # judged, escaped once more so a backend that decodes once reads exactly it.
+    # The query keeps its wire encoding (`request.query_string` is DECODED by
+    # aiohttp, and signing it fails HMAC verification closed on a space,
+    # non-ASCII or '+'), minus the gateway's own ``?token=`` credential, so what
+    # is signed is what is sent. Imported here: a module-level name would join
+    # the ``apps.routes`` facade surface.
+    from urllib.parse import quote
+
     raw_qs = _forwarded_query(request.rel_url.raw_query_string)
-    target_path = f"/api/{path}" + (f"?{raw_qs}" if raw_qs else "")
+    forwarded = quote(path, safe="/:@!$&'()*+,=")
+    target_path = f"/api/{forwarded}" + (f"?{raw_qs}" if raw_qs else "")
     target_url = yarl.URL(f"{backend_url}{target_path}", encoded=True)
     wire_target = target_url.raw_path_qs
 
