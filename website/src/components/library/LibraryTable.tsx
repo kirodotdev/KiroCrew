@@ -449,6 +449,7 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
 }) {
   // The row's own writes go to the gateway, so they gate like every other sink.
   const rowConnected = useConnected()
+  const rowConnecting = useGatewayConnecting()
   const providerName = usePublicationProviderName(a.publication)
   const inner = (setDropRef?: (el: HTMLElement | null) => void) => (
     <DndDraggable id={`artifact-row:${a.slug}`} data={{ type: 'artifact', slug: a.slug, name: a.name, folderId: a.folder_id || '' } satisfies LibraryDrag}>
@@ -476,7 +477,7 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
               className={`p-0.5 rounded transition-colors bg-transparent border-none disabled:cursor-default ${rowConnected ? 'cursor-pointer ' : 'opacity-40 cursor-not-allowed '}${a.pinned ? 'text-accent' : rowConnected ? 'text-muted/40 hover:text-accent' : 'text-muted'}`}
               aria-label={a.pinned ? i18nT('pages.artifactsPage.remove_star_from_artifact') : i18nT('pages.artifactsPage.star_artifact')}
               title={rowConnected ? (a.pinned ? i18nT('pages.artifactsPage.starred_click_to_unstar') : i18nT('pages.artifactsPage.star_artifact')) : undefined}
-              {...offlineProps(rowConnected, i18nT('utils.offline.star_artifacts'), a.pinned ? i18nT('pages.artifactsPage.remove_star_from_artifact') : i18nT('pages.artifactsPage.star_artifact'))}
+              {...offlineProps(rowConnected, i18nT('utils.offline.star_artifacts'), a.pinned ? i18nT('pages.artifactsPage.remove_star_from_artifact') : i18nT('pages.artifactsPage.star_artifact'), rowConnecting)}
               aria-pressed={!!a.pinned}
             >
               <Star size={14} className={a.pinned ? 'fill-current' : ''} />
@@ -563,7 +564,7 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
                 className={`p-1 rounded text-muted transition-colors bg-transparent border-none disabled:cursor-default${rowConnected ? ' cursor-pointer hover:text-danger disabled:opacity-60' : ' opacity-40 cursor-not-allowed'}`}
                 aria-label={i18nT('pages.artifactsPage.remove_from_artifacts_library')}
                 title={rowConnected ? i18nT('pages.artifactsPage.remove_from_library') : undefined}
-                {...offlineProps(rowConnected, i18nT('utils.offline.delete_artifacts'), i18nT('pages.artifactsPage.remove_from_artifacts_library'))}
+                {...offlineProps(rowConnected, i18nT('utils.offline.delete_artifacts'), i18nT('pages.artifactsPage.remove_from_artifacts_library'), rowConnecting)}
               >
                 {deletingSlug === a.slug ? <Loader2 size={13} className="animate-spin" /> : <X size={13} />}
               </button>
@@ -587,6 +588,7 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
  * second "feature existed in one view only" fix of this class). */
 export function SessionDocStar({ d, busy, onMaterialize }: { d: SessionDoc; busy: boolean; onMaterialize: (path: string, sessionKey?: string) => void }) {
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   // `IconButton` dims itself while disabled and nested opacity multiplies, so adding
   // this layer while busy would render the star at ~12%; its own dim already refuses.
   const offlineCue = `cursor-not-allowed hover:text-muted hover:bg-transparent${busy ? '' : ' opacity-40'}`
@@ -600,7 +602,7 @@ export function SessionDocStar({ d, busy, onMaterialize }: { d: SessionDoc; busy
       onClick={(e) => { e.stopPropagation(); if (!connected) return; onMaterialize(d.path, d.session_key) }}
       title={connected ? i18nT('pages.artifactsPage.star_creates_a_starred_artifact_from_this_docume') : undefined}
       aria-label={i18nT('pages.artifactsPage.star_document')}
-      {...offlineProps(connected, i18nT('utils.offline.star_artifacts'), i18nT('pages.artifactsPage.star_document'))}
+      {...offlineProps(connected, i18nT('utils.offline.star_artifacts'), i18nT('pages.artifactsPage.star_document'), connecting)}
       className={`shrink-0${connected ? '' : ` ${offlineCue}`}`}
     >
       {busy ? <Loader2 size={14} className="animate-spin" /> : <Star size={14} />}
@@ -755,6 +757,7 @@ export function LibraryTable({
   // resize the scroller's own box — so the table is the observed content node.
   const [attachScroller, edges, , attachTable] = useScrollEdges<HTMLDivElement>()
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   return (
     <>
       <div ref={attachScroller} className="overflow-x-auto">
@@ -781,7 +784,7 @@ export function LibraryTable({
           settles when the region's end scrolls in. `bg-bg` must stay opaque —
           while travelling it covers `bg-card` rows. */}
       {!connected && (
-        <OfflineReasonRow testId="artifact-table-offline-reason" className="sticky bottom-0 z-[1] bg-bg px-2.5 py-1.5" />
+        <OfflineReasonRow testId="artifact-table-offline-reason" className="sticky bottom-0 z-[1] bg-bg px-2.5 py-1.5" message={connecting ? i18nT('app.gateway_connecting') : undefined} />
       )}
     </>
   )
@@ -961,6 +964,7 @@ export function LibraryTree({ items, sort, onSort, folders, expandedIds, onToggl
   const unfiled = byFolder.get('') || []
   const unfiledHot = overFolderId === ''
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   return (
     <>
       <div ref={attachScroller} className="overflow-x-auto">
@@ -1024,7 +1028,7 @@ export function LibraryTree({ items, sort, onSort, folders, expandedIds, onToggl
           under a mid-aim pointer, and outside the scroller so panning keeps it.
           Sticky for the same below-the-fold reason, on the same opaque token. */}
       {!connected && (
-        <OfflineReasonRow testId="artifact-table-offline-reason" className="sticky bottom-0 z-[1] bg-bg px-2.5 py-1.5" />
+        <OfflineReasonRow testId="artifact-table-offline-reason" className="sticky bottom-0 z-[1] bg-bg px-2.5 py-1.5" message={connecting ? i18nT('app.gateway_connecting') : undefined} />
       )}
     </>
   )
