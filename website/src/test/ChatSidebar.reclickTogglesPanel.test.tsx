@@ -52,6 +52,7 @@ Object.defineProperty(window, 'matchMedia', {
 globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) }) as unknown as typeof fetch
 
 import ChatSidebar from '../pages/ChatSidebar'
+import { loadChatConfig, saveChatConfig } from '../pages/chat/ChatSettings'
 import type { ChatSlot } from '../types'
 import type { RootState } from '../store'
 
@@ -59,7 +60,10 @@ const slot = (key: string, title: string): ChatSlot => ({
   key, title, messages: 1, running: false, mode: '', created: '', last_ts: '2026-01-01T00:00:00Z',
 } as ChatSlot)
 
-const SLOTS = [slot('s1', 'Session 1'), slot('s2', 'Session 2')]
+const SLOTS = [
+  { ...slot('s1', 'Session 1'), crew_chat_app: { id: 'grt_0123456789abcdef', name: 'Notely' } },
+  slot('s2', 'Session 2'),
+]
 
 function renderSidebar(onOpenSlotInNewTab?: (key: string) => void, splitMode = false, slotOpenFailed: string | null = null) {
   const store = createTestStore({
@@ -122,6 +126,7 @@ const settle = () => act(() => { vi.advanceTimersByTime(RECLICK_PANEL_DELAY_MS) 
 describe('ChatSidebar – re-clicking the open chat toggles the side panel', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T12:00:00Z'))
     localStorage.setItem('mc-session-stale-collapse-ms', '0')
     switchSlotMock.mockClear()
   })
@@ -173,6 +178,25 @@ describe('ChatSidebar – re-clicking the open chat toggles the side panel', () 
     settle()
     expect(store.getState().chat.activityOpen).toBe(false)
     expect(screen.getByDisplayValue('Session 1')).toBeInTheDocument()
+  })
+
+  it.each([false, true])('a double-click on the app badge does not rename the session (compact: %s)', compactSessionCards => {
+    saveChatConfig({ ...loadChatConfig(), compactSessionCards })
+    renderSidebar()
+    const badge = screen.getByTestId('crew-chat-app-chip')
+    fireEvent.click(badge, { detail: 1 })
+    fireEvent.click(badge, { detail: 2 })
+    fireEvent.doubleClick(badge, { detail: 2 })
+    settle()
+    expect(screen.queryByDisplayValue('Session 1')).not.toBeInTheDocument()
+  })
+
+  it.each([false, true])('keeps the app name out of the title read by the scroll peek (compact: %s)', compactSessionCards => {
+    saveChatConfig({ ...loadChatConfig(), compactSessionCards })
+    renderSidebar()
+    const title = row('Session 1').querySelector('[data-session-title]') as HTMLElement
+    expect(screen.getByTestId('crew-chat-app-chip')).toHaveTextContent('Notely')
+    expect(title.textContent).toBe('Session 1')
   })
 
   it('a slow double-click on the title takes back the toggle its first click made', () => {

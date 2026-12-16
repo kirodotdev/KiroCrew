@@ -472,7 +472,8 @@ def _mark_turn_end(slot: _ChatSlot) -> None:
     session stops (``chat_handlers.api_chat``), and every other reader skips it,
     so a repeated boundary is harmless.
     """
-    slot.push_wire_frame(TURN_END_WIRE_CLS, "")
+    # Freeze the ending before a queued successor can replace the slot's reason.
+    slot.push_wire_frame(TURN_END_WIRE_CLS, slot._last_stop_reason or "")
 
 
 _RECOVERY_TURN_META_KEY = "recoveryTurnId"

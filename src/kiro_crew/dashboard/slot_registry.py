@@ -1335,11 +1335,19 @@ class SlotRegistry:
         target's own creator). A slot that matches more than one counts once.
         The creator stays charged after a handoff, so handing a session on, or
         closing its manager, never lowers the total a caller can hold.
+
+        A Crew API grant's claim (``local-grant:<id>``) is charged the slots whose
+        ``_app`` it is, such as the chats it opened with ``crew.chat``. Those carry no
+        ``_created_by``: that field names a parent SESSION, and readers such as the
+        root test and the session tree would take the chat for a dispatched worker.
+        No slot key starts with that prefix, so the match is the grant's alone.
         """
         from kiro_crew.dashboard import session_managers
+        from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
 
         if not creator_key:
             return 0
+        by_app = creator_key.startswith(LOCAL_GRANT_APP_PREFIX)
         # Construction reservations carry no creator attribution, so charging
         # them here would assign one caller another caller's in-flight slot.
         # Only a known ready key is exempt. While its create runs, unlisted()
@@ -1353,6 +1361,7 @@ class SlotRegistry:
                 getattr(slot, "_created_by", "") == creator_key
                 or session_managers.holder(slot) == creator_key
                 or getattr(slot, "_revived_by", "") == creator_key
+                or (by_app and getattr(slot, "_app", "") == creator_key)
             )
         )
 

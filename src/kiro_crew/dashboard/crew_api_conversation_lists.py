@@ -19,6 +19,8 @@ Both page by ``after`` (an id of the list), ``limit`` (1 to 100, default 20) and
 caller's own list, so an id that is not in it is ``400 invalid_request`` whether or
 not it exists elsewhere.
 
+Chats under construction are omitted from lists; their items read as ``404 not_found``.
+
 Every text is redacted again here before it is served, as a turn read back is
 (``crew_api_response_reads``). ``metadata`` goes back as its caller sent it.
 """
@@ -38,7 +40,9 @@ from kiro_crew.dashboard.crew_api_conversations import (
     ConversationStore,
     audit,
     caller_of,
+    live_slots,
     missing,
+    public_record,
     refused,
     served,
     unavailable,
@@ -111,8 +115,10 @@ async def _list(request: web.Request) -> web.Response:
         records = await asyncio.to_thread(store.listed, caller_of(request))
     except OSError:
         return unavailable(request)
+    records = [record for record in records if public_record(request.app.get("state"), record)]
     await audit(request, LIST_OPERATION, f"conversations={len(records)}")
-    rows = [served(record, store.is_busy(record["id"])) for record in records]
+    slots = live_slots(request)
+    rows = [served(record, store.is_busy(record["id"]), slots) for record in records]
     try:
         return web.json_response(_page(rows, limit, newest_first, after))
     except _Invalid as invalid:
@@ -124,6 +130,7 @@ def _items(
     responses: ResponseStore,
     conversation_id: str,
     caller: Caller,
+    state: Any = None,
 ) -> list[dict[str, Any]] | None:
     """The items of *caller*'s conversation, oldest first; ``None`` when it names
     none. Blocks: it reads the conversation's record and each listed turn's.
@@ -133,7 +140,7 @@ def _items(
     turn whose record is gone, or names another conversation, is left out and
     logged: what is kept of the others is still served.
     """
-    record = conversations.load(conversation_id, caller)
+    record = public_record(state, conversations.load(conversation_id, caller))
     if record is None:
         return None
     items: list[dict[str, Any]] = []
@@ -171,7 +178,12 @@ async def _list_items(request: web.Request) -> web.Response:
     try:
         # Off the loop: the disk reads and the redaction of every text.
         items = await asyncio.to_thread(
-            _items, conversations, responses, conversation_id, caller_of(request)
+            _items,
+            conversations,
+            responses,
+            conversation_id,
+            caller_of(request),
+            request.app.get("state"),
         )
     except OSError:
         return unavailable(request)

@@ -11,6 +11,7 @@ const SCOPE_LINES: Record<string, () => string> = {
   'bots:read': () => i18nT('components.appstore.trustAppModal.crew_api_scope_bots_read'),
   'artifacts:read': () => i18nT('components.appstore.trustAppModal.crew_api_scope_artifacts_read'),
   'artifacts:write': () => i18nT('components.appstore.trustAppModal.crew_api_scope_artifacts_write'),
+  'chats:write': () => i18nT('components.appstore.trustAppModal.crew_api_scope_chats_write'),
   'github:run': () => i18nT('components.appstore.trustAppModal.crew_api_scope_github_run'),
 }
 

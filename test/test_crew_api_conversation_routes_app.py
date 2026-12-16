@@ -1,5 +1,6 @@
-"""The six conversation routes for an app credential of local authorization: an app
-makes, lists, reads, updates and deletes only the conversations of its own grant.
+"""The seven conversation routes for an app credential of local authorization: an app
+makes, lists, reads, updates, archives and deletes only the conversations of its own
+grant.
 
 The routes run on ``test_crew_api_grant_turn``'s harness, whose middleware sets what
 token auth sets for a verified credential, so each record names the grant that made
@@ -47,10 +48,13 @@ PATH = "/v1/conversations"
 WRITER = "responses:write"
 READER = "conversations:read"
 BOTH = f"{WRITER} {READER}"
+CHATS = "chats:write"
+#: Every scope the seven routes ask for between them.
+EVERY = f"{BOTH} {CHATS}"
 #: Every scope a local grant can hold that these routes do not ask for.
 NEITHER = "bots:chat bots:read artifacts:read"
 
-#: The six routes: method, path under one conversation, the scope its row asks for.
+#: The seven routes: method, path under one conversation, the scope its row asks for.
 ROUTES = [
     ("POST", "", WRITER),
     ("GET", "", READER),
@@ -58,8 +62,9 @@ ROUTES = [
     ("POST", "/{id}", WRITER),
     ("DELETE", "/{id}", WRITER),
     ("GET", "/{id}/items", READER),
+    ("POST", "/{id}/archive", CHATS),
 ]
-#: The four that name one conversation.
+#: The five that name one conversation.
 ONE = [route for route in ROUTES if route[1]]
 
 
@@ -273,7 +278,7 @@ ID = "conv_" + "0123456789abcdef" * 2
 ALL = sorted(key for key in crew_api_auth.APP_SERVED_ROUTES if key[1].startswith(PATH))
 
 
-def test_the_six_routes_are_served_to_apps() -> None:
+def test_the_seven_routes_are_served_to_apps() -> None:
     assert ALL == sorted(
         (method, PATH + suffix.replace("{id}", "{conversation_id}"))
         for method, suffix, _scope in ROUTES
@@ -285,7 +290,7 @@ def test_the_six_routes_are_served_to_apps() -> None:
 async def test_token_auth_lets_an_app_credential_through_to_each_route(
     store, clock, audit, method, pattern
 ) -> None:
-    token = _grant(store, clock, scope=BOTH)["access_token"]
+    token = _grant(store, clock, scope=EVERY)["access_token"]
     path = pattern.replace("{conversation_id}", ID)
     resp, _request, ran = await _send(path=path, method=method, headers=_bearer(token))
     assert (resp.status, ran) == (200, True)
@@ -297,7 +302,7 @@ async def test_token_auth_lets_an_app_credential_through_to_each_route(
 async def test_a_paused_grant_is_refused_on_each_route(
     store, clock, audit, method, pattern
 ) -> None:
-    tokens = _grant(store, clock, scope=BOTH)
+    tokens = _grant(store, clock, scope=EVERY)
     assert store.update(tokens["grant_id"], pause=True, bots=None, caller="U_HOST_OWNER")
     path = pattern.replace("{conversation_id}", ID)
     resp, _request, ran = await _send(

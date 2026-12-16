@@ -65,6 +65,7 @@ from kiro_crew.dashboard import (
     crew_api_chat_names,
     crew_api_knowledge_terms,
     crew_api_memory_terms,
+    crew_api_work_chat_terms,
 )
 from kiro_crew.dashboard.crew_api_instance_events import (
     GRANT_REVOKED,
@@ -111,6 +112,7 @@ SCOPES: tuple[str, ...] = (
     "artifacts:read",
     "artifacts:write",
     crew_api_chat_names.SCOPE,
+    crew_api_work_chat_terms.SCOPE,
 )
 #: The scopes that need an entitlement, each with the one it needs (the Crew API RFC,
 #: "Scopes and entitlements"). An app may ask for such a scope only together with its
@@ -182,6 +184,7 @@ def _scope_notices(scopes: Any) -> dict[str, str]:
     notices = {BOTS_CHAT: BOTS_CHAT_NOTICE, CHATS_LIST: CHATS_LIST_NOTICE}
     notices[crew_api_knowledge_terms.SCOPE] = crew_api_knowledge_terms.NOTICE
     notices[crew_api_memory_terms.SCOPE] = crew_api_memory_terms.NOTICE
+    notices[crew_api_work_chat_terms.SCOPE] = crew_api_work_chat_terms.NOTICE
     return {scope: text for scope, text in notices.items() if scope in scopes}
 
 

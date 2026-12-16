@@ -62,7 +62,11 @@ from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.crew_api_approvals import _file_step, _records, gateway_approval_index
 from kiro_crew.dashboard.crew_api_conversations import Caller
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
-from kiro_crew.dashboard.crew_api_public_approvals import _approvals, _turn_of
+from kiro_crew.dashboard.crew_api_public_approvals import (
+    _approvals,
+    _turn_of,
+    running_chat_turns,
+)
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY as RESPONSES_KEY
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
 from kiro_crew.dashboard.origin import is_direct_local_request
@@ -282,8 +286,8 @@ async def _read_json(request: web.Request) -> dict[str, Any] | None:
 
 async def app_turn_approval(
     request: web.Request, approval_id: str, grant_id: str | None = None
-) -> tuple[str, str, dict[str, Any]] | None | web.Response:
-    """``(grant id, conversation id, record)`` of the approval *approval_id* that an
+) -> tuple[str, str, dict[str, Any], str] | None | web.Response:
+    """``(grant id, conversation id, record, response id)`` of *approval_id* that an
     app's own turn raised in one of its Crew API conversations.
 
     ``None`` when there is no such approval: one nobody raised, the owner's own turn's,
@@ -298,8 +302,10 @@ async def app_turn_approval(
             return _refusal(503, "instance_unavailable", "the approval records cannot be read")
         _, records = _records(state)
         record = records.get(approval_id)
-        response_id = _turn_of(record) if record is not None else None
-        running = request.app[RESPONSES_KEY].live.get(response_id) if response_id else None
+        responses = request.app[RESPONSES_KEY]
+        chat_turns = running_chat_turns(responses)
+        response_id = _turn_of(record, chat_turns) if record is not None else None
+        running = responses.live.get(response_id) if response_id else None
         grant_id = grant_of(running["slot"]) if running is not None else ""
         if not grant_id:
             return None
@@ -312,7 +318,7 @@ async def app_turn_approval(
     record = records.get(approval_id)
     if record is None:
         return None
-    return grant_id, str(rows[0]["conversation"]), dict(record)
+    return grant_id, str(rows[0]["conversation"]), dict(record), str(rows[0]["response"])
 
 
 #: What the grant reads say when the grant record cannot be read.
@@ -444,7 +450,7 @@ async def sign_in(request: web.Request) -> web.Response:
         return found
     if found is None or found[2]["state"] != "pending":
         return _refusal(404, "not_found", "no such approval waits in an app's conversation")
-    grant_id, conversation_id, _record = found
+    grant_id, conversation_id, _record, _response_id = found
     works = await grant_works(grant_id)
     if works is UNREADABLE:
         return _refusal(503, "instance_unavailable", "the grant record cannot be read")
@@ -512,7 +518,7 @@ async def embed_approval(request: web.Request) -> web.Response:
         return await refuse(503, "instance_unavailable", "the approval records cannot be read")
     if found is None or found[1] != binding.conversation_id:
         return await refuse(404, "not_found", "no such approval")
-    _grant, _conversation, record = found
+    _grant, _conversation, record, _response_id = found
     return _json(
         {
             "id": record["id"],

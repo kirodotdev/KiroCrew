@@ -138,6 +138,7 @@ _TO_DICT_KEYS = (
     # reopen-closed-session shortcut resumes by it.
     "history_key",
     "app",
+    "crew_chat_app",
     "origin",
     "created_by",
     "lineage_minted",

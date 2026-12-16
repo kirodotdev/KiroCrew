@@ -59,6 +59,7 @@ INSTALLED_SCOPES: Final[tuple[str, ...]] = (
     "bots:read",
     "artifacts:read",
     "artifacts:write",
+    "chats:write",
     "github:run",
 )
 #: The scopes only an installed App's grant may hold, each with the entitlement the

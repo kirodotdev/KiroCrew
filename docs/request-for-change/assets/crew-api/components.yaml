@@ -137,6 +137,10 @@ components:
       - concurrency_limit
       - quota_exhausted
       - grant_paused
+      - chat_archived
+      - chat_closed
+      - chat_bot_fixed
+      - folder_limit_reached
       - notification_limited
       - tools_removed
       - tools_revoked_by_app
@@ -815,11 +819,71 @@ components:
               - idle
               - running
               - needs_approval
+            chat:
+              $ref: '#/components/schemas/ConversationChat'
+    ConversationChat:
+      type: object
+      required:
+      - title
+      - folder
+      - tags
+      - state
+      description: 'Only on a conversation an app created with crew.chat: the chat in the owner''s dashboard
+        (proposed amendment, 2026-12-15). title, folder and tags are what the app asked for. state is open while
+        the chat is in the sidebar, archived after the app archived it, and closed after the owner closed it.'
+      properties:
+        title:
+          type: string
+        folder:
+          type:
+          - string
+          - 'null'
+        tags:
+          type: array
+          items:
+            type: string
+        state:
+          enum:
+          - open
+          - archived
+          - closed
+    ConversationChatRequest:
+      type: object
+      additionalProperties: false
+      description: 'Opens the conversation as a chat in the owner''s sidebar (proposed amendment, 2026-12-15).
+        Needs chats:write and the installed_app_crew_api feature preview; with the preview off it is ignored.'
+      properties:
+        title:
+          type: string
+          maxLength: 80
+          description: Trimmed. Left out, the chat is named as any new chat is.
+        folder:
+          type: string
+          maxLength: 100
+          description: 'A folder name, not a path: no slash, no backslash, no leading dot, no control character.
+            The folder this grant made under that name, made when there is none.'
+        tags:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+          description: >-
+            At most 100 names of tags in the owner's tag list. The limit counts names as sent,
+            before stripping whitespace and removing exact duplicate spellings.
+            Over the limit, the whole request is refused with 422 invalid_request;
+            the message names the limit and received count. Distinct spellings are kept.
+    ConversationCreateCrew:
+      type: object
+      properties:
+        chat:
+          $ref: '#/components/schemas/ConversationChatRequest'
     CreateConversationRequest:
       type: object
       properties:
         metadata:
           $ref: '#/components/schemas/Metadata'
+        crew:
+          $ref: '#/components/schemas/ConversationCreateCrew'
         items:
           type: array
           maxItems: 0

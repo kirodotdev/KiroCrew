@@ -84,7 +84,7 @@ Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-The conversation is tagged with the grant id. The external id is conv_, never the internal session key. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A conversation is kept 30 days after its latest turn ended, or 30 days after it was made while it holds no turn; 30 days is the retention a stored response already has. Admitting a continuation checks that it has not expired, then renews retention for the conversation and its listed turns before reading history; completion renews retention again. This keeps them through a turn shorter than the 30-day retention period. After retention expires, reading it or naming it in a turn is 404 not_found, and so is reading a turn that ran in it: the stored responses of a conversation's turns are kept exactly as long as the conversation. (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and a dashboard chat has no conv_ id. Amendment, 2026-12-09, decided by a maintainer on #49367: while an app credential's grant keeps 1,000 conversations with no turn in them, this request is 403 permission_error conversation_limit_reached, carries no Retry-After, and nothing is written. A turn run in one of them or a delete makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each take the last place. A turn that starts a conversation is not refused by this limit, and the machine owner has no such limit.
+The conversation is tagged with the grant id. The external id is conv_, never the internal session key. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A conversation is kept 30 days after its latest turn ended, or 30 days after it was made while it holds no turn; 30 days is the retention a stored response already has. Admitting a continuation checks that it has not expired, then renews retention for the conversation and its listed turns before reading history; completion renews retention again. This keeps them through a turn shorter than the 30-day retention period. After retention expires, reading it or naming it in a turn is 404 not_found, and so is reading a turn that ran in it: the stored responses of a conversation's turns are kept exactly as long as the conversation. An open chat keeps its grant-to-chat binding only for archive and delete. Reads, lists, items, metadata writes, events and turns still treat the expired conversation as absent; History resume restores no app authority from it. Ordinary reads do not write the retained record. The retention sweep and binding reads clear metadata, turn ids, model and conversation events. Expired responses and their input items remain unreadable. Archive or delete removes an expired binding after closing the slot. After an owner closes the chat, the next gateway read or sweep removes its expired binding; a close still in flight or slot construction retains the binding until it finishes. (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and a dashboard chat has no conv_ id. Amendment, 2026-12-09, decided by a maintainer on #49367: while an app credential's grant keeps 1,000 conversations with no turn in them, this request is 403 permission_error conversation_limit_reached, carries no Retry-After, and nothing is written. A turn run in one of them or a delete makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each take the last place. A turn that starts a conversation is not refused by this limit, and the machine owner has no such limit. Chat conversation amendments, 2026-12-15, proposed: (1) An app credential whose grant holds chats:write may send crew.chat (title, folder, tags) while the installed_app_crew_api feature preview is on. The conversation is then also one chat in the owner's dashboard, listed in the sidebar from the moment it is made and marked with the app's name. With the preview off, crew.chat is ignored as any unknown key is, and the answer carries no crew.chat. Without chats:write it is 403 insufficient_scope; from the machine owner it is 400 invalid_request. (2) Each turn of such a conversation runs in that chat, one at a time. A turn while one runs, the owner's own included, is 409 response_in_progress; nothing is queued. A turn while a question card in the chat waits on the owner's answer is 409 response_in_progress too, and leaves the card open. A turn that names another Bot than the chat runs now (its last turn's, or the one the owner picked or switched it to) is 409 chat_bot_fixed, and one after the owner closed the chat is 409 chat_closed. (3) POST /v1/conversations/{conversation_id}/archive closes the chat and keeps the conversation; DELETE closes the chat before it removes the records, and the owner's History keeps the chat either way. (4) The folder is the one this grant made under that name, made when there is none; the owner's own folders are never used. A tag must be in the owner's tag list and allowed to an app by the owner's tag rules, or the request is 400 invalid_request. (5) The chat belongs to the grant: tool calls wait for the owner, except calls the owner lets this app run unattended, whoever typed the message. The app reads everything said in it, what the owner types included. (6) Opening a chat counts against the grant's budget for new sessions, and past it is 429 rate_limited. This amends amendment (2), 2026-11-26: "it is not shown in the dashboard" reads "it is not shown in the dashboard unless an app created it with crew.chat".
 
 Request headers:
 
@@ -99,6 +99,7 @@ Request body fields (`application/json`), [CreateConversationRequest](schemas.md
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `metadata` | [Metadata](schemas.md#metadata) | no | At most 16 pairs; keys up to 64 characters, values up to 512 (same as OpenAI). |
+| `crew` | [ConversationCreateCrew](schemas.md#conversationcreatecrew) | no |  |
 | `items` | array of any | no | Initial items are not accepted (they would put a conversation that never happened into history). |
 
 Response `200`: Success.
@@ -131,7 +132,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 409 | `response_in_progress`, `approval_already_resolved`, `idempotency_key_in_use` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests. |
-| 422 | `capability_unavailable`, `idempotency_key_reused` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 422: capability_unavailable, idempotency_key_reused. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 422 | `capability_unavailable`, `idempotency_key_reused`, `invalid_request` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 422: capability_unavailable, idempotency_key_reused, invalid_request. More than 100 names in crew.chat.tags as sent is invalid_request, with message "crew.chat.tags holds at most 100 names; got \<count>". Nothing is created. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 500 | `internal_error` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 503 | `instance_unavailable` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests. |
@@ -151,7 +152,7 @@ Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) `crew.title` is null: a conversation is given no title. `crew.model` is the model its latest turn named, and is absent before the first turn ends. `crew.status` is running while a turn runs in the conversation and idle otherwise; needs_approval is not reported yet, and a turn that waits for an approval reads running. `crew.latest_seq` is absent. (2) A conversation whose retention is over, and an id that names none, are the same 404 not_found.
+Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) `crew.title` is null: a conversation is given no title. `crew.model` is the model its latest turn named, and is absent before the first turn ends. `crew.status` is running while a turn runs in the conversation and idle otherwise; for a chat-backed conversation, this includes an owner turn in its live chat slot. needs_approval is not reported yet, and a turn that waits for an approval reads running. `crew.latest_seq` is absent. (2) A conversation whose retention is over, and an id that names none, are the same 404 not_found.
 
 Path parameters:
 
@@ -333,6 +334,66 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 500 | `internal_error` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 503 | `instance_unavailable` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests. |
+
+## POST /v1/conversations/{conversation_id}/archive
+
+Close the chat of a conversation this grant opened with crew.chat.
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner and apps |
+| Tier | Public |
+| Stability | preview |
+| Callers the API defines | The owner, with the owner's own sign-in. An app, with a credential that holds the scope `chats:write`. |
+
+Proposed amendment, 2026-12-15 (chat conversations, (3)): closes the chat of a conversation this grant created with crew.chat, as the close button of its tab does. The owner's History keeps the chat. The conversation stays readable with crew.chat.state archived, and a later turn in it is 409 chat_archived. 409 response_in_progress while a turn runs in the chat, the owner's own included; the chat is then left open. A conversation without crew.chat, and one of another grant, is 404 not_found. The machine owner is served too, and finds no chat here: only an app opens one with crew.chat, and the owner closes chats in the dashboard. This operation takes no request body. A retry with the same Idempotency-Key replays the first successful answer without closing a chat the owner reopened from History.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `conversation_id` | string | yes | conv_ id |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+| `Idempotency-Key` | string | no | Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. |
+
+Response `200`: Success. The conversation, with crew.chat.state archived.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [Conversation](schemas.md#conversation):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `object` | `conversation` | yes |  |
+| `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
+| `metadata` | [Metadata](schemas.md#metadata) | no | At most 16 pairs; keys up to 64 characters, values up to 512 (same as OpenAI). |
+| `crew` | object | no |  |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 404 | `not_found`, `model_not_found`, `idempotency_result_gone` | 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests. |
+| 409 | `response_in_progress`, `approval_already_resolved`, `idempotency_key_in_use` | 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests. |
+| 422 | `capability_unavailable`, `idempotency_key_reused` | 422: capability_unavailable, idempotency_key_reused. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 500 | `internal_error` | 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 503 | `instance_unavailable` | 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests. |
 
 ## GET /v1/conversations/{conversation_id}/items
 

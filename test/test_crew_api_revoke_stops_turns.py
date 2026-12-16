@@ -293,3 +293,56 @@ async def test_with_no_grants_turn_running_the_grant_record_is_not_read(monkeypa
 
     assert await cancel.stop_turns_of_ended_grants(request) == 0
     assert await cancel.stop_turns_of_ended_grants(SimpleNamespace(app={})) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["revoke", "sweep"])
+@pytest.mark.parametrize("has_store", [True, False])
+async def test_grant_shutdown_stops_a_chat_successor_without_response_entry(
+    client, grants, monkeypatch, action, has_store
+) -> None:
+    """A sidebar successor still belongs to the grant, even with no response request."""
+    slot = client.state.get_or_create_slot(
+        "resp-g-c-successor", app=f"{APP_CREDENTIAL_APP_PREFIX}{GRANT}"
+    )
+    previous = asyncio.get_running_loop().create_future()
+    previous.set_result(None)
+    slot.task = previous
+    successor = asyncio.create_task(asyncio.Event().wait())
+    slot.task = successor
+    stopped = []
+
+    async def _stop(key, **kwargs):
+        stopped.append(key)
+        successor.cancel()
+        return "soft"
+
+    client.state.sessions.stop_turn = _stop
+    client.state.sessions.compaction_in_flight = lambda _key: False
+    assert client.app[STORE_KEY].live == {}
+    if not has_store:
+        client.app.pop(STORE_KEY)
+        client.state._crew_api_response_store = None
+    monkeypatch.setattr(
+        grant_requests.la,
+        "gateway_local_authorization",
+        lambda: SimpleNamespace(
+            revoke_grant=lambda *args, **kwargs: True, _working_grant=lambda _: None
+        ),
+    )
+    approval, approval_id = await _approval(client, SimpleNamespace(slot=slot))
+    try:
+        if action == "revoke":
+            assert (await _revoke(client, GRANT))[0] == 200
+        else:
+            assert await cancel.stop_ended_grant_turns(client.state) == 1
+        assert len(stopped) == 1
+        assert successor.cancelled()
+        assert approval.result() == "rejected_once"
+        assert await _approval_read(client, approval_id) == ("expired", "turn_cancelled", None)
+        assert await _allow(client, approval_id) == (409, "approval_already_resolved")
+    finally:
+        successor.cancel()
+        if not approval.done():
+            approval.cancel()
+        await asyncio.gather(successor, return_exceptions=True)

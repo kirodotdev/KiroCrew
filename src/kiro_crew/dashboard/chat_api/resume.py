@@ -1140,20 +1140,20 @@ async def _resume_slot_from_history_noted(
     restored_agent = await asyncio.to_thread(
         _restored_agent_name, _resume_session_identity(state, history_key), meta
     )
-    # The model restore needs the provider (config.json) and the effort marker
-    # (a file under the config dir), and whether the saved mode is kept reads the
-    # app's install record. All are disk reads, so they are taken here, off the
-    # loop, before the synchronous construction below.
+    # Disk reads for the synchronous construction below, taken off the loop: the provider and
+    # effort marker, the app's install record for the kept mode, the chat's grant record.
     _prefetched_effort = meta.get("reasoning_effort")
     from kiro_crew.apps.hidden_sessions import resume_keeps_mode
+    from kiro_crew.dashboard import crew_api_chat_conversations as crew_chats
     from kiro_crew.dashboard.slot_persistence import write_guards
     from kiro_crew.dashboard.slot_persistence.metadata_values import first_row_time
 
-    restore_cfg, effort_marker, keeps_mode = await asyncio.to_thread(
+    restore_cfg, effort_marker, keeps_mode, crew_chat_app = await asyncio.to_thread(
         lambda: (
             _load_restore_cfg(),
             _has_validated_effort_marker(_prefetched_effort),
             resume_keeps_mode(meta.get("mode")),
+            crew_chats.bound_resume_app(name, history_key, meta),
         )
     )
     # A line with no creation time takes its first row's, read off the loop too.
@@ -1487,7 +1487,6 @@ async def _resume_slot_from_history_noted(
     # put transcript-sized GIL regex on the loop for bytes that never change.
     # Bounded by the window, so a long transcript costs the same as a short one.
     all_messages = _redact_history_rows(all_messages, window_limit=500)
-
     if name in getattr(state, "_slots_under_construction", ()):
         # Another resume of this key is between hydration and publish with the
         # slot retracted (the containment hook's window; the import path's tail
@@ -1539,7 +1538,7 @@ async def _resume_slot_from_history_noted(
         history_key=history_key,
         meta=meta,
         all_messages=all_messages,
-        app=request_app,
+        app=request_app or crew_chat_app,
         request_title=request_title,
         member_binding=_member_binding,
         folder_unhidden=folder_unhidden,
@@ -1570,6 +1569,7 @@ async def _resume_slot_from_history_noted(
         # unit; one linked below decides at its join.
         from kiro_crew.dashboard.transcript_binding import live_model_outranks_disk
 
+        await crew_chats.recheck_resume_app(slot, history_key, meta, request_app)
         if not live_model_outranks_disk(state, slot):
             _restore_model_fields(
                 slot,

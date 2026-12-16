@@ -29,14 +29,29 @@ import yaml
 SOURCE_FILES = ("crew-public.yaml", "crew-owner.yaml")
 COMPONENT_FILE = "components.yaml"
 # The Crew API spec in this repository, from packages/crew-sdk/tools/.
-SPEC_DIR = Path(__file__).resolve().parents[3] / "docs" / "request-for-change" / "assets" / "crew-api"
+SPEC_DIR = (
+    Path(__file__).resolve().parents[3] / "docs" / "request-for-change" / "assets" / "crew-api"
+)
 METHODS = ("get", "post", "put", "patch", "delete")
 # Extensions that only help the people writing the server. They name files and
 # lines of the gateway, so they stay out of what ships in a client.
 DROP_EXTENSIONS = ("x-crew-reuses", "x-crew-coverage", "x-crew-depends-on", "x-crew-reused-routes")
 # The short name each operation gets in the clients: verb + noun.
 NAMES_FILE = Path(__file__).resolve().parent / "operation_names.json"
-VERBS = ("list", "get", "create", "update", "delete", "decide", "revoke", "cancel", "resume", "run", "search")
+VERBS = (
+    "list",
+    "get",
+    "create",
+    "update",
+    "delete",
+    "decide",
+    "revoke",
+    "cancel",
+    "resume",
+    "run",
+    "search",
+    "archive",
+)
 NAME_RULE = re.compile(rf"^({'|'.join(VERBS)})[A-Z][A-Za-z]+$")
 
 
@@ -49,9 +64,13 @@ def _rename_operations(paths: dict) -> None:
             old = op["operationId"]
             new = names.get(old)
             if new is None:
-                raise SystemExit(f"{method.upper()} {path}: {old} has no short name in {NAMES_FILE.name}")
+                raise SystemExit(
+                    f"{method.upper()} {path}: {old} has no short name in {NAMES_FILE.name}"
+                )
             if not NAME_RULE.match(new):
-                raise SystemExit(f"{old} -> {new}: a name is a verb from the list, then a noun, in camelCase")
+                raise SystemExit(
+                    f"{old} -> {new}: a name is a verb from the list, then a noun, in camelCase"
+                )
             if new in used:
                 raise SystemExit(f"{old} and {used[new]} both become {new}")
             used[new] = old
@@ -89,7 +108,9 @@ def _merge_components(into: dict, src: dict, origin: str) -> None:
         bucket = into.setdefault(section, {})
         for name, body in entries.items():
             if name in bucket and bucket[name] != body:
-                raise SystemExit(f"component {section}/{name} differs between files (seen again in {origin})")
+                raise SystemExit(
+                    f"component {section}/{name} differs between files (seen again in {origin})"
+                )
             bucket[name] = body
 
 
@@ -138,7 +159,9 @@ def _plain_object(schema: dict) -> bool:
     return (
         isinstance(schema, dict)
         and schema.get("type", "object") == "object"
-        and not any(k in schema for k in ("oneOf", "anyOf", "allOf", "not", "$ref", "discriminator"))
+        and not any(
+            k in schema for k in ("oneOf", "anyOf", "allOf", "not", "$ref", "discriminator")
+        )
     )
 
 
@@ -170,7 +193,9 @@ def _flatten_all_of(schemas: dict) -> list[str]:
             members = schema.get("allOf")
             if not members or any(k in schema for k in ("oneOf", "anyOf", "properties")):
                 continue
-            resolved = [schemas[m["$ref"].rsplit("/", 1)[1]] if set(m) == {"$ref"} else m for m in members]
+            resolved = [
+                schemas[m["$ref"].rsplit("/", 1)[1]] if set(m) == {"$ref"} else m for m in members
+            ]
             if not all(_plain_object(m) for m in resolved):
                 continue
             merged: dict = {"type": "object", "properties": {}}
@@ -191,7 +216,11 @@ def _flatten_all_of(schemas: dict) -> list[str]:
                         required += [r for r in value if r not in required]
                     elif key == "type":
                         continue
-                    elif key in merged and merged[key] != value and key not in ("description", "title", "example"):
+                    elif (
+                        key in merged
+                        and merged[key] != value
+                        and key not in ("description", "title", "example")
+                    ):
                         ok = False
                     else:
                         merged[key] = value
@@ -211,7 +240,9 @@ def _flatten_all_of(schemas: dict) -> list[str]:
 
 
 def build(spec_dir: Path = SPEC_DIR) -> dict:
-    sources = {name: _localize_refs(_load(spec_dir, name)) for name in (*SOURCE_FILES, COMPONENT_FILE)}
+    sources = {
+        name: _localize_refs(_load(spec_dir, name)) for name in (*SOURCE_FILES, COMPONENT_FILE)
+    }
     versions = {src["info"]["version"] for src in sources.values()}
     if len(versions) != 1:
         raise SystemExit(f"the source files disagree on info.version: {sorted(versions)}")
@@ -270,7 +301,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--spec-dir", type=Path, default=SPEC_DIR)
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--check", action="store_true", help="do not write; fail when the file differs")
+    parser.add_argument(
+        "--check", action="store_true", help="do not write; fail when the file differs"
+    )
     args = parser.parse_args()
 
     text = render(build(args.spec_dir))
