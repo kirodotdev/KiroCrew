@@ -43,14 +43,12 @@ OTHER_ROOTS = {"deploy": PKG / "deploy" / "skills"} | {
 OVER_THE_CUT_BASELINE = {
     "apps/auto_improvement/ai-discover": 364,
     "apps/auto_improvement/metric-design": 386,
-    "apps/dev_fleet/feature-demo-recording": 369,
-    "apps/dev_fleet/pod-e2e": 751,
     "deploy/deploy-web": 382,
 }
 
 # Shrink-only: descriptions whose first routing directive starts past the cut
 # on main today.
-DIRECTIVE_PAST_THE_CUT_BASELINE = frozenset({"apps/dev_fleet/pod-e2e"})
+DIRECTIVE_PAST_THE_CUT_BASELINE: frozenset[str] = frozenset()
 
 # Phrases a description uses to say WHEN the skill applies. Case-insensitive.
 # Deliberately narrow: a description with none of these has no routing
@@ -86,7 +84,7 @@ def _packaged_descriptions() -> dict[str, str]:
 def test_every_packaged_skill_root_is_read() -> None:
     names = _packaged_descriptions()
     assert "deploy/deploy-web" in names and "deploy/artifact-deploy" in names
-    assert "apps/dev_fleet/pod-e2e" in names
+    assert "apps/auto_improvement/metric-design" in names
     assert "kirocrew-dev/kirocrew-prepare-pr" in names
 
 

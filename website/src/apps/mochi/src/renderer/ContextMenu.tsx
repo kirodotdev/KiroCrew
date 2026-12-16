@@ -62,10 +62,10 @@ export function ContextMenu({ x, y, items, reportHitbox, onAction, onClose }: Pr
    * screen-reader user who reached for the arrows got page scroll instead of
    * item navigation (#6231, #5851).
    *
-   * `useMenuKeyboard` is the shared spelling of that contract (extracted from
-   * `MenuBtn` in DevFleetPageMenus.tsx) — ArrowDown/ArrowUp with wrap at both ends,
-   * Home/End to the boundary rows, Tab/Shift-Tab contained inside the menu
-   * (#2533), and an IME composition latch so a candidate-list arrow is not
+   * `useMenuKeyboard` is the shared spelling of that contract — ArrowDown/ArrowUp
+   * with wrap at both ends, Home/End to the boundary rows, Tab/Shift-Tab
+   * contained inside the menu (#2533), and an IME composition latch so a
+   * candidate-list arrow is not
    * stolen from the input method. `enabled` is a literal `true` because this
    * component is MOUNTED ONLY WHILE OPEN: its hosts (PetContextMenu, ChatPanel)
    * render it conditionally, so mount is open and unmount is close — there is no
@@ -75,8 +75,8 @@ export function ContextMenu({ x, y, items, reportHitbox, onAction, onClose }: Pr
    * `role="menuitem"` rows in document order and naturally steps over the
    * `role="separator"` dividers, so no `getItems` override is needed.
    *
-   * `focusFirstOnOpen` is left at its default (true), which matches `MenuBtn`'s
-   * posture: focus enters the menu on open so the first arrow CHOOSES a row
+   * `focusFirstOnOpen` is left at its default (true), the contract's posture:
+   * focus enters the menu on open so the first arrow CHOOSES a row
    * rather than being spent entering the list. That is safe against the
    * close-on-blur effect below because it listens for a WINDOW blur (the pet
    * overlay losing focus), not an element one — moving focus between rows

@@ -3,16 +3,16 @@
   "raw_record_count": 387,
   "counts": {
     "smoke": 42,
-    "nightly": 157,
+    "nightly": 156,
     "native-only": 11,
     "needs-secret": 22,
     "excluded": 23,
-    "total": 255
+    "total": 254
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
-    "P2": 152,
+    "P2": 151,
     "P3": 56
   },
   "per_feature": {
@@ -131,13 +131,6 @@
     "task-runner": {
       "smoke": 1,
       "nightly": 0,
-      "native-only": 0,
-      "needs-secret": 0,
-      "excluded": 0
-    },
-    "dev-fleet": {
-      "smoke": 0,
-      "nightly": 1,
       "native-only": 0,
       "needs-secret": 0,
       "excluded": 0
@@ -3609,36 +3602,6 @@
         "app-task-runner-compose-plan"
       ],
       "component": "website/src/pages/ProjectsPage.tsx"
-    },
-    {
-      "id": "dev-fleet-page",
-      "feature": "dev-fleet",
-      "title": "Manage worktrees and pods on the Dev Fleet page",
-      "user_story": "As a developer, I want to see worktrees and agent pods, so that I can coordinate parallel work.",
-      "start_url": "/dev-fleet",
-      "entry_path": "Builtin app route /dev-fleet (BuiltinAppRoute) → worktree list → pod system",
-      "preconditions": {
-        "seed": "multi-workspace",
-        "members": [],
-        "feature_flags": [],
-        "notes": "DevFleetPage.tsx with devFleetApi.ts; creates/removes git worktrees. Read-only listing only."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 4,
-      "rationale": "The page itself renders from fixture state and is the observable flow; starting a pod needs a container runtime the target lacks, so pod lifecycle stays out of the scenario. Read-only listing is safe on fixture repos; worktree deletion should not be exercised. Local git only, no network.",
-      "source": [
-        "src/kiro_crew/apps/builtins/dev_fleet/app.json",
-        "src/kiro_crew/apps/builtins/dev_fleet/server.py",
-        "website/src/App.tsx",
-        "website/src/apps/dev-fleet/DevFleetPage.tsx",
-        "website/src/apps/dev-fleet/devFleetApi.ts"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-dev-fleet-pods",
-        "dev-fleet-page"
-      ],
-      "component": "website/src/apps/dev-fleet/DevFleetPage.tsx"
     },
     {
       "id": "schedule-cron-jobs",

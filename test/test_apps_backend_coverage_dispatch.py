@@ -799,6 +799,12 @@ class TestSpawnEnvironment:
         monkeypatch.setenv("KIROCREW_EDITION_DIR", "/edition")
         monkeypatch.setenv("KIROCREW_DEVFLEET_REPO", "/opt/kirocrew")
         monkeypatch.setenv("KIROCREW_DEVFLEET_BIN_GH", "/opt/bin/gh")
+        # Dev Fleet's pin row names these, and its grants apply to a record adopted
+        # under pin trust.
+        monkeypatch.setattr(
+            "kiro_crew.apps.builtin_adoption_gate.adopted_under_pin_trust",
+            lambda name: name == "dev-fleet",
+        )
         seen = _capture_popen(monkeypatch)
         with pytest.raises(_StopSpawn):
             bmod._start_app_backend_body("envapp", _manifest("server.py"))

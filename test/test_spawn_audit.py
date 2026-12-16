@@ -98,7 +98,7 @@ def _is_bundled_skill_asset(path: Path) -> bool:
 
     * ``builtin_skills/**`` -- the top-level bundled skills.
     * ``apps/builtins/<app>/skills/**`` -- skills an app ships with itself
-      (dev-fleet's recording and pod-e2e scripts).
+      (Auto-Improvement's ``ai-discover`` and ``metric-design``).
     * ``dashboard_templates/builtin/<id>/helpers/**`` -- a Dashboard template's upkeep
       helpers, which ``dashboard_upkeep`` copies into the crewmate's upkeep skill.
 

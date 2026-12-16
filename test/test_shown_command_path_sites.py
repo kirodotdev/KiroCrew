@@ -50,8 +50,6 @@ _MANAGED_MACHINE_PATHS = (
 #: ``(file under src/kiro_crew, value expression)``: what the raw value holds instead.
 _LISTED_RAW_VALUES = {
     ("apps/builtins/auto_improvement/backend/deps.py", "binary"): "gh or glab",
-    ("apps/builtins/dev_fleet/scratch_worktrees.py", "path"): "prose ahead of a quoted command",
-    ("apps/builtins/dev_fleet/scratch_worktrees.py", "repo"): "prose ahead of a quoted command",
     ("browser_harness/helper_worker.py", "_FOLDER_INPUT_FLAG"): "a JavaScript property name",
     ("cloud/login.py", "_LOGIN_PID_PATH"): "a $KC_LOGIN_DIR path, always inside double quotes",
     ("cloud/login.py", "_login_dir_guard()"): "a shell snippet, not a path",
@@ -171,4 +169,4 @@ def test_the_scan_flags_a_raw_path_and_passes_a_quoted_one() -> None:
         "    e = f'run `bash \"{dest}\"`'\n"
     )
     assert _raw_command_paths(ast.parse(source), source) == {"dest", "root"}
-    assert ("apps/builtins/dev_fleet/scratch_worktrees.py", "path") in _scan()
+    assert ("dashboard/source_providers/runner.py", "executable") in _scan()

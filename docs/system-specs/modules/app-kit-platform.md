@@ -179,14 +179,14 @@ added. A trailing slash without `*` follows the backend's literal rule.
 `appSdkScopedApi.test.tsx` pin the exact entry and the one-segment `*` on each side,
 and `TrustAppModalHostApi.test.tsx` and `AppDetailPageCoverage.test.tsx` the sentence.
 
-Dev Fleet's wheel copy is the first to need it (owner ruling of 2026-11-13 on
+Dev Fleet is the first app to need it (owner ruling of 2026-11-13 on
 #26967, comment 6841699202: an app gets what its built-in already uses, declared in
 the wheel copy first so adoption is no widening). Its page POSTs five routes the
 gateway serves in the app's namespace (`pod-token`, `create-release-worktree`,
 `pod-up`, `pod-restart` and `pod-down` under `/api/apps/dev-fleet/`), declared as bare
 entries since none has a child, and its backend POSTs a sixth, `pod-relay`, declared
-as `=/api/apps/dev-fleet/pod-relay` and approved by the owner, not by shipping the copy
-(its `host_grants` row's `owner_held_api_entries`, § 34); Make live
+as `=/api/apps/dev-fleet/pod-relay` and approved by the owner, never by adoption
+(its host grants' `owner_held_api_entries`, § 34); Make live
 and Restart on the gateway's own routes, declared as `=/api/gateway/live-target/cutover`
 and `=/api/restart`; and its backend-down banner reads the app list, declared as
 `=/api/apps`: a bare `/api/apps` would also cover install, uninstall, enable and every
@@ -195,13 +195,13 @@ routes (§ 52), declared as `=/api/gateway/live-target` and
 `=/api/gateway/live-target/removal-lease`. The five page routes refuse an app token
 (`_require_owner_human`), and the cutover and the restart refuse it in their handlers,
 so the reach the backend token gains is the read of the list, the pointer read, the
-lease, and the relay of the pod reads and pinned stops `pod_cli.relayable` admits, none
-of which starts a pod or answers a credential. Neither the wheel copy nor the app
-repository declares the retired `make-live` and `restart-gateway` entries. Pinned by `test/test_builtin_permission_parity.py`, which
-registers the real wheel copy and asks `permission_refusal` of that list (None), and
-`test/test_dev_fleet_permission_parity.py`, which asks it of the list with a bare
-`/api/apps` (`permission_widening`), of the repository's list without the two retired
-entries and of the pinned commit's (None both).
+lease, and the relay of the pod reads and pinned stops the app's relay admits, none
+of which starts a pod or answers a credential. The app ships no wheel copy: its pin
+row's frozen `deletedCopy` carries that list verbatim in `permissions`, which E9
+compares the pinned tree's `app.json` with (§ 33, "The row freezes the deleted copy for
+E9"), and neither it nor the app repository declares the retired `make-live` and
+`restart-gateway` entries. The app's repository pins that its page and backend call
+only declared paths.
 
 `raw` returns a successful `Response` without reading it, preserving binary
 bytes, headers and streams. The caller owns consumption and cancellation;
@@ -1885,7 +1885,7 @@ registered zero of them while its `mcpServers` (which need no path) registered
 fine.
 
 Builtin package dirs use **underscores** where the app name uses hyphens
-(`dev-fleet` ships as `builtins/dev_fleet`) — the same normalisation
+(`aws-control` ships as `builtins/aws_control`) — the same normalisation
 `lifecycle._resolve_hook` applies. Without it the lookup missed for every
 hyphenated builtin and fell back to the data home, reproducing the exact silent
 miss this function exists to prevent.
@@ -2229,8 +2229,8 @@ Tests: `test_app_manager_installed_record.py::TestRecordThatIsNotAnObject`,
 `test_app_routes.py::test_the_record_routes_refuse_a_record_that_is_not_an_object`.
 
 Enablement also decides which of an app's **`kirocrew-core` tools are advertised**.
-The four apps reached through that server (Dev Fleet, Ops Mission Control, and Issue
-Radar and Design Tweak, which ship no wheel copy) gate every agent route on
+The four apps reached through that server (Dev Fleet, Ops Mission Control, Issue
+Radar and Design Tweak, none of which ships a wheel copy) gate every agent route on
 `is_app_enabled` (a 403
 from `POST /api/app-tools/call`, which all four apps' declared tools go through,
 named `app_not_enabled`), and `tools/list` emits a tool's
@@ -7681,8 +7681,7 @@ The placements are constraints rather than style. The spawn stays in `backend.py
 because repository guards read it there by path: `test_internal_python_isolation.py`
 names `apps/backend.py::_start_app_backend_body`, `test_spawn_audit.py` names
 `apps/backend.py::_resolve_nvm_path`, and `test_app_off_contract.py`,
-`test_dev_fleet_app.py`, `test_frontend_edition_build.py`,
-`test_sandbox_dev_fleet_live_target.py`, `test_app_bridges.py` and
+`test_frontend_edition_build.py`, `test_app_bridges.py` and
 `test_app_backend_spawn_env.py` read the spawn's record constructions and environment in the
 facade's source -- including what must NOT be there, so every record construction and
 none of the texts they forbid lives in an owner either. `_pid_alive` stays there because `test_windows_kill_probe_audit.py`
@@ -8889,24 +8888,26 @@ is its gate, and the app's repository drives the tools through the real call pat
 crews' ledger is folded by the app itself over §41's level-30 crew log methods, reading
 the entries the built-in wrote with the level-47 legacy read.
 
-Dev Fleet's five pod tools are on the seam: its shipped `app.json` declares `pod_up`,
+Dev Fleet's pod tools are on the seam: its `app.json` declares `pod_up`,
 `pod_restart`, `pod_down`, `pod_status` and `pod_ls` under the namespace `pod`, with the
 schemas the core tools had (each string bounded as the core validator
 bounded it: a worktree at 200 characters, `memory` and `cpu` at 16), `result: "text"`,
 a 60,000-character cap, and its waits (210s to start or restart a pod, 180s to stop
 one, which covers the wait for the pod's lock while a `ctx.pods` call holds it, and 45s
 to read). The start tools' descriptions name no token: a start answers the pod's
-`base_url`, port and checkout. `backend.hooks.routes` (`gateway_hooks:register_routes`)
+`base_url`, port and checkout. The app ships no wheel copy: its pin row froze the block
+from the copy the release deleted (`deletedCopy.agentTools`, § 33), which is the
+listing's ceiling and stays in the deny universe. Its `backend.hooks.routes`
 registers `POST /api/apps/dev-fleet/agent-tools` in the gateway, with the app's other
 gateway routes, while the app is on. That route re-asserts the pod routes' own caller gate (local origin and
-`internal_auth`) and host-exec grant, runs the same verb `agent_pod_api` serves, and
-answers the text the core tool rendered, refusals included; a missing, non-string or blank `worktree` is the pod routes' `invalid_worktree` 400 instead. No core domain declares, handles or maps
+`internal_auth`) and host-exec grant, runs the same verb the app's pod routes serve, and
+answers the text the core tool rendered, refusals included; a missing, non-string or blank `worktree` is the pod routes' 400 instead. No core domain declares, handles or maps
 them, so adoption's E10 does not refuse `dev-fleet` on a core tool table. The name-keyed governance rows are in the core and apply to the app's tools,
 because the names are the same: the channel agent's dispatch deny on `pod_up`
 and `pod_restart` (`channel.py`), the remote session's local-only fence on `pod_up`,
 `pod_restart` and `pod_down` (`session_environment.LOCAL_ONLY_CORE_TOOLS`), and the
-title rows. `test/test_dev_fleet_pod_agent_api.py` pins the declaration, the route and a
-call through the real handler and registry.
+title rows. The app's repository pins the declaration, the route and a call through
+the real handler and registry.
 
 Ops Mission Control's `ops_mission_control_api` is on the seam too: its `app.json` declares it with the core tool's name, title, description,
 arguments and enums, plus `maxLength` 512 for `query` and 32,768 for `body_json` (the
@@ -8947,8 +8948,7 @@ Writers: `apps/manifest_agent_tools.py`, `apps/manifest.py`, `apps/discovery.py`
 (`REFLEXIVE_TOOL_MODULES`), `dashboard/handlers/app_agent_tools.py`,
 `dashboard/server_runtime/mcp_routes.py`, `dashboard/server_internal_paths.py`,
 `apps/route_registry.py` (`serves`), `apps/app_sdk_level.py`,
-`website/src/app-sdk/sdkLevel.ts`, `apps/builtins/dev_fleet/app.json`,
-`apps/builtins/dev_fleet/agent_tools.py`,
+`website/src/app-sdk/sdkLevel.ts`,
 `apps/builtin_adoption_gate.py` (`adopted_under_pin_trust`, for an adopted former built-in).
 
 ### 30.2 A core route an app's page calls is turned on by the app's grant, never its name
@@ -10218,9 +10218,9 @@ could still import the manager. No permission gates it, because it adds no reach
 `build_app_context` populates it for every app, and a hand-built context leaves it
 `None` rather than invent a name. The wheel's other built-ins keep their direct calls:
 their `register_routes(app)` handlers receive no context, so moving them is each
-app's own repository's change, made against `ctx.lifecycle`. Dev Fleet's wheel copy
-already asks through it, because its gateway routes are its manifest's
-`backend.hooks`, which receive the context. No core row names a
+app's own repository's change, made against `ctx.lifecycle`. Dev Fleet asks through
+it, because its gateway routes are its manifest's `backend.hooks`, which receive the
+context. No core row names a
 built-in for this, so no decoupling gate changes.
 
 Writers: `apps/lifecycle_sdk.py`, `apps/context.py`, `apps/app_sdk_level.py`,
@@ -10724,7 +10724,7 @@ restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, 
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth, Code Review Sage the fourteenth, Files the fifteenth, Issue Radar the sixteenth and Ops Mission Control the seventeenth. The accepted cost is availability on a host that never adopted:
+the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth, Code Review Sage the fourteenth, Files the fifteenth, Issue Radar the sixteenth, Ops Mission Control the seventeenth and Dev Fleet the eighteenth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
 pinned commit and the next restart applies it, and a host that cannot fetch keeps
 the record and its data but stays without the app until it can. A release with no copy
@@ -10810,7 +10810,7 @@ both paths and compares their grants, `test_a_pin_that_declares_more_than_the_fr
 `test_a_grant_family_registered_later_is_frozen_with_no_change`,
 `test_a_frozen_copy_stands_for_the_record_registering_that_copy_writes` and the
 `freeze` and `verify` tests). Personal Shopper's, Create Folders From Project's, Meetings',
-PPTX Maker's, Agent Worlds', Design Tweak's, Design Critique's, Notes', Papyrus', Spec Builder's, Mochi's, Research Lab's, Crew Companion's and Ops Mission Control's rows each carry the copy frozen from the parent of the commit that deleted it.
+PPTX Maker's, Agent Worlds', Design Tweak's, Design Critique's, Notes', Papyrus', Spec Builder's, Mochi's, Research Lab's, Crew Companion's, Ops Mission Control's and Dev Fleet's rows each carry the copy frozen from the parent of the commit that deleted it.
 
 **The row freezes the limit inputs too.** Rows 1 to 4 and 9 of the table below are
 limits whose input only the wheel copy supplied, so with the copy deleted each failed
@@ -11704,7 +11704,7 @@ or PPTX Maker.
 
 Writers: `apps/builtin_host_grants.py`, `apps/bridges_agents.py`,
 `apps/agent_template_values.py`, `apps/builtin_adoption_baseline.py`,
-`apps/builtin_adoption_pins.py`, `apps/builtins/dev_fleet/host_grants.py`. Tests:
+`apps/builtin_adoption_pins.py`. Tests:
 `test/test_app_agent_template_values.py`, `test/test_builtin_adoption_placeholder_spellings.py`,
 `test/test_builtin_host_grants.py`, `test/test_builtin_host_grants_frozen.py`.
 
@@ -14219,8 +14219,7 @@ execution policy at load (`module_loader`). No permission gates it, as none gate
 owner's re-enable. It adds no route, since the card is answered on the existing decide
 route, and no backend SDK name, since a spawned backend holds no dashboard request.
 `scripts/adoption_pin.py` counts `ctx.lifecycle.request_host_exec_grant` at level 74
-(`_CONTEXT_SEAM_METHODS`). The Dev Fleet copy's card
-(`apps/builtins/dev_fleet/grant_card.py`) asks through this member. Pinned by
+(`_CONTEXT_SEAM_METHODS`). The Dev Fleet app's card asks through this member. Pinned by
 `test/test_app_host_exec_grant_card.py`.
 
 **Pod CLI read JSON** (levels 31, 49, 56, 73 and 76, ruling D9 A on #26967: drive the public
@@ -14571,7 +14570,7 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   method, the path, the pod and the seconds. Since the grant is read again once the lock
   is held, disabling the app refuses every call still waiting for the lock; a hold
   already running ends within the budget. The CLI passes no deadline, so each wait
-  there keeps only its own timeout; the built-in Dev Fleet reaches a pod's API and its
+  there keeps only its own timeout; Dev Fleet reaches a pod's API and its
   mint only through this seam.
 * *Its own pool.* The blocking part of each call (`_api`, `_mint`) runs on the seam's
   own bounded pool (`pods_sdk.MAX_POD_WORKERS`, four `mc-pods` workers, built on the
@@ -14624,7 +14623,7 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   owner's editor writes (`/api/file-write`, uploads, imports). No route list bounds that
   set, so writes have no seam at all, there is no write switch to pass, and the owner
   keeps `kirocrew pod api --allow-write` from their own terminal. The seam is the read
-  and mint half of an app's pod reach, not all of it. The built-in Dev Fleet's agent tool
+  and mint half of an app's pod reach, not all of it. Dev Fleet's agent tool
   `pod_api` reads through this seam and sends no write. A read still spends the
   owner credential, so its safety rests on the pod's reads having no side effects and on
   the credential-route refusal and the app pass covering every read that returns a
@@ -16854,31 +16853,344 @@ app's own restart from its fallback page do. Not held either: the desktop app's 
 stop (`kirocrew stop --expect-pid`, a pidfd SIGTERM) and the service manager's stop or
 restart.
 
+**The mechanism.** The gateway resolves the pointer at startup and `execve`s into the
+named checkout's own `kirocrew` binary, moving the working directory and `PATH` with it
+([cli](cli.md), "Live-target bootstrap"). An `execve` that fails leaves the installed
+build booting in the directory it started in. The installed unit file is never edited;
+when the gateway can drive a systemd user unit, the cutover also restages that unit's
+drop-in (the three outcomes below). The exec's `PATH` is the checkout's venv `bin`, then
+the inherited `PATH`, or, when none is inherited, the platform's default search path
+(`os.defpath`) without its empty or `.` entries, which would name the current directory.
+It is the version-selector shape used by `rustup` (reads `rust-toolchain.toml`), the Go
+toolchain (`go` execs from the `toolchain` line in `go.mod`), and `pyenv`/`rbenv` shims.
+
+**The pointer file.** Location: `config_dir() / "live_target.json"` (inside the active
+data home, typically `~/.kiro/crew/live_target.json`). Contents:
+
+```json
+{
+  "checkout": "/absolute/path/to/worktree",
+  "previous_checkout": "/absolute/path/to/previous-worktree"
+}
+```
+
+`previous_checkout` is optional and records exactly one completed cutover, the target of
+an undo (`undo: true`). Both fields validate as executable Kiro Crew checkouts before they
+are written. At read time, `checkout` follows the normal boot validation, while an undo
+validates `previous_checkout`; rebuilding the checkout already running does not hide an
+otherwise safe return target. An ordinary cutover replaces the history with the checkout
+currently running when that checkout validates; otherwise the cutover succeeds without an
+undo destination. An undo consumes the stored history (the rewritten pointer omits
+`previous_checkout`) rather than turning the inverse into an implicit redo. A pointer
+containing only `checkout` stays valid and offers no undo.
+
+The file is owner-only (`0o600`), **keystone-fenced** (in `_CREW_SECRET_LEAVES`) so agent
+tools can neither read nor write it, and **bind-masked at the OS level in every sandbox
+tier** (`sandbox._CREW_HIDDEN_LEAVES`), an app backend's own namespace included: an app
+backend spawns build steps for arbitrary checkouts inside its own namespace with no
+re-mask, so a pointer it could write would let a checkout's lifecycle script choose the
+gateway's next image. The only writer is the gateway process, on the owner's own
+authenticated request; the gateway's startup reader (`live_target.maybe_reexec`) opens it
+directly rather than through the gate.
+
+- **Every pointer write stages in the masked directory.** `write_target` and `restore`
+  publish through `live_target._publish_pointer`: the owner-only temp is written into
+  `~/.kiro/crew/live-target-staging/` (the same masked, precreated directory the
+  launcher's stub uses, spelled once per module and pinned equal by test), renamed onto
+  the pointer, and the published inode is then checked to be a regular file with exactly
+  one link; otherwise the pointer is unlinked again and the write fails, leaving the safe
+  default (no pointer: the gateway boots its own image). A plain `atomic_write` would
+  stage beside the target, in the data-home root every sandbox can see, where a same-uid
+  process can `link(2)` the temp before the rename.
+- **Absent-equivalent document.** `mount(2)` cannot target a path that does not exist, so
+  an absent pointer would be an unmasked pointer, and an agent namespace spawned while it
+  was absent could *create* one the next boot execs. Before every Linux namespace spawn
+  the launcher materialises `live_target.json` as `live_target.NO_TARGET_DOCUMENT`
+  (`{"checkout": null}`), owner-only. The temp is staged inside
+  `~/.kiro/crew/live-target-staging/`, never beside the target: the data-home root is
+  visible in every sandbox, and a temp there is a name a concurrent namespace could
+  `link(2)`, keeping a second writable path to the inode the gateway later reads (a bind
+  mask covers a path, not an inode). The materialiser also refuses to launch when the
+  pointer, pre-existing or just published, has a link count other than one. This stub is
+  a point fix for the one hidden leaf whose absence is a code-execution input; the other
+  file leaves in `sandbox._CREW_HIDDEN_LEAVES` share the absent-mask gap (secret
+  disclosure, not execution) and are tracked as a separate, class-level follow-up (the
+  leaves closed so far are listed in [security](security.md), from *Channel credentials*
+  on). `read_target_reason` reads the stub as `(None, None)` exactly like an absent file.
+  A present `checkout` of another type, or a missing key, is still reported as a defect.
+  **Downgrade note:** the stub is an ordinary file and survives a roll back to a build
+  that predates this reader. That older reader logs `the live-target pointer has no
+  'checkout' string` at every boot; both readers resolve it to "no live target" and start
+  the installed build, so only the wording is alarming. Delete
+  `~/.kiro/crew/live_target.json` on the downgraded host to silence it.
+- **No inline filesystem reads on the gateway loop.** `_make_live_inner` runs on the loop
+  that serves the whole dashboard, so every probe of the pointer, the checkout path or the
+  service drop-in (`snapshot`, `_staged_target`, `exists`, `_in_pod`, `_same_path`, the
+  plan's `validate`, `write_target`, `restore`, artifact validation) and the live-path
+  resolution (`_live_worktree_path`'s pointer/running-checkout comparison and the launchd
+  link read) hop to the subprocess executor, and the service backends' own filesystem work
+  (the systemd drop-in write, the stat that picks the live unit's name, the launchd
+  launcher write, plist probes before status and restart, the foreground
+  confinement/marker scan and detached spawn) does the same inside
+  `service/gateway_backends.py`; only in-memory state and the `_MAKE_LIVE_LOCK` checks
+  stay inline.
+
+**Live-worktree resolution.** The gateway's `_live_worktree_path()` (`gateway_cutover.cutover`,
+behind the pointer route) checks `live_target.read_target()` FIRST (after the TTL cache),
+before any launchd/systemd service-definition probe. A staged-only cutover writes the
+pointer and does not restage the service definition, so the unit's `WorkingDirectory`
+still names the checkout the gateway was installed from; reading the definition first
+would report that stale checkout as live. A service definition answers only with a path
+that `live_target.validate` accepts as a checkout (`gateway_cutover.service._service_checkout`).
+The unit that `kirocrew service install` writes sets `WorkingDirectory` to the home
+directory, so the probe goes on to the `path=` of `ExecStart`, and then to the running
+checkout. When neither the pointer nor a service definition names a checkout (a gateway
+started by hand on a host with no installed service), the answer is the checkout the
+gateway is executing (`_running_checkout`). Like any other answer it is what
+`already_live` checks, and the first cutover records it as the `previous_checkout` an undo
+returns to. A packaged install has no such checkout and resolves to `None`.
+
+**Request and response.** `{path, dry_run?, undo?, expected_staged?}`: `path` is the
+selector the target check judges; `dry_run` (bool, default false) returns the plan
+without writing the pointer. `undo` (bool, default false) requires `path` to equal the
+pointer's validated `previous_checkout`; that binding is checked again under the cutover
+lock, so a stale page cannot reverse a newer cutover. `expected_staged` names the staged
+checkout the caller saw: a request whose `path` is the running checkout then cancels
+exactly that stage, and refuses `stage_changed` when the stage or the live checkout moved.
+`undo` and `expected_staged` are mutually exclusive.
+
+- **dry_run success:** `{ok: true, dry_run: true, plan: {mechanism, pointer_path, exec,
+  restart, target, [manual_restart]}}`
+- **cutover success (automatic restart):** `{ok: true, cutover: true, target, plan, start_id}`
+- **cutover success (staged only):** `{ok: true, cutover: true, staged_only: true, target,
+  plan, manual_restart, notice}`: the pointer is written and correct; the operator
+  finishes the cutover by restarting the gateway themselves.
+- **undo success:** the same automatic/staged result shapes; the target becomes the prior
+  checkout and `previous_checkout` is consumed before the restart is scheduled.
+- **staged cancel success:** `{ok: true, cancelled: true, target, plan, notice}`: the
+  running checkout is re-pinned as the live target and no restart is needed.
+- **refusal:** `{ok: false, code, error}`, `code` one of the values below.
+
+The handler additionally returns HTTP 400 with `invalid_path` (a missing or non-string
+`path`), `invalid_dry_run`, `invalid_undo` (non-boolean), `invalid_expected_staged` (not a
+non-empty string without NUL bytes) or `undo_conflicts_with_expected_staged`. The `plan`
+object describes the mechanism:
+
+| Key | Value |
+|-----|-------|
+| `mechanism` | `"live-target pointer"` |
+| `pointer_path` | absolute path to the pointer file |
+| `exec` | the target checkout's `kirocrew` binary that the gateway execs into |
+| `restart` | `"automatic"` when a drivable service manager is present; `"manual"` otherwise |
+| `manual_restart` | (only when `restart` is `"manual"`) the shell command the operator runs |
+
+**Error codes.** Beside the target check's own (above):
+
+| Code | Meaning |
+|------|---------|
+| `missing_path` | the checkout path no longer exists on disk |
+| `pod` | called from inside a pod: a throwaway test instance must never repoint the live gateway |
+| `pod_indeterminate` | pod status could not be resolved (config home unresolvable): **fail-closed**, never treated as "not a pod" |
+| `already_live` | the target is already the live gateway |
+| `undo_changed` | the requested undo path no longer equals the pointer's validated previous checkout (a stale page or a newer cutover); refresh before retrying |
+| `undo_not_ready` | the requested inverse is still the running checkout, so the original cutover is only staged; cancel the staged cutover instead |
+| `missing_venv` | the checkout has no venv entry point (`live_target.target_bin`); provision it first |
+| `venv_not_executable` | the entry point exists but is **not executable**: a non-executable binary would stop the live gateway but could not start the replacement, leaving no gateway running |
+| `missing_dist` | the checkout has no built `src/kiro_crew/static/dist/index.html`: a cutover without a built dist serves a broken dashboard |
+| `unsafe_path` | the checkout cannot be used as a live target (control characters, unresolvable, missing binary, no `src/kiro_crew` dir) |
+| `write_failed` | writing the pointer file failed; rolled back to the prior state |
+| `restart_failed` | the restart failed to launch; the pointer is rolled back before returning (the response carries `rolled_back`) |
+| `busy` | another cutover is already in progress, or a removal lease is live: the mutation sequence is single-flighted, so a concurrent request is refused immediately (no queueing) rather than racing the in-flight pointer write and rollback |
+| `stage_changed` | `expected_staged` no longer matches: the staged cutover, or the live checkout, changed while the operator was confirming; refresh and retry |
+| `staged_cutover_pending` | a cutover to another checkout is already staged on a host the gateway can restart, so a cancel by re-pointing here would leave the service definition naming the staged checkout; make the staged checkout live, or restart the gateway |
+| `wrong_process` | the cutover was called in a process with a pointer provider installed rather than the gateway process |
+| `restart_pending` | a cutover has already been **successfully scheduled** in this gateway process, or a restart of the gateway is held: a process-local latch refuses every further request (cutover **and** `dry_run`) until the pending restart replaces the process. The fresh gateway starts with the latch clear |
+
+On a `write_failed` / `restart_failed` refusal the response includes `rolled_back:
+true|false`: whether the pre-cutover pointer state (prior content, or absence) was
+restored on disk.
+
+**Three outcomes: automatic, foreground last resort, staged-only.** The cutover writes the
+pointer on every platform. What differs is whether the gateway can also bounce itself:
+
+- **Automatic restart** (`can_restart = True`): the gateway runs as an active systemd
+  `--user` unit or a current macOS LaunchAgent it can drive. After writing the pointer, the
+  cutover asks the manager to restart it (`systemd-run` on Linux, bounded graceful
+  `launchctl stop` on macOS), sets the `_MAKE_LIVE_COMMITTED` latch, and returns
+  `start_id` for the restart handshake. The next gateway process reads the pointer and
+  execs into the target checkout. On Linux this restart, like `POST /api/restart`'s, first
+  runs `systemctl --user reset-failed <unit>` (best-effort): the unit's `StartLimitBurst`
+  counts operator-requested starts too, so a few cutovers in a row would otherwise leave
+  it stopped with `start-limit-hit`. A crash loop after the restart is still capped. On
+  Linux the live unit is the first of `kirocrew.service` (the name the setup guide and the
+  user-scope remedy of `kirocrew service install` write) and `kirocrew-gateway.service`
+  whose unit file is in `$XDG_CONFIG_HOME/systemd/user/` (`~/.config/systemd/user/` when
+  the variable is unset), else `kirocrew.service`. When both unit files exist, the user
+  unit whose cgroup holds the gateway is the answer, in any state: the gateway reads its
+  own `/proc/self/cgroup`, and a process in a transient scope below it reads its parents
+  up to the gateway. A unit that relaunches is `active` for a moment of each attempt, so
+  its state cannot decide. When no read finds a unit, one `systemctl --user is-active
+  kirocrew.service kirocrew-gateway.service` picks the first that is `active`,
+  `reloading` or `refreshing`, else `kirocrew.service`. The status, the restart and the
+  drop-in then name that unit. Inside a pod the unit is the pod's own. With one unit file
+  or none, the choice is a file stat that runs off the loop, so a pointer poll starts no
+  `systemctl` for it. `systemctl --user cat` still decides whether the manager knows that
+  unit. Before the restart the cutover restages the unit's `make-live.conf` drop-in, so
+  `WorkingDirectory` and `ExecStart` name the target. The drop-in's `PATH` is the target's
+  venv `bin`, then the gateway's own `PATH` (the unit's entries, because the cutover runs
+  in the gateway the unit started), then `~/.local/bin`, `/usr/local/bin`, `/usr/bin` and
+  `/bin`. Each entry is kept once, in its first place. An inherited entry that is not
+  absolute, or that has a control character, is left out. The venv `bin` that holds the
+  gateway's interpreter, which is the venv `bin` of the checkout the cutover replaces, is
+  left out too, so each cutover adds no entry. On macOS the launcher that the cutover
+  writes for the LaunchAgent gets its `PATH` the same way (`gateway_backends.cutover_path`),
+  so the agent's own entries stay on it.
+- **Foreground last resort**: when the manager probe reports one of `no_systemd` /
+  `no_user_unit` / `no_launchd` / `no_agent` (nothing to drive at all, e.g. a
+  terminal-launched gateway on a host whose per-user systemd cannot be used),
+  `gateway_backends.ForegroundBackend` finishes the cutover by establishing a **detached
+  `kirocrew restart --port <port>`** (new session, so it survives the gateway it kills),
+  reusing the CLI's whole kill-and-respawn path instead of reimplementing it. Selection is
+  strictly systemd > launchd > foreground, POSIX-only, and requires: an UNCONFINED process
+  (no `KIROCREW_SANDBOX_ACTIVE` marker, not inside `kirocrew-agents.slice`: a replacement
+  spawned from inside the sandbox or cgroup scope would inherit that confinement for the
+  gateway's whole life, so `ForegroundBackend` refuses inside one with
+  `backend_confined`); a gateway no generated service definition launched
+  (`_foreground_eligible` reads `launched_as_managed_service()`: the detached restart would
+  run in the unit's cgroup and be stopped with the gateway it stops, so the cutover is
+  staged only and names the service reason and the manual command; a definition old
+  enough to lack the launch marker is not detected, and `kirocrew doctor` asks for its
+  re-install); exactly ONE run-marker whose recorded pid is alive; and the marker's own
+  recorded `kirocrew` launcher (keystone-fenced `run/` dir, with deliberately NO `PATH`
+  fallback, which an agent-planted `~/.local/bin/kirocrew` could poison). The mis-set-up
+  manager codes (`user_unit_inactive`, `agent_not_indirected`,
+  `agent_restart_contract_outdated`, `live_program_missing`) keep their named remedies and
+  are never bounced behind the manager's back. On success the response looks exactly like
+  an automatic cutover (`start_id` = pre-restart marker pid, latch set). **Fail safe:**
+  the backend never signals any process itself; if any requirement above fails or the
+  detached spawn cannot be established, nothing has been killed and the request degrades
+  to the staged-only outcome below, pointer intact.
+- **Staged only** (`can_restart = False`, no usable foreground gateway): no drivable
+  service manager is available (a system unit via `kirocrew service install`, macOS
+  without a launchd agent or with a legacy restart contract, or another unsupported
+  manager). The pointer is still written and the cutover is reported as a success
+  carrying `staged_only: true`, plus `manual_restart` (the shell command that finishes it)
+  and a human-readable `notice`. The latch is deliberately NOT set: no restart is
+  pending, so a subsequent cutover to yet another checkout stays allowed.
+
+**Concurrency.** The cutover mutation (prior-state snapshot, atomic pointer write,
+optional restart, any rollback) runs under a single module-level `asyncio.Lock`
+(`_MAKE_LIVE_LOCK`). Two concurrent cutovers would otherwise race on the shared pointer:
+one request's failure rollback could restore or delete the other's successful write. A
+second request that arrives while the lock is held is refused immediately with `busy`
+(fail-fast, **not** queued). The `dry_run` validation path mutates nothing and runs
+outside the lock. **Committed latch:** the restart returns immediately while it is still
+pending, so a process-local `_MAKE_LIVE_COMMITTED` flag is set to `True`, before returning
+success and inside the lock, the moment a restart is scheduled. It is checked both at
+function entry and again after the lock is acquired (closing the entry-check-vs-acquire
+race), so any further request is refused with `restart_pending`. The latch is never
+persisted: the fresh gateway starts clear. Failure paths before successful scheduling
+never set it, so a rolled-back cutover leaves the process free to retry. In the
+`staged_only` path the latch is never set because there is no pending restart to race
+against.
+
+**Removal leases**, held in the gateway's memory (`gateway_cutover.cutover.acquire_removal_lease`
+and `gateway_cutover.leases`' `renew_removal_lease` / `release_removal_lease` /
+`removal_in_progress`, on the lease routes above), stand in for the exclusion
+`_MAKE_LIVE_LOCK` gives when a cutover and a worktree removal run in one process: an app
+backend takes a lease on the worktree it is about to remove and holds it across its
+protection re-check and `git worktree remove`. The gateway refuses a lease while
+`_MAKE_LIVE_LOCK` is held, a cutover has committed or a restart of the gateway is claimed
+or pending, and the cutover refuses `busy` while any lease is live, checked again under
+`_MAKE_LIVE_LOCK`, where no new lease can be granted, so the window is closed from both
+sides. A restart tree-kills app backends, which is why it must not land mid-removal.
+- **A lease is a capability.** `POST {path}` returns an unguessable token
+  (`secrets.token_urlsafe(24)`); `PUT {token}` (heartbeat) and `DELETE {token}` require it,
+  and a wrong token is a no-op. An app's credential is readable by its backend's build
+  children, so a path-only release would let any of them cancel a removal's lease; the
+  capability travels only in the `POST` reply. A child can still *acquire* leases and so
+  delay a cutover, which it could already cause by running `git worktree remove` itself.
+- **A lease is short (30 s) and heartbeated (every 10 s)** by its holder for as long as
+  the removal runs. The gateway holds at most `_REMOVAL_LEASE_MAX_OUTSTANDING` (32) leases,
+  live or inside their grace barrier, and refuses acquisition at the cap (a normal `busy`
+  answer): the acquiring token is readable by an app backend's build children, so an
+  unbounded table would be a memory and sweep-cost lever. A *refused* renewal (the gateway
+  restarted and forgot the lease) marks the lease lost (`leases.removal_lease_lost`), and
+  the holder proves its lease fresh (`leases.confirm_removal_lease`, a renewal through the
+  gateway) at each point of no return. A mutation already under way is never cancelled:
+  cancelling `git` mid-write is the corruption this exclusion exists to prevent.
+- **A lapsed lease keeps blocking for a grace barrier** (`_REMOVAL_LEASE_GRACE_SECS`, 90 s
+  past its TTL, longer than a 60 s mutation timeout plus margin) unless explicitly
+  released: the holder may be inside the uninterruptible mutation with no way to be told,
+  so cutovers and restarts stay excluded until it must have finished. Renewal is refused
+  for the whole barrier so a holder that fell behind learns the loss rather than resuming
+  on a barrier about to end. If the lease protocol proves flaky in practice, the stateless
+  fallback is to refuse removal outright whenever a cutover is staged or in flight:
+  coarser, but with no timers to tune. Reach for that before adjusting the TTL, heartbeat
+  or grace values.
+- Deliberately *not* a lock file: a file in the crew data home is replaceable by any
+  same-uid process in an app backend's namespace, so two sides can end up holding
+  different inodes and stop excluding each other.
+
+**Validation order.** Every check runs for `dry_run` too, in this order (first failure
+wins): the target check, the **pod guard** (fail-closed on indeterminate), `already_live`,
+`missing_venv`, `venv_not_executable`, `missing_dist`, then `_make_live_plan` (runs
+`live_target.validate`, catching `InvalidTarget` as `unsafe_path`). The pod guard precedes
+the venv and dist checks so an operator inside a pod gets an actionable refusal before any
+per-checkout state matters. The plan step validates the target path the same way the real
+write does, so a dry run reports an unusable checkout instead of promising a cutover that
+would then be refused. `live_target.validate` rejects with a distinct message for each:
+empty/blank value; control characters (ord < 0x20 or 0x7F); unresolvable path; path is not
+a directory; missing `target_bin` (`.venv/bin/kirocrew`, or `.venv/Scripts/kirocrew.exe`
+on Windows); `target_bin` not executable; no `src/kiro_crew` directory in the checkout; a
+checkout, `target_bin` or `src/kiro_crew` that cannot be stat'ed. It returns the resolved
+checkout path on success.
+
+**Rollback.** Before writing the pointer, the prior state is snapshotted via
+`live_target.snapshot()`: the raw file content, or `None` when the file is absent. An
+UNREADABLE (as opposed to absent) pointer aborts here: `restore(None)` interprets `None`
+as "there was nothing" and unpins the target, so continuing would let a failed restart
+destroy a live target the code merely could not read. If the pointer write raises
+`InvalidTarget` the cutover is refused without rollback (no state was changed). If it
+raises `OSError`, or if the restart fails to launch, the pointer is restored to its prior
+state via `live_target.restore(prior)`: rewriting the old content, or, when there was none,
+publishing the absent-equivalent `NO_TARGET_DOCUMENT` stub rather than unlinking. The stub
+reads exactly as absence to every consumer, but it keeps a maskable regular file under the
+pointer's name at every instant: the sandbox mask cannot cover a name that does not exist,
+so an unlink here would open a window between the rollback and the next launcher's own
+materialising stub in which an agent could create the pointer and select the checkout the
+gateway executes next. Both branches go through the same hardened publisher (masked
+staging, owner-only mode, single-link check). The refusal response carries `rolled_back:
+true|false`.
+
+**Platform scope.** Staging (writing the pointer) works on every platform: Linux, macOS
+and Windows. Automatic restart requires a drivable manager: an active systemd `--user`
+unit or an active macOS per-user LaunchAgent with the current restart contract. Without
+one, the cutover succeeds as `staged_only` and the operator restarts manually. A cutover
+from inside a pod is always refused (`pod` / `pod_indeterminate`). On macOS, the restart
+and the automatic cutover submit `launchctl stop <label>`. Disk and loaded launchd
+definitions must both report `KeepAlive=true` and
+`ExitTimeOut=TOTAL_SHUTDOWN_BUDGET_SECS` (20s). The gateway's cooperative cap is
+`GRACEFUL_SHUTDOWN_SECS` (10s), leaving the remaining budget for cleanup and exit before
+launchd escalates to SIGKILL. An agent with a legacy contract falls back to a staged-only
+cutover and names `kirocrew service install` as the repair.
+
 **Dev Fleet on the routes** (owner ruling D9 = A, row F8b-2). Its page calls Make live,
 its staged cancel and Switch back on `POST /api/gateway/live-target/cutover` and
 Restart on `POST /api/restart`, with the owner's session; for the restart, which names
 no start identity, it reads the backend's `start_id` first. The restart never lands on a
 removal or a cutover, and none starts during it ("A restart never overlaps a cutover or a
 removal" above): `POST /api/restart` answers `409 removal_in_progress` or `409
-cutover_in_progress`, and the page shows its own sentence for the removal
-(`pages.devFleetPage.restart_waits_for_removal`). Its backend reads the
-pointer and takes, renews and releases removal leases on the pointer and lease routes
-with its app token (`pointer_broker.POINTER_ROUTE`, `LEASE_ROUTE`). Its `app.json`
-declares the four exact entries; a built-in approves what it ships, and the app
-repository declares the same. Its own in-gateway `make-live`, `restart-gateway`,
-`live-target` and `live-target/removal-lease` routes are gone, and so are its four
-alias modules of the core ones. Neither the wheel copy nor the commit its adoption pin
-names declares the retired `make-live` and `restart-gateway` entries. Two transitional
-pieces stay because the copy itself still needs them, and go with it: its `live` facade
-(over core's `gateway_cutover/leases.py` and its own `live_checkout.py`), and the test
-floor's `_cutover_spawns_through_dev_fleet_seam` (its tests stub every spawn through
-`runtime._run_cmd`). The copy does not install core's pointer-provider hook
-(`gateway_cutover.cutover.install_pointer_provider`): its sandboxed backend installs its
-own provider in `live.py`, whose pointer reads reach the route through the broker. `test/test_dev_fleet_core_routes.py` pins it: the client's paths are
-the routes', the manifest declares each by its exact entry, a registered copy's token
-reads the pointer and takes and releases a lease and holds no other `/api/gateway/`
-path, the same token is refused the cutover and the restart with a denial row each, and
-the owner restarts with no app installed.
+cutover_in_progress`, and the page shows its own sentence for the removal. Its backend
+reads the pointer and takes, renews and releases removal leases on the pointer and lease
+routes with its app token. Its `app.json` declares the four exact entries, and its pin
+row's frozen `deletedCopy` carries them in `permissions` (§ 33). Neither the commit its
+adoption pin names nor that frozen copy declares the retired `make-live` and
+`restart-gateway` entries. It ships no wheel copy, so no core module and no test floor
+names it: its sandboxed backend installs its own pointer provider, whose reads reach the
+route through its broker, and never core's pointer-provider hook
+(`gateway_cutover.cutover.install_pointer_provider`). The app's repository pins its
+client of the routes.
 
 **Unreachable from an agent.** A sandboxed agent holds no owner session (the dashboard
 token files are hidden from it), an internal-secret or agent-socket caller is no host
@@ -16894,8 +17206,7 @@ begin while a removal holds the checkout, and no removal may begin while it runs
 meet in the gateway's memory: `leases._POD_STARTS`, which `cutover.acquire_removal_lease`
 reads, beside `_REMOVAL_LEASES`. `apps/checkout_start_sdk.held_checkout_start(path)` is the
 core spelling of the hold, reading both registries through `leases` at call time (it sits
-outside the `gateway_cutover` package, whose `leases` module Dev Fleet's wheel copy mirrors
-as an owner of its `live` facade): it yields `False` and records nothing while `_lease_names(path)`
+outside the `gateway_cutover` package): it yields `False` and records nothing while `_lease_names(path)`
 (a lease live or inside its grace barrier) holds, and otherwise records the start under
 `_worktree_key(path)` until the block exits, however it exits, with the check and the
 record one synchronous step and no await between them, on the loop that serves the lease
@@ -16914,9 +17225,7 @@ side, a removal here, and only while the block runs, so the entry that already l
 delay a cutover gains no new reach. It has no backend SDK name: the registry is the
 gateway's memory, and a spawned backend's own starts and removals already exclude each other
 under its own lock. There is no in-process pointer read either: the pointer route answers an
-app token, and an in-process start needs only the reservation. Dev Fleet's wheel copy
-reaches it through its own `live.pod_start_reservation`, which asks
-`ctx.checkout_start_reservation` in the gateway and records nothing in the backend. Pinned by
+app token, and an in-process start needs only the reservation. Pinned by
 `test/test_app_checkout_start_reservation.py`; `scripts/adoption_pin.py` counts
 `ctx.checkout_start_reservation` at level 57 (`_CONTEXT_SEAMS`).
 
@@ -16946,15 +17255,14 @@ server-side and a teammate keeps it; and the pin tool counts the entries at leve
 `test/test_gateway_cutover_target.py` pins the target check against stubbed and real
 repositories, another clone's worktree and a packaged gateway's included, `test/test_gateway_cutover_host_tools.py`
 the spawn path, and `test/test_gateway_cutover_engine.py` the entry point's own refusals
-and that it takes no caller's check. Dev Fleet's cutover tests run `make_live` itself, with
-the target check answered from the fleet's discovery stubs
-(`dev_fleet_app_helpers._cutover_targets_the_fleet`).
+and that it takes no caller's check. The cutover tests (`test/test_dev_fleet_app_make_live*.py`)
+run `make_live` itself, with the target check answered from the worktree each test stubs
+(`dev_fleet_cutover_helpers._cutover_targets_the_stubbed_worktree`).
 
 Writers: `gateway_cutover/`, `gateway_service_facts.py`, `service/gateway_backends.py`, `dashboard/handlers/gateway_cutover.py`,
 `dashboard/route_access.py`, `shared_crew/teammate_access.py`,
 `apps/core_route_grants.py`, `scripts/adoption_pin.py`, `apps/app_sdk_level.py`,
-`apps/checkout_start_sdk.py` and `apps/context.py` (`ctx.checkout_start_reservation`),
-`apps/builtins/dev_fleet/` (the copy's client of the routes).
+`apps/checkout_start_sdk.py` and `apps/context.py` (`ctx.checkout_start_reservation`).
 
 ## 53. An app runs the Dynamic Workflows it ships, as itself (seam level 35)
 

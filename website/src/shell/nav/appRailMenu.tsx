@@ -215,8 +215,9 @@ export function AppRailMenu({ row, dragActive, status, onNavigate, children }: {
     : i18nT('components.appstore.installedAppCard.update_to', { version: status.newVersion })
   const ackFailureMessage = ackFailed ? i18nT('app.app_rail_mark_read_failed') : null
   // The row's attention triangle names this failure only in a tooltip, which
-  // touch cannot open. The menu states it in full, in the Dev Fleet page's own
-  // words for the same status, and offers the hand-off.
+  // touch cannot open. The menu states it in full, in the backend-unavailable
+  // banner's words for the same status (`restartExhaustedNotice`), and offers
+  // the hand-off.
   const backendFailureMessage = status?.attention === 'backend'
     ? restartExhaustedNotice(row.label, { restart_exhausted: status.restartExhausted })?.message ?? null
     : null

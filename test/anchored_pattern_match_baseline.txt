@@ -13,7 +13,6 @@
  1 appearance_packs/transfer.py
  4 apps/builtins/auto_improvement/backend/clone_setup.py
  1 apps/builtins/auto_improvement/profiles/github_repo/pr_recipe.py
- 2 apps/builtins/dev_fleet/fleet_state.py
  1 apps/manager_builtins.py
  2 apps/manifest.py
  1 apps/official_catalog.py

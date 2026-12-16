@@ -237,7 +237,7 @@ function SlotPopover({ slotKey, slots, filled, anchorRect, onSelectFile, onUseSa
   // Deliberately NOT used by the outside-mousedown dismissal: on a pointer
   // dismissal the browser routes focus per the click target, and yanking it to
   // the opener would steal focus from whatever the user just clicked. Same rule
-  // as MenuBtn/#2533.
+  // as #2533.
   //
   // Row handlers keep their existing `action(); close` ordering — the restore is
   // only added at close time. That stays correct for Select File, whose action
@@ -251,7 +251,7 @@ function SlotPopover({ slotKey, slots, filled, anchorRect, onSelectFile, onUseSa
   // Escape is REQUIRED here, not a nicety: the shared contract contains Tab
   // inside the menu (#2533), so without an explicit dismissal a keyboard user
   // who opened this popover would be TRAPPED cycling its rows. Escape plus
-  // focus-restore-to-opener mirrors MenuBtn's posture (DevFleetPageMenus.tsx), and the
+  // focus-restore-to-opener is the menu contract's posture, and the
   // restore matters because the row that holds focus is about to unmount. It
   // answers through the page-wide Escape stack (#25202), so one press closes
   // this popover and nothing under it.

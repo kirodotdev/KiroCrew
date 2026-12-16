@@ -127,8 +127,6 @@ describe('de register (style/de.md §4)', () => {
     'settings.',
     'sharedCrew.',
   ]
-  // The Dev Fleet page belongs to a built-in app; its strings leave core with the app.
-  const BUILT_IN_APP_PAGE = 'pages.devFleetPage.'
   // A possessive at a sentence start ("Ihre Rolle") or just inside a bracket or
   // quote ("(Ihr AWS)") is the formal "your" here.
   // A sentence-start "Sie" is left alone: it is just as often "it" or "they".
@@ -136,7 +134,7 @@ describe('de register (style/de.md §4)', () => {
 
   it('addresses the reader as du throughout the converted blocks', () => {
     const bad = Object.entries(de)
-      .filter(([key]) => DU_BLOCKS.some(block => key.startsWith(block)) && !key.startsWith(BUILT_IN_APP_PAGE))
+      .filter(([key]) => DU_BLOCKS.some(block => key.startsWith(block)))
       .filter(([, value]) => FORMAL_ADDRESS.test(value) || FORMAL_POSSESSIVE_AT_START.test(value))
       .map(([key, value]) => `${key}: ${JSON.stringify(value.slice(0, 60))}`)
     expect(bad, report(bad)).toEqual([])

@@ -22,18 +22,13 @@ token: every process tree and kernel response is synthetic.
 
 from __future__ import annotations
 
-import json
 import os
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
-from dev_fleet_host_fixtures import gateway_ctx_fixture  # noqa: F401 - fixture
-from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 
 from kiro_crew import member_memory_auth as auth
 from kiro_crew import platform_compat as pc
-from kiro_crew.apps.builtins.dev_fleet import worktree_ops
 
 
 # Step 1 -- the differentiator, at the gate that actually refused.
@@ -78,80 +73,6 @@ def test_a_sandboxed_member_child_is_refused_as_the_local_owner(linux_owner_gate
     for a foreign-namespace process is unchanged.
     """
     assert auth.local_owner_bootstrap_allowed(linux_owner_gate.request_for(300)) is False
-
-
-# Step 2 -- the fix as it stands: no pod start mints, in any process. The child boots
-# --no-token, the handle carries no credential, and the owner's sign-in is
-# ``ctx.pods.mint_token``'s (``_pod_token``), minted in the gateway for the owner's own
-# dashboard request.
-@pytest.fixture
-def pod_up_stubs(monkeypatch):
-    from kiro_crew.apps import pods_sdk
-    from kiro_crew.pod import runtime as rt
-
-    def _no_mint(*_a, **_k):
-        pytest.fail("a pod start must never mint a pod token")
-
-    monkeypatch.setattr(rt, "mint_token", _no_mint)
-    monkeypatch.setattr(pods_sdk.AppPodsSDK, "mint_token", _no_mint)
-    monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
-    monkeypatch.setattr(worktree_ops.runtime, "_warm_build_path", AsyncMock(return_value=None))
-    monkeypatch.setattr(worktree_ops.runtime, "_find_cli", lambda: ["kirocrew"])
-    monkeypatch.setattr(worktree_ops.runtime, "_POD_AVAILABLE", False)
-    monkeypatch.setattr(worktree_ops, "_pod_env", lambda: {})
-    monkeypatch.setattr(worktree_ops.repository, "_repo", lambda: "/repo")
-    monkeypatch.setattr(
-        worktree_ops.repository,
-        "_find_worktree",
-        AsyncMock(return_value=({"path": "/repo/kc-wt-x"}, None)),
-    )
-    return os.path.realpath("/repo/kc-wt-x")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("bound", [True, False], ids=["gateway", "backend"])
-async def test_pod_up_boots_no_token_and_hands_on_none(
-    monkeypatch, pod_up_stubs, gateway_ctx, bound
-):
-    """The member-session path the bug broke: the start mints in no process.
-
-    The child is booted --no-token, so it never dials the pod's token route, and a
-    token an older CLI still printed is handed to nobody. In the gateway (an agent's
-    start) and in the backend (the page's), the pod runtime's mint and the pods seam's
-    are never reached."""
-    from kiro_crew.apps.builtins.dev_fleet import _host
-
-    if not bound:
-        monkeypatch.setattr(_host, "_ctx", None)
-    checkout = pod_up_stubs
-    booted = {"name": "kc-wt-x", "status": "up", "port": 7100, "checkout": checkout}
-    run_cmd = AsyncMock(return_value=(0, json.dumps({**booted, "token": "tok-cli"}), ""))
-    monkeypatch.setattr(worktree_ops.runtime, "_run_cmd", run_cmd)
-
-    result = await worktree_ops._pod_up_locked("kc-wt-x")
-
-    assert result == {**booted, "ok": True}
-    assert run_cmd.await_args.args[0][-3:] == ["--checkout", checkout, "--no-token"]
-
-
-@pytest.mark.asyncio
-async def test_pod_token_in_the_backend_refuses_without_minting(monkeypatch, pod_up_stubs):
-    """The backend binds no context, so it has no ``ctx.pods`` to mint through: a
-    sign-in asked of it is refused by name, before any guard or mint runs."""
-    from kiro_crew.apps.builtins.dev_fleet import _host, pods_seam
-
-    monkeypatch.setattr(_host, "_ctx", None)
-    guard = AsyncMock(return_value=None)
-    monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", guard)
-
-    result = await worktree_ops._pod_token("kc-wt-x", {"app": ""})
-
-    assert result == {
-        "ok": False,
-        "refused": pods_seam.UNAVAILABLE,
-        "error": pods_seam.SIGN_IN_UNAVAILABLE,
-    }
-    guard.assert_not_awaited()
 
 
 # The `pod up --no-token` CLI switch the gateway relies on.

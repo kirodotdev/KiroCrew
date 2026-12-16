@@ -91,6 +91,129 @@ dist is missing — pointing you at the slow build — while `pod up <wt> --prov
 (or `pod provision <wt>`) runs the full chain: venv + `npm run build` in
 `website/` staged into the served `static/dist`.
 
+### Dependency install
+
+`provision.ensure_venv` and `provision.build_dist` install the dependencies each
+step needs before using them, so provisioning a **fresh** worktree (no
+`.venv`, no gitignored `website/node_modules`) does not fail on missing tools:
+
+- **venv (`ensure_venv`)** — builds with `python -m venv` + pip by default.
+  When `KIROCREW_PROVISION_USE_UV` is truthy (opt-in; the default flip is
+  Phase 2 of [the shared-dependency-cache RFC](../../../docs/request-for-change/rfc-shared-dependency-cache.md))
+  and `_find_uv` locates `uv` (`kiro_crew.env.resolve_uv`: `uv.find_uv_bin()` from
+  the declared `uv` wheel first, then `PATH` — the one ladder the backend SDK's
+  `uv_executable` answers), it runs
+  `uv venv --seed --allow-existing --link-mode clone --python <py3.12> .venv` then
+  `uv pip install --link-mode clone --python .venv/bin/python --project <checkout>
+  --editable <checkout> --group dev`. `--seed` keeps `pip` in the venv (uv omits it
+  by default) so `make backend` and ad-hoc `.venv/bin/pip` keep working on a
+  pod-provisioned worktree. The explicit clone link-mode makes every worktree venv
+  share one global wheel cache (`uv cache dir`) by copy-on-write reflink on XFS
+  with reflink, btrfs, APFS or ReFS; on a filesystem without reflink uv falls back
+  to a plain copy, so the disk saving is lost but the speed is kept. A write to a
+  cloned file copies its block, so an edit in one venv never reaches the cache or
+  a sibling venv (hardlink mode, which shares the inode, is refused for exactly
+  that reason). `--project` pins `--group` to the worktree's `pyproject.toml`
+  whatever the caller's cwd. If uv cannot be located or its install exits
+  nonzero, the pip path runs over the existing `.venv` as-is — nothing is
+  deleted, so two provisioners racing on one checkout cannot remove each other's
+  finished venv, and `python -m venv` takes over a half-built directory exactly
+  as it does after an interrupted pip run. The pip path, after `python -m venv`,
+  upgrades pip, then runs `pip install --editable <checkout> --group dev` so the
+  PEP 735 `dev` dependency-group (pytest, flake8, isort, mypy, …) is present and
+  the build gate can run inside the pod venv. `pip --group` needs pip ≥ 25.1; if
+  the command exits nonzero (older pip) it falls back to a runtime-only
+  `pip install --editable <checkout>` and warns that dev tools were skipped —
+  provisioning never hard-fails just because the dev extras could not be
+  installed.
+- **dist (`build_dist`)** — before `npm run build`, calls
+  `ensure_node_modules(website)`: if `website/node_modules/.bin/tsc` is missing
+  or its provenance stamp no longer matches `website/package-lock.json`, it runs
+  `npm ci` (falling back to a NON-MUTATING `npm install --no-package-lock` on
+  lockfile drift — the flag keeps the fallback from rewriting the tracked
+  `website/package-lock.json`, so provisioning never dirties the worktree),
+  otherwise it skips (fast idempotent path). Without this, a fresh worktree's
+  `npm run build` dies with `tsc: command not found`.
+
+### Build-state provenance
+
+`has_venv` / `has_dist` (and the internal `_has_node_modules` guard) mean
+**present AND built from the artifact's current build input**, not merely
+present. Each is keyed on the **build input**, not on HEAD, so a commit that
+changes no input leaves the artifact current and does not force a needless
+rebuild:
+
+| artifact | build input | where the built-from id is recorded |
+|---|---|---|
+| `venv` | `pyproject.toml` + `setup.cfg` oids (deps are dynamic: `pyproject.toml` sets `dynamic = ["dependencies", "optional-dependencies"]` and the real `install_requires`/extras live in `setup.cfg`) | the manifest below |
+| `node_modules` | `website/package-lock.json` + `website/package.json` blob oids (`npm ci` installs exactly the lockfile, and refuses one that disagrees with `package.json`) | the manifest below |
+| `dist` | `HEAD:website` tree oid | the `build-id.json` the dist already carries (see below) |
+
+**The dist reuses the frontend's own fingerprint — it does NOT get a manifest
+key.** `website/vite.config.ts`'s `buildIdPlugin` writes the `HEAD:website` tree
+id as `websiteTree` into the dist's `build-id.json` on every `vite build`, and
+`frontend._write_build_source_fingerprint` writes the same id beside a synced
+dist. `has_dist` reads that record through
+`dashboard.stale_bundle_guard.read_dist_tree`, the one reader of the dist's build
+stamps (`build-id.json`, then `kirocrew-build-source.txt`), passing the
+worktree's own dist directory, and compares it to the checkout's current
+`HEAD:website`. A second manifest record would drift: a dist staged by a
+`vite build` outside provisioning never touches the manifest, so a
+manifest-stamped dist would read stale after every such build.
+
+For the venv and `node_modules`, each build step captures its input oid BEFORE
+building and, on success, stamps it into a per-checkout manifest; the presence
+check compares that stamp to the input's current oid. Capturing before the build
+means a revision that advances during the build leaves the artifact correctly
+stale rather than certified against the post-build HEAD.
+
+- **matches the input oid** → provisioned (the common fast path);
+- **absent or mismatched** → not provisioned, so the next provision rebuilds once
+  and re-records. A worktree with no stamp reads not-provisioned for its venv and
+  `node_modules` until its next provision. Any operation that rewrites a build
+  input (a rebase or sync pulling a `package-lock.json` bump) changes that
+  input's oid, and the probe reports the artifact stale instead of booting a pod
+  on it;
+- **input unresolvable** (not a git checkout — a tarball install, a test fixture
+  — or no trusted `git`) → the probe defers to presence-only, so a tree with no
+  resolvable revision keeps reporting what it actually has;
+- **a venv provision does not own** → presence-only, through
+  `has_venv(path, require_stamp=False)` (the backend SDK's `checkout_has_venv`
+  takes the same flag): a primary checkout's venv is rebuilt by `pip install -e .`
+  or a dependency-only sync, which never write the stamp, and pods never run
+  there. Every other worktree keeps the stamp requirement.
+
+**Provision's own dist check is stricter than `has_dist`.** `has_dist` keeps a
+dist it cannot verify (presence-only) so a listing never hides one, but
+`build_dist` decides whether to skip the build with
+`_dist_serves_current_source`, which also rebuilds when the dist cannot carry the
+source a pod would run: `website/` has uncommitted or untracked changes
+(`git status --porcelain --untracked-files=normal -- website`, so a repo's
+`status.showUntrackedFiles` cannot hide a new file, and a checkout that names a
+`filter.<name>.clean` driver reads dirty without running it, per
+`update_governance.repo_exec_driver_reason`; the stamp names `HEAD:website`, not the
+working tree), or the dist's `build-id.json` carries an empty `websiteTree`,
+which `vite.config.ts` writes when it built from a dirty tree. Otherwise a
+dist built mid-edit would be kept by every later provision after the edits are
+committed, and the pod would serve the old bundle. With no resolvable `HEAD:website`
+it keeps the dist, as `has_dist` does.
+
+The venv/`node_modules` manifest lives INSIDE the git directory (`git rev-parse
+--git-path kirocrew-provision.json`, a per-worktree private path), not in the
+working tree, so it is invisible to `git status` and every dirty-tree check with
+no ignore rule, and a provision never dirties a worktree. A stamp or clear
+rewrites the manifest from a strict read: only a missing manifest reads as empty,
+so a manifest that exists but cannot be read is left as it is rather than
+replaced by one that has lost the other artifacts' stamps. `git` is resolved to a
+trusted absolute executable (`platform_compat.trusted_git_bin`, run under
+`hardened_git_env`), never the service PATH, which leads with agent-writable
+directories; an untrusted or absent `git` makes the input unresolvable
+(presence-only), it is never spawned.
+
+Staleness is observable from the tree alone (recorded id vs input oid), with no
+revision range the caller must hold, so a later probe can re-inspect an artifact
+an earlier run left stale.
+
 ## Seed the isolated home
 
 ```bash
@@ -247,7 +370,7 @@ response text and transport failures never include the authenticated URL.
   stop itself fails the message says so rather than claiming the pod was handled.
 
 Inside this package the control plane is `kiro_crew.pod.runtime`, the one namespace
-the verbs, Dev Fleet and the tests use. It holds the core — names, the per-pod env
+the verbs and the tests use. It holds the core — names, the per-pod env
 file, worktree resolution, the `systemd --user` adapter and platform dispatch, the
 lifecycle locks, seed sanitization and the pod environment — and re-exports six
 owners that build on it: `runtime_ports`, `runtime_attestation`, `runtime_client`,
@@ -255,8 +378,117 @@ owners that build on it: `runtime_ports`, `runtime_attestation`, `runtime_client
 constant as `kiro_crew.pod.runtime.<name>` reaches the module that reads it; a
 module the runtime imports is patched by attribute (`runtime.time.sleep`), and
 rebinding it there is refused. What each owner
-holds is mapped in the Dev Fleet spec's
-[Pod runtime ownership](../../../docs/system-specs/modules/dev-fleet.md#pod-runtime-ownership).
+holds is mapped in [Runtime ownership](#runtime-ownership).
+
+## Runtime ownership
+
+The pod CLI and the pod test suite reach the pod runtime as one namespace,
+`kiro_crew.pod.runtime`. An app reaches pods through the CLI and the App Kit
+context's `ctx.pods`. The runtime module holds the core: pod names and the
+pod exception types, the per-pod env file, git worktree resolution, a pod's
+identity paths, the `systemd --user` adapter with the launchd / Task Scheduler
+dispatch (`require_backend`, `is_active`, `main_pid`, `unit_state`,
+`active_names`, `recent_journal`), the lifecycle locks (`pod_name_mutex`,
+`pod_plane_mutex`), seed sanitization, `build_pod_env` and `_ensure_pod_dir`. Six
+owners build on that core. The core imports them at the end of its own body, once
+its own names are bound and before it installs its forwarding, so each owner's
+module-level bindings are taken when `kiro_crew.pod.runtime` is imported, and
+never later inside a test's patch of the module they come from:
+
+| Owner | Owns |
+|---|---|
+| `runtime_ports` | `derive_port`, the recorded-claim scan and `allocate_port` |
+| `runtime_attestation` | `port_owner`: the gateway PID record against the service manager's `MainPID`, with listener corroboration (`OWNER_FOREIGN` only when listeners exist and none is the pod's) |
+| `runtime_client` | `health`, `published_credential`, `mint_token` and `pod_api`, each gated on that verdict. `mint_token` and `pod_api` take an optional `deadline=`, a `time.monotonic()` instant every exchange of the call ends by, `pod_api`'s own mint included: it rides `loopback_http`'s deadline socket, whose every connect, send and receive waits at most the time left, so a pod that sends a byte inside each per-wait timeout still ends the call by then, which raises `PodError`. An error answer is closed with the call, its socket with it, so no exchange outlives the call. Only `ctx.pods` passes one ([app-kit-platform](../../../docs/system-specs/modules/app-kit-platform.md) section 40); the CLI passes none, and each wait keeps only its own timeout |
+| `runtime_home` | fixture seeding, the OS home and runtime auth store, `cleanup_home`, `orphan_homes` |
+| `runtime_lifecycle` | `start_pod`, `stop_pod` (drain, reclaim, verify), `halt_pod` (stop only, HOME kept) and `install_backend` |
+| `runtime_boot` | `boot`, `pod exec` and the terminal-refusal record |
+
+`runtime.<name>` keeps resolving for every name the owners took over (the table
+`runtime._EXPORTS_BY_OWNER`): a read is answered by the owner, and a write or
+delete — a test's monkeypatch — is forwarded to it. The owner is looked up by its
+dotted name through `importlib.import_module` on each access, which answers from
+`sys.modules` and waits on the import lock for an owner another thread is still
+importing. So `monkeypatch` and `mock.patch` round-trip, nested or mixed.
+`__all__` lists every public name, so a star import carries the moved names too.
+
+`mock.patch(..., create=True)` on a forwarded name would delete the owner's binding
+when it exits, so `test/test_pod_runtime_refactor_create_guard.py` fails on such a
+patch. It reads every test file that mentions `patch` and `pod`, and resolves the
+patch callable and target from the file's syntax: import aliases, name
+assignments, `importlib.import_module` and `pytest.importorskip` of a known string,
+module-name strings, f-strings, concatenation, and the `rt` the pod CLI binds. A
+name is looked up first among the enclosing functions' parameters. A target that
+is a parameter, a call's result, a name bound only from another call or subscript,
+or text it cannot spell fails as `<dynamic>`; a def, a class or a literal is read
+as not the runtime.
+
+Owners read core names as `runtime.<name>` at call time, and another owner's names
+through that owner's module, so a patch of any of those names through `runtime`
+reaches every reader. A module the runtime imports (`time`, `launchd`, `pinned_fs`)
+is one shared object: patch its attributes, such as `runtime.time.sleep`. The names
+bound to a module once the owners have loaded (`runtime._MODULE_NAMES`) are refused
+through `runtime`, both a write of anything else and a delete, because each
+importing module holds its own binding; every other name takes any value and gives
+it back. The facade is the permanent surface every caller uses, not a migration
+step. The core stays in `runtime.py` because repository gates and other specs cite
+it there: the spawn-audit allowlist, the subprocess-encoding baseline,
+`require_systemd`, seed sanitization and `build_pod_env`. Purging
+`kiro_crew.pod.runtime` from `sys.modules` and importing it again is unsupported,
+because every owner holds the core module object.
+
+### Pod names
+
+A pod name becomes the pod's home directory, its env file and the branch
+`feat/<name>`. The verbs that create a pod's state, `pod up` and `pod provision`,
+check it with `validate_new_name`: on every host it also refuses a name whose
+lower-cased part before the first dot is a Windows device stem
+(`constants.WINDOWS_DEVICE_STEMS`: `nul`, `con`, `com1`, ...), with the same
+`invalid pod name` error, before the user-bus check or the worktree lookup. The
+verbs on an existing pod keep `validate_name`, so a pod made under such a name
+earlier can still be stopped, restarted and pruned.
+
+### Per-pod env file encoding
+
+The per-pod env file is hand-editable, so its readers accept what a Windows
+editor saves. `runtime.read_env_file` decodes it with the data home's `.env`
+decoder (`config.loader.decode_env_bytes`): a UTF-8 byte-order mark marks the
+file as UTF-8 and is dropped, so the first variable keeps its name, and a
+UTF-16 or UTF-32 file raises `PodError` telling the operator to save it as
+UTF-8. Returning `{}` there instead would launch the pod without the operator's
+variables and let `write_env_file` overwrite the file it could not read.
+`write_env_file` writes a UTF-8 mark back when the file had one, so a
+non-ASCII value keeps decoding as UTF-8 after a merge rather than falling to
+the locale decode. The mark is read off the bytes of the merge's one base read,
+never from a second open of the name.
+`read_env_file` answers `{}` for a file it cannot read, on purpose, for boot
+and display. `write_env_file` does not merge onto that answer: it reads its
+base strictly (`_read_env_bytes_for_write`). A missing file starts empty; the
+read goes through `atomic_write.retry_read_sharing_window`, which rides out a
+Windows sharing hold, and any read failure left after that raises `PodError`
+before anything is written. Merging onto `{}` would
+publish only the update and drop `CHECKOUT`, `PORT`, `SEED` and `APPROVAL`, and
+a dropped `APPROVAL` boots the pod on auto-approve. `pod up`, `pod restart` and
+the checkout pin stop with that message, and the operator runs them again.
+`_parse_env_text` also drops a leading mark, for `runtime_ports._read_peer_env`,
+which decodes the bytes itself.
+
+The base read never follows a link at the env file's name. The pods directory
+is writable from inside the agent sandbox, and the writer runs outside it (the
+pod CLI, or a gateway-side caller of `pin_checkout`), so a `<name>.env` swapped
+for a link to a credential file would otherwise be parsed through the link and
+published back as a regular file the agent can read. The open is
+`platform_compat.open_file_no_reparse` with `links_only`: `O_NOFOLLOW` on POSIX,
+the reparse point opened as itself on Windows, where a symlink or junction is
+refused and a file whose reparse tag holds its own data (a cloud-files
+placeholder) still opens. A refused link raises `PodError` saying the file is a
+link and leaves it as it is. After that open, whether it found the file or not,
+the resolved path also goes through the seed reader's `is_sensitive_path` gate,
+and one that resolves into a protected location is refused the same way.
+`read_env_file` keeps its by-name read: its callers read only the fixed keys a
+pod defines (`CHECKOUT`, `PORT`, `PORT_AUTO`, `SEED`, `APPROVAL`, `CRONS`,
+`EMBEDDINGS`, `MEMORY`, `CPU` and the `--env` allowlist) as boot settings, and
+the one value written back from them is a port number the allocator validated.
 
 ## Mechanism (Linux `systemd --user`)
 
@@ -331,6 +563,50 @@ running and left no HOME is `failed` in JSON, while the text form still prints "
 to stop" and exits 0. `--expect-missing` (with `--expect-checkout PATH` only) also
 refuses while anything, a link included, is at PATH, judged under the same lock after
 the pin compare and before anything is stopped.
+
+### Unit self-heal
+
+The unit template is written once by `pod install`, so a machine keeps whatever it
+installed. On `pod up`, the pod CLI re-renders it when the installed unit is one this
+build will not boot:
+
+1. Detects a stale unit via `unit.unit_is_current(cfg)`, which fails on any of three
+   triggers:
+   - the baked `ExecStart` binary no longer exists — `unit.unit_exec_ok(cfg)` reads the
+     unit file and checks `os.access(exe, os.X_OK)` on the baked path (typically the
+     worktree it resolved into was pruned)
+   - the unit carries a directive this build refuses (`unit._REMOVED_DIRECTIVES`:
+     `ExecStopPost=`, see the teardown paragraph above)
+   - the unit lacks a directive this build requires (`unit._REQUIRED_DIRECTIVES`:
+     `RestartPreventExitStatus=`, which makes a boot refusal terminal, `LimitCORE=`,
+     which keeps a crashed pod from waiting minutes on its core file, and
+     `TimeoutStopSec=`, which bounds a stop; see [Stop timeout](#stop-timeout))
+2. Re-renders the unit with a currently-valid binary (`unit.install_unit(cfg)`)
+3. Runs `daemon-reload`
+4. Audits the self-heal event
+5. Proceeds to start the pod normally
+
+The first trigger prevents the permanent EXEC 203 failure loop that occurs when
+worktrees are pruned after the unit was installed. The second is the upgrade path: a
+unit carrying a teardown hook races the pod's own subprocesses and wipes the HOME on
+the stop half of a `Restart=`, and would keep doing so until someone reinstalled by
+hand.
+
+### Stop timeout
+
+`systemctl --user stop` returns when the stop job ends, so every wait above it must
+outlast what systemd may take. The unit sets `TimeoutStopSec` to
+`pod.config.POD_STOP_TIMEOUT_SECS`, the live gateway unit's shutdown budget
+(`gateway_shutdown_budget.TOTAL_SHUTDOWN_BUDGET_SECS`). systemd allows that long for
+SIGTERM and again for the SIGKILL after it, so `halt_pod` and `stop_pod` wait
+`SYSTEMCTL_STOP_WAIT_SECS` (twice that, plus a margin). A caller that runs
+`kirocrew pod down` must also allow for the wait on the pod's lock while a `ctx.pods`
+read or mint holds it (`pods_sdk.HOLD_BUDGET_SECS`), the unit refresh, the cgroup
+drain and the CLI start; a shorter wait reports a pod that is still stopping as a
+failed `pod down`. Before stopping, `halt_pod` and `stop_pod` re-render and reload a
+stale installed unit even when no teardown hook is loaded, so required directives
+such as `TimeoutStopSec=` apply to the stop, and refuse to stop if that refresh
+fails.
 
 ### Port derivation and allocation
 
