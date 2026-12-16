@@ -157,6 +157,15 @@ class TestTheInstallRowTakesANewerPin:
         monkeypatch.setattr(oc, "load_official_catalog", lambda: [entry()])
         (display_row,) = oc.list_catalog_rows()
         assert display_row["version"] == "1.0.1"
+        from kiro_crew.apps import update_status
+
+        monkeypatch.setattr(oc, "cached_entries", lambda: ([entry()], 1_700_000_000.0))
+        monkeypatch.setattr(update_status, "_load_registry_file", lambda: [])
+        monkeypatch.setattr(update_status, "_effective_registries", lambda: [])
+        record = {"name": "demo-app", "version": "1.0.4"}
+        update = update_status.attach_update("demo-app", record).get("update")
+        assert update is not None
+        assert update["available"] is False
 
     def test_a_pin_that_discloses_nothing_drops_the_catalogs_disclosure(self, pins):
         pins["demo-app"] = pin(disclosure="{}")
