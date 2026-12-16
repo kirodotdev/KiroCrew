@@ -2065,6 +2065,14 @@
       "guidable": true
     },
     {
+      "id": "developer.pause-agent-work-until-your-usage-limit-resets",
+      "label": "Pause agent work until your usage limit resets",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.pause-agent-work-until-your-usage-limit-resets",
+      "hint": "When your plan's usage limit runs out and says when it resets, Kiro Crew's own sub-agents, scheduled jobs and background tasks wait for the reset instead of failing. You get one notice per limit.",
+      "guidable": true
+    },
+    {
       "id": "developer.phone-widgets",
       "label": "Phone widgets",
       "tab": "developer",

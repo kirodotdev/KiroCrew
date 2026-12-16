@@ -1391,6 +1391,13 @@ state the alert exists to prevent.
   of a run waiting for the host sign-in (`awaiting_sign_in`). `silent` suppresses
   a run's noise, and a job whose schedule just ended for every future run, or
   that runs nothing until its owner signs in again, is not run noise.
+- **A spent usage limit that names its reset holds an agent job, uncharged.**
+  With the `usage_limit_pause` preview on, `_cron_single_failure` hands such a
+  run to `usage_limit_cron_hold.hold_for_usage_limit` before any alert or
+  charge: no `record_failure`, `limit_hold_until` set to the reset (persisted,
+  cleared by a success) and honoured through `failure_backoff_until`, one tab row,
+  and one bell per window rather than per job (`error-handling.md`, "Usage limit
+  mid-turn").
 - **A recurring job that pauses itself is announced on every surface, silent
   included.** The notice has ONE owner: the store save's rising-edge detector
   (`store_sync._save`), which announces when a save writes `auto_paused` True

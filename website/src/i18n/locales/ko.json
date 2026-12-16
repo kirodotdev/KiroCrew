@@ -13082,6 +13082,8 @@
         "worker_grill_desc": "되돌리기 어려운 선택 전에 conductor가 작업자 두세 명에게 사실을 확인하게 하고 짧은 요약을 건넬 수 있습니다.",
         "usage_limit_windows": "사용 한도 기간",
         "usage_limit_windows_desc": "Kiro 사용 한도가 기간(5시간, 주간 또는 월간)을 알려 주면, 오류 카드에 어떤 한도를 다 썼고 언제 초기화되는지 표시하고, 사용량 배지와 팝업에 기간마다 막대를 표시합니다.",
+        "usage_limit_pause": "사용 한도가 재설정될 때까지 에이전트 작업 일시 중지",
+        "usage_limit_pause_desc": "요금제의 사용 한도가 소진되고 재설정 시각이 표시되면, {{productName}} 자체 하위 에이전트, 예약된 작업, 백그라운드 작업은 실패하지 않고 재설정을 기다립니다. 알림은 한도마다 한 번입니다.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "설정 > 원격 크루의 Crew 추가에 Kiro가 관리하는 원격 머신을 더합니다. 그 회사 로그인을 쓰는 동안에는 이 컴퓨터의 에이전트와 채팅할 수 없습니다.",
         "app_browser_sdk": "앱 브라우저 접근",

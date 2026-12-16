@@ -281,6 +281,15 @@ export const PREVIEW_WORKER_GRILL = `${PREVIEW_FLAG_PREFIX}worker-grill`
 export const PREVIEW_USAGE_LIMIT_WINDOWS = `${PREVIEW_FLAG_PREFIX}usage-limit-windows`
 
 /**
+ * Pause agent work until your usage limit resets: a usage limit that runs out mid-turn and names its
+ * reset holds Kiro Crew's own sub-agents, scheduled jobs and background passes until
+ * then instead of failing them (`kiro_crew/usage_limit_pause.py`). Server-only: the
+ * gateway reads `dashboard.feature_previews.usage_limit_pause` through
+ * `usage_limit_pause_on`. Default OFF, and OFF is every limit handled as before.
+ */
+export const PREVIEW_USAGE_LIMIT_PAUSE = `${PREVIEW_FLAG_PREFIX}usage-limit-pause`
+
+/**
  * Worker guidance for conductor chats (rfc-conductor-worker-profiles.md v0): named
  * text files under `~/.kiro/crew/workers/` and `<workspace>/.kiro/crew/workers/`
  * that a conductor hands one kind of worker, and `conductor.md` rules after the
@@ -381,6 +390,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_CREW_REPLY_STATUS,
   PREVIEW_USAGE_LIMIT_WINDOWS,
   PREVIEW_CREW_API_DATA,
+  PREVIEW_USAGE_LIMIT_PAUSE,
 ]
 
 /**

@@ -162,6 +162,7 @@ async def _run_inner_impl(
         EVENT_SUBAGENT_LIST,
     )
     from kiro_crew.recovery.ladder import InfraError
+    from kiro_crew.subagent_manager.usage_limit_park import resend_after_usage_limit as _park
     from kiro_crew.taskq.dependency import classify_exception
 
     # The per-scope dependency coordinator (None without a durable queue):
@@ -1050,7 +1051,8 @@ async def _run_inner_impl(
                 usage.settle()
                 await _send_text(_text.release_at_boundary())
                 if not acp_error_is_transient(exc):
-                    raise
+                    msg = await _park(self, info, exc, client, result_text or turns, full_message)
+                    continue
                 # Post-activity: continue instead of re-running. "Activity"
                 # is ANY text chunk, approved tool turn, or auto-allowed
                 # tool call — a mutating tool may have executed before the

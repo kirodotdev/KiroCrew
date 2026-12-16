@@ -11474,6 +11474,8 @@
         "worker_grill_desc": "Before a hard-to-undo choice, a conductor can have two or three workers check the facts and hand you a short brief.",
         "usage_limit_windows": "Usage limit windows",
         "usage_limit_windows_desc": "When a Kiro usage limit names its window (5-hour, weekly or monthly), the error card says which one ran out and when it resets, and the usage pill and its popup show a bar for each window.",
+        "usage_limit_pause": "Pause agent work until your usage limit resets",
+        "usage_limit_pause_desc": "When your plan's usage limit runs out and says when it resets, {{productName}}'s own sub-agents, scheduled jobs and background tasks wait for the reset instead of failing. You get one notice per limit.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. While you use their company sign-in, you can't chat with the agent on this computer.",
         "app_browser_sdk": "App browser access",
