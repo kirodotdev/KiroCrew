@@ -53,6 +53,7 @@ async def _pumped(frames: list[dict[str, Any]], writer: _Writer) -> http_front._
     reader.feed_data(b"".join(json.dumps(f).encode() + b"\n" for f in frames))
     reader.feed_eof()
     await session._pump(reader)
+    await asyncio.sleep(0)  # the close answers what is left one loop turn later
     return session
 
 
@@ -66,8 +67,8 @@ async def test_front_an_evicted_server_request_is_answered_with_an_error() -> No
     session = await _pumped([_ELICIT] + [_note(i) for i in range(_CAP)], writer)
     assert _errors(writer.frames) == ["srv-1"]
     assert writer.frames[0]["error"]["code"] == -32603
-    queued = [session.events.get_nowait() for _ in range(session.events.qsize())]
-    assert len(queued) == _CAP and all("id" not in m for m in queued)
+    # The pump's end closed the session, whose close drops the notifications unanswered.
+    assert session.closed and session.events.empty()
 
 
 @pytest.mark.asyncio
@@ -82,16 +83,19 @@ async def test_front_evicted_notifications_and_orphan_responses_get_nothing() ->
 async def test_front_a_queue_full_of_requests_refuses_each_one_it_drops_in_order() -> None:
     writer = _Writer()
     requests = [dict(_ELICIT, id=f"srv-{i}") for i in range(_CAP + 3)]
-    session = await _pumped(requests, writer)
-    assert _errors(writer.frames) == ["srv-0", "srv-1", "srv-2"]
-    assert session.events.get_nowait()["id"] == "srv-3"
+    await _pumped(requests, writer)
+    # Evicted first, oldest first; the rest when the pump's end closes the session.
+    assert _errors(writer.frames) == [r["id"] for r in requests]
+    why = [f["error"]["message"] for f in writer.frames]
+    assert why[:3] == ["not delivered: the client's event queue was full"] * 3
+    assert set(why[3:]) == {"not delivered: the MCP session closed"}
 
 
 @pytest.mark.asyncio
 async def test_front_a_failed_refusal_write_does_not_stop_the_pump() -> None:
     writer = _Writer(fail=True)
     session = await _pumped([_ELICIT] + [_note(i) for i in range(_CAP + 1)], writer)
-    assert session.events.qsize() == _CAP and session.closed
+    assert session.closed and session.events.empty()
 
 
 class _RunningVirtual:
@@ -155,3 +159,40 @@ async def test_per_chat_a_refusal_with_the_copy_gone_raises_nothing(
 
 async def _raising_send(msg: dict[str, Any]) -> None:
     raise ConnectionError("the MCP session is closed")
+
+
+# -- a close with server requests still queued -------------------------------
+_REPLY = {"jsonrpc": "2.0", "id": "late-1", "result": {}}
+
+
+@pytest.mark.asyncio
+async def test_front_close_answers_each_queued_server_request_over_the_socket() -> None:
+    """The refusal is written before the writer closes, and reaches the daemon end."""
+    import socket
+
+    mine, theirs = socket.socketpair()
+    daemon_reader, daemon_writer = await asyncio.open_connection(sock=theirs)
+    _, writer = await asyncio.open_connection(sock=mine)
+    session = http_front._VirtualSession(SimpleNamespace(sessions={}), "srv")  # type: ignore[arg-type]
+    session.writer = writer
+    for frame in (_ELICIT, _note(0), _REPLY, dict(_ELICIT, id=0)):
+        session.events.put_nowait(frame)
+    session.close()
+    got = [json.loads(line) async for line in daemon_reader]
+    daemon_writer.close()
+    assert _errors(got) == ["srv-1", 0]
+    assert {f["error"]["code"] for f in got} == {-32603}
+    assert session.events.empty()
+
+
+@pytest.mark.asyncio
+async def test_front_close_answers_nothing_the_client_already_read() -> None:
+    writer = _Writer()
+    session = http_front._VirtualSession(SimpleNamespace(sessions={}), "srv")  # type: ignore[arg-type]
+    session.writer = writer  # type: ignore[assignment]
+    session.events.put_nowait(_ELICIT)
+    session.events.put_nowait(dict(_ELICIT, id="srv-2"))
+    session.events.get_nowait()  # a GET stream took srv-1: the client answers it
+    session.close()
+    await asyncio.sleep(0)
+    assert _errors(writer.frames) == ["srv-2"]

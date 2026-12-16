@@ -891,14 +891,18 @@ class _VirtualSession:
         never reached the client, so no answer would come: it gets a JSON-RPC error.
         Only :meth:`_pump` puts on the queue, so the room it freed stays free meanwhile.
         """
-        if "method" not in evicted or "id" not in evicted:
-            return
-        logger.warning(
-            "http_front: %r sent %r to a full queue; refused", self.server, evicted["method"]
-        )
-        error = {"code": -32603, "message": "not delivered: the client's event queue was full"}
-        with contextlib.suppress(ConnectionError, OSError):
-            await self._write({"jsonrpc": "2.0", "id": evicted["id"], "error": error})
+        refusal = self._refusal(evicted, "the client's event queue was full")
+        if refusal is not None:
+            with contextlib.suppress(ConnectionError, OSError):
+                await self._write(refusal)
+
+    def _refusal(self, frame: dict[str, Any], why: str) -> Optional[dict[str, Any]]:
+        """The JSON-RPC error for a server request dropped unread, ``None`` for any other frame."""
+        if "method" not in frame or "id" not in frame:
+            return None
+        logger.warning("http_front: %r sent %r; %s; refused", self.server, frame["method"], why)
+        error = {"code": -32603, "message": f"not delivered: {why}"}
+        return {"jsonrpc": "2.0", "id": frame["id"], "error": error}
 
     async def request(self, msg: dict[str, Any]) -> dict[str, Any]:
         key = _id_key(msg.get("id"))
@@ -924,8 +928,11 @@ class _VirtualSession:
         self.closed = True
         self.ended.set()
         if self.writer is not None:
-            with contextlib.suppress(Exception):
-                self.writer.close()
+            writer = self.writer
+            try:
+                asyncio.get_running_loop().call_soon(self._end_writer, writer)
+            except RuntimeError:
+                self._end_writer(writer)
         for task in self.tasks:
             if task is not asyncio.current_task():
                 task.cancel()
@@ -933,6 +940,21 @@ class _VirtualSession:
             if not waiter.done():
                 waiter.set_exception(ConnectionError("the MCP session closed"))
         self.grant.sessions.pop(self.session_id, None)
+
+    def _end_writer(self, writer: asyncio.StreamWriter) -> None:
+        """Answer each server request still queued, then close *writer*, which flushes it.
+
+        Run one loop turn after :meth:`close`: a GET stream woken in the same tick
+        takes its event first (:func:`_next_event`), and no stream reads the rest.
+        """
+        while not self.events.empty():
+            refusal = self._refusal(self.events.get_nowait(), "the MCP session closed")
+            if refusal is not None:
+                line = json.dumps(refusal, separators=(",", ":")).encode("utf-8") + b"\n"
+                with contextlib.suppress(Exception):
+                    writer.write(line)
+        with contextlib.suppress(Exception):
+            writer.close()
 
 
 def _per_chat_session(grant: _Grant, server: str, session_id: Optional[str] = None) -> Any:
