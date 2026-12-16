@@ -39,7 +39,8 @@ async def person_background_for_turn(
     agent: str | None,
     memory_store: str,
     spawn_backend: str | None,
-    open_person: Callable[[str, StartPriority, str | None], Awaitable[Any]],
+    config: Any,
+    open_person: Callable[[str, StartPriority, str | None, Any], Awaitable[Any]],
 ) -> Any:
     """The owner's person session for a background-agent turn, or None.
 
@@ -65,7 +66,7 @@ async def person_background_for_turn(
     )
     if verdict is not True:
         return None
-    return await open_person(owner_session_key, StartPriority.BACKGROUND, spawn_backend)
+    return await open_person(owner_session_key, StartPriority.BACKGROUND, spawn_backend, config)
 
 
 async def _apply_background_effort(handle: Any, sessions: Any, agent: str) -> None:
@@ -115,44 +116,48 @@ async def person_background_turn(
         turn_elapsed_ms = int((time.monotonic() - turn_started) * 1000)
         # As main's ``background_turn``: a cut turn is billed only as it ends, and a
         # cancel during that close is raised once the turn is destroyed and accounted.
+        # The bill is recorded before the destroy, which a cancel can cut; the destroy
+        # (the lease's release) runs on every exit, as main's release does.
         close_cancelled: asyncio.CancelledError | None = None
         try:
-            await _close_cut_turn(client, task)
-        except asyncio.CancelledError as exc:
-            close_cancelled = exc
-        usage = provider_last_turn_usage(client, since=stats_before)
-        if block_completed and usage_has_billing(usage):
-            record_interaction_event(client, usage_key, "background")
-        try:
-            await person.destroy()
-        except Exception:
-            logger.debug("person background teardown failed task=%s", task, exc_info=True)
-        try:
-            from kiro_crew.dashboard.handlers.usage import persist_token_record_async
+            try:
+                await _close_cut_turn(client, task)
+            except asyncio.CancelledError as exc:
+                close_cancelled = exc
+            usage = provider_last_turn_usage(client, since=stats_before)
+            if block_completed and usage_has_billing(usage):
+                record_interaction_event(client, usage_key, "background")
+            try:
+                from kiro_crew.dashboard.handlers.usage import persist_token_record_async
 
-            if usage_has_billing(usage):
-                record_crew_log(
-                    crew_log_owner,
-                    crew_log_kind,
-                    usage,
-                    model=str(getattr(client, "served_model", "") or "").strip(),
-                    provider=_provider_label(client),
-                    elapsed_ms=turn_elapsed_ms,
-                    sessions=sessions,
-                    crew_log_session_key=crew_log_session_key,
-                )
-                await persist_token_record_async(
-                    usage_key,
-                    "",
-                    usage,
-                    _provider_label(client),
-                    surface=f"bg:{task}",
-                    agent=agent or BACKGROUND_AGENT,
-                    elapsed_ms=turn_elapsed_ms,
-                    model_source=client,
-                    trigger=TRIGGER_SYSTEM,
-                )
-        except Exception:
-            logger.debug("person background accounting failed task=%s", task, exc_info=True)
+                if usage_has_billing(usage):
+                    record_crew_log(
+                        crew_log_owner,
+                        crew_log_kind,
+                        usage,
+                        model=str(getattr(client, "served_model", "") or "").strip(),
+                        provider=_provider_label(client),
+                        elapsed_ms=turn_elapsed_ms,
+                        sessions=sessions,
+                        crew_log_session_key=crew_log_session_key,
+                    )
+                    await persist_token_record_async(
+                        usage_key,
+                        "",
+                        usage,
+                        _provider_label(client),
+                        surface=f"bg:{task}",
+                        agent=agent or BACKGROUND_AGENT,
+                        elapsed_ms=turn_elapsed_ms,
+                        model_source=client,
+                        trigger=TRIGGER_SYSTEM,
+                    )
+            except Exception:
+                logger.debug("person background accounting failed task=%s", task, exc_info=True)
+        finally:
+            try:
+                await person.destroy()
+            except Exception:
+                logger.debug("person background teardown failed task=%s", task, exc_info=True)
         if close_cancelled is not None:
             raise close_cancelled
