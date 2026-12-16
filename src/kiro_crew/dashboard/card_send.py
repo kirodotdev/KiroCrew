@@ -439,6 +439,31 @@ def _audit(request: web.Request, slot: "_ChatSlot | None", refusal: web.Response
         logger.debug("card send audit failed", exc_info=True)
 
 
+def _caller_refusal(request: web.Request) -> web.Response | None:
+    """The 403 for a caller that is not the owner's own dashboard, or ``None``."""
+    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+
+    if request.get("app", "") or not is_owner_dashboard_request(request):
+        return _refuse(
+            403, "card_origin_not_allowed", "only the owner's dashboard can send as a card"
+        )
+    return None
+
+
+def card_caller_refusal(request: web.Request) -> web.Response | None:
+    """The refusal for a caller that may not send as a card at all, or ``None``.
+
+    Judges the caller alone, so ``POST /api/chat`` runs it before it names, loads or
+    reads the thread the body names: a refused caller gets one answer whatever state
+    that thread is in. A refusal is written to the SEL; a pass is not, because
+    :func:`card_send_refusal` still decides, and records, the whole send.
+    """
+    refusal = _caller_refusal(request)
+    if refusal is not None:
+        _audit(request, None, refusal)
+    return refusal
+
+
 async def card_send_refusal(
     request: web.Request, state: Any, slot: "_ChatSlot | None", message: str
 ) -> web.Response | None:
@@ -457,13 +482,10 @@ async def _decide(
     request: web.Request, state: Any, slot: "_ChatSlot | None", message: str
 ) -> web.Response | None:
     from kiro_crew.config import KiroCrewConfig
-    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
     from kiro_crew.members import DM_SLOT_KEY_PREFIX, DM_SLOT_MODE, read_dm_binding_for_slot
 
-    if request.get("app", "") or not is_owner_dashboard_request(request):
-        return _refuse(
-            403, "card_origin_not_allowed", "only the owner's dashboard can send as a card"
-        )
+    if (refusal := _caller_refusal(request)) is not None:
+        return refusal
     if slot is None or slot.mode != DM_SLOT_MODE or not slot.key.startswith(DM_SLOT_KEY_PREFIX):
         return _refuse(
             403, "card_target_invalid", "a card can only send into a crewmate's own thread"
