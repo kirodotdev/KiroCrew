@@ -6086,7 +6086,10 @@ message, and shows a failed fetch's own error text under its lead
   `/usage` scrape spawn through `kiro_prerequisite.spawn_supervised_oneshot`: the
   process-group supervisor runs in `--reap-survivors` mode in its own session and
   ends whatever the call left in the group, such as a credential helper a launcher
-  wrapper started. Where the supervisor is unavailable (Windows), the wrapper is
+  wrapper started. On Linux the supervisor's `python` is `/proc/self/exe`
+  (`supervised_tree.supervisor_interpreter`), the program the gateway runs, never a
+  virtual environment's `bin/python`, which the sandbox leaves writable; so is the one
+  `_run_process` starts around a probe. Where the supervisor is unavailable (Windows), the wrapper is
   not a trusted system binary, or the host cannot reap (no pidfd, e.g. macOS), the
   call runs unsupervised, noted once at INFO. The helper also defaults `creationflags` to
   `CREATE_NO_WINDOW` (`platform_compat._SUBPROCESS_NO_WINDOW`, `0` off Windows) and keeps a

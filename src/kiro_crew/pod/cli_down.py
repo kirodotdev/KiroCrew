@@ -204,8 +204,9 @@ def _down(cfg: PodConfig, args: argparse.Namespace) -> None:
                 "pod.down", "failure", f"name={name}", error=f"stop rc={cp.returncode}"
             )
             detail = (cp.stderr or "").strip()
-            if rt.IS_WINDOWS:
+            if rt.IS_WINDOWS and rt.HOME_IN_USE_MARKER not in (cp.stdout or ""):
                 # The refusal names what could not be proven; this names the way out.
+                # A HOME still in use names its own, and the procedure deletes it.
                 detail = f"{detail} {rt.win_backend.MANUAL_RETIREMENT_POINTER}"
             _end(
                 report,

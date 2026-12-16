@@ -350,6 +350,7 @@ from kiro_crew.subagent_parts.manager import SubagentManager
 from kiro_crew.subagent_parts.model_choice import (  # noqa: F401
     PINNED_RUNTIME_NOTE,
     _apply_shared_start_model,
+    _dedicated_start_drops_effort,
     _effort_channel,
     _effort_judged_at_session_start,
     _kind_role_pins,
@@ -472,6 +473,7 @@ from kiro_crew.subagent_parts.spawn_allowlists import (  # noqa: F401
     visible_agent_names,
 )
 from kiro_crew.subagent_parts.start_pricing import (  # noqa: F401
+    _EFFORT_PIN_REASON,
     _SETTLED_PROJECTION_CEILING_GB,
     _SHARED_START_MIN_GB,
     _SHARED_START_SAVING_GB,

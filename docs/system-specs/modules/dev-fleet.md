@@ -1162,10 +1162,10 @@ Which directories qualify is the pod CLI's answer, not a bare directory probe. O
 name and lists every HOME left with no running pod and no installed definition
 (`runtime.left_behind_homes`, so links are skipped and, on macOS, a name whose
 per-pod plist exists counts as installed), each with `unused`: on systemd a HOME whose
-`gateway.lock` a gateway holds, or that a process has open, is not unused, and on
-launchd and Task Scheduler every listed HOME is. That listing keys on the pod root,
-liveness and the installed definition and never on the checkout pin, so attribution
-is not its job.
+`gateway.lock` a gateway holds, or that a process has open, is not unused, on Task
+Scheduler one whose `gateway.lock` is held is not, and on launchd every listed HOME
+is. That listing keys on the pod root, liveness and the installed definition and
+never on the checkout pin, so attribution is not its job.
 
 Attribution and teardown are ONE locked transaction, and it is the CLI's. Every stop
 and reclaim is one `pod down <name> --json --expect-checkout <path>`: the CLI compares
@@ -1194,8 +1194,9 @@ outcomes are acted on.
   the listing fell back to a plain `pod ls --json`). `_reclaim_unlisted` logs a
   WARNING that points at `pod ls --orphans` and `pod prune`. A HOME path from
   `pod status --json` that is provably not there is nothing to reclaim; any other
-  gets `pod down`, which on systemd refuses to delete a HOME it sees in use, and
-  anything but `stopped` or `reclaimed` refuses the removal, a pin refusal included.
+  gets `pod down`, which on systemd and Task Scheduler refuses to delete a HOME it
+  sees in use, and anything but `stopped` or `reclaimed` refuses the removal, a pin
+  refusal included.
 
 `handed_over` is a REFUSAL, not a success: a new pod holds the name, which checkout
 it belongs to is unknowable here, and it may be running out of the very worktree

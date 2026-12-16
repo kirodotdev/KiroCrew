@@ -20,7 +20,6 @@ if TYPE_CHECKING:
         GatewayManager,
         GatewayOrchestrator,
         GatewaySpec,
-        KiroCrewConfig,
         LaunchApprovals,
         Path,
         asyncio,
@@ -240,7 +239,6 @@ async def _watch_mcp_declarations(
     is not taken as already served; without it the watch reads its own. *wait* is
     the pause between polls (``asyncio.sleep`` when omitted), injectable for a test.
     """
-    from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.mcp_gateway.auto_share import (
         CensusIncomplete,
         changed_launch_names,
@@ -256,7 +254,8 @@ async def _watch_mcp_declarations(
 
     def _sharing_enabled() -> bool:
         # The config on disk, as the Settings switch writes it: this task holds no reload.
-        return bool(KiroCrewConfig.load().mcp_gateway.enabled)
+        # A torn file keeps the settings in force rather than reading sharing as its default.
+        return bool(live.load_last_valid(self._cfg).mcp_gateway.enabled)
 
     def _routed_among(names: Collection[str], routed: set[str]) -> list[str]:
         return sorted({mcp_server_alias(n) for n in names} & routed)
@@ -333,7 +332,9 @@ async def _watch_mcp_declarations(
             # a forced restart; a no-op apply changes nothing.
             routed = {
                 mcp_server_alias(n)
-                for n in (await asyncio.to_thread(KiroCrewConfig.load)).mcp_gateway.stub_servers
+                for n in (
+                    await asyncio.to_thread(live.load_last_valid, self._cfg)
+                ).mcp_gateway.stub_servers
             }
             why: list[str] = []
             if retry:
@@ -892,7 +893,8 @@ async def _refresh_mcp_resolutions(self: GatewayOrchestrator) -> dict:
     instead of only that something was attempted.
     """
 
-    self._cfg = KiroCrewConfig.load()
+    # A torn config.json keeps the settings in force, as the live watcher does.
+    self._cfg = live.load_last_valid(self._cfg)
     target_env = dict(self._mcp_target_env)
     if not target_env:
         # No broker start has computed a target set, so there is nothing this
@@ -1023,7 +1025,6 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     the sharing switch itself stubs: it joins or leaves the served set with this restart
     (``kiro_crew.slack.mcp_broker_fabric``).
     """
-    from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.edition_locks import runtime_fabric_on
 
     # The same lock as the app-install overlay refresh: a refresh that read the
@@ -1035,8 +1036,9 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     async with lock:
         # Read once the lock is held: the declaration watch's stub apply changes
         # the served set under it, and restarting a set read before the wait
-        # would put back the one that apply just replaced.
-        self._cfg = KiroCrewConfig.load()
+        # would put back the one that apply just replaced. A torn config.json keeps
+        # the settings in force, as the live watcher does.
+        self._cfg = live.load_last_valid(self._cfg)
         serving = self._mcp_stub_servers_started
         configured = frozenset(self._cfg.mcp_gateway.stub_servers)
         fabric = runtime_fabric_on()
@@ -1129,9 +1131,9 @@ async def _apply_mcp_stub(self: GatewayOrchestrator, *, launch_approved: bool = 
     An unchanged set restarts only when the press approved a launch
     (``launch_approved``).
     """
-    from kiro_crew.config.loader import KiroCrewConfig
-
-    self._cfg = KiroCrewConfig.load()
+    # A torn config.json keeps the settings in force, as the live watcher does: its
+    # empty default routed set would stop the broker and reset every open chat.
+    self._cfg = live.load_last_valid(self._cfg)
     configured = frozenset(self._cfg.mcp_gateway.stub_servers)
     lock = getattr(self, "_mcp_overlay_refresh_lock", None)
     if lock is None:

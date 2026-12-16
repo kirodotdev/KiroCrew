@@ -654,6 +654,11 @@ turn message equal to main's byte for byte. Its table names each, for example a 
 shipped `prompt.md` equals main's. A second test keeps the empty-list case: the owner's own Slack
 messages on every door build main's bytes, and no notice is sent.
 
+A linked row whose stamped sender line and `slack_sender` ids name different people names
+nobody (`turn_requester.row_sender_id`): the linked door passes an empty sender, so the turn
+carries main's `[CURRENT USER]` line, the stamped one, with no role word from the people record,
+no rule sentence and no block. The route cannot write such a row.
+
 ### 9.6 The one accepted exception
 
 The scrub that removes a forged structural marker (`_STRUCTURAL_MARKER_RES` in
