@@ -60,9 +60,10 @@ class TestSlackStepLabel:
         assert slack_step_label("PYTHONPATH=src FOO='a b' pytest -q", "") == "pytest -q"
         assert slack_step_label("export TOKEN_DIR=/x/y && make", "") == "make"
         assert slack_step_label("cd src; X=1 make test", "") == "cd src; make test"
-        # Quotes after plain text or an escape end the value; suffixes stay visible.
+        # Limit: a value mixing quoted and unquoted text is read as empty, so
+        # its text after ``A=`` stays visible.
         assert slack_step_label('A=x"a b"y make', "") == '"a b"y make'
-        assert slack_step_label(r"A='it'\''s' make", "") == "'s' make"
+        assert slack_step_label(r"A='it'\''s' make", "") == r"'it'\''s' make"
         for raw in (
             r'A="a \"b\" c" make',
             r"A=a\ b\;c make",
@@ -72,8 +73,8 @@ class TestSlackStepLabel:
             "A=internal\\\r\nconfidential make",
         ):
             assert slack_step_label(raw, "") == "make", raw
-        # An unclosed quote holds the rest of the label as the shell reads it.
-        assert slack_step_label('A="unfinished value\nmake', "") == FALLBACK_LABEL
+        # Limit: an unclosed quote is not a value, so its text stays visible.
+        assert slack_step_label('A="unfinished value\nmake', "") == '"unfinished value\nmake'
 
     def test_arguments_that_look_like_assignments_are_kept(self):
         assert slack_step_label("git config user.name=bob", "") == "git config user.name=bob"
@@ -177,8 +178,12 @@ class TestSlackStepLabel:
             ("set NOTE=a|python run.py", "|python run.py"),
             ("set NOTE=a>out.txt", ">out.txt"),
             ("set NOTE=a<input.txt", "<input.txt"),
-            ('set NOTE="unfinished & value\npython run.py', "python run.py"),
-            ('set NOTE="unfinished & value', FALLBACK_LABEL),
+            # Limit: an unclosed quote is not a value, so its text stays visible.
+            (
+                'set NOTE="unfinished & value\npython run.py',
+                '"unfinished & value\npython run.py',
+            ),
+            ('set NOTE="unfinished & value', '"unfinished & value'),
             ("$env:NOTE='internal ''confidential'' data'; python run.py", "python run.py"),
             ('$env:NOTE="internal ""confidential"" data"; python run.py', "python run.py"),
             ('$env:NOTE="a `"b`" c"; python run.py', "python run.py"),
@@ -189,8 +194,9 @@ class TestSlackStepLabel:
             ("$env:NOTE=internal`\r\nconfidential; python run.py", "python run.py"),
             ("$env:NOTE='internal\nconfidential'; python run.py", "python run.py"),
             ('$env:NOTE="internal\nconfidential"; python run.py', "python run.py"),
-            ("$env:NOTE='unfinished value\npython run.py", FALLBACK_LABEL),
-            ('$env:NOTE="unfinished value', FALLBACK_LABEL),
+            # Limit: an unclosed quote is not a value, so its text stays visible.
+            ("$env:NOTE='unfinished value\npython run.py", "'unfinished value\npython run.py"),
+            ('$env:NOTE="unfinished value', '"unfinished value'),
         ):
             assert slack_step_label(raw, "") == want, raw
 
@@ -237,6 +243,34 @@ class TestSlackStepLabel:
                 'pwsh -c "cd a; " ; Remove-Item "b"',
             ),
             ('cmd /c "cd a & set X=^1" & del "b"', 'cmd /c "cd a & " & del "b"'),
+        ):
+            assert slack_step_label(raw, "") == want, raw
+
+    def test_a_quoted_value_does_not_pair_with_an_enclosing_quote(self):
+        # A quoted value counts only when closed and followed by a boundary;
+        # otherwise it is empty and the trailing command stays visible.
+        for raw, want in (
+            ('sh -c "cd a; X=\'1\'" && rm -rf "build"', 'sh -c "cd a; \'1\'" && rm -rf "build"'),
+            ('sh -c "cd a; X=" && rm -rf build', 'sh -c "cd a; " && rm -rf build'),
+            ("sh -c 'cd .; X=\"1\"' && rm -rf 'build'", "sh -c 'cd .; \"1\"' && rm -rf 'build'"),
+            (
+                'pwsh -c "cd a; $env:X=\'1\'" ; Remove-Item "b"',
+                'pwsh -c "cd a; \'1\'" ; Remove-Item "b"',
+            ),
+            (
+                "pwsh -c 'cd a; $env:X=\"1\"' ; Remove-Item 'b'",
+                "pwsh -c 'cd a; \"1\"' ; Remove-Item 'b'",
+            ),
+            ('cmd /c "cd a & set X="1"" & del "b"', 'cmd /c "cd a & "1"" & del "b"'),
+            ('cmd /c "cd a & set "X=1"" & del "b"', 'cmd /c "cd a & set "X=1"" & del "b"'),
+            # Only one quote kind joins: a later argument quoted with the other
+            # kind and led by a space does not pair with the enclosing close.
+            ('sh -c "cd a; X=\'1\'" && rm " x"', 'sh -c "cd a; \'1\'" && rm " x"'),
+            ("sh -c 'cd .; X=\"1\"' && rm -rf ' build'", "sh -c 'cd .; \"1\"' && rm -rf ' build'"),
+            (
+                'pwsh -c "cd a; $env:X=\'1\'" ; Remove-Item " b"',
+                'pwsh -c "cd a; \'1\'" ; Remove-Item " b"',
+            ),
         ):
             assert slack_step_label(raw, "") == want, raw
 

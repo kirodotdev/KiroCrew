@@ -45,40 +45,45 @@ HOST_PLACEHOLDER = "[host]"
 _ASSIGNMENTS = re.compile(
     r"(?P<lead>(?:^|[;&|({!]|\b(?:sudo|time|then|do|else|env)\b(?:[ \t]+-\S+)*)[ \t]*)"
     r"(?:(?:(?i:export)[ \t]+)?"
-    # Quotes are read only at the value's start or directly after a quoted
-    # segment (including doubled quotes). Only the opening segment may run
-    # unclosed; subsequent segments must close. Quoted spans and escaped line
-    # breaks may cross lines. Escape and plain-character alternatives are
-    # disjoint, and neither can start a quoted segment.
-    # shortcut: a quote after plain text or an escape ends the value, leaving
-    # its suffix visible; use a shell-aware parser for full concatenation.
-    # This keeps an enclosing string's closing quote from hiding later commands.
+    # A value is either quoted or unquoted, never a mix:
+    # * quoted: one or more closed segments of ONE quote kind back to back
+    #   (so doubled quotes, ``'a ''b'' c'``, are one value), counted only when a word
+    #   boundary follows the last closing quote: whitespace, ``;``, ``&``,
+    #   ``|``, ``)`` or the end of the text (cmd: whitespace, ``&``, ``|``,
+    #   ``<``, ``>`` or the line end). Quoted segments may cross lines;
+    # * unquoted: escapes and plain characters, no quote at all.
+    # Neither fits (an unclosed quote, a quote after plain text, text glued
+    # to a closing quote): the value is empty and the rest stays visible, so
+    # the closing quote of an enclosing string (``sh -c "X='1'" && rm "b"``)
+    # never pairs with a later quote and hides the command between them.
+    # shortcut: ``A="a"b``, ``A=x"y"`` and unclosed quotes leave their quoted
+    # text visible, and a doubled quote right before an enclosing string's
+    # close (``sh -c "X=""" && rm " b"``) can still pair with a later quote
+    # that a space follows; use a shell-aware parser to scrub shell quoting.
     # PowerShell escapes with backtick, POSIX with backslash: combining them
     # would let a PowerShell backslash hide a backtick-escaped quote.
     # Each escape reads what follows one way only (CRLF whole, never CR then
-    # LF), so an unclosed quote fails in linear time, not 2**n.
+    # LF), and segments always end at a quote, so a failed boundary gives
+    # back each segment once: linear, not 2**n.
     r"(?:(?:(?i:\$env:)[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*"
-    r"(?:(?:\"(?:[^\"`]|`(?:\r\n|\r(?!\n)|[^\r]|\Z))*(?:\"|\Z)|'[^']*(?:'|\Z))"
-    r"(?:\"(?:[^\"`]|`(?:\r\n|\r(?!\n)|[^\r]|\Z))*\"|'[^']*')*)?"
-    r"(?:`(?:\r\n|\r(?!\n)|[^\r]|\Z)|[^\s;&|\"'`])*"
+    r"(?:(?:(?:\"(?:[^\"`]|`(?:\r\n|\r(?!\n)|[^\r]|\Z))*\")+|(?:'[^']*')+)(?=[\s;&|)]|\Z)"
+    r"|(?:`(?:\r\n|\r(?!\n)|[^\r]|\Z)|[^\s;&|\"'`])*)"
     r"|[A-Za-z_][A-Za-z0-9_]*="
-    r"(?:(?:\"(?:[^\"\\]|\\(?:\r\n|\r(?!\n)|[^\r]|\Z))*(?:\"|\Z)|'[^']*(?:'|\Z))"
-    r"(?:\"(?:[^\"\\]|\\(?:\r\n|\r(?!\n)|[^\r]|\Z))*\"|'[^']*')*)?"
-    r"(?:\\(?:\r\n|\r(?!\n)|[^\r]|\Z)|[^\s;&|\"'\\])*)[ \t]*)+"
+    r"(?:(?:(?:\"(?:[^\"\\]|\\(?:\r\n|\r(?!\n)|[^\r]|\Z))*\")+|(?:'[^']*')+)(?=[\s;&|)]|\Z)"
+    r"|(?:\\(?:\r\n|\r(?!\n)|[^\r]|\Z)|[^\s;&|\"'\\])*))[ \t]*)+"
     # cmd values stop only at unquoted, unescaped operators. A backslash is
     # ordinary here, including before a quote; only caret escapes outside it.
     # ``set "X=a ""b"" c"`` opens a quote before the name, and cmd toggles
-    # quoting at each ``"``, so the same segments read the rest. As above,
-    # only the quote that opens the statement or the bare value may run
-    # unclosed to the line end; a later one must close on its line.
+    # quoting at each ``"``, so the same closed segments and boundary read
+    # the rest. cmd quotes end at the line end, so a segment stays on its line.
     # The keyword is ``set`` or ``SET`` only: ``Set X=1 and rerun`` is prose.
     # An unquoted value also ends at a ``;`` before a space or line end, where
     # another shell's statement or a sentence goes on (``SET a=b; SELECT``);
     # cmd's own ``PATH=C:\a;C:\b`` lists put no space there.
-    r"|(?:set|SET)[ \t]+(?:\"[A-Za-z_][A-Za-z0-9_]*=[^\"\n]*(?:\"|(?=\n|$))"
-    r"(?:\"[^\"\n]*\")*"
-    r"|[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*(?:\"|(?=\n|$))(?:\"[^\"\n]*\")*)?)"
-    r"(?:\^(?:\r\n|\r(?!\n)|[^\r]|\Z)|;(?=[^ \t\r\n])|[^\"^&|<>;\n])*"
+    r"|(?:set|SET)[ \t]+(?:\"[A-Za-z_][A-Za-z0-9_]*=[^\"\n]*\"(?:\"[^\"\n]*\")*"
+    r"(?=[\s&|<>]|$)"
+    r"|[A-Za-z_][A-Za-z0-9_]*=(?:(?:\"[^\"\n]*\")+(?=[\s&|<>]|$)"
+    r"|(?:\^(?:\r\n|\r(?!\n)|[^\r]|\Z)|;(?=[^ \t\r\n])|[^\"^&|<>;\n])*))"
     r"[ \t]*)",
     re.MULTILINE,
 )
