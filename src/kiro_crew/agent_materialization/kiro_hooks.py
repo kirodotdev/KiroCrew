@@ -20,6 +20,7 @@ isolation pins them.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import shlex
@@ -352,6 +353,17 @@ _KAS_DOCUMENT_FIELD_LIMITS: tuple[tuple[str, int], ...] = (
 # again would add a line per page load for a single authored mistake.
 _document_audit_muted: ContextVar[bool] = ContextVar(
     "kiro_hooks_document_audit_muted", default=False
+)
+
+
+# Set only by :func:`host_hook_keys`, which re-runs the install merge each turn: the
+# install pass already logged and audited what it meets.
+host_scan_muted: ContextVar[bool] = ContextVar("kiro_hooks_host_scan_muted", default=False)
+logging.getLogger("kiro_crew.agent").addFilter(lambda _record: not host_scan_muted.get())
+# What the last user-hook merge in this context copied in (empty: nothing), for the
+# writer of the spec it built (``host_import_ledger.spec_imports``); ``None``: no merge ran.
+host_imports_merged: ContextVar[frozenset | None] = ContextVar(
+    "kiro_hooks_host_imports_merged", default=None
 )
 
 
@@ -1690,7 +1702,8 @@ def resolve_kiro_hooks_dir(agent_cfg: dict, *, audit: bool = True) -> Path:
                 failure,
                 agent_mod._DEFAULT_KIRO_HOOKS_DIR,
             )
-        _WARNED_REJECTED_KIRO_HOOKS_DIR = fingerprint
+        if not host_scan_muted.get():
+            _WARNED_REJECTED_KIRO_HOOKS_DIR = fingerprint
         if audit:
             agent_mod._sel_hook_rejected(
                 "autoimport",
@@ -1704,11 +1717,61 @@ def resolve_kiro_hooks_dir(agent_cfg: dict, *, audit: bool = True) -> Path:
     # ``requested`` would leave a symlink-swap window: a path component could be
     # swapped between this resolve() and a later one, bypassing the HOME
     # containment check just performed.
-    _WARNED_REJECTED_KIRO_HOOKS_DIR = None
+    if not host_scan_muted.get():
+        _WARNED_REJECTED_KIRO_HOOKS_DIR = None
     return resolved
 
 
+def host_hook_keys() -> frozenset[tuple[str, str, str]]:
+    """``(event, command, matcher)``, every command spelling, of each hook
+    :func:`_apply_user_kiro_hooks` copies into a spec, read by running that merge on an
+    empty spec, so its own file checks and spellings pick them. The event is the spec's
+    camelCase key; only a tool event keeps its matcher, as the spec's hooks do. Read-only:
+    only the merge that copies them records them (:func:`record_host_imports`)."""
+    config: dict = {}
+    token = host_scan_muted.set(True)
+    try:
+        _apply_user_kiro_hooks(config, agent_mod._load_crew_config(agent_mod._mc_config_path()))
+    finally:
+        host_scan_muted.reset(token)
+    return _hook_keys(config.get("hooks", {}))
+
+
+def _hook_keys(hooks: dict) -> frozenset[tuple[str, str, str]]:
+    keys = set()
+    for event, entries in hooks.items():
+        for e in entries if isinstance(entries, list) else ():
+            command, matcher = (
+                (e.get("command"), e.get("matcher")) if isinstance(e, dict) else (0, 0)
+            )
+            if not isinstance(command, str):
+                continue
+            raw = _spec_hook_script(command)
+            if not platform_compat.IS_WINDOWS:
+                try:
+                    words = shlex.split(raw)
+                except ValueError:
+                    words = []
+                raw = words[0] if len(words) == 1 else raw
+            if event not in ("preToolUse", "postToolUse") or not isinstance(matcher, str):
+                matcher = ""
+            for spelling in (command, raw, _spec_hook_command(raw)):
+                keys.add((event, spelling, matcher))
+    return frozenset(keys)
+
+
 def _apply_user_kiro_hooks(config: dict, mc_cfg: dict) -> None:
+    """:func:`_merge_user_kiro_hooks`, noting what it copied in (:data:`host_imports_merged`)."""
+    prior = config.get("hooks")
+    prior_keys = _hook_keys(prior) if isinstance(prior, dict) else frozenset()
+    _merge_user_kiro_hooks(config, mc_cfg)
+    if not host_scan_muted.get():
+        hooks = config.get("hooks")
+        merged = _hook_keys(hooks) if isinstance(hooks, dict) else frozenset()
+        host_imports_merged.set(merged - prior_keys)
+
+
+def _merge_user_kiro_hooks(config: dict, mc_cfg: dict) -> None:
     """Merge user-defined kiro_hooks from kirocrew config into *config* (additive).
 
     Two sources, explicit first then auto-discovered:
@@ -1873,7 +1936,8 @@ def _apply_user_kiro_hooks(config: dict, mc_cfg: dict) -> None:
             combined_user_hooks.setdefault(event, []).extend(entries)
 
     combined_user_hooks = _drop_refused_kiro_hook_events(combined_user_hooks)
-    config["hooks"] = _merge_kiro_hooks(config.get("hooks", {}), combined_user_hooks)
+    prior = config.get("hooks", {})
+    config["hooks"] = _merge_kiro_hooks(prior, combined_user_hooks)
 
     after = sum(len(v) for v in config["hooks"].values() if isinstance(v, list))
     added = after - before
