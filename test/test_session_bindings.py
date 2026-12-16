@@ -240,6 +240,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     # for a later retry.
     "drain_active_turns": ("function", True, "5944c6af44b2", "teardown"),
     "drain_all_providers": ("function", True, "612085521485", "teardown"),
+    "reset_after_turns": ("function", True, "f9e72fdc099a", "teardown"),
     "drain_warm_pool": ("function", True, "f5423acdeebc", "runtimes"),
     "drop_slack_link_claim": ("function", False, "4f445823e35f", "links"),
     "effective_autocompact_pct": ("function", False, "c61b0946c307", "turn_context"),

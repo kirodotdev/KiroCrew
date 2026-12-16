@@ -971,6 +971,58 @@ def test_the_watch_shares_an_added_server_and_reloads_a_changed_launch(tmp_path,
     assert _config(tmp_path)["mcp_gateway"]["stub_overrides"] == {"srv": True}
 
 
+def _two_shared(tmp_path, agents, edit_args: list[str]):
+    """Two shared servers; the watch's second poll sees ``srv``'s launch edited."""
+    shared = {"srv": {"command": _APPROVED_CMD, "args": []}}
+    other = {"two": {"command": _APPROVED_CMD, "args": ["-V"]}}
+    _agents(agents, a={**shared, **other})
+    (tmp_path / "config.json").write_text(
+        json.dumps({"mcp_gateway": {"stub_overrides": {"srv": True, "two": True}}})
+    )
+    polls = {"n": 0}
+
+    async def _wait(_secs):
+        polls["n"] += 1
+        if polls["n"] == 2:
+            _agents(agents, a={"srv": {**shared["srv"], "args": edit_args}, **other})
+        elif polls["n"] == 4:
+            raise _StopWatch
+
+    return _wait
+
+
+def test_one_shared_servers_launch_edit_does_not_restart_the_broker(tmp_path, toggle_home):
+    """Reported on Slack: one server's launch change reset every open chat.
+
+    The running daemon swaps just that server's target, so the broker is not
+    restarted (no ``launch_approved`` apply, which resets every chat), and the
+    other shared server is not named. Which chats the swap resets is
+    ``test_mcp_broker_replace_targets.py``'s.
+    """
+    applied: list[bool] = []
+    orch = _watch_orch(applied)
+    orch.replace_answer = {"applied": True}
+
+    _run_watch(orch, _two_shared(tmp_path, toggle_home, ["-c", "pass"]))
+
+    assert orch.replaced == [["srv"]]
+    assert True not in applied
+    # The swap rewrote every overlay, which can add the edited server to another
+    # agent; chats that apply an MCP change at their next turn are marked.
+    assert orch.marked == [True]
+
+
+def test_a_launch_edit_the_daemon_cannot_swap_still_restarts_the_broker(tmp_path, toggle_home):
+    """A swap the daemon refuses (or that moved more than one launch) keeps the restart."""
+    applied: list[bool] = []
+    orch = _watch_orch(applied)
+
+    _run_watch(orch, _two_shared(tmp_path, toggle_home, ["-c", "pass"]))
+
+    assert orch.replaced == [["srv"]]
+    assert applied[:1] == [True]
+
+
 class _StopWatch(Exception):
     """Raised from the injected wait to end a watch that runs for the gateway's lifetime."""
 
@@ -1006,10 +1058,18 @@ def _watch_orch(applied: list[bool]):
         orch.refreshed += 1
         return orch.refresh_answer
 
+    async def _replace(servers):
+        # The running daemon's answer to a target swap; refused unless a test says.
+        orch.replaced.append(sorted(servers))
+        return orch.replace_answer
+
     orch = SimpleNamespace(
         _cfg=KiroCrewConfig.load(),
         _apply_mcp_stub=_apply,
         _refresh_mcp_overlays=_refresh,
+        _replace_mcp_targets=_replace,
+        replaced=[],
+        replace_answer={"applied": False},
         refreshed=0,
         refresh_answer={"applied": True, "restart_required": False},
         # The session manager, as far as ``mark_sessions_for_mcp_change`` reads it.

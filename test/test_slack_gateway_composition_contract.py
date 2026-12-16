@@ -316,6 +316,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async method",
             "(self, register: 'Callable[[], Awaitable[bool]] | None' = None) -> 'dict'",
         ),
+        (
+            "_replace_mcp_targets",
+            "async method",
+            "(self, servers: 'Collection[str]') -> 'dict'",
+        ),
         ("_apply_mcp_gateway_enabled", "async method", "(self, enabled: 'bool') -> 'dict'"),
         (
             "_apply_mcp_stub",
