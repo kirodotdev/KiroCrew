@@ -255,8 +255,9 @@ const START_NOTICE_KEYS: Record<string, string> = {
   hidden_scratch_cwd_skipped: 'pages.chat.errorCard.hidden_scratch_folder',
 }
 
-/** The catalog key of a session-start notice row, or `''`. */
-const startNoticeKey = (meta: ChatMessage['meta']): string => {
+/** The catalog key of a session-start notice row, or `''`. The Older Sessions
+ *  preview reads it too, so a stored row shows the same copy there. */
+export const startNoticeKey = (meta: ChatMessage['meta']): string => {
   const kind = (meta as { kind?: string } | undefined)?.kind
   return (kind && Object.hasOwn(START_NOTICE_KEYS, kind) && START_NOTICE_KEYS[kind]) || ''
 }
