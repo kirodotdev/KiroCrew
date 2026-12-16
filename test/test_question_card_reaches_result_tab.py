@@ -28,10 +28,10 @@ from test_ask_question_blocking import ANSWERED, QUESTIONS, _ask, _FakeGateway, 
 from test_session_notices_reach_named_tab import _FOLDED_TABS, _IDS, _RESULT_TABS
 
 import kiro_crew.mcp_core as mcp_core
+from kiro_crew import session_surface
 from kiro_crew.dashboard.handlers import ask_question as route
 from kiro_crew.dashboard.slot_ownership import task_review_session_key
 from kiro_crew.notifications import bridge_question_note
-from kiro_crew import session_surface
 from kiro_crew.session_surface import set_dashboard_surfaced
 
 #: The tabs whose own session the owner steers: both result tabs and an ordinary chat.
@@ -103,7 +103,8 @@ async def test_the_card_opens_in_the_tab_showing_the_session_that_asked(
 
     status, body = await _open(state, monkeypatch, key)
 
-    assert (status, body["clients"]) == (200, 1)
+    assert status == 200, body
+    assert body["clients"] == 1
     assert _cards(state) == [name]
     assert slot.to_dict()["needs_input"] is True
     assert [card["ask_id"] for card in route.pending_question_cards(state, name)] == [
@@ -115,7 +116,8 @@ async def test_the_card_opens_in_the_tab_showing_the_session_that_asked(
 @pytest.mark.parametrize("name,key", _OWNER_TABS, ids=_OWNER_IDS)
 async def test_the_answer_goes_back_to_the_session_that_asked(state, monkeypatch, name, key):
     slot = state.get_or_create_slot(name, linked_session_key=key)
-    _status, body = await _open(state, monkeypatch, key)
+    status, body = await _open(state, monkeypatch, key)
+    assert status == 200, body
 
     assert state.resolve_question(body["ask_id"], _ANSWERS) is True
     waited = await route.api_agent_ask_wait(_request(state, key, body["ask_id"]))
@@ -229,7 +231,10 @@ def test_the_tool_still_refuses_a_session_steered_from_elsewhere(tool, monkeypat
 def test_the_key_the_dashboard_mints_for_a_result_chat_has_the_shape_the_tool_admits():
     assert session_surface.is_task_review_session_key(_REVIEW_KEY) is True
     # A task id is the spec's stem as written, so it can hold colons.
-    assert session_surface.is_task_review_session_key(task_review_session_key("run:a:b", "3f9a")) is True
+    assert (
+        session_surface.is_task_review_session_key(task_review_session_key("run:a:b", "3f9a"))
+        is True
+    )
     for key in ("taskrunner:task-7c2e", "taskrunner:task-7c2e:chat:", "taskrunner::chat:3f9a"):
         assert session_surface.is_task_review_session_key(key) is False
     for key in ("dashboard:chat-1", "slack:taskrunner:t:chat:3f9a", ""):
