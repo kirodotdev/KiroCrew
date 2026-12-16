@@ -235,13 +235,17 @@ def _linked_kiro_hook_files(
     folders: list[str],
     walk: Callable[[str], list[str]],
     replaceable: Callable[[str], bool],
-    suffixes: tuple[str, ...] | None = (".json", ".sh"),
+    is_scanned: Callable[[str], bool] | None = lambda name: name.endswith((".json", ".sh")),
 ) -> tuple[list[str], list[str], list[str]]:
     """The names outside the hooks *folders* that a hook file in them reaches by a link.
 
-    *suffixes* picks the names looked at; ``None`` takes every name that is not a
-    folder (the run-later folders, whose units and entries have many suffixes; a folder
-    link there is the caller's, ``sandbox_run_later.run_later_link_folders``).
+    Only the folder entries *is_scanned* keeps are read: by default a hook's ``*.json``
+    and ``*.sh``; ``None`` takes every name that is not a folder (the run-later folders,
+    whose units and entries have many suffixes; a folder link there is the caller's,
+    ``sandbox_run_later.run_later_link_folders``). The same scan serves the kiro agents
+    tree, whose specs kiro-cli and KAS load through a link the same way: the plan passes
+    ``agent_spec_format.is_agent_spec_name`` (``*.json`` and ``*.md``, any case) for
+    it, and "hook" below then reads "agent spec".
 
     Returns ``(files, links, folders)``: the files to seal, the links outside the folder
     on each hook's chain, and the folders outside it the chain steps through (one a
@@ -307,7 +311,7 @@ def _linked_kiro_hook_files(
                 names = sorted(
                     e.name
                     for e in listing
-                    if (e.name.endswith(suffixes) if suffixes is not None else not is_dir(e))
+                    if (is_scanned(e.name) if is_scanned is not None else not is_dir(e))
                 )
         except OSError:
             continue
@@ -343,7 +347,7 @@ def _linked_kiro_hook_files(
                         sealable = _sealable(path) and _sealable(resolved)
                         if not exists or (outside_way and not sealable):
                             logger.warning(
-                                "hook file %s links to %s, which does not exist, loops or is "
+                                "%s links to %s, which does not exist, loops or is "
                                 "not a file; the links on the way are guarded, the Linux "
                                 "seal binds only a file that exists",
                                 safe_terminal_line(path),
@@ -361,7 +365,7 @@ def _linked_kiro_hook_files(
                     info = os.stat(resolved) if os.path.exists(resolved) else info
                 if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
                     logger.warning(
-                        "hook file %s has another hard link; it stays writable through that name",
+                        "%s has another hard link; it stays writable through that name",
                         safe_terminal_line(path),
                     )
             except (OSError, ValueError):
@@ -370,8 +374,7 @@ def _linked_kiro_hook_files(
                 # ``os.path.realpath`` recurses once per link and does not stop at the
                 # kernel's hop limit, so a chain of a thousand links ends here.
                 logger.warning(
-                    "hook file %s links through too many names to follow; nothing is sealed "
-                    "for it",
+                    "%s links through too many names to follow; nothing is sealed for it",
                     safe_terminal_line(path),
                 )
                 continue

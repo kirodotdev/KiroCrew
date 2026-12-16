@@ -11,6 +11,7 @@ import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from apps_registry_helpers import CommunicatedProc
 from external_registry_helpers import _catalog_absent  # noqa: F401
 from external_registry_helpers import _explicit_registry_execution_admission  # noqa: F401
 
@@ -26,7 +27,7 @@ class TestCloneFailureDiagnostics:
     def _fake_wrap_argv(argv, mode="standard", **_kwargs):
         return list(argv), None
 
-    class _FailProc:
+    class _FailProc(CommunicatedProc):
         returncode = 128  # git clone failure
 
         async def communicate(self):
@@ -135,7 +136,7 @@ class TestCloneFailureDiagnostics:
 # reaches the banner.
 
 
-class _FailingCloneProc:
+class _FailingCloneProc(CommunicatedProc):
     """A clone subprocess that exits nonzero with *output* on its merged
     stdout/stderr stream (the real clone runs with ``stderr=STDOUT``)."""
 
@@ -444,7 +445,7 @@ _SSH_NAME_UNRESOLVED = (
 )
 
 
-class _ScriptedGitProc:
+class _ScriptedGitProc(CommunicatedProc):
     """A git subprocess that exits with *returncode* and prints *output*."""
 
     def __init__(self, returncode: int, output: bytes = b"") -> None:

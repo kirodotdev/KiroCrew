@@ -462,6 +462,11 @@ def _owner_alive(dump_path: Path, is_pid_alive: Callable[[int], bool]) -> bool |
     One live, identity-matching PID is NOT a live owner: the supervisor an
     in-app restart through a supervising launcher leaves behind. See
     :func:`_is_this_gateways_exec_supervisor`.
+
+    Nor is this process's own PID always one: an exec in place keeps the pid and its
+    start identity, and each image it replaced marked its dump clean just before the
+    exec closed that dump's fd. So an own-PID dump with a marker reads as dead unless
+    it is the dump this image opened; one with no marker keeps the conservative answer.
     """
     owner = _dump_owner(dump_path)
     if owner is None:
@@ -480,7 +485,10 @@ def _owner_alive(dump_path: Path, is_pid_alive: Callable[[int], bool]) -> bool |
         ):
             return False  # PID recycled: live process is not the owner
     if pid == os.getpid():
-        return True
+        active = _active_dump_file
+        if active is not None and active.path == dump_path:
+            return True
+        return not os.path.lexists(_clean_exit_marker(dump_path))
     if not is_pid_alive(pid):
         return False
     if _is_this_gateways_exec_supervisor(pid):
@@ -553,7 +561,7 @@ def sweep_stale_dumps(
       (same host and, on Linux, same PID namespace — a PID recorded by a
       gateway on another host sharing the data home, or in another PID
       namespace, cannot be liveness-checked locally and is left alone), and
-    * that PID is confirmed no longer alive (a live PID means a concurrently
+    * its owner is confirmed gone by :func:`_owner_alive` (a live PID means a concurrently
       running gateway on this data home still owns the file — e.g. an
       isolated pod or an overlapping restart — so it is left alone), and
     * its owner left the clean-exit marker (:func:`record_clean_exit`), or its
@@ -611,7 +619,7 @@ def rotate_dumps(
     stall evidence alive as long as possible when empty startup files share the
     directory. A victim's clean-exit marker goes with it.
 
-    A dump whose ``# PID:`` owner is this process, or is confirmed alive in
+    A dump whose ``# PID:`` owner is this running image, or is confirmed alive in
     this PID domain, is never a victim: faulthandler holds that file's fd for
     the owning session's whole lifetime, so unlinking it would send any later
     stall evidence to an unreachable inode. Every live gateway's active dump

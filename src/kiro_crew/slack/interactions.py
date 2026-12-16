@@ -1318,4 +1318,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.format import count_forwarded_files  # noqa: F401
     from kiro_crew.slack.format import forwarded_files_from_slack  # noqa: F401
     from kiro_crew.slack.handler import _SLACK_SECTION_TEXT_LIMIT  # noqa: F401
+    from kiro_crew.slack.message_gate import turn_admitted  # noqa: F401
 # isort: on

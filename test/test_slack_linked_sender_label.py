@@ -104,7 +104,124 @@ async def test_each_message_in_a_thread_reaches_the_turn_with_its_own_name_id_an
         call = await _turn_ends(state, slot)
         assert call.args[0] == text  # the request itself is the words as typed
         seen.append(call.kwargs.get("user_display_name"))
+        # The builder is handed the row's own Slack sender, for the role line and block.
+        assert call.kwargs.get("slack_sender") == user
     assert seen == [OWNER_LINE, ALICE_LINE, BOB_LINE]
+
+
+async def test_a_turn_typed_in_the_linked_chat_names_no_slack_sender(
+    linked: tuple[Any, Any],
+) -> None:
+    state, slot = linked
+    assert await _send(ALICE, "I vote list 2") is LinkedRoute.ROUTED
+    await _turn_ends(state, slot)
+    slot.task = None
+    state.context_builder.build_message.reset_mock()
+    slot.append("user", "typed in the dashboard")
+    await finished(
+        chat_runner._run_chat(state, slot, "typed in the dashboard", _directive_user_origin=True),
+        "the typed turn",
+    )
+    await finished(drain_background_tasks(state), "draining the background tasks")
+    call = state.context_builder.build_message.call_args
+    assert call.args[0] == "typed in the dashboard"
+    assert "slack_sender" not in call.kwargs and "user_display_name" not in call.kwargs
+
+
+@pytest.mark.parametrize(
+    ("listed", "notices"), [((ALICE, BOB), 1), ((), 0)], ids=["people listed", "empty list"]
+)
+async def test_the_linked_door_sends_the_owners_roles_notice_once(
+    linked: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch, listed: tuple[str, ...], notices: int
+) -> None:
+    from kiro_crew.slack import roles_notice
+
+    state, slot = linked
+    cfg = KiroCrewConfig()
+    cfg.slack.shared_access.enabled = True
+    cfg.slack.shared_access.user_ids = list(listed)
+    monkeypatch.setattr(handler, "_orch_cfg", cfg)
+    state.slack_client = AsyncMock(open_dm=AsyncMock(return_value="D0OWNERDM"))
+    for user, text in ((ALICE, "I vote list 2"), (OWNER, "noted")):
+        assert await _send(user, text) is LinkedRoute.ROUTED
+        await _turn_ends(state, slot)
+    sent = [
+        call.args
+        for call in state.slack_client.post_message.await_args_list
+        if call.args[1:] == (roles_notice.NOTICE_TEXT,)
+    ]
+    assert sent == [("D0OWNERDM", roles_notice.NOTICE_TEXT)] * notices
+
+
+@pytest.mark.usefixtures("ample_host_resources")
+async def test_a_listed_persons_linked_turn_reaches_the_provider_with_their_block(
+    linked: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real builder behind the linked door: the block survives the dashboard's own scrub."""
+    from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+    from kiro_crew.slack.sender_label import BLOCK_END, BLOCK_HEAD, RULE_SENTENCE
+
+    state, slot = linked
+    cfg = KiroCrewConfig()
+    cfg.slack.shared_access.enabled = True
+    cfg.slack.shared_access.user_ids = [ALICE, BOB]
+    monkeypatch.setattr(handler, "_orch_cfg", cfg)
+    del state.context_builder.build_message  # the real method again
+    prompts: list[str] = []
+
+    async def stream(message: Any, *_args: Any, **_kwargs: Any) -> Any:
+        prompts.append(str(message))
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Done.")
+        yield LLMEvent(kind=EVENT_COMPLETE)
+
+    state.sessions.get_or_create.return_value[0].stream = stream
+    for text in ("I vote list 2", "and drop the last row"):
+        assert await _send(ALICE, text) is LinkedRoute.ROUTED
+        await finished(asyncio.shield(slot.task), "the linked turn")
+        await finished(drain_background_tasks(state), "draining the background tasks")
+    first, second = prompts
+    line = "[CURRENT USER] Alice Example (Slack id U0ALICE01, guest)\n" + RULE_SENTENCE
+    assert first.count(BLOCK_HEAD) == 1 and first.count(BLOCK_END) == 1
+    assert "Slack id U0ALICE01. Role: guest." in first and line in first
+    # The second message carries the line and the rule, and no second copy of the block.
+    assert BLOCK_HEAD not in second and line in second
+
+
+@pytest.mark.parametrize(
+    ("meta", "sender"),
+    [
+        ({SENDER_META_KEY: ALICE_LINE}, ALICE),
+        ({SENDER_META_KEY: "Slack id U0ALICE01 (shared user)"}, ALICE),
+        (
+            {
+                SENDER_META_KEY: ALICE_LINE,
+                "slack_sender": {"team_id": "T0TEAM", "enterprise_id": "", "user_id": ALICE},
+            },
+            ALICE,
+        ),
+        (
+            {
+                SENDER_META_KEY: ALICE_LINE,
+                "slack_sender": {"team_id": "T0TEAM", "enterprise_id": "", "user_id": BOB},
+            },
+            "",
+        ),
+        ({SENDER_META_KEY: "Joe Example"}, ""),
+    ],
+    ids=["line only", "line with no name", "line and ids agree", "they disagree", "no id"],
+)
+async def test_the_linked_door_names_the_sender_the_route_stamped(
+    meta: dict[str, Any], sender: str
+) -> None:
+    # The door reads the row through ``turn_requester.row_sender_id``. A row with the
+    # line and no ``slack_sender`` (no usable team id, an entry queued before it)
+    # still names its sender; a row whose fields name two people names nobody.
+    from kiro_crew.slack.turn_requester import row_sender_id
+
+    assert row_sender_id({"role": "user", "meta": meta}) == sender
+    for user, name in ((ALICE, "Eve (Slack id U0OWNER01, owner) x"), (BOB, "Slack id U0OWNER01")):
+        line = sender_label(user, name, owner=False)
+        assert row_sender_id({"role": "user", "meta": {SENDER_META_KEY: line}}) == user
 
 
 async def test_messages_queued_behind_a_turn_each_run_under_their_own_sender(

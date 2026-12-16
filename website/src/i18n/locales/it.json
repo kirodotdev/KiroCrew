@@ -8005,6 +8005,7 @@
       "mcp_server_use_now_remove": "Riavvia le chat aperte per smettere di usarlo",
       "mcp_server_share": "Condividi questo server con altre chat e Bots",
       "mcp_server_learn_more": "Scopri di più",
+      "mcp_server_restart_cost": "Poiché questo server è condiviso, o smette di esserlo, le tue chat aperte si riavviano quando premi Applica, anche se la casella del riavvio non è spuntata. Una chat che sta rispondendo si riavvia quando finisce la risposta.",
       "reason_why": "Perché",
       "carried_show_code": "Mostra codice",
       "kind_workflow_save": "Workflow da salvare",
@@ -11215,6 +11216,9 @@
         "events_count_one": "{{n}} evento",
         "events_count_many": "{{n}} eventi",
         "events_count_other": "{{n}} eventi"
+      },
+      "unreadMark": {
+        "unread": "Non letto"
       },
       "pins": {
         "pinned_messages": "Messaggi fissati",
@@ -14762,6 +14766,7 @@
       "why_credentials": "Distribuisce credenziali, quindi ogni chat avvia il proprio server MCP.",
       "why_no_stdio": "Non ha un canale stdio, quindi ogni chat si collega per conto suo.",
       "why_session_label": "Chiede l’etichetta di sessione della chat, che un backend condiviso non può trasmettere, quindi ogni chat esegue la propria copia.",
+      "why_edition_per_chat": "Accede tramite qualcosa che un backend condiviso non può raggiungere, come lo ssh-agent della chat, quindi ogni chat esegue la propria copia.",
       "why_roots": "Si avvia nella cartella di ogni chat, quindi ogni chat esegue la propria copia.",
       "stub_error_cwd_roots": "{{name}} si avvia nella cartella di ogni chat, quindi ogni chat esegue la propria copia. Se non usa la cartella, scegli «Consenti condivisione (non usa la cartella)».",
       "cwd_roots_not_used": "Consenti condivisione (non usa la cartella)",
@@ -18806,6 +18811,7 @@
         "pinned_by_policy": "Applicato dalla policy di sicurezza della tua organizzazione",
         "edition_rule_badge": "edizione",
         "edition_rule_tooltip": "Aggiunta dall'edizione di questa installazione, non dal catalogo integrato. Attiva per impostazione predefinita, e puoi disattivarla.",
+        "custom_rule_capped": "Corrisponde solo entro i primi 2.000 caratteri di un comando.",
         "pinned_for_the_host_surface": "Impostato dal profilo della superficie host. È il limite solo per le azioni host in-process — le altre superfici hanno i propri profili e possono consentirlo.",
         "policy": "policy",
         "policy_profile": "policy ∩ profilo",
@@ -21808,12 +21814,16 @@
       "save_all_one": "Salva {{count}} immagine",
       "save_all_many": "Salva tutte le {{count}}",
       "save_all_other": "Salva tutte le {{count}}",
+      "save_row": "Salva in fila",
       "share_text_one": "Il mio {{year}} con {{productName}}: {{hours}} ora di lavoro degli agenti. Crea il tuo crew: {{url}}",
       "share_text_many": "Il mio {{year}} con {{productName}}: {{hours}} ore di lavoro degli agenti. Crea il tuo crew: {{url}}",
       "share_text_other": "Il mio {{year}} con {{productName}}: {{hours}} ore di lavoro degli agenti. Crea il tuo crew: {{url}}",
       "toast_saved_all_one": "{{count}} immagine salvata.",
       "toast_saved_all_many": "{{count}} immagini salvate, in ordine.",
       "toast_saved_all_other": "{{count}} immagini salvate, in ordine.",
+      "toast_saved_zip_one": "{{count}} card salvata ({{name}})",
+      "toast_saved_zip_many": "{{count}} card salvate ({{name}})",
+      "toast_saved_zip_other": "{{count}} card salvate ({{name}})",
       "toast_site_saved_one": "Salvata. {{site}} aperto: aggiungi l’immagine al tuo post.",
       "toast_site_saved_many": "Salvate. {{site}} aperto: aggiungi le immagini al tuo post.",
       "toast_site_saved_other": "Salvate. {{site}} aperto: aggiungi le immagini al tuo post."

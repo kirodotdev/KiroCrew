@@ -53,7 +53,8 @@ every route it serves carries a per-start capability (:attr:`CdpRelay.url` is
 ``http://127.0.0.1:<port>/<secret>``). The sandbox does not fence loopback, so a
 process the agent runs can find the port by probing; without the secret it gets a
 404 from ``/json/version`` and from the websocket path alike, and the secret is
-given to the daemon's environment and to nothing else. Harness resolves
+given to the daemon alone: on Linux on its stdin (``daemon_launch``), never in an
+exec environment, which a process of the same user can read. Harness resolves
 ``BU_CDP_URL`` with ``GET <base>/json/version``, so the prefix rides along unchanged.
 
 Two upstreams: a websocket URL (the user's own Chrome, its ``DevToolsActivePort``
@@ -357,8 +358,8 @@ class CdpRelay:
         purpose: a deadline would drop the sheet and the retry would raise a
         second one.
 
-        The returned URL carries the per-start secret; it goes into the daemon's
-        environment and nowhere else.
+        The returned URL carries the per-start secret; it goes to the daemon and
+        nowhere else.
         """
         self._up_lock = asyncio.Lock()
         if isinstance(upstream, str):

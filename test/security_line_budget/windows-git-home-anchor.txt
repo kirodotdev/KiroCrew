@@ -1,2 +1,2 @@
-+45
++46
 Git for Windows' home (HOME, then HOMEDRIVE plus HOMEPATH) as one more root of the credential floor and mask, read in paths_resolver._git_home_root.

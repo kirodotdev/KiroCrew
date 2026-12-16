@@ -182,6 +182,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_is_ssh_git_url",
     "_is_stale_candidate",
     "_is_supported_registry_transport",
+    "_kill_group_members",
     "_kill_process_group",
     "_layout_cleanup_escaped",
     "_legacy_external_registry_cache_path",

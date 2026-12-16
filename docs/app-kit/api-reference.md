@@ -1133,7 +1133,8 @@ instance can limit the key to the Table API and `GET`.
   front of an instance, or another ServiceNow cloud's domain, is refused.
 - **One table.** `scope` is `incident`, `problem`, `change_request`, `sc_req_item` or
   `sc_task`; anything else is refused. The gateway fixes the field list, ordering
-  (`sort`, `order`) and paging.
+  (`sort`, `order`, then `sys_id` in the same direction, so records with the same time
+  keep one order across pages) and paging.
 - **`raw`** is an encoded query, ANDed after the structured filters (including the
   default `state: 'open'`; send `state: 'all'` for closed records too). Each term is
   `<field><operator><value>` with a lower-case column of the table itself (no
@@ -5882,6 +5883,7 @@ generic set of environment variables. No app-specific variables are ever injecte
 | Variable | Always set | Meaning |
 |---|---|---|
 | `PORT` | yes | The loopback port your backend must bind (`127.0.0.1:$PORT`). |
+| `HOST` | yes | `127.0.0.1`, the address to bind. Frameworks that read `HOST` bind loopback with no author work; a backend that ignores it must still pass `127.0.0.1` itself, because a listen on the port alone (Node's `listen(PORT)`) binds every interface. |
 | `KIROCREW_APP_NAME` | yes | This app's installed name. |
 | `KIROCREW_HOME` | yes | The gateway's resolved data home, so the backend reads the same app tree. |
 | `KIROCREW_GATEWAY_ORIGIN` | only with bound-port evidence | The gateway's own origin, `http://<bound host>:<bound port>`, for calling back to the gateway (for example `POST /api/notifications/push`). It is set ONLY from the address the gateway ACTUALLY bound: its exported `KIROCREW_BOUND_PORT` (required to be numeric and in `1..65535`), with the host `127.0.0.1` for loopback and wildcard binds and `[::1]` for an IPv6-loopback bind. A gateway bound to one specific interface omits the variable entirely: backend callbacks carry no `Origin` header, which the gateway's CSRF barrier trusts only from a loopback peer, so a specific-interface origin would have every mutating callback refused. It is never your app's `PORT`, an inherited `KIROCREW_PORT`, a config value, a default, or a request-derived value, so a child can never be pointed at a sibling gateway. Without loopback bound-address evidence the variable is omitted entirely (see below). |

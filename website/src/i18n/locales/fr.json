@@ -8005,6 +8005,7 @@
       "mcp_server_use_now_remove": "Redémarrer les chats ouverts pour ne plus l’utiliser",
       "mcp_server_share": "Partager ce serveur avec les autres chats et les Bots",
       "mcp_server_learn_more": "En savoir plus",
+      "mcp_server_restart_cost": "Comme ce serveur est partagé, ou cesse de l’être, tes chats ouverts redémarrent quand tu appuies sur Appliquer, même si la case de redémarrage n’est pas cochée. Un chat en train de répondre redémarre à la fin de sa réponse.",
       "reason_why": "Pourquoi",
       "carried_show_code": "Afficher le code",
       "kind_workflow_save": "Workflow à enregistrer",
@@ -11215,6 +11216,9 @@
         "events_count_one": "{{n}} événement",
         "events_count_many": "{{n}} événements",
         "events_count_other": "{{n}} événements"
+      },
+      "unreadMark": {
+        "unread": "Non lu"
       },
       "pins": {
         "pinned_messages": "Messages épinglés",
@@ -14762,6 +14766,7 @@
       "why_credentials": "Il distribue des identifiants, donc chaque chat lance son propre serveur MCP.",
       "why_no_stdio": "Il n’a pas de canal stdio, donc chaque chat se connecte de son côté.",
       "why_session_label": "Il demande l’étiquette de session du chat, qu’un backend partagé ne peut pas transmettre, donc chaque chat lance sa propre copie.",
+      "why_edition_per_chat": "Il se connecte via quelque chose qu’un backend partagé ne peut pas atteindre, comme le ssh-agent du chat, donc chaque chat lance sa propre copie.",
       "why_roots": "Il démarre dans le dossier de chaque chat, donc chaque chat lance sa propre copie.",
       "stub_error_cwd_roots": "{{name}} démarre dans le dossier de chaque chat, donc chaque chat lance sa propre copie. S’il n’utilise pas le dossier, choisis « Autoriser le partage (n’utilise pas le dossier) ».",
       "cwd_roots_not_used": "Autoriser le partage (n’utilise pas le dossier)",
@@ -18806,6 +18811,7 @@
         "pinned_by_policy": "Imposé par la politique de sécurité de ton organisation",
         "edition_rule_badge": "édition",
         "edition_rule_tooltip": "Ajoutée par l'édition de cette installation, pas par le catalogue intégré. Activée par défaut, et tu peux la désactiver.",
+        "custom_rule_capped": "Ne correspond que dans les 2 000 premiers caractères d’une commande.",
         "pinned_for_the_host_surface": "Défini par le profil de la surface hôte. C'est le plafond des actions hôte en cours de processus uniquement — les autres surfaces ont leurs propres profils et peuvent l'autoriser.",
         "policy": "politique",
         "policy_profile": "politique ∩ profil",
@@ -21799,6 +21805,7 @@
       "save_all_one": "Enregistrer {{count}} image",
       "save_all_many": "Enregistrer les {{count}} images",
       "save_all_other": "Enregistrer les {{count}} images",
+      "save_row": "Enregistrer en rangée",
       "share_text_one": "Mon {{year}} avec {{productName}} : {{hours}} heure de travail d’agents. Crée ta propre équipe : {{url}}",
       "share_text_many": "Mon {{year}} avec {{productName}} : {{hours}} heures de travail d’agents. Crée ta propre équipe : {{url}}",
       "share_text_other": "Mon {{year}} avec {{productName}} : {{hours}} heures de travail d’agents. Crée ta propre équipe : {{url}}",
@@ -21806,6 +21813,9 @@
       "toast_saved_all_one": "{{count}} image enregistrée.",
       "toast_saved_all_many": "{{count}} images enregistrées, dans l’ordre.",
       "toast_saved_all_other": "{{count}} images enregistrées, dans l’ordre.",
+      "toast_saved_zip_one": "{{count}} carte enregistrée ({{name}})",
+      "toast_saved_zip_many": "{{count}} cartes enregistrées ({{name}})",
+      "toast_saved_zip_other": "{{count}} cartes enregistrées ({{name}})",
       "toast_copied": "Image copiée. Colle-la où tu veux.",
       "toast_copy_unsupported": "Ce navigateur ne peut pas copier d’images, l’image a donc été enregistrée à la place.",
       "toast_shared": "Partagé.",

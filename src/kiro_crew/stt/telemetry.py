@@ -165,6 +165,10 @@ class Recorder:
             # Only this model's hash. A stale slot from another model's verification
             # is dropped rather than misattributed.
             hash_ms = pending[1] if pending is not None and pending[0] == model else 0.0
+            if self._load is not None and self._load.model != model:
+                # A decode names no model, so decodes from the previous model's weights
+                # would read as this model's cost (`last_final` beside this load).
+                self._decodes.clear()
             self._load = LoadSample(
                 model=model,
                 size_bytes=size_bytes,
@@ -199,7 +203,8 @@ class Recorder:
                 )
 
     def reset(self) -> None:
-        """Drop every sample. For tests, and for a backend or model change."""
+        """Drop every sample and count. For tests: a model change drops only the
+        decodes, in :meth:`record_load`, since the counts are lifetime counts."""
         with self._lock:
             self._decodes.clear()
             self._load = None
@@ -207,10 +212,14 @@ class Recorder:
             self._loads = 0
             self._hashes = 0
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, model: str = "") -> dict[str, Any]:
         """A JSON-safe view for the status endpoint and the diagnostic.
 
         Everything here is a number, a kind, or a model name the user chose.
+
+        *model* is the selected model. While ``last_load`` names another one (a
+        selection nothing has loaded yet), no decode is shown: they ran on the
+        weights ``last_load`` names, not on *model*. Empty shows them all.
 
         ``at`` is deliberately NOT carried. It exists so the recorder can order its
         own samples, and the payload already expresses that ordering by listing them
@@ -222,6 +231,8 @@ class Recorder:
             decodes = list(self._decodes)
             load = self._load
             loads, hashes = self._loads, self._hashes
+        if model and load is not None and load.model != model:
+            decodes = []
         finals = [d for d in decodes if d.kind == KIND_FINAL and not d.aborted]
         partials = [d for d in decodes if d.kind == KIND_PARTIAL]
         return {

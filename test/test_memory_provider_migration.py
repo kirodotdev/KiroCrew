@@ -190,6 +190,38 @@ def test_a_restart_pauses_the_job_and_resume_continues_from_the_checkpoint() -> 
     ]
 
 
+@pytest.mark.parametrize(
+    ("dry_run", "source", "state", "loaded_state", "note"),
+    [
+        (True, "src", "planning", "cancelled", "plan again"),  # a plan a restart cut short
+        (True, "src", "running", "cancelled", "plan again"),  # any active state on a plan
+        (False, "src", "running", "paused", "resume to continue"),  # a real move: resume
+        (False, "file:abc", "running", "cancelled", "import the file again"),  # an import
+        (True, "src", "planned", "planned", None),  # a plan that finished
+        (True, "src", "failed", "failed", None),  # a plan that failed
+        (False, "src", "failed", "failed", None),  # a move that failed: resume
+    ],
+)
+def test_the_state_read_after_a_restart_only_offers_a_resume_the_route_takes(
+    dry_run: bool, source: str, state: str, loaded_state: str, note: str | None
+) -> None:
+    job = _job(dry_run=dry_run, source=source)
+    job.state = state
+    migration.save(job)
+    migration._live.clear()
+    loaded = migration.get_job(job.id)
+    assert loaded is not None
+    assert loaded.state == loaded_state
+    if note is not None:
+        assert note in loaded.notes[-1]
+    # The resume route takes only a paused or failed real move from a provider.
+    assert loaded.resumable is (not dry_run and source == "src" and state != "planned")
+
+
+def test_a_restart_with_no_run_finds_no_job() -> None:
+    assert migration.get_job("0" * 16) is None
+
+
 def test_a_job_found_running_after_a_restart_reads_as_paused() -> None:
     job = _job()
     job.state = "running"

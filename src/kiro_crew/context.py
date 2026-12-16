@@ -1759,6 +1759,11 @@ class ContextBuilder:
         # the turn that built them landed. In memory and bounded.
         self._worker_mcp_told: OrderedDict[str, tuple[str, bool]] = OrderedDict()
         self._worker_mcp_lock = threading.Lock()
+        # A digest of the `[SLACK SENDER]` block each Slack sender was sent in each
+        # session's current context window (`delivery_records.slack_sender_due`),
+        # with whether the turn that built it landed. In memory and bounded.
+        self._slack_sender_told: OrderedDict[str, dict[str, tuple[str, bool]]] = OrderedDict()
+        self._slack_sender_lock = threading.Lock()
         # Lessons each session has already been shown, keyed by the fixed-size
         # digest of its session key: its session-start block plus every per-message
         # block since, so `memory.inject_lessons_per_turn` skips them. In memory

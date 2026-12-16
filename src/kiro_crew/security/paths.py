@@ -21,11 +21,11 @@ a second file.
 
 Layer one lives in owner modules beside this one, and this module is the import
 path of every name they define: ``paths_lists`` holds the declarations,
-``paths_resolver`` the bounded resolver, and ``paths_targets`` the home-directory
-target sets built from both. The public path gates, their matchers, the scan-size
-ceiling and layer two stay here. A read through this module answers with the
-owner's object, and a write reaches every owner that binds the name
-(:mod:`kiro_crew._facade_mirror`).
+``paths_resolver`` the bounded resolver, ``paths_wsl_profiles`` the Windows profiles a
+WSL host mounts, and ``paths_targets`` the home-directory target sets built from them.
+The public path gates, their matchers, the scan-size ceiling and layer two stay here.
+A read through this module answers with the owner's object, and a write reaches every
+owner that binds the name (:mod:`kiro_crew._facade_mirror`).
 
 The command-line gate does not match paths. Sensitive paths are enforced by the OS
 sandbox on the agent's process tree and by :func:`is_sensitive_path` on every
@@ -794,7 +794,9 @@ def sandbox_credential_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[st
     Applies the SAME anchoring as :func:`_home_dir_targets_uncached` -- the
     ``$HOME`` projection of every :data:`_SENSITIVE_HOME_DIRS` leaf, plus each
     env-override re-anchor -- so a caller building a sandbox mask inherits the
-    read gate's anchor rules instead of re-deriving them. That is the whole point
+    read gate's anchor rules instead of re-deriving them (the gate's WSL Windows
+    profile anchors, :func:`paths_wsl_profiles._wsl_windows_profiles`, are not applied
+    here, as ``KIROCREW_OS_HOME`` is not). That is the whole point
     of this living here: a mask that projected leaves under ``Path.home()`` only
     would silently miss a credential the operator relocated with
     ``KIROCREW_HOME``, ``CLAUDE_CONFIG_DIR`` or ``CLAUDE_HOME``, which is exactly
@@ -903,9 +905,10 @@ def write_protected_home_targets() -> tuple[str, ...]:
 # ---------------------------------------------------------------------------
 # Everything above is layer one, with the declarations, the bounded resolver and the
 # target sets it reads from the owners imported at this module's foot (``paths_lists``,
-# ``paths_resolver``, ``paths_targets``), reading nothing in this package but the shell
-# reader one layer below. The gate below composes the tiers that sit ABOVE this module -- the
-# egress tier and the rules catalog -- each of which load-imports layer one. That is
+# ``paths_resolver``, ``paths_wsl_profiles``, ``paths_targets``), reading nothing in this
+# package but the shell reader one layer below. The gate below composes the tiers that
+# sit ABOVE this module -- the egress tier and the rules catalog -- each of which
+# load-imports layer one. That is
 # why the references to them are call-time imports inside the body that needs them
 # and never module-level: a module-level import of either would close a load-time
 # cycle, and the alternative, handing them in as parameters, would put the tier
@@ -929,15 +932,15 @@ def is_sensitive_bash_command(
     runtime control for what a script may open.
 
     This gate does NOT match PATHS in command text. Sensitive paths are enforced where
-    the spelling of a command cannot talk around them: the OS sandbox hides the
-    credential stores (``~/.aws``, ``~/.gnupg``, SSH keys) from the agent's process
-    tree and mounts the governance keystone (``security_policy.json``, ``profiles/``,
-    ``admission_policy.json``, ``computer_use.json``) read-only in every mode, and
-    :func:`is_sensitive_path` refuses every resolved path the file tools open. A text
-    matcher over ``cat ~/.aws/credentials`` adds no protection on top of that and
-    denies ordinary read-only commands whenever a fenced spelling appears as data
-    (a grep pattern, a commit message, a note), so no such matcher runs here; a
-    keystone READ through the shell is permitted by design.
+    the spelling of a command cannot talk around them: for a process tree it confines,
+    the OS sandbox hides the credential stores its tier masks (``~/.gnupg`` in every
+    tier; AWS credentials at ``cc`` and ``strict``; SSH keys at ``strict``) and mounts the keystone
+    (``security_policy.json``, ``profiles/``, ``admission_policy.json``, ``computer_use.json``)
+    read-only in every sandbox tier, and :func:`is_sensitive_path` refuses every resolved
+    path the file tools open. A text matcher over ``cat ~/.aws/credentials`` adds no fence
+    a respelling cannot undo and denies ordinary read-only commands whenever a fenced
+    spelling appears as data (a grep pattern, a commit message, a note), so no such
+    matcher runs here; a keystone READ through the shell is permitted by design.
 
     Three checks, in order:
 
@@ -996,6 +999,7 @@ def is_sensitive_bash_command(
 # Owners never import this module. New work goes to the owner of its responsibility:
 #   ``paths_lists`` -- the sensitive and write-protected declarations
 #   ``paths_resolver`` -- the bounded resolver and its stall accounting
+#   ``paths_wsl_profiles`` -- the Windows profiles a WSL host mounts
 #   ``paths_targets`` -- the home-directory target sets and their cache, and the candidate
 #   spellings of a path the matchers compare (``_candidate_forms``)
 from kiro_crew import _facade_mirror  # noqa: E402
@@ -1040,6 +1044,7 @@ from .paths_targets import (  # noqa: E402
 _OWNERS = (
     "kiro_crew.security.paths_lists",
     "kiro_crew.security.paths_resolver",
+    "kiro_crew.security.paths_wsl_profiles",
     "kiro_crew.security.paths_targets",
 )  # the loop below imports them in this order
 for _owner in _OWNERS:
@@ -1099,6 +1104,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,
+        _lexical_root,
         _load_arm_budget_spent,
         _mark_stalled,
         _outside_bounded_call,
@@ -1155,7 +1161,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _home_targets_pin_state,
         _home_targets_tier,
         _home_targets_ttl,
-        _lexical_root,
         _list_app_credential_mask_rows,
         _list_app_readonly_dir_rows,
         _list_for_home,
@@ -1168,6 +1173,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolved_root_key,
         _spelling_forms,
         caller_canonicalised,
+    )
+    from kiro_crew.security.paths_wsl_profiles import (  # noqa: F401
+        _WSL_LISTING_LOCK,
+        _WSL_WINDOWS_USERS,
+        _profiles_under,
+        _wsl_listing,
+        _wsl_windows_profiles,
     )
 if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew import identity_stores  # noqa: F401

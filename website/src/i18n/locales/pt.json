@@ -8005,6 +8005,7 @@
       "mcp_server_use_now_remove": "Reiniciar os chats abertos para parar de usá-lo",
       "mcp_server_share": "Compartilhar este servidor com outros chats e Bots",
       "mcp_server_learn_more": "Saiba mais",
+      "mcp_server_restart_cost": "Como este servidor é compartilhado, ou deixa de ser, clicar em Aplicar reinicia seus chats abertos, mesmo com a caixa de reinício desmarcada. Um chat que está respondendo reinicia quando a resposta termina.",
       "reason_why": "Por quê",
       "carried_show_code": "Mostrar código",
       "kind_workflow_save": "Fluxo de trabalho a salvar",
@@ -11215,6 +11216,9 @@
         "events_count_one": "{{n}} evento",
         "events_count_many": "{{n}} eventos",
         "events_count_other": "{{n}} eventos"
+      },
+      "unreadMark": {
+        "unread": "Não lida"
       },
       "pins": {
         "pinned_messages": "Mensagens fixadas",
@@ -14762,6 +14766,7 @@
       "why_credentials": "Entrega credenciais, então cada chat inicia o próprio servidor MCP.",
       "why_no_stdio": "Não tem canal stdio, então cada chat se conecta por conta própria.",
       "why_session_label": "Ele pede o rótulo de sessão do chat, que um backend compartilhado não consegue transmitir, então cada chat executa sua própria cópia.",
+      "why_edition_per_chat": "Ele faz login por meio de algo que um backend compartilhado não alcança, como o ssh-agent do chat, então cada chat executa sua própria cópia.",
       "why_roots": "Ele inicia na pasta de cada chat, então cada chat executa sua própria cópia.",
       "stub_error_cwd_roots": "{{name}} inicia na pasta de cada chat, então cada chat executa sua própria cópia. Se ele não usa a pasta, escolha \"Permitir compartilhar (não usa a pasta)\".",
       "cwd_roots_not_used": "Permitir compartilhar (não usa a pasta)",
@@ -18806,6 +18811,7 @@
         "pinned_by_policy": "Aplicado pela política de segurança da sua organização",
         "edition_rule_badge": "edição",
         "edition_rule_tooltip": "Adicionada pela edição desta instalação, não pelo catálogo integrado. Ativada por padrão, e podes desativá-la.",
+        "custom_rule_capped": "Só corresponde nos primeiros 2.000 caracteres de um comando.",
         "pinned_for_the_host_surface": "Definido pelo perfil da superfície host. É o limite apenas para as ações do host em processo — outras superfícies têm os seus próprios perfis e podem permitir isto.",
         "policy": "política",
         "policy_profile": "política ∩ perfil",
@@ -21808,12 +21814,16 @@
       "save_all_one": "Salvar {{count}} imagem",
       "save_all_many": "Salvar todas as {{count}}",
       "save_all_other": "Salvar todas as {{count}}",
+      "save_row": "Salvar em fileira",
       "share_text_one": "Meu {{year}} com {{productName}}: {{hours}} hora de trabalho de agentes. Monte sua própria equipe: {{url}}",
       "share_text_many": "Meu {{year}} com {{productName}}: {{hours}} horas de trabalho de agentes. Monte sua própria equipe: {{url}}",
       "share_text_other": "Meu {{year}} com {{productName}}: {{hours}} horas de trabalho de agentes. Monte sua própria equipe: {{url}}",
       "toast_saved_all_one": "{{count}} imagem salva.",
       "toast_saved_all_many": "{{count}} imagens salvas, em ordem.",
       "toast_saved_all_other": "{{count}} imagens salvas, em ordem.",
+      "toast_saved_zip_one": "{{count}} cartão salvo ({{name}})",
+      "toast_saved_zip_many": "{{count}} cartões salvos ({{name}})",
+      "toast_saved_zip_other": "{{count}} cartões salvos ({{name}})",
       "toast_site_saved_one": "Salvo. {{site}} aberto: adicione a imagem à sua publicação.",
       "toast_site_saved_many": "Salvo. {{site}} aberto: adicione as imagens à sua publicação.",
       "toast_site_saved_other": "Salvo. {{site}} aberto: adicione as imagens à sua publicação."

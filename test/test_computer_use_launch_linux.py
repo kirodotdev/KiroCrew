@@ -326,6 +326,31 @@ def test_the_spawn_hands_the_app_its_launch_environment_and_nothing_inherited(
     assert default is inspect.Parameter.empty
 
 
+def test_a_launched_app_starts_in_the_home_folder_with_no_variable_that_loads_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # What the app loads from the home is its own reading of the home (spec, "What
+    # the app loads from the home directory"); the launch adds no loader variable.
+    loaders = {
+        "LD_PRELOAD": str(tmp_path / "lib.so"),
+        "LD_LIBRARY_PATH": str(tmp_path),
+        "GTK_MODULES": "module",
+        "GTK_PATH": str(tmp_path),
+        "PYTHONPATH": str(tmp_path),
+    }
+    seen: dict = {}
+
+    def fake_popen(argv, **kwargs):  # type: ignore[no-untyped-def]
+        seen.update(kwargs)
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(launch_linux.subprocess, "Popen", fake_popen)
+    env = launch_linux.spawn_env({**GATEWAY_ENV, **loaders})
+    launch_linux.spawn_detached("/usr/bin/gedit\0gedit", env)
+    assert seen["cwd"] == os.path.expanduser("~")
+    assert not loaders.keys() & seen["env"].keys()
+
+
 @pytest.mark.parametrize(
     "target, own",
     [

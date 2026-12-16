@@ -842,7 +842,13 @@ class TestAssetReadHardening:
             return await real_to_thread(fn, *args, **kw)
 
         monkeypatch.setattr(handlers.asyncio, "to_thread", _spy_to_thread)
-        request = types.SimpleNamespace(match_info={"slug": art.slug})
+
+        class _OwnerRequest(dict):
+            """The owner's dashboard call: an empty app claim and the local owner subject."""
+
+        request = _OwnerRequest(app="", user="local-app")
+        request.app = {"state": types.SimpleNamespace(owner_id="")}
+        request.match_info = {"slug": art.slug}
         resp = asyncio.run(handlers.api_artifact_asset(request))  # type: ignore[arg-type]
 
         assert resp.status == 200

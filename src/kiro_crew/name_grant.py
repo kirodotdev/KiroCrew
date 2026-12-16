@@ -202,6 +202,7 @@ from kiro_crew.name_grant_tables import (  # noqa: F401
     _WINDOWS_EXPANDING_CHARS,
     _WINDOWS_INERT_BUILTINS,
     _WINDOWS_RUNNABLE_EXTENSIONS,
+    _WSL_DISTRIBUTION_LAUNCHERS,
     MODELLED_WINDOWS_SHELL,
     _inherited_preload,
 )
@@ -861,7 +862,7 @@ def _program_refusal(
             f"{name} runs a program named in its own arguments, which this check "
             "cannot identify from the command line",
         )
-    if not as_interpreter and windows and _program_key(name) in _WINDOWS_DISPATCHERS:
+    if not as_interpreter and windows and _is_windows_dispatcher(_program_key(name)):
         return Refusal(
             DISPATCHER,
             f"{name} runs a program named in its own arguments, which this check "
@@ -1037,13 +1038,85 @@ def _dispatcher_target_refusal(name: str, real: str, as_interpreter: bool) -> Re
         # a command line, which is the distinction the caller already draws.
         return None
     key = _program_key(real)
-    if key in _DISPATCHERS or (_model_is_windows() and key in _WINDOWS_DISPATCHERS):
+    if key in _DISPATCHERS or (_model_is_windows() and _is_windows_dispatcher(key)):
         return Refusal(
             DISPATCHER,
             f"{name} resolves to a program that runs whatever its arguments name, "
             "which this check cannot identify from the command line",
         )
     return None
+
+
+#: Where Windows records each registered WSL distribution, one subkey per
+#: distribution, under HKEY_CURRENT_USER.
+_LXSS_KEY = r"Software\Microsoft\Windows\CurrentVersion\Lxss"
+
+
+def _is_windows_dispatcher(key: str) -> bool:
+    """Whether the Windows program matched under *key* runs a program its arguments name."""
+
+    return key in _WINDOWS_DISPATCHERS or key in _wsl_launcher_keys()
+
+
+def _wsl_launcher_keys() -> frozenset[str]:
+    """The program keys of every WSL distribution launcher on this host.
+
+    The known launcher names, plus each app execution alias a registered
+    distribution's package installs: Windows keeps a package's aliases in
+    ``%LOCALAPPDATA%\\Microsoft\\WindowsApps\\<package family>``, and the
+    distribution's registry entry names that family. A distribution imported
+    with ``wsl --import`` has no package and no launcher of its own.
+    """
+
+    keys = set(_WSL_DISTRIBUTION_LAUNCHERS)
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        for family in _wsl_package_families():
+            folder = os.path.join(local, "Microsoft", "WindowsApps", family)
+            try:
+                entries = os.listdir(folder)
+            except OSError:
+                continue
+            keys.update(_program_key(entry) for entry in entries)
+    return frozenset(keys)
+
+
+def _wsl_package_families() -> tuple[str, ...]:
+    """The package family of each WSL distribution registered for this user."""
+
+    try:
+        import winreg
+    except ImportError:
+        return ()
+    # Typed ``Any``: mypy runs with ``--platform linux``, where ``winreg``'s
+    # attributes are absent (the shape ``browser_harness.discover`` uses).
+    reg: Any = winreg
+    families: list[str] = []
+    try:
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, _LXSS_KEY) as root:
+            index = 0
+            while True:
+                try:
+                    sub = reg.EnumKey(root, index)
+                except OSError:
+                    break
+                index += 1
+                try:
+                    with reg.OpenKey(root, sub) as handle:
+                        family, _kind = reg.QueryValueEx(handle, "PackageFamilyName")
+                except OSError:
+                    continue
+                # A family name is one folder name; anything else would make the
+                # join below reach outside WindowsApps.
+                if (
+                    isinstance(family, str)
+                    and family not in ("", ".", "..")
+                    and not _model_sep_in(family)
+                ):
+                    families.append(family)
+    except OSError:
+        return ()
+    return tuple(families)
 
 
 def _interpreter_refusal(name: str, real: str, witness: bool, depth: int) -> Refusal | None:

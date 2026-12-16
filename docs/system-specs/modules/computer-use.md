@@ -1548,7 +1548,7 @@ the application themselves, which is recoverable — where a launch verb that ru
 the agent wrote is not.
 
 A **command interpreter is refused by name** on both platforms (`cmd`, `powershell`,
-`wt`, `Terminal.app`, …). That list is explicitly *not* a security boundary and does
+`wt`, Git for Windows' `git-bash`, `git-cmd` and `mintty`, `Terminal.app`, …). That list is explicitly *not* a security boundary and does
 not claim completeness — an IDE with an embedded terminal defeats it. It exists
 because a shell is the one target the no-arguments rule cannot bound: it takes its
 work from a subsequent keystroke, so launching one and then using
@@ -6368,7 +6368,28 @@ uses is Pillow, for the JPEG).
   `spawn_env`, and that driver's child environment (`driver_runtime/env.py`)
   through the same allowlist, so neither passes it on. Residual: a gateway
   started with the switch set, from a shell or from the desktop app, is a proof
-  row no host has run yet. The launched
+  row no host has run yet. **What the app loads from the home directory.** On the
+  user's own desktop session the app runs outside the agent's sandbox with the
+  gateway's home directory as its working directory (`spawn_detached`), and the
+  allowlist passes the gateway's `HOME`, `TMPDIR` and `XDG_DATA_DIRS` but not
+  `XDG_CONFIG_HOME` or `XDG_DATA_HOME`, so the app uses `~/.config` and
+  `~/.local/share`. The launch itself hands it no variable that points a program
+  at extra code to load (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `GTK_MODULES`,
+  `GTK_PATH`, `PYTHONPATH` and the like are outside the allowlist), no program
+  but the root-owned one a system desktop entry names, and no entry from a
+  user-writable applications folder. The app then reads the home as it does when the user starts it, for
+  example the GTK 3 modules `~/.config/gtk-3.0/settings.ini` names, the GIO
+  handlers in `~/.local/share/applications`, `~/.config/mimeapps.list` and any
+  home folder `XDG_DATA_DIRS` lists, and a Python app's user site under
+  `~/.local/lib`. No sandbox tier seals those files (they are not run-later
+  folders, [security](security.md)), so the agent can write them and what such an
+  app loads can follow an agent write. The Computer Use opt-in accepts this as a
+  stated limit: `allowed_apps` and `extra_denied_apps` say which apps the agent may
+  drive, not what those apps load. An operator who wants those folders kept can
+  list them in `agent.sandbox_readonly_paths`. On the private desktop each app
+  gets that desktop's own home and XDG folders instead (`private_desktop_spawn.app_env`).
+  Pinned by `test_computer_use_launch_linux.py`
+  (`test_a_launched_app_starts_in_the_home_folder_with_no_variable_that_loads_code`). The launched
   window is matched on its executable name AND a program file only root can have
   written (`linux_driver_apps.exe_is_trusted`, through `/proc/<pid>/exe`). The name is
   the one the entry calls the program by or, for an entry that starts its program
@@ -6645,8 +6666,12 @@ the refusal each one gives:
 `not_linux`, `root`, `no_pidfd`, `no_sandbox`, `unsafe_program`,
 `unsafe_a11y_config`, `a11y_bus_outside` and `path_too_long` are permanent
 (`Availability.permanent`): only a change to the host or the gateway clears them.
-`missing`, `unconfined_session` and `folder_changed` clear after an install, a
-restart of the chat sessions or a restart of the gateway.
+`missing` clears after an install; `unconfined_session` and `folder_changed` clear
+after a restart of the gateway. A restart of the chat sessions (`POST
+/api/sessions/restart`) does not clear `unconfined_session`: the agent processes it
+counts include the gateway's shared background runtime (chat suggestions, auto
+titles), which that restart leaves running, while the gateway's restart closes it with
+every other session before it execs.
 
 The package table lives once, in `private_desktop_host.REQUIRED` (`Xvfb`,
 `dbus-daemon`, the accessibility bus launcher and the GSettings schemas) and
@@ -6944,8 +6969,12 @@ thread posts a request or waits for an answer, and a read never raises.
   `starting`, `running`, `failed`, `latched`, `stuck`), `display` and `size` while it
   runs, `missing` (at most 6 programs), `install_hint`, `apps` (the count), `reason`
   and `restart`, the restart the host check's refusal waits on
-  (`private_desktop_setup.RESTART_*`): `sessions` for `unconfined_session`, `gateway`
-  for `folder_changed`, else `""`. There is no block off
+  (`private_desktop_setup.RESTART_GATEWAY`): `gateway` for `unconfined_session` and
+  `folder_changed`, else `""`. Both name one verdict: while the host check refuses,
+  `reason` is that refusal's, so the line beside Restart Kiro Crew is the refusal the
+  restart clears and never what an earlier stop was for; only while it does not refuse
+  is `reason`, with the key on, the owner's own (a failed start's, a stop's, three
+  stops), else the host check's. There is no block off
   Linux, in a process that is not the gateway (the CLI; `private_desktop.gateway_owner()`
   is `None` there), while the key is off under the upstream driver, or while it is off
   on a computer where a desktop session the native driver can use is found. With the
@@ -6974,7 +7003,9 @@ thread posts a request or waits for an answer, and a read never raises.
   from the moment a start is asked for, before its thread takes it, and a start that
   raises ends `failed`. Each problem says one next step:
   a reason that names its own (a host refused for good, a refusal that can clear,
-  stuck) is also the `user_action`; latched names its state alone as the message,
+  stuck) is also the `user_action`; stuck's is its own text (`TEXT_STUCK`) even while
+  the host check refuses, since its view offers the restart that text names; latched
+  names its state alone as the message,
   "The private desktop stopped three times in ten minutes and no longer starts by
   itself." (`TEXT_LATCHED_STOPS`, without the agent's pointer to Settings), and leaves
   the step to the Start beside it
@@ -7038,13 +7069,12 @@ thread posts a request or waits for an answer, and a read never raises.
   for good has Close, and a failed start with the key on and latched have Start
   alone: a stopped desktop stays stopped until Start, which checks the host itself,
   so a read would show the same view. A `private_desktop_failed` whose block names a
-  `restart` offers, before that action, the restart its reason asks for: for
-  `sessions`, Settings › Connections' Apply & Restart (`RestartButton`, `POST
-  /api/sessions/restart`, with its own confirm), after which the dialog reads the
-  document again, so the refusal clears and Start shows; for `gateway`, the same
-  Restart Kiro Crew a stuck desktop has. Both are routes the dashboard already
-  serves. The restart is then the one primary, and Start beside it is not: Start is
-  refused again until the restart ran. Stuck has the restart its title names, the
+  `restart` (`gateway`) offers, before that action, the restart its reason asks for:
+  the same Restart Kiro Crew a stuck desktop has, a route the dashboard already
+  serves. It is never the chat sessions' Apply & Restart, which leaves the gateway's
+  shared background runtime running. The restart is then the one primary, and Start
+  beside it is not: Start is refused again until the restart ran. Stuck has the
+  restart its title names, the
   About tab's two-step `RestartGatewayButton` posting `POST /api/restart`, beside
   Check again, since it also clears once its programs end; a restart that fails says
   so on the dialog's error line.
@@ -7133,7 +7163,7 @@ things:
   `state` within the owner's vocabulary, `display` only as `:<digits>`, `size` only
   as `<digits>x<digits>`, `missing` at most 6 names of at most 32 characters,
   `install_hint` at most 300 characters, `apps` an integer from 0 to 12, `offered`
-  true only for a JSON `true`, and `restart` within `""`, `sessions` and `gateway`. A raised exception, including a missing setup module, becomes a
+  true only for a JSON `true`, and `restart` within `""` and `gateway`. A raised exception, including a missing setup module, becomes a
   shaped `error` document whose sentence is the handler's own, never the
   exception text.
 

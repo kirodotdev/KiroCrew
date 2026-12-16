@@ -1329,7 +1329,7 @@ class TestS3TransferDirection:
         real = security.s3_direction._s3_download_only
         monkeypatch.setattr(
             "kiro_crew.security.s3_direction._s3_download_only",
-            lambda view, raw="": calls.append(view) or real(view, raw),
+            lambda view, raw="", **kw: calls.append(view) or real(view, raw, **kw),
         )
         cmd = "aws s3 cp --recursive --exclude '" + ";aws s3 cp x s3://b" * 50 + "' s3://p/k ./d"
         assert is_denied(cmd) is None

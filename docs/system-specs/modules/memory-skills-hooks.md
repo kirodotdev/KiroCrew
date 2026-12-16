@@ -1065,39 +1065,173 @@ The prompt's `## Current Semantic Memory` block is bounded too, on BOTH passes
 whole, in key-ordered pages of 500 (`_semantic_snapshot_in_pages`, keyset
 `get_all_semantic(limit=500, after_key=..., consolidation_columns=True)` from a `""`
 cursor, on the key index, the store lock released between pages; each row carries
-only `key`, `value_json`, `confidence` and `updated_at`, never the stored vector),
-rendered as the JSON array the model updates
-against, and the rendering is held under
+only `key`, `value_json`, `confidence` and `updated_at`, never the stored vector,
+except under `memory.consolidation_selection: "relevance"`, whose pages are whole rows
+because the relevance score below reads each row's stored vector), rendered as the
+JSON array the model updates against, and the block, its omission notice included, is held under
 `_SEMANTIC_PROMPT_CAP_PER_CONSOLIDATION = 65_536` characters
-(`_bounded_semantic_table`). A table that fits renders byte-identical to the
-uncapped form. Over the cap the most recently updated rows are kept -- the
-order the chat path's `semantic_cap` reads with no query
-([context-management](../../architecture/context-management.md)) -- and
-rendered in the same key order, followed by one `[Context budget: omitted N of
-M semantic rows ...]` line telling the model the table is partial and to
-update or delete only keys it can see. The cap bounds the prompt copy only:
-every active key stays in the `snapshot` the writers read for a correction's
-check and the V1 retirement, reduced once the block is built to each row's
-`value_json`, `updated_at` and (on the private path) `record_revision` as read
-before the model call; the page rows and the entry list the block was cut
-from are released before the turn starts. The keys the
-bounded copy showed travel with the model's answer as `visible_keys`: a
-`delete` of a key the model never saw is
+(`history_consolidation_selection._select_semantic_block`). A table that fits
+renders byte-identical to the uncapped form, with no notice, and costs no
+relevance embed. Over the cap, `memory.consolidation_selection` decides which
+rows the block shows:
+
+- `newest` (the default) is the newest-first cut (`_newest_semantic_table`): the
+  most recently updated rows that fit the cap, found by bisection on the row
+  count with the real renderer, in key order, followed by
+  `_SEMANTIC_OMISSION_NOTICE_NEWEST`, which says the least recently updated rows
+  were left out. The rows fit the cap and the notice is added past it. No row is
+  scored, and the rotation cursor below is neither read nor moved. This is the
+  block word for word as it was before relevance selection, so the setting's
+  default changes no prompt.
+- `relevance` (opt-in, RFC [memory hygiene](../../request-for-change/rfc-memory-hygiene.md)
+  part 2) fills the block from the pools below (`_bounded_semantic_table`).
+
+Under `relevance` the block is filled from pools in order, each row taken once
+and priced exactly (`json.dumps(list, indent=1)` is additive, so a row costs its
+one-element render less two and no candidate list is re-rendered):
+
+1. a rotating slice, `_SEMANTIC_ROTATION_CHARS_PER_CONSOLIDATION` (8 KiB): the
+   rows after the last key the previous slice reached, in key order and
+   wrapping, contiguous for as long as each fits. Its first row only has to fit
+   the block, and a row wider than the whole block is passed over and counted
+   as omitted, so every slice reaches at least one row past the cursor;
+2. lessons, `_SEMANTIC_LESSON_CHARS_PER_CONSOLIDATION` (8 KiB): `lesson.*` rows,
+   newest first;
+3. recency, `_SEMANTIC_RECENCY_CHARS_PER_CONSOLIDATION` (8 KiB): the other rows
+   newest first, which covers a row written with its vector deferred;
+4. relevance, the rest of the block: the other rows that score above zero, best
+   first;
+5. a backfill: whatever still fits, newest first, lessons last.
+
+What the three allowances leave unspent goes to pools 4 and 5. An allowance caps
+what its pool takes and reserves nothing: the lessons and recency pools run
+short of room only when the rotation leaves less of it than both their
+allowances. The rotation takes at most its own allowance unless it shows a
+single row wider than that, so at the 64 KiB cap they run short only on a pass
+whose rotation shows a row wider than the cap less both allowances and the
+notice, about 48,800 characters; that pass gives them what the row leaves,
+lessons first. This is deliberate. Such a row cannot fit beside full lessons and
+recency pools, so holding their allowances back as floors would leave it
+unshown for as long as they have rows to fill them, and the rotation, the one
+pool that reaches every row, would have to stall at it or pass it. As it is, such
+a row squeezes them only on a pass whose rotation shows it: once per sweep of the
+cursor, and again on any pass that repeats that slice.
+
+The kept rows
+render in the key order of the whole table, followed by one `[Context budget:
+omitted N of M semantic rows ...]` line telling the model the table is partial,
+how its rows were chosen, and to update or delete only keys it can see. It names
+relevance to the conversation only when some row scored above zero; a pass
+without scores, or whose rows all scored zero, is told its rows are the most
+recent updates and a rotating slice of the rest. The room is what the wider of
+the two lines leaves, so the line a block ends with never changes its rows. A row is
+kept whole or not at all: a single row wider than the block renders `[]` with
+the notice counting it, never a cut value. The recency pools rank rows by their
+parsed `updated_at` instant (stamps in mixed formats rank by time, an
+unparseable stamp last).
+
+Relevance is `score_consolidation_rows` (`vector_memory_runtime/consolidation_relevance.py`):
+the chat path's hybrid score of the span's user rows against each key and
+rendered value -- a lesson scores on its rule prose -- blended with the cosine
+of ONE `PRIORITY_BULK` embed of the last `_MAX_EMBED_CHARS` characters of that
+text against the stored row vectors; no row is re-embedded. Unlike a chat
+turn's, the query is many messages, so its keyword overlap leaves out a word
+held by more than `max(1, int(n * 0.1))` of the n rows
+(`_COMMON_WORD_SHARE`); a word only one row holds always counts. The query is
+the rows' content without the transcript's `[ts] ROLE:` prefix, which would match
+every `user.*` key, or the marker an image reference renders as, and a span
+with no user row is scored on every row it prompts. The embed is `_try_embed`'s,
+so a store opened before its model arrived binds it from `embed_fn_factory`
+there, as on any other embed. A store with no embedder to bind, a failed embed,
+or a vector-space change while the scan runs scores on keywords alone; a change
+since the pass began reading the rows, any error and any malformed result are
+no signal: the block falls back to the slice and the newest rows, so the pass
+never raises on it before it is billed. Nor does it wait without end: bulk work
+has no deadline of its own, so the pass hands the scorer one,
+`_SEMANTIC_RELEVANCE_EMBED_SECS_PER_CONSOLIDATION` (20 s) from when it asks,
+which the scorer sets as its thread's `embedding_work` around the embed (past it
+the rows score on keywords, and a re-bind's probe it cuts short binds nothing,
+for a later embed to bind after the re-bind cooldown), and stops waiting
+`_SEMANTIC_RELEVANCE_SCAN_SECS_PER_CONSOLIDATION` (10 s) later with no signal,
+logged once, even if a native call it cannot stop is still running. The scorer
+runs on `mc-membg` (`run_in_memory_background_pool`), as the pass's
+record-metadata read, its member apply (which carries that path's cursor
+advance), its history append and its V1, Markdown and lesson writes do; the
+paged snapshot fetch, the cursor read and the V1 path's cursor advance run on
+`asyncio.to_thread`, as the block's measure and build do. A scorer thread the
+pass stopped waiting for keeps one of `mc-membg`'s two admissions until it
+returns, so one scorer runs at a time in the process (`_SCORER_IN_FLIGHT`,
+claimed and given back on the pool thread that runs it): a pass whose scorer
+finds another still running takes no signal, and scorers that passes gave up on
+hold at most one of the two, leaving the other to every later pass's work on
+that pool.
+
+The cap bounds the prompt copy only: every active key stays in the `snapshot`
+the writers read for a correction's check and the V1 retirement, reduced once
+the block is built to each row's `value_json`, `updated_at` and (on the private
+path) `record_revision` as read before the model call; the page rows and the
+entry list the block was cut from are released before the turn starts. The keys the block rendered -- exactly those, whichever pool kept them -- travel with the
+model's answer as `visible_keys`: a `delete` of a key the model never saw is
 withheld (logged once per key) on both write paths, the V1 writer and the
-member store's `apply_consolidation`, since keys are guessable and the notice
-alone cannot stop a blind delete. An update is not withheld: the new value's
-authority is the transcript, the store arbitrates it against the old one
-(`_write_semantic` skips a consolidation overwrite of a user-stated row; the
-member store turns a conflicting update into an owner proposal), and refusing
-it would also refuse a user's correction for a key the cap cut from the table
-while the span is marked consolidated anyway. Rows are ranked for the cut by
-their parsed `updated_at` instant (stamps in mixed formats rank by time, an
-unparseable stamp last), and a row is kept whole or not at all -- a single row
-wider than the cap renders `[]` with the notice counting it, never a cut value.
-The allowance is wider than the per-turn 12,000 because
-a pass runs rarely and merges into this table; sending only retrieval-matched
-rows was considered and not taken, since it changes which keys the model can
-dedupe against rather than how many.
+member store's `apply_consolidation`, after the `lesson.*` reroute, since keys
+are guessable and the notice alone cannot stop a blind delete. An update is not
+withheld: the new value's authority is the transcript, the store arbitrates it
+against the old one (`_write_semantic` skips a consolidation overwrite of a
+user-stated row; the member store turns a conflicting update into an owner
+proposal), and refusing it would also refuse a user's correction for a key the
+cap left out of the block while the span is marked consolidated anyway.
+
+The rotation's cursor is the last key its slice showed or passed over, kept
+under the key `consolidation.semantic_rotation_after` in the store file's
+`memory_meta` (read by `consolidation_rotation_cursor`), so it survives a
+restart; a slice resumes at the first live key past it, so a cursor whose row
+is gone is harmless, and the value is a key the file already holds. The pass
+moves it by compare-and-set (`advance_consolidation_rotation`) only after the
+model's answer is applied, on the V1 and the member path, never for a table
+that fit, an empty, unsent or discarded answer, or a receipt replay: each of
+those shows the same slice again. The advance is a write to the memory store,
+held like the pass's others (`_publication_hold_checked`): on the member path
+inside the apply's own hold, on the V1 path in a hold of its own, since an answer
+with no semantic or episodic row takes none of the writer's. So it is fenced on
+the pass's lease, and before the run's first commit it reads
+`memory.persistence_enabled` and `memory.writes_enabled`; a refused hold refuses
+the pass as any write's does, and the cursor stays. A cursor advance is a
+compare-and-set that succeeds: it moves the cursor from the key its pass read
+to the key that pass's slice reached. Two passes that read one cursor show one
+slice; the first to apply its answer advances the cursor, and the second's
+compare-and-set finds it moved and changes nothing, so a concurrent pass can
+repeat a slice but never skip one. However passes interleave, an advance moves
+the cursor over only rows its own slice showed, rows wider than the block, and
+keys its pass's snapshot does not hold, added after the page that would hold
+them was read; such a key is not in that slice, so it waits for the cursor's
+next sweep. The fairness bound is therefore counted in advances, not in
+completed passes: every advance moves the cursor by at least
+one row, so while the table gains no key, a row that fits the block is shown
+within N advances (N its live rows), and typically within N·(row + 2)/8,192,
+about eleven 700-character rows an advance; the rotation allowance is the knob
+for a faster sweep.
+
+Lessons have an allowance of their own rather than an exclusion. A delete is
+the one lesson verb consolidation leaves in `semantic`, and the fence withholds
+a delete of a key the block did not show, so a block without lessons could never
+retire a contradicted `on_topic` lesson (V1, tier-checked by
+`_lesson_delete_decision`) or propose a lesson `forget` (member). The pool takes
+lessons newest first, not by relevance: `write_lesson` already dedups a new
+lesson against every lesson in its scope, shown or not, so relevance would buy
+the lessons nothing, and the rotation still reaches every older lesson in turn.
+The allowance caps what the lessons pool takes, so that pool cannot fill the
+block ahead of the facts. The facts' relevance pool is what lets a pass merge
+into this table: any cut
+decides which keys the model can dedupe against, and a newest-first cut decides
+it by write time, so the older rows a span restates or contradicts -- the
+near-duplicates and deletes the prompt asks for -- are the ones it most likely
+leaves out. The recency allowance is there for what was just written, and the
+rotation reaches in turn every other row that fits the block.
+
+`relevance` is opt-in because it changes which rows every over-cap pass shows,
+and the RFC's rollout puts it behind a setting until duplicate creates per pass
+have been compared with it on and off; the default moves only by a later change
+that cites that comparison.
 
 The `preferences_update` / `projects_update` prompt keys and whole-file writes
 are enabled only for V1 when `memory.migrated` is false. V2 always treats its
@@ -1372,7 +1506,7 @@ nothing reads either. New code for a member goes to the module that owns it. In
 | `embedding_repair` | The recorded vector space, `reconcile_embedding_space` and the three NULL-vector sweeps |
 | `recall` | `recall`, its single-inference retry, and the bounded evidence payload |
 | `migration` | Legacy `lessons.jsonl` parsing, Markdown parsing through the `MemoryFiles` the store resolves, the episode clustering promotion uses, and promotion's key inference (`infer_semantic_key`) |
-| `text_scoring` | Stemming, the row-token memo, keyword and hybrid scores, MMR, the dense-script keyword floor and the list-search predicate |
+| `text_scoring` | Stemming, the row-token memo, keyword and hybrid scores, the semantic-row score the V1 fact reader and the consolidation scorer share (`_semantic_key_words`, `_semantic_row_score`), MMR, the dense-script keyword floor and the list-search predicate |
 | `term_index` | The resident set's compact row-term index: every row's key and value terms as ids into one vocabulary, and one query's matched terms per text |
 | `semantic_scoring_patch` | Patching the resident `_SemanticScoringSet` (rows, per-width row vectors, term index) for one written key under the new generation, and checking keys patched inside an unfinished transaction against the table so a rollback leaves nothing behind |
 | `write_outcomes` | What a write reports: `SemanticRejectCode`, `LessonWriteOutcome`, `EpisodicWriteOutcome` and `LessonWriteResult`, which keep `kiro_crew.vector_memory` as their `__module__` |
@@ -1383,6 +1517,7 @@ nothing reads either. New code for a member goes to the module that owns it. In
 | `store_bookkeeping` | Record revisions and eligibility (`_record_mutation`, `with_record_metadata`, `_eligible_rows`), the `memory_events` audit trail (`_log_event`, `get_events`, `rotate_events`, `get_rejection_stats`) and the `memory_meta` helpers |
 | `derived_state` | Vector-space currency (the embedding token and the config guard a managed vector is published under) and the invalidation of both resident scoring sets (the semantic one is patched for a keyed write) |
 | `count_cache` | The row counts `memory_stats`, `count_lessons` and `embedding_repair_state` report, kept per store under a change token and recounted only when it moves (see *Row counts* below) |
+| `consolidation_relevance` | What a consolidation pass reads about the rows its bounded semantic table cannot show whole: each row's relevance to the span (`score_consolidation_rows`: one embed of the span's user text against the stored vectors, the chat path's hybrid score, keywords alone without a vector) and the cursor its rotating slice resumes from, the `memory_meta` key `consolidation.semantic_rotation_after` (`consolidation_rotation_cursor`, and the compare-and-set `advance_consolidation_rotation`) |
 
 Beside the facade, and bound the same way, live the owners a runtime module may not
 be: the code that opens the connection, and the code that names a relation only the
@@ -7048,6 +7183,8 @@ Crossing a startup budget trims only complete lesson entries, never a partial ru
 
 **Lesson ranking has a labelled recall set.** `kirocrew bench lesson-recall` writes a frozen golden set (`src/kiro_crew/eval/bench/data/lesson_golden_v1.json`: 40 hand-authored rules, 30 requests, each labelled with the rules it needs) into a throwaway `VectorMemoryStore` through `write_lesson`, ranks every rule for each request with `rank_lessons` (the query vector from `startup_lesson_query`, which embeds the request as explicit recall does), and reports recall@k, MRR@k and nDCG@k per query class: `distinctive_term`, `paraphrase` (no word shared with the rule), `common_word_trap` (the request's common words favour other rules), `long_request` (a first message of a few sentences, two gold rules each) and `short_request`. A rule the store's dedup merges or supersedes is refused by name rather than scored as a miss, and a vector run refuses a rule stored without a vector or a request that was not embedded, so a hybrid number never carries keyword-only rows. The default toy embedder and `--no-embeddings` are plumbing checks; `--real-embedder` is the semantic run. Measured with `qwen3-embedding:0.6b`: recall_any@3 is 0.967 with a vector and 0.800 on words alone, and the gap is the paraphrase class (0.833 against 0.167).
 
+**The session-start lesson budget has a seeded bench.** `kirocrew bench lesson-budget` writes a made-up store (`--size`, 200 and 2,000 lessons by default; `--seed`) into a throwaway `VectorMemoryStore` through `write_lesson`: about half standing rules, user-taught and inferred, and half findings, each lesson carrying one unique tag word. It builds the session-start block with `get_lessons_context` under the caps `context_assembly.budget` resolves and the shipped defaults of `memory.rule_authority_order`, `memory.lesson_fold` and `memory.relevance_rule`, and reports how many user-taught rules, inferred rules and findings the block carries and how many characters it holds. For a seeded sample of up to 20 standing rules the block left out, each asked about in the rule's own words, it counts how many come back through the first message (the same call with the question as `query_text`), the per-message read (`turn_lessons`) and the recall call. No embedder is set, so ranking is keyword-only and one seed gives one report; the topic index is not measured, because without vectors it groups the left-out rules by category and every row of this store is `knowledge`; the 200-lesson report at seed 0 is pinned in `test/test_bench_lesson_budget.py`. The recovery counts are what word matching brings back at best: a paraphrased question is `lesson-recall`'s subject.
+
 **`applies` is AUTHORED, never derived, and that is the whole reason it is stored.** No property of a stored row separates "a rule the user wants enforced in every session" from "something we worked out once". `source` does not: the consolidator can extract a real safety correction, and a human can type a note about last week's outage. `category` does not: its three values describe subject matter. Keyword shape does not: "always" appears in both classes and reliably in neither. A reader that guessed from any of those would re-decide the user's intent on every turn, and would fail silently in the direction that costs most. So `normalize_lesson_applies` accepts only the two literals, RAISES on a misspelling at the write path (there is no safe clamp — one choice injects a note into every session, the other demotes a standing rule, and both are silent), and treats an omitted value as the supported choice to leave the row unstated. The read path never raises: a hand-edited or future-schema value reads as unstated so one bad row cannot abort prompt assembly for every other lesson. The field is additive and absent when unset in BOTH stores -- the vector writer omits the key, and the JSONL writer drops a `None` through `_serializable` rather than emitting `"applies": null`, which would rewrite every legacy line on the next save and make the two stores disagree about what absence means -- so an unstated row is byte-identical to what the writer produced before the field existed; on the enrich path it is WRITE-ONCE like `category` and `repo_scope`, so enrichment cannot silently demote a rule. Re-tiering is its own call, `update_lesson_applies` (`PATCH /api/lessons`, the `learn_update` tool): it rewrites only that field on the one row the exact delete would select, under the row's own key, so its source, confidence, `created_at` and vector stay, and it writes nothing when the caller's `current` tier (`always` also standing for an unstated row) no longer matches or the body changed before the write. Setting `always` on an unstated row writes the authored tier, which `learn_list` renders the same and the rule tier then orders among the authored rules. On the JSONL fallback re-tiering stays a delete + re-add.
 
 **The compatibility limit is real and is not papered over.** A store whose lessons all predate `applies` gets its reduction from the budget alone, not from classification: every row is unstated, so they all compete for the rule budget and the overflow notice is what tells the user which ones did not fit. Classification only starts helping as new lessons are written with a stated value. "Retain an unbounded number of unstated rules" and "a small fixed startup budget" cannot both hold; this is the side that was chosen, and the notice is the mechanism that keeps the trade visible instead of silent. No stored row is rewritten, reclassified or deleted to assign a tier.
@@ -7940,7 +8077,9 @@ never written over the original. A failed read of the original fails the job (it
 with `retry_after_secs` waits that long (at most 300 s); three `unavailable` answers in a
 row pause the job. Job state and ledger file IO runs off the gateway loop. State lives in `memory_provider_migrations/` (`<job>.json`,
 `<job>.ledger.jsonl`; counts, ids and hashes, never text), the last 20 jobs kept; a job
-found running at start reads as `paused` and resumes from its checkpoint. The directory
+found running at start was interrupted: a real move reads as `paused` and resumes from its
+checkpoint, while a dry-run plan or a file import reads as `cancelled` (plan again, or import
+the file again), since the resume route refuses both. The directory
 is READONLY in the sandbox and withheld from a foreign harness: a writable ledger would
 let an agent choose what a rollback deletes. A move never switches memory, and no job
 deletes from Crew's own memory; moving into it is refused while a provider replaces it.
@@ -9282,6 +9421,17 @@ name is hex can shadow a 7-character prefix), the bundle is read from
 that record back, so upstream cannot change an imported skill; re-importing is the
 update path and goes through the same human-only gate.
 
+**A skills.sh install writes the files its preview fetched.** A skills.sh row names
+no commit (a `github` row pins one), so a skills.sh preview returns `bundle_sha256`, a
+sha256 over the `(path, contents)` pairs in the order it fetched them (a lone SKILL.md
+when the bundle came back empty). The Add Skill modal sends back the digest of the
+preview its pane last showed for that skill: a read that lands while the pane is closed
+or shows another skill, or a read that fails, leaves it as it was. An install whose own
+download hashes differently answers 409 `bundle_changed` and writes nothing; the modal
+opens that skill, when it is still in the results, and reads its preview again. A
+request without the field installs as before, and the install's success audit event
+carries the digest of the files it fetched.
+
 **A bundle is complete or it is refused**, which is one rule covering every way a
 file could be left out: a failed fetch, a body that is not UTF-8, a per-file or
 running-total size ceiling, a file count over the ceiling, two names that collide
@@ -10053,6 +10203,15 @@ findings rather than foresight:
 The invariant to preserve when touching this code: editing a modelled field leaves
 every unmodelled field byte-identical.
 
+A value the splice writes keep-chomped (`|+`, the form a description typed with two
+or more trailing line breaks gets) has no blank line below it. Under keep chomping
+every blank line below a block scalar is part of its value, so one the author left
+under the field, or one that a field dropped below it exposes, would be saved into
+the typed text. The splice drops those lines down to the break that ends the value.
+When only the gap before the closing fence follows, the line break before the fence
+ends the value and the gap goes too, so nothing is left between the value and the
+fence, unless a field appended below takes the gap over.
+
 The auto-skill (`auto/*`) write paths rebuild frontmatter from the generator's
 template rather than editing it, so each lifecycle key they must not lose is
 carried forward explicitly from the LIVE skill: `version` (dropping it makes the
@@ -10422,7 +10581,7 @@ Hermes-style autonomous skill creation from completed sessions. **Opt-in, and ST
 Key v2 elements (all under `skills.*`):
 - **Staged approval:** new skills route to `auto/.pending/<slug>/`; approve promotes to `auto/<slug>/` (dashboard: Skills → Pending review; the Agent Capabilities rail's Skills row carries the waiting count from any tab, and each queue row is badged New or Update by whether it adds a skill or changes a live one). Auto-approve for NEW prose-only candidates is opt-in via `approval_required=false`; **a script-bearing candidate never auto-publishes**: with approval enabled it stages (only validator-passed scripts kept), and with approval disabled a candidate whose supplied scripts ALL fail validation is rejected outright (SEL audit, reason `all_scripts_rejected`) rather than staged into a queue the user opted out of or published as disguised prose. **An UPDATE candidate for a live skill always stages, whatever `approval_required` says**: the flag governs NEW candidates only. The separate refine pass (`auto_refine_on_deviation`, default off) rewrites a live auto-skill in place without staging.
 - **Scripts:** deterministic procedures may ship a validated **Python** helper (`generate_scripts`, default true); statically validated (regex denylist + AST policy: no dynamic exec/import, destructive fs, process exec, network egress, ≤4 KB) and re-validated at the approve choke point.
-- **Cited scripts that did not ship:** a NEW candidate's procedure is reconciled with the scripts that survived validation (`skills_script_refs.reconcile_script_references`). Each line that invokes a script the candidate does not ship — `scripts/<name>` outside a longer path, `python3`/`bash <name>`, `./<name>`, `run|execute|invoke <name>` — gets a `[script <name> not shipped with this skill]` marker (after the closing fence for a fenced line), on the staged and the auto-published path alike; a mere mention of a file name is left alone, since a body may name project files it never asks anyone to run. A staged candidate's `.meta.json` lists those names as `missing_scripts`, and every script the validator refused keeps its redacted findings as `rejected_scripts` (new and update candidates), bounded by `bound_rejected_scripts` (16 entries, 8 findings each, 200 characters per string, and half of `_PENDING_DOCUMENT_MAX_BYTES` serialized, any cut recorded under a `<truncated>` entry) so the report can never push `.meta.json` past the detail read's document cap. A validated script whose name staging refuses to write (nested, or containing `..`) counts as not shipped. An annotation that would push the body past `AUTO_SKILL_MAX_PROCEDURE_CHARS` is dropped and the metadata alone carries the names. An UPDATE candidate's body is not marked: approval keeps the live skill's own scripts, which this path does not see.
+- **Cited scripts that did not ship:** a NEW candidate's procedure is reconciled with the scripts that survived validation (`skills_script_refs.reconcile_script_references`). Each line that invokes a script the candidate does not ship — `scripts/<name>` outside a longer path, `python3`/`bash <name>`, `./<name>`, `run|execute|invoke <name>` — gets a `[script <name> not shipped with this skill]` marker (after the closing fence for a fenced line), on the staged and the auto-published path alike; a mere mention of a file name is left alone, since a body may name project files it never asks anyone to run. A staged candidate's `.meta.json` lists those names as `missing_scripts`, and every script the validator refused keeps its redacted findings as `rejected_scripts` (new and update candidates), bounded by `bound_rejected_scripts` (16 entries, 8 findings each, 200 characters per string, and half of `_PENDING_DOCUMENT_MAX_BYTES` serialized, any cut recorded under a `<truncated>` entry) so the report can never push `.meta.json` past the detail read's document cap. A validated script whose name staging refuses to write (nested, containing `..`, or containing `:`, which on Windows names another drive as in `Z:helper.py`) counts as not shipped. An annotation that would push the body past `AUTO_SKILL_MAX_PROCEDURE_CHARS` is dropped and the metadata alone carries the names. An UPDATE candidate's body is not marked: approval keeps the live skill's own scripts, which this path does not see.
 - **Bounding:** archive-not-delete lifecycle `active→stale(`stale_after_days`,30)→archived(`archive_after_days`,90)`, `max_auto_skills` (100) backstop, pin + cron-referenced exemptions, never-used grace floor; pending TTL `pending_ttl_days` (30). Two callers prune the pending queue by that TTL: the review-list read (`GET /api/skills/-/pending`), and the hourly lifecycle step of a non-member consolidation pass, which runs whatever `auto_create_from_sessions` says and reads the TTL from config at that moment, so an expired candidate leaves even when nobody opens the list. Approve, archive and restore move the skill directory with `atomic_write.rename_with_retry`, never a copy-then-delete: on Windows a file held open in the tree refuses the rename, and a refused move leaves the skill where it was (approve answers `promotion_failed`, archive `False`, restore `None`; the lifecycle pass goes on).
 - **Dedupe:** embedding-free metadata comparison over all generated skills (`judge_model`). `parse_dedupe_verdict` reads the judge's reply in order: the first `NONE`/`DUP`/`UPDATE` word decides (`NEW` is not one, since the prompt itself says "NEW candidate"; a bare `NEW` reply still parses as new) (a capitalised one over lowercase prose), and its key is the first existing skill key named after it, else before it, so a later "nothing new to update" or a second key named in passing cannot change the verdict or the skill it targets.
 - **Queue-wide audit (read-only):** `SkillsLoader.audit()` (`skill_runtime/audit.py`) compares pending and live skills pairwise using description and positive-trigger word-set overlap and writes nothing. It caps each untrusted source field before tokenization, admits pending entries first up to the entry limit, retains matching relationships up to the relation limit, and reports both omission counts. Pending entries are admitted during the directory scan: `_pending_slugs_bounded` keeps at most the entry limit of slug names and counts the rest, and only admitted candidates have their `.meta.json` read, through `_read_pending_meta(max_bytes=_AUDIT_MAX_META_BYTES)`, which reads at most one byte past the cap and refuses a larger file. Live `SKILL.md` files are read through `_read_enumerated_skill_bytes(max_bytes=...)`, which on its unconfined branch also bounds the read itself rather than trusting an earlier stat, and parsed without touching the frontmatter cache; a larger one is omitted and counted. Pending members are named from their validated slug; a live name over 256 characters is omitted and counted. Connected clusters are tagged `duplicate`, `subsumed`, or `overlapping`; the default thresholds are 0.85 (`skills.auto_similarity_threshold`, for `duplicate`) and 0.5 (`_AUDIT_OVERLAP_THRESHOLD`, for `overlapping`). The dashboard endpoint is `GET /api/skills/-/audit` (`handlers/skills_audit.py`); `_bound_skill_audit_clusters` keeps pending members ahead of live ones and reports per-cluster `omitted_members` and `omitted_relations`. Live skills are enumerated through `_iter_visible()`, so a disabled app's skills are left out, matching the Skills page. A pending `kind: update` candidate is never paired with the live auto-skill named by its `target`, since it is meant to replace that skill. Approval, dismissal and update proposals are unchanged and stay human dashboard actions. The audit modal ships in the Skills tab chunk and renders inside an `ErrorBoundary`.
@@ -11878,14 +12037,14 @@ importable from `kiro_crew.context`:
 | `store_admission.py` | which store answers each memory and lesson section, the first message's early embed (`embed_startup_query`), the early memory reads (`prefetch_session_memory`), the per-message lessons block, the shown-lesson record |
 | `turn.py` | follow-up turn additions (post-compaction re-injection, Slack thread context, per-turn rails, guidance) and the user's own turn text. The rails include the own `[DASHBOARD]` block of a root session running the conductor template with an adopted page, which `chat_runner` builds from the slot (`dashboard_agentic.root_session_dashboard_block`) and hands over as `session_dashboard`. It also owns the `[APPROVAL MODE]` note (`approval_mode_part`): on a turn a person sent in the dashboard chat (not a reply from a linked channel thread) on an interactive, full-context, non-sub-agent session whose own grant answers its tool approvals (`auto_approves`, which the dashboard reads through `decisions_hooks._session_auto_approves`, the helpers the tool gate decides by), it tells the model not to ask for confirmation in prose. `build_message` mints it after the prefix scrub, and `markers` scrubs a forged copy |
 | `output_contract.py` | the output contract a session starts with: the critical-rules block per runtime (`_critical_rules_for`) and the `[UI LANGUAGE]` steer (`ui_language_tag` stays on the facade) |
-| `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, none needed on a direct-listing harness, nothing for an unknown label); on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors; the direct-call fallback never rewrites loader or executor IDs; present at session start, minimal start and after compaction |
+| `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, none needed on a direct-listing harness, nothing for an unknown label); on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors, with `memory_recall` shown as a direct call only to an agent whose `JOB_TOOLS` row keeps it direct and every other agent told to call it directly only when its active tool definitions list it and to load it first when only the catalogue lists it; the direct-call fallback never rewrites loader or executor IDs; present at session start, minimal start and after compaction |
 | `session_start.py` | `ContextBuilder.build_session_context`: the session-start block's order, its section timings (`_mark`, `_emit_context_section_timings`) and the redaction of replayed thread history |
 | `mcp_servers.py` | the per-turn `[MCP SERVERS]` block: the servers a session cannot use yet by state, what the model does about each, the bounded per-session record of what it was last told, and the call that builds the block again when the prompt is written |
 | `aws_access.py` | the `[AWS ACCESS]` note a chat gets once per context window (what works for AWS there), the one line a sub-agent's first message carries, and the bounded per-session record that counts a session as told only when its turn landed |
 | `worker_mcp.py` | the `[WORKER MCP]` block a conductor or a Bot's own chat gets: its worker's MCP server names with one capped description each, Kiro Crew's own left out, and the bounded per-session record (a fixed-size digest) of the rows told, counted as told only when its turn landed |
 | `turn_message.py` | `ContextBuilder.build_message`: what one turn sends and in which order, the trigger-matched skill-body delivery and its audit, the request boundary |
 | `agent_spec.py` | the agent prompt (`_resolve_agent_prompt`, `_load_agent_prompt`, `_read_prompt_file`), its templates and the per-session readings they resolve to (`_session_reading`), and the agent-spec reads (`_read_include_crew_context`, `_read_include_cross_session_context`, `_load_steering_resources`, `steering_target_admissible`) |
-| `delivery_records.py` | per-session records of what a session was already sent: the shown-lesson record's upkeep and the sent skill bodies with their per-turn undo (`rollback_skill_bodies`, `commit_skill_bodies`), and the read of the dashboard-tab sub-agent notices a channel turn's build carries, whose settle call goes to the list that turn owns (`_read_tab_notices`) |
+| `delivery_records.py` | per-session records of what a session was already sent: the shown-lesson record's upkeep and the sent skill bodies with their per-turn undo (`rollback_skill_bodies`, `commit_skill_bodies`), and the read of the dashboard-tab sub-agent notices a channel turn's build carries, whose settle call goes to the list that turn owns (`_read_tab_notices`); and the per-session, per-sender record of the `[SLACK SENDER]` block a Slack-driven turn was sent (`slack_sender_due`), settled by the same two calls |
 | `member_gates.py` | the member desk and dispatch gates (`_desk_withheld`, `_member_dispatch_held`) and the builder's entry points into `member.py` (`_build_member_section`, `_build_v2_essentials`) |
 
 At module scope an owner imports only its sibling owners and type-checking-only

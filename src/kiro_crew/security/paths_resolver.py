@@ -1211,3 +1211,16 @@ def _git_home_root(logical_home: str) -> str | None:
     if os.path.normcase(root) == os.path.normcase(os.path.normpath(logical_home)):
         return None
     return root
+
+
+def _lexical_root(expanded: str) -> str:
+    """Absolute, normalized spelling of *expanded* WITHOUT touching the filesystem.
+
+    Deliberately not ``os.path.abspath``: on Windows that calls
+    ``GetFullPathName``, which strips a trailing space or dot -- and the
+    verbatim contract of ``paths_targets._resolved_env_root`` says the anchor must keep it, because the owning
+    resolvers run out of exactly the spelling the variable carries.
+    """
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(os.getcwd(), expanded)
+    return os.path.normpath(expanded)

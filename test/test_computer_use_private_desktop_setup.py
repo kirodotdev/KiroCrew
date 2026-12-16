@@ -170,7 +170,7 @@ def test_the_key_off_block_says_what_the_host_lacks(owner, available, offered) -
 @pytest.mark.parametrize(
     "available, restart",
     [
-        (_UNCONFINED, "sessions"),
+        (_UNCONFINED, "gateway"),
         (_FOLDER, "gateway"),
         (_MISSING, ""),
         (_ROOT, ""),
@@ -179,9 +179,10 @@ def test_the_key_off_block_says_what_the_host_lacks(owner, available, offered) -
     ids=["unconfined-session", "folder-changed", "missing", "refused-for-good", "allowed"],
 )
 def test_the_block_names_the_restart_a_refusal_waits_on(owner, on, available, restart) -> None:
-    """A session started while the sandbox was off holds the start until the chat
-    sessions restart, and a folder removed while the gateway ran until the gateway does;
-    Settings offers that restart beside the reason."""
+    """A session started while the sandbox was off, and a folder removed while the gateway
+    ran, each hold the start until the gateway restarts; Settings offers that restart
+    beside the reason. A restart of the chat sessions leaves the gateway's shared
+    background runtime running, which the first one counts too."""
     owner.offered = pd.Offer(True, available)
     owner.host = available
     found = pds.view({"virtual_desktop": on})
@@ -232,7 +233,8 @@ def test_a_desktop_that_does_not_run_shows_no_display(owner) -> None:
     assert found is not None and found.refusal == host.REFUSED_MISSING
     block = found.block
     assert (block["display"], block["size"], block["apps"]) == ("", "", 0)
-    assert block["reason"] == "Xvfb ended" and block["missing"] == ["Xvfb"]
+    # The refusal that holds now, not the start that failed before it.
+    assert block["reason"] == _MISSING.reason and block["missing"] == ["Xvfb"]
     owner.snapshot = pd.Snapshot(pd.STATE_IDLE)
     block = pds.view({"virtual_desktop": True}).block  # type: ignore[union-attr]
     assert block["reason"] == _MISSING.reason
@@ -442,6 +444,25 @@ def test_every_refusal_of_the_host_check_has_its_reason_here() -> None:
     assert set(_REFUSAL_REASONS) == codes
 
 
+@pytest.mark.parametrize("on", [False, True], ids=["key-off", "key-on"])
+@pytest.mark.parametrize("refusal", sorted(_REFUSAL_REASONS))
+def test_a_refusal_asks_for_a_restart_only_where_the_block_offers_it(owner, on, refusal) -> None:
+    """A refusal line that asks for a restart asks for Kiro Crew's, the one Settings
+    offers beside it, and the block offers that restart for no line that does not ask.
+    No line asks for a restart of the chat sessions: that leaves the gateway's shared
+    background runtime running."""
+    reason = _REFUSAL_REASONS[refusal]
+    available = host.Availability(False, refusal, reason)
+    owner.offered = pd.Offer(True, available)
+    owner.host = available
+    found = pds.view({"virtual_desktop": on})
+    assert found is not None and found.block["reason"] == reason
+    asks = "Restart " in reason
+    assert asks == (found.block["restart"] == pds.RESTART_GATEWAY), reason
+    if asks:
+        assert "Restart Kiro Crew" in reason or "Restart the gateway" in reason, reason
+
+
 @pytest.mark.parametrize("found", _problem_rows())
 def test_each_problem_says_one_next_step(found: pds.View) -> None:
     """A reason that names its own step is the whole answer, so no second step is added;
@@ -518,6 +539,74 @@ def test_the_document_carries_the_block_and_its_state() -> None:
         {"id": "ready", "status": "pending"},
     ]
     assert "private_desktop" not in _status(None)
+
+
+@pytest.mark.parametrize("on", [False, True], ids=["key-off", "key-on"])
+@pytest.mark.parametrize("stop", [pd.STATE_IDLE, pd.STATE_FAILED], ids=["stopped", "start-refused"])
+@pytest.mark.parametrize("refusal", [host.REFUSED_UNCONFINED_SESSION, host.REFUSED_FOLDER_CHANGED])
+def test_a_refusal_now_is_the_line_beside_the_restart_it_waits_on(owner, on, stop, refusal) -> None:
+    """A desktop that stopped for one refusal and meets another now shows the one that
+    holds, beside the restart that clears it: the block's reason and restart, and the
+    document's message and step, all come from the host check's verdict."""
+    reason = _REFUSAL_REASONS[refusal]
+    available = host.Availability(False, refusal, reason)
+    owner.offered = pd.Offer(True, available)
+    owner.host = available
+    owner.snapshot = pd.Snapshot(stop, host.ERR_NO_SANDBOX)
+    found = pds.view({"virtual_desktop": on})
+    assert found is not None
+    assert (found.block["reason"], found.block["restart"]) == (reason, pds.RESTART_GATEWAY)
+    doc = _status(found)
+    assert doc["problem"] == {"code": pds.PROBLEM_FAILED, "message": reason, "recoverable": True}
+    assert doc["user_action"] == reason
+
+
+@pytest.mark.parametrize(
+    "available",
+    [
+        host.Availability(True),
+        host.Availability(False),
+        # Text with no refusal code: the code decides, as it decides the restart.
+        host.Availability(False, "", "a note that names no refusal"),
+    ],
+    ids=["allowed", "unchecked", "no-code"],
+)
+@pytest.mark.parametrize(
+    "snapshot, message, step",
+    [
+        (pd.Snapshot(pd.STATE_IDLE, pd.TEXT_STOPPED), None, pd.TEXT_STOPPED),
+        (pd.Snapshot(pd.STATE_FAILED, "Xvfb ended"), "Xvfb ended", pds.TEXT_START_AGAIN),
+        (pd.Snapshot(pd.STATE_LATCHED, pd.TEXT_LATCHED), pds.TEXT_LATCHED_STOPS, pds.TEXT_START),
+    ],
+    ids=["stopped", "start-failed", "latched"],
+)
+def test_with_no_refusal_now_the_owners_last_stop_reason_shows(
+    owner, available, snapshot, message, step
+) -> None:
+    owner.host = available
+    owner.snapshot = snapshot
+    found = pds.view({"virtual_desktop": True})
+    assert found is not None
+    assert (found.block["reason"], found.block["restart"]) == (snapshot.reason, "")
+    doc = _status(found)
+    assert ((doc["problem"] or {}).get("message"), doc["user_action"]) == (message, step)
+
+
+@pytest.mark.parametrize(
+    "available",
+    [_UNCONFINED, host.Availability(False, host.REFUSED_NO_SANDBOX, host.ERR_NO_SANDBOX)],
+    ids=["unconfined-session", "no-sandbox"],
+)
+def test_a_stuck_desktop_keeps_its_own_line_while_a_refusal_holds(owner, available) -> None:
+    """Stuck is the owner's state now, not a stop's leftover, and its view offers the
+    restart its own line names; the block still names the refusal and its restart."""
+    owner.host = available
+    owner.snapshot = pd.Snapshot(pd.STATE_STUCK, pd.TEXT_STUCK)
+    found = pds.view({"virtual_desktop": True})
+    assert found is not None and found.block["reason"] == available.reason
+    doc = _status(found)
+    assert doc["problem"]["code"] == pds.PROBLEM_STUCK
+    assert doc["problem"]["message"] == doc["user_action"] == pd.TEXT_STUCK
 
 
 def _step_at(doc: dict[str, Any]) -> str:
@@ -1158,10 +1247,11 @@ def test_the_route_shapes_the_block() -> None:
         "3200x2000",
     )
     assert shaped["apps"] == 12
-    for restart in ("sessions", "gateway"):
+    # The one restart a refusal waits on is the gateway's; any other word names none.
+    for restart, kept in ((pds.RESTART_GATEWAY, pds.RESTART_GATEWAY), ("sessions", "")):
         held = {"state": "failed", "restart": restart}
         shaped_held = setup_api.shape_document({"private_desktop": held})["private_desktop"]
-        assert shaped_held["restart"] == restart
+        assert shaped_held["restart"] == kept
     assert (
         setup_api.shape_document({"private_desktop": dict(good, apps=13)})["private_desktop"][
             "apps"
