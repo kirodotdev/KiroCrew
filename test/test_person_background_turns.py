@@ -7,6 +7,7 @@ failed teardown or a failed record kept from the caller.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -220,3 +221,65 @@ async def test_a_completed_billed_turn_reports_one_interaction_event(
         client = await _run_turn(person, MagicMock())
         assert seen == [(client, "usage-key", "background")] * events
     assert len(seen) == events
+
+
+class _CutHandle:
+    """A handle whose turn the caller's timeout cut: closing it adds the bill."""
+
+    def __init__(self, cancel: bool = False) -> None:
+        self.billed = False
+        self._cancel = cancel
+
+    async def close_abandoned_turn(self) -> None:
+        self.billed = True
+        if self._cancel:
+            raise asyncio.CancelledError
+
+
+class _WrappingProvider(_Provider):
+    """As ``AcpSessionProvider``: the handle sits on ``_handle``, where the close is found."""
+
+    def __init__(self, handle: Any, runtime: Any, agent: str) -> None:
+        super().__init__(handle, runtime, agent)
+        self._handle = handle
+
+
+def _cut_deps(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    persist = _turn_deps(monkeypatch, None, billed=False)
+    monkeypatch.setattr(person_background_mod, "AcpSessionProvider", _WrappingProvider)
+    # The bill is there only once the cut turn was closed.
+    monkeypatch.setattr(
+        pbt,
+        "provider_last_turn_usage",
+        lambda client, since: {"credits": 1} if client._handle.billed else None,
+    )
+    monkeypatch.setattr(pbt, "usage_has_billing", lambda u: u is not None)
+    return persist
+
+
+@pytest.mark.asyncio
+async def test_a_cut_turn_is_closed_before_its_bill_is_read(monkeypatch) -> None:
+    persist = _cut_deps(monkeypatch)
+    record = MagicMock()
+    destroy = AsyncMock()
+    person = SimpleNamespace(handle=_CutHandle(), runtime="runtime", destroy=destroy)
+    await _run_turn(person, record)
+    destroy.assert_awaited_once()
+    record.assert_called_once()
+    assert record.call_args.args[2] == {"credits": 1}
+    persist.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_close_is_raised_after_destroy_and_accounting(
+    monkeypatch,
+) -> None:
+    persist = _cut_deps(monkeypatch)
+    record = MagicMock()
+    destroy = AsyncMock()
+    person = SimpleNamespace(handle=_CutHandle(cancel=True), runtime="runtime", destroy=destroy)
+    with pytest.raises(asyncio.CancelledError):
+        await _run_turn(person, record)
+    destroy.assert_awaited_once()
+    record.assert_called_once()
+    persist.assert_awaited_once()
