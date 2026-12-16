@@ -1057,6 +1057,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
 
             _slack_user_kwargs["slack_sender"] = row_sender_id(_current_replay_message)
             await roles_notice.send_if_due(state.slack_client)
+            turn_timing.lap("prompt", "roles_notice_send_if_due")
         # A Slack thread reply that names the bot nowhere and may go unanswered
         # (``route_linked_thread``): the guidance tells the agent to judge who it is for.
         if turn._mirror_reply_only and turn._directive_channel_origin:

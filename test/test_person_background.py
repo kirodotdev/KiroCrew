@@ -14,6 +14,7 @@ from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.acp import person_background as pb
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
+from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")  # the fabric's path
@@ -51,6 +52,7 @@ def _scenario(
     closed=False,
     backend=ACP_BACKEND_KAS,
     config=None,
+    **open_kwargs,
 ):
     """Place OWNER's lease on *runtime*, keyed for *key_person*, then open a task."""
 
@@ -68,7 +70,11 @@ def _scenario(
             if closed:
                 table.close_to_joins(runtime.pid)
             session = await pb.open_person_background(
-                OWNER, agent="kirocrew-lite", background_backend=backend, config=config
+                OWNER,
+                agent="kirocrew-lite",
+                background_backend=backend,
+                config=config,
+                **open_kwargs,
             )
             return table, placed, session
         finally:
@@ -94,6 +100,21 @@ def test_a_task_for_a_person_s_chat_runs_tool_free_on_that_chat_s_process():
     # The chat still holds its lease, so the process lives on.
     assert table.leases_on_runtime(runtime) == 1
     runtime.kill.assert_not_awaited()
+
+
+@pytest.mark.parametrize("priority", list(StartPriority))
+def test_a_task_starts_its_session_at_the_priority_it_was_asked_for(priority):
+    # A person-waiting task must not queue behind background starts on the owner's process.
+    runtime = _Runtime()
+    _table, _placed, session = _scenario(runtime, start_priority=priority)
+    assert session is not None
+    assert runtime.create_session.await_args.kwargs["start_priority"] is priority
+
+
+def test_a_task_starts_in_the_background_when_no_priority_is_given():
+    runtime = _Runtime()
+    _scenario(runtime)
+    assert runtime.create_session.await_args.kwargs["start_priority"] is StartPriority.BACKGROUND
 
 
 @pytest.mark.parametrize(
