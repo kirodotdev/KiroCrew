@@ -1007,6 +1007,9 @@ def test_one_shared_servers_launch_edit_does_not_restart_the_broker(tmp_path, to
 
     assert orch.replaced == [["srv"]]
     assert True not in applied
+    # The swap rewrote every overlay, which can add the edited server to another
+    # agent; chats that apply an MCP change at their next turn are marked.
+    assert orch.marked == [True]
 
 
 def test_a_launch_edit_the_daemon_cannot_swap_still_restarts_the_broker(tmp_path, toggle_home):

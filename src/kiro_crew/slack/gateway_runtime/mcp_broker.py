@@ -354,10 +354,12 @@ async def _watch_mcp_declarations(
                 else:
                     why.append(f"launch changed: {', '.join(edited)}")
             moved = _routed_among(changed_launch_names(launches, current), routed)
-            if replaced and set(moved) - set(edited or ()):
-                # The swap's rewrite also wrote the overlays of servers that only
-                # moved between agent specs; chats that apply an MCP change at
-                # their next turn take those then, as in the branch below.
+            if replaced:
+                # The swap's rewrite wrote every overlay, which can also add an
+                # edited server to another agent or carry servers that only moved
+                # between agent specs. Chats that apply an MCP change at their
+                # next turn take it then, as in the branch below; one whose
+                # projection did not change keeps it.
                 try:
                     if self.sessions is not None:
                         mark_sessions_for_mcp_change(self.sessions)
