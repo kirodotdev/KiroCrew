@@ -370,10 +370,9 @@ class TreeReading:
     #: for the reason ``edges`` is.
     spawned: tuple[EdgeRecord, ...] = ()
     #: ``incomplete``, and its ONLY cause is a load-bearing ``session/spawned`` evicted
-    #: past a cap. That hides children with no log the fold then holds no node for, and a
-    #: logless child can be a parent (a handoff's receiver), so only a chain whose every
-    #: parent is a node reads as a whole read would. A reader deciding about one chain
-    #: may read that; every other reader keeps ``incomplete``.
+    #: past a cap. That hides children with no log the fold holds no node for, and a logless
+    #: child can be a parent (a handoff's receiver), so only a chain whose every parent is a
+    #: node reads as a whole read would. Only a chain check reads it; others keep ``incomplete``.
     spawns_only: bool = False
     #: Not ``incomplete``: a record left while spares were evicted, so a chain may pass a
     #: child this state does not hold. Only a chain check reads it, as ``spawns_only``.
