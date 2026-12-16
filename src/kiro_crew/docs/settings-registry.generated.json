@@ -1997,6 +1997,15 @@
       "guidable": false
     },
     {
+      "id": "developer.kas-background-jobs",
+      "label": "KAS background jobs",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.kas-background-jobs",
+      "description": "Each job that ends starts a turn, which uses credits.",
+      "hint": "In your own KAS chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
+      "guidable": true
+    },
+    {
       "id": "developer.kas-sub-agents",
       "label": "KAS sub-agents",
       "tab": "developer",

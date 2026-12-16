@@ -1366,6 +1366,18 @@ class AcpProvider(LLMProvider):
             return None
         return await call(command, params)
 
+    async def kas_job_call(
+        self, method: str, params: dict[str, Any], timeout: float
+    ) -> dict[str, Any] | None:
+        """The inner client's KAS job client method (``_kiro/job/*``), or None.
+
+        Only the session provider (KAS through the shared runtime) carries one.
+        """
+        call = getattr(self._client, "kas_job_call", None)
+        if call is None:
+            return None
+        return await call(method, params, timeout)
+
     async def new_conversation(self) -> None:
         """Clean-slate reset on the SAME warm process (no cold start).
 

@@ -187,6 +187,12 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         if hb is not None:
             hb.cancel()
 
+    # A background job dies with the gateway's engines: its chat says so, saved below.
+    if self.dashboard_state:
+        from kiro_crew.dashboard.background_tasks import gateway_stopping
+
+        gateway_stopping(self.dashboard_state)
+
     # Save all active chat slots to history before shutdown
     if self.dashboard_state:
         from kiro_crew.dashboard.chat import save_all_slots_to_history
