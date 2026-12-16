@@ -1108,8 +1108,8 @@ second one, so you can switch between the browser and the app without stopping
 anything.
 
 What this does **not** give you is supervision. `kirocrew service install` has
-no Windows backend: it prints that service management is supported only on
-systemd and launchd. A gateway started this way stops when you sign out or close
+no Windows backend: it exits 2 and points you to the desktop app or this
+section. A gateway started this way stops when you sign out or close
 its window, does not start at boot, and is not restarted if it exits.
 
 ### Updating a gateway that runs without the desktop app

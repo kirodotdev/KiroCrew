@@ -4074,7 +4074,9 @@ pins the contract.
     service job instead of falling to the foreground SIGTERM-and-spawn path
     beside it.
 - **Other platforms**: install/uninstall return exit code 2 with a
-  message pointing to manual setup.
+  message pointing to manual setup. On Windows that message names the
+  desktop app and the Windows guide's "Running the gateway without the
+  desktop app" section instead of tmux or screen.
 
 Persisted service launch paths follow the managed-venv stable link: the shared
 `service.common.kirocrew_bin` resolver rewrites every automatic answer through
