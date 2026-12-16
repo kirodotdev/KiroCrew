@@ -534,10 +534,22 @@ every file of both packed apps (a `file` process and a SHA each), and the two
 backend trees are about 100,000 files in each one, against about 270 for
 everything else: that walk took 20 to 43 minutes of a 34 to 60 minute macOS
 build. The `build.afterPack`
-hook `website/electron/scripts/universal-backend-dist.js` renames the x64 pack's
+hook `website/electron/scripts/after-pack.js` first runs
+`universal-backend-dist.js`, which renames the x64 pack's
 `backend-dist/` aside, deletes the arm64 pack's identical copy, and renames the
 x64 copy back into the merged app. The result is the same `backend-dist/` the
 merge started from before.
+
+**Each build's executables get their own LC_UUIDs.** electron-builder only
+renames Electron's prebuilt executables, so they keep Electron's LC_UUIDs, the
+same ones in every other app on that Electron release. macOS Local Network
+privacy finds an app by executable UUID, and with a shared one it can judge Kiro
+Crew's LAN traffic against another app's permission (#54375). The same hook's
+second step, `mac-executable-uuid.js`, rewrites the LC_UUID of every slice of
+the main executable and each helper app's executable, derived from the app id,
+the version and the file's path in the bundle, before any signing. In a slice
+that carries the linker's ad-hoc signature it also updates the hash of the page
+it changed, so the slice still runs. `otool -l` shows the result.
 
 **The universal update zip must stay under 1 GiB.** The Squirrel.Mac inside every
 installed app (Electron 43 and 44.0–44.6) downloads the update zip into one
