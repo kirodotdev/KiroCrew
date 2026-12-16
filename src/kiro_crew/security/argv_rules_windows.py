@@ -237,8 +237,14 @@ WINDOWS_LINE_TESTS: dict[str, Callable[[str], bool]] = {
 
 _ArgvTest = Callable[[str, "list[str]"], bool]
 
-#: Switches that make a call print help or what it would do, and change nothing.
-_DRY_RUN = frozenset({"/?", "/whatif", "/whatif:$true"})
+#: The switch that makes a native tool print its help and change nothing.
+_HELP = frozenset({"/?"})
+
+#: A PowerShell cmdlet also honours ``-WhatIf``; native tools ignore it.
+_CMDLET_DRY_RUN = _HELP | {"/whatif", "/whatif:$true"}
+
+#: The rows whose program is a PowerShell cmdlet.
+_CMDLET_PROGRAMS = frozenset({"clear-disk", "format-volume"})
 
 #: Options of these tools that take no value, so a word after one is not its value.
 _KNOWN_SWITCHES = frozenset(
@@ -253,13 +259,18 @@ _KNOWN_SWITCHES = frozenset(
 
 
 def _unless_help(test: _ArgvTest) -> _ArgvTest:
-    """*test*, except that a call asking for help (``/?``, ``-?``) or a PowerShell dry
-    run (``-WhatIf``) only prints what it would do."""
-    return lambda program, args: not _asks_dry_run(args) and test(program, args)
+    """*test*, except that a call asking for help (``/?``, ``-?``), or a cmdlet's
+    ``-WhatIf`` dry run, only prints what it would do."""
+
+    def tested(program: str, args: "list[str]") -> bool:
+        dry_run = _CMDLET_DRY_RUN if program in _CMDLET_PROGRAMS else _HELP
+        return not _asks_dry_run(args, dry_run) and test(program, args)
+
+    return tested
 
 
-def _asks_dry_run(args: "list[str]") -> bool:
-    """True when a whole argument is ``/?``, ``-?`` or ``-WhatIf`` used as a switch.
+def _asks_dry_run(args: "list[str]", dry_run: "frozenset[str]") -> bool:
+    """True when a whole argument in *dry_run* (``/?``, ``-?``, ``-WhatIf``) is a switch.
 
     It is a switch only after a word that takes no value: a non-option word, a
     ``-Name:value`` word or a known switch. After ``-NewFileSystemLabel`` it is the
@@ -268,7 +279,7 @@ def _asks_dry_run(args: "list[str]") -> bool:
     """
     words = [_norm(a) for a in args]
     for previous, word in zip(["", *words], words):
-        if word not in _DRY_RUN:
+        if word not in dry_run:
             continue
         if not previous.startswith("/") or ":" in previous or previous in _KNOWN_SWITCHES:
             return True

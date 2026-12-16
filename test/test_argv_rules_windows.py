@@ -49,6 +49,10 @@ _VSS = "vss" + "admin"
         (f"(echo select disk 1 && echo clean) | {_DP}", "win-diskpart"),
         (f"(echo select disk 1; echo clean) | {_DP}.exe", "win-diskpart"),
         (f"(echo clean && echo exit) | {_DP}", "win-diskpart"),
+        # Native tools ignore ``-WhatIf``; only the cmdlets honour it.
+        ("cipher /w:D:\\data -WhatIf", "win-cipher-wipe"),
+        (f"{_FMT} D: /q -WhatIf", "win-format"),
+        (f"{_VSS} delete shadows /all -WhatIf", "win-vssadmin-delete"),
         # A redirection's ``&`` separates nothing.
         (f"echo clean 2>&1 | {_DP}", "win-diskpart"),
         (f"(echo select disk 1 & echo clean) 2>&1 | {_DP}", "win-diskpart"),

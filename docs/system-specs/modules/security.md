@@ -7004,7 +7004,9 @@ Program Files folder itself, or the Windows folder and what is under it other th
 `Windows\Temp`, by drive letter or `%SystemRoot%`-style variable, with `.` and `..` resolved below the
 drive first. An app's own folder
 under Program Files and another drive's root are not system folders here, and a call
-asking for help (`/?`, `-?`) or a `-WhatIf` dry run is never refused by these rows. Such
+asking for help (`/?`, `-?`) is never refused by these rows, and neither is a `-WhatIf`
+dry run of `Clear-Disk` or `Format-Volume`; the native tools ignore `-WhatIf`, so it
+exempts nothing there. Such
 a word counts as the switch only as a whole argument after a word that takes no value
 (a non-option word, a `-Name:value` word or a known switch, PowerShell's `-Verbose`,
 `-Debug` and `-Confirm` included), so a label `"-WhatIf"` is the label. A `bcdedit /set` reads only its setting name and value, so a description
