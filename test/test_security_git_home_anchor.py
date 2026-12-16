@@ -15,7 +15,7 @@ import pytest
 
 from kiro_crew import security
 from kiro_crew.security import paths, paths_resolver
-from kiro_crew.security.paths_resolver import PathResolutionStalled, StallCause
+from kiro_crew.security.paths_resolver import PathResolutionStalled, StallCause, StallStage
 from kiro_crew.testing.links import make_dir_link
 
 _LEAVES = (".git-credentials", ".ssh/id_ed25519", ".netrc")
@@ -119,6 +119,25 @@ def test_a_git_home_that_stalls_refuses_rather_than_drop_a_linked_leaf(
     assert security.is_sensitive_path(str(store / "id_ed25519"))
     assert security.is_sensitive_path(str(profile / ".netrc"))
     assert asked
+
+
+def test_a_git_home_stall_is_reported_as_a_root_stall(homes, monkeypatch) -> None:
+    """The audit row names the root that wedged: stage ROOTS, its cause, its prefix."""
+    _profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    real = paths._realpaths_or_none
+
+    def stall_on_git_home(batch: list[str]) -> list[str | None]:
+        if batch[0] == str(git_home):
+            raise PathResolutionStalled(batch[0], str(git_home), cause=StallCause.FILESYSTEM_STALL)
+        return real(batch)
+
+    monkeypatch.setattr(paths, "_realpaths_or_none", stall_on_git_home)
+    with pytest.raises(PathResolutionStalled) as info:
+        paths._resolved_root_key()
+    assert info.value.stage == StallStage.ROOTS
+    assert info.value.cause == StallCause.FILESYSTEM_STALL
+    assert info.value.prefix == paths._stall_prefix(str(git_home))
 
 
 def test_a_relative_home_adds_no_root(homes, monkeypatch) -> None:

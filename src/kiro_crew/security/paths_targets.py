@@ -1190,13 +1190,14 @@ def _resolved_root_key() -> _ResolvedRoots:
         # under the invariant above: lexical-only Git-home anchors would drop the
         # canonical target of a linked leaf such as ``.ssh``.
         git_home, lexical = roots.git_home[0], roots
-        anchored = _run_resolution_bounded(git_home, lambda _: _git_home_anchored(lexical))
+        cause = StallCause.RESOLUTION_FAILED
+        try:
+            anchored = _run_resolution_bounded(git_home, lambda _: _git_home_anchored(lexical))
+        except PathResolutionStalled as exc:
+            anchored, cause = None, exc.cause
         if anchored is None:
             raise PathResolutionStalled(
-                git_home,
-                _stall_prefix(git_home),
-                cause=StallCause.RESOLUTION_FAILED,
-                stage=StallStage.ROOTS,
+                git_home, _stall_prefix(git_home), cause=cause, stage=StallStage.ROOTS
             )
         return anchored
     return roots
