@@ -2,8 +2,8 @@
 
 NTFS opens one file for ``Notes-Ä.txt`` and ``notes-ä.txt``, so a deny on one must
 refuse a write to the other even when neither exists yet. The allow side keeps its
-ASCII-only fold. Read the Windows way through the matcher's ``windows`` keyword, so
-this runs on any OS and touches no file.
+ASCII-only fold. The matcher is read the Windows way through its ``windows``
+keyword, so this runs on any OS; the targets are missing files under ``tmp_path``.
 """
 
 from __future__ import annotations
@@ -16,53 +16,51 @@ from kiro_crew.platform import allowed_paths as ap
 from kiro_crew.platform import spec_denied_gate
 
 
-def _entries(*raw: str) -> list[str]:
-    out = [ap.anchor(ap.parse(e, windows=True), "", "", windows=True) for e in raw]
-    assert None not in out
-    return [e for e in out if e is not None]
+@pytest.fixture
+def windows_reading(monkeypatch):
+    """The gate's matchers read the Windows way."""
+    monkeypatch.setattr(ap, "covered", functools.partial(ap.covered, windows=True))
+    deny = getattr(ap, "deny_covered", None)
+    if deny is not None:
+        monkeypatch.setattr(ap, "deny_covered", functools.partial(deny, windows=True))
+
+
+def _denied(tmp_path, deny: str, target: str) -> bool | None:
+    entry = ap.anchor(ap.parse(str(tmp_path / deny), windows=True), "", "", windows=True)
+    assert entry is not None
+    return spec_denied_gate._path_denied(str(tmp_path / target), [entry], str(tmp_path))
 
 
 @pytest.mark.parametrize(
     ("deny", "target"),
     [
-        ("C:/proj/Notes-Ä.txt", r"C:\proj\notes-ä.txt"),
-        ("C:/proj/Notes-Ä.txt", r"C:\proj\NOTES-Ä.TXT"),
-        ("C:/proj/ΑΡΧΕΙΑ/**", r"C:\proj\αρχεια\new.txt"),
-        ("C:/proj/plain.txt", r"C:\proj\PLAIN.TXT"),
+        ("Notes-Ä.txt", "notes-ä.txt"),
+        ("Notes-Ä.txt", "NOTES-Ä.TXT"),
+        ("ΑΡΧΕΙΑ/**", "αρχεια/new.txt"),
+        ("plain.txt", "PLAIN.TXT"),
     ],
 )
-def test_a_windows_deny_covers_a_non_ascii_case_variant(deny, target):
-    assert ap.deny_covered(_entries(deny), target, windows=True)
+def test_a_windows_deny_covers_a_non_ascii_case_variant(windows_reading, tmp_path, deny, target):
+    assert _denied(tmp_path, deny, target) is True
 
 
 @pytest.mark.parametrize(
     ("deny", "target"),
     [
-        ("C:/proj/plain.txt", r"C:\proj\other.txt"),
-        ("C:/proj/Notes-Ä.txt", r"C:\proj\notes-a.txt"),
-        # NTFS upper-cases ``ſ`` to ASCII ``S`` and keeps ``ß`` as one letter.
-        ("C:/proj/sample.txt", r"C:\proj\ſample.txt"),
-        ("C:/proj/ss.txt", r"C:\proj\ß.txt"),
-        ("C:/proj/i.txt", r"C:\proj\ı.txt"),
+        ("plain.txt", "other.txt"),
+        ("Notes-Ä.txt", "notes-a.txt"),
+        # NTFS upper-cases ``ſ`` and ``ı`` to ASCII and keeps ``ß`` as one letter.
+        ("sample.txt", "ſample.txt"),
+        ("i.txt", "ı.txt"),
+        ("ss.txt", "ß.txt"),
     ],
 )
-def test_a_windows_deny_leaves_other_names_clear(deny, target):
-    assert not ap.deny_covered(_entries(deny), target, windows=True)
+def test_a_windows_deny_leaves_other_names_clear(windows_reading, tmp_path, deny, target):
+    assert _denied(tmp_path, deny, target) is False
 
 
-def test_posix_and_the_allow_side_keep_exact_case():
-    assert not ap.deny_covered(["/proj/Notes-Ä.txt"], "/proj/notes-ä.txt", windows=False)
-    entries = _entries("C:/proj/Notes-Ä.txt")
-    assert not ap.covered(entries, r"C:\proj\notes-ä.txt", windows=True)
-    assert ap.to_glob_path(r"C:\Ä", windows=True) == "c:/Ä"
-
-
-def test_the_write_deny_check_uses_the_deny_fold(monkeypatch, tmp_path):
-    windows_deny = functools.partial(ap.deny_covered, windows=True)
-    monkeypatch.setattr(ap, "deny_covered", windows_deny)
-    deny = ap.to_glob_path(str(tmp_path / "Notes-Ä.txt"), windows=True)
-
-    missing = str(tmp_path / "notes-ä.txt")
-    assert spec_denied_gate._path_denied(missing, [deny], str(tmp_path)) is True
-    other = str(tmp_path / "other.txt")
-    assert spec_denied_gate._path_denied(other, [deny], str(tmp_path)) is False
+def test_posix_deny_and_the_allow_side_keep_their_fold(tmp_path):
+    assert _denied(tmp_path, "Notes-Ä.txt", "notes-ä.txt") is ap.ON_WINDOWS
+    entry = ap.anchor(ap.parse("C:/proj/Notes-Ä.txt", windows=True), "", "", windows=True)
+    assert entry == "c:/proj/notes-Ä.txt"
+    assert not ap.covered([entry], r"C:\proj\notes-ä.txt", windows=True)
