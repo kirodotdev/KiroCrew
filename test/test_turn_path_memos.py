@@ -228,7 +228,7 @@ class TestRemoteDispatchSwitch:
 def _write_file(path: Path, data: dict) -> None:
     staged = path.with_name(path.name + ".tmp")
     staged.write_text(json.dumps(data))
-    staged.replace(path)
+    replace_with_retry(staged, path)
 
 
 def _marker(state: str) -> dict:

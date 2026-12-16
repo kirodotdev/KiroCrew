@@ -142,7 +142,7 @@ async def test_a_config_edit_is_read_again_by_the_next_turns_slash_gate(
     async with TestClient(TestServer(_make_app(turn.state))) as http:
         await turn.send(http, "made-up first message")
         gate_loads = _rebuilds_from(monkeypatch, _GATE)
-        _write_config(data_home, "agent", "chat_turn_timeout_secs", 1234)
+        await asyncio.to_thread(_write_config, data_home, "agent", "chat_turn_timeout_secs", 1234)
         await turn.send(http, "made-up second message")
     assert len(turn.streamed) == 2
     assert len(gate_loads) == 1
@@ -225,9 +225,9 @@ async def test_a_warm_drain_rebuilds_no_config_from_the_queue_drain(
 
 @pytest.mark.asyncio
 async def test_a_config_edit_reaches_the_next_drain(data_home, tmp_path) -> None:
-    _write_config(data_home, "dashboard", "merge_queued_messages", False)
+    await asyncio.to_thread(_write_config, data_home, "dashboard", "merge_queued_messages", False)
     assert await _drain(tmp_path, ["one", "two"]) == "one"
-    _write_config(data_home, "dashboard", "merge_queued_messages", True)
+    await asyncio.to_thread(_write_config, data_home, "dashboard", "merge_queued_messages", True)
     assert await _drain(tmp_path, ["one", "two"]) == "[2 queued messages merged]\n\none\n\ntwo"
 
 

@@ -756,7 +756,7 @@ Both ends of a tmp-file-plus-rename handoff lose to a handle on Windows. The wri
 `os.replace` fails with `PermissionError` (WinError 5 / 32) while anything holds the
 destination, and the reader's open fails the same way for a moment after `exists()`
 turns true (PR #42005 lost a product write; PR #42007 and #42072 lost a test read).
-Two checks hold the line:
+Three checks hold the line:
 
 - **Reader (tests).** Never wait on `p.exists` and then read `p`. Make the read the
   predicate:
@@ -775,8 +775,10 @@ Two checks hold the line:
   read renames through `replace_with_retry` as well. The read leaves the file to a
   scanner, and the test's own `staged.replace(config)` between two builds then fails
   with `[WinError 5]` (`test_context_one_config_memo_entry.py` on main, PR #52703,
-  PR #53701). A test that stands in for a foreign writer racing the code may keep the
-  bare rename with `# rename-ok: <reason>`.
+  PR #53701). `replace_with_retry` makes a single attempt on a thread with a running
+  event loop, so an async test calls the writer through
+  `await asyncio.to_thread(...)`. A test that stands in for a foreign writer racing the
+  code may keep the bare rename with `# rename-ok: <reason>`.
 
 ### Host tool dialects
 

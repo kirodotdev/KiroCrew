@@ -77,6 +77,8 @@ def is_bare_rename(node: ast.Call) -> bool:
     if any(kw.arg in {"src_dir_fd", "dst_dir_fd"} for kw in node.keywords):
         return False
     owner = func.value
+    if isinstance(owner, ast.Name) and owner.id == "dataclasses":
+        return False
     if (isinstance(owner, ast.Name) and owner.id == "os") or (
         isinstance(owner, ast.Attribute) and owner.attr == "os"
     ):
@@ -126,7 +128,9 @@ def count(source: str) -> int:
 def _sites_at(
     root: Path, base: str | None, rel: str | None
 ) -> tuple[Counter[_Site], Counter[_Site]]:
-    if rel is None or not _counted(rel):
+    # The base side reads every Python file, counted or not, so a function that
+    # moves out of an uncounted file (an app's own tests) keeps its sites.
+    if rel is None or not (rel.endswith(".py") if base is not None else _counted(rel)):
         return Counter(), Counter()
     if base is not None:
         text = ratchet_scope.show_at(base, rel, cwd=root)
@@ -197,6 +201,7 @@ _POSITIVES = (
 _NEAR_MISSES = (
     "def f(s):\n    return s.replace('a', 'b')\n",
     "def f(d):\n    return d.replace(tzinfo=None)\n",
+    "import dataclasses\ndef f(x):\n    return dataclasses.replace(x)\n",
     "import os\ndef f(a, b, fd):\n    os.replace(a, b, src_dir_fd=fd, dst_dir_fd=fd)\n",
     "from kiro_crew.atomic_write import replace_with_retry\ndef f(a, b):\n"
     "    replace_with_retry(a, b)\n",
@@ -275,6 +280,20 @@ def test_a_new_bare_rename_in_a_test_file_is_named(git_repo) -> None:
     (git_repo / "test").mkdir()
     (git_repo / "test" / "test_x.py").write_text(_WRITER.format(name="x"), encoding="utf-8")
     assert change_risen(git_repo, _base(git_repo)) == {"test/test_x.py": (1, 0)}
+
+
+def test_a_site_moved_out_of_an_uncounted_file_is_not_new(git_repo) -> None:
+    app_tests = git_repo / "src" / "kiro_crew" / "apps" / "x" / "tests"
+    app_tests.mkdir(parents=True)
+    (app_tests / "test_a.py").write_text(_WRITER.format(name="m"), encoding="utf-8")
+    _run_git(git_repo, "checkout", "-q", "main")
+    _run_git(git_repo, "add", "-A")
+    _run_git(git_repo, "commit", "-q", "-m", "app test on main")
+    _run_git(git_repo, "checkout", "-q", "-b", "move")
+    (app_tests / "test_a.py").write_text("X = 1\n", encoding="utf-8")
+    (git_repo / "test").mkdir()
+    (git_repo / "test" / "helpers_m.py").write_text(_WRITER.format(name="m"), encoding="utf-8")
+    assert change_risen(git_repo, _base(git_repo)) == {}
 
 
 def test_a_legacy_site_and_a_converted_one_keep_the_change_green(git_repo) -> None:
