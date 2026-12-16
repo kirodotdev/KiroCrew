@@ -351,6 +351,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.highlight-recent-sessions': ['recent chats highlight', 'highlight new sessions', 'recently used sessions'],
   'chat.intensity': ['sidebar color strength', 'vivid colors', 'soft colors', 'color intensity'],
   'chat.interface': ['chat mode', 'cli mode', 'bubbles', 'terminal'],
+  'general.hide-pets-from-screen-capture': ['pet not showing', 'pet does not appear', 'companion not visible', 'pet in screenshots', 'content protection'],
   // What users call the behaviour, whatever their platform names the tray.
   'general.keep-running-in-the-background-after-closing-the-window': ['close to tray', 'quit on close', 'exit on close', 'run in background', 'system tray', 'close button'],
   'display.keep-the-roster-open-on-the-bots-page': ['pin bots side menu', 'always show bot list', 'pin the roster', 'roster keeps folding'],

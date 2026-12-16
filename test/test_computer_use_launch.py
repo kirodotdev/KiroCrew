@@ -99,6 +99,20 @@ class TestLaunchResolutionTrust:
     :class:`TestWindowsHostCatalog`, which stays Windows-only.
     """
 
+    @pytest.fixture(autouse=True)
+    def _standard_token(self, _floor_monkeypatch):
+        """The token holds no privilege that changes a file whatever its DACL says.
+
+        A standard user's token, on every host: off Windows the privilege read answers
+        unknown, and CI's elevated runner holds take-ownership and restore, either of which
+        refuses every target before the rules here are reached.
+        """
+        from kiro_crew.computer_use import windows_rights_by_open
+
+        _floor_monkeypatch.setattr(
+            windows_rights_by_open, "held_privileges", lambda: frozenset(), raising=False
+        )
+
     @staticmethod
     def _protected(monkeypatch, root, *, writable=False):
         r"""Treat *root* as a protected install root, with its folder and file answers scripted.

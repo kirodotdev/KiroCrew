@@ -1621,6 +1621,16 @@ def _shell_payload_walk(
     return [(source, list(tokens)) for source, tokens in frames]
 
 
+def _path_reading(text: str) -> str:
+    """*text* with each Windows path backslash in a command's first word read as ``/``."""
+    if "\\" not in text:
+        return text
+    # Loaded only for a text holding a backslash, so no MCP server loads it on its first calls.
+    from .shell_normalizer_windows_paths import _with_backslash_path_separators
+
+    return _with_backslash_path_separators(text)
+
+
 def _shell_payload_walk_uncached(
     text_lower: str,
     literal_single_quotes: bool = True,
@@ -1677,13 +1687,31 @@ def _shell_payload_walk_uncached(
     # is the rest of a cut line). The seventh: how often it may be rebuilt again (a cut's
     # rebuild, the pipes left in its pipeline). A join inherits both; ``seen`` keeps each
     # text's most work asked (join, cut, rebuilds), and a text asked more is walked again.
-    pending: "list[tuple[str, int, bool, bool, str | None, bool, float]]" = [
-        (text_lower, len(text_lower) + 1, True, False, None, True, math.inf)
+    # The eighth: whether the frame itself is returned (a path reading's is not, below).
+    pending: "list[tuple[str, int, bool, bool, str | None, bool, float, bool]]" = [
+        (text_lower, len(text_lower) + 1, True, False, None, True, math.inf, True)
     ]
+    path_read: "set[tuple[str, bool]]" = set()
+    # The line and its path reading (below): single-quoted text is literal in both.
+    roots = {text_lower, _path_reading(text_lower)}
     if "<<" in text_lower:
-        pending.append((text_lower, len(text_lower) + 1, True, True, cased, True, math.inf))
+        pending.append((text_lower, len(text_lower) + 1, True, True, cased, True, math.inf, True))
     while pending:
-        source, parent_len, allow_join, reset, source_cased, cuts, rebuilds = pending.pop()
+        source, parent_len, allow_join, reset, source_cased, cuts, rebuilds, emit = pending.pop()
+        # The POSIX tokenizer drops each unquoted backslash, so a Windows path to a shell
+        # (``C:\Git\bin\bash.exe -c '<push>'``) reads as no shell and its script as no
+        # command. Each frame is also read with those backslashes as ``/`` in the word
+        # where a command starts, ADDED to the walk. That reading is not returned as a
+        # frame, so what a floor reads in the frame itself is unchanged (``deny_gate``
+        # reads a line's own path reading after the line as written); every payload in
+        # it is walked and returned like any other.
+        path_source = _path_reading(source)
+        if path_source != source and (path_source, reset) not in path_read:
+            path_read.add((path_source, reset))
+            path_cased = source_cased and _path_reading(source_cased)
+            pending.append(
+                (path_source, parent_len, allow_join, reset, path_cased, cuts, rebuilds, False)
+            )
         if reset:
             marker = _HEREDOC_RESET.set(True)
             try:
@@ -1695,7 +1723,7 @@ def _shell_payload_walk_uncached(
         if not tokens:
             continue
         signature = (source, tuple(tokens))
-        if signature not in appended:
+        if emit and signature not in appended:
             appended.add(signature)
             out.append((source, tokens))
         # Every substitution body is itself a command line -- command substitution
@@ -1724,7 +1752,7 @@ def _shell_payload_walk_uncached(
         nested = list(nested) + redirect_hidden_payloads(source)
         # Single-quoted text is literal only in the caller's own command line: a
         # nested or decoded payload is read quote-blind.
-        literal = literal_single_quotes and source == text_lower  # payloads are shorter
+        literal = literal_single_quotes and source in roots  # payloads are shorter
         feeds_xargs = any(_program_basename(token) == "xargs" for token in tokens)
         rebuilt = _xargs_reconstructed_command(tokens) if feeds_xargs else ""
         cut = xargs_cut_rebuilds(source, cut_rebuilds) if feeds_xargs and cuts else []
@@ -1747,7 +1775,7 @@ def _shell_payload_walk_uncached(
                 continue  # left < 0: a cut pipeline's rebuild with no pipe left
             seen[payload, reset] = most
             payload_cased = _cased_payload(source_cased, source, payload) if reset else None
-            pending.append((payload, len(source), most[0], reset, payload_cased, *most[1:]))
+            pending.append((payload, len(source), most[0], reset, payload_cased, *most[1:], True))
     return out
 
 
