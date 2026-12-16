@@ -17643,6 +17643,8 @@
         "minimize_to_tray": "In den Infobereich minimieren",
         "minimize_to_tray_desc": "Beim Minimieren verschwindet das Fenster aus der Taskleiste und bleibt nur im Infobereich. Klicke auf das Tray-Symbol, um es wieder zu öffnen.",
         "minimize_to_tray_locked": "Schalte zuerst „Tray-Symbol anzeigen“ ein, denn über das Symbol öffnest du das Fenster wieder.",
+        "hide_pets_from_screen_capture": "Haustiere bei Bildschirmaufnahmen ausblenden",
+        "hide_pets_from_screen_capture_desc": "Hält Crew Companion und Mochi aus Screenshots, Aufnahmen und Bildschirmfreigaben heraus. Schalte das aus, wenn ein Haustier auf deinem Bildschirm nicht erscheint.",
         "choose_zip_file": ".zip-Datei auswählen",
         "theme_experience": "Erlebnis",
         "theme_experience_sounds": "Sounds",

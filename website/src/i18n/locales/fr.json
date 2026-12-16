@@ -18089,6 +18089,8 @@
         "minimize_to_tray": "Réduire dans la zone de notification",
         "minimize_to_tray_desc": "Réduire la fenêtre la masque dans la zone de notification au lieu de la barre des tâches. Clique sur l'icône pour la rouvrir.",
         "minimize_to_tray_locked": "Active d'abord « Afficher l'icône dans la zone de notification », car c'est l'icône qui permet de rouvrir la fenêtre.",
+        "hide_pets_from_screen_capture": "Masquer les animaux de compagnie des captures d'écran",
+        "hide_pets_from_screen_capture_desc": "Exclut Crew Companion et Mochi des captures d'écran, des enregistrements et du partage d'écran. Désactive cette option si un animal n'apparaît pas sur ton écran.",
         "choose_zip_file": "Choisir un fichier .zip",
         "theme_experience": "Expérience",
         "theme_experience_sounds": "Sons",

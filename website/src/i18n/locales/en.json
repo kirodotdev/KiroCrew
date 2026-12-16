@@ -8470,6 +8470,8 @@
         "minimize_to_tray": "Minimize to tray",
         "minimize_to_tray_desc": "Minimizing the window hides it in the system tray instead of the taskbar. Click the tray icon to open it again.",
         "minimize_to_tray_locked": "Turn on Show tray icon to use this, because the tray icon is how you open the window again.",
+        "hide_pets_from_screen_capture": "Hide pets from screen capture",
+        "hide_pets_from_screen_capture_desc": "Keeps Crew Companion and Mochi out of screenshots, recordings and screen sharing. Turn this off if a pet does not appear on your display.",
         "choose_zip_file": "Choose a .zip file",
         "theme_experience": "Experience",
         "theme_experience_sounds": "Sounds",
