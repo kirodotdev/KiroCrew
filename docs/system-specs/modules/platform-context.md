@@ -1129,7 +1129,16 @@ Wired sites:
   `slack/gateway_runtime/heartbeat_turns.py` (`"heartbeat"`),
   `slack/gateway_runtime/runtime_charge.py` (`"subagent_report"`, the parent turn
   that reads a sub-agent's report), `telegram/dispatch/turn_engine.py`
-  (`"telegram"`) and `messaging/dispatch.py` (the channel name).
+  (`"telegram"`) and `messaging/dispatch.py` (the channel name). The two background
+  channels in `llm_helpers_parts/background_turns.py` report `"background"`, so an
+  edition provider counts the unattended calls the model backend also serves:
+  `run_bg_oneliner` once its drive returned an answer, under `sel_session_key`
+  (default `_bg`), and `background_turn` once the caller's block exited without
+  raising and the turn billed (a block that sent nothing reports nothing), under
+  the turn's session key. A call refused while host memory is critical, refused by
+  the background spec check, cut by a timeout or failed emits nothing; neither
+  channel calls the other, so a call is counted once. The Default provider's
+  `record_event` is the only core consumer, so core itself counts nothing twice.
   `test/test_interaction_telemetry_surfaces.py` pins the list and fails on a new
   module that books a landed turn without reporting or a recorded reason.
   **The interaction payload is strictly metadata — `session_key`, `surface`, and
