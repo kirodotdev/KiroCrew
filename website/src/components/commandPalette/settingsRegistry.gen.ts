@@ -2945,6 +2945,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
+    "label": "Give each bot its own Slack app and full Slack tools",
+    "labelKey": "pages.developer.featurePreviewsTab.channel_servers",
+    "hint": "Slack under Messaging Channels is one Slack app that all bots share; this gives each bot its own.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.jev-api-key",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_api_key_label",
     "tab": "developer",

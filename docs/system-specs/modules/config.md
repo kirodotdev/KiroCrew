@@ -3980,7 +3980,7 @@ flip could resume a stale session persisted under the other namespace),
 `memory.ollama_aws_region`, `memory.ollama_aws_service`,
 `memory.ollama_aws_profile`, `memory.embed_model_path`,
 `memory.embed_model_id`,
-`knowledge.extraction_effort`, most of `mcp_gateway.*` (every field except
+`knowledge.extraction_effort`, `channel_servers.*` ([channel-host.md](channel-host.md)), most of `mcp_gateway.*` (every field except
 `enabled`, `apps_enabled` and `resolve_once_refresh_hours`),
 `mcp.extra_path_dirs`, `mcp.honour_auto_approve`, `hooks.confirm_tools` (the gate
 follows it live, but the static grants it withholds are written when the agent

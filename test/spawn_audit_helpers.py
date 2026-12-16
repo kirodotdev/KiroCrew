@@ -26,6 +26,10 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # Coder lifecycle: resolved operator CLI, fixed verbs, saved template/preset
         # and validated generated names; cwd the data home, stdin DEVNULL, no shell.
         "coder/client.py::_run",
+        # Channel server: the argv is `channel_servers.servers.<name>.command` from
+        # config.json, which the operator writes and the agent cannot (a READONLY
+        # leaf). No shell, stdin DEVNULL, env built from that same entry.
+        "channel_host/host.py::_start",
         # Embedding child: this interpreter, -P, a fixed module; requests travel
         # on its pipes as data, never as argv. No agent input reaches the spawn.
         "embeddings_child.py::spawn",

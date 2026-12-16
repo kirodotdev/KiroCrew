@@ -68,6 +68,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "artifact_deploy",
     "bot_chat_app_tools",
     "bridge_approvals",
+    # Has server behavior: kiro_crew.channel_host.boot starts the channel servers
+    # (channel_servers.servers) at gateway start only while it is on.
+    "channel_servers",
     "chat_runtime_sharing",
     # Has server behavior: kiro_crew.worker_guidance.enabled gates every guidance
     # file read, conductor.md, work_dispatch(guidance=) and the chat's guidance route.
