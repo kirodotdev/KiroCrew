@@ -17,6 +17,7 @@ import { createTestStore } from '../../test/helpers'
 import { ThemeProvider } from '../../hooks/useTheme'
 import type { RootState } from '../../store'
 import type { Artifact, ArtifactFolder, SessionDoc } from '../../types'
+import en from '../../i18n/locales/en.manual.json'
 
 vi.mock('../../api/client', () => ({
   SEARCH_MIN_CHARS: 2,
@@ -31,10 +32,10 @@ const folder = { id: 'af1', name: 'Reports', parent_id: null, color: undefined }
 
 /** `connected` is explicit: createTestStore() models a DISCONNECTED dashboard, so
  *  an inherited default would run the offline branch while looking deliberate. */
-function renderWithStore(connected: boolean, node: React.ReactNode) {
+function renderWithStore(connected: boolean, node: React.ReactNode, firstSocketPending = false) {
   const store = createTestStore({
     dashboard: {
-      status: {}, connected, slots: [], approvalMode: 'normal',
+      status: {}, connected, firstSocketPending, slots: [], approvalMode: 'normal',
       channelTrusted: false, refreshTrigger: 0, unreadSlots: [], updateProgress: null,
       subagentRunning: {}, subagentDetails: {}, subagentText: {},
       sessionDefaultColor: null, sessionColorsMode: 'tint', sessionColorsPalette: 'horizon', sessionColorsIntensity: 'clear',
@@ -53,11 +54,11 @@ function renderWithStore(connected: boolean, node: React.ReactNode) {
   return { utils, store }
 }
 
-function renderMenu(connected: boolean) {
+function renderMenu(connected: boolean, firstSocketPending = false) {
   const actions = {
     onRename: vi.fn(), onDelete: vi.fn(), onMove: vi.fn(), onSetColor: vi.fn(),
   }
-  const { utils, store } = renderWithStore(connected, <FolderMenu folder={folder} folders={[folder]} actions={actions as never} />)
+  const { utils, store } = renderWithStore(connected, <FolderMenu folder={folder} folders={[folder]} actions={actions as never} />, firstSocketPending)
   fireEvent.keyDown(utils.container.querySelector('button')!, { key: 'Enter' })
   return { actions, store }
 }
@@ -130,6 +131,16 @@ describe('artifacts FolderMenu – the reason row must be true of the whole menu
    *  tooltip stay readable, and THIS caller refuses the pick at its sink. */
   const moveRow = () =>
     screen.getByText(/^Move to folder/).closest('[role="menuitem"],[role="button"]') as HTMLElement
+
+  it('while the first socket opens, every refused row and the reason row say what the top bar says (#53269)', () => {
+    const { actions } = renderMenu(false, true)
+    const refused = [itemFor(/^Rename$/), itemFor(/^Delete…$/), moveRow()]
+    expect(refused.map(r => r?.getAttribute('aria-disabled'))).toEqual(['true', 'true', 'true'])
+    expect(new Set([...refused.map(r => r?.getAttribute('title')), screen.getByTestId('artifact-folder-offline-reason').textContent]))
+      .toEqual(new Set([en.app.gateway_connecting]))
+    fireEvent.click(screen.getByText(/^Delete…$/))
+    expect(actions.onDelete).not.toHaveBeenCalled()
+  })
 
   it('offline the Move row is dimmed and names why, keeping its chevron', () => {
     renderMenu(false)
