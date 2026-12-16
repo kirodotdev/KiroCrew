@@ -384,7 +384,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _pass_fds_including _preexec_for_profile _resolve_spawn_target _pinned_spawn_path
         _needs_path_search create_subprocess_limited _prepare_limited_spawn run_limited
         _INTERPRETER_ENOENT_DELAYS _is_transient_interpreter_enoent
-        _retry_interpreter_enoent popen_limited
+        _fail_as_a_removed_interpreter _retry_interpreter_enoent popen_limited
         _FORK_FREE_SPAWN _FORK_ONLY_SPAWN_KWARGS fork_free_spawns _fork_free_spawn_plan
         _SHIM_SETSID_FLAG _SHIM_CHDIR_FLAG _SHIM_CLOSE_FDS_FLAG
         _PROFILE_NICE _SHIM_NICE_FLAG _UNBOUNDED_SESSION_HOST_NICE
@@ -1293,6 +1293,7 @@ def test_the_star_import_binds_the_public_names(tmp_path: Path) -> None:
                 "sandbox_mount_sweep",
                 "sandbox_plan",
                 "sandbox_seatbelt",
+                "supervised_tree",
             }
         ),
     )

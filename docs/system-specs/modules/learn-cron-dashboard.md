@@ -7062,7 +7062,9 @@ subagent path already adopts, `subagent_manager/run_start.py`); binding a late h
 to a slot is a lifecycle change wider than this guard.
 
 **A start on a removed install (`install_removed`).** When the interpreter the
-gateway runs from is gone (`acp/install_removed.py`), both start paths ask the
+gateway runs from is gone (`acp/install_removed.py`; on Linux the spawn wrapper
+raises that start's error itself, since the shim runs the running program,
+[security](security.md)), both start paths ask the
 restart's own resolution before raising (`updates_apply.restart_can_run`, the
 same `_resolve_restart_target` `POST /api/restart` runs, as a probe that leaves a
 deferred restart in place), and the row carries `notice_args.restart` (1 or 0).

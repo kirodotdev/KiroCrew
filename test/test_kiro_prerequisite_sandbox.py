@@ -12,7 +12,6 @@ import json
 import os
 import sqlite3
 import subprocess
-import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -25,7 +24,7 @@ from kiro_prerequisite_helpers import _make_executable, _no_audit
 from redaction_structured_cases import github_classic
 
 from kiro_crew import kiro_prerequisite as prerequisite_module
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, supervised_tree
 from kiro_crew.kiro_prerequisite import KiroPrerequisiteService, ProcessResult, _run_process
 
 
@@ -101,7 +100,7 @@ class TestKiroPrerequisiteWorkflowSandbox:
             "first_party_fixed_argv": False,
         }
         assert captured["spawn_argv"] == [
-            sys.executable,
+            supervised_tree.supervisor_interpreter(),
             "-I",
             "-c",
             prerequisite_module._PROCESS_GROUP_SUPERVISOR_CODE,
