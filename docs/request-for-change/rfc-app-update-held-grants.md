@@ -14,7 +14,8 @@ superseded-by: []
 
 # RFC: An app update approves what gives the app nothing new
 
-Status: accepted. The owner, buluoray, decided it on 2026-12-15, after updating Dev
+Status: accepted. The owner, buluoray, decided it on 2026-12-15
+([decision on #54000](https://github.com/kirodotdev/KiroCrew/pull/54000#issuecomment-7757630825)), after updating Dev
 Fleet from 1.0.1 to 1.1.5. The pod tools did not come back until they found "Approve new
 permissions" on the app's detail page. Their words: the person has no need to approve
 these new permissions, unless they are Crew's own important permission APIs. They added
@@ -29,43 +30,46 @@ new permissions". Until then the new tools and routes fail. In the Dev Fleet cas
 agent saw `no installed app declares the tool 'pod_ls'`: the four agent tools that 1.1.5
 added waited for an approval the agent could not see.
 
-Most of those entries add nothing. An installed app's page already runs in the dashboard
+Many of those entries add nothing. An installed app's page already runs in the dashboard
 with the owner's session, so a new WebSocket event, a new link it previews or a new agent
 tool of its own reaches nothing the app could not reach before. Asking about them teaches
 the owner to press Approve without reading, which weakens the ask that matters.
 
+A new `permissions.api` entry is different. An app token is deny-by-default
+(`dashboard/token_auth_app_scope.py`: its own namespace plus its approved `api` entries),
+so a path the app could not call before is new reach, whatever area it sits in.
+
 ## Decision
 
 An update or a re-registration approves each entry its new manifest adds, unless
-`apps/update_held_grants.held_on_update(app, family, entry)` holds it. A held entry waits
-for the owner on the app's page, as today.
-
-What stays held reaches past what the app can already do:
-
-| What | Grant |
-|---|---|
-| Code outside the agent sandbox | `pods`, an `api` entry under `/api/terminal`, `/api/pods`, `/api/remote-control`, `/api/computer-use`, `/api/file-write`, `/api/deploy` and similar |
-| The owner's credentials and sign-ins | `awsCli`, `githubCli`, `pullRequests`, `kiroOperations`, `slack`, `hostData`, `browserSites` (the owner's browser logins), `desktopCapabilities` (the screen), `harnessRequirements` (a run may move onto another harness and its sign-in), and `api` under the sign-in, secret, connection and messaging-channel areas |
-| Security settings and gateway config | `api` under `/api/security`, `/api/governance`, `/api/hooks`, `/api/config`, `/api/mcp`, `/api/agent` (its config carries MCP server env and headers), `/api/agents`, `/api/apps`, `/api/webhooks`, `/api/skills/-/trust` and similar |
-| Every session at once | `api` under `/api/session` and `/api/sessions` (the archive's transcripts, clearing all sessions, restarting them) |
-| Approvals | `workerAutoApprove`, `unattended`, `browserRecipeWatch` (the run-by-itself yes of a watch recipe), and `api` under `/api/approvals`, `/api/session-control`, `/api/agent-ask` |
-| The owner's other bots and their memory | `bots`, and `api` under `/api/memory`, `/api/members`, `/api/lessons`, `/api/knowledge` |
-| The Crew API and every entitlement | every `crewApi` entry (it reaches the Crew API, which has its own consent), among them the bot scopes `bots:chat` and `bots:read` and the entitlement entries `github:run` (`github.run`) and `turns.unattended:<tool>` (`turns.unattended`); `api` under `/v1` and under the `/api` areas of the other entitlements (`/api/notifications`, `/api/crons`, `/api/workflows`, `/api/memory`, `/api/knowledge`, `/api/members`) |
-
-The full `api` list is `HELD_API_PREFIXES`. An `api` entry is held when it covers, or lies
-inside, one of them, so `/`, `/api` and a wildcard over them are held too. That includes
-the app's own `/api/apps/<app>` namespace: the app reaches it with no entry, so an entry
-there is one a built-in's host-grants row can hold for the owner.
+`apps/update_held_grants.held_on_update(family, entry, api_reach)` holds it. A held entry
+waits for the owner on the app's page, as today.
 
 Approved by the update: `events`, the chat contribution points (`linkPreview*`,
 `linkOpen*`, `messageActions`, `composerActions`, `selectionActions`), `frameSources`,
 `browser` (the app's own slots), `browserRecipes` (only on sites the owner approved),
-`members` (the app's own bots), `reachableByUserSessions`,
-`workflows`, `agentTools`, and every other `api` path. No `crewApi` entry is
-approved by the update: each reaches the Crew API, which has its own consent.
+`members` (the app's own bots), `reachableByUserSessions`, `workflows` and `agentTools`;
+and an `api` entry that an approved entry of the replaced manifest already covers, such as
+`/api/x/y` under an approved `/api/x`.
+
+Everything else stays held:
+
+| What | Grant |
+|---|---|
+| Any `api` path the app could not already reach | every `api` entry no approved entry of the replaced manifest covers, including every entitlement area and `/v1`, and a route Crew adds later |
+| Code outside the agent sandbox | `pods` |
+| The owner's credentials and sign-ins | `awsCli`, `githubCli`, `pullRequests`, `kiroOperations`, `slack`, `hostData`, `browserSites` (the owner's browser logins), `desktopCapabilities` (the screen), `harnessRequirements` (a run may move onto another harness and its sign-in) |
+| Approvals | `workerAutoApprove`, `unattended`, `browserRecipeWatch` (the run-by-itself yes of a watch recipe) |
+| The owner's other bots | `bots` |
+| The Crew API and every entitlement | every `crewApi` entry (it reaches the Crew API, which has its own consent), among them the bot scopes and the entitlement entries `github:run` and `turns.unattended:<tool>` |
+
+The `api` reach is what the token could call before: each entry the owner approved that the
+replaced manifest declared. An entry is covered when every path it names is a path an entry
+of that reach admits. A wildcard entry is covered only by the same entry.
 
 The reading fails closed: a family that is not in `ROUTINE_FAMILIES` is held, so a grant
-family added later waits for the owner until someone decides otherwise there.
+family added later waits for the owner until someone decides otherwise there, and an `api`
+entry nothing covers is held.
 
 ## What this amends
 
@@ -127,12 +131,13 @@ Grant entries declared today:
 
 Updates since 2026-09-01 (catalog repositories' `app.json` history, and the built-ins'
 history on main): 333 version bumps across 42 apps. 37 of them added at least one grant
-entry against the previous release, across 20 apps. Under this RFC, 12 of those 37 would
-no longer ask the owner anything, and 25 still would, each for a held grant:
+entry against the previous release, across 20 apps. Under this RFC, 7 of those 37 would
+no longer ask the owner anything, and 30 still would, each for a held grant (the `api`
+reach counted as every `api` entry the previous release declared):
 
 | Still asks | Because of |
 |---|---:|
-| a sensitive `api` path (`/api/apps` and `/api/sessions` included) | 14 |
+| a new `api` path | 21 |
 | `githubCli`, `awsCli`, `hostData`, `kiroOperations` or `slack` | 7 |
 | `unattended`, `workerAutoApprove` or `browserRecipeWatch` | 6 |
 | `browserSites` | 2 |

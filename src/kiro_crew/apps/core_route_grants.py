@@ -20,8 +20,8 @@ writable from the sandbox, and an install stores the app's approved entries whil
 leaves the app off, so a record that reads enabled without the marker holds nothing.
 Only the owner's enable or registration writes the marker, and every disable and
 uninstall removes it. So declaring the entry reaches nothing on its own: an install is
-approved at the owner's enable, and an entry an update adds is approved or waits on the
-app's page as every other new ``permissions.api`` entry is (``update_held_grants``).
+approved at the owner's enable, and an entry an update adds waits on the app's page for
+the owner, as every other new ``permissions.api`` entry does.
 
 One rule is narrower than the token check: only an entry at or under the route's
 own namespace counts. A broad entry (``/api``, ``/api/*``, ``*``) admits the path for

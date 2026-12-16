@@ -153,7 +153,8 @@ async def test_an_update_whose_new_entries_it_approves_itself_rings_nothing(tmp_
     _installed_v1(tmp_path)
     before = await note_mod.snapshot(APP)
     assert update_app(
-        _source(tmp_path, "v2", "1.1.0", api=[OLD_API, "/api/chat"], events=["log"])
+        # A path under the approved OLD_API, which the token could already reach.
+        _source(tmp_path, "v2", "1.1.0", api=[OLD_API, f"{OLD_API}/detail"], events=["log"])
     ).ok
     state = _State()
 
