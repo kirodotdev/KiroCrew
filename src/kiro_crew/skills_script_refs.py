@@ -56,8 +56,13 @@ _TRUNCATED_NOTE = (
 
 
 def shippable_script_name(name: str) -> bool:
-    """Whether staging writes a script under *name*: a plain file name, no nesting."""
-    return bool(name) and "/" not in name and "\\" not in name and ".." not in name
+    """Whether staging writes a script under *name*: a plain file name, no nesting.
+
+    A colon is refused too: on Windows ``Z:helper.py`` names a file on drive Z,
+    so joining it onto the pending folder would write outside it. No real
+    script name carries one.
+    """
+    return bool(name) and not any(c in name for c in ("/", "\\", ":")) and ".." not in name
 
 
 def bound_rejected_scripts(report: dict[str, list[str]]) -> dict[str, list[str]]:
