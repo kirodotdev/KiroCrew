@@ -2,8 +2,8 @@
 
 Both modules under ``kiro_crew.apps.builtins.dev_fleet`` are mirror facades
 (:mod:`kiro_crew._facade_mirror`): ``worktree_ops`` over the ``worktree_ops_<role>``
-owners beside it, ``live`` over the core cutover modules (``kiro_crew.gateway_cutover``)
-its code moved into. Callers,
+owners beside it, ``live`` over Kiro Crew's removal leases
+(``kiro_crew.gateway_cutover.leases``) and its own ``live_checkout`` sibling. Callers,
 ``server.py``'s re-export of their ``__all__`` and the tests still reach every name as
 ``<stem>.<name>``, and the moved code reads its names as plain module globals, so a patch
 through a facade reaches that code only because the mirror writes it into every module
@@ -14,11 +14,12 @@ state it shares -- and reads the owners' names it needs by importing them.
 object per name, the manifest, owners never importing their facade, ``create=True``
 patches, and the reach of every name the test trees patch through it. These tests pin what
 is particular to these two: the patch scan sees the seams each is known to have, its owners
-are exactly its ``<stem>_*.py`` siblings (for ``live``, the core cutover modules) loaded
-lowest layer first, every name it serves
-from outside its family stays visible to type checkers, ``__all__`` -- the table
-``server.py`` builds its re-exports from -- still resolves on the facade, and a global an
-owner rebinds is read through the facade at its current value.
+are exactly its ``<stem>_*.py`` siblings (for ``live``, the leases module and
+``live_checkout``) loaded lowest layer first, every name it serves from outside its family
+stays visible to type checkers, ``__all__`` -- the table ``server.py`` builds its
+re-exports from -- still resolves on the facade, and a global an owner rebinds is read
+through the facade at its current value (``worktree_ops``; no owner of ``live`` rebinds a
+global of its own).
 """
 
 from __future__ import annotations
@@ -49,15 +50,16 @@ PKG = "kiro_crew.apps.builtins.dev_fleet"
 @dataclasses.dataclass(frozen=True)
 class Facade:
     """One split module: the facade, the names tests are known to patch through it, and a
-    global one of its owners rebinds at run time."""
+    global one of its owners rebinds at run time, if one does."""
 
     module: ModuleType
     #: Seams the scan must find, so a scan that stops matching goes red instead of letting
     #: the shared reach check pass over nothing.
     known_seams: frozenset[str]
     #: (owner, name): a module global the owner's own code rebinds with ``global``. The
-    #: owner is a leaf of this package, or a dotted module name outside it.
-    rebound: tuple[str, str]
+    #: owner is a leaf of this package, or a dotted module name outside it. ``None`` when
+    #: no owner rebinds a global.
+    rebound: tuple[str, str] | None
     #: The owners, lowest layer first, when they are not the ``<stem>_*.py`` siblings.
     owners: tuple[str, ...] = ()
 
@@ -88,38 +90,34 @@ FACADES = (
                 "_SYNC_RID",
                 "_background_tasks_disabled",
                 "_pod_down",
+                "_pod_checkout_guard",
                 "_read_pin_strict",
-                "_reclaim_pod_locked",
                 "_venv_python",
                 "_worktree_remove",
-                "sandboxed_spawn_argv",
+                "sandboxed_argv_async",
             }
         ),
         ("worktree_ops_sync", "_SYNC_RID"),
     ),
     Facade(
         live,
-        # each owner's patched registries and helpers, imported modules, the facade's own
+        # each owner's patched helpers and the facade's own state and pointer reads
         frozenset(
             {
-                "_MAKE_LIVE_COMMITTED",
-                "_POD_STARTS",
-                "_REMOVAL_LEASES",
-                "_dropin_path",
-                "_gateway_backend",
-                "_in_pod",
+                "_MAKE_LIVE_LOCK",
+                "_POINTER_PROVIDER",
+                "_REMOVAL_LEASE_CLIENT",
                 "_live_worktree_path",
-                "_staged_target",
-                "_running_checkout",
+                "_own_checkout_path",
+                "confirm_removal_lease",
+                "pointer_state",
                 "removal_lease_lost",
-                "shutil",
-                "sys",
             }
         ),
-        ("kiro_crew.gateway_cutover.service", "_GATEWAY_SERVICE_ACTIVE"),
-        tuple(
-            f"kiro_crew.gateway_cutover.{leaf}"
-            for leaf in ("host_tools", "leases", "service", "plan", "target", "cutover")
+        None,
+        (
+            "kiro_crew.gateway_cutover.leases",
+            f"{PKG}.live_checkout",
         ),
     ),
 )
@@ -235,12 +233,42 @@ def test_the_export_table_server_builds_still_resolves_on_the_facade(facade: Fac
     } == set(facade.module.__all__)
 
 
+def _owner_globals(facade: Facade) -> dict[str, list[str]]:
+    """Owner -> every name its own code rebinds with ``global``."""
+    found: dict[str, list[str]] = {}
+    for owner, path in facade.owner_paths().items():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = sorted(
+            {n for node in ast.walk(tree) if isinstance(node, ast.Global) for n in node.names}
+        )
+        if names:
+            found[owner] = names
+    return found
+
+
 @each_facade
+def test_a_facade_without_a_rebound_pin_has_no_owner_that_rebinds_a_global(
+    facade: Facade,
+) -> None:
+    """A facade pinned with no rebound global must have none, so an owner that starts to
+    rebind one gets the pin below instead of passing over it."""
+    if facade.rebound is not None:
+        leaf, name = facade.rebound
+        owner = leaf if "." in leaf else f"{PKG}.{leaf}"
+        assert name in _owner_globals(facade).get(owner, [])
+    else:
+        assert _owner_globals(facade) == {}
+
+
+@pytest.mark.parametrize(
+    "facade", [f for f in FACADES if f.rebound], ids=[f.stem for f in FACADES if f.rebound]
+)
 def test_a_global_an_owner_rebinds_is_read_through_the_facade_at_its_current_value(
     facade: Facade, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The owner's own ``global`` write lands in the owner alone, so the facade must serve
     the name rather than bind a copy that would go stale on the first rebind."""
+    assert facade.rebound is not None
     leaf, name = facade.rebound
     owner = importlib.import_module(leaf if "." in leaf else f"{PKG}.{leaf}")
     assert name not in vars(facade.module), f"the facade binds {name}, a copy that goes stale"

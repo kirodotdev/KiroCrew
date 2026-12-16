@@ -49,16 +49,6 @@ def _fresh_dev_fleet_service_reads(_floor_monkeypatch):
     runtime = sys.modules.get("kiro_crew.apps.builtins.dev_fleet.runtime")
     if runtime is not None:
         _floor_monkeypatch.setattr(runtime, "_TRUSTED_BIN_CACHE", {})
-    # A failed pod trust baseline write one test made must not close another's upgrade.
-    pod_trust = sys.modules.get("kiro_crew.apps.builtins.dev_fleet.pod_trust")
-    if pod_trust is not None:
-        _floor_monkeypatch.setattr(pod_trust, "_BASELINE_PENDING", False)
-    # A service-manager relay one test installed would send the next test's pod reads
-    # to a closed stub, as a left pointer provider would.
-    service_manager = sys.modules.get("kiro_crew.apps.builtins.dev_fleet.service_manager")
-    if service_manager is not None:
-        _floor_monkeypatch.setattr(service_manager, "_relay", None)
-        _floor_monkeypatch.setattr(service_manager, "_gateway_facts", None)
 
 
 @per_test_guard

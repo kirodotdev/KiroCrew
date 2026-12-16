@@ -1015,7 +1015,7 @@ def build_config(
     if not isinstance(_dests_raw, list):
         _degraded.add("publish")
         _OBSERVED_DEGRADED_SECTIONS.add("publish")
-        logger.warning(
+        _sections._warn_agent_field_once(
             "config: 'publish.allowed_destinations' is not a list (got %s) "
             "— treating the publish section as degraded; publishing is "
             "denied until the file is fixed and the gateway restarted",
@@ -1025,7 +1025,7 @@ def build_config(
     elif any(not (isinstance(_d, str) and _d) for _d in _dests_raw):
         _degraded.add("publish")
         _OBSERVED_DEGRADED_SECTIONS.add("publish")
-        logger.warning(
+        _sections._warn_agent_field_once(
             "config: 'publish.allowed_destinations' carries entr(y/ies) "
             "that are not non-empty strings — treating the publish section "
             "as degraded; publishing is denied until the file is fixed and "
@@ -1140,6 +1140,17 @@ def build_config(
                 # cached load does not repeat them.
                 for warning in starters.warnings if doc.disk_read else ():
                     logger.warning("config: agents[%r].starters: %s", name, warning)
+                raw_approval_mode = crew.get("approval_mode")
+                approval_mode = _sections.coerce_member_approval_mode(raw_approval_mode)
+                # Still read as unset (the default mode); the warning says so, because a
+                # typo here otherwise opens the Bot in that mode with no word.
+                if doc.disk_read and not approval_mode and raw_approval_mode not in (None, ""):
+                    logger.warning(
+                        "config: agents[%r].approval_mode %r is not one of %s; read as unset",
+                        name,
+                        raw_approval_mode,
+                        ", ".join(_sections.MEMBER_APPROVAL_MODES),
+                    )
                 agents[name] = KiroCrewAgentConfig(
                     member_id=crew.get("member_id"),
                     kiro_agent=crew.read("kiro_agent", _safe_str),
@@ -1167,7 +1178,7 @@ def build_config(
                     # selection gate refuses a pin this build cannot start, and a
                     # coerced one would run the crewmate on another harness.
                     acp_backend=crew.read("acp_backend", _safe_str).strip(),
-                    approval_mode=_sections.coerce_member_approval_mode(crew.get("approval_mode")),
+                    approval_mode=approval_mode,
                     display_name=(
                         raw_display_name
                         if isinstance(raw_display_name, str)
@@ -1227,7 +1238,7 @@ def build_config(
         # workspace directory that this load could not read is a directory
         # the fence would otherwise not know to cover. Same posture as the
         # ``dashboard.tailscale`` key: the consumer decides to fail closed.
-        logger.warning(
+        _sections._warn_agent_field_once(
             "Config 'workspaces' is not a JSON object (got %s); the workspace "
             "table is unavailable for this load",
             type(raw_workspaces).__name__,
@@ -1259,7 +1270,7 @@ def build_config(
                 continue
             defect = memory_store_name_defect(name)
             if defect is not None:
-                logger.warning(
+                _sections._warn_agent_field_once(
                     "memory_stores: store name %r is unusable (%s); any crew "
                     "bound to it cannot resolve a memory directory",
                     name,
@@ -1304,7 +1315,7 @@ def build_config(
     # Legacy default_memory_store is retained for V1 compatibility. Member
     # member resolution never uses it as a fallback or a filesystem path.
     elif memory_store_name_defect(default_memory_store_val) is not None:
-        logger.warning(
+        _sections._warn_agent_field_once(
             "default_memory_store %r is not a usable store name (%s); preserved "
             "for V1 compatibility but not used for member memory resolution",
             default_memory_store_val,
@@ -1454,6 +1465,14 @@ def build_config(
     # could drift from them. Same base-not-merged view as _extra_sections
     # above, for the same reason.
     cfg._extra_keys = _resolution.capture_extra_section_keys(capture_view, cfg)
+    # As the readers of resolution.OVERLAY_READ_UNMODELLED_KEYS take them, for
+    # to_dict(live=True); save() keeps writing the base captures above.
+    live_view = _resolution.overlay_read_view(data, base_shadow)
+    if live_view is not None:
+        cfg._live_extras = (
+            {k: live_view[k] for k in extra_sections},
+            _resolution._collect_extra_section_keys(live_view, cfg),
+        )
     if doc.disk_read:
         # The MERGED view, unlike the capture: a misspelling in either file has
         # no effect, so either one is worth naming.
@@ -1462,6 +1481,12 @@ def build_config(
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable
+    if (doc.base_unreadable or doc.overlay_unreadable) and (
+        "sandbox_allow_unsandboxed_exec" not in agent_data
+    ):
+        # The platform default answers "never decided", which the file this load
+        # could not read may contradict, so the field keeps its fail-closed default.
+        cfg.agent.sandbox_allow_unsandboxed_exec = False
     cfg._read_degraded_sections = frozenset(_degraded)
     return cfg
 
@@ -1681,8 +1706,8 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
             # allow-all at the next restart. Keep the malformed
             # bytes; every future process re-observes and re-denies until
             # the operator actually fixes the file. Migration re-runs on
-            # the first clean load.
-            logger.warning(
+            # the first clean load. Said once per disk read: a cached load runs this too.
+            _sections._warn_agent_field_once(
                 "config: skipping write-back migration — this load "
                 "degraded section(s) %s and writing back would erase the "
                 "evidence; fix the file to clear",

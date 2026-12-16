@@ -12,7 +12,10 @@ arrived are listed in a baseline instead. A new route must come with a label, an
 the baseline may only shrink.
 
 The labels are a record. No request reads them, and they do not decide which caller
-may call a route: each route's own checks do that, unchanged.
+may call a route: each route's own checks do that, unchanged. For an app token the
+middleware's scope check decides first ([dashboard-token-auth](dashboard-token-auth.md)):
+its app's own namespace, less an exact entry a built-in's host-grants row holds for the
+owner until the owner approves it, and its approved `permissions.api` entries.
 
 The tier names here belong to this table. They do not override the status markings of
 the Crew API RFC (`docs/request-for-change/rfc-crew-api.md`) or of its OpenAPI files:
@@ -102,7 +105,7 @@ not the callers the lists name. A change that opens a served route to apps chang
 `x-crew-available-to` in the same change.
 
 An available operation whose spec describes more than the gateway serves also carries
-`x-crew-not-served-yet`. Today twenty-six operations carry it: `POST /v1/responses`, which the
+`x-crew-not-served-yet`. Today twenty-eight operations carry it: `POST /v1/responses`, which the
 test below checks in full, and `GET /v1/models`, for its response headers, which the
 same test file checks; `GET /v1/responses/{response_id}` and its `input_items`, for
 their response headers, which `test/test_crew_api_response_reads.py` checks;
@@ -116,7 +119,11 @@ their headers, which `test/test_crew_api_conversation_routes.py` checks;
 checks; `GET /v1/crew/approvals` and `GET /v1/crew/approvals/{approval_id}`,
 for their headers, which `test/test_crew_api_public_approvals.py` checks; and
 `GET /v1/crew/bots/{bot_id}/goals` and `GET /v1/crew/bots/{bot_id}/reports`, for
-their headers, which `test/test_crew_api_bot_goals.py` checks. Each check
+their headers, which `test/test_crew_api_bot_goals.py` checks; and
+`POST /v1/crew/knowledge/search`, for its headers (also for `Idempotency-Key`, which it
+does not act on), which `test/test_crew_api_knowledge.py` checks; and
+`POST /v1/crew/notifications`, for its response headers, which
+`test/test_crew_api_notifications.py` checks. Each check
 sends the request as the owner; none sends one with an app credential. Ten more
 carry the mark for their response headers and no test checks it: `POST /v1/crew/bots/{bot_id}/wake`
 (also for `Idempotency-Key`, which it does not act on), `GET /v1/crew/chats`,

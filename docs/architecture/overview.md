@@ -167,8 +167,9 @@ own PreToolUse gate before the harness is allowed to run it. See
 | `test/` | pytest suite |
 
 A skill that a shipped feature depends on must live in
-`src/kiro_crew/builtin_skills/`; only `src/` is packaged, so a required skill
-placed in top-level `skills/` never reaches an installed user.
+`src/kiro_crew/builtin_skills/` or `src/kiro_crew/deploy/skills/` (installed by
+`kiro_crew.deploy`); only `src/` is packaged, so a required skill placed in
+top-level `skills/` never reaches an installed user.
 
 ## Backend component map
 
@@ -545,6 +546,8 @@ a surface nobody owns. This is what makes the per-job-family overview tractable:
 a team swaps the whole overview, rather than five apps bidding for space inside
 one. The card-composition shape already exists as edition seam 7,
 `registerOverviewStatCards`, and it has no registrants in the stock build.
+A host region may also accept additive app controls under a host-enforced global cap,
+as session controls and the composer spot do; the host owns the region's layout.
 
 **The shipped set is a starting opinion.** Built-in apps are curated defaults, so
 users and field engineers pick which surfaces are central to their work. Because

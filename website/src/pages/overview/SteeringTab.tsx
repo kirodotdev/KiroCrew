@@ -235,6 +235,8 @@ function declarationErrorText(code: string | undefined): string | null {
       return i18nT('pages.overview.steeringTab.pattern_unrepresentable')
     case 'steering_field_too_long':
       return i18nT('pages.overview.steeringTab.declaration_too_long')
+    case 'steering_edit_changes_other_field':
+      return i18nT('pages.overview.steeringTab.declaration_changes_other_field')
     case 'steering_unknown_inclusion':
       return i18nT('pages.overview.steeringTab.inclusion_unknown_rejected')
     default:

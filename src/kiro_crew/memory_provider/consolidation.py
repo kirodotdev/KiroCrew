@@ -156,7 +156,7 @@ async def publish(
     if caps.ingest == "items" and not caps.read_only:
         from kiro_crew import memory_tier_policy as _tier_policy
         from kiro_crew.memory_origin_gate import configured_mode as _origin_mode
-        from kiro_crew.memory_origin_gate import gate_consolidation_lessons
+        from kiro_crew.memory_origin_gate import gate_consolidation_lessons, gate_shared_span
 
         # A sub-slice of an already stripped head is formatted as it stands, as on
         # Crew's own path, so a slice that starts inside a code fence is not stripped again.
@@ -197,6 +197,8 @@ async def publish(
                 ask=None,
                 embed=getattr(crew_store, "embed_lesson", None),
             )
+        # First: a span a Slack shared person wrote in gives no lesson or person fact.
+        result = gate_shared_span(result, rows)
         result = gate_consolidation_lessons(result, rows, _origin_mode(), session_key=key).result
         result = _tier_policy.apply_tier_policy(
             result, rows, tier_mode, session_key=key, quotes=quotes

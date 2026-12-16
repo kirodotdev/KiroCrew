@@ -135,9 +135,12 @@ New work goes to the owner of its responsibility:
 | `transcribe_aws` | the `transcribe` provider: its client-library availability, the profile credential resolver, the streaming transcription and the custom-vocabulary listing |
 | `transcribe_local` | the on-device providers: the `local` recogniser's WAV read, transcode and language, and the `apple` lane |
 
-The `local` recogniser's WAV read (`transcribe_local._pcm_from_wav`) folds a
-multichannel 16 kHz int16 file to mono in slices of `_WAV_SLICE_BYTES` (8 MiB) of
-raw int16. The frames per slice shrink as the channel count grows, so one slice's
+The `local` recogniser's WAV read (`transcribe_local._pcm_from_wav`) reads a 16 kHz
+int16 file of any channel count in slices of `_WAV_SLICE_BYTES` (8 MiB) of raw int16,
+folds a multichannel one to mono, and writes each slice into one float32 buffer of
+the result's length, no longer than the bytes from the data's start to the end of
+both the file and its RIFF chunk can fill. The frames per slice shrink as the
+channel count grows, so beyond the result one slice's
 memory stays bounded whatever the channel count. Tests patch that constant down to
 kilobytes to cross a slice boundary without holding tens of MiB on an xdist worker.
 
@@ -491,9 +494,15 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
   otherwise silent to the client, so the transport announces it with a single
   `preparing` frame (zero byte counts, empty `code`) before starting the load. The
   pre-check (`pending_load()`) is advisory: a model resident when it ran can be
-  evicted before the load, so while `prepare()` runs without a transfer the
-  transport asks again and, when a load is now pending, sends that single
-  `preparing` frame late rather than leaving the wait on the short budget. A
+  evicted before the load, so while `prepare()` runs without a transfer of its own
+  model the transport asks again and, when a load is now pending, sends that single
+  `preparing` frame late rather than leaving the wait on the short budget. The
+  store's shown status follows whichever transfer runs, so another model's (a picker
+  fetch through `POST /api/stt/prepare`) is never relayed as this session's bytes:
+  the session is loading its own model or queued behind that transfer, so each poll
+  sends a `preparing` frame in their place, at the same 2 s cadence. The load that
+  follows the session's own transfer is announced again, so the line leaves the last
+  byte count. A
   session with nothing to report -- neither a download nor a load, because the model
   is already resident -- emits no status frame at all and goes straight to `ready`.
 - `{"type":"partial","text":"..."}`: an in-progress hypothesis that replaces the
@@ -905,7 +914,11 @@ and the acceleration actually compiled into the installed runtime. Having a GPU
 does not establish that the recognizer uses it; a CPU-only runtime can make a large
 model much slower than real time even after warming. Streaming cadence is a limit
 on cosmetic work, not a real-time performance guarantee. `stt.idle_evict_secs`
-releases weights after a quiet spell to bound resident memory. Decodes run on
+releases weights after a quiet spell to bound resident memory. The idle sweep does
+not know about live sessions; a session's next cosmetic decode that finds NOTHING
+resident starts loading them again in the background (`LocalSession._reload_if_released`,
+`restore_only`: never over another caller's model, never fetching a missing file), and
+cosmetic decodes skip until it lands. A failed one waits for the next utterance. Decodes run on
 `executors.stt_executor()` and hold `WhisperEngine._decode_lock`: `whisper_full`
 mutates the context, so two concurrent decodes on one context corrupt each other,
 and a superseded partial aborts rather than queueing.
@@ -1235,6 +1248,13 @@ carries on. `pttKeyCouldStartMuteChord` reads the chord as the user has it
 bound, so a rebind moves the rule with it. Every other binding still stops on
 the press.
 
+The key opens capture when it goes down, before the press is known to be
+dictation. A capture that fails while its press is still undecided holds back
+its error and its stopped sound (`holdReports` on `useVoiceInput`'s `start`).
+A press that becomes a hold, or a tap that turns dictation on, reports them
+(`VoiceControls.confirm`); a press discarded first (another key joins it, as
+Option+Left Arrow does; a hold-only tap; focus loss) drops them with its capture.
+
 The microphone stays open while muted. Releasing it would mean re-acquiring the
 device on unmute, which is slow and can prompt for permission again.
 
@@ -1540,7 +1560,11 @@ transcription surfaces are deliberately open to an app token):
   recent load episode split into
   `hash_ms` / `load_ms` / `first_decode_ms` plus recent per-decode costs. `timings`
   holds durations, counts and the model name only: never audio, never a transcript,
-  no paths and no host identity, so it is safe to quote in a bug report. Splitting
+  no paths and no host identity, so it is safe to quote in a bug report. A decode
+  names no model, so its figures belong to the model `last_load` names: a load of
+  another model drops them, and while `last_load` names a model other than the
+  payload's `model` (a Settings switch nothing has loaded yet) `last_final`,
+  `last_decode` and `decodes` are empty and the partial counts zero. Splitting
   the load episode is what makes a cold start legible -- a 1.6 GB model spends
   seconds in its digest verification before the recognizer is asked to do anything,
   and one total cannot tell that apart from a slow model.
@@ -1554,7 +1578,7 @@ transcription surfaces are deliberately open to an app token):
   against another machine and the agent hand-off has to name the host that needs
   fixing. `ffmpeg_missing` on `GET /api/config/stt` is kept for compatibility.
 - `POST /api/stt/prepare`: starts or joins the transfer and returns its current state. Concurrent callers share one transfer behind the store's lock, and a call after a cancelled one follows the transfer that call left running instead of starting another.
-- `POST /api/stt/prewarm`: starts local-provider preparation without waiting for completion. `useVoiceInput` calls it while the user reaches for the microphone so local initialization can overlap capture.
+- `POST /api/stt/prewarm`: starts local-provider preparation without waiting for completion. `useVoiceInput` calls it while the user reaches for the microphone so local initialization can overlap capture. It passes `stt.idle_evict_secs`, `stt.timeout_secs` and `stt.threads` as the boot warm does, so a press with no recording leaves the model to the configured idle window.
 - `POST /api/stt/ffmpeg/download`: starts or joins the decoder fetch, 202 then
   poll, the same contract as `prepare`. Refused 409 on a bundled interpreter
   (`stt_decoder_bundled`) and on a platform with no pinned artifact
@@ -1588,6 +1612,23 @@ module's policy for a url that is a source constant or the operator's environmen
 override (the default model host answers with a redirect to its own download host),
 and a hop that leaves https is refused. The ffmpeg decoder fetch shares the same
 streamer (`stream_pinned_payload`) and so the same policy.
+
+A transfer's own cleanup removes its staging file, and a process that ends mid-transfer
+(killed, stopped past its budget, restarted) never runs it. So
+`models.remove_stale_staging` deletes a staging name only where it finds a regular file,
+named as `mkstemp` names one, six hours without a write (`_STALE_STAGING_SECS`), whose lock
+it can take. Each transfer holds its file's lock (`platform_compat.try_acquire_lock`),
+where it can take one, from just after its create until its close, and the age covers the
+two moments outside it, unless a suspend or a clock jump of six hours lands inside one. A
+filesystem that cannot lock keeps every file; over NFS on Linux a lock is the process's, so
+there a transfer in the sweeping process is kept by its age alone. A model download sweeps
+every catalog model's names before it stages, and so does a load that accepts a file on
+disk (catalog or custom): a retry soon after a cut-off transfer keeps the young file, and
+no download follows. The decoder's fetch sweeps its own name, and once it lands the retired
+pins' names and the wheels those releases staged; its accepted load sweeps all of them, as
+an install already on the current pin may never fetch again. A symlink or directory under a
+staging name is left alone, a name changed after the check may go in its place, and a
+removal unlinks only that name.
 
 A file already on disk is verified against the pin too, on every model LOAD. Not once
 per session, because `WhisperEngine.ensure_loaded` settles residency before asking the store. It is not memoised against size and mtime because

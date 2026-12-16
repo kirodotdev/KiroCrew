@@ -652,7 +652,9 @@ def _write_clone_failure(entry: dict[str, Any], reason: str) -> None:
 
 def _clear_clone_failure(entry: dict[str, Any]) -> None:
     """Remove *entry*'s clone-failure record; best-effort. Called when a later clone
-    reaches the repo, so a dead-row record cannot outlive the failure it named."""
+    reaches the repo, so a dead-row record cannot outlive the failure it named, and by
+    an explicit registry refresh, so a later prewarm that reaches the row clones it
+    again."""
     try:
         _clone_failure_path(entry).unlink(missing_ok=True)
     except OSError as exc:
@@ -1580,7 +1582,9 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
     skipped, and rows whose art is missing are queued ahead of rows that are only
     stale (:func:`_stale_row_art_present`); inside each of those groups, rows the
     budget cancelled on an earlier batch go after the rest (oldest mark first, never
-    skipped). Every failure is per-row and logged, never raised, because the store
+    skipped). Installed rows go first; up to ``_PREWARM_CONCURRENCY - 1`` cancelled
+    installed rows follow them, ahead of the untried rows, and the rest join the
+    marked rows of their art group. Every failure is per-row and logged, never raised, because the store
     listing that triggered the fetch must render whatever art did land. The batch as
     a whole is bounded by :data:`_PREWARM_BATCH_BUDGET`, for the same reason.
 
@@ -1607,6 +1611,8 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
     stale: list[dict[str, Any]] = []
     # Rows of apps installed from this source; queued ahead of everything.
     installed: list[dict[str, Any]] = []
+    # (mark time, art present, row) of installed rows the budget cancelled earlier.
+    installed_marked: list[tuple[float, bool, dict[str, Any]]] = []
     # (mark time, row) of rows the budget cancelled on an earlier batch, by art group.
     cold_marked: list[tuple[float, dict[str, Any]]] = []
     stale_marked: list[tuple[float, dict[str, Any]]] = []
@@ -1717,14 +1723,20 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
         # cache), so this clone is the only reader of what its branch now publishes,
         # and without it the store and the app's update status stay on the installed
         # version. Few rows are installed, so this does not starve the others.
-        # A row the budget cancelled on an earlier batch, installed or not, goes after
-        # the unmarked rows of its own group (cold or stale), oldest mark first, so
-        # slow rows stop taking every slot from rows not yet tried; it is never skipped.
+        # A row the budget cancelled on an earlier batch goes after the unmarked rows
+        # of its own group (cold or stale), oldest mark first, so slow rows stop taking
+        # every slot from rows not yet tried; it is never skipped.
+        # A cancelled installed row still goes ahead of the untried rows while fewer
+        # than _PREWARM_CONCURRENCY - 1 do, oldest mark first: its clone is the only
+        # reader of a release, so behind a long cold queue the app read as current for
+        # several fresh fetches. Capped so one worker is always free for untried rows.
         marked_at = await asyncio.to_thread(_read_prewarm_budget_mark, entry)
-        if marked_at is None and await asyncio.to_thread(
-            _installed_manifest_cache_path(entry).is_file
-        ):
-            installed.append(slim)
+        if await asyncio.to_thread(_installed_manifest_cache_path(entry).is_file):
+            if marked_at is None:
+                installed.append(slim)
+            else:
+                art = await asyncio.to_thread(_stale_row_art_present, entry)
+                installed_marked.append((marked_at, art, slim))
             continue
         art_present = await asyncio.to_thread(_stale_row_art_present, entry)
         if marked_at is not None:
@@ -1733,8 +1745,13 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
             stale.append(slim)
         else:
             todo.append(slim)
+    installed_marked.sort(key=lambda row: row[0])
+    ahead = max(0, _PREWARM_CONCURRENCY - 1)
+    for at, has_art, row in installed_marked[ahead:]:
+        (stale_marked if has_art else cold_marked).append((at, row))
     todo = (
         installed
+        + [row for _at, _art, row in installed_marked[:ahead]]
         + todo
         + [slim for _at, slim in sorted(cold_marked, key=lambda pair: pair[0])]
         + stale

@@ -4,9 +4,16 @@ The desktop the agent drives may not be the desktop the operator is sitting at
 (a cloud Mac, a headless-ish session over a reverse SSH tunnel, or simply another
 Space). The dashboard is the only window onto it, so this module mirrors the
 JPEG that :mod:`capture_macos` **already encoded** for the model into a floating
-``ComputerUseLiveView`` panel. It adds no capture of its own: no second
+``ComputerUseLiveView`` panel. The relay adds no capture of its own: no second
 ``CGWindowListCreateImage`` call, no timer, no full-screen grab. One frame per
 tool-call capture, and only when that capture already happened.
+
+A second source runs beside it. With ``computer_use.live.enabled`` on, the
+owner's live stream (:mod:`live_source`, run by the dashboard's live hub) walks and
+captures the driven window on its own timer while a host-owner panel watches, each
+frame under the model's screenshot floor (the live-stream RFC). The relay stays the
+fallback whenever the stream does not run, and it is what teammates get.
+:func:`frame_scope` is where the stream learns that a dispatch is in flight.
 
 Shape (deliberately the ``browser/screencast.py`` shape, for the same reasons):
 
@@ -59,6 +66,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator
 
+from kiro_crew.computer_use import live_source
 from kiro_crew.computer_use.types import MAX_SCREENSHOT_MAX_PX, OBS_SCREENSHOT, Snapshot
 from kiro_crew.loopback_http import loopback_urlopen
 
@@ -152,10 +160,20 @@ def frame_scope(*, session_key: str, agent: str = "", app: str = "") -> Iterator
     """
     previous = getattr(_scope_local, "scope", None)
     _scope_local.scope = FrameScope(session_key=session_key, agent=agent, app=app)
+    # The live stream skips its ticks while a dispatch runs and ticks again when it
+    # returns. The registry never raises; the guard keeps the dispatch safe anyway.
+    try:
+        live_source.driving().dispatch_started(session_key, agent=agent, scope_app=app)
+    except Exception:
+        logger.debug("live dispatch start was not recorded", exc_info=True)
     try:
         yield
     finally:
         _scope_local.scope = previous
+        try:
+            live_source.driving().dispatch_ended(session_key)
+        except Exception:
+            logger.debug("live dispatch end was not recorded", exc_info=True)
 
 
 def active_scope() -> "FrameScope | None":
@@ -202,10 +220,19 @@ def build_frame_payload(body: dict[str, Any]) -> "dict[str, Any] | None":
     session_key = body.get("session_key")
     if isinstance(session_key, str) and _SESSION_KEY_RE.fullmatch(session_key):
         payload["session_key"] = session_key
-    app = body.get("app")
-    if isinstance(app, str) and _APP_LABEL_RE.fullmatch(app):
+    app = app_label(body.get("app"))
+    if app:
         payload["app"] = app
     return payload
+
+
+def app_label(name: object) -> str:
+    """*name* when it is an application display name the panel header may show, else "".
+
+    Bounded to :data:`_APP_LABEL_RE`, the relay's charset, so neither surface can carry
+    free text in its header. The live stream's frame header reads it too.
+    """
+    return name if isinstance(name, str) and _APP_LABEL_RE.fullmatch(name) else ""
 
 
 def emit_snapshot_frame(snap: Snapshot) -> bool:
@@ -348,6 +375,7 @@ __all__ = [
     "FrameScope",
     "MAX_FRAME_B64_CHARS",
     "active_scope",
+    "app_label",
     "build_frame_payload",
     "emit_snapshot_frame",
     "frame_scope",

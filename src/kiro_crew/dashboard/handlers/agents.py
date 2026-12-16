@@ -174,6 +174,7 @@ from kiro_crew.dashboard.agent_admin.agent_config import (  # noqa: F401
 from kiro_crew.dashboard.agent_admin.agent_detail import (  # noqa: F401
     _agent_detail_candidates,
     _merge_resources_delta,
+    _pinned_claimant_only,
     _redact_mcp_server_secrets,
     _reorder_named,
     api_agent_detail,
@@ -1414,6 +1415,10 @@ async def api_models(request: web.Request) -> web.Response:
         rows = _advertised_backend_models(
             request, backend, configured_default=_scoped_default(cfg, backend)
         )
+        if backend == "strands":  # the user's own providers, as `<entry>/<model>`
+            from kiro_crew.config.strands_providers import strands_provider_model_rows
+
+            rows += strands_provider_model_rows(cfg.agent.strands_providers, rows)
         return web.json_response(mark_judge_pin_refusals(rows))
     # KAS from Crew's own engine bundle: no kiro-cli to list models with, so the
     # readiness gate, the ``--list-models`` spawn and the ``_entitled_kiro_models``

@@ -1027,7 +1027,44 @@ class TerminalCoordinator(ManagerComponent):
                                 info._shared_provider.set_keep_transcript(True)
                             except Exception:
                                 logger.debug("set_keep_transcript failed", exc_info=True)
-                            await info._shared_provider.shutdown()
+                            # Bounded, because the run task is cancelled and its
+                            # slot freed only after this returns. ``asyncio.wait``
+                            # rather than ``wait_for``: on its timeout ``wait_for``
+                            # cancels the shutdown and then waits for it to end, and
+                            # the shutdown's own cleanup can be the await that hangs.
+                            # Past the bound, or on a cancellation, the shutdown is
+                            # cancelled where it waits and runs on, held by
+                            # ``_report_tasks``, which ``cancel_all`` drains.
+                            reap_shutdown = asyncio.ensure_future(info._shared_provider.shutdown())
+                            self._manager._report_tasks.add(reap_shutdown)
+                            reap_shutdown.add_done_callback(self._manager._report_tasks.discard)
+                            try:
+                                finished, _ = await asyncio.wait(
+                                    {reap_shutdown}, timeout=_RESET_TIMEOUT
+                                )
+                            except asyncio.CancelledError:
+                                reap_shutdown.cancel()
+                                raise
+                            if finished:
+                                reap_shutdown.result()
+                            else:
+                                # Not a kill failure: no process of this run's is
+                                # left, and the shared runtime is the parent's. A
+                                # close the cancel cuts short inside the session's
+                                # terminate stays in the runtime's unconfirmed
+                                # teardowns, which a continuation of a shared
+                                # session reads.
+                                # shortcut: a cancel landing before the terminate is
+                                # sent (in the elicitation cancel) leaves no record
+                                # and nothing retries the close; record it there if
+                                # that step is ever seen to hang.
+                                reap_shutdown.cancel()
+                                logger.warning(
+                                    "Reaper: the shared session's shutdown had not finished "
+                                    "%.0fs into the reap of %s; cancelled, not confirmed",
+                                    _RESET_TIMEOUT,
+                                    agent_id,
+                                )
                     except Exception:
                         logger.debug(
                             "Reaper: shared session shutdown failed for %s",

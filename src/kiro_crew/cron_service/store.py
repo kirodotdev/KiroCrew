@@ -400,6 +400,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         last_failure_hash=_guard_str("last_failure_hash"),
         last_failure_at=_guard_num("last_failure_at", 0.0),
         consecutive_failures=_guard_num("consecutive_failures", 0),
+        limit_hold_until=_guard_num("limit_hold_until", 0.0),
         skip_dates=_str_list("skip_dates"),
         timezone=_guard_str("timezone"),
         persistent_session=j.get("persistent_session", True),
@@ -436,6 +437,14 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         secret_env_pending_pin=_guard_str("secret_env_pending_pin"),
         secret_env_pending_ts=_guard_num("secret_env_pending_ts", 0.0),
         secret_env_resurfaced_pin=_guard_str("secret_env_resurfaced_pin"),
+        # Anything but a list of strings loads as no allowed rule, so the job still runs.
+        deny_rule_allows=(
+            list(_allows)
+            if isinstance(_allows := j.get("deny_rule_allows"), list)
+            and all(isinstance(r, str) for r in _allows)
+            else []
+        ),
+        deny_rule_allows_pin=_guard_str("deny_rule_allows_pin"),
     )
     # Measured on what the save writes back, so a coerced field does not count.
     # Skipping the record rather than clearing the field keeps a too-deep
@@ -621,6 +630,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
     # an older build writes.
     if j.user_pause_generation:
         record["user_pause_generation"] = j.user_pause_generation
+    if j.limit_hold_until:
+        record["limit_hold_until"] = j.limit_hold_until
     if j.user_pause_requested:
         record["user_pause_requested"] = True
     # The optional ownership keys follow the same compatibility rule. An older
@@ -653,6 +664,9 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["notify_only"] = True
     if j.secret_env_resurfaced_pin:
         record["secret_env_resurfaced_pin"] = j.secret_env_resurfaced_pin
+    if j.deny_rule_allows or j.deny_rule_allows_pin:
+        record["deny_rule_allows"] = j.deny_rule_allows
+        record["deny_rule_allows_pin"] = j.deny_rule_allows_pin
     if j.on_tab_close == "fresh":
         record["on_tab_close"] = "fresh"
     # ``""`` (no caption) is a setting, unlike ``None`` (the default caption).
@@ -675,7 +689,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
 #: ``person_owner_key``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
 #: ``acked_item_ids`` with ``acked_item_ids_digest``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
-#: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``, and a
+#: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``,
+#: ``limit_hold_until``, and a
 #: non-default ``auto_pause_after_failures`` and ``alert_after_failures``, which are omitted
 #: at the default). A record key outside this set came from a newer build. A key
 #: inside it is this build's to write or to omit, so a value this build cleared
@@ -689,6 +704,7 @@ _KNOWN_JOB_KEYS = frozenset(
             schedule=CronSchedule(kind="cron"),
             user_pause_generation=1,
             user_pause_requested=True,
+            limit_hold_until=1.0,
             managed_by="-",
             app_manifest_digest="-",
             person_owner_key="-",
@@ -698,6 +714,8 @@ _KNOWN_JOB_KEYS = frozenset(
             new_chat_per_run=True,
             notify_only=True,
             secret_env_resurfaced_pin="-",
+            deny_rule_allows=["-"],
+            deny_rule_allows_pin="-",
             on_tab_close="fresh",
             header="-",
             channel_type="-",

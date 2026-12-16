@@ -742,22 +742,14 @@ _CREWMATE_CONTENT_TYPE = "application/zip"
 async def _read_crewmate_body(request: web.Request) -> bytes:
     """The uploaded ``.crewmate`` bytes, refused past the §5.2 cap without reading the rest."""
     from kiro_crew.crewmate_bundle import FILE_MAX_BYTES
+    from kiro_crew.dashboard.handlers._shared import read_capped_body
 
     if (request.content_type or "").lower() != _CREWMATE_CONTENT_TYPE:
         raise CardError(400, "invalid_content_type", "send the file as application/zip")
-    if request.content_length is not None and request.content_length > FILE_MAX_BYTES:
+    data = await read_capped_body(request, FILE_MAX_BYTES)
+    if data is None:
         raise CardError(400, "too_large", "the file is over 8 MiB")
-    chunks: list[bytes] = []
-    size = 0
-    while True:
-        chunk = await request.content.read(64 * 1024)
-        if not chunk:
-            break
-        size += len(chunk)
-        if size > FILE_MAX_BYTES:
-            raise CardError(400, "too_large", "the file is over 8 MiB")
-        chunks.append(chunk)
-    return b"".join(chunks)
+    return data
 
 
 async def api_members_import(request: web.Request) -> web.Response:

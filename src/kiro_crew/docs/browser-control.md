@@ -33,14 +33,25 @@ The agent acts only on tabs it opened; it never touches the ones you have open.
 Kiro's own Chromium keeps its own profile (so a login you did during a takeover
 stays signed in next time), and the agent cannot read that profile's files.
 
+**Several chats browse at once.** Each chat browses in a browser window of its
+own, and chats in different windows run at the same time: a slow page in one chat
+does not hold up another. The steps of one chat still run one at a time, in
+order, and continuing a chat goes on in its window. A subagent gets a window of
+its own too; the chat that started it can list that window's tabs but never drives
+them, and no chat sees another chat's window, a scheduled job's included. Taking
+over one window holds only that chat. Up to `browser.windows.max_open` windows (4
+by default) are open at once; a window closes when its chat ends and after
+`browser.windows.idle_minutes` (15 by default) without a step. A subagent's or a
+scheduled job's window closes once that run has ended, at the next browser step of
+any chat.
+
 **One sign-in per chat.** By default every chat shares the browser's sign-ins. Set
 "Browser isolation" on Settings → Browser to "Isolated browser per chat"
 (`browser.isolation: per_session`) and each chat browses with its own private
 cookies and site storage instead, so two chats can be signed in to two accounts
 of the same site at once. A chat's set starts empty (on Kiro's own Chromium it
 gets the sign-in below), lives only in memory, and is thrown away with its tabs
-when the chat ends; sign in through a takeover in each chat that needs it. On a
-desktop each chat's tabs open in a separate browser window. Switching the setting
+when the chat ends; sign in through a takeover in each chat that needs it. Switching the setting
 takes effect at the chat's next browser step, which opens a new tab; the tabs
 (and window) from the other mode stay open until the chat ends.
 

@@ -1736,6 +1736,11 @@ class ContextBuilder:
         self.tab_notices_for_session: (
             Callable[[str], tuple[list[str], Callable[[bool], None]] | None] | None
         ) = None
+        # Installed by the dashboard: its own state, handed to the `[DASHBOARD]` block's
+        # page read (`member_dashboard.read_fields`) so the block reads the session
+        # folds of the unit the Dashboard tab draws, the live session's. None (a CLI,
+        # a test) reads the slot's newest unit.
+        self.dashboard_state: Any = None
         # Installed by the gateway: the MCP servers a session cannot use right now,
         # by state, for the turn's `[MCP SERVERS]` block (`context_assembly.mcp_servers`),
         # and what each session was last told of them. In memory and bounded.
@@ -1754,6 +1759,11 @@ class ContextBuilder:
         # the turn that built them landed. In memory and bounded.
         self._worker_mcp_told: OrderedDict[str, tuple[str, bool]] = OrderedDict()
         self._worker_mcp_lock = threading.Lock()
+        # A digest of the `[SLACK SENDER]` block each Slack sender was sent in each
+        # session's current context window (`delivery_records.slack_sender_due`),
+        # with whether the turn that built it landed. In memory and bounded.
+        self._slack_sender_told: OrderedDict[str, dict[str, tuple[str, bool]]] = OrderedDict()
+        self._slack_sender_lock = threading.Lock()
         # Lessons each session has already been shown, keyed by the fixed-size
         # digest of its session key: its session-start block plus every per-message
         # block since, so `memory.inject_lessons_per_turn` skips them. In memory

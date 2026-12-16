@@ -12,14 +12,11 @@ An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the fa
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew.config.fields import _meta, _safe_bool, _safe_dict, _safe_int
 from kiro_crew.config.sections_defaults import SectionReader
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 #: Bounds for every integer knob, ``(lo, hi)``. A value outside is clamped.
 SHARED_CREW_BOUNDS: dict[str, tuple[int, int]] = {
@@ -172,6 +169,10 @@ def shared_crew_config_from(raw: object) -> SharedCrewConfig:
     integer is clamped into :data:`SHARED_CREW_BOUNDS`, so a hand edit can narrow
     or widen a limit but never disable one.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     data = _safe_dict(raw)
     section = SectionReader(SharedCrewConfig, data)
     values: dict[str, Any] = {}
@@ -183,7 +184,7 @@ def shared_crew_config_from(raw: object) -> SharedCrewConfig:
             continue
         raw = data.get(name)
         if not isinstance(raw, bool):
-            logger.warning(
+            _warn_agent_field_once(
                 "config: 'dashboard.shared_crew.%s' is not true or false (got %s); "
                 "reading it as false",
                 name,

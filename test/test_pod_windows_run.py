@@ -427,7 +427,7 @@ def test_sidecar_unlink_failure_retains_receipt_until_retry_and_next_start(
             # The plane-folder query reports service reachability, which holds
             # throughout this scenario; the per-task `/Query /TN` reports task
             # presence. `task_absent` needs both, so they must not be conflated.
-            if args == ("/Query", "/TN", win.TASK_FOLDER_ROOT + "\\"):
+            if args[-1].endswith("\\"):  # the folder query
                 return subprocess.CompletedProcess([], 0, "", "")
             return subprocess.CompletedProcess([], int(not scheduler_state["exists"]), "", "")
         if args[0] == "/Delete":

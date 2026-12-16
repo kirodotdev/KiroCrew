@@ -317,6 +317,20 @@ def test_the_discovery_rule_answers_both_ways() -> None:
     del probe._TABLE  # type: ignore[attr-defined]
     assert one_reexported_pair(probe) is None, "discovery read a dunder-named table"
 
+    # A tuple of names served from one owner the module names by a dotted string.
+    served = {
+        "a name the owner lacks": (("no_such_attribute_here",), "kiro_crew.subprocess_utf8"),
+        "an owner outside this package": (("getcwd",), "os"),
+    }
+    for why, (names, owner) in served.items():
+        probe._NAMES, probe._OWNER = names, owner  # type: ignore[attr-defined]
+        assert one_reexported_pair(probe) is None, f"discovery accepted {why}"
+    probe._NAMES, probe._OWNER = ("UTF8_TEXT",), "kiro_crew.subprocess_utf8"  # type: ignore[attr-defined]
+    assert one_reexported_pair(probe) == (
+        "UTF8_TEXT",
+        "kiro_crew.subprocess_utf8",
+    ), "discovery missed a tuple of names served from a named owner"
+
 
 def test_the_scan_finds_the_modules_that_mirror_a_surface() -> None:
     """The scan reaches the package at all, so an empty result is a broken scan.

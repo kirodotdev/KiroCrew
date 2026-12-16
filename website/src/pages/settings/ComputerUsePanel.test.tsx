@@ -37,7 +37,7 @@ function snapshot(overrides: Partial<ComputerUseConfigData> = {}): ComputerUseCo
     screenshot_jpeg_quality: 55,
     allowed_apps: [],
     extra_denied_apps: [],
-    permissions: { accessibility: 'granted', screen_recording: 'granted', responsible_hint: '' },
+    permissions: { accessibility: 'granted', screen_recording: 'granted', responsible: { kind: 'unknown', name: '' } },
     limits: { max_tree_nodes: [1, 5000], screenshot_max_px: [320, 4096] },
     ...overrides,
   }
@@ -111,16 +111,21 @@ describe('ComputerUsePanel', () => {
   })
 
   it('reads the macOS grant rows from the config payload', async () => {
-    // The setup document carries no grants: the rows, the shortcut and the hint
+    // The setup document carries no grants: the rows, the shortcut and the holder line
     // come from the config route's out-of-process probe.
     ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
       snapshot({
         enabled: true,
-        permissions: { accessibility: 'missing', screen_recording: 'granted', responsible_hint: 'Grant them to Terminal.' },
+        permissions: { accessibility: 'missing', screen_recording: 'granted', responsible: { kind: 'terminal', name: 'Terminal' } },
       }),
     )
     ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
-      setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native', version: '' } }),
+      setupDoc('not_configured', {
+        platform: 'macos',
+        session: { kind: 'aqua' },
+        driver: { kind: 'native', version: '' },
+        steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
+      }),
     )
     renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
     expect(await screen.findByText('Needs permission')).toBeInTheDocument()
@@ -129,7 +134,101 @@ describe('ComputerUsePanel', () => {
     expect(screen.getByTestId('cu-status-screen-recording')).toHaveTextContent('Allowed')
     expect(screen.getByTestId('cu-status-open-accessibility')).toBeInTheDocument()
     expect(screen.queryByTestId('cu-status-open-screen_recording')).not.toBeInTheDocument()
-    expect(screen.getByTestId('cu-status-responsible-hint')).toHaveTextContent('Grant them to Terminal.')
+    expect(screen.getByTestId('cu-status-responsible').textContent).toBe('Turn on Accessibility for Terminal')
+  })
+
+  it('shows Ready alone after a passed check, with no grant reading', async () => {
+    // A passed check wins over the reading: the badge reads Ready, the card shows no
+    // grant row, and nothing asks for a grant the check did not need.
+    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
+      snapshot({
+        enabled: true,
+        permissions: { accessibility: 'missing', screen_recording: 'granted', responsible: { kind: 'terminal', name: 'Terminal' } },
+      }),
+    )
+    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
+      setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native', version: '' } }),
+    )
+    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
+    expect(await screen.findByText('Ready')).toBeInTheDocument()
+    await openMore()
+    expect(await screen.findByTestId('cu-status-diagnostics')).toBeInTheDocument()
+    expect(screen.queryByTestId('cu-status-accessibility')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cu-status-screen-recording')).not.toBeInTheDocument()
+    expect(screen.queryByText('Not allowed')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cu-status-open-accessibility')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cu-status-responsible')).not.toBeInTheDocument()
+  })
+
+
+  it('opens the dialog on the permission step the card reads', async () => {
+    // One derivation: the badge says Needs permission exactly where the dialog shows the step.
+    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
+      snapshot({
+        enabled: true,
+        permissions: { accessibility: 'granted', screen_recording: 'missing', responsible: { kind: 'this_app', name: 'Kiro Crew' } },
+      }),
+    )
+    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
+      setupDoc('not_configured', {
+        platform: 'macos',
+        session: { kind: 'aqua' },
+        driver: { kind: 'native', version: '' },
+        steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
+      }),
+    )
+    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
+    expect(await screen.findByText('Needs permission')).toBeInTheDocument()
+    fireEvent.click(await screen.findByTestId('cu-open-setup'))
+    const dialog = await screen.findByTestId('cu-setup-dialog', {}, LAZY_DIALOG)
+    await waitFor(() => expect(dialog).toHaveAttribute('data-view', 'permission'), LAZY_DIALOG)
+    // The heading names the app to turn on, so no holder line repeats it.
+    expect(within(dialog).getByRole('heading', { level: 3 })).toHaveTextContent('Turn on Screen Recording for Kiro Crew')
+    expect(within(dialog).queryByTestId('cu-status-responsible')).not.toBeInTheDocument()
+  })
+
+  // One answer, one table: the card's line is the dialog's heading for the same step,
+  // with the same hint and the same restart line, and the card offers a grant button
+  // only where the dialog's step turns a grant on.
+  it.each([
+    { kind: 'terminal', name: 'Terminal' },
+    { kind: 'this_app', name: 'Kiro Crew' },
+    { kind: 'unknown', name: '' },
+    { kind: 'self', name: 'Kiro Crew' },
+    { kind: 'self', name: '' },
+  ])('says the same words on the card and in the dialog for %j', async responsible => {
+    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
+      snapshot({ enabled: true, permissions: { accessibility: 'missing', screen_recording: 'missing', responsible } }),
+    )
+    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
+      setupDoc('not_configured', {
+        platform: 'macos',
+        session: { kind: 'aqua' },
+        driver: { kind: 'native', version: '' },
+        steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
+      }),
+    )
+    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
+    expect(await screen.findByText('Needs permission')).toBeInTheDocument()
+    await openMore()
+    const cardLine = (await screen.findByTestId('cu-status-responsible')).textContent
+    const tip = (root: HTMLElement, id: string) => within(root).queryByTestId(id)?.querySelector('button')?.getAttribute('title') ?? null
+    const cardHint = tip(document.body, 'cu-status-hint')
+    const cardCost = screen.queryByTestId('cu-status-restart-cost')?.textContent ?? null
+    const cardButtons = screen.queryByTestId('cu-status-grant-actions') !== null
+    fireEvent.click(await screen.findByTestId('cu-open-setup'))
+    const dialog = await screen.findByTestId('cu-setup-dialog', {}, LAZY_DIALOG)
+    await waitFor(() => expect(dialog).toHaveAttribute('data-view', 'permission'), LAZY_DIALOG)
+    expect(within(dialog).getByRole('heading', { level: 3 }).textContent).toBe(cardLine)
+    // Opened on a step with a hint, focus lands on the heading, so the tip stays closed.
+    if (cardHint) expect(document.activeElement?.id).toBe('cu-setup-view-title')
+    expect(tip(dialog, 'cu-setup-hint')).toBe(cardHint)
+    expect(within(dialog).queryByTestId('cu-permission-restart-cost')?.textContent ?? null).toBe(cardCost)
+    // A heading that asks for a restart offers Close alone, and the card no grant button.
+    const restart = within(dialog).queryByTestId('cu-permission-close') !== null
+    expect(cardButtons).toBe(!restart)
+    expect(cardCost).toBe(restart ? 'Your open chats restart. Your messages stay.' : null)
+    expect(restart).toBe(responsible.kind === 'self')
   })
 
   it('shows no lock note when nothing is locked', async () => {
@@ -282,7 +381,7 @@ describe('ComputerUsePanel', () => {
     expect(await screen.findByTestId('cu-setup-dialog', {}, LAZY_DIALOG)).toBeInTheDocument()
     // The parameter is consumed as the dialog opens.
     await waitFor(() => expect(screen.getByTestId('route-search')).toHaveTextContent(''))
-    fireEvent.click(await screen.findByRole('button', { name: /not now/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /not now/i }, LAZY_DIALOG))
     await waitFor(() => expect(screen.queryByTestId('cu-setup-dialog')).not.toBeInTheDocument())
     // An explicit re-render with the parameter gone does not pop it open again.
     rerender(tree)
@@ -378,7 +477,7 @@ describe('ComputerUsePanel', () => {
     expect(await screen.findByText('the open-source desktop driver is not offered on macOS')).toBeInTheDocument()
     fireEvent.click(await screen.findByTestId('cu-open-setup'))
     await screen.findByTestId('cu-setup-dialog', {}, LAZY_DIALOG)
-    fireEvent.click(await screen.findByTestId('cu-use-builtin'))
+    fireEvent.click(await screen.findByTestId('cu-use-builtin', {}, LAZY_DIALOG))
     await waitFor(() => expect(api.runComputerUseSetupAction).toHaveBeenCalledWith('use_builtin_driver'))
   })
 
@@ -485,7 +584,7 @@ describe('ComputerUsePanel', () => {
 
   describe('permissionPollInterval', () => {
     const t0 = 1_000_000
-    const perms = (accessibility: string, screen_recording: string) => ({ accessibility, screen_recording, responsible_hint: '' })
+    const perms = (accessibility: string, screen_recording: string) => ({ accessibility, screen_recording, responsible: { kind: 'unknown', name: '' } })
     const payload = (platform: string, accessibility: string, screen_recording: string, supported = true) => ({
       platform,
       supported,

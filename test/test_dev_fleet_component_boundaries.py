@@ -13,6 +13,7 @@ from kiro_crew.apps.builtins.dev_fleet import (
     fleet_state,
     http_api,
     live,
+    live_checkout,
     repository,
     runtime,
     server,
@@ -32,9 +33,10 @@ _COMPONENTS = (
 )
 _RANK = {component.__name__.rsplit(".", 1)[-1]: rank for rank, component in enumerate(_COMPONENTS)}
 #: The owner modules a component's code moved to, read with it: same rank, same rules.
-#: ``live``'s owners are core's ``gateway_cutover`` modules, which import no Dev Fleet
-#: component, so it has none here.
+#: ``live``'s other owner is core's ``gateway_cutover.leases``, which imports no Dev Fleet
+#: component, so only ``live_checkout`` is ranked here.
 _COMPONENT_OWNERS = {
+    live: (live_checkout,),
     worktree_ops: (worktree_ops_sync, worktree_ops_pods, worktree_ops_removal),
 }
 _RANK.update(
@@ -227,7 +229,6 @@ def test_route_manifest_and_http_adapter_ownership_are_stable() -> None:
         ("POST", "/api/pod/up", "api_dev_fleet_pod_up"),
         ("POST", "/api/pod/down", "api_dev_fleet_pod_down"),
         ("POST", "/api/pod/restart", "api_dev_fleet_pod_restart"),
-        ("POST", "/api/pod/token", "api_dev_fleet_pod_token"),
         ("POST", "/api/pod/provision", "api_dev_fleet_pod_provision"),
         ("POST", "/api/pod/provision/dismiss", "api_dev_fleet_pod_provision_dismiss"),
         ("POST", "/api/rebase", "api_dev_fleet_rebase"),

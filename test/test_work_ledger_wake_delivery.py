@@ -352,6 +352,7 @@ def _slot(*, running: bool = False, mode: str = "") -> MagicMock:
     slot = MagicMock()
     slot.key = CONDUCTOR
     slot.running = running
+    slot._queue = []
     slot.is_closing = False
     slot.mode = mode
     slot.memory_mode = "persistent"

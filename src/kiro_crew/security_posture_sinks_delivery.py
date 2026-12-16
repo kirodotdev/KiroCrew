@@ -16,6 +16,15 @@ from __future__ import annotations
 
 _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
     (
+        "Cron deny-rule refusal notes",
+        "dashboard/cron_deny_allow.py",
+        "The job name and the refused command named in the bell note and the line "
+        "posted to the job's channel when a deny rule refuses a cron run: "
+        "redact_exfiltration_urls, then redact_credentials against the display form "
+        "(redact_for_display, plus the text with emphasis and code marks dropped) "
+        "on each before it is cut.",
+    ),
+    (
         "Slack messages",
         "slack/handler_runtime/delivery.py",
         "StreamRedactor on the live edit stream plus a full pass on the final posted " "message.",

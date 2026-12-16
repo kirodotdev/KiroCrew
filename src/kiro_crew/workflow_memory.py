@@ -279,8 +279,9 @@ def inherited_step_agent(execution: ExecutionContext | None) -> str:
     spec through a launch copy (``apps.agent_launch``) the step openers do not
     carry either, and its bare name would let a checkout's same-named spec run.
     ``""`` as well for a template with no user-level spec (one only a checkout's
-    ``.kiro/agents`` declares, or one two specs claim with no pin; a spec linked
-    into the agents directory counts, as it does for a session's own spec read):
+    ``.kiro/agents`` declares, or one two differing specs claim with no pin; a
+    spec linked into the agents directory counts, as it does for a session's own
+    spec read):
     a step session opens on the run's own working directory, where that name may
     resolve to nothing, so the run keeps the default agent rather than fail to
     start.
@@ -294,6 +295,7 @@ def inherited_step_agent(execution: ExecutionContext | None) -> str:
     if not template or template == _FLOOR_TEMPLATE:
         return ""
     from kiro_crew.agent import session_agent_spec_path
+    from kiro_crew.agent_files import is_mate_service_agent
     from kiro_crew.apps.manager import owning_app_for_agent
 
     if owning_app_for_agent(template) is not None:
@@ -303,8 +305,14 @@ def inherited_step_agent(execution: ExecutionContext | None) -> str:
     from kiro_crew.member_essential_context import linked_global_template_spec
 
     try:
-        if session_agent_spec_path(template) is not None:
-            return template
+        path = session_agent_spec_path(template)
+    except ValueError:
+        if is_mate_service_agent(template):  # not the folder the parse read below reads
+            return ""
+        path = None  # the parse read below takes identical copies as one spec
+    if path is not None:
+        return template
+    try:
         linked = linked_global_template_spec(
             template, operation="inherited_step_agent", source="unknown"
         )

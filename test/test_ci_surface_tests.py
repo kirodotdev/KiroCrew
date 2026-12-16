@@ -1278,3 +1278,37 @@ def test_each_kind_of_mention_keeps_a_backend_file_running(selector) -> None:
     for text in _BACKEND_NEAR_MISSES:
         assert not _reference(selector, text), text
         assert not selector._mentions_backend_foreign(text), text
+
+
+# Names `read_targets` would cut (`str.splitlines`) or change (its strip); Windows
+# refuses control characters in a file name.
+_UNLISTABLE_STEMS = ("new\nline", "carriage\rreturn", "crlf\r\nname", "nel\x85name", "ls name")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="names Windows refuses")
+@pytest.mark.parametrize("surface", ["backend", "frontend"])
+@pytest.mark.parametrize("stem", _UNLISTABLE_STEMS, ids=ascii)
+def test_a_name_one_line_cannot_carry_leaves_the_run_to_the_full_suite(
+    tmp_path, monkeypatch, capsys, surface, stem
+) -> None:
+    """A must-run file whose name the targets file cannot carry prints no list and
+    exits 3, which every caller in ci.yml reads as "run the full suite"."""
+    selector = _load_selector()
+    monkeypatch.setattr(selector, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(selector, "_is_windows", lambda: False)
+    guard = "import os\n\n\ndef test_x():\n    assert os.path.isfile('website/src/a.ts')\n"
+    if surface == "backend":
+        plain, odd = "test/test_plain.py", f"test/test_{stem}.py"
+        text = guard
+    else:
+        plain, odd = "website/src/plain.test.ts", f"website/src/{stem}.test.ts"
+        text = "import '../../src/kiro_crew/x.py'\nconst p = 'src/kiro_crew/'\n"
+    _seed(tmp_path / plain, text)
+    assert selector.main(["--surface", surface]) == 0
+    assert capsys.readouterr().out.splitlines() == [plain]
+    _seed(tmp_path / odd, text)
+    assert odd in selector.collect(surface)
+    assert selector.main(["--surface", surface]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cannot be listed one per line" in captured.err

@@ -152,6 +152,10 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   // A failed chat Connect card's status row follows the agent backend and the
   // MCP sign-in by Kiro Crew preview; every refresh frame re-reads it (`ConnectionNoSignInNotice`).
   { queryKey: ['connections-status', 'crew-sign-in-row'] },
+  // A turn can register a hook through an agent tool, and the Bot editor's webhook
+  // pane and count read the payload's contexts with an infinite stale time. Prefix
+  // match on purpose: the page, the settings summary and the editor share it.
+  { queryKey: ['webhooks'] },
   ...ARTIFACT_TARGETS,
   MCP_SERVERS_TARGET,
 ]
@@ -428,6 +432,8 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['security-posture'] })
   queryClient.invalidateQueries({ queryKey: ['mcp-tool-grants'] })
   queryClient.invalidateQueries({ queryKey: TITLE_PROMPT_QUERY_KEY })
+  // A turn that ended while it was down may have registered a hook the webhook panes list.
+  queryClient.invalidateQueries({ queryKey: ['webhooks'] })
   // And an `mcp_servers` frame from a probe that finished while the socket was
   // down, such as the one a gateway restart runs.
   queryClient.invalidateQueries(MCP_SERVERS_TARGET)

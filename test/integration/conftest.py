@@ -247,7 +247,7 @@ cross-home flake three tests later.
      this resets it per boot.
 
 2. **Snapshot and restore** around the boot by ``booted_gateway``, on every
-   exit: the SIGINT/SIGTERM handlers ``run()`` installs; the event loop's
+   exit: the SIGINT/SIGTERM/SIGHUP handlers ``run()`` installs; the event loop's
    exception handler ``crash_guard.install_loop_handler`` replaces; the
    ``RLIMIT_NOFILE`` soft limit ``raise_nofile_soft_limit`` raises; and the
    ``os.environ`` keys startup writes (``KIROCREW_BOUND_PORT`` /
@@ -794,6 +794,12 @@ class IntegrationGateway:
         return self
 
 
+#: The signals ``run()`` puts a shutdown handler on (SIGHUP only where it exists).
+SHUTDOWN_SIGNALS = tuple(
+    getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)
+)
+
+
 @dataclass
 class _ProcessSnapshot:
     """What ``booted_gateway`` puts back on every exit (docstring, item 2)."""
@@ -806,7 +812,7 @@ class _ProcessSnapshot:
     @classmethod
     def take(cls, loop: asyncio.AbstractEventLoop) -> "_ProcessSnapshot":
         return cls(
-            signals={sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)},
+            signals={sig: signal.getsignal(sig) for sig in SHUTDOWN_SIGNALS},
             environ=dict(os.environ),
             loop_exception_handler=loop.get_exception_handler(),
             nofile_limit=(

@@ -73,6 +73,8 @@ class _Rule:
 def _translate(pattern: str) -> str:
     """Convert one glob body (no leading/trailing ``/``) to a regex fragment."""
     out: list[str] = []
+    # Index in ``out`` of the last ``*``, while only literals and ``?`` have followed it.
+    star = -1
     i, n = 0, len(pattern)
     while i < n:
         if pattern.startswith("**/", i) and (i == 0 or pattern[i - 1] == "/"):
@@ -82,6 +84,7 @@ def _translate(pattern: str) -> str:
             # the left (``a**/b``) is not this form -- it falls through so each
             # ``*`` degrades to the within-segment ``[^/]*``.
             out.append("(?:[^/]+/)*")
+            star = -1
             i += 3
         elif pattern.startswith("**", i) and (i == 0 or pattern[i - 1] == "/") and i + 2 == n:
             # A ``**`` that forms a COMPLETE path segment -- left-bounded by ``/``
@@ -94,7 +97,17 @@ def _translate(pattern: str) -> str:
             out.append(".*")
             i += 2
         elif pattern[i] == "*":
-            out.append("[^/]*")
+            # A ``*`` and the fixed text up to the next ``*`` (literals and ``?``)
+            # become one atomic lazy group, ``(?>[^/]*?<text>)``, as in
+            # ``fnmatch.translate``: the shortest run that reaches the text never
+            # loses a match, and stars that cannot backtrack against each other
+            # keep matching linear in the name. The last ``*`` stays greedy;
+            # adjacent stars (``a**b``) are one.
+            if star < 0 or star < len(out) - 1:
+                if star >= 0:
+                    out[star:] = [f"(?>[^/]*?{''.join(out[star + 1:])})"]
+                star = len(out)
+                out.append("[^/]*")
             i += 1
         elif pattern[i] == "?":
             out.append("[^/]")

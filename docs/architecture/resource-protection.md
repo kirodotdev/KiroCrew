@@ -17,7 +17,7 @@ anything that survived a gateway crash. No single mechanism is a single point of
 | Reset timeout in `_run` finally | `subagent_parts/run_surface.py` | Subagent cleanup | 30s (`_RESET_TIMEOUT`) | No | SIGKILL fallback plus SEL audit if `reset()` hangs |
 | Turn limit | `subagent_parts/run_limits.py` | Subagent tool calls | 1000 turns (`_TURN_LIMIT`, configurable) | No | Stops execution, returns partial output |
 | Stall surfacing | `subagent_parts/run_limits.py` | Running subagents | 120s with no stream activity by default (`_STALL_IDLE_SECS`), tunable via `agent.subagent_stall_idle_secs` (`0` keeps the default) | Yes | Surfaces the subagent as "stalled" in the UI, and stops it holding the parent's queued user messages (`chat_turn.queue_drain.subagents_hold_user_messages`); never terminates it |
-| `asyncio.wait_for` on `_execute` | `cron_service/service/run_execution.py` (`_execute_with_timeout`) | Cron jobs | Per-job `timeout_secs` (default 30 min from `_JOB_TIMEOUT_SECS`, valid range 1..86400s) | No | Raises `TimeoutError`, logs error, marks job failed |
+| `_wait_awake` on `_execute` | `cron_service/service/run_execution.py` (`_execute_with_timeout`) | Cron jobs | Per-job `timeout_secs` (default 30 min from `_JOB_TIMEOUT_SECS`, valid range 1..86400s), counted in awake time (`platform_compat.awake_now()`), so a host sleep does not use it up | No | Raises `TimeoutError`, logs error, marks job failed |
 | Periodic reaper loop | `cron_service/service/run_teardown.py` (the constants in `cron.py`) | Cron jobs | 60s sweep (`_REAPER_INTERVAL`), kills at the same per-job deadline; reset bounded by `_REAPER_RESET_TIMEOUT` (30s) | Yes, runs independently of job execution | `_force_reap`: reset, SIGKILL fallback, mark failed, SEL audit |
 | Task runner watchdog | `taskrunner_parts/run_steps.py` | Task runner steps | 60 min warn / 2 hr kill (`STALL_TIMEOUT` / `STALL_CANCEL_TIMEOUT` in `task_models.py`) | Yes, 30s heartbeat loop (`_HEARTBEAT_INTERVAL`) | Notifies on stall, resets the stuck session after 2 hr |
 | Global task timeout | `taskrunner_parts/run_steps.py` | Entire task run | User-configurable (`--timeout`) | Checked in the watchdog loop | Stops the task run, marks failed |
@@ -386,7 +386,8 @@ tightest of host `MemAvailable`, a container limit and this slice's headroom, so
 read `critical` while the host still holds the quarter of RAM the ceiling keeps back, and the
 dashboard's memory gauge, which reads host `MemAvailable`, shows plenty free. On a pressured
 probe `resource_status_agent_ceiling.read_agent_ceiling()` checks whether the slice is the tighter reading
-(below host `MemAvailable` and below any container headroom) and, when it is, records the
+(below host `MemAvailable` and below any container headroom it measured, leaving out a level
+whose usage cannot be read, as the figure does) and, when it is, records the
 slice's ceiling, the host figure and the slice's `shmem` on `ResourceStatus.agent_ceiling`.
 The bell notes (`notifications/resource_pressure.py`) then say "Agent memory critically low"
 or "Agent memory tight" with the host figure beside the agents' headroom, the recovery note

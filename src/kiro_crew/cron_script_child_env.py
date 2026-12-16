@@ -38,7 +38,9 @@ logger = logging.getLogger("kiro_crew.cron_script")
 # macOS >= 26, see sandbox._probe_sandbox_exec), so env scrubbing is the only
 # guaranteed control on those hosts. _AGENT_DENIED_ENV_KEYS = Slack tokens +
 # KIROCREW_OWNER_ID; KIROCREW_INTERNAL_SECRET is handed to scripts via a 0600
-# temp file instead of the env (defense-in-depth item 4).
+# temp file instead of the env (defense-in-depth item 4). These are exact names;
+# _clean_cron_env also drops every name that starts with a trailing-underscore
+# entry of _AGENT_DENIED_ENV_KEYS (JIRA_TOKEN_, the per-host JIRA_TOKEN_<HEX>).
 _CRON_ENV_DENY: frozenset[str] = frozenset({"KIROCREW_INTERNAL_SECRET", *_AGENT_DENIED_ENV_KEYS})
 
 
@@ -54,6 +56,11 @@ _GRANTED_ENV_KEYS: set[str] = set()
 def _clean_cron_env() -> dict[str, str]:
     """Return os.environ minus the cron env-deny set (secrets never inherited).
 
+    A trailing-underscore entry of ``_AGENT_DENIED_ENV_KEYS`` names a family
+    (``JIRA_TOKEN_`` covers every per-host ``JIRA_TOKEN_<HEX>``), so a name that
+    starts with one is dropped too. Windows names are case-insensitive, so there
+    the upper-cased name is judged, as ``sandbox_spawn.scrub_env`` judges it.
+
     The temp triple (``TMPDIR``/``TMP``/``TEMP``) is not copied verbatim: every
     key of it that is present is re-pointed at :func:`_default_temp_dir`, so a
     child never inherits a temp directory that has vanished under this
@@ -64,10 +71,14 @@ def _clean_cron_env() -> dict[str, str]:
     expanded through a directory-service lookup, so call it off the event loop
     (every caller runs on the cron worker thread or in the script child).
     """
+    prefixes = tuple(k for k in _AGENT_DENIED_ENV_KEYS if k.endswith("_"))
+    fold = os.name == "nt"
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in _CRON_ENV_DENY and k not in _GRANTED_ENV_KEYS
+        if k not in _CRON_ENV_DENY
+        and k not in _GRANTED_ENV_KEYS
+        and not (k.upper() if fold else k).startswith(prefixes)
     }
     if "PATH" in env:
         # The PATH an agent session child gets (``acp.launch``): the well-known

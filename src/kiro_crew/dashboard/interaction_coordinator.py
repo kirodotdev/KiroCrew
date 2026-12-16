@@ -163,6 +163,7 @@ class ApprovalCoordinator:
         soft_confirm: str = "",
         soft_confirm_why: str = "",
         deny_override: dict[str, str] | None = None,
+        requester: str = "",
     ) -> bool:
         """Wait for a person's answer; an expired or cancelled wait answers ``False``.
 
@@ -176,7 +177,9 @@ class ApprovalCoordinator:
         card a deny-rule override card: its display fields (``deny_override_*``,
         already redacted) go on the record, only :meth:`resolve_state_override`
         can allow it, and on an allow the answer's scope (``"once"`` /
-        ``"session"``) is written back to it under ``"scope"``.
+        ``"session"``) is written back to it under ``"scope"``. *requester* names what asked
+        (a cron job's id, agent and name); it is user-authored, so it is folded to
+        one line, redacted and bounded like the purpose.
         """
         loop = asyncio.get_running_loop()
         future: asyncio.Future[bool] = loop.create_future()
@@ -196,6 +199,9 @@ class ApprovalCoordinator:
             "slot": slot,
             "ts": time.time(),
         }
+        if requester:
+            one_line = " ".join("".join(c if c.isprintable() else " " for c in requester).split())
+            record["requester"] = _bounded_purpose(_redact(one_line, redact_url, redact_secret))
         if person_only:
             record["person_only"] = True
         if aws_first_use:

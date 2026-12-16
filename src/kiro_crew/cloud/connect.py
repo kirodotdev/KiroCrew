@@ -29,6 +29,7 @@ from typing import Optional
 
 from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.cloud import ssm
+from kiro_crew.cloud.ssm_forward_stdout import port_opened
 from kiro_crew.instances.validation import split_ecs_target
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 from kiro_crew.platform_compat import browser_open_with_user_lookup
@@ -131,9 +132,9 @@ def connect(
     :meth:`Connection.close`.
     """
     ssm.require_session_manager_plugin()
-    # Refuse if the local port is already taken: otherwise the SSM child fails
-    # to bind, wait_for_local_port succeeds against the *foreign* listener, and
-    # we would open the dashboard token against a process that isn't our tunnel.
+    # Refuse if the local port is already taken: the SSM child cannot bind it, so
+    # the tunnel could never become ready, and the foreign listener there is not
+    # one the dashboard token may ever reach.
     if not ssm.port_is_free(local_port):
         return Connection(
             instance_id=instance_id,
@@ -153,14 +154,15 @@ def connect(
     proc: Optional[subprocess.Popen] = ssm.open_port_forward(
         instance_id, remote_port, local_port, profile, region, capture_stdout=True
     )
-    # Pass proc so the wait bails if the SSM child dies (rather than latching
-    # onto some unrelated listener that later appears on the same port).
-    ready = ssm.wait_for_local_port(local_port, proc=proc)
-    # Final ownership recheck to close the residual free-check->bind race: only
-    # one process can bind local_port, so if a foreign process won the bind our
-    # SSM child fails to bind and exits. A listener answering while proc has
-    # exited is therefore NOT our tunnel — refuse rather than send the token to
-    # a stranger. (If proc is still alive it owns the port: safe.)
+    # Ready only once the forward's own plugin printed that it opened local_port
+    # AND the port answers. The plugin binds after its session handshake, so
+    # before that line a listener answering the port can be any process's, even
+    # while proc runs. Passing proc also bails the wait if the SSM child dies.
+    ready = ssm.wait_for_local_port(local_port, proc=proc, opened=port_opened(proc))
+    # Final recheck: only one process can bind local_port, so if a foreign process
+    # won the bind our SSM child fails to bind and exits. A listener answering
+    # while proc has exited is therefore NOT our tunnel — refuse rather than send
+    # the token to a stranger.
     if ready and proc is not None and proc.poll() is not None:
         logger.warning(
             "local port %d answered but the SSM child exited — a foreign listener "

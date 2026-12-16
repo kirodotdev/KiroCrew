@@ -16,25 +16,34 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _cleanup_sync_tempdirs, _install_step, _run_sync
+from dev_fleet_app_helpers import (
+    _cleanup_sync_tempdirs,
+    _install_step,
+    _pass_hook_scan_through,
+    _run_sync,
+)
+from dev_fleet_host_fixtures import backend_pointer_fixture  # noqa: F401 - fixture
 from host_path_text import mentions, split_root_elements, use_split_root
-from redaction_structured_cases import github_classic
 
 import kiro_crew.apps.builtins.dev_fleet.server as mod
 from kiro_crew.apps.builtins.dev_fleet import fleet_state as fleet_state_mod
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import async_wait_until
+
+# Removal and the fleet payload run in the backend: their pointer reads go to Kiro
+# Crew's route, which names nothing live or staged unless a test says so.
+pytestmark = pytest.mark.usefixtures("backend_pointer")
 
 
 # --- sync runner emits ::step:: markers ---
 @pytest.mark.asyncio
-async def test_sync_script_emits_step_markers():
+async def test_sync_script_emits_step_markers(monkeypatch):
     """The sync runner emits ::step::<idx>::<label> before each step.
 
     The runner is a snapshotted module (sync_runner.py) run by path, so the
@@ -45,6 +54,7 @@ async def test_sync_script_emits_step_markers():
     import kiro_crew.apps.builtins.dev_fleet.server as mod
     from kiro_crew.apps.builtins.dev_fleet import sync_runner
 
+    _pass_hook_scan_through(monkeypatch)
     repository_mod._UPSTREAM_REMOTE = "origin"
     worktree_ops_mod._SYNC_RID = None
     with (
@@ -52,8 +62,8 @@ async def test_sync_script_emits_step_markers():
         patch.object(worktree_ops_mod, "_venv_python", return_value=Path("/fake/.venv/bin/python")),
         patch.object(runtime_mod, "_trusted_bin", side_effect=lambda n: f"/usr/bin/{n}"),
         patch(
-            "kiro_crew.apps.builtins.dev_fleet.worktree_ops.sandboxed_spawn_argv",
-            side_effect=lambda cmd, mode, env=None: (cmd, env or {}, None),
+            "kiro_crew.apps.builtins.dev_fleet.worktree_ops.sandboxed_argv_async",
+            side_effect=lambda cmd, *, mode, env=None: (cmd, env or {}, None),
         ),
         patch.object(
             runtime_mod, "_start_run", new_callable=AsyncMock, return_value="run-123"
@@ -717,7 +727,7 @@ async def test_fleet_build_does_not_bake_run_pointers():
                 fleet_state_mod, "_pr_status_cached", new_callable=AsyncMock, return_value=None
             ),
             patch.object(repository_mod, "_git_ahead", new_callable=AsyncMock, return_value=0),
-            patch.object(runtime_mod, "_load_cfg", return_value=None),
+            patch.object(runtime_mod, "_POD_AVAILABLE", False),
             patch.object(fleet_state_mod, "_build_pending", return_value=False),
         ):
             data = await mod._build_fleet()
@@ -758,7 +768,7 @@ async def test_fleet_includes_build_pending():
             fleet_state_mod, "_pr_status_cached", new_callable=AsyncMock, return_value=None
         ),
         patch.object(repository_mod, "_git_ahead", new_callable=AsyncMock, return_value=0),
-        patch.object(runtime_mod, "_load_cfg", return_value=None),
+        patch.object(runtime_mod, "_POD_AVAILABLE", False),
         patch.object(fleet_state_mod, "_build_pending", return_value=True),
     ):
         data = await mod._build_fleet()

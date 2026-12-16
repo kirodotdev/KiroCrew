@@ -20,6 +20,7 @@ from contextlib import ExitStack, contextmanager
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from dev_fleet_host_fixtures import backend_pointer_fixture  # noqa: F401 - fixture
 from dev_fleet_server_coverage_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _json_request,
     _pin_module_state,
@@ -36,6 +37,11 @@ from kiro_crew.apps.builtins.dev_fleet import (
 )
 from kiro_crew.testing.wait import async_wait_until
 
+# Removal and the prune-run guard run in the backend: their staged reads go to Kiro
+# Crew's route, which names nothing staged here.
+pytestmark = pytest.mark.usefixtures("backend_pointer")
+
+# ==========================================================================
 # Untracked-discard contract: _dirty_split classification, the refusal
 # payload builders, and the late-executed `git clean` discard path.
 #
@@ -436,7 +442,6 @@ async def test_prune_run_handler_guards_protected_worktree_in_discard_paths(monk
     _sel_capture(monkeypatch)
     monkeypatch.setattr(repository, "_valid_worktree_names", AsyncMock(return_value={"live-wt"}))
     monkeypatch.setattr(live, "_live_worktree_path", AsyncMock(return_value="/repo/live-wt"))
-    monkeypatch.setattr(live, "_staged_target", lambda: None)
     monkeypatch.setattr(
         repository,
         "_find_worktree",
@@ -489,7 +494,6 @@ async def test_prune_run_discard_only_name_reaches_remove_and_skips_recheck(monk
         patch.object(repository, "_find_worktree", side_effect=fake_find),
         patch.object(worktree_ops, "_prunable", side_effect=fake_prunable),
         patch.object(live, "_live_worktree_path", new_callable=AsyncMock, return_value=None),
-        patch.object(live, "_staged_target", return_value=None),
         patch.object(worktree_ops, "_worktree_remove", side_effect=fake_remove),
     ):
         r = await worktree_ops._prune_run([], discard_paths={"wt-scratch": ["note.txt"]})
@@ -657,7 +661,6 @@ async def test_discard_override_respects_overridable_codes(monkeypatch, code, sh
         patch.object(repository, "_find_worktree", side_effect=fake_find),
         patch.object(worktree_ops, "_prunable", side_effect=fake_prunable),
         patch.object(live, "_live_worktree_path", new_callable=AsyncMock, return_value=None),
-        patch.object(live, "_staged_target", return_value=None),
         patch.object(worktree_ops, "_worktree_remove", side_effect=fake_remove),
     ):
         r = await worktree_ops._prune_run([], discard_paths={"wt-x": ["note.txt"]})

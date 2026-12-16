@@ -83,6 +83,7 @@ _MOVED_READERS_THE_PATCH_SKIPS: dict[tuple[str, str, str, str], dict[str, str]] 
         for reader in (
             "home.py::_agent_spec_seam_modules",
             "home.py::_isolate_kiro_sessions_dir",
+            "home.py::_isolate_shared_kiro_paths",
             "seams.py::_isolate_launchd_paths",
             "seams.py::_isolate_sandbox_mount_source_roots",
             "seams.py::_pin_agent_state_sidecar",

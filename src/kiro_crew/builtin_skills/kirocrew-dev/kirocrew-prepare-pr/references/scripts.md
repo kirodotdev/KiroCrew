@@ -31,6 +31,11 @@ reads `main`, `origin/main` and `refs/remotes/origin/main` alike as origin's `ma
 | `prove.py [--base B] [--per-hunk]` | any | do the tests catch the bug? reverts production hunks in a throwaway worktree and re-runs the changed tests; prints the `Proof:` line and records it | **0 PROVEN · 20 NOT_PROVEN · 21 INCONCLUSIVE · 10 nothing · 11 frontend tests · 30 baseline red · 2 env** |
 | `enable_automerge.py [pr#] [method]` | 4 | `gh pr merge --auto` (default `squash`); idempotent | 0 enabled · 20 could-not-enable · 2 env |
 
+`pr_status.py` drives the loop: **10** → hand the next poll to `monitor_start` and
+end the turn; **20** → drill in and fix; **0** → Phase 4; **2** → fix env or
+escalate. A `NOTICE: CI check status UNAVAILABLE/DISCARDED` line means the token
+cannot read Checks; it still fails closed at 20. Use a token with Checks read.
+
 A `push_guard.py` check that exits 0 (the plain check, or `--require-single-on-base`)
 also writes a SAFE record for HEAD in git's common directory
 (`push_guard-safe/<sha>.json`: worktree, origin's fetch and push URLs, branch, commit

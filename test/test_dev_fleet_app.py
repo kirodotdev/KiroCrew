@@ -16,10 +16,10 @@ import pytest
 import yarl
 from aiohttp import web  # noqa: F401  (used by builtin re-shell tests)
 from aiohttp.test_utils import TestClient, TestServer  # noqa: F401
-from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
+from dev_fleet_host_fixtures import backend_pointer_fixture  # noqa: F401 - fixture
 from git_maintenance_helpers import git_maintenance_off_entries
 
 import kiro_crew.apps.builtins.dev_fleet.server as mod
@@ -28,6 +28,10 @@ from kiro_crew.apps.builtins.dev_fleet import http_api as http_api_mod
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
+
+# Removal and the fleet payload run in the backend: their pointer reads go to Kiro
+# Crew's route, which names nothing live or staged unless a test says so.
+pytestmark = pytest.mark.usefixtures("backend_pointer")
 
 # ---- builtin re-shell: HMAC middleware, R35, app-process tests ----
 
@@ -289,7 +293,7 @@ async def test_sync_unresolved_git_names_override_not_path(monkeypatch):
         patch.object(repository_mod, "_git", new_callable=AsyncMock, return_value=mod.BASE_BRANCH),
         patch.object(worktree_ops_mod, "_venv_python", return_value=Path("/fake/.venv/bin/python")),
         patch.object(runtime_mod, "_trusted_bin", side_effect=lambda n: None),
-        patch.object(worktree_ops_mod.dep_sync, "locked_console_scripts", return_value=[]),
+        patch.object(worktree_ops_mod, "locked_console_scripts", return_value=[]),
     ):
         worktree_ops_mod._SYNC_RID = None
         res = await mod._sync()
@@ -699,14 +703,14 @@ async def test_auto_prune_reaper_idles_for_a_configured_non_kirocrew_repo():
         patch.object(repository_mod, "_REPO_INVALID_MSG", "not a Kiro Crew checkout: ..."),
         patch.object(worktree_ops_mod, "_auto_prune_cfg", return_value=(True, 0.01)),
         patch.object(worktree_ops_mod, "_auto_prune_once", new=prune),
-        patch.object(runtime_mod, "_sel", return_value=sel),
+        patch.object(runtime_mod, "_audit", return_value=sel),
         patch.object(worktree_ops_mod, "asyncio", wraps=asyncio) as aio,
     ):
         aio.sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
         with pytest.raises(asyncio.CancelledError):
             await mod._auto_prune_reaper()
     prune.assert_not_awaited()
-    sel.log_tool_invocation.assert_not_called()
+    sel.record.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1066,7 +1070,6 @@ def test_audited_decorator_applied_to_mutations():
         "api_dev_fleet_pod_up",
         "api_dev_fleet_pod_down",
         "api_dev_fleet_pod_restart",
-        "api_dev_fleet_pod_token",
         "api_dev_fleet_pod_provision",
         "api_dev_fleet_pod_provision_dismiss",
         "api_dev_fleet_rebase",

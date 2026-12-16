@@ -261,7 +261,9 @@ three of them:
   `action=decide`, and read the reply with `session_read_message`. When your check leaves it an
   ask case and you relay it, load and call `work_ask_record` in that
   turn: `what` you need, `why` only they can, each option with its `outcome`,
-  and your `pick` with `pick_why`.
+  and your `pick` with `pick_why`. A person's hold ("wait for my next
+  instruction") is not an answer: leave the ask standing and the item open,
+  send the worker nothing and record no `decide`.
 - **`progress`** — informational. Do nothing.
 
 """,
@@ -294,10 +296,13 @@ item repeats it.
     "split_items": """**You decide how many workers run.** Count the independent lines of work
 the goal has left and read `resource_status`; start every line it has room
 for. Two parts are two lines when neither needs the other's result and they
-do not change the same file; otherwise they are one line. A line goes to one
-worker, which orders its own steps. Split a large item into parts that can run
-in parallel, no two writing one artifact. Different items do not depend on
-each other, so dispatch them together, in one block. When a line lands, check
+do not change the same file; otherwise they are one line. A report you choose
+to collect them in is not a shared file: each line writes its own hand-over,
+and one combined report, if wanted, is a later integrator item. A line goes to
+one worker, which orders its own steps. Split a large item into parts that can
+run in parallel, no two writing one artifact. Different items do not depend on
+each other, so dispatch them together, in one block; at a round's start, that
+block follows the plan reviewer's report. When a line lands, check
 the plan still holds against what it produced and read the whole board with
 `work_ledger_read`; while it holds and independent work remains, open the next
 line in that same turn. That is the default move, not the only one: when the
@@ -508,7 +513,7 @@ session. The order is not a preference:
 | the item | `agent` |
 |---|---|
 | a leaf — one assertable acceptance condition: one thing, or steps that follow one another | `kirocrew-worker` |
-| a line whose independent parts are read-only, or all land in one pull request | `kirocrew-worker`, which runs those parts side by side with `spawn_run` |
+| a line whose independent parts all land in one pull request | `kirocrew-worker`, which runs those parts side by side with `spawn_run` |
 | a large item with three or more parts that each need their own pull request or acceptance (a worker opens no sessions, so it cannot give a part its own item) | `kirocrew-conductor`, and only while `depth` allows it (by default capped at 2, so your children may conduct and your grandchildren may not; the `work_ledger.max_depth` setting can raise the cap, and `work_ledger_read` reports the value in force as `max_depth`) |
 | `select_crew` names a specialist crew that fits | that crew |
 

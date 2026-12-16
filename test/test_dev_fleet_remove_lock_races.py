@@ -28,8 +28,12 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from dev_fleet_host_fixtures import backend_pointer_fixture  # noqa: F401 - fixture
 
 from kiro_crew.apps.builtins.dev_fleet import fleet_state, live, repository, runtime, worktree_ops
+
+# Removal runs in the backend: its staged re-check reads Kiro Crew's route.
+pytestmark = pytest.mark.usefixtures("backend_pointer")
 
 # Fixtures
 
@@ -45,9 +49,6 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(repository, "_UPSTREAM_REMOTE", "origin")
     monkeypatch.setattr(runtime, "_TRUSTED_BIN_CACHE", {})
     monkeypatch.setattr(runtime, "_GIT_TRUSTED_HELPERS", None)
-    monkeypatch.setattr(live, "_LIVE_WORKTREE", None)
-    monkeypatch.setattr(live, "_LIVE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live, "_MAKE_LIVE_COMMITTED", False)
     monkeypatch.setattr(live, "_MAKE_LIVE_LOCK", asyncio.Lock())
     monkeypatch.setattr(worktree_ops, "_WT_LOCKS", {})
     monkeypatch.setattr(worktree_ops, "_GIT_MUTATION_LOCK", asyncio.Lock())
@@ -66,7 +67,6 @@ def _isolate(monkeypatch, tmp_path):
         AsyncMock(return_value=({"path": wt_path, "branch": "feat/x", "is_main": False}, None)),
     )
     monkeypatch.setattr(live, "_live_worktree_path", AsyncMock(return_value=None))
-    monkeypatch.setattr(live, "_staged_target", lambda: None)
     monkeypatch.setattr(live, "_own_checkout_path", lambda: None)
     monkeypatch.setattr(repository, "_real_dirty", AsyncMock(return_value=False))
     monkeypatch.setattr(fleet_state, "_pr_status_cached", AsyncMock(return_value=None))
@@ -77,8 +77,8 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(fleet_state, "_fleet_forget", lambda name: None)
     monkeypatch.setattr(
         runtime,
-        "_sel",
-        lambda: type("_FakeSel", (), {"log_tool_invocation": lambda self, **kw: None})(),
+        "_audit",
+        lambda: type("_FakeSel", (), {"record": lambda self, *a, **kw: None})(),
     )
 
 
@@ -170,7 +170,9 @@ async def test_remove_proceeds_after_rebase_lock_released(monkeypatch, tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_remove_refuses_when_worktree_becomes_staged_under_lock(monkeypatch, tmp_path):
+async def test_remove_refuses_when_worktree_becomes_staged_under_lock(
+    monkeypatch, tmp_path, backend_pointer
+):
     """FIX PRESENT: when the worktree is staged as a live-gateway cutover
     target _between_ the eager check at entry and the re-check under
     _MAKE_LIVE_LOCK, the protected re-check catches it and refuses.
@@ -190,9 +192,11 @@ async def test_remove_refuses_when_worktree_becomes_staged_under_lock(monkeypatc
     # The eager check returns None (not live).
     monkeypatch.setattr(live, "_live_worktree_path", AsyncMock(return_value=None))
 
-    # After the eager check returns, the worktree gets staged.
-    # The protected re-check (_live2 / _staged2 under the lock) picks this up.
-    monkeypatch.setattr(live, "_staged_target", lambda: wt_path)
+    # After the eager check returns, the worktree gets staged: Kiro Crew's route
+    # names it. The protected re-check (_live2 / _staged2 under the lock) picks this up.
+    backend_pointer.state = live.PointerState(
+        live=None, staged=wt_path, staged_cancel_available=False
+    )
 
     result = await worktree_ops._worktree_remove("feature-wt")
 
@@ -236,7 +240,7 @@ async def test_remove_refuses_when_worktree_becomes_live_under_lock(monkeypatch,
 @pytest.mark.asyncio
 async def test_remove_make_live_lock_held_during_deletion(monkeypatch, tmp_path):
     """FIX PRESENT: _MAKE_LIVE_LOCK is held while _run_cmd (git worktree
-    remove) executes.  A concurrent _make_live that tries to acquire the lock
+    remove) executes.  A concurrent removal that tries to acquire the lock
     in the same event-loop turn is blocked until _worktree_remove finishes.
     """
     # Record whether _MAKE_LIVE_LOCK was locked when _run_cmd ran.

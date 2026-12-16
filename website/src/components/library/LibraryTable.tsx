@@ -8,7 +8,7 @@ import { timeAgo as _timeAgo } from '../../utils/timeAgo'
 import FolderMoveSubmenu from '../FolderMoveSubmenu'
 import OfflineMenuReason, { OfflineReasonRow } from '../OfflineMenuReason'
 import { offlineMenuRow, offlineProps } from '../../utils/offline'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import { DndDraggable, DndDroppable } from '../dnd'
 import { childFolders, isDescendantFolder, folderSubtreeStats } from '../../utils/artifactFolderTree'
@@ -243,6 +243,7 @@ export function FolderNameInput({ initial = '', placeholder = 'Folder name', onC
 export function FolderMenu({ folder, folders, actions }: { folder: ArtifactFolder; folders: ArtifactFolder[]; actions: FolderActions }) {
   const moveTargets = folders.filter(f => !isDescendantFolder(folders, folder.id, f.id))
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   // Rename mounts an autofocused inline field. Opened straight from `onSelect`,
   // the menu's focus trap pulls focus back out of it and the close then
   // restores the trigger; the field's blur commits the unchanged name and
@@ -264,7 +265,7 @@ export function FolderMenu({ folder, folders, actions }: { folder: ArtifactFolde
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()} onCloseAutoFocus={menuLayer.onCloseAutoFocus}>
         <DropdownMenuItem
-          {...offlineMenuRow(connected, i18nT('utils.offline.rename_folders'), i18nT('pages.artifactsPage.rename'), () => menuLayer.openLayer(() => actions.onRename(folder)))}
+          {...offlineMenuRow(connected, i18nT('utils.offline.rename_folders'), i18nT('pages.artifactsPage.rename'), () => menuLayer.openLayer(() => actions.onRename(folder)), connecting)}
         >
           <Pencil size={13} className="text-muted shrink-0" /> {i18nT('pages.artifactsPage.rename')}
         </DropdownMenuItem>
@@ -285,13 +286,13 @@ export function FolderMenu({ folder, folders, actions }: { folder: ArtifactFolde
         <DropdownMenuSeparator />
         <DropdownMenuItem
           className="text-danger"
-          {...offlineMenuRow(connected, i18nT('utils.offline.delete_folders'), i18nT('pages.artifactsPage.delete'), () => actions.onDelete(folder))}
+          {...offlineMenuRow(connected, i18nT('utils.offline.delete_folders'), i18nT('pages.artifactsPage.delete'), () => actions.onDelete(folder), connecting)}
         >
           <Trash2 size={13} className="shrink-0" /> {i18nT('pages.artifactsPage.delete')}
         </DropdownMenuItem>
         {/* LAST, and only while offline: a row arriving mid-menu would shift Delete
             under a mid-aim pointer. */}
-        <OfflineMenuReason testId="artifact-folder-offline-reason" />
+        <OfflineMenuReason testId="artifact-folder-offline-reason" connecting={connecting} />
       </DropdownMenuContent>
     </DropdownMenu>
   )

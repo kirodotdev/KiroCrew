@@ -121,6 +121,7 @@ components:
       - model_not_found
       - method_not_supported
       - response_in_progress
+      - chat_busy
       - approval_already_resolved
       - grant_request_already_resolved
       - resync_required
@@ -1001,7 +1002,9 @@ components:
       - created_at
       - data
       description: In-instance event. Types and fields are only ever added; clients skip unknown types but still
-        advance their cursor.
+        advance their cursor. After a gateway restart, an app may receive chat.created for a chat it
+        already knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed
+        is sent only from the first complete list after the restore for saved chats that never returned.
       properties:
         seq:
           type: integer
@@ -1031,6 +1034,10 @@ components:
           - bot.reply
           - bot.turn.completed
           - chat.turn.completed
+          - chat.created
+          - chat.updated
+          - chat.closed
+          - chat.turn.started
           description: Open enum.
         conversation:
           type:
@@ -1216,6 +1223,60 @@ components:
                 - cancelled
                 - failed
                 - incomplete
+        chat.created:
+          description: After a gateway restart, an app may receive chat.created for a chat it already knows.
+            Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only
+            from the first complete list after the restore for saved chats that never returned.
+          stream: instance stream, only to a caller that GET /v1/crew/chats lists this chat to (proposed in
+            the chat list events amendment, 2026-12-14)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+              status:
+                type: string
+                description: The row's status now; an open set, read as idle when unknown.
+        chat.updated:
+          stream: instance stream, only to a caller that GET /v1/crew/chats lists this chat to (proposed in
+            the chat list events amendment, 2026-12-14)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+              changed:
+                type: array
+                minItems: 1
+                items:
+                  type: string
+                description: The names of the row's fields that changed, in the row's order.
+              status:
+                type: string
+                description: The row's status now.
+        chat.closed:
+          stream: instance stream, only to a caller that GET /v1/crew/chats listed this chat to (proposed in
+            the chat list events amendment, 2026-12-14)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+        chat.turn.started:
+          stream: instance stream, only to a caller that GET /v1/crew/chats lists this chat to (proposed in
+            the chat list events amendment, 2026-12-14)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+              turn:
+                type: integer
+                description: The number chat.turn.completed carries for the same turn.
         grant.revoked:
           stream: instance stream, only to the revoked grant and to the owner (proposed in the instance stream
             amendments, 2026-12-04)
@@ -1519,7 +1580,8 @@ components:
           type: string
           pattern: ^chat_[0-9a-f]{32}$
           description: Opaque and the same for every caller and every grant, across restarts. It does not reverse
-            to the gateway's own key for the chat, and no route outside the chat list accepts it.
+            to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream
+            and the `chat` parameter of GET /v1/crew/events accept it.
         object:
           const: chat
         instance:
@@ -1616,6 +1678,16 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/ChatInstance'
+    ChatItemList:
+      description: One page of a chat's message items. Amendment, 2026-12-15, proposed.
+      allOf:
+      - $ref: '#/components/schemas/ListEnvelope'
+      - type: object
+        properties:
+          data:
+            type: array
+            items:
+              $ref: '#/components/schemas/MessageItem'
     BotList:
       allOf:
       - $ref: '#/components/schemas/ListEnvelope'
@@ -2523,6 +2595,45 @@ components:
           type: boolean
         projections:
           type: object
+    EntryTokenRequest:
+      type: object
+      description: Other form fields are ignored, as an OAuth token endpoint ignores unrecognized
+        request parameters (RFC 6749, section 3.2); a field sent twice is 400 invalid_request.
+      required:
+      - grant_type
+      - client_id
+      - client_secret
+      properties:
+        grant_type:
+          const: client_credentials
+        client_id:
+          type: string
+          pattern: ^ent_
+        client_secret:
+          type: string
+          pattern: ^ecs_
+    EntryToken:
+      type: object
+      required:
+      - access_token
+      - token_type
+      - expires_in
+      - scope
+      - grant_id
+      properties:
+        access_token:
+          type: string
+        token_type:
+          const: Bearer
+        expires_in:
+          type: integer
+        scope:
+          type: string
+        crew_endpoint:
+          type: string
+        grant_id:
+          type: string
+          pattern: ^grt_
     GrantSelf:
       type: object
       required:
@@ -2548,9 +2659,10 @@ components:
           - remote
           - local
           - installed
+          - entry
           description: 'remote: issued by the Kiro authorization service; local: local authorization, issued by
             this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when
-            the owner turned an installed App on; no request can choose it.'
+            the owner turned an installed App on; no request can choose it. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.'
         scopes:
           type: array
           items:

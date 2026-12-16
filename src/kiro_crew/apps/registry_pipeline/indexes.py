@@ -30,7 +30,6 @@ from kiro_crew.apps.registry_pipeline.caches import (
 from kiro_crew.apps.registry_pipeline.checkout import (
     _CLONE_TIMEOUT,
     _HOOKS_NEUTRALIZER_ARGV,
-    _communicate_with_timeout,
     _git_fetch_branch,
     _local_checkout,
     _mkdtemp_settled,
@@ -58,6 +57,7 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _same_git_target,
     _strip_git_target_userinfo,
 )
+from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 from kiro_crew.apps.registry_pipeline.sources import (
     _TRUST_OWNER,
     _context_clone_sandbox_mode,

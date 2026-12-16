@@ -53,8 +53,10 @@ from kiro_crew.computer_use import (
     effect,
     keymap,
     launch_macos,
+    live_capture_macos,
     lookup_drift,
     macos_ffi,
+    macos_keyboard_layout,
     macos_skylight,
     menu_bar_macos,
     permissions,
@@ -211,7 +213,7 @@ _REASON_SKY_WINDOW_GONE = (
 )
 
 
-class MacOSBackend(ComputerUseBackend):
+class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
     """Accessibility + CoreGraphics driver for macOS.
 
     Constructing this class does NOT load a framework: the FFI layer binds lazily
@@ -772,17 +774,20 @@ class MacOSBackend(ComputerUseBackend):
 
         def run() -> DriverResult:
             nonlocal focused, command, probed, front
-            # ``parse_key`` raises KeyParseError (a ComputerUseError) for an
-            # unknown key or modifier, which ``_guarded`` turns into a refusal.
-            # Refusing loudly is right: silently dropping an unrecognised modifier
-            # would send a DIFFERENT keystroke than requested into a live app.
-            keycode, flags = keymap.parse_key(key)
+            # An unknown key or modifier raises KeyParseError, which ``_guarded`` turns
+            # into a refusal: dropping it would send a DIFFERENT keystroke. A character
+            # key goes on the key that types it on the current layout, and refuses here,
+            # before anything is read or sent, when the layout cannot say which key.
+            table = macos_keyboard_layout.table_for(key)
+            keycode, flags = macos_keyboard_layout.parse_key(key, table)
             if flags & keymap.FLAG_COMMAND:
                 # A Cmd chord reads the frontmost probe before anything is sent, since
                 # the answer chooses its route: one that is a menu shortcut of a
                 # background native app is refused here, before the focus write.
                 front, probed = apps_macos.is_frontmost(app.pid), True
-                refusal = menu_bar_macos.background_chord_refusal(app, key, keycode, flags, front)
+                refusal = menu_bar_macos.background_chord_refusal(
+                    app, key, keycode, flags, front, table
+                )
                 if refusal is not None:
                     return DriverResult(ok=False, text=refusal)
             if rec is not None:

@@ -10,6 +10,7 @@ import ntpath
 import os
 import shutil
 import stat
+import string
 import subprocess
 import sys
 import sysconfig
@@ -42,8 +43,8 @@ except ImportError:  # pragma: no cover - only on a repackaged install
 logger = logging.getLogger(__name__)
 
 # Common directories where MCP server binaries may be installed.
-# Order matters — earlier entries take precedence. ``{mise_data}`` resolves via
-# :func:`mise_data_dir`, so a relocated mise data dir (``MISE_DATA_DIR`` /
+# Order matters — earlier entries take precedence. ``{mise_data}`` resolves to each
+# of :func:`mise_data_dirs`, so a relocated mise data dir (``MISE_DATA_DIR`` /
 # ``XDG_DATA_HOME``) keeps its shims ahead of the per-version install bins that
 # :func:`node_all_bin_dirs` appends after this list — the shim honours the
 # project's version pin, the raw install bin does not.
@@ -321,6 +322,9 @@ _NODE_MANAGER_GLOBS = (
     "{home}/Library/Application Support/fnm/node-versions/*/installation/bin",
     "{home}/.fnm/node-versions/*/bin",
 )
+# mise's Windows Node keeps ``node.exe`` in the version folder itself, no ``bin``;
+# scanned on Windows only, beside mise's glob above (:func:`_per_mise_root`).
+_MISE_WINDOWS_GLOBS = ("{mise_data}/installs/node/*",)
 # Shim / single-dir managers. Each is also in ``_EXTRA_PATH_DIRS`` on purpose;
 # if a manager moves its shim dir, edit BOTH lists.
 _NODE_MANAGER_DIRS = (
@@ -350,14 +354,57 @@ _NODE_BIN_DIR_MARKER = "node-bin-dir"
 _NODE_BIN_DIR_ENV = "KIROCREW_NODE_BIN_DIR"
 
 
-def mise_data_dir(home: str) -> str:
-    """mise's data dir, honouring ``MISE_DATA_DIR`` then ``XDG_DATA_HOME``."""
+def mise_data_dirs(home: str, pinned_home: str | None = None) -> tuple[str, ...]:
+    """mise's data dirs, in search order, honouring ``MISE_DATA_DIR`` then ``XDG_DATA_HOME``.
+
+    Either one names the only dir. Without both it is ``~/.local/share/mise``; on
+    Windows ``%LOCALAPPDATA%\\mise``, then ``~/.local/share/mise``, which mise used
+    there until 2024. ``%LOCALAPPDATA%`` comes from :func:`env_node_windows.roots`:
+    any *pinned_home* uses that home's ``AppData\\Local``, as does a value holding
+    ``os.pathsep`` or NUL, which would split a PATH entry.
+    """
     explicit = os.environ.get("MISE_DATA_DIR")
     if explicit:
-        return explicit
+        return (explicit,)
     xdg = os.environ.get("XDG_DATA_HOME")
     base = xdg if xdg else os.path.join(home, ".local", "share")
-    return os.path.join(base, "mise")
+    if xdg or not platform_compat.IS_WINDOWS:
+        return (os.path.join(base, "mise"),)
+    local = env_node_windows.roots(home, pinned_home)["localappdata"]
+    if os.pathsep in local or "\0" in local:
+        local = os.path.join(home, "AppData", "Local")
+    return (os.path.join(local, "mise"), os.path.join(base, "mise"))
+
+
+def mise_data_dir(home: str, pinned_home: str | None = None) -> str:
+    """mise's data dir: the first of :func:`mise_data_dirs`."""
+    return mise_data_dirs(home, pinned_home)[0]
+
+
+def _per_mise_root(templates: Sequence[str], mise_roots: Sequence[str]) -> list[tuple[str, str]]:
+    """Each of *templates* with the mise root to format it with (``""`` for none).
+
+    A ``{mise_data}`` template comes once per root. Those templates move together
+    to the first one's place, each root taking all of them before the next, so an
+    earlier root wins for every layout.
+    """
+    mise = [
+        t for t in templates if "mise_data" in {f for _, f, _, _ in string.Formatter().parse(t)}
+    ]
+    out: list[tuple[str, str]] = []
+    for t in templates:
+        if t not in mise:
+            out.append((t, ""))
+        elif t == mise[0]:
+            out.extend((m, root) for root in mise_roots for m in mise)
+    return out
+
+
+def _windows_globs(home: str, pinned_home: str | None = None) -> tuple[str, ...]:
+    """The Windows-only version globs, mise's then :mod:`env_node_windows`'s; none elsewhere."""
+    if not platform_compat.IS_WINDOWS:
+        return ()
+    return (*_MISE_WINDOWS_GLOBS, *env_node_windows.manager_globs(home, pinned_home))
 
 
 def _xdg_config_dir(home: str) -> str:
@@ -396,7 +443,7 @@ def nvm_version_bin_dirs() -> tuple[str, ...]:
     return tuple(
         _manager_version_bin_dirs(
             home,
-            "",  # nvm's globs never reference {mise_data}
+            (),  # nvm's globs never reference {mise_data}
             _xdg_config_dir(home),
             all_versions=True,
             patterns=_NVM_VERSION_GLOBS,
@@ -433,7 +480,7 @@ def _node_version_key(name: str) -> tuple[int, tuple[int, ...], str]:
 
 def _manager_version_bin_dirs(
     home: str,
-    mise_data: str,
+    mise_data: tuple[str, ...],
     xdg_config: str,
     *,
     all_versions: bool,
@@ -448,12 +495,17 @@ def _manager_version_bin_dirs(
       existing version bin dir, ``node`` or not, because an ``npm i -g`` binary
       lives under whichever version was active at install time.
 
-    Within each root, best version first (:func:`_node_version_key`).
+    Within each root, best version first (:func:`_node_version_key`). *mise_data*
+    is :func:`mise_data_dirs`; :func:`_per_mise_root` fills it into the patterns.
     """
     out: list[str] = []
-    for pattern in patterns:
+    for pattern, mise_root in _per_mise_root(patterns, mise_data):
+        # mise's Windows version folders are read only under one absolute data dir:
+        # a relative or PATH-splitting MISE_DATA_DIR / XDG_DATA_HOME gets no such entry.
+        if pattern in _MISE_WINDOWS_GLOBS and _validated_bin_dir(mise_root) is None:
+            continue
         root, _, leaf = pattern.format(
-            home=home, mise_data=mise_data, xdg_config=xdg_config
+            home=home, mise_data=mise_root, xdg_config=xdg_config
         ).partition("/*")
         keep = Path.is_dir if all_versions else _has_node
         try:
@@ -480,6 +532,9 @@ def _validated_bin_dir(val: str) -> str | None:
     separator would smuggle extra entries into every PATH built from it, so it is
     rejected rather than split. (``os.path.isabs("/a:/b")`` is True on POSIX, so
     the absolute check alone does not catch that.)
+
+    :func:`_manager_version_bin_dirs` applies the same test to a mise data dir
+    before it scans mise's Windows version folders.
     """
     val = val.strip()
     if not val or os.pathsep in val or "\0" in val or not os.path.isabs(val):
@@ -507,8 +562,10 @@ def node_bin_dirs() -> tuple[str, ...]:
        after installing/locating node. Preferred over a bare filesystem scan
        because it names the version that script decided on.
     3. The highest version found under each per-version manager root
-       (mise / asdf / nvm / fnm; nvm under both ``~/.nvm`` and the XDG config
-       dir; on Windows also fnm and nvm-windows under ``%APPDATA%``).
+       (mise / asdf / nvm / fnm; mise in each :func:`mise_data_dirs` dir; nvm
+       under both ``~/.nvm`` and the XDG config dir; on Windows also mise's
+       version folders, which hold ``node.exe`` themselves, and fnm and
+       nvm-windows under ``%APPDATA%``).
     4. Shim and single-dir roots (mise shims, volta, n; on Windows also Volta's
        two roots and the nodejs.org installer's ``%ProgramFiles%\\nodejs``).
     5. Standalone Node trees -- the glibc-2.17 build ``ensure-node.sh`` unpacks
@@ -531,7 +588,7 @@ def node_bin_dirs() -> tuple[str, ...]:
     needs a restart or ``cache_clear()``.
     """
     home = os.path.expanduser("~")
-    mise_data = mise_data_dir(home)
+    mise_data = mise_data_dirs(home)
     ordered: list[str] = []
 
     override = _validated_bin_dir(os.environ.get(_NODE_BIN_DIR_ENV, ""))
@@ -541,14 +598,15 @@ def node_bin_dirs() -> tuple[str, ...]:
     if marker:
         ordered.append(marker)
 
-    globs = (*_NODE_MANAGER_GLOBS, *env_node_windows.manager_globs(home))
+    globs = (*_NODE_MANAGER_GLOBS, *_windows_globs(home))
     ordered.extend(
         _manager_version_bin_dirs(
             home, mise_data, _xdg_config_dir(home), all_versions=False, patterns=globs
         )
     )
 
-    ordered.extend(d.format(home=home, mise_data=mise_data) for d in _NODE_MANAGER_DIRS)
+    dirs = _per_mise_root(_NODE_MANAGER_DIRS, mise_data)
+    ordered.extend(d.format(home=home, mise_data=root) for d, root in dirs)
     ordered.extend(env_node_windows.manager_dirs(home))
     ordered.extend(env_node_windows.manager_dirs(home, templates=env_node_windows.INSTALLER_DIRS))
     # Under a KIROCREW_HOME override data_home() mkdirs, so it can raise on an
@@ -606,7 +664,7 @@ def _homebrew_keg_node_bin_dirs() -> list[str]:
 
 @functools.lru_cache(maxsize=1)
 def _node_all_bin_dirs(
-    home: str, mise_data: str, xdg_config: str, windows_globs: tuple[str, ...] = ()
+    home: str, mise_data: tuple[str, ...], xdg_config: str, windows_globs: tuple[str, ...] = ()
 ) -> tuple[str, ...]:
     """Cached body of :func:`node_all_bin_dirs`, keyed on its inputs.
 
@@ -650,8 +708,8 @@ def node_all_bin_dirs() -> tuple[str, ...]:
     restart or ``_node_all_bin_dirs.cache_clear()``.
     """
     home = os.path.expanduser("~")
-    windows_globs = env_node_windows.manager_globs(home)
-    return _node_all_bin_dirs(home, mise_data_dir(home), _xdg_config_dir(home), windows_globs)
+    windows_globs = _windows_globs(home)
+    return _node_all_bin_dirs(home, mise_data_dirs(home), _xdg_config_dir(home), windows_globs)
 
 
 def node_augmented_path(base_path: str = "") -> str:
@@ -855,7 +913,7 @@ def _windows_toolbox_bin_dir(resolved_home: str, pinned_home: str | None) -> str
     return os.path.join(root, "bin") if root else None
 
 
-def user_tool_bin_dirs(home: str) -> list[str]:
+def user_tool_bin_dirs(home: str, pinned_home: str | None = None) -> list[str]:
     """:data:`_EXTRA_PATH_DIRS` formatted for *home*, invalid entries dropped.
 
     The fixed tool-manager bin dirs, and nothing else: no managed browser CLI,
@@ -867,13 +925,14 @@ def user_tool_bin_dirs(home: str) -> list[str]:
     ``MISE_DATA_DIR`` cannot introduce a cwd-relative entry. Each entry is
     ``os.path.normpath``-ed first: the templates join with ``/``, so on Windows
     the raw entry mixes separators with *home*'s ``\\`` and would not match the
-    native spelling of the same directory.
+    native spelling of the same directory. *pinned_home* is passed on to
+    :func:`mise_data_dirs`, for its Windows default.
     """
-    mise_data = mise_data_dir(home)
+    mise_data = mise_data_dirs(home, pinned_home)
     return [
         e
-        for d in _extra_path_templates()
-        if (e := _validated_bin_dir(os.path.normpath(d.format(home=home, mise_data=mise_data))))
+        for d, root in _per_mise_root(_extra_path_templates(), mise_data)
+        if (e := _validated_bin_dir(os.path.normpath(d.format(home=home, mise_data=root))))
     ]
 
 
@@ -947,7 +1006,7 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     Matching uses ``normcase(normpath(...))`` as :func:`_dedup_dirs` does.
     """
     resolved_home = home or os.path.expanduser("~")
-    mise_data = mise_data_dir(resolved_home)
+    mise_data = mise_data_dirs(resolved_home, home)
     own = home is None
     # Absolute-only (_validated_bin_dir): a relative MISE_DATA_DIR would put a
     # relative shims entry on PATH, re-resolved against the CHILD's cwd, so a
@@ -963,7 +1022,7 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     # prepended in this order, so the override's own ``kirocrew`` never shadows it.
     lead = extra + pinned if pinned else []
     extra += pinned
-    extra += user_tool_bin_dirs(resolved_home)
+    extra += user_tool_bin_dirs(resolved_home, home)
     if platform_compat.IS_WINDOWS and (
         toolbox_bin := _windows_toolbox_bin_dir(resolved_home, home)
     ):
@@ -973,7 +1032,7 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
         extra += env_node_pins.data_home_tree_dirs(
             _NODE_TREE_DATA_HOME_DIRS, _validated_bin_dir, _has_node
         )
-    windows_globs = env_node_windows.manager_globs(resolved_home, home)
+    windows_globs = _windows_globs(resolved_home, home)
     extra += _node_all_bin_dirs(
         resolved_home, mise_data, _xdg_config_dir(resolved_home), windows_globs
     )

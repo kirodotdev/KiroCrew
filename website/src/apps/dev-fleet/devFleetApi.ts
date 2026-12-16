@@ -2,12 +2,14 @@
  * Dev Fleet API client — thin fetch wrapper for the routes the page calls.
  *
  * Most routes are served by the SPAWNED backend, reverse-proxied at
- * `/apps/dev-fleet/api/...`. Two are served by the gateway process itself under
+ * `/apps/dev-fleet/api/...`. Five are served by the gateway process itself under
  * `/api/apps/dev-fleet/...`: `pod-token` mints a pod's dashboard token, which the
- * pod refuses to issue to the sandboxed backend, and `create-release-worktree`
+ * pod refuses to issue to the sandboxed backend; `create-release-worktree`
  * checks out the newest stable tag, which must run at a strict tier with
- * credentials bind-masked — only a gateway-driven spawn gets that. `postGateway`
- * targets that namespace.
+ * credentials bind-masked: only a gateway-driven spawn gets that; and `pod-up`,
+ * `pod-restart` and `pod-down` start, restart and stop a pod's unit, which the
+ * sandbox may hide from the backend. `postGateway` targets that namespace, and the
+ * manifest declares each route by its `permissions.api` entry.
  *
  * Make live and Restart are the gateway's own routes, which name no app:
  * `CUTOVER_PATH` (the live-target cutover, owner only) and `RESTART_PATH` (the

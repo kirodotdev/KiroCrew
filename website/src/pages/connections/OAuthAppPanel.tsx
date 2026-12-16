@@ -114,6 +114,10 @@ export const OAuthDraftsContext = createContext<(settingSlug: string, dirty: boo
  *  cancels that slug's in-flight sign-in (`cancel_mint`); its poll then reads
  *  `idle`, which never settles a wait, so the page drops those waits itself. */
 export const OAuthClientWrittenContext = createContext<(slugs: string[]) => void>(() => {})
+/** Set by a host that closes the form once the app is in (a Connect card): told
+ *  while a form shows its saved-but-not-applied notice, so the host keeps the form
+ *  and the notice with it. The Connections page keeps its forms open and sets none. */
+export const OAuthNotAppliedContext = createContext<(settingSlug: string, shown: boolean) => void>(() => {})
 
 /** One form's unsaved input, as `ClientCard` holds it. */
 export interface OAuthDraftValues { clientId: string; secret: string; secretClear: boolean }
@@ -352,6 +356,11 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
     reportDraft(settingSlug, dirty)
     return () => reportDraft(settingSlug, false)
   }, [reportDraft, settingSlug, dirty])
+  const reportNotApplied = useContext(OAuthNotAppliedContext)
+  useEffect(() => {
+    reportNotApplied(settingSlug, notApplied)
+    return () => reportNotApplied(settingSlug, false)
+  }, [reportNotApplied, settingSlug, notApplied])
   const handleSave = () => {
     if (needsSecret) return
     const body: ConnectionOAuthClientSave = {}

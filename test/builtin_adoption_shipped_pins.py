@@ -720,10 +720,10 @@ SHIPPED_PINS = [
     {
         "name": "dev-fleet",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-        "commit": "60089150982e081a578378b2d37eed8395a441cc",
-        "version": "1.1.0",
-        "treeSha256": "a897d650dd2dc0868819aef1602a1e47e3dcd6d01494465a51c25485e106b612",
-        "archiveSha256": "e75d38e8189ff1566bf9a79f89305b95fcbeeded6e269905a1c0181caa4047d5",
+        "commit": "0fccc8349e2d398db36394ae679cb1becb27bcf7",
+        "version": "1.1.5",
+        "treeSha256": "92181942e3242b92e859420d4d6de8e8451169eee8e9aa84729d78180413aad8",
+        "archiveSha256": "0feadb95aa366e7b817559485043c6d5b6ba8cd9430fd72c86a32bd55fb1c4b4",
         "minAppSdkLevel": 79,
         "legacyNav": {"route": "/dev-fleet", "icon": "Server"},
     },
@@ -1156,3 +1156,76 @@ SHIPPED_PINS = [
         },
     },
 ]
+
+# Each row's `disclosure`, as `adoption_pin.py compute` printed it: what the store's
+# trust card shows when a catalog row takes that pin.
+SHIPPED_DISCLOSURES = {
+    "dev-fleet": {
+        "permissions": {
+            "pods": True,
+            "api": [
+                "/apps/dev-fleet/api",
+                "/apps/dev-fleet/api/*",
+                "/api/apps/dev-fleet/pod-token",
+                "/api/apps/dev-fleet/create-release-worktree",
+                "/api/apps/dev-fleet/pod-up",
+                "/api/apps/dev-fleet/pod-restart",
+                "/api/apps/dev-fleet/pod-down",
+                "=/api/apps/dev-fleet/pod-relay",
+                "=/api/gateway/live-target/cutover",
+                "=/api/gateway/live-target",
+                "=/api/gateway/live-target/removal-lease",
+                "=/api/restart",
+                "/api/pods/host-sign-in/*",
+                "=/api/apps",
+            ],
+        },
+        "agentTools": {
+            "tools": [
+                {
+                    "name": "pod_up",
+                    "description": "Boot a Kiro Crew POD -- a complete preview gateway for one git worktree, on its own port with its own data directory -- and get back its base_url, port and checkout. On a host whose sandbox denies this session the systemd user bus, this is the only way to start a pod: a pod is a systemd --user unit, and `kirocrew pod up` in your shell then fails with `Permission denied`. Check with `systemctl --user is-system-running` if you want to know which case you are in; either way this tool works, because the gateway holds the host bus and does the systemd part for you. Use it to test an unfinished change end to end without touching the live gateway. Blocking: it returns once the pod answers its own health check, a few seconds for a worktree that is already built. A worktree with no built dist is REFUSED with the CLI's own remedy in the message -- provisioning (venv + SPA build) is minutes of work and is not reachable from here; run it from the Dev Fleet page or `kirocrew pod provision <wt>`. Create the worktree under `<repo>/.worktrees/<name>`, never under `$KIROCREW_SCRATCH`: a session's scratch is private to it, so Dev Fleet cannot see a worktree there and refuses it. Requires the Dev Fleet app to be enabled. The reply carries no credential: read the pod's API with `pod_api`, and the owner opens a signed-in pod from its Dev Fleet card. Calling pod_up again on a running pod leaves it running. Release the pod with `pod_down` when done -- a pod holds a port and memory until it is stopped. `memory` and `cpu` set the pod's ceilings (default 4G and 200%); on a pod that is already running they are recorded and take effect with `pod_restart` (on Windows, with `pod_down` then `pod_up`).",
+                    "entry": "pod_up@399f04141cbd6151c9bf95d3c0b22042520eaf5019e641c0e28696edce9967e8",
+                },
+                {
+                    "name": "pod_restart",
+                    "description": "Restart a running pod in place and KEEP its data directory: its sessions, config, installed apps and downloaded models survive. Use it to apply a new `memory` / `cpu` ceiling, to pick up a rebuilt worktree, or to revive a pod that crashed. Unlike `pod_down` followed by `pod_up`, nothing is deleted. Works only for a pod that has been started before and not torn down with `pod_down`. Not available on Windows, where it is refused before anything is stopped. Blocking until the pod answers its health check; returns the same handle as `pod_up`, with no credential in it.",
+                    "entry": "pod_restart@cb5cc4398473c43b4644747ff336634b0a3da691654d3005ac597216a6178d6b",
+                },
+                {
+                    "name": "pod_down",
+                    "description": "Stop a pod and reclaim its isolated data directory. Call this when you are finished with a pod you started: until then it holds its port, its memory and its unit. Same reason as `pod_up` for why this is a tool and not a shell command -- the systemd user bus is not reachable from this session. This DELETES that pod's data directory, which is by design (a pod is disposable) but is not undoable: anything you want to keep must be copied out of the pod first. It does not touch the worktree, its branch, or your commits.",
+                    "entry": "pod_down@1b7f88ebe45258f872233359bf3b0dd97ed74e91a4d2674e56351b05edc820f5",
+                },
+                {
+                    "name": "pod_status",
+                    "description": "Whether one worktree's pod is up, on which port, and what its health probe answers. Use it to check a pod you started is still serving before driving it, and to tell 'my request failed' apart from 'the pod is not running'. A `health` of 200/401/403 means this pod is up; 0 means nothing answers on that port; -2 means another process answers on that port, so this pod is not up.",
+                    "entry": "pod_status@bf06a4ff20e802a28369de30b3d52605e65425b23928963ff38c4e832a04a22a",
+                },
+                {
+                    "name": "pod_ls",
+                    "description": "Every pod currently ACTIVE on this host, with its port and health. Takes no arguments. Read this before starting a pod: it is what tells you a pod you need is already up (start nothing), or that someone else's run owns the port yours would derive. The list is deliberately not filtered to one repository -- a filtered list would hide exactly the pod that explains a refusal.",
+                    "entry": "pod_ls@7588dea5aaef1ba30bb4e3ead0aac7b6bec7b51776c703b9c4c38239dbd42a66",
+                },
+                {
+                    "name": "pod_api",
+                    "description": "Send ONE read (GET or HEAD) to a running pod's own API and get back its status and body. The gateway mints the pod token, spends it on this one request over the pod's private socket, and scrubs it from the reply, so you never hold a token. Use it to read a pod you started with pod_up: GET /api/health, GET /api/kas-login, GET /api/kas-bundle (it confirms a bundle switch), or the endpoint under test. `path` is an /api path, with an optional query; a full URL's host is ignored, the request always goes to this pod. A route that mints, returns or manages a credential, and a read only the pod's owner may make (such as GET /api/config/kirocrew), are refused with nothing sent. Nothing but GET and HEAD is sent from here: a write is the owner's own `kirocrew pod api <worktree> PATCH ... --allow-write` in their terminal. The pod must be running from this worktree's checkout. Every call is recorded in the Security Event Log. The reply body is cut at 50,000 characters. Requires the Dev Fleet app to be enabled and its pod access approved.",
+                    "entry": "pod_api@8be0088ad8191a20a5fe5cd2a2d4ba2a2ec458089872b95af80deee938121e6e",
+                },
+                {
+                    "name": "pod_provision_start",
+                    "description": "Start provisioning a worktree so pod_up can boot it: build its .venv and its SPA dist, the same run as the Dev Fleet page's Provision button. Returns at once with a run_id; the build itself takes minutes, so follow it with pod_provision_status and call pod_up once it reports done. A run already in flight for this worktree is refused and its run_id named. The build runs the worktree's own pip and npm steps inside a strict sandbox. Requires the Dev Fleet app to be enabled.",
+                    "entry": "pod_provision_start@4adb0ebde561cecaa26b044620d9fcdf1bfd189e2485bf08d8eeeaee64ce8d8e",
+                },
+                {
+                    "name": "pod_provision_status",
+                    "description": "Whether a provision run started with pod_provision_start is still running, how it ended (exit code 0 is success), and its last 40 lines of output. Only a run this gateway started for that worktree answers.",
+                    "entry": "pod_provision_status@d86f8b56b6a827921e4b3423b13ea22dab983eadcced87ea5c30634c65f43b5a",
+                },
+            ]
+        },
+    },
+}
+for _row in SHIPPED_PINS:
+    if _row["name"] in SHIPPED_DISCLOSURES:
+        _row["disclosure"] = SHIPPED_DISCLOSURES[_row["name"]]

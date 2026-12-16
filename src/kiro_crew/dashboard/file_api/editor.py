@@ -756,7 +756,7 @@ async def api_file_diff(request: web.Request) -> web.Response:
                     new_file=result.get("status") == "untracked",
                     redact_fn=redact_fn,
                 )
-            except (OSError, subprocess.SubprocessError):
+            except (OSError, subprocess.SubprocessError, _PathProbeBusy):
                 # Fail closed: no patch at all beats a raw one.
                 result["status"] = "error"
         return result

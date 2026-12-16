@@ -906,8 +906,9 @@ def _write_refusal(
     is already on the item and the conductor is woken for it twice. *subject* names
     what may have landed and *check* says which read shows it, as ``learn_add`` and
     the cron tools answer the same failure. *tries* is how many posts went out under
-    the write's one request id (``mcp_work_once``). A refused connection never sets
-    the flag, because nothing was sent.
+    the write's one request id (``mcp_work_once``), which also sets the flag for a
+    route that raised instead of answering. A refused connection never sets the flag,
+    because nothing was sent.
     """
     if not resp.get("transport_error"):
         return _refusal(what, resp)

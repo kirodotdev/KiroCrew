@@ -119,8 +119,16 @@ MAX_SEL_SCAN_BYTES: Final[int] = 8 * 1024 * 1024
 #: refusal appears either as a ``tool_denial`` row or as a ``tool_invocation`` /
 #: ``api_access`` row whose outcome is denied or rejected. Reading the real
 #: vocabulary rather than the spec's wording is the approved reading; the spec is
-#: being corrected to match.
+#: being corrected to match. The batch write guard's own row is read too, under its
+#: own outcome (:func:`_read_refusals`).
 REFUSAL_OUTCOMES: Final[frozenset[str]] = frozenset({"denied", "rejected"})
+
+#: The batch write guard's own audit row: its ``source``, ``outcome`` and metadata
+#: ``mechanism``. Literals, as the dashboard binds no ``kiro_crew.acp`` name; they
+#: are pinned against the guard's constants in ``test_mcp_debug.py``.
+GUARD_SOURCE: Final[str] = "batch_guard"
+GUARD_OUTCOME: Final[str] = "rejected_batch_guard"
+GUARD_MECHANISM: Final[str] = "batch_write_guard"
 
 #: Event types whose rows can carry a refusal at all. ``tool_approval`` is excluded
 #: on purpose: an approval row with a refusal outcome would be a contradiction, and
@@ -930,6 +938,10 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
 
     ``keys`` of ``None`` means no session narrowing, which only the owner arm
     reaches; otherwise a row is kept when its ``caller_identity`` is in the set.
+
+    A batch-guard refusal is read from the guard's own row (:data:`GUARD_SOURCE`),
+    which names the session and the reason; a consumer's row for the same request is
+    skipped, so it is listed once.
     """
     from datetime import datetime
 
@@ -962,7 +974,13 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                 continue
             if str(row.get("event_type") or "") not in REFUSAL_EVENT_TYPES:
                 continue
-            if str(row.get("outcome") or "") not in REFUSAL_OUTCOMES:
+            outcome = str(row.get("outcome") or "")
+            if outcome == GUARD_OUTCOME:
+                # A batch-guard refusal is listed once, from the guard's own row,
+                # which names its reason; the consumer's row for it names none.
+                if row.get("source") != GUARD_SOURCE:
+                    continue
+            elif outcome not in REFUSAL_OUTCOMES:
                 continue
             identity = str(row.get("caller_identity") or "")
             if keys is not None and identity not in keys:
@@ -974,18 +992,23 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                         continue
                 except ValueError:
                     continue
-            kind = _classify_refusal(row)
+            raw_metadata = row.get("metadata")
+            metadata: dict[str, Any] = raw_metadata if isinstance(raw_metadata, dict) else {}
+            guarded = metadata.get("mechanism") == GUARD_MECHANISM
+            kind = "batch_guard" if guarded else _classify_refusal(row)
+            # A guard row keeps its reason in its metadata.
+            reason = str(row.get("error") or metadata.get("reason") or "")
             entry: dict[str, Any] = {
                 "ts": stamp,
                 "session": identity,
                 "tool": str(row.get("operation") or ""),
                 "class": kind,
-                "outcome": str(row.get("outcome") or ""),
+                "outcome": outcome,
                 # Already redacted on write by SEL; redacted AGAIN on read because
                 # the two passes protect against different things -- the write pass
                 # against what was stored, this one against a pattern the current
                 # build recognizes and the build that wrote the row did not.
-                "reason": _redact_text(str(row.get("error") or ""))[:800],
+                "reason": _redact_text(reason)[:800],
             }
             if kind == "denied_rule":
                 diagnostic = _refusal_diagnostic_id(row)
@@ -996,6 +1019,13 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                 entry["action"] = (
                     "NOT a match: the path was never judged. Retry the identical "
                     "call after ~30s; do not re-spell it."
+                )
+            if kind == "batch_guard":
+                entry["retryable"] = True
+                entry["action"] = (
+                    "NOT a policy refusal: the batch write guard declined the call for "
+                    "the parallel batch it was sent in. Send it again on its own once "
+                    "that batch's other calls have returned."
                 )
             rows.append(entry)
     classes: dict[str, int] = {}

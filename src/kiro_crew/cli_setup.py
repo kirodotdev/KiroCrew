@@ -1869,8 +1869,8 @@ def _maybe_setup_custom_domain() -> None:
         if "mesh.claw" in Path("/etc/hosts").read_text(encoding="utf-8"):
             print("  ⚠  Legacy mesh.claw entry found in /etc/hosts.")
             print(
-                "  To remove it: sudo grep -v 'mesh\\.claw' /etc/hosts > /tmp/hosts.clean"
-                " && sudo mv /tmp/hosts.clean /etc/hosts\n"
+                "  To remove it: sudo sed -i.bak '/mesh\\.claw/d' /etc/hosts\n"
+                "  (the original is kept as /etc/hosts.bak)\n"
             )
     except Exception:
         # An unreadable /etc/hosts only skips this hint.

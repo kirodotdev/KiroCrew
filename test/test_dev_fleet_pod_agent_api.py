@@ -11,16 +11,21 @@ detour safe and the answer usable:
 * every route is admitted for the internal secret and nothing else,
 * an app the operator never enabled is not callable,
 * a refusal reaches the model as an ``Error:`` string rather than a fake handle,
-* the pod token survives the trip verbatim, because a redacted token is useless.
+* no answer carries a pod credential: a start names the pod's address, and the
+  owner opens a signed-in pod from its Dev Fleet card.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
 from aiohttp import web
+from dev_fleet_host_fixtures import gateway_ctx_fixture  # noqa: F401 - fixture
 from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 
 from kiro_crew.apps.builtins.dev_fleet import agent_pod_api, agent_tools
@@ -38,8 +43,6 @@ _ALL_POD_TOOLS = (
 
 def _declared() -> dict[str, dict[str, Any]]:
     """The pod tools as the shipped ``app.json`` declares them, by name."""
-    from pathlib import Path
-
     root = Path(agent_pod_api.__file__).parent
     manifest = AppManifest.from_json_file(root / "app.json")
     assert manifest.agentTools.validate(manifest.name) == []
@@ -69,20 +72,22 @@ def test_register_routes_mounts_exactly_the_agent_surface() -> None:
     assert mounted == _EXPECTED_ROUTES
 
 
-def test_package_reexports_register_routes() -> None:
-    """Gateway startup looks for ``register_routes`` on the PACKAGE, not a submodule.
+def test_hook_routes_carry_every_pod_route() -> None:
+    """The gateway mounts this app's in-gateway routes through ``backend.hooks.routes``.
 
-    The package hook composes this module's agent-facing pod routes with the
-    gateway-side cutover routes (``gateway_routes.py``), so what is pinned is that a
-    call through the package mounts every pod route — identity with this module's
-    function alone would leave the other family unmounted.
+    ``gateway_hooks.register_routes`` composes this module's agent-facing pod routes
+    with the gateway-side cutover routes (``gateway_routes.py``), so what is pinned is
+    that the hook hands the registry every pod route, under the app's namespace, and
+    that the package carries no route hook of its own beside it.
     """
     import kiro_crew.apps.builtins.dev_fleet as pkg
+    from kiro_crew.apps.builtins.dev_fleet import gateway_hooks
 
-    app = web.Application()
-    pkg.register_routes(app)
-    mounted = {(r.method, r.resource.canonical) for r in app.router.routes() if r.method != "HEAD"}
+    mounted = {
+        (r.method, "/api/apps/dev-fleet" + r.path) for r in gateway_hooks.register_routes(None)
+    }
     assert _EXPECTED_ROUTES <= mounted, sorted(_EXPECTED_ROUTES - mounted)
+    assert not hasattr(pkg, "register_routes")
 
 
 def test_every_route_is_named_in_the_strict_internal_table() -> None:
@@ -190,7 +195,7 @@ async def test_non_git_source_install_discovers_checkout_before_pod_op(
 def granted(monkeypatch: pytest.MonkeyPatch) -> None:
     """The default posture for the tests below: the Dev Fleet app is enabled."""
     monkeypatch.setattr(
-        "kiro_crew.apps.builtins.dev_fleet.agent_pod_api.host_exec_granted", lambda _n: True
+        "kiro_crew.apps.builtins.dev_fleet.agent_pod_api.host_exec_granted", lambda: True
     )
 
 
@@ -236,7 +241,7 @@ async def test_cookie_only_caller_is_refused(granted: None) -> None:
 async def test_disabled_app_is_not_callable(monkeypatch: pytest.MonkeyPatch) -> None:
     """Routes are registered at startup, before any app is known to be enabled."""
     monkeypatch.setattr(
-        "kiro_crew.apps.builtins.dev_fleet.agent_pod_api.host_exec_granted", lambda _n: False
+        "kiro_crew.apps.builtins.dev_fleet.agent_pod_api.host_exec_granted", lambda: False
     )
     resp = await agent_pod_api.handle_pod_list(_Req())  # type: ignore[arg-type]
     assert resp.status == 403
@@ -290,8 +295,6 @@ async def test_pod_up_returns_the_handle(monkeypatch: pytest.MonkeyPatch, grante
             "status": "up",
             "port": 7913,
             "base_url": "http://127.0.0.1:7913",
-            "token": "tok-abc",
-            "ttl": "2h",
         }
 
     monkeypatch.setattr(
@@ -302,7 +305,8 @@ async def test_pod_up_returns_the_handle(monkeypatch: pytest.MonkeyPatch, grante
     )
     assert resp.status == 200
     assert seen == {"name": "kc-wt-1"}
-    assert _payload(resp)["token"] == "tok-abc"
+    assert _payload(resp)["base_url"] == "http://127.0.0.1:7913"
+    assert "token" not in _payload(resp)
 
 
 @pytest.mark.asyncio
@@ -324,7 +328,7 @@ async def test_every_verb_answers_an_unusable_checkout(
     It is reached through the subprocess cwd and through the discovery chain inside
     ``_pod_checkout_guard``, so this asserts on every verb rather than on raise sites.
     """
-    monkeypatch.setattr(agent_pod_api.platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(agent_pod_api, "IS_WINDOWS", False)
     from kiro_crew.apps.builtins.dev_fleet import repository
 
     async def _aboom(*_a: Any, **_k: Any) -> Any:
@@ -451,22 +455,32 @@ def test_pod_tools_are_declared_with_a_verb_each() -> None:
         assert decl.max_result_chars == 60_000, name
 
 
+def test_the_declaration_validates_on_a_host_that_reads_it() -> None:
+    """The raw block, as a host reads it: valid, in the ``pod`` namespace, in order."""
+    from kiro_crew.apps.manifest import AgentToolsConfig
+
+    raw = json.loads((Path(agent_pod_api.__file__).parent / "app.json").read_text(encoding="utf-8"))
+    block = AgentToolsConfig.from_value(raw["agentTools"])
+    assert block.validate("dev-fleet") == []
+    assert block.namespace == "pod"
+    assert [t.name for t in block.tools] == list(_ALL_POD_TOOLS)
+
+
 def test_lifecycle_declarations_stay_compatible_with_adopted_hosts() -> None:
     """Adopted hosts keep a tool only when it equals the wheel copy.
 
     These declarations change only together with an app-repository release.
     """
     import hashlib
-    from pathlib import Path
 
     manifest = json.loads(
         (Path(agent_pod_api.__file__).parent / "app.json").read_text(encoding="utf-8")
     )
     entries = {entry["name"]: entry for entry in manifest["agentTools"]["tools"]}
     expected = {
-        "pod_up": "6930695aa1f9656c3d527cddfe97802545b577e1a6c3c638fe2cb19eedc71d51",
-        "pod_restart": "66715205213235cdf7fefade751ea7068456db4e325edc0e25c97fd9c8567cca",
-        "pod_down": "84543d0dbecbd1e5049fc96a01e30e1a2e5ba07f6e8559cb8ab70eb48a16b19f",
+        "pod_up": "80e44414778acb4981d9cb355c631852ffff1e3600fb44b0a9a0516a841234bb",
+        "pod_restart": "58cb6144efdafa10baf4efe1b190e86f4495dfdc30684cd64a0390d867c69b3f",
+        "pod_down": "2a85fff528733a54f9941a62adedf28957948aaefdb135f47e35ac8660e53b1b",
         "pod_status": "67a8547b106ff56e42f46112cd72e43041519085db18fdbeaa930700b4a68872",
         "pod_ls": "f33c729f38257745e1ddd450e28f3ca0133baeeafc7f198f5cd8e3054c34b552",
     }
@@ -499,7 +513,7 @@ def test_pod_tools_keep_the_core_validation_bounds() -> None:
 
 
 def test_pod_tools_wait_as_long_as_the_core_tools_did() -> None:
-    """A pod boot is bounded at 180s and a pod down at 90s in the gateway; the caller waits past both.
+    """A pod boot is bounded at 180s and a pod down at 150s in the gateway; the caller waits past both.
 
     A read spawns a python subprocess in the gateway, so 10s cannot cover it either.
     """
@@ -507,7 +521,7 @@ def test_pod_tools_wait_as_long_as_the_core_tools_did() -> None:
     assert waits == {
         "pod_up": 210,
         "pod_restart": 210,
-        "pod_down": 120,
+        "pod_down": 180,
         "pod_status": 45,
         "pod_ls": 45,
         "pod_api": 60,
@@ -517,8 +531,8 @@ def test_pod_tools_wait_as_long_as_the_core_tools_did() -> None:
 
 
 @pytest.mark.asyncio
-async def test_pod_up_tool_returns_the_token_verbatim(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The token IS the deliverable -- a redacted one is a handle that cannot be used."""
+async def test_pod_up_reply_carries_no_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reply names the pod's address and how to read it, and no credential."""
     calls: list[tuple[Any, ...]] = []
     _verb(
         monkeypatch,
@@ -529,24 +543,29 @@ async def test_pod_up_tool_returns_the_token_verbatim(monkeypatch: pytest.Monkey
             "status": "up",
             "port": 7913,
             "base_url": "http://127.0.0.1:7913",
-            "token": "tok-abc123",
-            "ttl": "2h",
         },
         calls=calls,
     )
-    out = _text(await agent_tools.pod_up({"worktree": "kc-wt-1"}))
-    assert "tok-abc123" in out
-    assert "http://127.0.0.1:7913" in out
-    assert "open: http://127.0.0.1:7913/?token=<token>  (the token above)" in out.splitlines()
-    assert out.count("tok-abc123") == 1, "the open link must not carry the token"
+    answer = await agent_tools.pod_up({"worktree": "kc-wt-1"})
+    assert set(answer) == {"text"}
+    out = answer["text"]
+    assert "base_url: http://127.0.0.1:7913" in out.splitlines()
+    assert "token" not in out
+    assert "pod_api" in out
     assert calls == [({"worktree": "kc-wt-1"},)]
 
 
-def _mint_link_token() -> str:
-    """A link token minted the way a pod mints one: a 2h session."""
-    from kiro_crew.dashboard.token_auth import generate_token
-
-    return generate_token("local-app", ttl_seconds=7200, register_nonce=False)
+@pytest.mark.asyncio
+async def test_pod_restart_reply_carries_no_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    _verb(
+        monkeypatch,
+        "pod_restart_response",
+        {"ok": True, "port": 7913, "base_url": "http://127.0.0.1:7913", "home_kept": True},
+    )
+    answer = await agent_tools.pod_restart({"worktree": "kc-wt-1"})
+    assert set(answer) == {"text"}
+    assert "restarted with its data kept" in answer["text"]
+    assert "token" not in answer["text"]
 
 
 def _text(answer: dict[str, Any]) -> str:
@@ -555,32 +574,23 @@ def _text(answer: dict[str, Any]) -> str:
     return answer["credential"].join(text) if "credential" in answer else text
 
 
-def _token_line(out: str) -> str:
-    return next(line for line in out.splitlines() if line.startswith("token:"))
-
-
 @pytest.mark.asyncio
-async def test_a_pod_start_names_its_token_as_the_answers_credential(
+async def test_a_pod_start_answer_names_no_credential(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The token is cut out of the text, so the core redacts every other character."""
+    """A token on the route's answer is not handed on: the answer is its text alone."""
     token = "tok-" + "a" * 40
     _verb(monkeypatch, "pod_up_response", {"ok": True, "port": 7913, "token": token})
     answer = await agent_tools.pod_up({"worktree": "kc-wt-1"})
-    assert answer["credential"] == token
-    assert len(answer["text"]) == 2
-    assert not any(token in piece for piece in answer["text"])
+    assert "credential" not in answer
+    assert isinstance(answer["text"], str)
+    assert token not in answer["text"]
 
 
 def test_the_core_relays_a_pod_up_reply_byte_for_byte() -> None:
-    """Through the core's real redaction, the agent reads what the core tool returned.
-
-    A real link token is what the redactor would otherwise rewrite (``token=...`` and
-    the token itself), so the reply is built around a minted one.
-    """
+    """Through the core's real redaction, the agent reads what the core tool returned."""
     from kiro_crew.mcp_tools import app_tools
 
-    token = _mint_link_token()
     resp = {
         "ok": True,
         "port": 7913,
@@ -588,9 +598,6 @@ def test_the_core_relays_a_pod_up_reply_byte_for_byte() -> None:
         "checkout": "/home/u/clone-a/kc-wt-1",
         "memory": "4G",
         "cpu": "200%",
-        "token": token,
-        "link_ttl_secs": 300,
-        "session_ttl_secs": 7200,
     }
     answer = agent_tools._pod_start_reply({"worktree": "kc-wt-1"}, resp, "up")
     assert app_tools._text_answer("pod_up", answer) == (
@@ -598,10 +605,8 @@ def test_the_core_relays_a_pod_up_reply_byte_for_byte() -> None:
         "base_url: http://127.0.0.1:7913\n"
         "checkout: /home/u/clone-a/kc-wt-1\n"
         "limits: memory=4G cpu=200%\n"
-        f"token: {token}  (use within 5 min; the session it opens lasts 2h)\n"
-        "open: http://127.0.0.1:7913/?token=<token>  (the token above)\n"
-        "Past its window the pod refuses the token as expired; call pod_up "
-        "again (the pod keeps running) for a fresh one.\n"
+        "Read its API with pod_api (GET and HEAD). The owner opens a signed-in pod from "
+        "its Dev Fleet card.\n"
         "Stop it with pod_down when you are done: kc-wt-1"
     )
 
@@ -621,103 +626,27 @@ def test_the_core_relays_every_other_pod_reply_unchanged(text: str) -> None:
     assert app_tools._text_answer("pod_ls", {"text": text}) == text
 
 
-@pytest.mark.asyncio
-async def test_pod_up_tool_names_both_token_limits(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The link window and the session lifetime are both named, from the route's numbers.
-
-    Naming only the session lifetime tells the agent its token lasts hours when
-    the pod refuses it as expired minutes later.
-    """
-    _verb(
-        monkeypatch,
-        "pod_up_response",
-        {
-            "ok": True,
-            "port": 7913,
-            "base_url": "http://127.0.0.1:7913",
-            "token": "tok-abc123",
-            "ttl": "2h",
-            "link_ttl_secs": 300,
-            "session_ttl_secs": 7200,
-        },
-    )
-    out = _text(await agent_tools.pod_up({"worktree": "kc-wt-1"}))
-    line = _token_line(out)
-    assert "tok-abc123" in line
-    assert "use within 5 min" in line
-    assert "the session it opens lasts 2h" in line
-    assert "ttl 2h" not in out
-    assert "call pod_up again" in out
+def test_pod_up_description_names_no_token() -> None:
+    """The description is what an agent plans from: it reads the pod through pod_api."""
+    for name in ("pod_up", "pod_restart"):
+        assert "token" not in _declared()[name]["description"].lower(), name
+    assert "pod_api" in _declared()["pod_up"]["description"]
 
 
 @pytest.mark.asyncio
-async def test_pod_up_tool_reads_the_numbers_it_is_given(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The windows come from the route response, not from constants in the tool."""
-    _verb(
-        monkeypatch,
-        "pod_up_response",
-        {
-            "ok": True,
-            "port": 7913,
-            "token": "tok-abc123",
-            "link_ttl_secs": 120,
-            "session_ttl_secs": 1800,
-        },
-    )
-    line = _token_line(_text(await agent_tools.pod_up({"worktree": "kc-wt-1"})))
-    assert "use within 2 min" in line
-    assert "lasts 30 min" in line
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "extra",
-    [
-        {},
-        {"ttl": "2h"},
-        {"link_ttl_secs": 0, "session_ttl_secs": 7200},
-        {"link_ttl_secs": True, "session_ttl_secs": 7200},
-        {"link_ttl_secs": "300", "session_ttl_secs": 7200},
-    ],
-)
-async def test_pod_up_tool_names_no_duration_it_was_not_given(
-    monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]
-) -> None:
-    """Without usable windows the line names no duration; a guessed one is the defect."""
-    _verb(
-        monkeypatch, "pod_up_response", {"ok": True, "port": 7913, "token": "tok-abc123", **extra}
-    )
-    line = _token_line(_text(await agent_tools.pod_up({"worktree": "kc-wt-1"})))
-    assert "tok-abc123" in line
-    assert "2h" not in line
-    assert "straight away" in line
-
-
-def test_pod_up_description_names_the_link_window() -> None:
-    """The description is what an agent plans from, so it states both limits."""
-    desc = _declared()["pod_up"]["description"]
-    assert "2h credential" not in desc
-    assert "5 minutes" in desc
-    assert "session" in desc and "2h" in desc
-    assert "fresh token" in desc
-
-
-@pytest.mark.asyncio
-async def test_pod_up_route_reports_the_windows_of_the_minted_token(
+async def test_pod_up_route_drops_a_token_the_cli_printed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The route reads both windows from the token's own claims.
-
-    A real link token is minted the way the pod mints one (a 2h session), so the
-    numbers pinned here are the ones a pod hands out, not ones this test chose.
-    """
+    """The boot is told --no-token, and a token key the CLI still printed is not handed on."""
     from unittest.mock import AsyncMock
 
     from kiro_crew.apps.builtins.dev_fleet import repository, runtime, worktree_ops
-    from kiro_crew.dashboard.token_auth import LINK_WINDOW_SECS
 
-    token = _mint_link_token()
-    handle = {"name": "kc-wt-1", "status": "up", "port": 7913, "token": token, "ttl": "2h"}
+    handle = {"name": "kc-wt-1", "status": "up", "port": 7913, "token": "tok-cli", "ttl": "2h"}
+    handle["checkout"] = os.path.realpath("/w")
+    monkeypatch.setattr(
+        repository, "_find_worktree", AsyncMock(return_value=({"path": "/w"}, None))
+    )
     monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
     monkeypatch.setattr(worktree_ops, "_pod_env", lambda: {})
     monkeypatch.setattr(runtime, "_warm_build_path", AsyncMock(return_value=None))
@@ -725,51 +654,61 @@ async def test_pod_up_route_reports_the_windows_of_the_minted_token(
     monkeypatch.setattr(runtime, "_find_cli", lambda: ["kirocrew"])
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", False)
     monkeypatch.setattr(repository, "_repo", lambda: "/nonexistent-repo")
-    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=(0, json.dumps(handle), "")))
+    run = AsyncMock(return_value=(0, json.dumps(handle), ""))
+    monkeypatch.setattr(runtime, "_run_cmd", run)
     result = await worktree_ops._pod_up_locked("kc-wt-1")
     assert result["ok"] is True
-    assert result["token"] == token
-    assert result["link_ttl_secs"] == LINK_WINDOW_SECS == 300
-    assert result["session_ttl_secs"] == 7200
+    assert "token" not in result
+    assert run.await_args.args[0][-1] == "--no-token"
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "token",
-    [
-        "",
-        "not-a-token",
-        "!!!.sig",
-        "bnVsbA.sig",  # JSON null
-        "WzEsMiwzXQ.sig",  # a JSON list
-        "eyJpYXQiOjEwMCwiZXhwIjoxMDB9.sig",  # no session_exp, zero link window
-        "eyJpYXQiOjEwMCwiZXhwIjp0cnVlLCJzZXNzaW9uX2V4cCI6MjAwfQ.sig",  # bool exp
-    ],
+    ("in_backend", "cfg"),
+    [(False, object()), (True, object()), (False, None)],
+    ids=["gateway", "backend", "no-pod-config"],
 )
-def test_token_windows_reports_nothing_for_a_malformed_token(token: str) -> None:
-    """A token the route cannot read yields no window rather than a wrong one."""
-    from kiro_crew.apps.builtins.dev_fleet import worktree_ops
-
-    assert worktree_ops._token_windows(token) == {}
-
-
-@pytest.mark.asyncio
-async def test_pod_up_tool_says_so_when_the_cli_withheld_the_token(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_pod_up_always_boots_with_no_token(
+    monkeypatch: pytest.MonkeyPatch, in_backend: bool, cfg: object
 ) -> None:
-    """An empty token is a deliberate refusal to certify the port, not an oversight."""
-    _verb(
-        monkeypatch, "pod_up_response", {"ok": True, "name": "kc-wt-1", "port": 7913, "token": ""}
+    """Wherever the start runs, and with or without a pod config, the boot mints nothing."""
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.apps.builtins.dev_fleet import (
+        live,
+        pointer_broker,
+        repository,
+        runtime,
+        worktree_ops,
     )
-    out = _text(await agent_tools.pod_up({"worktree": "kc-wt-1"}))
-    assert "withheld" in out
-    assert not out.startswith("Error:")
+
+    checkout = os.path.realpath("/w")
+    handle = {"name": "kc-wt-1", "status": "up", "port": 7913, "checkout": checkout}
+    # The backend holds a pointer provider and the gateway none; the start reads neither.
+    provider = pointer_broker.unconfigured_provider("not read here") if in_backend else None
+    monkeypatch.setattr(live, "_POINTER_PROVIDER", provider)
+    monkeypatch.setattr(runtime, "_load_cfg", lambda: cfg)
+    monkeypatch.setattr(
+        repository, "_find_worktree", AsyncMock(return_value=({"path": "/w"}, None))
+    )
+    monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
+    monkeypatch.setattr(worktree_ops, "_pod_env", lambda: {})
+    monkeypatch.setattr(runtime, "_warm_build_path", AsyncMock(return_value=None))
+    monkeypatch.setattr(runtime, "_find_cli", lambda: ["kirocrew"])
+    monkeypatch.setattr(runtime, "_POD_AVAILABLE", False)
+    monkeypatch.setattr(repository, "_repo", lambda: "/nonexistent-repo")
+    run = AsyncMock(return_value=(0, json.dumps(handle), ""))
+    monkeypatch.setattr(runtime, "_run_cmd", run)
+    result = await worktree_ops._pod_up_locked("kc-wt-1")
+    assert result == {**handle, "ok": True}
+    assert run.await_args.args[0][-3:] == ["--checkout", checkout, "--no-token"]
 
 
 @pytest.mark.asyncio
-async def test_pod_up_tool_prints_the_checkout_a_handle_copies(
+async def test_pod_up_tool_prints_the_checkout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The pod-e2e handle is built from this reply, so the clone it serves must be on it."""
+    """The reply names the clone the pod serves."""
     _verb(
         monkeypatch,
         "pod_up_response",
@@ -777,7 +716,6 @@ async def test_pod_up_tool_prints_the_checkout_a_handle_copies(
             "ok": True,
             "port": 7913,
             "base_url": "http://127.0.0.1:7913",
-            "token": "tok-abc123",
             "checkout": "/home/u/clone-a/kc-wt-1",
         },
     )
@@ -898,7 +836,7 @@ async def test_the_tool_route_refuses_without_the_grant_in_the_tools_own_words(
 ) -> None:
     """The refusal reads exactly as the core tool rendered the route's 403."""
     monkeypatch.setattr(
-        "kiro_crew.apps.builtins.dev_fleet.agent_pod_api.host_exec_granted", lambda _n: False
+        "kiro_crew.apps.builtins.dev_fleet.agent_pod_api.host_exec_granted", lambda: False
     )
     monkeypatch.setattr(agent_pod_api, "pod_up_response", lambda _b: pytest.fail("no pod work"))
     resp = await agent_tools.handle_agent_tool(
@@ -935,13 +873,14 @@ async def test_the_tool_route_refuses_a_bad_worktree_as_a_400(
     assert _payload(resp)["code"] == "invalid_worktree"
 
 
-def test_the_route_hook_registers_exactly_the_declared_route() -> None:
-    from pathlib import Path
+def test_the_route_hook_serves_the_declared_route() -> None:
+    from kiro_crew.apps.builtins.dev_fleet import gateway_hooks
 
     manifest = json.loads((Path(agent_pod_api.__file__).parent / "app.json").read_text())
-    assert manifest["backend"]["hooks"] == {"routes": "agent_tools:register_routes"}
-    (route,) = agent_tools.register_routes(None)
-    assert (route.method, route.path) == ("POST", "/" + manifest["agentTools"]["route"])
+    assert manifest["backend"]["hooks"]["routes"] == "gateway_hooks:register_routes"
+    routes = {(r.method, r.path): r for r in gateway_hooks.register_routes(None)}
+    route = routes[("POST", "/" + manifest["agentTools"]["route"])]
+    assert route.handler.__wrapped__ is agent_tools.handle_agent_tool
 
 
 # Ceilings and the home-keeping restart
@@ -983,12 +922,12 @@ async def test_a_malformed_ceiling_is_a_400_before_any_pod_work(
 async def test_pod_restart_route_returns_the_handle(
     monkeypatch: pytest.MonkeyPatch, granted: None
 ) -> None:
-    monkeypatch.setattr(agent_pod_api.platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(agent_pod_api, "IS_WINDOWS", False)
     seen: dict[str, Any] = {}
 
     async def _fake_restart(name: str, **limits: str) -> dict[str, Any]:
         seen.update(name=name, **limits)
-        return {"ok": True, "port": 7913, "home_kept": True, "token": "tok-r"}
+        return {"ok": True, "port": 7913, "home_kept": True}
 
     monkeypatch.setattr(
         agent_pod_api,
@@ -1001,13 +940,14 @@ async def test_pod_restart_route_returns_the_handle(
     assert resp.status == 200
     assert seen == {"name": "w", "cpu": "400%"}
     assert _payload(resp)["home_kept"] is True
+    assert "token" not in _payload(resp)
 
 
 @pytest.mark.asyncio
 async def test_pod_restart_route_reports_a_refusal_as_409(
     monkeypatch: pytest.MonkeyPatch, granted: None
 ) -> None:
-    monkeypatch.setattr(agent_pod_api.platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(agent_pod_api, "IS_WINDOWS", False)
 
     async def _refuse(name: str, **_l: str) -> dict[str, Any]:
         return {"ok": False, "error": "nothing to restart"}
@@ -1049,7 +989,7 @@ async def test_pod_restart_route_refuses_on_windows_before_any_pod_work(
     monkeypatch: pytest.MonkeyPatch, granted: None
 ) -> None:
     """The only Windows restart deletes the home, which this tool promises to keep."""
-    monkeypatch.setattr(agent_pod_api.platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(agent_pod_api, "IS_WINDOWS", True)
     monkeypatch.setattr(agent_pod_api, "_ops", lambda: pytest.fail("no pod work on Windows"))
     resp = await agent_pod_api.handle_pod_restart(
         _Req(body={"worktree": "w", "memory": "256M"})  # type: ignore[arg-type]
@@ -1093,19 +1033,50 @@ def test_adoption_no_longer_refuses_dev_fleet_on_a_core_tool_table() -> None:
     assert "dev-fleet" not in core_named_apps()
 
 
+#: What the agent is told and the code that answers it. The owner's own surfaces (the
+#: Open route, ``pod-e2e.sh`` and ``pod-playwright.py``) keep their sign-in link.
+_AGENT_SURFACES = ("skills/pod-e2e/SKILL.md", "agent_tools.py", "agent_pod_api.py")
+
+
+def test_no_agent_surface_offers_a_write_or_a_sign_in_link() -> None:
+    """The agent reads a pod with GET and HEAD, and is handed no sign-in link."""
+    root = Path(agent_pod_api.__file__).parent
+    manifest = json.loads((root / "app.json").read_text(encoding="utf-8"))
+    texts = [json.dumps(manifest["agentTools"])]
+    texts += [(root / rel).read_text(encoding="utf-8") for rel in _AGENT_SURFACES]
+    for text in texts:
+        assert "allow_write" not in text
+        assert "?token=" not in text
+    schema = _declared()["pod_api"]["inputSchema"]
+    assert list(schema["properties"]) == ["worktree", "method", "path"]
+    assert schema["properties"]["method"]["enum"] == ["GET", "HEAD"]
+
+
+def test_pod_e2e_skill_offers_no_write() -> None:
+    """Every ``pod_api`` call the skill shows is a read; a write is the owner's own CLI."""
+    root = Path(agent_pod_api.__file__).parent / "skills" / "pod-e2e"
+    skill = (root / "SKILL.md").read_text(encoding="utf-8")
+    calls = re.findall(r"pod_api\s*\{[^}]*\}", skill)
+    assert calls, "the skill shows no pod_api call; the scan is broken"
+    for call in calls:
+        assert re.search(r'"method":\s*"(GET|HEAD)"', call), call
+    assert "--allow-write" in skill
+    for text in (skill, (root / "scripts" / "pod-e2e.sh").read_text(encoding="utf-8")):
+        assert "--handle-json" not in text
+
+
 @pytest.mark.asyncio
 async def test_a_pod_tool_call_is_served_by_the_gateway_route_not_the_backend(
-    monkeypatch: pytest.MonkeyPatch, granted: None
+    monkeypatch: pytest.MonkeyPatch, granted: None, gateway_ctx: Any
 ) -> None:
     """Dev Fleet has a sandboxed backend, so the call must reach its GATEWAY route.
 
     The real route hook is loaded from the shipped tree into a real route registry, and
     the real ``/api/app-tools/call`` handler dispatches the call: the backend proxy must
-    not be reached, and the answer is the tool's text.
+    not be reached, and the answer is the tool's text. The registry hands the hook and
+    the route the context the gateway built for this app, which the hook binds before
+    the route's gates read it.
     """
-    import types
-    from pathlib import Path
-
     from aiohttp.test_utils import make_mocked_request
 
     from kiro_crew.apps import app_agent_tools, hooks_integration
@@ -1120,10 +1091,12 @@ async def test_a_pod_tool_call_is_served_by_the_gateway_route_not_the_backend(
         "dev-fleet",
         root,
         manifest["backend"]["hooks"]["routes"],
-        types.SimpleNamespace(health=None),  # type: ignore[arg-type]
+        gateway_ctx,
     )
     try:
-        assert registered == ["POST /api/apps/dev-fleet/agent-tools"]
+        assert "POST /api/apps/dev-fleet/agent-tools" in registered
+        assert {f"{m} {p}" for m, p in _EXPECTED_ROUTES} <= set(registered)
+        assert registry.serves("dev-fleet", "POST", "agent-tools")
         decl = _declared()["pod_ls"]["_decl"]
         tool = app_agent_tools.DeclaredTool(app="dev-fleet", route="agent-tools", decl=decl)
         monkeypatch.setattr(handler_mod, "_resolve", lambda _n: (tool, True, True))

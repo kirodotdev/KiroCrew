@@ -21,7 +21,6 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock
 
@@ -405,7 +404,6 @@ async def test_pod_name_action_rejects_ambiguous_basename(monkeypatch):
         ("api_dev_fleet_pod_up", "_pod_up"),
         ("api_dev_fleet_pod_down", "_pod_down"),
         ("api_dev_fleet_pod_restart", "_pod_restart"),
-        ("api_dev_fleet_pod_token", "_pod_token"),
         ("api_dev_fleet_pod_provision", "_pod_provision"),
         ("api_dev_fleet_rebase", "_rebase"),
     ],
@@ -673,7 +671,7 @@ async def test_hmac_denials(monkeypatch, headers, secret, reason):
     assert resp.status == 401
     assert reason in json.loads(resp.text)["error"]
     assert sink.events[0]["outcome"] == "denied"
-    assert sink.events[0]["tool_name"] == "dev-fleet:proxy-hmac"
+    assert sink.events[0]["operation"] == "dev-fleet:proxy-hmac"
 
 
 @pytest.mark.asyncio
@@ -699,7 +697,7 @@ async def test_hmac_non_ascii_signature_is_a_clean_denial(monkeypatch, codepoint
     assert resp.status == 401
     assert "invalid proxy signature" in json.loads(resp.text)["error"]
     assert sink.events[0]["outcome"] == "denied"
-    assert sink.events[0]["tool_name"] == "dev-fleet:proxy-hmac"
+    assert sink.events[0]["operation"] == "dev-fleet:proxy-hmac"
 
 
 @pytest.mark.asyncio
@@ -751,7 +749,7 @@ async def test_hmac_denial_survives_audit_sink_failure(monkeypatch, caplog):
     def _boom():
         raise RuntimeError("sel down")
 
-    monkeypatch.setattr(runtime, "_sel", _boom)
+    monkeypatch.setattr(runtime, "_audit", _boom)
     monkeypatch.setattr(http_api, "_load_app_secret", lambda: "s3cr3t")
 
     async def handler(request):  # pragma: no cover - must never run
@@ -803,21 +801,25 @@ async def test_worktree_detail_includes_pod_state_and_design_docs(monkeypatch, t
 
     monkeypatch.setattr(repository, "_git", fake_git)
     monkeypatch.setattr(runtime, "_trusted_bin", lambda name: "/usr/bin/du")
-    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=(0, "31\t.", "")))
-    monkeypatch.setattr(runtime, "_load_cfg", lambda: SimpleNamespace())
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", True)
     name = Path(str(tmp_path)).name
-    monkeypatch.setattr(
-        runtime,
-        "rt",
-        SimpleNamespace(
-            active_names=lambda cfg: {name},
-            derive_port=lambda cfg, nm: 9321,
-        ),
-        raising=False,
-    )
+    row = {"name": name, "port": 9321, "health": 200, "unit": "u", "home": "/h"}
+    pod_verbs: list[list[str]] = []
+
+    async def fake_run(cmd, **kw):
+        if cmd[:2] == ["kc", "pod"]:
+            pod_verbs.append(cmd[2:])
+            return 0, json.dumps([row]), ""
+        return 0, "31\t.", ""
+
+    monkeypatch.setattr(runtime, "_run_cmd", fake_run)
+    monkeypatch.setattr(runtime, "_find_cli", lambda: ["kc"])
+    monkeypatch.setattr(runtime, "_warm_build_path", AsyncMock())
+    monkeypatch.setattr(repository, "_repo", lambda: str(tmp_path))
 
     detail = await fleet_state._worktree_detail(name)
+    # One plain `pod ls` on this user action: no orphans, and never `pod status`.
+    assert pod_verbs == [["ls", "--json"]]
     assert detail["pod_running"] is True
     assert detail["pod_port"] == 9321
     assert detail["disk_mb"] == 31

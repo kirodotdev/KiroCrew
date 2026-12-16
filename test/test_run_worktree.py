@@ -95,6 +95,26 @@ def test_the_same_run_id_twice_reuses_the_worktree(projects):
     assert again.cwd == a.path
 
 
+@pytest.mark.parametrize("reason", ["initializing", "kept by hand"])
+def test_a_tree_git_still_locks_as_an_unfinished_add_is_not_reused(projects, reason):
+    """An add killed partway leaves its registration, part of its tree and git's own lock.
+
+    Made again for that run id, such a tree is refused, never handed to the worker.
+    A lock with any other reason is someone's own, and the tree is reused as it is.
+    """
+    root, repo = projects
+    dest = _dest(repo, RUN_A)
+    _git(repo, "worktree", "add", "--no-checkout", "--detach", dest, "HEAD")
+    _git(repo, "worktree", "lock", "--reason", reason, dest)
+    if reason == "initializing":
+        with pytest.raises(cw.WorktreeRefused, match="from a worktree add that did not finish"):
+            cw.make_run_worktree(repo, RUN_A, [root])
+        assert os.listdir(dest) == [".git"]
+        assert lists_worktree(_registered(repo), dest)
+    else:
+        assert cw.make_run_worktree(repo, RUN_A, [root]).path == dest
+
+
 def test_a_clean_worktree_is_removed_and_the_source_untouched(projects):
     root, repo = projects
     branches = _git(repo, "branch", "--list")
@@ -232,6 +252,28 @@ def test_a_flagged_file_past_the_windows_path_limit_keeps_the_worktree(tmp_path,
     assert not report.removed and name in report.kept_because
     with open(deep, encoding="utf-8") as fh:
         assert fh.read() == "unsaved work\n"
+
+
+@pytest.mark.parametrize("reason", ["initializing", "kept by hand", None])
+def test_a_tree_recorded_not_made_is_removed_forced_only_under_gits_add_lock(projects, reason):
+    """An empty base is a record written before an add that never returned.
+
+    Git's own ``initializing`` lock says the add was cut off: the tree goes, forced.
+    Unlocked, or locked for any other reason, it is someone's and is kept.
+    """
+    _root, repo = projects
+    dest = _dest(repo, RUN_A)
+    _git(repo, "worktree", "add", "--no-checkout", "--detach", dest, "HEAD")
+    if reason:
+        _git(repo, "worktree", "lock", "--reason", reason, dest)
+    report = cw.remove_run_worktree(dest, "", RUN_A)
+    if reason == "initializing":
+        assert report.removed and report.kept_because == ""
+        assert not os.path.lexists(dest)
+        assert not lists_worktree(_registered(repo), dest)
+    else:
+        assert not report.removed and report.kept_because
+        assert os.path.isdir(dest) and lists_worktree(_registered(repo), dest)
 
 
 def test_a_path_that_is_not_this_runs_folder_is_never_removed(projects):

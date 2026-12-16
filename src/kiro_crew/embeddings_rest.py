@@ -209,7 +209,10 @@ def rest_if_idle(emb: "LlamaCppEmbedder", idle_secs: float) -> bool:
         if llm is not emb._llm or emb._jobs.qsize() or emb._inflight:
             return False
         if callable(child_rest):
-            rested = bool(child_rest())  # False while the child restarts: asked again later
+            # A child whose model maps no file pages has nothing to give back either.
+            emb._rest_unsupported = not getattr(llm, "maps_pages", False)
+            # child_rest() is False while the child restarts: asked again later.
+            rested = not emb._rest_unsupported and bool(child_rest())
         else:
             rested = drop_weight_pages(emb.model_path)
             # A model that maps no file pages here has nothing to give back.

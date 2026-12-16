@@ -51,6 +51,8 @@ from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.dashboard.handlers import files as files_mod
 from kiro_crew.testing.wait import finished
 
+pytestmark = pytest.mark.usefixtures("in_process_path_resolution")
+
 # ``api_file_raw`` and ``api_file_download`` open with ``os.O_NOFOLLOW``, which
 # only exists on POSIX; the whole code path is unreachable on Windows.
 posix_only = pytest.mark.skipif(
@@ -104,11 +106,8 @@ def _get_app(route: str, handler) -> web.Application:
 # endpoints, so it exercises a native Windows path on Windows and a POSIX one
 # elsewhere. That works because `_FS_PATH_PATTERN` in validation.py -- the
 # syntax gate FILE_READ_SCHEMA / FILE_WRITE_SCHEMA pin `path` to -- admits the
-# `C:` drive prefix and the backslash separator alongside the POSIX shapes.
-# Before it did, a Windows `tmp_path` like
-# `C:\Users\runneradmin\AppData\Local\Temp\pytest-...` 400'd as "invalid input"
-# ahead of every branch under test, so these three classes were skipped on
-# win32 and the endpoints had no Windows coverage at all.
+# `C:` drive prefix and the backslash separator alongside the POSIX shapes; without
+# that, a Windows `tmp_path` is "invalid input" ahead of every branch under test.
 class TestFileRead:
     @pytest.fixture(autouse=True)
     def _redaction_on(self, tmp_path, _floor_monkeypatch):

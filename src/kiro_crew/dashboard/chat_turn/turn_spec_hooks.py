@@ -490,6 +490,12 @@ _PROJECT_HOOK_WHEN = {
     HOOK_EVENT_PRE_TOOL_USE: "before a tool runs",
     HOOK_EVENT_POST_TOOL_USE: "after a tool runs",
     HOOK_EVENT_STOP: "when a turn ends",
+    # Claude Code's own hook events, which a folder's .claude settings name.
+    "SessionStart": "when a session starts",
+    "SessionEnd": "when a session ends",
+    "SubagentStop": "when a sub-agent finishes",
+    "Notification": "when Claude Code sends a notification",
+    "PreCompact": "before the chat is shortened to fit",
 }
 
 

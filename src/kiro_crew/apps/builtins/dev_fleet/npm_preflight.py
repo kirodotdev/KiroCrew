@@ -209,9 +209,9 @@ _EXPLAIN = {
         "Build again"
     ),
     EXIT_RESTORE_FAILED: (
-        "the dependency tree could not be restored automatically; both the "
-        "partial tree and its backup were left in place — see the log for both "
-        "paths"
+        "the dependency tree could not be restored automatically; its backup "
+        "was left in place, along with any partial tree beside it — see the "
+        "log for each path"
     ),
     EXIT_FAILED: "the incoming lockfile could not be installed",
 }
@@ -654,8 +654,6 @@ def _install_already_proven(git: str, repo: str, ref: str) -> str | None:
 #: File (under ``static/dist``) holding the git tree id of ``website/`` the
 #: staged bundle was built from. Written by :func:`frontend._write_build_source_fingerprint`.
 _BUILD_SOURCE_FINGERPRINT = "kirocrew-build-source.txt"
-#: Where the staged bundle lives relative to the repo root.
-_STATIC_DIST = ("src", "kiro_crew", "static", "dist")
 
 
 def _frontend_worktree_clean(git: str, repo: str) -> bool:
@@ -729,13 +727,24 @@ def _frontend_tree_complete(npm: str, repo: str) -> bool:
         tree = json.loads(proc.stdout)
     except ValueError:
         return False
-    return tree.get("error", {}).get("code") == "ELSPROBLEMS" and _only_optional_invalid(tree)
+    if not isinstance(tree, dict):
+        return False
+    error = tree.get("error")
+    if not isinstance(error, dict) or error.get("code") != "ELSPROBLEMS":
+        return False
+    return _only_optional_invalid(tree)
 
 
 def _only_optional_invalid(node: dict) -> bool:
     """True when nothing under ``node`` is missing or invalid on a required edge."""
-    optional = node.get("optionalDependencies") or {}
-    for name, child in (node.get("dependencies") or {}).items():
+    optional = node.get("optionalDependencies")
+    optional = optional if isinstance(optional, dict) else {}
+    children = node.get("dependencies")
+    if "dependencies" in node and not isinstance(children, dict):
+        return False
+    for name, child in (children or {}).items():
+        if not isinstance(child, dict):
+            return False
         if child.get("missing") or ("invalid" in child and name not in optional):
             return False
         if not _only_optional_invalid(child):
@@ -743,7 +752,9 @@ def _only_optional_invalid(node: dict) -> bool:
     return True
 
 
-def _frontend_build_already_current(git: str, npm: str, repo: str, ref: str) -> str | None:
+def _frontend_build_already_current(
+    git: str, npm: str, repo: str, ref: str, static_dist: str | None
+) -> str | None:
     """Reason to SKIP the frontend reinstall AND rebuild, or ``None`` to run them.
 
     STRICTLY STRONGER than :func:`_install_already_proven`, and it must be: that
@@ -770,7 +781,13 @@ def _frontend_build_already_current(git: str, npm: str, repo: str, ref: str) -> 
     runs. Any uncertainty -- no fingerprint, an unreadable one, a git that cannot
     resolve the ref's tree -- returns ``None`` and the build runs, the safe
     direction.
+
+    *static_dist* is the folder the checkout stages its bundle in, where the
+    fingerprint lives. The sync names it (this module imports nothing that knows
+    the checkout's layout), and with none named nothing proves the bundle current.
     """
+    if not static_dist:
+        return None
     base = _install_already_proven(git, repo, ref)
     if base is None:
         return None
@@ -789,7 +806,7 @@ def _frontend_build_already_current(git: str, npm: str, repo: str, ref: str) -> 
     # could succeed on incomplete dependencies.
     if not _frontend_tree_complete(npm, repo):
         return None
-    fingerprint_path = Path(repo).joinpath(*_STATIC_DIST) / _BUILD_SOURCE_FINGERPRINT
+    fingerprint_path = Path(static_dist) / _BUILD_SOURCE_FINGERPRINT
     try:
         built_tree = fingerprint_path.read_text(encoding="utf-8").strip()
     except OSError:
@@ -951,6 +968,10 @@ def main(argv: list[str] | None = None) -> int:
     # merge), which is the only point where "does the incoming ref touch the
     # frontend?" has a correct answer.
     ap.add_argument("--emit-frontend-skip", action="store_true")
+    # The folder the checkout stages its bundle in (``<repo>/src/kiro_crew/static/dist``),
+    # which holds the build-source fingerprint the skip compares. The sync derives it
+    # from the running package's layout; without it the skip is never proven.
+    ap.add_argument("--static-dist", default=None)
     # --subdir and --timeout were CLI flags no caller passed. The subdir is now
     # _FRONTEND_SUBDIR and the timeout is probe()'s own default, so the surface
     # matches the one real invocation.
@@ -963,7 +984,9 @@ def main(argv: list[str] | None = None) -> int:
         # -- so it cannot skip the rebuild on a tree left stale by a prior
         # failed frontend sync. Any uncertainty returns None, so the frontend
         # steps run: the unknown case pays the rebuild.
-        proven = _frontend_build_already_current(args.git, args.npm, args.repo, args.ref)
+        proven = _frontend_build_already_current(
+            args.git, args.npm, args.repo, args.ref, args.static_dist
+        )
         if proven is not None:
             print(f"{DETAIL_PREFIX}{proven}", flush=True)
             return EXIT_FRONTEND_SKIP

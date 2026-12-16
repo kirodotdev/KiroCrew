@@ -26,6 +26,7 @@ import { coordinatorTarget, nativeTarget } from '../../../types/approvalTarget'
 import { ApiError, apiErrorCode, isTerminalApprovalRefusal, noPendingApprovalError } from '../../../api/apiError'
 import { useCrewRoot } from '../../../components/crew/useCrewRoot'
 import { reopenCrewSession } from './CrewWorkerList'
+import { spawnHoldReason } from '../../../utils/spawnApprovalText'
 
 export function RestoredQuestionNotice({ slot, question, title, onDismiss }: {
   slot: string
@@ -264,6 +265,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
   // A refused answer body carries a code; its prose is the server's, not the catalog's.
   const answerRefused = !!item.question?.ask_id && apiErrorCode(mutation.error) === 'answers_too_long'
   const approvalHeading = item.approval ? approvalTitle(item.approval) || (expired ? '' : t('commandCenter.approval_needed')) : ''
+  const spawnReason = item.approval && !item.native ? spawnHoldReason(item.approval.id, item.approval.tool || '') : ''
   const submit = (action: Parameters<typeof mutation.mutate>[0]) => {
     if (locked.current || delivered || restored || expired) return
     locked.current = true
@@ -307,11 +309,14 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
       : delivered ? <p role="status" className="text-sm text-ok flex items-center gap-2"><Check size={15} />{t('commandCenter.recorded')}</p>
       : item.question ? <QuestionCard questions={followUpQuestions || item.question.questions} askId={item.question.ask_id} submitLabel={t('commandCenter.send_answer')} busy={mutation.isPending} onDraftChange={onDraftChange} onSubmit={answers => submit({ answers })} />
       : item.approval ? <>
-        <p className="text-sm break-words">{item.approval.tool_purpose?.trim() || t('commandCenter.purpose_missing')}</p>
+        {/* A spawn held with a reason says it below: "no reason given" would contradict it. */}
+        {(item.approval.tool_purpose?.trim() || !spawnReason) && <p className="text-sm break-words">{item.approval.tool_purpose?.trim() || t('commandCenter.purpose_missing')}</p>}
         {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users must be able to scroll the exact command without splitting its tokens. */}
         <pre tabIndex={0} role="region" aria-label={t('commandCenter.approval_needed')} className="max-w-full max-h-[40vh] overflow-auto whitespace-pre break-normal bg-bg-hover rounded-md px-3 py-2 text-[13px] font-mono"><ApprovalInputText text={typeof item.approval.tool_input === 'string' ? item.approval.tool_input : JSON.stringify(item.approval.tool_input, null, 2) || ''} /></pre>
         {/* A gone approval has nothing left to answer: no buttons, no help on them. */}
         {!expired && <>
+          {/* A spawn's reason, whole: the heading names the task only. */}
+          {spawnReason && <p data-testid="attention-approval-reason" className="text-sm text-warn break-words">{spawnReason}</p>}
           <p className="text-[12px] text-muted">{t('commandCenter.reject_help')}</p>
           <p className="text-[12px] text-muted">{t('commandCenter.shared_request_help')}</p>
           <div className="flex gap-2">

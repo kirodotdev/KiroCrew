@@ -11,8 +11,10 @@
           "autoMoveToBackground": true,
           "checkpoints": true,
           "codeReview": false,
+          "codeReviewDecisions": true,
           "executionTargets": [
-            "local"
+            "local",
+            "cloud-sandbox"
           ],
           "extensionMethods": [
             "_kiro/knowledge",
@@ -41,6 +43,7 @@
             "_kiro/job/cancel",
             "_kiro/job/output",
             "_kiro/job/moveToBackground",
+            "_kiro/events/unsubscribe",
             "_kiro/config/template",
             "_kiro/permissions/presets/list",
             "_kiro/permissions/presets/stores",
@@ -63,37 +66,47 @@
             "_kiro/workflow/resumeAll",
             "_kiro/workflow/retry",
             "_kiro/workflow/update",
-            "_kiro/workflow/resume"
+            "_kiro/workflow/resume",
+            "_kiro/sourceProviders/list",
+            "_kiro/sourceProviders/listResources",
+            "_kiro/environment/create_sandbox",
+            "_kiro/environment/resume_sandbox",
+            "_kiro/environment/stop_sandbox",
+            "_kiro/environment/delete_sandbox",
+            "_kiro/environment/update_sandbox"
           ],
           "logging": {
             "channels": [
               {
-                "filePath": "<kiro-home>/logs/20261207T184434236-1099763/kiro.log",
+                "filePath": "<kiro-home>/logs/20261215T220444627-341386/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "<kiro-home>/logs/20261207T184434236-1099763/mcp.log",
+                "filePath": "<kiro-home>/logs/20261215T220444627-341386/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "<kiro-home>/logs/20261207T184434236-1099763/powers.log",
+                "filePath": "<kiro-home>/logs/20261215T220444627-341386/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "<kiro-home>/logs/20261207T184434236-1099763"
+            "logDir": "<kiro-home>/logs/20261215T220444627-341386"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
           "replayMarking": true,
           "sessionList": true,
           "sessionListScopes": [
-            "workspace"
+            "workspace",
+            "user"
           ],
+          "sessionSandbox": true,
           "sessionSources": [
-            "local"
+            "local",
+            "remote"
           ],
           "sharedModelPicker": true,
-          "sourceProviders": false,
+          "sourceProviders": true,
           "strictSessionLoad": true
         }
       },

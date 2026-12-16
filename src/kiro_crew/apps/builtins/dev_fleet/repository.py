@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import functools
 import locale
 import logging
 import os
@@ -13,8 +14,8 @@ import subprocess
 from pathlib import Path, PurePosixPath
 
 from kiro_crew.apps.builtins.dev_fleet import runtime, scratch_worktrees
-from kiro_crew.atomic_write import read_json_or
-from kiro_crew.executors import subprocess_executor
+from kiro_crew.apps.builtins.dev_fleet._host import read_json_or, running_package_dir
+from kiro_crew.apps.builtins.dev_fleet.thread_pool import blocking_executor
 
 logger = logging.getLogger(__name__)
 
@@ -125,16 +126,33 @@ def _repo() -> str:
     return MAIN_REPO
 
 
+@functools.cache
+def _package_dir_name() -> str:
+    """The folder a Kiro Crew checkout keeps its package in, under ``src/``.
+
+    The running package's own folder name (``running_package_dir().name``): every
+    checkout this app manages is a checkout of the Kiro Crew it runs under, so its
+    layout is the running one's. Kept for the process, as the loaded package does
+    not move.
+    """
+    return running_package_dir().name
+
+
+def _checkout_static_dist(root: str | os.PathLike[str]) -> Path:
+    """Where the checkout at *root* stages the dashboard bundle it serves."""
+    return Path(root) / "src" / _package_dir_name() / "static" / "dist"
+
+
 def _own_source_checkout() -> str | None:
     """The source checkout whose code this process is EXECUTING, or None.
 
-    Derived from the location of the loaded module, so it needs no configuration
+    Derived from the location of the loaded package, so it needs no configuration
     and cannot go stale. None for a packaged or site-packages install, which is
     not a checkout at all.
     """
-    here = Path(__file__).resolve()
-    for parent in here.parents:
-        if parent.name == "src" and (parent / "kiro_crew").is_dir():
+    package = running_package_dir()
+    for parent in (package, *package.parents):
+        if parent.name == "src" and (parent / _package_dir_name()).is_dir():
             return str(parent.parent)
     return None
 
@@ -153,7 +171,7 @@ def _is_kirocrew_checkout(path: str) -> bool:
         p = Path(path)
         return (
             (p / ".git").exists()
-            and (p / "src" / "kiro_crew").is_dir()
+            and (p / "src" / _package_dir_name()).is_dir()
             and (p / "pyproject.toml").is_file()
         )
     except (OSError, RuntimeError, ValueError):
@@ -331,7 +349,7 @@ def _default_main_repo() -> str:
     reads — this module is imported from the async route-registration path, where
     both would block the event loop). ``dev_fleet_startup`` then re-resolves via
     the full discovery chain and normalizes the result to the PRIMARY checkout,
-    both on the subprocess executor.
+    both on the app's thread pool.
     """
     explicit = os.environ.get("KIROCREW_DEVFLEET_REPO", "").strip()
     if explicit:
@@ -428,9 +446,9 @@ async def ensure_main_repo_discovered() -> None:
     """Resolve the main checkout, and keep trying while there is none to find.
 
     The backend runs it from ``server.dev_fleet_startup``; the GATEWAY runs it lazily
-    from its in-gateway routes (``gateway_routes._ensure_repo``), because they resolve
-    a worktree against the discovered set and the gateway never ran the backend's
-    startup hook; and ``/api/fleet`` runs it per poll
+    from its in-gateway routes (``gateway_routes._ensure_repo``), because they check
+    a path against the discovered worktree set and the gateway never ran the
+    backend's startup hook; and ``/api/fleet`` runs it per poll
     while nothing is resolved, so a user who answers the setup card stops seeing that
     card without restarting the gateway. Single-flight, so several concurrent first
     requests run discovery once between them rather than racing the globals below.
@@ -477,7 +495,7 @@ async def ensure_main_repo_discovered() -> None:
         if _DISCOVERY_DONE:
             if not (_REPO_INVALID_MSG and MAIN_REPO):
                 return
-            if not await loop.run_in_executor(subprocess_executor(), _invalid_resolution_is_stale):
+            if not await loop.run_in_executor(blocking_executor(), _invalid_resolution_is_stale):
                 return
         # ONE checked read, handed to discovery below rather than read again there.
         # Two reads of one file can disagree, and the pair is what a torn write is
@@ -490,7 +508,7 @@ async def ensure_main_repo_discovered() -> None:
         # file.
         failed_cfg_files: list[str] = []
         configured, configured_whole = await loop.run_in_executor(
-            subprocess_executor(), _configured_main_repo_checked, failed_cfg_files
+            blocking_executor(), _configured_main_repo_checked, failed_cfg_files
         )
         if not configured_whole:
             # Publish the UNRESOLVED state rather than leaving the import-time hint
@@ -518,12 +536,12 @@ async def ensure_main_repo_discovered() -> None:
             _DISCOVERY_DONE = False
             return
         discovered = await loop.run_in_executor(
-            subprocess_executor(), _discover_main_repo, configured
+            blocking_executor(), _discover_main_repo, configured
         )
         invalid_msg: str | None = None
         if discovered:
             discovered = await loop.run_in_executor(
-                subprocess_executor(), _resolve_primary_checkout, discovered
+                blocking_executor(), _resolve_primary_checkout, discovered
             )
             # Tiers 1-2 are taken verbatim so a typo surfaces against the path the
             # user named — but "not replaced by a discovered checkout" and "not
@@ -535,7 +553,7 @@ async def ensure_main_repo_discovered() -> None:
             # the message is composed here too because it embeds the config-derived
             # source hint, which reads files.
             valid, hint = await loop.run_in_executor(
-                subprocess_executor(),
+                blocking_executor(),
                 lambda: (_is_kirocrew_checkout(discovered), _repo_source_hint()),
             )
             invalid_msg = (
@@ -543,7 +561,7 @@ async def ensure_main_repo_discovered() -> None:
                 if valid
                 else (
                     f"not a Kiro Crew checkout: {discovered} exists but does not carry the "
-                    f"markers (.git, src/kiro_crew/, pyproject.toml). {hint}"
+                    f"markers (.git, src/{_package_dir_name()}/, pyproject.toml). {hint}"
                 )
             )
         MAIN_REPO = discovered
@@ -1163,9 +1181,9 @@ def _load_dev_fleet_cfg_checked(failed: list[str] | None = None) -> tuple[dict, 
     """
     section: dict = {}
     try:
-        from kiro_crew.config.loader import config_dir
+        from kiro_crew.apps.builtins.dev_fleet._host import data_home
 
-        base = config_dir()
+        base = data_home()
     except Exception:  # noqa: BLE001
         return section, False
     whole = True
@@ -1290,16 +1308,14 @@ async def _worktree_porcelain_entries() -> list[dict]:
         # the checkout is unhealthy (git already failed or timed out against
         # it). Same "Blocking — executor only" convention as _is_checkout().
         loop = asyncio.get_running_loop()
-        repo_is_git = await loop.run_in_executor(
-            subprocess_executor(), (Path(repo) / ".git").exists
-        )
+        repo_is_git = await loop.run_in_executor(blocking_executor(), (Path(repo) / ".git").exists)
         if not repo_is_git:
             # Name the mechanism that supplied the path: the remedy is to edit
             # THAT one, and a message listing both leaves the user guessing which
             # of the two they set. Resolved on the executor with the probe above —
             # it reads config files, and a network-backed home would otherwise
             # stall the gateway loop on the way to rendering an error banner.
-            hint = await loop.run_in_executor(subprocess_executor(), _repo_source_hint)
+            hint = await loop.run_in_executor(blocking_executor(), _repo_source_hint)
             raise RepoUnreadable(
                 f"main checkout not found: {repo} is missing or not a git " f"checkout. {hint}"
             )
@@ -1324,7 +1340,7 @@ async def _worktree_porcelain_entries() -> list[dict]:
     locked = [e for e in entries if e.get("locked") and not e["is_main"]]
     if locked:
         await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), _mark_missing_checkouts, locked
+            blocking_executor(), _mark_missing_checkouts, locked
         )
     return entries
 
@@ -1696,7 +1712,7 @@ async def _find_worktree(name: str) -> tuple[dict | None, str | None]:
         except RepoUnavailable:
             return target, err
         scratch = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), scratch_worktrees.scratch_worktree_entry, entries, name
+            blocking_executor(), scratch_worktrees.scratch_worktree_entry, entries, name
         )
         if scratch is not None:
             return None, scratch_worktrees.scratch_worktree_error(name, scratch, _repo())
@@ -1755,7 +1771,7 @@ async def _find_worktree_by_path(path: str) -> tuple[dict | None, str | None]:
                 continue
         return None, None
 
-    found, err = await asyncio.get_running_loop().run_in_executor(subprocess_executor(), _select)
+    found, err = await asyncio.get_running_loop().run_in_executor(blocking_executor(), _select)
     if found is not None or err is not None:
         return found, err
     return None, f"path is not a known worktree: {path!r}"

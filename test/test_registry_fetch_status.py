@@ -109,6 +109,17 @@ class TestTheCause:
                 "host_key",
             ),
             ("git@git.example.com: Permission denied (publickey).", "auth"),
+            (
+                "You (someone) do not have sufficient permissions to read from this "
+                "repository (pkg/apps)\nfatal: Could not read from remote repository.\n\n"
+                "Please make sure you have the correct access rights\nand the repository exists.",
+                "no_access",
+            ),
+            (
+                "ERROR: the repository does not exist or you do not have permission to "
+                "access it.\nfatal: Could not read from remote repository.",
+                "other",
+            ),
             ("fatal: Authentication failed for 'https://git.example.com/r'", "auth"),
             ("fatal: unable to access 'x': Could not resolve proxy: proxy.example.com", "network"),
             (

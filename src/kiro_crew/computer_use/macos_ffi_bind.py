@@ -290,6 +290,16 @@ IO_KEY_LOSSY_QUALITY = "kCGImageDestinationLossyCompressionQuality"
 
 # ``proc_pidpath`` buffer size (PROC_PIDPATHINFO_MAXSIZE = 4 * MAXPATHLEN).
 PROC_PIDPATH_MAX = 4096
+# ``proc_pidinfo`` flavor ``PROC_PIDT_SHORTBSDINFO`` and the size of the
+# ``struct proc_bsdshortinfo`` it fills: four ``uint32`` fields, the 16-byte command
+# name, then the flags word and six ids. Unlike ``PROC_PIDTBSDINFO`` it answers for a
+# process another user owns, such as the root ``login`` every terminal tab runs under.
+PROC_PIDT_SHORTBSDINFO = 13
+PROC_BSDSHORTINFO_SIZE = 64
+PROC_BSDSHORTINFO_PPID_OFFSET = 4
+PROC_BSDSHORTINFO_FLAGS_OFFSET = 32
+# ``PROC_FLAG_CONTROLT``: the process has a controlling terminal.
+PROC_FLAG_CONTROLT = 0x80
 
 # Sentinel for "this symbol returns void". ``restype = None`` is *meaningful* to
 # ctypes (it means "no return value"), so it cannot double as "unspecified" —
@@ -374,7 +384,8 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_CF, "CFNumberGetValue", c_bool, [c_void_p, c_int, c_void_p]),
     (LIB_CF, "CFBooleanGetTypeID", _CF_TYPE_ID, []),
     (LIB_CF, "CFBooleanGetValue", c_bool, [c_void_p]),
-    # ── CoreFoundation: data (the ImageIO encode sink) ──
+    # ── CoreFoundation: data (the ImageIO encode sink, a keyboard layout's bytes) ──
+    (LIB_CF, "CFDataGetTypeID", _CF_TYPE_ID, []),
     (LIB_CF, "CFDataCreateMutable", c_void_p, [c_void_p, c_long]),
     (LIB_CF, "CFDataGetLength", c_long, [c_void_p]),
     (LIB_CF, "CFDataGetBytePtr", POINTER(c_ubyte), [c_void_p]),
@@ -487,6 +498,8 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_IO, "CGImageDestinationFinalize", c_bool, [c_void_p]),
     # ── libproc ──
     (LIB_PROC, "proc_pidpath", c_int, [c_int, c_void_p, c_uint32]),
+    (LIB_PROC, "proc_pidinfo", c_int, [c_int, c_int, c_uint64, c_void_p, c_int]),
+    (LIB_PROC, "proc_listallpids", c_int, [c_void_p, c_int]),
 )
 
 # Symbols that are bound if present and simply absent otherwise. Same
@@ -514,9 +527,15 @@ _SYM_AX_GET_WINDOW = "_AXUIElementGetWindow"
 # SSH from one at the Mac's desktop. Optional so a macOS without it reads the session
 # as unknown (``session_macos``) instead of disabling the whole driver.
 _SYM_CG_SESSION_DICTIONARY = "CGSessionCopyCurrentDictionary"
+# ``responsibility_get_pid_responsible_for_pid`` reads the record macOS keeps of which
+# process is responsible for another one, the record privacy grants are attributed
+# through while that process lives. It is exported by libproc but not declared in its
+# public header, so it is optional too: without it the responsible app reads "unknown".
+_SYM_RESPONSIBLE_PID = "responsibility_get_pid_responsible_for_pid"
 _OPTIONAL_FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_AX, _SYM_AX_GET_WINDOW, c_int32, [c_void_p, POINTER(c_uint32)]),
     (LIB_CG, _SYM_CG_SESSION_DICTIONARY, c_void_p, []),
+    (LIB_PROC, _SYM_RESPONSIBLE_PID, c_int, [c_int]),
 )
 
 
@@ -549,6 +568,8 @@ class TypeIds:
     dictionary: int
     number: int
     boolean: int
+    # ``CFData``, the type of a keyboard layout's ``uchr`` bytes.
+    data: int
     ax_element: int
     # ``AXValue`` — the opaque box ``AXPosition``/``AXSize`` come wrapped in. A
     # separate id from ``ax_element``: handing an ``AXValue`` to an
@@ -671,6 +692,7 @@ def _frameworks() -> Libs:
             dictionary=int(libs.cf.CFDictionaryGetTypeID()),
             number=int(libs.cf.CFNumberGetTypeID()),
             boolean=int(libs.cf.CFBooleanGetTypeID()),
+            data=int(libs.cf.CFDataGetTypeID()),
             ax_element=int(libs.ax.AXUIElementGetTypeID()),
             ax_value=int(libs.ax.AXValueGetTypeID()),
         )
@@ -696,6 +718,15 @@ def ax_get_window_function() -> Any:
 def cg_session_dictionary_function() -> Any:
     """``CGSessionCopyCurrentDictionary`` as the bind pass declared it, or ``None`` without it."""
     return getattr(_frameworks().cg, _SYM_CG_SESSION_DICTIONARY, None)
+
+
+def responsible_pid_function() -> Any:
+    """The responsibility lookup as the bind pass declared it, or ``None`` without it.
+
+    Same rule as :func:`ax_get_window_function`: the private symbol's name and ABI stay
+    in this file. ``None`` is the documented fallback, an ``unknown`` responsible app.
+    """
+    return getattr(_frameworks().proc, _SYM_RESPONSIBLE_PID, None)
 
 
 def type_ids() -> TypeIds:

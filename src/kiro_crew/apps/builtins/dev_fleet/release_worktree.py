@@ -14,10 +14,15 @@ at a credential file. The gateway can give that checkout a FRESH strict-tier
 sandbox (``~/.aws``, ``~/.ssh`` bind-masked away); the backend cannot -- a
 ``mode="strict"`` spawn from inside the already-sandboxed backend is a nested
 passthrough that re-applies only the env scrub, not the file hides. So the
-same checkout the dashboard's ``handlers/worktree.py`` performs for the
-follow-up card -- strict tier, ``core.hooksPath``/``core.fsmonitor`` off,
-config hooks disabled by name, and a refusal when a checkout filter is
-declared -- is reused here verbatim rather than re-implemented.
+same checkout the dashboard's worktree route performs for the follow-up card --
+strict tier, ``core.hooksPath``/``core.fsmonitor`` off, config hooks disabled by
+name, and a refusal when a checkout filter is declared -- is reused here through
+the backend SDK (``run_git_isolated``, ``checkout_filter_reason``) rather than
+re-implemented. Where the strict sandbox is not available on the host, or no git is in
+the fixed system folders, ``run_git_isolated`` refuses before any git starts; each local
+step then runs through the app's own git path instead (:func:`_local_git`), which
+gives the gateway the same command at the same tier, so git runs exactly where the
+route's runner ran it before.
 
 RESOLUTION IS FROM WHAT THE REMOTE ADVERTISES, not a local ref store. The
 newest stable tag and its commit come from ``git ls-remote`` against the
@@ -31,16 +36,24 @@ and no ``FETCH_HEAD``, when the action runs; the action adds no background tag f
 
 THE TRUST BOUNDARY, in one statement. No git child this action runs is ever LESS
 confined than an agent's own commands. The local steps (the worktree-list,
-``_checkout_filter`` and promisor probes, ``rev-parse``, ``worktree add``, the HEAD
-readback, cleanup) run STRICT via ``_run_git``. The route's main-checkout discovery
+``checkout_filter_reason`` and promisor probes, ``rev-parse``, ``worktree add``, the HEAD
+readback, cleanup) run STRICT via the backend SDK's ``run_git_isolated``, or, on a host
+where it refuses for want of the strict sandbox or of a trusted git, at the same strict
+tier through ``runtime._run_cmd`` (:func:`_local_git`): unconfined only where the operator
+allows unsandboxed execution and no governed floor requires a sandbox, which is where
+the agent's own commands run unconfined too. The route's main-checkout discovery
 (``gateway_routes._ensure_repo``), which runs before this module, is outside that
 statement. The two network steps (``ls-remote``, ``fetch``) run at the STRICTER of
 ``standard`` and this install's effective ``agent.sandbox`` tier (``_network_tier``):
 on the default ``agent.sandbox = standard`` that is ``standard``, and on a ``cc`` or
 ``strict`` install they clamp UP to that tier rather than running at a hardcoded
-``standard`` above it. ``runtime._run_cmd`` then applies any governed
-``sandbox.min_level`` floor on top, exactly as it does for the agent's own spawns, so
-the result is never below the agent's effective tier on any host. So a
+``standard`` above it. They ask the gateway for that tier rather than naming it (the
+backend SDK's ``INSTALL_SANDBOX_MODE``): it resolves the install's ``agent.sandbox``
+under any governed ``sandbox.min_level`` floor itself, exactly as it does for the
+agent's own spawns, so the result is never below the agent's effective tier on any
+host. This action runs in the gateway, outside any sandbox, which is what lets a child
+start at a ``cc`` or ``strict`` install's tier: from inside the sandboxed backend the
+same request would refuse on such an install (``sandbox_unavailable``). So a
 worktree-controlled ``.git`` -- a planted ``filter.<name>`` driver, a redirected
 ``remote.<name>.url`` / ``url.<base>.insteadOf``, a ``refs/replace`` graft, a swapped
 ref -- gains the agent that wrote it NOTHING it could not already do by running code
@@ -78,23 +91,30 @@ import asyncio
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
-from kiro_crew import sandbox_tiers
 from kiro_crew.apps.builtins.dev_fleet import repository, runtime
-from kiro_crew.apps.version import parse_version
 
-# The checkout-safety helpers are the dashboard follow-up card's, reused as-is
-# rather than copied: `_checkout_filter` refuses a repo that declares a content
-# filter, `_run_git` runs git at the strict tier with hooks/fsmonitor off and
-# config hooks disabled by name, and `SandboxUnavailable` is its fail-closed
-# signal when no OS sandbox backend exists and unsandboxed execution is not
-# permitted. Importing them keeps this action on exactly the security-reviewed
-# path, and a change to that path reaches here too.
-from kiro_crew.dashboard.handlers.worktree import (
-    SandboxUnavailable,
-    _checkout_filter,
-    _run_git,
+# The checkout-safety helpers are the dashboard follow-up card's, reached through the
+# backend SDK rather than copied: `checkout_filter_reason` refuses a repo that declares a
+# content filter, and `run_git_isolated` is the route's own git runner (strict tier,
+# hooks/fsmonitor off, config hooks disabled by name), looked up at call time. Both raise
+# the SDK's `SandboxUnavailableError` where git cannot run strictly sandboxed. Reaching
+# them keeps this action on exactly the security-reviewed path, and a change to that path
+# reaches here too. `_local_git` answers two of `run_git_isolated`'s refusals (no strict
+# sandbox on this host, no git in the fixed folders; `trusted_git_bin` is the SDK's own
+# lookup) through the app's own git path, as the route's runner answered them before.
+from kiro_crew.apps.builtins.dev_fleet._host import (
+    IS_WINDOWS,
+    SandboxUnavailableError,
+    checkout_filter_reason,
+    configured_sandbox_mode,
+    effective_sandbox_mode,
+    run_git_isolated,
+    stricter_sandbox_mode,
+    trusted_git_bin,
 )
+from kiro_crew.apps.builtins.dev_fleet._vendored import parse_version
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.shell_quoting import shell_quoted
 
@@ -138,9 +158,19 @@ _NO_REPLACE = "--no-replace-objects"
 #: How ``runtime._run_cmd`` words the refusal it returns, as ``(-1, "", ...)``, when no OS
 #: sandbox backend can run a step and unsandboxed execution is not permitted. A step that
 #: meets it answers ``sandbox_unavailable`` -- the same code the strict local steps answer
-#: when ``_run_git`` raises :class:`SandboxUnavailable` -- so a missing sandbox reads the
-#: same on every step.
+#: when ``run_git_isolated`` raises ``SandboxUnavailableError`` -- so a missing sandbox
+#: reads the same on every step.
 _SANDBOX_REFUSAL_PREFIX = "sandbox unavailable:"
+
+
+class NetworkSandboxUnavailable(RuntimeError):
+    """A network step ``runtime._run_cmd`` refused for want of an OS sandbox backend.
+
+    This action's own signal, raised by :func:`_run_network_git` with the refusal's
+    reason, so a network step answers ``sandbox_unavailable`` with the same reason a
+    strict local step does.
+    """
+
 
 #: Serializes concurrent create requests within the gateway event loop. The action
 #: is owner-only and runs in one process, so one lock is the whole of the
@@ -167,14 +197,14 @@ def _network_tier() -> str:
     The STRICTER of ``standard`` and this install's effective ``agent.sandbox`` tier,
     so a network git child is never LESS confined than an agent's own commands, within
     the scope the module docstring states. The result is always a canonical tier name:
-    the shipped default ``agent.sandbox = auto`` is mapped through the sandbox layer's
-    ``_SANDBOX_MODE_ALIASES`` to ``standard``, because ``_run_cmd`` and
-    :func:`_private_remote_hint` compare against the literal ``standard``. On that
-    default this is ``standard`` and nothing changes; on a ``cc``/``strict`` install it returns
-    that tier, clamping the network steps UP from the hardcoded ``standard`` they would
-    otherwise run at. ``runtime._run_cmd`` then applies any governed
-    ``sandbox.min_level`` floor on top, exactly as it does for the agent's own spawns,
-    so the result is never below the agent's effective tier.
+    the shipped default ``agent.sandbox = auto`` reads as ``standard``, because
+    ``_run_cmd`` and :func:`_private_remote_hint` compare against the literal
+    ``standard``. On that default this is ``standard`` and nothing changes; on a
+    ``cc``/``strict`` install it returns that tier, clamping the network steps UP from the hardcoded ``standard`` they would
+    otherwise run at. The steps themselves are prepared at ``INSTALL_SANDBOX_MODE``,
+    which the gateway resolves to this same tier on each spawn, governed floor
+    included, so this value decides only what the app derives from the tier: the
+    credential helpers ``_run_cmd`` adds at ``standard`` and the hint below.
 
     The cost is disclosed by :func:`_private_remote_hint`: at ``cc``/``strict``
     ``_run_cmd`` withholds the credential-helper env, so a PRIVATE remote cannot be
@@ -185,14 +215,13 @@ def _network_tier() -> str:
     (``await asyncio.to_thread(_network_tier)``) and threads the result into the
     network steps, rather than calling it on the loop.
 
-    The clamp to ``standard`` is the sandbox layer's own
-    ``_clamp_sandbox_mode_to_floor``, which reads the strictness order from
-    governance (``_ORDINAL_SCALES["sandbox"]``), so a tier added there is honoured
-    here without a private copy of the order.
+    The clamp to ``standard`` is the backend SDK's ``stricter_sandbox_mode``, the clamp
+    the gateway's own spawn paths apply: it only ever raises a tier, under the
+    strictness order governance owns, so a tier added there is honoured here without a
+    copy of the order.
     """
-    agent = sandbox_tiers.effective_sandbox_mode(sandbox_tiers.configured_sandbox_mode())
-    mode = sandbox_tiers._clamp_sandbox_mode_to_floor(agent, "standard")
-    return sandbox_tiers._SANDBOX_MODE_ALIASES.get(mode, mode)
+    agent = effective_sandbox_mode(configured_sandbox_mode())
+    return stricter_sandbox_mode(agent, "standard")
 
 
 def _private_remote_hint(mode: str) -> str:
@@ -230,24 +259,29 @@ async def _run_network_git(cmd: list[str], *, mode: str, timeout: int) -> tuple[
     """Run one network git step (``ls-remote`` / ``fetch``) for this action.
 
     This action's own runner for the two steps that reach an agent-selected REMOTE from
-    the GATEWAY process. It is :func:`runtime._run_cmd` with this action's two opt-ins
+    the GATEWAY process. It is :func:`runtime._run_cmd` with this action's three opt-ins
     engaged and nothing else changed, so the whole reviewed spawn path -- trusted-bin
-    pin, ``_GIT_ENV_NEUTRALIZERS``, ``sandboxed_spawn_argv``, the RLIMIT ceiling, and the
-    kill/reap on timeout and cancellation -- is reused rather than reimplemented here:
+    pin, ``_GIT_ENV_NEUTRALIZERS``, the SDK's ``sandboxed_argv_async``, the RLIMIT
+    ceiling, and the kill/reap on timeout and cancellation -- is reused rather than
+    reimplemented here:
 
-    * ``sandboxed_hook_scan=True`` runs the hook-name scan INSIDE the sandbox, so the
-      gateway never runs an unsandboxed git against a repo-controlled config merely to
-      list its hook names (matching ``dashboard/handlers/worktree.py``'s ``_run_git``);
+    * ``at_install_tier=True`` prepares the hook-name scan and the step at the install's
+      own tier (``INSTALL_SANDBOX_MODE``), which the gateway resolves, so a ``cc``
+      install's steps run at ``cc``;
+    * ``sandboxed_hook_scan=True`` runs the scan, sandboxed like the step, on the event
+      loop and refuses on any error it raises (matching the backend SDK's
+      ``run_git_isolated``);
     * ``max_output_bytes=_MAX_NETWORK_OUTPUT_BYTES`` drains stdout/stderr incrementally,
       kills the child past the cap, and refuses with a worded reason, so a hostile
       advertisement cannot fill the gateway process.
 
     ``mode`` is the network-step tier the caller resolved off the loop
-    (:func:`_network_tier`); it drives both the sandboxed scan and the real call. Every
-    other security property is ``_run_cmd``'s, by construction.
+    (:func:`_network_tier`); it decides the credential helpers, while the scan and the
+    call ask the gateway for the install's tier. Every other security property is
+    ``_run_cmd``'s, by construction.
 
-    Raises :class:`SandboxUnavailable` when ``_run_cmd`` refuses for want of an OS
-    sandbox backend, so a network step fails exactly as a strict local step does.
+    Raises :class:`NetworkSandboxUnavailable` when ``_run_cmd`` refuses for want of an
+    OS sandbox backend, so a network step fails exactly as a strict local step does.
     """
     rc, out, err = await runtime._run_cmd(
         cmd,
@@ -255,11 +289,106 @@ async def _run_network_git(cmd: list[str], *, mode: str, timeout: int) -> tuple[
         mode=mode,
         sandboxed_hook_scan=True,
         max_output_bytes=_MAX_NETWORK_OUTPUT_BYTES,
+        at_install_tier=True,
     )
     reason = _sandbox_reason(err) if rc == -1 else None
     if reason is not None:
-        raise SandboxUnavailable(reason)
+        raise NetworkSandboxUnavailable(reason)
     return rc, out, err
+
+
+#: The detail ``run_git_isolated`` gives, with no cause, when the strict sandbox is not
+#: available on this host; it raises it before any git starts. Its other refusals carry
+#: other details (an enclosing sandbox at a looser tier, a runner at another tier) or are
+#: raised from the route's own class (a launcher refusal), and keep their refusal. A Kiro
+#: Crew that rewords it leaves such a host refused, never less confined;
+#: ``test_only_a_missing_sandbox_or_git_takes_the_fallback`` builds the pinned raise.
+_NO_STRICT_BACKEND_DETAIL = "no sandbox backend for the strict tier"
+
+#: The kinds that raise carries (the gateway's ``unavailable_kind``): no backend, a
+#: momentary probe failure, or an outer macOS sandbox Kiro Crew did not build. Named one
+#: by one, so a kind a later Kiro Crew adds keeps the refusal until a pin bump reviews it.
+_FALLBACK_KINDS = frozenset({"no_backend", "transient", "foreign_sandbox"})
+
+#: The route runner's wall-clock bound for one git, which the fallback keeps.
+_LOCAL_GIT_TIMEOUT_SECS = 120
+
+
+def _takes_the_fallback(exc: BaseException) -> bool:
+    """Whether *exc*, raised by ``run_git_isolated``, is one :func:`_local_git` answers.
+
+    Two refusals, both raised before any git starts, so no step runs twice: the strict
+    sandbox is not available on this host, and no git is in the fixed system folders (the
+    SDK's own lookup still finds none, so a ``FileNotFoundError`` from the OS is not
+    taken for it). Every other raise keeps its refusal. It stats the fixed folders, so it
+    runs off the event loop.
+    """
+    if isinstance(exc, SandboxUnavailableError):
+        return (
+            exc.__cause__ is None
+            and getattr(exc, "detail", None) == _NO_STRICT_BACKEND_DETAIL
+            and getattr(exc, "kind", None) in _FALLBACK_KINDS
+        )
+    return isinstance(exc, FileNotFoundError) and trusted_git_bin() is None
+
+
+def _strict_git(args: list[str], cwd: str) -> tuple[Any, BaseException | None]:
+    """``run_git_isolated(args, cwd)`` and ``None``, or ``None`` and the refusal
+    :func:`_takes_the_fallback` takes. Any other raise propagates. Blocking."""
+    try:
+        return run_git_isolated(args, cwd), None
+    except (SandboxUnavailableError, FileNotFoundError) as exc:
+        if not _takes_the_fallback(exc):
+            raise
+        return None, exc
+
+
+async def _local_git(args: list[str], cwd: str) -> Any:
+    """Run one local git step for this action: ``git <args>`` in *cwd*, strict tier.
+
+    The backend SDK's ``run_git_isolated``, off the loop. Where it refuses for want of the
+    strict sandbox or of a trusted git (:func:`_takes_the_fallback`), the same step runs
+    through ``runtime._run_cmd`` at the strict tier instead, which keeps what the route's
+    own runner applied: git from the app's own lookup (never ``PATH``), the
+    ``core.hooksPath``/``core.fsmonitor`` pair, ``core.longpaths`` on Windows, config hooks
+    disabled by name (listed sandboxed, and any error there refuses), no credential
+    helper, ``GIT_TERMINAL_PROMPT=0``, the resource-limited start and a 120-second bound.
+    The gateway's sandbox then decides as it did for the route: unconfined only where the
+    operator allows unsandboxed execution and no governed floor requires a sandbox,
+    otherwise its refusal.
+
+    Returns the finished process (``returncode``, ``stdout``, ``stderr``). Raises
+    ``SandboxUnavailableError`` when the gateway refuses, ``subprocess.TimeoutExpired``
+    past the bound, and as ``run_git_isolated`` does otherwise, so each caller answers
+    as it did.
+    """
+    proc, refused = await asyncio.to_thread(_strict_git, args, cwd)
+    if refused is None:
+        return proc
+    argv = [
+        "git",
+        "-c",
+        f"core.hooksPath={os.devnull}",
+        "-c",
+        "core.fsmonitor=false",
+        *(("-c", "core.longpaths=true") if IS_WINDOWS else ()),
+        *args,
+    ]
+    rc, out, err = await runtime._run_cmd(
+        argv,
+        cwd=cwd,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        timeout=_LOCAL_GIT_TIMEOUT_SECS,
+        mode="strict",
+        sandboxed_hook_scan=True,
+    )
+    reason = _sandbox_reason(err) if rc == -1 else None
+    if reason is not None:
+        kind = refused.kind if isinstance(refused, SandboxUnavailableError) else "no_backend"
+        raise SandboxUnavailableError(reason, kind, reason) from refused
+    if rc == -1 and err == f"timeout ({_LOCAL_GIT_TIMEOUT_SECS}s)":
+        raise subprocess.TimeoutExpired(argv, _LOCAL_GIT_TIMEOUT_SECS)
+    return subprocess.CompletedProcess(argv, rc, out, err)
 
 
 def is_release_tag(tag: str) -> bool:
@@ -329,8 +458,8 @@ async def _advertised_stable_tags(repo: str, mode: str) -> tuple[list[str] | Non
     :func:`is_release_tag` admits, nine digits per part at most.
 
     *mode* is the network-step sandbox tier the caller resolved off the loop
-    (:func:`_network_tier`). Raises :class:`SandboxUnavailable` when no OS sandbox
-    backend can run the query and unsandboxed execution is not permitted.
+    (:func:`_network_tier`). Raises :class:`NetworkSandboxUnavailable` when no OS
+    sandbox backend can run the query and unsandboxed execution is not permitted.
     """
     remote = await repository._upstream_remote()
     rc, out, err = await _run_network_git(
@@ -372,7 +501,7 @@ async def advertised_release_commit(
     ``(None, None)`` means the remote does not carry the tag (``ls-remote`` exits 0
     with no output); a non-zero exit is the query itself failing and returns an
     error, failing closed, and a host with no OS sandbox backend that does not permit
-    unsandboxed execution raises :class:`SandboxUnavailable`. The remote URL is read from
+    unsandboxed execution raises :class:`NetworkSandboxUnavailable`. The remote URL is read from
     this repository's git config at query time, so the guarantee binds the checkout to
     what the configured upstream advertises -- not to a writer who can also rewrite
     ``remote.<n>.url``, who already redirects every fetch this app performs.
@@ -423,7 +552,7 @@ async def _resolve_newest_stable(repo: str, mode: str | None = None) -> dict:
     :func:`advertised_release_commit`. A tag whose confirm disagrees with the list,
     or that the confirm does not carry, is refused rather than checked out -- the
     window between the two reads is closed on the side that matters, the oid a
-    checkout would land on. Raises :class:`SandboxUnavailable` from either query.
+    checkout would land on. Raises :class:`NetworkSandboxUnavailable` from either query.
     """
     if mode is None:
         mode = await asyncio.to_thread(_network_tier)
@@ -505,9 +634,7 @@ async def _remove_own_worktree(repo: str, dest: str) -> str:
     cleanup failure never replaces the caller's error.
     """
     try:
-        proc = await asyncio.to_thread(
-            _run_git, ["worktree", "remove", "--force", "--force", dest], repo
-        )
+        proc = await _local_git(["worktree", "remove", "--force", "--force", dest], repo)
     except Exception:  # noqa: BLE001 - the caller's error is the news
         runtime.logger.warning(
             "release-worktree: cleanup after a failed create raised", exc_info=True
@@ -557,7 +684,7 @@ async def _claim_and_check_out(repo: str, dest: str, oid: str) -> dict | None:
         return {"ok": False, "code": "bad_dest", "error": runtime._redact(str(exc))}
 
     # The checkout. Strict tier, hooks/fsmonitor off, config hooks disabled by
-    # name -- `_run_git`'s contract. `--detach` so the tree is a fixed point the
+    # name -- `_local_git`'s contract. `--detach` so the tree is a fixed point the
     # fleet renders as an ordinary row; a branch would invite a `git pull` that
     # drifts it off the release. Every failure refuses. A timeout removes nothing:
     # the checkout may still be finishing, and a removal now would race it, so the
@@ -566,10 +693,8 @@ async def _claim_and_check_out(repo: str, dest: str, oid: str) -> dict | None:
     # add that exits with an error has removed what it created, and one refused for
     # another writer's tree must leave that tree.
     try:
-        proc = await asyncio.to_thread(
-            _run_git, [_NO_REPLACE, "worktree", "add", "--detach", dest, oid], repo
-        )
-    except SandboxUnavailable as exc:
+        proc = await _local_git([_NO_REPLACE, "worktree", "add", "--detach", dest, oid], repo)
+    except SandboxUnavailableError as exc:
         await _release_claim(dest)
         return _sandbox_refusal(str(exc))
     except subprocess.TimeoutExpired as exc:
@@ -601,9 +726,9 @@ async def _claim_and_check_out(repo: str, dest: str, oid: str) -> dict | None:
     # of the new worktree's HEAD, so a `worktree add` that reported success but
     # produced something else is caught before the row is published.
     try:
-        landed = await asyncio.to_thread(_run_git, [_NO_REPLACE, "rev-parse", "HEAD"], dest)
-        symref = await asyncio.to_thread(_run_git, ["symbolic-ref", "--quiet", "HEAD"], dest)
-    except SandboxUnavailable as exc:
+        landed = await _local_git([_NO_REPLACE, "rev-parse", "HEAD"], dest)
+        symref = await _local_git(["symbolic-ref", "--quiet", "HEAD"], dest)
+    except SandboxUnavailableError as exc:
         left = await _remove_own_worktree(repo, dest)
         return _sandbox_refusal(str(exc) + left)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -643,7 +768,7 @@ async def create_release_worktree() -> dict:
         mode = await asyncio.to_thread(_network_tier)
         try:
             resolved = await _resolve_newest_stable(repo, mode)
-        except SandboxUnavailable as exc:
+        except NetworkSandboxUnavailable as exc:
             return _sandbox_refusal(str(exc))
         if not resolved.get("ok"):
             code = "unpublished" if resolved.get("unpublished") else "unresolved"
@@ -666,11 +791,11 @@ async def create_release_worktree() -> dict:
         # mid-checkout, a tree deleted by hand), is refused too: git would not add over it,
         # and the cleanup below force-removes a record at this path, which is only safe for
         # one this request's own `worktree add` made. Refuse here, before the network fetch,
-        # with the path named. The list is read STRICT through `_run_git` like every other
+        # with the path named. The list is read STRICT through `_local_git` like every other
         # local step, and fails closed if it cannot be read, since the name cannot be cleared.
         try:
-            listed = await asyncio.to_thread(_run_git, ["worktree", "list", "--porcelain"], repo)
-        except SandboxUnavailable as exc:
+            listed = await _local_git(["worktree", "list", "--porcelain"], repo)
+        except SandboxUnavailableError as exc:
             return _sandbox_refusal(str(exc))
         except (OSError, subprocess.SubprocessError) as exc:
             return {
@@ -721,8 +846,8 @@ async def create_release_worktree() -> dict:
         # slips in afterwards (credentials are masked there), so this is the early,
         # friendly refusal; the tier is the boundary.
         try:
-            offending = await asyncio.to_thread(_checkout_filter, repo)
-        except SandboxUnavailable as exc:
+            offending = await asyncio.to_thread(checkout_filter_reason, repo)
+        except SandboxUnavailableError as exc:
             return _sandbox_refusal(str(exc))
         except (OSError, subprocess.SubprocessError) as exc:
             return {
@@ -748,8 +873,8 @@ async def create_release_worktree() -> dict:
         # there. Like the filter probe this is an early, friendly refusal; a promisor
         # planted afterwards meets the strict tier, which is the boundary.
         try:
-            promisor = await asyncio.to_thread(_run_git, ["config", "--list", "-z"], repo)
-        except SandboxUnavailable as exc:
+            promisor = await _local_git(["config", "--list", "-z"], repo)
+        except SandboxUnavailableError as exc:
             return _sandbox_refusal(str(exc))
         except (OSError, subprocess.SubprocessError) as exc:
             return {
@@ -814,7 +939,7 @@ async def create_release_worktree() -> dict:
                 mode=mode,
                 timeout=120,
             )
-        except SandboxUnavailable as exc:
+        except NetworkSandboxUnavailable as exc:
             return _sandbox_refusal(str(exc))
         if rc != 0:
             return {
@@ -830,12 +955,10 @@ async def create_release_worktree() -> dict:
         # under the fetch, the oid is absent and this refuses rather than checking
         # out something the remote did not publish. Local, strict, no network.
         try:
-            present = await asyncio.to_thread(
-                _run_git,
-                [_NO_REPLACE, "rev-parse", "--verify", "--quiet", f"{oid}^{{commit}}"],
-                repo,
+            present = await _local_git(
+                [_NO_REPLACE, "rev-parse", "--verify", "--quiet", f"{oid}^{{commit}}"], repo
             )
-        except SandboxUnavailable as exc:
+        except SandboxUnavailableError as exc:
             return _sandbox_refusal(str(exc))
         except (OSError, subprocess.SubprocessError) as exc:
             return {
@@ -857,8 +980,9 @@ async def create_release_worktree() -> dict:
         # still writing, and skip the readback and the cleanup, leaving a claimed
         # directory or an unverified tree behind. `_run_uninterruptible` holds this frame,
         # and with it the lock, until the transaction settles, then re-raises the
-        # cancellation; each step in it is bounded by `_run_git`'s own timeout, so the
-        # drain ends. It is the pattern the worktree removal uses for the same reason.
+        # cancellation; each step in it is bounded by its 120-second git timeout
+        # (`run_git_isolated`'s, or `_local_git`'s equal one), so the drain ends. It is
+        # the pattern the worktree removal uses for the same reason.
         refusal = await runtime._run_uninterruptible(_claim_and_check_out(repo, dest, oid))
         if refusal is not None:
             return refusal

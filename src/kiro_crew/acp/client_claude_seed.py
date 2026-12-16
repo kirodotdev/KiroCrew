@@ -8,7 +8,7 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_claude_inline_settings``, ``_claude_local_settings_excluded``,
-``_claude_settings_authored``, ``_claude_settings_claim_unrevoked``,
+``_claude_rules_past_budget``, ``_claude_settings_authored``, ``_claude_settings_claim_unrevoked``,
 ``_claude_settings_dir_identity``, ``_claude_settings_shared``, ``_claude_settings_written``,
 ``_claude_tools_withheld_reason``, ``_permission_surface_share_validated``,
 ``claude_mode_pinned_notice``.
@@ -47,6 +47,7 @@ from kiro_crew.acp.runtime_models import DEFAULT_MODEL
 from kiro_crew.acp.session_mcp import session_mcp_deny_rules
 from kiro_crew.acp.spec_tools_allowlists import claude_ask_rules, session_allowlist_spec
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
+from kiro_crew.agent_sdk.claude_worker_tools import claude_builtin_deny_rules
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.security import is_sensitive_canonical_path
 
@@ -407,6 +408,10 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     )
     if deny_rules is None:
         deny_rules = session_mcp_deny_rules(self._agent, work_dir=self._work_dir)
+        # And each Claude Code built-in the spec's excludedTools names (@builtin/Workflow).
+        if self._agent:
+            spec = session_allowlist_spec(self._agent, self._work_dir)
+            deny_rules = [*deny_rules, *claude_builtin_deny_rules(spec)]
     if deny_rules:
         perms["deny"] = list(deny_rules)
     # The spec's `toolsSettings` shell and write allowlists are refused at Crew's
@@ -554,7 +559,10 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
        :func:`~kiro_crew.acp.session_mcp.session_mcp_deny_rules`: the agent
        spec's ``disabledTools`` cannot ride along in the ``mcpServers`` array,
        and silently dropping a restriction while forwarding the server it
-       narrows would widen the tool surface. ``permissions.ask`` carries
+       narrows would widen the tool surface; and from
+       :func:`~kiro_crew.agent_sdk.claude_worker_tools.claude_builtin_deny_rules`,
+       one bare rule per Claude Code built-in the spec's ``excludedTools``
+       names (``@builtin/Workflow``). ``permissions.ask`` carries
        :data:`_CLAUDE_SCHEDULER_ASK_RULES`, so Claude Code's own cron and
        wake-up calls reach the host as ``session/request_permission``, and the
        credential-path and write-protected asks, so a file-tool call on a
@@ -625,6 +633,7 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
     self._claude_inline_settings = None
     self.claude_mode_pinned_notice = ""
     self._claude_tools_withheld_reason = None
+    self._claude_rules_past_budget = False
     if not _claude_settings_usable(local_settings):
         # A symlink, or a sensitive resolved target: creating the file would
         # follow the link and write Crew's settings through it. Left entirely

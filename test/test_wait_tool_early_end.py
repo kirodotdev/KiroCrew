@@ -170,6 +170,30 @@ class TestWaitLoopEarlyEnd:
             f"{WAIT_PING_SECS:.1f}s of the requested {MIN_WAIT}s. Resuming: test"
         )
 
+    def test_a_queued_end_tells_the_agent_to_end_its_turn(self):
+        """The entry arrives only once the turn ends, so the result says to end it."""
+
+        def replies(n, body):
+            if n == 2:
+                return {"ok": True, "end_wait": body["wait_id"], "end_wait_reason": "queued"}
+            return {"ok": True}
+
+        result, _, _ = _run_wait(replies, reason="farm build")
+
+        assert result == (
+            f"Wait ended early after {WAIT_PING_SECS:.1f}s of the requested {MIN_WAIT}s: "
+            "a message is queued for this session. It reaches you only after this turn "
+            "ends, so end the turn instead of waiting again. Was waiting for: farm build"
+        )
+
+    def test_a_queued_reason_on_a_reply_for_another_wait_is_ignored(self):
+        def replies(n, body):
+            return {"ok": True, "end_wait": "other-wait", "end_wait_reason": "queued"}
+
+        result, _, _ = _run_wait(replies)
+
+        assert result == f"Waited {MIN_WAIT}.0s of the requested {MIN_WAIT}s. Resuming: test"
+
     def test_a_requester_on_a_reply_for_another_wait_is_ignored(self):
         """``end_wait_by`` is read only from a reply whose ``end_wait`` names
         this sleep, so it cannot describe someone else's."""

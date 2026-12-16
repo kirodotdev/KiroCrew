@@ -42,7 +42,15 @@ vi.mock('../components/officeDeckRender', () => ({
   renderDeckInBrowser: (bytes: ArrayBuffer, legacy: boolean) =>
     deckRender.impl ? deckRender.impl(bytes, legacy) : Promise.reject(new Error('no canvas in jsdom')),
 }))
-beforeEach(() => { deckRender.impl = null })
+// The workbook and document viewers, likewise: the default throws, so the panel
+// shows its grid or text preview, which is what the tests below check.
+const docRender = vi.hoisted(() => ({ impl: null as null | ((kind: string) => Promise<unknown>) }))
+const stubViewer = () => ({ destroy: () => {}, setScale: () => {}, fitWidth: () => {}, getScale: () => 1 })
+vi.mock('../components/officeDocRender', () => ({
+  mountOfficeDoc: (_host: HTMLElement, _bytes: ArrayBuffer, kind: string) =>
+    docRender.impl ? docRender.impl(kind) : Promise.reject(new Error('no canvas in jsdom')),
+}))
+beforeEach(() => { deckRender.impl = null; docRender.impl = null })
 
 // Only `revealPath` is stubbed: the other viewers in this file talk to the
 // server through `fetch`, so a partial mock keeps their paths real.
@@ -217,9 +225,10 @@ describe('OfficeViewer', () => {
       truncated: false,
     })
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/quarterly-report.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
     await waitFor(() => {
       expect(screen.getByText(/Introduction/)).toBeInTheDocument()
-    })
+    }, { timeout: 5000 })
     expect(screen.getByText(/first paragraph/)).toBeInTheDocument()
     // Compact "Download original" affordance is present beneath the preview,
     // not the full-size button — this is the preview state.
@@ -558,12 +567,89 @@ describe('OfficeViewer', () => {
   it('does not ask the slides endpoint for a .docx', async () => {
     stubByUrl({ '/api/file-office-preview': { body: { text: 'Introduction', truncated: false } } })
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/report.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
     await waitFor(() => {
       expect(screen.getByText('Introduction')).toBeInTheDocument()
-    })
+    }, { timeout: 5000 })
     const urls = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map(c => String(c[0]))
     expect(urls.some(u => u.includes('/api/file-office-slides'))).toBe(false)
     expect(screen.queryByTestId('office-slides-degrade')).toBeNull()
+  })
+
+  it('draws a .docx as pages in the browser when the viewer opens it', async () => {
+    let kindDrawn = ''
+    docRender.impl = async (kind) => { kindDrawn = kind; return stubViewer() }
+    globalThis.fetch = vi.fn(() => Promise.resolve({
+      ok: true, status: 200, arrayBuffer: () => Promise.resolve(new ArrayBuffer(4)), json: () => Promise.resolve({}),
+    } as unknown as Response)) as unknown as typeof fetch
+    renderWithQuery(<OfficeViewer filePath="/home/user/docs/report.docx" />)
+    // Chain: the bytes query, the lazy import of officeDocRender, the mount, then a state update.
+    await waitFor(() => expect(screen.getByTestId('office-doc-preview')).not.toHaveClass('invisible'), { timeout: 5000 })
+    expect(kindDrawn).toBe('docx')
+    // The drawn pages keep the text preview's pinned Open / Download card.
+    expect(screen.getByText(/Download original/)).toBeInTheDocument()
+    const urls = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map(c => String(c[0]))
+    expect(urls).toEqual([expect.stringContaining('/api/file-office-deck')])
+  })
+
+  it('says the draw failed, above the text preview, when the bytes route errors', async () => {
+    stubByUrl({
+      '/api/file-office-deck': { ok: false, status: 503, body: { code: 'file_busy' } },
+      '/api/file-office-preview': { body: { text: 'Introduction', truncated: false } },
+    })
+    renderWithQuery(<OfficeViewer filePath="/home/user/docs/report.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    expect(await screen.findByText('Introduction', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.getByTestId('office-doc-draw-failed')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('draws a .docx with its own zoom row', async () => {
+    docRender.impl = async () => stubViewer()
+    globalThis.fetch = vi.fn(() => Promise.resolve({
+      ok: true, status: 200, arrayBuffer: () => Promise.resolve(new ArrayBuffer(4)), json: () => Promise.resolve({}),
+    } as unknown as Response)) as unknown as typeof fetch
+    renderWithQuery(<OfficeViewer filePath="/home/user/docs/report.docx" />)
+    // Chain: the bytes query, the lazy import of officeDocRender, the mount, then a state update.
+    expect(await screen.findByTestId('office-doc-zoom', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.getByRole('slider', { name: 'Zoom' })).toBeInTheDocument()
+    expect(screen.getByText('100%')).toBeInTheDocument()
+  })
+
+  it('says why, with no Retry, when the screen could not read the file whole (422 unreadable_deck)', async () => {
+    stubByUrl({
+      '/api/file-office-deck': { ok: false, status: 422, body: { code: 'unreadable_deck' } },
+      '/api/file-office-preview': { body: { text: 'Introduction', truncated: false } },
+    })
+    renderWithQuery(<OfficeViewer filePath="/home/user/docs/report.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    expect(await screen.findByText('Introduction', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.getByTestId('office-doc-unreadable')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
+  it('shows the text preview with no notice when the route answers 404, as in a relayed pane', async () => {
+    stubByUrl({
+      '/api/file-office-deck': { ok: false, status: 404, body: {} },
+      '/api/file-office-preview': { body: { text: 'Introduction', truncated: false } },
+    })
+    renderWithQuery(<OfficeViewer filePath="/home/user/docs/report.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    expect(await screen.findByText('Introduction', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.queryByTestId('office-doc-draw-failed')).toBeNull()
+  })
+
+  it('says why under a notice, above the redacted text preview, when the screen refuses a .docx', async () => {
+    docRender.impl = async () => stubViewer()
+    stubByUrl({
+      '/api/file-office-deck': { ok: false, status: 403, body: { code: 'content_redacted' } },
+      '/api/file-office-preview': { body: { text: 'Introduction', truncated: false } },
+    })
+    renderWithQuery(<OfficeViewer filePath="/home/user/docs/report.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    expect(await screen.findByText('Introduction', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.queryByTestId('office-doc-preview')).toBeNull()
+    expect(screen.queryByTestId('office-doc-draw-failed')).toBeNull()
   })
 
   it('keeps the flat text preview when the response carries no slides', async () => {
@@ -571,9 +657,10 @@ describe('OfficeViewer', () => {
     // same <pre>, no notice about slides.
     stubPreview({ text: 'Introduction\nBody', truncated: false })
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/report.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
     await waitFor(() => {
       expect(screen.getByText(/Introduction/)).toBeInTheDocument()
-    })
+    }, { timeout: 5000 })
     expect(screen.queryByTestId('office-slide-outline')).toBeNull()
     expect(screen.queryByText(/Text outline only/)).toBeNull()
   })
@@ -583,9 +670,10 @@ describe('OfficeViewer', () => {
     // the scroll region carries tabIndex=0 and an accessible name.
     stubPreview({ text: 'Some document text', truncated: false })
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/quarterly-report.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
     await waitFor(() => {
       expect(screen.getByText('Some document text')).toBeInTheDocument()
-    })
+    }, { timeout: 5000 })
     const region = screen.getByRole('region', { name: 'quarterly-report.docx' })
     expect(region).toHaveAttribute('tabindex', '0')
   })
@@ -596,9 +684,10 @@ describe('OfficeViewer', () => {
     // full-size download card — never block the user from getting the file.
     stubPreview({ error: 'unsupported format for inline preview' }, false, 415)
     renderWithQuery(<OfficeViewer filePath="/home/user/reports/report.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
     await waitFor(() => {
       expect(screen.getByText('report.docx')).toBeInTheDocument()
-    })
+    }, { timeout: 5000 })
     expect(screen.getByText('Download')).toBeInTheDocument()
     expect(screen.getByText(/Preview isn't available for this file/i)).toBeInTheDocument()
   })
@@ -619,9 +708,10 @@ describe('OfficeViewer', () => {
   it('falls back to the download card when the fetch itself throws', async () => {
     globalThis.fetch = vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))) as unknown as typeof fetch
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/quarterly-report.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
     await waitFor(() => {
       expect(screen.getByText('quarterly-report.docx')).toBeInTheDocument()
-    })
+    }, { timeout: 5000 })
     expect(screen.getByText('Download')).toBeInTheDocument()
   })
 
@@ -630,9 +720,10 @@ describe('OfficeViewer', () => {
     // the frontend treats empty text as "no preview" and shows the card.
     stubPreview({ text: '', truncated: false })
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/blank.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
     await waitFor(() => {
       expect(screen.getByText('blank.docx')).toBeInTheDocument()
-    })
+    }, { timeout: 5000 })
     expect(screen.getByText('Download')).toBeInTheDocument()
   })
 
@@ -642,9 +733,10 @@ describe('OfficeViewer', () => {
       truncated: true,
     })
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/huge-report.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
     await waitFor(() => {
       expect(screen.getByText(/Preview shows only the beginning/i)).toBeInTheDocument()
-    })
+    }, { timeout: 5000 })
   })
 
   it('extracts the basename from a Windows path with backslash separators', async () => {
@@ -653,9 +745,10 @@ describe('OfficeViewer', () => {
     // path — split on BOTH separators to match MarkdownRenderer.
     stubPreview({}, false, 415)  // force fallback so the download card is visible
     renderWithQuery(<OfficeViewer filePath="C:\\Users\\harpreet\\Documents\\report.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
     await waitFor(() => {
       expect(screen.getByText('report.docx')).toBeInTheDocument()
-    })
+    }, { timeout: 5000 })
     expect(screen.queryByText(/C:\\Users/)).not.toBeInTheDocument()
   })
 
@@ -691,8 +784,10 @@ describe('OfficeViewer', () => {
       stubPreview({ text: 'Introduction\n\nBody.', truncated: false })
       revealPath.mockResolvedValue({ ok: true })
       renderWithQuery(<OfficeViewer filePath="/home/user/docs/quarterly-report.docx" />)
-      fireEvent.click(await screen.findByRole('button', { name: /open with default app/i }))
-      await waitFor(() => expect(revealPath).toHaveBeenCalledWith('/home/user/docs/quarterly-report.docx', 'open'))
+      // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+      fireEvent.click(await screen.findByRole('button', { name: /open with default app/i }, {}, { timeout: 5000 }))
+      // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+      await waitFor(() => expect(revealPath).toHaveBeenCalledWith('/home/user/docs/quarterly-report.docx', 'open'), { timeout: 5000 })
       expect(screen.getByText(/Download original/i)).toBeInTheDocument()
     })
 
@@ -822,8 +917,9 @@ describe('SheetViewer', () => {
 
   it('renders the first sheet as a grid with column letters and row numbers', async () => {
     stubFetch(async () => ({ ok: true, json: async () => payload }))
-    render(<SheetViewer filePath="/ws/outbox/model.xlsx" />)
-    expect(await screen.findByText('Revenue')).toBeInTheDocument()
+    renderWithQuery(<SheetViewer filePath="/ws/outbox/model.xlsx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    expect(await screen.findByText('Revenue', {}, { timeout: 5000 })).toBeInTheDocument()
     expect(screen.getByText('1000')).toBeInTheDocument()
     // Column-letter header and row-number gutter make it read as a spreadsheet.
     expect(screen.getByRole('columnheader', { name: 'A' })).toBeInTheDocument()
@@ -835,10 +931,12 @@ describe('SheetViewer', () => {
 
   it('switches sheets via the sheet buttons and shows the truncation notice', async () => {
     stubFetch(async () => ({ ok: true, json: async () => payload }))
-    render(<SheetViewer filePath="/ws/outbox/model.xlsx" />)
-    const tab = await screen.findByRole('radio', { name: 'Assumptions' })
+    renderWithQuery(<SheetViewer filePath="/ws/outbox/model.xlsx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    const tab = await screen.findByRole('radio', { name: 'Assumptions' }, {}, { timeout: 5000 })
     fireEvent.click(tab)
-    expect(await screen.findByText('WACC')).toBeInTheDocument()
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    expect(await screen.findByText('WACC', {}, { timeout: 5000 })).toBeInTheDocument()
     expect(screen.getByText(/Showing first 1 rows/)).toBeInTheDocument()
   })
 
@@ -849,22 +947,49 @@ describe('SheetViewer', () => {
       truncated_sheets: true,
     }
     stubFetch(async () => ({ ok: true, json: async () => big }))
-    render(<SheetViewer filePath="/ws/outbox/log.xlsx" />)
-    expect(await screen.findByText(/Showing first 1,000 rows/)).toBeInTheDocument()
+    renderWithQuery(<SheetViewer filePath="/ws/outbox/log.xlsx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    expect(await screen.findByText(/Showing first 1,000 rows/, {}, { timeout: 5000 })).toBeInTheDocument()
     expect(screen.getByText(/Showing 1 of 1,200 sheets/)).toBeInTheDocument()
   })
 
-  it('explains formula cells in the footer when the sheet contains any', async () => {
-    stubFetch(async () => ({ ok: true, json: async () => payload }))
-    render(<SheetViewer filePath="/ws/outbox/model.xlsx" />)
-    await screen.findByText('Revenue')
-    expect(screen.getByText(/Computed values are not stored in this file/)).toBeInTheDocument()
+  it('explains formula cells when the gateway marks a cell with no stored value', async () => {
+    const marked = { ...payload, sheets: [{ ...payload.sheets[0], formula_cells: [[0, 2]] }, payload.sheets[1]] }
+    stubFetch(async () => ({ ok: true, json: async () => marked }))
+    renderWithQuery(<SheetViewer filePath="/ws/outbox/model.xlsx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await screen.findByText('Revenue', {}, { timeout: 5000 })
+    expect(screen.getByText(/Some formula cells have no stored value/)).toBeInTheDocument()
+    expect(screen.getByText('=B1*1.1')).toHaveClass('italic')
+  })
+
+  it('shows no formula note for a text cell that only starts with "="', async () => {
+    // A label such as "=Cs/(Cs + Ce)" is text, and the gateway lists no formula cell.
+    const text = { sheets: [{ name: 'Notes', rows: [['=Cs/(Cs + Ce)', '=']], truncated_rows: false, truncated_cols: false, formula_cells: [] }], total_sheets: 1, truncated_sheets: false }
+    stubFetch(async () => ({ ok: true, json: async () => text }))
+    renderWithQuery(<SheetViewer filePath="/ws/outbox/notes.xlsx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    expect(await screen.findByText('=Cs/(Cs + Ce)', {}, { timeout: 5000 })).not.toHaveClass('italic')
+    expect(screen.queryByText(/Some formula cells have no stored value/)).toBeNull()
+  })
+
+  it('draws the workbook in the browser and skips the grid when the viewer opens it', async () => {
+    docRender.impl = async () => stubViewer()
+    stubFetch(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(4), json: async () => payload }))
+    renderWithQuery(<SheetViewer filePath="/ws/outbox/model.xlsx" />)
+    // Chain: the bytes query, the lazy import of officeDocRender, the mount, then a state update.
+    await waitFor(() => expect(screen.getByTestId('office-doc-preview')).not.toHaveClass('invisible'), { timeout: 5000 })
+    const urls = vi.mocked(fetch).mock.calls.map(c => String(c[0]))
+    expect(urls.some(u => u.includes('/api/file-office-deck'))).toBe(true)
+    expect(urls.some(u => u.includes('/api/file-sheet'))).toBe(false)
+    expect(screen.queryByText('Revenue')).toBeNull()
   })
 
   it('requests /api/file-sheet with the encoded file path', async () => {
     stubFetch(async () => ({ ok: true, json: async () => payload }))
-    render(<SheetViewer filePath="/ws/out box/model.xlsx" />)
-    await screen.findByText('Revenue')
+    renderWithQuery(<SheetViewer filePath="/ws/out box/model.xlsx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await screen.findByText('Revenue', {}, { timeout: 5000 })
     expect(vi.mocked(fetch)).toHaveBeenCalledWith(
       '/api/file-sheet?path=' + encodeURIComponent('/ws/out box/model.xlsx'),
       expect.anything(),
@@ -877,7 +1002,8 @@ describe('SheetViewer', () => {
     stubFetch(async () => ({ ok: false, status: 422, json: async () => ({ error: 'cannot parse workbook' }) }))
     // Fallback card renders OfficeViewer, which calls useQuery — needs the provider.
     renderWithQuery(<SheetViewer filePath="/ws/outbox/model.xlsx" />)
-    expect(await screen.findByText('model.xlsx')).toBeInTheDocument()
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    expect(await screen.findByText('model.xlsx', {}, { timeout: 5000 })).toBeInTheDocument()
     expect(screen.getByText(/Preview failed/)).toBeInTheDocument()
     const link = screen.getByRole('link', { name: /model\.xlsx/i })
     expect(link).toHaveAttribute('href', expect.stringContaining('/api/file-download?path='))
@@ -886,7 +1012,8 @@ describe('SheetViewer', () => {
   it('degrades to the download card when fetch itself rejects', async () => {
     stubFetch(async () => { throw new Error('network down') })
     renderWithQuery(<SheetViewer filePath="/ws/outbox/model.xlsx" />)
-    expect(await screen.findByRole('link', { name: /model\.xlsx/i })).toBeInTheDocument()
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    expect(await screen.findByRole('link', { name: /model\.xlsx/i }, {}, { timeout: 5000 })).toBeInTheDocument()
   })
 
   it('shows the empty-sheet notice for a workbook with no populated cells', async () => {
@@ -898,8 +1025,9 @@ describe('SheetViewer', () => {
         truncated_sheets: false,
       }),
     }))
-    render(<SheetViewer filePath="/ws/outbox/empty.xlsx" />)
-    expect(await screen.findByText('Empty sheet')).toBeInTheDocument()
+    renderWithQuery(<SheetViewer filePath="/ws/outbox/empty.xlsx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    expect(await screen.findByText('Empty sheet', {}, { timeout: 5000 })).toBeInTheDocument()
   })
 })
 
@@ -935,7 +1063,9 @@ describe('OfficeViewer structured blocks', () => {
     urls = []
     globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
       const url = String(input)
-      urls.push(url)
+      // The browser draw asks /api/file-office-deck first; this stub answers it
+      // without bytes, so the panel falls back to the preview these tests read.
+      if (url.includes('/api/file-office-preview')) urls.push(url)
       const wantsBlocks = url.includes('format=blocks')
       const body = wantsBlocks ? { blocks: blocks ?? [], truncated: false } : (text ?? {})
       return Promise.resolve({
@@ -954,7 +1084,8 @@ describe('OfficeViewer structured blocks', () => {
   it('asks for blocks before text', async () => {
     stubByFormat([{ type: 'paragraph', runs: [{ text: 'Body copy.' }] }], null)
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/report.docx" />)
-    await waitFor(() => expect(screen.getByText('Body copy.')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('Body copy.')).toBeInTheDocument(), { timeout: 5000 })
     expect(urls[0]).toContain('format=blocks')
     // Blocks came back non-empty, so the text request is never made.
     expect(urls).toHaveLength(1)
@@ -966,7 +1097,8 @@ describe('OfficeViewer structured blocks', () => {
       { type: 'heading', level: 3, text: 'Regional detail' },
     ], null)
     const { container } = renderWithQuery(<OfficeViewer filePath="/home/user/docs/r.docx" />)
-    await waitFor(() => expect(screen.getByText('Quarterly report')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('Quarterly report')).toBeInTheDocument(), { timeout: 5000 })
     expect(container.querySelector('h1')?.textContent).toBe('Quarterly report')
     expect(container.querySelector('h3')?.textContent).toBe('Regional detail')
   })
@@ -975,7 +1107,8 @@ describe('OfficeViewer structured blocks', () => {
     // .docx can nominally carry Heading7; HTML stops at h6.
     stubByFormat([{ type: 'heading', level: 9, text: 'Deep' }], null)
     const { container } = renderWithQuery(<OfficeViewer filePath="/home/user/docs/r.docx" />)
-    await waitFor(() => expect(screen.getByText('Deep')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('Deep')).toBeInTheDocument(), { timeout: 5000 })
     expect(container.querySelector('h6')?.textContent).toBe('Deep')
     expect(container.querySelector('h7')).toBeNull()
   })
@@ -990,7 +1123,8 @@ describe('OfficeViewer structured blocks', () => {
       ],
     }], null)
     const { container } = renderWithQuery(<OfficeViewer filePath="/home/user/docs/r.docx" />)
-    await waitFor(() => expect(screen.getByText('strong')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('strong')).toBeInTheDocument(), { timeout: 5000 })
     expect(container.querySelector('strong')?.textContent).toBe('strong')
     expect(container.querySelector('em')?.textContent).toBe('slanted')
   })
@@ -1004,7 +1138,8 @@ describe('OfficeViewer structured blocks', () => {
       runs: [{ text: 'both', bold: true, italic: true }],
     }], null)
     const { container } = renderWithQuery(<OfficeViewer filePath="/home/user/docs/r.docx" />)
-    await waitFor(() => expect(screen.getByText('both')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('both')).toBeInTheDocument(), { timeout: 5000 })
     expect(container.querySelector('strong em')?.textContent).toBe('both')
   })
   it('renders an ordered list as ol and an unordered one as ul', async () => {
@@ -1013,7 +1148,8 @@ describe('OfficeViewer structured blocks', () => {
       { type: 'list', ordered: false, items: ['dot'] },
     ], null)
     const { container } = renderWithQuery(<OfficeViewer filePath="/home/user/docs/r.docx" />)
-    await waitFor(() => expect(screen.getByText('first')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('first')).toBeInTheDocument(), { timeout: 5000 })
     expect(container.querySelectorAll('ol > li')).toHaveLength(2)
     expect(container.querySelectorAll('ul > li')).toHaveLength(1)
   })
@@ -1025,7 +1161,8 @@ describe('OfficeViewer structured blocks', () => {
       { type: 'table', rows: [['Region', 'Total'], ['EU', '12']] },
     ], null)
     const { container } = renderWithQuery(<OfficeViewer filePath="/home/user/docs/r.docx" />)
-    await waitFor(() => expect(screen.getByText('Region')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('Region')).toBeInTheDocument(), { timeout: 5000 })
     expect([...container.querySelectorAll('th')].map(e => e.textContent)).toEqual(['Region', 'Total'])
     expect([...container.querySelectorAll('td')].map(e => e.textContent)).toEqual(['EU', '12'])
   })
@@ -1039,7 +1176,8 @@ describe('OfficeViewer structured blocks', () => {
       { type: 'table', rows: [['Region', 'Total']], truncated_cols: true },
     ], null)
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/wide.docx" />)
-    await waitFor(() => expect(screen.getByText('Region')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('Region')).toBeInTheDocument(), { timeout: 5000 })
     expect(screen.getByTestId('office-table-cols-truncated')).toBeInTheDocument()
     expect(screen.getByText('Additional columns not shown')).toBeInTheDocument()
     expect(screen.queryByText(/only the beginning of this document/i)).toBeNull()
@@ -1050,7 +1188,8 @@ describe('OfficeViewer structured blocks', () => {
       { type: 'table', rows: [['Region', 'Total']], truncated_cols: false },
     ], null)
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/narrow.docx" />)
-    await waitFor(() => expect(screen.getByText('Region')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('Region')).toBeInTheDocument(), { timeout: 5000 })
     expect(screen.queryByTestId('office-table-cols-truncated')).toBeNull()
   })
 
@@ -1074,7 +1213,8 @@ describe('OfficeViewer structured blocks', () => {
     installInitialResizeObserver()
     onTestFinished(() => { vi.unstubAllGlobals() })
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/wide.docx" />)
-    const region = await screen.findByRole('region', { name: 'Table' })
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    const region = await screen.findByRole('region', { name: 'Table' }, {}, { timeout: 5000 })
     expect(region).toHaveAttribute('tabindex', '0')
     expect(region.querySelector('table')).not.toBeNull()
     // The real key path: one Tab from the stop before the table -- the
@@ -1089,7 +1229,8 @@ describe('OfficeViewer structured blocks', () => {
     stubTableGeometry(0)
     stubByFormat([WIDE_TABLE], null)
     const { container } = renderWithQuery(<OfficeViewer filePath="/home/user/docs/wide.docx" />)
-    await waitFor(() => expect(screen.getByText('Region')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('Region')).toBeInTheDocument(), { timeout: 5000 })
     const scroller = container.querySelector('table')!.parentElement!
     expect(scroller).not.toHaveAttribute('tabindex')
     expect(scroller).not.toHaveAttribute('role')
@@ -1105,7 +1246,8 @@ describe('OfficeViewer structured blocks', () => {
       { type: 'paragraph', runs: [{ text: 'still here' }] },
     ], null)
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/r.docx" />)
-    await waitFor(() => expect(screen.getByText('still here')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('still here')).toBeInTheDocument(), { timeout: 5000 })
     expect(screen.queryByText(/sparkline/)).toBeNull()
   })
 
@@ -1114,9 +1256,10 @@ describe('OfficeViewer structured blocks', () => {
     // one whose table the preview dropped.
     stubByFormat([], { text: 'Region\tSignups\nEMEA\t4,182', truncated: false })
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/odd.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
     await waitFor(() => {
       expect(screen.getByTestId('office-plain-text-notice')).toBeInTheDocument()
-    })
+    }, { timeout: 5000 })
     expect(screen.getByText(/headings, lists and tables lost their layout/i)).toBeInTheDocument()
   })
 
@@ -1125,9 +1268,10 @@ describe('OfficeViewer structured blocks', () => {
     // render, or it would claim a loss that did not happen.
     stubByFormat([{ type: 'heading', level: 1, text: 'Quarterly report' }], null)
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/r.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
     await waitFor(() => {
       expect(screen.getByText('Quarterly report')).toBeInTheDocument()
-    })
+    }, { timeout: 5000 })
     expect(screen.queryByTestId('office-plain-text-notice')).toBeNull()
   })
 
@@ -1137,7 +1281,8 @@ describe('OfficeViewer structured blocks', () => {
     // the preview never worse than before.
     stubByFormat([], { text: 'Flat text still available', truncated: false })
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/odd.docx" />)
-    await waitFor(() => expect(screen.getByText('Flat text still available')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('Flat text still available')).toBeInTheDocument(), { timeout: 5000 })
     expect(urls[0]).toContain('format=blocks')
     expect(urls[1]).not.toContain('format=blocks')
   })
@@ -1165,16 +1310,18 @@ describe('OfficeViewer structured blocks', () => {
     // not skip straight to the download card.
     stubByFormat(null, { text: 'Body text survives.', truncated: false })
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/odd.docx" />)
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
     await waitFor(() => {
       expect(screen.getByText('Body text survives.')).toBeInTheDocument()
-    })
+    }, { timeout: 5000 })
     expect(urls.filter(u => !u.includes('format=blocks'))).toHaveLength(1)
   })
 
   it('falls back to the download card when both shapes come back empty', async () => {
     stubByFormat([], { text: '', truncated: false })
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/blank.docx" />)
-    await waitFor(() => expect(screen.getByText('blank.docx')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('blank.docx')).toBeInTheDocument(), { timeout: 5000 })
     expect(screen.getByText('Download')).toBeInTheDocument()
   })
 
@@ -1191,7 +1338,8 @@ describe('OfficeViewer structured blocks', () => {
       } as unknown as Response),
     ) as unknown as typeof fetch
     renderWithQuery(<OfficeViewer filePath="/home/user/docs/huge.docx" />)
-    await waitFor(() => expect(screen.getByText('Body.')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('Body.')).toBeInTheDocument(), { timeout: 5000 })
     expect(screen.getByText('Download original')).toBeInTheDocument()
     expect(screen.getByText(/Preview shows only the beginning/i)).toBeInTheDocument()
   })
@@ -1201,7 +1349,8 @@ describe('OfficeViewer structured blocks', () => {
     // structured render must not smuggle the document back into one.
     stubByFormat([{ type: 'heading', level: 2, text: 'Findable heading' }], null)
     const { container } = renderWithQuery(<OfficeViewer filePath="/home/user/docs/r.docx" />)
-    await waitFor(() => expect(screen.getByText('Findable heading')).toBeInTheDocument())
+    // Chain: the bytes query for the browser draw, then the fallback preview's own fetch.
+    await waitFor(() => expect(screen.getByText('Findable heading')).toBeInTheDocument(), { timeout: 5000 })
     expect(container.querySelector('pre')).toBeNull()
   })
 })

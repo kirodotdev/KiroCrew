@@ -445,9 +445,9 @@ class TestAConfigReadThatFailedIsNotAConfigChange:
         self, monkeypatch, tmp_path
     ) -> None:
         """Drives the real reader, so the flag is measured rather than stubbed."""
-        from kiro_crew.config import loader as loader_mod
+        from kiro_crew.apps.builtins.dev_fleet import _host
 
-        monkeypatch.setattr(loader_mod, "config_dir", lambda: tmp_path)
+        monkeypatch.setattr(_host, "data_home", lambda: tmp_path)
         cfg = tmp_path / "config.json"
         cfg.write_text('{"dev_fleet": {"repo_path": "/opt/kc"}}', encoding="utf-8")
         assert repository._load_dev_fleet_cfg_checked() == ({"repo_path": "/opt/kc"}, True)
@@ -460,9 +460,9 @@ class TestAConfigReadThatFailedIsNotAConfigChange:
 
     async def test_a_config_naming_no_path_is_a_whole_read(self, monkeypatch, tmp_path) -> None:
         """A parseable file carrying no ``repo_path`` is an answer, not a missing read."""
-        from kiro_crew.config import loader as loader_mod
+        from kiro_crew.apps.builtins.dev_fleet import _host
 
-        monkeypatch.setattr(loader_mod, "config_dir", lambda: tmp_path)
+        monkeypatch.setattr(_host, "data_home", lambda: tmp_path)
         (tmp_path / "config.json").write_text('{"dev_fleet": {}}', encoding="utf-8")
         monkeypatch.delenv("KIROCREW_DEVFLEET_REPO", raising=False)
         assert repository._configured_main_repo_checked() == ("", True)
@@ -474,12 +474,12 @@ class TestAConfigReadThatFailedIsNotAConfigChange:
         flag, because this is the one path that reaches the caller without having read
         any file at all.
         """
-        from kiro_crew.config import loader as loader_mod
+        from kiro_crew.apps.builtins.dev_fleet import _host
 
         def _boom() -> object:
             raise RuntimeError("no data home")
 
-        monkeypatch.setattr(loader_mod, "config_dir", _boom)
+        monkeypatch.setattr(_host, "data_home", _boom)
         assert repository._load_dev_fleet_cfg_checked() == ({}, False)
 
     async def test_a_non_absent_stat_failure_is_a_partial_read(self, monkeypatch, tmp_path) -> None:
@@ -490,9 +490,9 @@ class TestAConfigReadThatFailedIsNotAConfigChange:
         or an unreachable network-backed home) must fold into ``whole=False`` rather
         than propagate.
         """
-        from kiro_crew.config import loader as loader_mod
+        from kiro_crew.apps.builtins.dev_fleet import _host
 
-        monkeypatch.setattr(loader_mod, "config_dir", lambda: tmp_path)
+        monkeypatch.setattr(_host, "data_home", lambda: tmp_path)
         (tmp_path / "config.json").write_text(
             '{"dev_fleet": {"repo_path": "/opt/kc"}}', encoding="utf-8"
         )
@@ -530,9 +530,9 @@ class TestTheUnreadableConfigIsNamedNotMistakenForAMissingCheckout:
         ``RepoUnreadable`` naming ``config.local.json`` ahead of the missing-checkout
         gate, so the operator learns the real cause.
         """
-        from kiro_crew.config import loader as loader_mod
+        from kiro_crew.apps.builtins.dev_fleet import _host
 
-        monkeypatch.setattr(loader_mod, "config_dir", lambda: tmp_path)
+        monkeypatch.setattr(_host, "data_home", lambda: tmp_path)
         (tmp_path / "config.json").write_text('{"dev_fleet": {}}', encoding="utf-8")
         (tmp_path / "config.local.json").write_text("{not json", encoding="utf-8")
         monkeypatch.delenv("KIROCREW_DEVFLEET_REPO", raising=False)
@@ -551,9 +551,9 @@ class TestTheUnreadableConfigIsNamedNotMistakenForAMissingCheckout:
         No second pass over the config directory: ``_load_dev_fleet_cfg_checked``
         appends to the list it is handed as it reads each file once.
         """
-        from kiro_crew.config import loader as loader_mod
+        from kiro_crew.apps.builtins.dev_fleet import _host
 
-        monkeypatch.setattr(loader_mod, "config_dir", lambda: tmp_path)
+        monkeypatch.setattr(_host, "data_home", lambda: tmp_path)
         (tmp_path / "config.json").write_text('{"dev_fleet": {}}', encoding="utf-8")
         (tmp_path / "config.local.json").write_text("{not json", encoding="utf-8")
         failed: list[str] = []

@@ -128,7 +128,9 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
     el.select()
   }, [focusNonce])
 
-  const query = useDebouncedValue(q.trim(), DEBOUNCE_MS)
+  const inputQuery = q.trim()
+  const query = useDebouncedValue(inputQuery, DEBOUNCE_MS)
+  const queryPending = inputQuery !== query
   const textOn = query.length >= SEARCH_MIN_CHARS
   const params: ChatHistorySearchParams = {
     q: textOn ? query : undefined,
@@ -237,7 +239,7 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') { if (!ime.claimKey(e)) return; e.preventDefault(); onClose(); return }
-    if (e.key === 'Enter') { if (ime.claimEnter(e) && hits[active]) setSelected(hits[active]); return }
+    if (e.key === 'Enter') { if (ime.claimEnter(e) && !queryPending && hits[active]) setSelected(hits[active]); return }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
     if (hits.length === 0) return
     if (!ime.claimKey(e)) return
@@ -403,6 +405,7 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
                   type="button"
                   key={`${hit.index}:${hit.mid ?? ''}`}
                   role="option"
+                  disabled={queryPending}
                   aria-selected={i === active}
                   data-active={i === active}
                   onMouseEnter={() => setActive(i)}

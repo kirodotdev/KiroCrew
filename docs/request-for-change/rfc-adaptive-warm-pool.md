@@ -297,7 +297,7 @@ target  = 0 while the start queue is busy or the host is under memory pressure
 - Memory cap: `resource_status.prewarm_allowance()` maps the host's memory
   posture to how many idle pre-starts it can afford. Today that number bounds
   only the eager-spawn registry (`_prewarm_allowance` in
-  `dashboard/chat_turn/eager_spawn.py`). The pool takes what is left of it
+  `dashboard/chat_turn/prewarm_allowance.py`). The pool takes what is left of it
   after the live unclaimed eager-spawn entries, so the two together never
   hold more idle processes than the allowance.
 - Load backoff: a fill takes the shared start semaphore at background
