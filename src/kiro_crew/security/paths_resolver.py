@@ -828,8 +828,77 @@ def gate_expands_spelling(path_str: str) -> bool:
     return _expanded_spellings(path_str) != [path_str]
 
 
-def _fold_windows_alias(path: str) -> str:
-    """Lexically fold a Windows alias of a local path to its plain spelling; identity off Windows."""
+#: A drive's administrative share on THIS machine: ``\\localhost\C$\x``,
+#: ``\\127.0.0.1\C$\x`` and their ``\\?\UNC\``, ``\\.\UNC\`` and ``\??\UNC\`` forms open
+#: the local ``C:\x`` for a member of the local Administrators group. Only loopback
+#: hosts are folded; a share on any other host stays lexical and is never probed.
+#: shortcut: the machine's own name (``\\MYHOST\C$``), other spellings of a loopback
+#: address (``127.1``, ``0-0-0-0-0-0-0-1.ipv6-literal.net``) and ``ADMIN$`` are not
+#: folded; fold them too if a report shows the fence missed one.
+_WIN_LOOPBACK_ADMIN_SHARE_RE = re.compile(
+    r"^(?:[\\/]{2}(?:[?.][\\/]UNC[\\/])?|\\\?\?[\\/]UNC[\\/])"
+    r"(?:localhost|127(?:\.\d{1,3}){3}|::1|0--1\.ipv6-literal\.net)"
+    r"[\\/]([A-Za-z])\$(?=[\\/]|$)",
+    re.ASCII | re.IGNORECASE,
+)
+
+_DOT_DOT_SEGMENT_RE = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
+
+
+def _fold_loopback_admin_share(path: str, *, apply_dots: bool = True) -> str:
+    """Fold a loopback admin-share prefix to its drive (``\\\\localhost\\C$\\x`` -> ``C:\\x``).
+
+    With ``apply_dots`` a device form holding ``..`` is normalized first, and a
+    non-verbatim one also loses its ``.`` and empty names and a name's trailing dot;
+    the recursion turns it off for a form already normalized. Identity off Windows.
+    """
+    if not _ON_WINDOWS:
+        return path
+    # Win32 normalizes a device path other than an exact ``\\?\`` one (``\\.\``, ``//?/``)
+    # below its four-character prefix: it drops ``.`` and empty names and a name's single
+    # trailing dot, and applies each ``..``, which can bring the path onto a loopback share
+    # (``\\.\UNC\localhost\C$\..\C$\x`` and ``\\.\C:\..\UNC\localhost.\C$\x`` open ``C:\x``)
+    # or take it to another host.
+    dev = re.match(r"[\\/]{2}[.?][\\/]", path) and not path.startswith("\\\\?\\")
+    if apply_dots and dev and re.search(r"[\\/][\\/]|\.(?:[\\/]|$)", path[3:]):
+        names: list[str] = []
+        for name in re.split(r"[\\/]+", path[4:]):
+            if name == "..":
+                del names[-1:]
+            elif name not in ("", "."):
+                names.append(name[:-1] if name[-1:] == "." and name[-2:] != ".." else name)
+        normal = "\\\\.\\" + "\\".join(names)
+        looped = _WIN_LOOPBACK_ADMIN_SHARE_RE.match(normal)
+        return _fold_loopback_admin_share(normal, apply_dots=False) if looped else path
+    m = _WIN_LOOPBACK_ADMIN_SHARE_RE.match(path)
+    if m is None:
+        return path
+    rest = path[m.end() :]
+    # Win32 hands a verbatim form (``\\?\UNC\``, ``\??\UNC\``) to the redirector as
+    # written and applies none of its ``..``. One that climbs past the share root does not
+    # name a file below ``C:\``, where ``C:\..`` would stay on the drive: leave it. A ``..``
+    # that only removes a name inside the share is applied here, so
+    # ``\\?\UNC\localhost\C$\x\..\y`` is judged as ``C:\y``.
+    if "unc" in m[0].lower() and _DOT_DOT_SEGMENT_RE.search(rest):
+        kept: list[str] = []
+        for name in re.split(r"[\\/]", rest):
+            if name == "..":
+                if not kept:
+                    return path
+                kept.pop()
+            elif name not in ("", "."):
+                kept.append(name)
+        rest = "\\" + "\\".join(kept)
+    return m[1].upper() + ":" + (rest or "\\")
+
+
+def _fold_windows_namespace(path: str) -> str:
+    """``_fold_windows_alias`` without the loopback-share fold; identity off Windows.
+
+    The item governance also matches a rule against as written, so a rule that names
+    a share in a spelling the loopback fold cannot rewrite (``\\\\*\\C$\\x``) keeps
+    meeting what it met before that fold existed.
+    """
     if not _ON_WINDOWS:
         return path
     folded = _WIN_LOCAL_NS_RE.sub("", path, count=1)
@@ -837,12 +906,20 @@ def _fold_windows_alias(path: str) -> str:
     return _WIN_DEFAULT_STREAM_RE.sub("", folded)
 
 
-def _fold_same_file_alias(path: str) -> str:
+def _fold_windows_alias(path: str) -> str:
+    """Lexically fold a Windows alias of a local path to its plain spelling; identity off Windows."""
+    return _fold_windows_namespace(_fold_loopback_admin_share(path))
+
+
+def _fold_same_file_alias(path: str, *, loopback: bool = True) -> str:
     """:func:`_fold_windows_alias` of *path* when Win32 opens that plain spelling as the
-    same file, else *path* as written (a verbatim-only name, a ``.``/``..``, a volume)."""
+    same file, else *path* as written (a verbatim-only name, a ``.``/``..``, a volume).
+
+    ``loopback=False`` folds with :func:`_fold_windows_namespace`, for a reader that
+    grants: a loopback admin share then stays as written and meets no drive entry."""
     from kiro_crew.platform_compat_links import names_a_verbatim_only_file
 
-    folded = _fold_windows_alias(path)
+    folded = (_fold_windows_alias if loopback else _fold_windows_namespace)(path)
     plain = os.path.normcase(folded)
     if folded != path and (
         os.path.normcase(os.path.abspath(folded)) != plain
@@ -854,13 +931,35 @@ def _fold_same_file_alias(path: str) -> str:
     return folded
 
 
-def _trim_windows_name_ends(path: str) -> str:
-    """Drop each name's trailing dots and spaces (more than Win32 does), then fold; else as is."""
+def _trim_windows_name_ends(path: str, *, loopback: bool = True) -> str:
+    """Drop each name's trailing dots and spaces (more than Win32 does), then fold; else as is.
+
+    ``loopback=False`` folds as :func:`_fold_windows_namespace` does."""
     if not _ON_WINDOWS:
         return path
     names = path.replace("/", "\\").split("\\")
     trimmed = [name if name in (".", "..") else name.rstrip(". ") for name in names]
-    return _fold_windows_alias("\\".join(trimmed)) if trimmed != names else path
+    if trimmed == names:
+        return path
+    return (_fold_windows_alias if loopback else _fold_windows_namespace)("\\".join(trimmed))
+
+
+def _spelling_joins(raw: str, base_dir: str | None) -> tuple[str, str]:
+    """``(folded, unfolded)``: *raw* by :func:`_fold_windows_alias` and by
+    :func:`_fold_windows_namespace`, a relative one joined under *base_dir*.
+
+    ``unfolded`` keeps *base_dir* as written and folds only the local namespace, so a deny
+    reader that adds ``folded`` keeps every candidate the namespace fold gives (a home
+    spelled as a loopback share is matched as written). The two differ only for a *raw*
+    on a loopback share or a relative *raw* under a *base_dir* that a fold changes.
+    ``folded`` joins the folded *base_dir*: Win32 ``abspath`` reads a leading ``\\??\\``
+    as root-relative."""
+    folded, unfolded = _fold_windows_alias(raw), _fold_windows_namespace(raw)
+    if base_dir and not os.path.isabs(folded):
+        folded = os.path.join(os.path.abspath(_fold_windows_alias(base_dir)), folded)
+    if base_dir and not os.path.isabs(unfolded):
+        unfolded = os.path.join(os.path.abspath(base_dir), unfolded)
+    return folded, unfolded
 
 
 def _is_unc_path(expanded: str) -> bool:
