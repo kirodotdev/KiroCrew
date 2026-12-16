@@ -51,6 +51,7 @@ from kiro_crew.atomic_write import (
     pinned_parent_replace_supported,
 )
 from kiro_crew.context import steering_target_admissible, steering_target_refusal
+from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
 from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
 from kiro_crew.dashboard.handlers.prompts_reading import _code_parser
 from kiro_crew.dashboard.state import DashboardState
@@ -320,7 +321,10 @@ def _head_meta(path: Path, within_root: Path, cap: int = 2048) -> dict[str, str]
     # ``cap`` bytes long; only ``cap`` is decoded.
     try:
         raw = safe_read_file_bytes_nolink(
-            str(path), within_root=str(within_root), max_bytes=cap + 1, allow_truncate=True
+            _share_as_drive(str(path)),
+            within_root=str(within_root),
+            max_bytes=cap + 1,
+            allow_truncate=True,
         )
     except (OSError, FileTooLargeError):
         return _empty_meta()
@@ -891,7 +895,9 @@ def _resolve_and_read_blocking(key: str, project_dir: Path | None) -> tuple[str,
         return "", display, f"toolarge:{pre.st_size}"
     try:
         data = safe_read_file_bytes_nolink(
-            str(target), within_root=str(within_root), max_bytes=STEERING_FILE_MAX_BYTES
+            _share_as_drive(str(target)),
+            within_root=str(within_root),
+            max_bytes=STEERING_FILE_MAX_BYTES,
         )
     except FileTooLargeError:
         # Grew past the cap between the lstat and the descriptor read.
