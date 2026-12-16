@@ -27,6 +27,7 @@ from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
 from kiro_crew.sandbox_leaves import _CREW_HIDDEN_LEAVES
 from kiro_crew.snapshot_archive import (
     MANIFEST_VERSION,
@@ -526,14 +527,13 @@ def _build_snapshot(
         # The bundle carries credentials, so a folder made here is owner-only and the
         # temp is created 0600 before its first byte: a chmod after the write would not
         # revoke a descriptor another account opened during it. The temp is opened
-        # outside the try so an O_EXCL clash never unlinks a temp this run did not make.
-        out.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # exclusively outside the try, so a clash never unlinks a temp this run did not make.
+        mkdirs_owner_only(out)
         outfile = out / f"{name}.tar.gz"
         tmp_tar = outfile.with_suffix(".tar.gz.tmp")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-        fd = os.open(tmp_tar, flags, 0o600)
+        raw = open(tmp_tar, "xb", opener=owner_only_opener)
         try:
-            with os.fdopen(fd, "wb") as raw, tarfile.open(fileobj=raw, mode="w:gz") as tar:
+            with raw, tarfile.open(fileobj=raw, mode="w:gz") as tar:
                 tar.add(str(stage), arcname=arcname, filter=_data_filter)
             # Lock the archive down BEFORE it is published: it can hold sel_hmac.key.
             # This sets the Windows owner-only ACE and re-asserts the POSIX mode.
