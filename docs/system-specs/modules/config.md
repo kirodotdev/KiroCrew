@@ -1828,6 +1828,10 @@ descriptors into a private directory, where SQLite backs the pair up into one fi
 copies the pair again when the log restarted, or the database behind an empty log
 changed, in between; after three tries the export fails instead of carrying a library
 the import would refuse.
+The settings files and the crew teams document take their ZIP header date from
+`_zip_date_time`, as the tree and chat members do, so a file dated before 1980 local time
+(a home seeded from an image built at the epoch) or after 2107 is exported with the nearest
+date ZIP holds instead of failing the download. The import reads no member's header date.
 
 **HTTP refusals** of `/api/portability/*` (`dashboard/handlers/portability.py`)
 each carry a machine-readable `code`: `file_field_required` (400),
