@@ -40,11 +40,16 @@ from kiro_crew.sandbox_argv import (
     _ensure_run_dir,
 )
 from kiro_crew.sandbox_probe import _inside_kirocrew_sandbox
+from kiro_crew.sandbox_seals import (
+    _resolved_kiro_hooks_targets,
+    _resolved_kiro_mcp_registry_targets,
+)
 from kiro_crew.sandbox_tiers import (
     _IN_SANDBOX_LEVEL_VAR,
     _IN_SANDBOX_MARKER,
     _gateway_package_dir,
     _mode_to_level,
+    _resolved_kiro_agents_targets,
     effective_sandbox_mode,
 )
 
@@ -148,6 +153,25 @@ def _resolved(paths: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(os.path.realpath(path) for path in paths if os.path.isabs(path)))
 
 
+def _kiro_cli_folders() -> list[str]:
+    """The folders kiro-cli loads hooks, agents and settings from, resolved.
+
+    Read from the resolvers the Linux and macOS plan seals these folders with
+    (``sandbox_argv``'s ``kiro_cli_targets``), so a folder one of them adds reaches
+    the mask too. The user MCP
+    registry is a file; its folder stands for it, because labelling that folder Low
+    would make the file writable. The launcher refuses a folder the harness writes
+    that holds, or sits in, one of these.
+    """
+    return _resolved(
+        [
+            *_resolved_kiro_agents_targets(),
+            *_resolved_kiro_hooks_targets(),
+            *(os.path.dirname(path) for path in _resolved_kiro_mcp_registry_targets()),
+        ]
+    )
+
+
 def mask_argv(
     argv: Sequence[str],
     *,
@@ -169,8 +193,9 @@ def mask_argv(
     elevated gateway makes for administrators only. *project* is the folder the
     session works in, which the launcher refuses when it is, or holds, the user
     folder or the data home. The plan also names the folders this gateway's own
-    program runs from (its package, its interpreter's environment): a folder the
-    harness writes must neither hold one nor sit in one.
+    program runs from (its package, its interpreter's environment) and the folders
+    kiro-cli loads hooks, agents and settings from (:func:`_kiro_cli_folders`): a
+    folder the harness writes must neither hold one nor sit in one.
 
     Blocking: resolves every path and writes the plan. Raises ``OSError`` when the
     plan cannot be written; nothing starts without it.
@@ -190,6 +215,7 @@ def mask_argv(
         "program": _resolved(
             (_gateway_package_dir(), sys.prefix, sys.base_prefix, os.path.dirname(sys.executable))
         ),
+        "kiro_cli": _kiro_cli_folders(),
         "set_env": {
             _IN_SANDBOX_MARKER: "1",
             _IN_SANDBOX_LEVEL_VAR: _mode_to_level(effective_sandbox_mode(mode)),
