@@ -82,6 +82,7 @@ class _HostSignIn:
         (_HostSignIn(_EDITION_TEXT), True),
         (_HostSignIn(None), False),
         (_HostSignIn(HostSignInSetting(label="", help="x")), False),
+        (_HostSignIn(HostSignInSetting(label="x", help=None)), False),  # type: ignore[arg-type]
         (_HostSignIn(AttributeError("a companion built before the method")), False),
     ],
 )

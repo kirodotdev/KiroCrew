@@ -382,6 +382,19 @@ async def test_with_the_wait_off_an_expired_sign_in_starts_a_bots_tick(
 
 
 @pytest.mark.asyncio
+async def test_with_no_config_at_all_the_run_still_waits(install_identity) -> None:
+    install_identity(_Identity(_EXPIRED))
+    gw, job = _make_gw_for_llm(), _make_llm_job()
+    del gw._cfg
+
+    with patch.object(gateway_module.live, "snapshot", return_value=None):
+        result, stream, _ = await _fire(gw, job)
+
+    assert result is None
+    stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_the_wait_is_on_by_default(install_identity) -> None:
     install_identity(_Identity(_EXPIRED))
     gw, job = _make_gw_for_llm(), _make_llm_job()
