@@ -2807,6 +2807,23 @@
         ],
         "type": "object"
       },
+      "CreateFileRequest": {
+        "properties": {
+          "file": {
+            "description": "One file, at most 20 MB.",
+            "format": "binary",
+            "type": "string"
+          },
+          "purpose": {
+            "const": "user_data"
+          }
+        },
+        "required": [
+          "file",
+          "purpose"
+        ],
+        "type": "object"
+      },
       "CreateNotificationRequest": {
         "description": "Dashboard bell only; the panel always labels it \"from <app name>\" and the app cannot change that label. Channels such as Slack need the owner.",
         "properties": {
@@ -3737,6 +3754,45 @@
           "timeout",
           "turn_cancelled"
         ]
+      },
+      "File": {
+        "properties": {
+          "bytes": {
+            "type": "integer"
+          },
+          "created_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^file_",
+            "type": "string"
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "object": {
+            "const": "file"
+          },
+          "purpose": {
+            "const": "user_data"
+          }
+        },
+        "required": [
+          "id",
+          "object",
+          "bytes",
+          "created_at",
+          "expires_at",
+          "filename",
+          "purpose"
+        ],
+        "type": "object"
       },
       "FunctionCallItem": {
         "description": "Needs the client_tools capability.",
@@ -5862,7 +5918,7 @@
     }
   },
   "info": {
-    "description": "The 49 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 51 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -10878,6 +10934,233 @@
         "x-crew-phase": "1b",
         "x-crew-scope": "none",
         "x-crew-spec-operation-id": "post_v1_crew_token",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/files": {
+      "post": {
+        "description": "The file is stored in the user's crew and belongs to this grant: only this grant can reference it in input_image / input_file, and a reference from another grant is 404. At most 20 MB. Only types the agent's input_modalities can use are accepted (images: png, jpeg, webp, gif; files: pdf, txt, md, csv, json); anything else is 422 capability_unavailable. Spends no credits but counts against the rate limit. When features.file_uploads is false, 422 capability_unavailable. Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. Amendment, 2026-12-16, proposed; items (1) and (2) replace the size and the type list above. (1) POST /v1/files accepts images (png, jpeg, webp, gif, checked by their bytes) of at most 10 MiB, the largest picture the gateway sends to an agent, and UTF-8 text files (txt, md, csv, json, by the file's name) of at most 100 KiB, the input limit of one turn. Other types, PDF and SVG included, are 422 capability_unavailable. A larger file is 413 payload_too_large, refused while it is read. (2) A grant keeps at most 512 MiB of files, each file counting at least 64 KiB, so at most 8,192 files; past that, POST /v1/files is 403 file_storage_full and stores nothing. The machine owner is not limited. (3) A file is used only by the caller that uploaded it. Any other caller, the owner included for an app's file, gets 404 not_found. No operation returns a file's content. (4) A revoked grant's files are deleted within an hour. (5) The body holds one part named file and one named purpose, whose value is user_data. A missing or second part, a part of another name, or an empty file is 400 invalid_request with param naming the part. The filename is kept without its folders and control characters, at most 255 characters, and never becomes a path. (6) Idempotency-Key is honoured: a retry with the same key, file, filename and purpose answers the first file and stores none. (7) The rate limit and crew_api.retention_days are not served yet, so every file is kept 30 days.",
+        "operationId": "createFile",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "bytes": 48213,
+                  "created_at": 1761822000,
+                  "expires_at": 1764414000,
+                  "filename": "mockup.png",
+                  "id": "file_01JBXA",
+                  "mime_type": "image/png",
+                  "object": "file",
+                  "purpose": "user_data"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/File"
+                }
+              }
+            },
+            "description": "Stored",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Crew-Quota-Limit": {
+                "$ref": "#/components/headers/X-Crew-Quota-Limit"
+              },
+              "X-Crew-Quota-Remaining": {
+                "$ref": "#/components/headers/X-Crew-Quota-Remaining"
+              },
+              "X-Crew-Quota-Reset": {
+                "$ref": "#/components/headers/X-Crew-Quota-Reset"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "delegatedCredential": [
+              "responses:write"
+            ]
+          },
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Upload a file for input_image / input_file",
+        "tags": [
+          "files"
+        ],
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
+        "x-crew-not-served-yet": {
+          "response-headers": [
+            "X-Crew-Quota-Limit",
+            "X-Crew-Quota-Remaining",
+            "X-Crew-Quota-Reset"
+          ]
+        },
+        "x-crew-phase": "2",
+        "x-crew-scope": "responses:write",
+        "x-crew-spec-operation-id": "post_v1_files",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/files/{file_id}": {
+      "delete": {
+        "description": "Only a file this grant uploaded can be deleted; others are 404. A later request that references it gets 404. An app that uploaded the wrong file of a user does not have to wait for the retention period. Amendment, 2026-12-16, proposed: the machine owner deletes only the files the owner uploaded, and an app only those its grant uploaded. Another caller's file, an expired one and an unknown id all answer 404 not_found.",
+        "operationId": "deleteFile",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "file_ id",
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "deleted": true,
+                  "id": "file_01JBX",
+                  "object": "file.deleted"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Crew-Quota-Limit": {
+                "$ref": "#/components/headers/X-Crew-Quota-Limit"
+              },
+              "X-Crew-Quota-Remaining": {
+                "$ref": "#/components/headers/X-Crew-Quota-Remaining"
+              },
+              "X-Crew-Quota-Reset": {
+                "$ref": "#/components/headers/X-Crew-Quota-Reset"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "delegatedCredential": [
+              "responses:write"
+            ]
+          },
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Delete a file this grant uploaded",
+        "tags": [
+          "files"
+        ],
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
+        "x-crew-not-served-yet": {
+          "response-headers": [
+            "X-Crew-Quota-Limit",
+            "X-Crew-Quota-Remaining",
+            "X-Crew-Quota-Reset"
+          ]
+        },
+        "x-crew-phase": "2",
+        "x-crew-scope": "responses:write",
+        "x-crew-spec-operation-id": "delete_v1_files_file_id",
         "x-crew-stability": "preview",
         "x-crew-status": "available",
         "x-crew-tier": "public"

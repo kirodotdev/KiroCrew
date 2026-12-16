@@ -676,6 +676,15 @@ paths:
       x-crew-tier: public
       x-crew-scope: responses:write
       x-crew-phase: '2'
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/routes/taskrunner.py:70 (handlers.api_upload_file)
       x-crew-coverage: done
@@ -686,7 +695,21 @@ paths:
         When features.file_uploads is false, 422 capability_unavailable. Retention: stored responses (with the stream
         events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default;
         the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation
-        deletes its responses and events.'
+        deletes its responses and events. Amendment, 2026-12-16, proposed; items (1) and (2) replace the size and
+        the type list above. (1) POST /v1/files accepts images (png, jpeg, webp, gif, checked by their bytes) of
+        at most 10 MiB, the largest picture the gateway sends to an agent, and UTF-8 text files (txt, md, csv, json,
+        by the file''s name) of at most 100 KiB, the input limit of one turn. Other types, PDF and SVG included,
+        are 422 capability_unavailable. A larger file is 413 payload_too_large, refused while it is read. (2) A
+        grant keeps at most 512 MiB of files, each file counting at least 64 KiB, so at most 8,192 files; past
+        that, POST /v1/files is 403 file_storage_full and stores nothing. The machine owner is not limited. (3) A file is used only by the caller that uploaded it. Any other caller,
+        the owner included for an app''s file, gets 404 not_found. No operation returns a file''s content. (4) A
+        revoked grant''s files are deleted within an hour. (5) The body holds one part named file and one named
+        purpose, whose value is user_data. A missing or second part, a part of another name, or an empty file is
+        400 invalid_request with param naming the part. The filename is kept without its folders and control
+        characters, at most 255 characters, and never becomes a path. (6) Idempotency-Key is honoured: a retry with
+        the same key, file, filename and purpose answers the first file and stores none. (7) The rate limit and
+        crew_api.retention_days are not served yet, so every file is kept 30 days.'
+      x-crew-stability: preview
   /v1/conversations:
     post:
       operationId: post_v1_conversations
@@ -4613,11 +4636,24 @@ paths:
       x-crew-tier: public
       x-crew-scope: responses:write
       x-crew-phase: '2'
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - None; new work.
       x-crew-coverage: done
-      description: Only a file this grant uploaded can be deleted; others are 404. A later request that references
+      description: 'Only a file this grant uploaded can be deleted; others are 404. A later request that references
         it gets 404. An app that uploaded the wrong file of a user does not have to wait for the retention period.
+        Amendment, 2026-12-16, proposed: the machine owner deletes only the files the owner uploaded, and an app
+        only those its grant uploaded. Another caller''s file, an expired one and an unknown id all answer 404
+        not_found.'
+      x-crew-stability: preview
   /v1/crew/grant:
     get:
       operationId: get_v1_crew_grant

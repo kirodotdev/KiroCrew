@@ -442,6 +442,19 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "create_file": Operation(
+        "createFile", "post_v1_files", "POST", "/v1/files", "public", "2", "available", None
+    ),
+    "delete_file": Operation(
+        "deleteFile",
+        "delete_v1_files_file_id",
+        "DELETE",
+        "/v1/files/{file_id}",
+        "public",
+        "2",
+        "available",
+        None,
+    ),
     "list_models": Operation(
         "listModels", "get_v1_models", "GET", "/v1/models", "public", "1a", "available", None
     ),
@@ -1920,6 +1933,72 @@ def create_entry_token(
             500: m.Error,
             503: m.Error,
         },
+    )
+    return result
+
+
+def create_file(
+    t: Transport,
+    body: dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.File:
+    """Upload a file for input_image / input_file
+
+    The file is stored in the user's crew and belongs to this grant: only this grant can reference it in input_image / input_file, and a reference from another grant is 404. At most 20 MB. Only types the agent's input_modalities can use are accepted (images: png, jpeg, webp, gif; files: pdf, txt, md, csv, json); anything else is 422 capability_unavailable. Spends no credits but counts against the rate limit. When features.file_uploads is false, 422 capability_unavailable. Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. Amendment, 2026-12-16, proposed; items (1) and (2) replace the size and the type list above. (1) POST /v1/files accepts images (png, jpeg, webp, gif, checked by their bytes) of at most 10 MiB, the largest picture the gateway sends to an agent, and UTF-8 text files (txt, md, csv, json, by the file's name) of at most 100 KiB, the input limit of one turn. Other types, PDF and SVG included, are 422 capability_unavailable. A larger file is 413 payload_too_large, refused while it is read. (2) A grant keeps at most 512 MiB of files, each file counting at least 64 KiB, so at most 8,192 files; past that, POST /v1/files is 403 file_storage_full and stores nothing. The machine owner is not limited. (3) A file is used only by the caller that uploaded it. Any other caller, the owner included for an app's file, gets 404 not_found. No operation returns a file's content. (4) A revoked grant's files are deleted within an hour. (5) The body holds one part named file and one named purpose, whose value is user_data. A missing or second part, a part of another name, or an empty file is 400 invalid_request with param naming the part. The filename is kept without its folders and control characters, at most 255 characters, and never becomes a path. (6) Idempotency-Key is honoured: a retry with the same key, file, filename and purpose answers the first file and stores none. (7) The rate limit and crew_api.retention_days are not served yet, so every file is kept 30 days.
+    """
+    result: m.File = t.call(
+        "POST",
+        "/v1/files",
+        path_params={},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="multipart",
+        auth=["bearer"],
+        ok={201: m.File},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            413: m.Error,
+            422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def delete_file(
+    t: Transport,
+    file_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.Deleted:
+    """Delete a file this grant uploaded
+
+    Only a file this grant uploaded can be deleted; others are 404. A later request that references it gets 404. An app that uploaded the wrong file of a user does not have to wait for the retention period. Amendment, 2026-12-16, proposed: the machine owner deletes only the files the owner uploaded, and an app only those its grant uploaded. Another caller's file, an expired one and an unknown id all answer 404 not_found.
+    """
+    result: m.Deleted = t.call(
+        "DELETE",
+        "/v1/files/{file_id}",
+        path_params={"file_id": file_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.Deleted},
+        errors={401: m.Error, 403: m.Error, 404: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
     )
     return result
 

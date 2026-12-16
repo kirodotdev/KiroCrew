@@ -60,6 +60,8 @@ class Case:
     only a running gateway has (a model id, the id of something the case made first).
     ``before`` runs on the booted gateway ahead of the call, to make what the call needs.
     ``check`` receives the parsed body after every spec check passed.
+    ``multipart`` sends a ``multipart/form-data`` body in place of ``json``: a string
+    value is a field, a ``(filename, bytes, content type)`` tuple a file.
     """
 
     name: str
@@ -71,6 +73,27 @@ class Case:
     query: Mapping[str, str] | Callable[[Any], Mapping[str, str]] = field(default_factory=dict)
     check: Callable[[Any], None] | None = None
     before: Callable[[Any], None] | None = None
+    multipart: Mapping[str, str | tuple[str, bytes, str]] | None = None
+
+
+def multipart_body(parts: Mapping[str, str | tuple[str, bytes, str]]) -> tuple[str, bytes]:
+    """The content type and the bytes of a ``multipart/form-data`` body of *parts*."""
+    boundary = "contract-" + "b" * 24
+    out = bytearray()
+    for name, value in parts.items():
+        out += f"--{boundary}\r\n".encode()
+        if isinstance(value, str):
+            out += f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+            out += value.encode() + b"\r\n"
+        else:
+            filename, data, content_type = value
+            out += (
+                f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
+                f"Content-Type: {content_type}\r\n\r\n"
+            ).encode()
+            out += data + b"\r\n"
+    out += f"--{boundary}--\r\n".encode()
+    return f"multipart/form-data; boundary={boundary}", bytes(out)
 
 
 #: Sent to every operation: the two refusals a credential check gives.
