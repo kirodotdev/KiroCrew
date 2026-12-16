@@ -1175,6 +1175,77 @@ class TestAbsolutePathsNative:
         assert all(os.path.splitdrive(p)[0] for p in paths)
 
 
+class TestWslLaunchers:
+    """Every WSL launcher runs a program its arguments name, so no grant identifies it."""
+
+    @pytest.fixture
+    def apps(self, win, tmp_path, monkeypatch):
+        # The WindowsApps alias folder comes first on the search path, as on a
+        # real host, and no distribution is registered unless a test says so.
+        system_dir, user_dir, _ = win
+        local = tmp_path / "Users" / "u" / "AppData" / "Local"
+        windows_apps = local / "Microsoft" / "WindowsApps"
+        windows_apps.mkdir(parents=True)
+        monkeypatch.setenv("LOCALAPPDATA", str(local))
+        monkeypatch.setattr(
+            name_grant,
+            "_agent_search_path",
+            lambda: os.pathsep.join([str(windows_apps), str(user_dir), str(system_dir)]),
+        )
+        monkeypatch.setattr(name_grant, "_wsl_package_families", lambda: ())
+        return windows_apps
+
+    def _refusal_after_approval(self, approved: str, later: str):
+        name_grant.pin_human_approval(approved)
+        return name_grant.name_grant_refusal(later)
+
+    def test_wslg_stays_refused_after_an_approval(self, win):
+        _, user_dir, _ = win
+        _file(user_dir, "wslg.exe")
+        refusal = self._refusal_after_approval("wslg -d Ubuntu ls", "wslg -d Ubuntu id")
+        assert refusal is not None
+        assert refusal.code == name_grant.DISPATCHER
+
+    @pytest.mark.parametrize("launcher", ["ubuntu", "ubuntu2204", "debian"])
+    def test_a_known_distribution_launcher_stays_refused(self, apps, launcher):
+        _file(apps, f"{launcher}.exe")
+        refusal = self._refusal_after_approval(f"{launcher} run ls", f"{launcher} run id")
+        assert refusal is not None
+        assert refusal.code == name_grant.DISPATCHER
+
+    def test_a_registered_distribution_package_launcher_stays_refused(self, apps, monkeypatch):
+        family = "Vendor.OtherLinux_abc123"
+        _file(apps, "otherlinux.exe")
+        _file(apps / family, "otherlinux.exe")
+        name_grant.pin_human_approval("otherlinux run ls")
+        assert name_grant.name_grant_refusal("otherlinux run ls") is None
+        monkeypatch.setattr(name_grant, "_wsl_package_families", lambda: (family,))
+        refusal = name_grant.name_grant_refusal("otherlinux run id")
+        assert refusal is not None
+        assert refusal.code == name_grant.DISPATCHER
+
+    def test_a_store_program_that_is_no_distribution_keeps_its_grant(self, apps, monkeypatch):
+        _file(apps, "winget.exe")
+        _file(apps / "Vendor.OtherLinux_abc123", "otherlinux.exe")
+        monkeypatch.setattr(
+            name_grant, "_wsl_package_families", lambda: ("Vendor.OtherLinux_abc123",)
+        )
+        assert self._refusal_after_approval("winget list", "winget list") is None
+
+    def test_wsl_and_bash_keep_their_refusal(self, win):
+        system_dir, _, _ = win
+        _file(system_dir, "wsl.exe")
+        _file(system_dir, "bash.exe")
+        for line in ("wsl -e id", "bash -c id"):
+            refusal = name_grant.name_grant_refusal(line)
+            assert refusal is not None
+            assert refusal.code == name_grant.DISPATCHER
+
+    @pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="winreg exists on Windows")
+    def test_no_registry_means_no_registered_families_off_windows(self):
+        assert name_grant._wsl_package_families() == ()
+
+
 class TestAgentWritableRootContainment:
     """``_within`` on the host's own path flavour, so it runs on every platform."""
 
