@@ -395,7 +395,7 @@ class AgentBudget:
         #: Whether the last reading was a free reading: only then may a claim weigh
         #: less than one slot (module doc).
         self._lean_priced = False
-        #: The machine's slots at the reading (0: unknown), the most a claim can ever get.
+        #: The machine's slots at the reading (0: unknown); a claim above it and the floor holds nobody.
         self._machine = 0
         #: The line under which a lean claim takes the lean price, set at the reading.
         self._lean_limit = 0.0
@@ -1450,7 +1450,7 @@ class AgentBudget:
                     continue
                 # Full: only a later child its parent can carry may pass the head,
                 # so the line keeps its order for everyone else.
-                if not 0 < self._machine < weight:  # above the machine it never fits: holds nobody
+                if self._machine <= 0 or weight <= max(self._floor, self._machine):
                     ahead = max(ahead, weight)
                 index += 1
                 continue
