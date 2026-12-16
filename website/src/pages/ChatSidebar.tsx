@@ -613,7 +613,7 @@ function ChatSidebarBody({
     rows: allRows,
     local: {
       folderOf: slotFolders, pinned, pinnedRank, unread: unreadSet, running: runningSet, recent: recentSet,
-      searchRanks: searchRanked, manualRank, drawnIndex, openKey: chipOpenSlot ?? null, unreadFirst,
+      searchRanks: searchRanked, manualRank, drawnIndex, openKey: chipOpenSlot ?? null, unreadFirst, unreadOpenKey: unreadSortOpenSlot ?? null,
     },
     filters: {
       tags: { resolved: activeTagIds, raw: filterTagIds },

@@ -553,7 +553,7 @@ describe('the lane order', () => {
     expect(n2.laneOrder).toBe(n1.laneOrder)
   })
 
-  it('marks only a read row still held in the unread part, and only under "Unread, then newest"', () => {
+  it('marks only the read open chat held in the unread part, and only under "Unread, then newest"', () => {
     const justRead = local('justRead', { last_turn_ts: iso(MINUTE) })
     const stillUnread = local('stillUnread', { last_turn_ts: iso(DAY) })
     const read = local('read', { last_turn_ts: iso(2 * DAY) })
@@ -562,11 +562,13 @@ describe('the lane order', () => {
       const views = buildSidebarRows(inputs([justRead, stillUnread, read, twin], over)).views(scene())
       return [justRead, stillUnread, read, twin].map(s => views.view(s, AT).heldUnread)
     }
-    const local_ = { unread: new Set(['stillUnread']), unreadFirst: new Set(['justRead', 'stillUnread']) }
-    expect(at({ sortKey: 'unread-then-date', local: local_ })).toEqual([true, false, false, false])
+    const held = { unread: new Set(['stillUnread']), unreadFirst: new Set(['justRead', 'stillUnread']), unreadOpenKey: 'justRead' }
+    expect(at({ sortKey: 'unread-then-date', local: held })).toEqual([true, false, false, false])
+    // Kept only because the list is held still (another chat is open): no mark.
+    expect(at({ sortKey: 'unread-then-date', local: { ...held, unreadOpenKey: 'read' } })).toEqual([false, false, false, false])
     // Once the hold lets go (unreadFirst is unread again) no row is marked.
-    expect(at({ sortKey: 'unread-then-date', local: { unread: local_.unread } })).toEqual([false, false, false, false])
-    expect(at({ sortKey: 'date-desc', local: local_ })).toEqual([false, false, false, false])
+    expect(at({ sortKey: 'unread-then-date', local: { unread: held.unread, unreadOpenKey: 'justRead' } })).toEqual([false, false, false, false])
+    expect(at({ sortKey: 'date-desc', local: held })).toEqual([false, false, false, false])
   })
 })
 

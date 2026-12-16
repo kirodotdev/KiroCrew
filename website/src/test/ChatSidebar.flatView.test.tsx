@@ -360,6 +360,29 @@ describe('chat sidebar — flat view (explode chats out of folders)', () => {
     expect(order()).toEqual(['k-older', 'k-today'])
   })
 
+  it('under "Unread, then newest" drops the ring from a row the pointer alone holds after another chat opens', () => {
+    safeSetItem('mc-sidebar-flat-view', '1')
+    mocks.config = { dashboard: { session_sort: 'unread-then-date' } }
+    const iso = pinClock()
+    const slots = [
+      { key: 'k-today', title: 'Fresh one', messages: 1, running: false, folder_id: 'f1', last_ts: iso(0) },
+      { key: 'k-old', title: 'Old reply', messages: 1, running: false, folder_id: 'f2', last_ts: iso(3) },
+    ]
+    const view = renderSidebar(slots, FOLDERS, { activeSlot: null, unread: ['k-old'] })
+    const order = () => Array.from(view.getByTestId('flat-view-lane').querySelectorAll('[data-slot-key]')).map(el => el.getAttribute('data-slot-key'))
+    const ringed = () => Array.from(view.container.querySelectorAll('[data-held-unread]')).map(el => el.closest('[data-slot-key]')?.getAttribute('data-slot-key'))
+    view.reopen({ activeSlot: 'k-old', unread: [] })
+    expect(ringed()).toEqual(['k-old'])
+    const region = view.getByRole('region', { name: 'Sessions' })
+    fireEvent.pointerEnter(region)
+    view.reopen({ activeSlot: 'k-today', unread: [] })
+    // Still first under the pointer, but opening another chat is not what it waits for now.
+    expect(order()).toEqual(['k-old', 'k-today'])
+    expect(ringed()).toEqual([])
+    fireEvent.pointerLeave(region)
+    expect(order()).toEqual(['k-today', 'k-old'])
+  })
+
   it('hides date segment headers on non-date sorts', () => {
     safeSetItem('mc-sidebar-flat-view', '1')
     mocks.config = { dashboard: { session_sort: 'name-asc' } }

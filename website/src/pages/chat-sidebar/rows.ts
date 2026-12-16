@@ -74,6 +74,9 @@ export interface LocalRowIndex {
    *  that was unread when it was opened, held while the list is hovered or pressed
    *  (`unreadSort.ts`). Absent reads as `unread`. */
   unreadFirst?: ReadonlySet<string>
+  /** The chat open in the main pane while "Unread, then newest" is on, else null:
+   *  the one row the held ring (`SessionRowView.heldUnread`) can mark. */
+  unreadOpenKey?: string | null
 }
 
 export interface SidebarRowFilters {
@@ -312,8 +315,8 @@ export interface SessionRowView {
   isPinned: boolean
   /** A peer row reports its own `running`; a local row the widened running set. */
   isRunning: boolean
-  /** "Unread, then newest" keeps this row in the unread part though it is read
-   *  (the open chat, or a list held still): the row shows a hollow ring. */
+  /** "Unread, then newest" keeps this open chat in the unread part though it is
+   *  read: the row shows a hollow ring. */
   heldUnread: boolean
   recent: number | undefined
   subagentCount: number
@@ -967,18 +970,18 @@ interface ViewModel {
   isRunning: (slot: Slot) => boolean
   searchRanks: ReadonlyMap<string, number> | null
   drawnIndex: ReadonlyMap<string, number>
-  /** Read rows "Unread, then newest" still draws in the unread part. */
+  /** The read open chat "Unread, then newest" still draws in the unread part. */
   heldUnread: ReadonlySet<string>
 }
 
 const NO_KEYS: ReadonlySet<string> = new Set()
 
-/** The read rows "Unread, then newest" still draws in the unread part: the held
- *  open chat, or rows read while the list is held still. */
-function heldUnreadKeys(sortKey: SortKey, unreadFirst: ReadonlySet<string>, unread: ReadonlySet<string>): ReadonlySet<string> {
-  if (sortKey !== 'unread-then-date' || unreadFirst === unread) return NO_KEYS
-  const held = [...unreadFirst].filter(key => !unread.has(key))
-  return held.length ? new Set(held) : NO_KEYS
+/** The open chat "Unread, then newest" still draws in the unread part though it
+ *  is read. A row kept there only because the list is held still gets no mark:
+ *  it moves once the pointer or keyboard leaves, not when another chat opens. */
+function heldUnreadKeys(sortKey: SortKey, unreadFirst: ReadonlySet<string>, unread: ReadonlySet<string>, openKey: string | null): ReadonlySet<string> {
+  if (sortKey !== 'unread-then-date' || openKey === null || unread.has(openKey) || !unreadFirst.has(openKey)) return NO_KEYS
+  return new Set([openKey])
 }
 
 function makeViews(model: ViewModel): SidebarRows['views'] {
@@ -1110,7 +1113,7 @@ export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRow
     isRunning,
     isLifted,
     staleSplit: makeStaleSplit(listNarrowed, sortKey, clock),
-    views: makeViews({ pinned, pinnedRank, isRunning, searchRanks, drawnIndex, heldUnread: heldUnreadKeys(sortKey, unreadFirst, unread) }),
+    views: makeViews({ pinned, pinnedRank, isRunning, searchRanks, drawnIndex, heldUnread: heldUnreadKeys(sortKey, unreadFirst, unread, local.unreadOpenKey ?? null) }),
   }
   memosOf.set(result, {
     folderOf: folderOfMemo, isPinned: isPinnedMemo, isRunning: isRunningMemo, isLifted: isLiftedMemo,
