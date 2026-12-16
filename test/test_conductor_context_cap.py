@@ -90,6 +90,8 @@ class _Sessions:
         #: The backend the session map records for the mapped session.
         self.backend = "kas"
         self.busy = False
+        #: A start is loading the saved conversation (a resume prefetch).
+        self.restoring = False
         self.history_owed = False
         self.suppressed = False
         self.discards: list[tuple[str, bool, bool]] = []
@@ -122,6 +124,9 @@ class _Sessions:
         owed, self.history_owed = self.history_owed, False
         return owed
 
+    def restoring_start_in_flight(self, key: str) -> bool:
+        return self.restoring
+
     async def discard_conversation(
         self,
         key: str,
@@ -129,8 +134,11 @@ class _Sessions:
         replay: bool = True,
         skip_if_busy: bool = False,
         refuse_only_on_active_turn: bool = False,
+        refuse_if=None,
     ) -> bool:
         self.discards.append((key, replay, skip_if_busy))
+        if refuse_if is not None and refuse_if():
+            return False
         if skip_if_busy and self.busy:
             return False
         self.provider, self.sid = None, ""
@@ -1110,6 +1118,7 @@ def _expired_bot(tmp_path, tokens: int | None, *, ago: float | None = 3_600.0):
         (375_000, None, None, "below_marks"),
         (375_000, 3_600.0, "nothing_mapped", "no_session"),
         (375_000, 3_600.0, "kiro_cli_session", "out_of_scope"),
+        (375_000, 3_600.0, "pct_only", "unknown_reading"),
     ],
     ids=[
         "expired-over",
@@ -1121,6 +1130,7 @@ def _expired_bot(tmp_path, tokens: int | None, *, ago: float | None = 3_600.0):
         "reading-without-time",
         "nothing-mapped",
         "not-kas",
+        "reading-without-window",
     ],
 )
 @pytest.mark.asyncio
@@ -1133,6 +1143,9 @@ async def test_a_bot_with_no_live_session_is_decided_from_its_stored_reading(
         sessions.sid = ""
     elif arrange == "kiro_cli_session":
         sessions.backend = "acp"
+    elif arrange == "pct_only":
+        # A frame with no token counts (a reset frame) stores the percentage alone.
+        state._context_snapshots[slot.key].pop("window_tokens")
 
     assert await _check(state, slot, kiro_agent=MATE_CONDUCTOR) == result
 
@@ -1173,6 +1186,18 @@ async def test_an_expired_bots_trim_starts_a_seeded_session(tmp_path, snapshot_r
 
     assert sessions.sid == ""
     assert (await _replay(state, slot)).startswith(chat_runner.CONTEXT_CAP_TRIM_NOTE)
+
+
+@pytest.mark.asyncio
+async def test_a_trim_waits_for_a_start_that_is_loading_the_saved_conversation(tmp_path):
+    """A resume prefetch would register the old conversation again after the discard."""
+    sessions, state, slot = _expired_bot(tmp_path, 375_000)
+    sessions.restoring = True
+
+    assert await _check(state, slot, kiro_agent=MATE_CONDUCTOR) == "busy"
+
+    assert sessions.sid == "sid-1"
+    assert chat_runner._take_context_cap_seed(KEY) is False
 
 
 @pytest.mark.asyncio

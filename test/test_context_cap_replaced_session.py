@@ -96,6 +96,9 @@ class _Sessions:
     def first_turn_history_owed_pending(self, key: str) -> bool:
         return False
 
+    def restoring_start_in_flight(self, key: str) -> bool:
+        return False
+
     def consume_replay_suppression(self, key: str) -> bool:
         suppressed, self.suppressed = self.suppressed, False
         return suppressed

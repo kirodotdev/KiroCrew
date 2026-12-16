@@ -201,13 +201,14 @@ async def _context_cap_trim(
     if is_slash:
         return "slash_command"
     if provider is None:
-        mapped = state.sessions.conversation_provider(session_key)
-        if mapped and mapped not in ACP_BACKENDS_HARNESS_MANAGED_COMPACTION:
-            return "out_of_scope"
         # It expired or a restart lost it. The claim reloads the KAS session the map
         # resumes, whole history and all, unless this trims it; with none it starts
-        # fresh. ``resumable_sid`` is the claim's own answer and, for KAS, in memory.
-        if not mapped or not state.sessions.resumable_sid(session_key):
+        # fresh. An entry with no label is kiro-cli's.
+        mapped = state.sessions.conversation_provider(session_key)
+        if mapped not in ACP_BACKENDS_HARNESS_MANAGED_COMPACTION:
+            return "out_of_scope" if state.sessions.mapped_sid(session_key) else "no_session"
+        # The claim's own resume answer, in memory for KAS.
+        if not state.sessions.resumable_sid(session_key):
             return "no_session"
         check.source = "stored"
         tokens, idle_secs = await _context_cap_stored_reading(state, slot)
@@ -237,7 +238,7 @@ async def _context_cap_trim(
         # The teardown releases the runtime the children run on.
         return "subagents_attached"
     if not await _context_cap_discard(state, slot, session_key):
-        # Another turn holds the session; the refusal changed nothing.
+        # Another turn holds the session, or a start is loading it; nothing changed.
         return "busy"
     _remember_context_cap_trim(session_key)
     return "trimmed"
@@ -342,11 +343,17 @@ async def _context_cap_discard(state: DashboardState, slot: _ChatSlot, session_k
     """End the slot's KAS conversation with replay kept on; False when a turn holds it.
 
     ``skip_if_busy`` refuses under the same session lock that pops the session, so a
-    turn that starts between the checks above and the teardown is never cut.
+    turn that starts between the checks above and the teardown is never cut. With no
+    live session, ``refuse_if`` also refuses while a start is loading the saved
+    conversation (a resume prefetch): the discard would clear only the pointer, and
+    that start would then register the old conversation again.
     """
     try:
         discarded = await state.sessions.discard_conversation(
-            session_key, replay=True, skip_if_busy=True
+            session_key,
+            replay=True,
+            skip_if_busy=True,
+            refuse_if=lambda: state.sessions.restoring_start_in_flight(session_key),
         )
     except Exception:
         # A teardown that raised leaves a session this slot cannot vouch for.
