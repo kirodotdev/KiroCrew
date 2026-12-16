@@ -487,6 +487,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/memory_stores": "standard",
         "<crew>/microvm_crews.json": "standard",
         "<crew>/models": "standard",
+        "<crew>/notification_bot_rules.json": "standard",
         "<crew>/oauth_endpoints.json": "standard",
         "<crew>/ops_mission_control_policy.json": "standard",
         "<crew>/ops_mission_control_secrets.json": "standard",

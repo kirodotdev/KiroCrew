@@ -693,6 +693,9 @@ _CREW_SECRET_LEAVES: list[str] = [
     # YOLO pick skip the confirmation, so a writable record would let an agent
     # pre-satisfy a human gate. Only the owner's ``PUT /api/chat/yolo-ack`` writes it.
     "yolo_ack.json",
+    # The owner's learned rules for a Bot's notes: a writable record would let a
+    # prompt-injected Bot silence its own notes. Only the gateway writes it.
+    "notification_bot_rules.json",
     # Recorded consent to send memory to a provider app that keeps it off this
     # machine (``egress: "remote"``). Same class as ``decisions_consent.json``:
     # the record AUTHORIZES preferences, lessons and transcripts to leave, so an

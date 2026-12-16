@@ -494,6 +494,11 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
     # (criterion 1); the writer rewrites it in place, so the read-only mount stays on
     # the same inode, and no in-sandbox code reads it (criterion 2).
     "yolo_ack.json",
+    # The owner's learned rules for a Bot's notes: its store must read an absent
+    # record and ``{}`` alike as no rules (criterion 1) and rewrite the record in
+    # place, so the read-only mount stays on the same inode; only the gateway reads
+    # it, outside the sandbox (criterion 2).
+    "notification_bot_rules.json",
     # The Shared Crew preview switch: ``preview.read_stored`` reads an absent,
     # empty and unreadable store alike as OFF, so a pre-created ``{}`` means
     # exactly what an absent file means (criterion 1); the writer rewrites an
