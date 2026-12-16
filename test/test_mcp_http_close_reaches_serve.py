@@ -120,7 +120,9 @@ async def test_a_refusal_at_close_reaches_the_serve_task_which_ends_on_eof() -> 
 async def test_a_serve_task_that_does_not_end_is_cancelled_at_the_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(http_front, "_SERVE_END_SECS", 0.01, raising=False)
+    monkeypatch.setattr(  # flake-ok: the bound is meant to run out, the test asserts the cancel
+        http_front, "_SERVE_END_SECS", 0.01, raising=False
+    )
     daemon = _Daemon(ignore_eof=True)
     session = await _opened(daemon)
     serve = session.tasks[0]

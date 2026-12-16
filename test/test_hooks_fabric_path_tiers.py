@@ -78,6 +78,7 @@ def test_off_the_two_tiers_load_no_fabric_module(tmp_path):
     import sys
 
     from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
     env = {**os.environ, RUNTIME_FABRIC_ENV: "0", "KIROCREW_HOME": str(tmp_path)}
     out = subprocess.run(
@@ -86,7 +87,7 @@ def test_off_the_two_tiers_load_no_fabric_module(tmp_path):
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=120,
+        timeout=FALLBACK_TIMEOUT_SECS,
         check=True,
     )
     assert out.stdout.strip() == "False"
