@@ -60,7 +60,7 @@ _MEDIA_CACHE_CONTROL = "private, max-age=60"
 #: ``file_api/editor.py`` uses for an untrusted SVG read, deliberately: two
 #: different policies on the same class of content is a drift waiting to happen,
 #: and this one is the house answer.
-_SVG_CSP = "script-src 'none'; style-src 'unsafe-inline'"
+_SVG_CSP = "script-src 'none'; style-src 'unsafe-inline'; form-action 'none'; sandbox"
 
 #: Cap on a slot name. It is only ever a dict key here, never a path segment,
 #: but an unbounded key from the wire has no reason to be accepted.
@@ -158,11 +158,13 @@ def _media_response(request: web.Request, body: bytes, content_type: str, **extr
     an origin that already holds the dashboard's session. A pack arrives by
     import or PetDex fetch, so its author is not necessarily the user.
 
-    ``script-src 'none'`` is what stops that, and ``style-src 'unsafe-inline'``
-    is what keeps the art drawing (a ``<style>`` element inside the SVG is how
-    pack authors colour it). ``nosniff`` goes on every media answer, not just the
-    SVG: it is what stops a browser re-deciding that a lottie JSON or a sprite
-    PNG is really something executable.
+    ``script-src 'none'`` is what stops that, ``sandbox`` and ``form-action
+    'none'`` keep a form or link inside it from sending a request as the owner,
+    and ``style-src 'unsafe-inline'`` is what keeps the art drawing (a
+    ``<style>`` element inside the SVG is how pack authors colour it).
+    ``nosniff`` goes on every media answer, not just the SVG: it is what stops a
+    browser re-deciding that a lottie JSON or a sprite PNG is really something
+    executable.
 
     This is the same decision the picture tier already made by REFUSING SVG
     outright (``_sniff_image_ext`` accepts PNG/JPEG/WEBP because "none of which
