@@ -27,6 +27,7 @@ from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _contained_channel_caller,
     _readmit_caller,
     _refuse_non_internal,
+    _refuse_unattested,
     _worker_binding,
 )
 from kiro_crew.dashboard.handlers.work_ledger_recording import (
@@ -153,6 +154,8 @@ async def api_work_report(request: web.Request) -> web.Response:
     second report (``session_control_replay``).
     """
     refused = _refuse_non_internal(request, "work_report")
+    if refused is None:
+        refused = _refuse_unattested(request, "work_report")
     if refused is not None:
         return refused
     return await session_control_replay.once(

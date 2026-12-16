@@ -1265,9 +1265,8 @@ class TestUntrustedSvgIsServedInert:
         async with TestClient(TestServer(_app())) as client:
             resp = await client.get("/api/appearances/aurora/slot/idle")
             assert resp.status == 200
-            assert (
-                resp.headers["Content-Security-Policy"]
-                == "script-src 'none'; style-src 'unsafe-inline'"
+            assert resp.headers["Content-Security-Policy"] == (
+                "script-src 'none'; style-src 'unsafe-inline'; form-action 'none'; sandbox"
             )
             assert resp.headers["X-Content-Type-Options"] == "nosniff"
 

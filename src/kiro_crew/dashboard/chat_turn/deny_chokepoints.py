@@ -15,6 +15,12 @@ from kiro_crew.dashboard.state import (
     REFUSAL_INBAND_RECOVERY_PREFIX,
     build_refusal_steer_notice,
 )
+from kiro_crew.deny_guidance import (
+    DENY_CLASS_AWS_CREDENTIAL,
+    DENY_CLASS_SSO_CREDENTIAL,
+    classify_deny,
+    resolve_credential_tool_hint,
+)
 from kiro_crew.deny_notice import DENY_CAUSE_HOOK_BLOCK, host_reject_kwargs
 from kiro_crew.tool_row_prefix import tool_row
 
@@ -25,10 +31,7 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
         sel,
     )
-    from kiro_crew.dashboard.chat_turn.tool_approval import (
-        _credential_tool_hint_for,
-        _pre_tool_block_reason,
-    )
+    from kiro_crew.dashboard.chat_turn.tool_approval import _pre_tool_block_reason
     from kiro_crew.dashboard.chat_turn.tool_rows import _tool_meta
 
 
@@ -114,6 +117,28 @@ async def _steer_repeat_loop_notice(client: Any, notice: str) -> bool:
         logger.debug("repeat-loop steer failed", exc_info=True)
         return False
     return sent is not False
+
+
+#: Deny classes a credential-vending MCP server can actually resolve. Only these
+#: justify the capability-manager lookup: the hint is appended for them alone, so
+#: probing on any other refusal would spend a subprocess to produce a string
+#: nothing reads.
+_CREDENTIAL_HINT_CLASSES = frozenset({DENY_CLASS_AWS_CREDENTIAL, DENY_CLASS_SSO_CREDENTIAL})
+
+
+async def _credential_tool_hint_for(reason: str, cause: str, subject: str = "") -> str:
+    """The host's credential-vendor hint, when *reason* is a refusal it can answer.
+
+    Gated on the class rather than resolved unconditionally because the lookup
+    shells out to the edition's package manager. A refusal is already a bad moment
+    to add latency to, and for every non-credential class the result would be
+    discarded by :func:`build_refusal_steer_notice` anyway.
+    """
+    if cause != DENY_CAUSE_POLICY:
+        return ""
+    if classify_deny(reason, subject) not in _CREDENTIAL_HINT_CLASSES:
+        return ""
+    return await resolve_credential_tool_hint()
 
 
 async def _steer_policy_notice(

@@ -5,7 +5,7 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -24,6 +24,7 @@ import { GUIDE_CAUTION_LOCATIONS, GUIDE_PLANS } from '../uiLocations/guidePlans.
 import { i18nT } from '../i18n/t'
 import type { Guide } from '../api/guide'
 import { GuideProvider } from './GuideContext'
+import { loadGuideEngine } from './guideEngineLoader'
 import GuideLinkNotice from './guideLinkNotice'
 import GoLinkPage from './GoLinkPage'
 import GoLink from './GoLink'
@@ -129,6 +130,11 @@ const opened = (sid: string): Guide => ({
   action_index: 0, step_index: 0, actions: [{ id: 'settings.show', params: { setting_id: sid } }],
   reason: '', expires_at: null, lease_expires_at: null,
 })
+
+// No guide is drawn until the lazily imported guide engine lands, and only
+// the first test to render one pays that import. Load it once up front, so an
+// offer's findBy waits on the pending read alone however slow the import is.
+beforeAll(async () => { await loadGuideEngine() })
 
 beforeEach(() => {
   opens = []

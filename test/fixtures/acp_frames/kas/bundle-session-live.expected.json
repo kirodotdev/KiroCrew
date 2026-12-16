@@ -15,8 +15,10 @@
           "autoMoveToBackground": true,
           "checkpoints": true,
           "codeReview": false,
+          "codeReviewDecisions": true,
           "executionTargets": [
-            "local"
+            "local",
+            "cloud-sandbox"
           ],
           "extensionMethods": [
             "_kiro/knowledge",
@@ -45,6 +47,7 @@
             "_kiro/job/cancel",
             "_kiro/job/output",
             "_kiro/job/moveToBackground",
+            "_kiro/events/unsubscribe",
             "_kiro/config/template",
             "_kiro/permissions/presets/list",
             "_kiro/permissions/presets/stores",
@@ -67,37 +70,47 @@
             "_kiro/workflow/resumeAll",
             "_kiro/workflow/retry",
             "_kiro/workflow/update",
-            "_kiro/workflow/resume"
+            "_kiro/workflow/resume",
+            "_kiro/sourceProviders/list",
+            "_kiro/sourceProviders/listResources",
+            "_kiro/environment/create_sandbox",
+            "_kiro/environment/resume_sandbox",
+            "_kiro/environment/stop_sandbox",
+            "_kiro/environment/delete_sandbox",
+            "_kiro/environment/update_sandbox"
           ],
           "logging": {
             "channels": [
               {
-                "filePath": "~/.kiro/logs/20261207T184657848-1111500/kiro.log",
+                "filePath": "~/.kiro/logs/20261215T215808042-289041/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "~/.kiro/logs/20261207T184657848-1111500/mcp.log",
+                "filePath": "~/.kiro/logs/20261215T215808042-289041/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "~/.kiro/logs/20261207T184657848-1111500/powers.log",
+                "filePath": "~/.kiro/logs/20261215T215808042-289041/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "~/.kiro/logs/20261207T184657848-1111500"
+            "logDir": "~/.kiro/logs/20261215T215808042-289041"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
           "replayMarking": true,
           "sessionList": true,
           "sessionListScopes": [
-            "workspace"
+            "workspace",
+            "user"
           ],
+          "sessionSandbox": true,
           "sessionSources": [
-            "local"
+            "local",
+            "remote"
           ],
           "sharedModelPicker": true,
-          "sourceProviders": false,
+          "sourceProviders": true,
           "strictSessionLoad": true
         }
       },
@@ -126,12 +139,6 @@
     "frame": "response",
     "id": 1,
     "protocol_version": 1
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "config_option_update"
   },
   {
     "config_options": [
@@ -258,28 +265,6 @@
         "type": "select"
       },
       {
-        "category": "model",
-        "currentValue": "auto",
-        "id": "model",
-        "name": "Model",
-        "options": [
-          {
-            "_meta": {
-              "kiro": {
-                "hasEffort": false,
-                "rateMultiplier": 1,
-                "rateUnit": "Credit",
-                "thinkingToggleable": false
-              }
-            },
-            "description": "Models chosen by task for optimal usage and consistent quality",
-            "name": "Auto",
-            "value": "auto"
-          }
-        ],
-        "type": "select"
-      },
-      {
         "currentValue": "off",
         "description": "Allow this session to reflect on new memory",
         "id": "memoryReflection",
@@ -332,7 +317,7 @@
         "type": "select"
       },
       {
-        "currentValue": "disabled",
+        "currentValue": "enabled",
         "id": "contentCollection",
         "name": "Content Collection",
         "options": [
@@ -366,6 +351,12 @@
       ]
     },
     "session_id": "kas-bundle-session-1"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "config_option_update"
   },
   {
     "frame": "response",

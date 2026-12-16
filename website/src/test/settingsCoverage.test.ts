@@ -72,7 +72,6 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'BrowserEngineSection.tsx': "the Browser tab's Engine row under More (Harness and Chromium versions) with a Redownload action; status and one action, no setting of its own",
   'BrowserStatusCard.tsx': "the Browser tab's main card (browser, status dot, one state-dependent Install / Retry / Allow / Connect / Disconnect action); it reports the engine and holds no setting",
   'ComputerUseSetupDialog.tsx': "the Computer Use setup dialog that walks the install and macOS permission steps; it runs setup actions and holds no setting",
-  'ComputerUseSetupStatus.tsx': "the Computer Use tab's setup summary and the setup details under More (status, one primary action, Restart driver / Run check, diagnostics); it reports and acts on the driver and holds no setting",
   'KiroHarnessFallbackNote.tsx': 'informational note ChatPanel mounts above the fallback pickers on a Kiro harness, zero controls',
   'RotateByNote.tsx': "the Secrets tab's read-only rotate-by line and Rotation due chip under a vault entry, zero controls",
   'ChannelDisabledPanel.tsx': 'informational placeholder (locked/loading/error states), zero controls',
@@ -423,10 +422,12 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     reason: "TagListEditor's internal draft input — part of a composite the extractor indexes whole",
   },
   'SlackSharedAccess.tsx': {
-    counts: { Input: 1 },
+    counts: { Input: 2 },
     reason:
       'the member-ID draft input of the People with access list: an input to the Add ' +
-      'action, whose list (slack.shared_access.user_ids) is indexed through the section',
+      'action, whose list (slack.shared_access.user_ids) is indexed through the section; ' +
+      'and the name field rendered once per listed person, a field of that person\'s ' +
+      'record saved by its own route, not a config path',
   },
   'SsmInvite.tsx': {
     counts: { Input: 1 },

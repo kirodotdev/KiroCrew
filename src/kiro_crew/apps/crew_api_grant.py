@@ -45,8 +45,9 @@ logger = logging.getLogger(__name__)
 
 #: The scopes an installed App's grant may hold: those a local grant may hold
 #: (``local_authorization.SCOPES``) whose routes serve an app credential today and that
-#: need no entitlement. ``bots:wake`` is left out because its own route does not serve
-#: an app credential yet, and the chat list scope because it reaches the owner's own
+#: need no entitlement. ``bots:wake`` is left out because its route wakes no Bot for an
+#: installed App's grant (an App wakes its Bots with the App SDK), and the chat list
+#: scope because it reaches the owner's own
 #: chats, which the install does not show. Kept here, with no import of the grant
 #: record, so parsing a manifest stays light. The last ones are the
 #: :data:`INSTALLED_ONLY_SCOPES`.

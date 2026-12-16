@@ -5,7 +5,8 @@
 inherits (``resolve_parent_policy``), the factory kwargs of its session start and the
 sharing plan they follow (``start_kwargs``), the session it runs on, shared or dedicated
 (``acquire_session``, which holds a new session until its agent spec's MCP servers report,
-at most ``UNATTENDED_MCP_WAIT_SECS``), the cleanup identity of that session (``capture_cleanup_identity``),
+at most ``UNATTENDED_MCP_WAIT_SECS``), the cleanup identity of that session and the judgement
+of its backend's guards (``session_started``, over ``capture_cleanup_identity``),
 the refusal of a run whose model pin that session withheld (``refuse_withheld_pin``), the
 child's memory, crew activity and folder steering (``prepare_child_context``), the
 records and the spawn event a restart and the panel read (``persist_spawn_records``), and
@@ -27,8 +28,8 @@ The manager fields this module reads (it writes none): ``_agents``, ``_await_lat
 ``_create_shared_session``, ``_ctx_builder``, ``_ensure_dedicated_start_priced``,
 ``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_global_approval_mode``,
 ``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``, ``_parent_steering_dirs``,
-``_provider_label_of``, ``_sessions``, ``_sharing_plan``, ``_write_state_off_loop``,
-``hook_store``.
+``_provider_label_of``, ``_sessions``, ``_sharing_plan``, ``_shutting_down``,
+``_write_state_off_loop``, ``hook_store``.
 """
 
 from __future__ import annotations
@@ -311,20 +312,51 @@ async def start_kwargs(
     #
     # The one sharing decision (``_sharing_plan``), which admission also read
     # to price this start: template execution, not ``keep``, the eligibility
-    # predicate, no reasoning-effort pin, and a model only where the parent's
-    # runtime takes one per session.
+    # predicate, no reasoning-effort pin the run's own process would apply, and
+    # a model only where the parent's runtime takes one per session.
     #
     # An UNPINNED start may take a model from ``model.route``'s derived tiers
     # (``decisions.model_route_derive``, off by default). Decided before the
     # sharing plan, which reads the routed model as a pin.
-    await _facade()._route_unpinned_start(info, kind, self._manager._sessions)
-    plan = self._manager._sharing_plan(
-        info, child_aws_profile=await self._resolve_child_aws_profile(info)
+    _sa = _facade()
+    await _sa._route_unpinned_start(info, kind, self._manager._sessions)
+    from kiro_crew.config import load_memo
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = await asyncio.to_thread(
+        load_memo.memoized, "context.config", KiroCrewConfig.load, lambda c: c
     )
+    # A crewmate worker can start on a different backend from the gateway even
+    # when the call named none. Resolve the admitted execution's backend off the
+    # loop before a kind model is scoped or allowed to displace a role pin.
+    from kiro_crew.mate_worker import subagent_start_backend
+
+    try:
+        start_backend = await asyncio.to_thread(
+            subagent_start_backend, cfg, info.execution_context, info.backend
+        )
+    except Exception:
+        start_backend = None
+    child_aws_profile = await self._resolve_child_aws_profile(info)
+    plan = self._manager._sharing_plan(
+        info, cfg=cfg, child_aws_profile=child_aws_profile, start_backend=start_backend
+    )
+    # The drop verdict reads agent files, so off the loop, and only when the
+    # effort is what keeps the run off the shared arm.
+    if plan.reason == _sa._EFFORT_PIN_REASON and await asyncio.to_thread(
+        _sa._dedicated_start_drops_effort, info, plan, start_backend
+    ):
+        plan = self._manager._sharing_plan(
+            info,
+            cfg=cfg,
+            child_aws_profile=child_aws_profile,
+            start_backend=start_backend,
+            effort_dropped=True,
+        )
     eff_model = plan.eff_model
-    # Record the EFFECTIVE pin (per-spawn OR the role_models['subagent']
-    # config pin, via ``_subagent_default_model()``) as the requested side of
-    # the downgrade comparison — keying off the bare per-spawn ``model`` would
+    # Record the EFFECTIVE pin (per-spawn, else the role pin for the kind of work
+    # the spawn names, else the role_models['subagent'] pin) as the requested side
+    # of the downgrade comparison — keying off the bare per-spawn ``model`` would
     # miss a config-pinned run served a different model.
     # For completely unpinned spawns (no per-spawn pin, no role pin) ``eff_model``
     # is ``""``; fall back to the literal ``"auto"`` sentinel so the frontend
@@ -332,9 +364,9 @@ async def start_kwargs(
     info.requested_model = eff_model or "auto"
     if eff_model:
         extra_kwargs["model"] = eff_model
-    # Sub-agent reasoning effort (per-call override -> role_efforts['subagent']
-    # -> chat default). Passed as an override so it wins over the factory's
-    # agent-derived default; "" leaves it to that default.
+    # Sub-agent reasoning effort (per-call override -> the kind's role effort ->
+    # role_efforts['subagent'] -> chat default). Passed as an override so it wins
+    # over the factory's agent-derived default; "" leaves it to that default.
     eff_effort = plan.eff_effort
     if eff_effort:
         extra_kwargs["reasoning_effort_override"] = eff_effort
@@ -423,6 +455,77 @@ def _timed_out_start_sample(exc: BaseException) -> int:
     return 0
 
 
+def _is_start_request_timeout(exc: BaseException) -> bool:
+    """Whether *exc* is a control-plane timeout a new start may clear, such as ``set_mode``'s.
+
+    The dashboard chat's predicate (``_on_request_timeout``): a transient
+    ``AcpRequestTimeout`` that is not a ``session/new`` or ``session/load`` stall
+    (``session_start_failed``, the adaptive controller's congestion signal) and not
+    a missed MCP-readiness deadline. ``AcpRuntimeOverloaded`` is not transient.
+    """
+    from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout
+
+    return (
+        isinstance(exc, AcpRequestTimeout)
+        and _facade().acp_error_is_transient(exc)
+        and getattr(exc, "session_start_failed", False) is not True
+        and getattr(exc, "mcp_readiness_timeout", False) is not True
+    )
+
+
+def _claim_with_one_retry(
+    self: RunEventCoordinator, info: SubagentInfo, claim: Callable[[], Any]
+) -> Callable[[], Any]:
+    """*claim*, run once more when a control-plane timeout ended its process's start.
+
+    A dedicated claim runs the whole ACP start: spawn, ``session/new`` and the
+    agent's ``session/set_mode``. A timeout there means no prompt was sent. The
+    failed claim dispatches a kill of its process before it raises, and the retry
+    waits ``transient_retry_delay(1)`` before it starts the replacement. The
+    caller passes the returned claim both as the first claim and as the re-claim
+    ``reproject_claimed_session`` makes for a stale session, so the run gets one
+    retry across both. A timeout after that retry ends the run with an error that
+    says the start was retried.
+    """
+    retried = False
+
+    async def claim_or_retry() -> Any:
+        nonlocal retried
+        try:
+            return await claim()
+        except Exception as exc:
+            if not _is_start_request_timeout(exc):
+                raise
+            if retried:
+                raise RuntimeError(
+                    f"start_timeout: the session start timed out again after one retry: {exc}"
+                ) from exc
+            if (
+                info.user_stopped
+                or info.reaped
+                or info._reap_started
+                or info.done
+                or self._manager._shutting_down
+            ):
+                raise
+            first = exc
+        retried = True
+        _sa = _facade()
+        delay = _sa.transient_retry_delay(1)
+        _sa.logger.warning(
+            "Subagent %s: its session start timed out before any prompt; "
+            "starting it once more in %.1fs: %s",
+            info.id,
+            delay,
+            first,
+        )
+        await self._manager._fire_event("subagent_retrying", info, {"attempt": 1, "max": 1})
+        await asyncio.sleep(delay)
+        return await claim_or_retry()
+
+    return claim_or_retry
+
+
 async def _start_session(
     self: RunEventCoordinator,
     info: SubagentInfo,
@@ -435,12 +538,18 @@ async def _start_session(
 ) -> tuple[Any, bool, bool, bool, bool]:
     """``acquire_session``'s start, shared or dedicated, with the same arguments and result."""
     _sa = _facade()
+    # Each arm judges the backend it is about to start on before the session is
+    # asked for; ``run_turn`` judges the session that came back once more.
+    from kiro_crew import subagent_backend_guards as guards
+
     if use_session_sharing:
         from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout as _StartTimeout
         from kiro_crew.agent_sdk.drivers.acp_vocab import (
             AcpScopeAdmissionTimeout as _ScopeAdmissionTimeout,
         )
 
+        host = guards.planned_host_backend(self, info)
+        await guards.check_start(self, info, session_key, agent, host)
         try:
             client = await self._manager._create_shared_session(info, session_key, agent)
         except _StartTimeout as exc:
@@ -492,6 +601,8 @@ async def _start_session(
             # Admitted at the shared price; the process this launches was
             # never reserved. Top up (and re-check the floor) first.
             await self._manager._ensure_dedicated_start_priced(info)
+            planned = await guards.planned_dedicated_backend(info)
+            await guards.check_start(self, info, session_key, agent, planned)
 
             def _fallback_claim():
                 return self._manager._sessions.get_or_create(
@@ -504,12 +615,9 @@ async def _start_session(
                 )
 
             # Same claim-time re-check as the dedicated arm below.
+            fallback_claim = _claim_with_one_retry(self, info, _fallback_claim)
             client, is_new, _resumed = await _sa.reproject_claimed_session(
-                self._manager._sessions,
-                session_key,
-                agent,
-                await _fallback_claim(),
-                _fallback_claim,
+                self._manager._sessions, session_key, agent, await fallback_claim(), fallback_claim
             )
             is_cc = self._manager._is_cc_provider(client)
         else:
@@ -525,6 +633,16 @@ async def _start_session(
                 agent,
                 lambda: self._manager._create_shared_session(info, session_key, agent),
             )
+            # A shared plan carries an effort only when the run's own process would
+            # drop it; the factory that logs such a drop never ran for this session.
+            if extra_kwargs.get("reasoning_effort_override"):
+                _sa.logger.warning(
+                    "reasoning effort '%s' will not be applied (session %s) — the model "
+                    "or harness the sub-agent resolves to takes no effort level, so it "
+                    "runs on its parent's runtime",
+                    extra_kwargs["reasoning_effort_override"],
+                    session_key,
+                )
     else:
         # The dedicated process's ``session/new`` runs under the same
         # ``SessionStartGate`` as a shared session's; hand it the same
@@ -546,6 +664,8 @@ async def _start_session(
         info._session_sharing = False
         info._shared_slot_reserved = False
         info._shared_provider = None
+        planned = await guards.planned_dedicated_backend(info)
+        await guards.check_start(self, info, session_key, agent, planned)
 
         def _claim():
             return self._manager._sessions.get_or_create(
@@ -559,8 +679,9 @@ async def _start_session(
 
         # Decided again under the lease: the pre-claim reset is declined for a
         # session another turn holds, and this claim may have waited for it.
+        claim = _claim_with_one_retry(self, info, _claim)
         client, is_new, _resumed = await _sa.reproject_claimed_session(
-            self._manager._sessions, session_key, agent, await _claim(), _claim
+            self._manager._sessions, session_key, agent, await claim(), claim
         )
         is_cc = self._manager._is_cc_provider(client)
     if is_new:
@@ -618,6 +739,35 @@ def capture_cleanup_identity(
         )
     except Exception:
         _sa.logger.debug("Failed to capture live cleanup identity for %s", info.id, exc_info=True)
+
+
+def start_agent(info: SubagentInfo) -> str:
+    """The agent the run's session starts: the one it asks for, else its template."""
+    from kiro_crew.requested_start_agent import requested_start_agent
+
+    execution = info.execution_context
+    template = execution.template_id if execution is not None else None
+    return requested_start_agent(info.agent, None, template) or ""
+
+
+async def session_started(
+    self: RunEventCoordinator,
+    info: SubagentInfo,
+    session_key: str,
+    agent: str,
+    client: Any,
+    *,
+    is_cc: bool,
+) -> None:
+    """Record the acquired session's cleanup identity, then judge the session that came back.
+
+    The identity goes first, so the teardown of a start the judgement refuses
+    (``subagent_backend_guards.check_started``) closes that session.
+    """
+    from kiro_crew import subagent_backend_guards as guards
+
+    capture_cleanup_identity(self, info, session_key, client, is_cc=is_cc)
+    await guards.check_started(self, info, session_key, agent, client)
 
 
 def refuse_withheld_pin(info: SubagentInfo, client: Any) -> None:
@@ -763,10 +913,11 @@ async def persist_spawn_records(
                 requested_model=info.requested_model,
                 resolved_model=info.resolved_model,
                 # What a continuation after a restart keeps: the caller's own
-                # pin, not ``requested_model`` (which also holds a role pin or
-                # a routed tier), and the effort.
+                # pin, not ``requested_model`` (which also holds a kind pin,
+                # role pin or routed tier), and the effort.
                 pinned_model=info.model,
                 reasoning_effort=info.reasoning_effort,
+                **({"task_kind": info.task_kind} if info.task_kind else {}),
             )
             if _wrote:
                 break

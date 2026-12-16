@@ -9,6 +9,13 @@ prose. Resolve once per run and keep the JSON for Phases 1–3:
 python3 $SKILL_DIR/scripts/resolve_profile.py > /tmp/pp-profile.json
 ```
 
+In PowerShell there is no `/tmp`, so write it under `$env:TEMP`, with Kiro Crew's
+own Python (`KIROCREW_RUNTIME_PYTHON`, set in every agent shell):
+
+```powershell
+& $env:KIROCREW_RUNTIME_PYTHON "$SKILL_DIR/scripts/resolve_profile.py" | Out-File -Encoding utf8 "$env:TEMP/pp-profile.json"
+```
+
 Its resolution order and the keys the JSON always carries: `references/rationale.md`.
 
 **Every profile input is read from the base ref, not the checkout** — otherwise a

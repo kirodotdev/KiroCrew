@@ -31,7 +31,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.chat_runner import validate_file_path
+    from kiro_crew.dashboard.chat_runner import _share_as_drive, validate_file_path
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _MAX_SNAPSHOT_PATH_CHARS,
         _disk_before_snapshot,
@@ -114,6 +114,20 @@ def _anchored(path: str, cwd: str) -> str | None:
     return path if len(path) <= _MAX_SNAPSHOT_PATH_CHARS else None
 
 
+def _in_session(path: Any, cwd: str) -> Any:
+    """A kiro-cli call's relative *path* joined to the session's absolute *cwd*.
+
+    kiro-cli resolves a relative path in the session's folder, never the gateway's.
+    Anything else (a path that is absolute or ``~``-expands to one, a ``file:`` one, an
+    empty or non-string value, or no absolute *cwd*) is returned as it is.
+    """
+    if not path or not isinstance(path, str) or path.startswith("file:"):
+        return path
+    if os.path.isabs(os.path.expanduser(path)) or not (cwd and os.path.isabs(cwd)):
+        return path
+    return os.path.join(cwd, path)
+
+
 def _client_cwd(client: Any) -> str:
     """The session working directory *client* reports, ``""`` when it names none."""
     cwd = getattr(client, "cwd", "")
@@ -137,18 +151,22 @@ def _snapshot_tool_writes(event: Any, cwd: str = "") -> list[dict[str, Any]]:
     """Every pre-write snapshot one tool-call event yields, for ``_record_turn_snapshot``.
 
     Each snapshot whose path holds nothing yet is marked (``_marked_if_missing``).
-    kiro-cli's shapes go to ``_snapshot_write_target`` first and, when it takes
-    the event, nothing else is read, so its behaviour is unchanged. Otherwise a
+    kiro-cli's shapes go to ``_snapshot_write_target`` first, a relative path and
+    block path joined to the session's folder (``_in_session``), and when it
+    takes the event, nothing else is read. Otherwise a
     non-kiro write shape (the module docstring) is snapshotted from disk. An MCP
     call is never read as a builtin write, and a bare patch string whose display
     text was redacted is skipped, because its paths may differ from the ones
     written.
     """
     raw_params = getattr(event, "raw_tool_params", None)
+    kiro_params = raw_params
+    if isinstance(raw_params, dict) and "path" in raw_params:
+        kiro_params = {**raw_params, "path": _in_session(raw_params["path"], cwd)}
     snapshot = _snapshot_write_target(
-        raw_params,
+        kiro_params,
         diff_old_text=getattr(event, "diff_old_text", None),
-        diff_path=getattr(event, "diff_path", "") or "",
+        diff_path=_in_session(getattr(event, "diff_path", "") or "", cwd),
     )
     if snapshot:
         return [_marked_if_missing(snapshot)]
@@ -171,7 +189,7 @@ def _snapshot_tool_writes(event: Any, cwd: str = "") -> list[dict[str, Any]]:
         anchored = _anchored(path, cwd)
         if anchored is None:
             continue
-        canonical = validate_file_path(anchored)
+        canonical = validate_file_path(_share_as_drive(anchored))
         if canonical is not None:
             snapshots.append(_marked_if_missing(_disk_before_snapshot(anchored, canonical)))
     return snapshots

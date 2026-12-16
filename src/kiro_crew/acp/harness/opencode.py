@@ -129,6 +129,17 @@ def _opencode_version_remedy() -> str:
     )
 
 
+def _opencode_version_check_remedy() -> str:
+    """What an operator does when the version check itself did not finish."""
+    return (
+        "Kiro Crew runs this check with a time limit and, when one is on, its sandbox, "
+        "so it can fail on a busy computer even when a tested release is installed. "
+        "Send the message again to retry. If it keeps failing, run "
+        f"'{OPENCODE_BIN} {' '.join(_OPENCODE_VERSION_ARGS)}' and install a tested release "
+        f"with '{OPENCODE_INSTALL_COMMAND}' if that command fails too."
+    )
+
+
 #: The first dotted version pair in a harness banner. The banner's exact wording is
 #: the binary's to choose, so the scan looks for the number rather than anchoring the
 #: line: "1.19.0", "opencode 2.0.27" and a build-prefixed string all carry the major
@@ -186,9 +197,11 @@ def _opencode_reported_major(session: ProcessSession, argv: list[str]) -> int | 
     same trust level; it carries no config seed, since the version has nothing to
     do with any session's routing.
 
-    ``None`` covers every failure -- the child would not run, exited non-zero, or
-    printed no readable version -- so the caller's refusal closes the gate on an
-    answer it could not read rather than opening it.
+    ``None`` when the child exited 0 with no readable version. A child that would
+    not run, ran out of time or exited non-zero raises ``OSError`` or
+    ``SubprocessError``: the check did not finish, which says nothing about the
+    installed version. The caller refuses both, closing the gate on an answer it
+    could not read rather than opening it.
     """
     # The session's own credential repair and PATH augmentation, owned by the client
     # and read there at call time, so the probe's environment is built by the same
@@ -202,24 +215,21 @@ def _opencode_reported_major(session: ProcessSession, argv: list[str]) -> int | 
         )
     )
     env["PATH"] = augmented_path(env.get("PATH", ""))
-    try:
-        # In its own process group, so a timeout ends everything the probe started.
-        completed = platform_compat.run_killing_tree_on_timeout(
-            argv,
-            cwd=session._spawn_work_dir,
-            env=env,
-            start_new_session=platform_compat.IS_POSIX,
-            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=_OPENCODE_VERSION_TIMEOUT_S,
-        )
-    except (OSError, subprocess_mod.SubprocessError):
-        return None
+    # In its own process group, so a timeout ends everything the probe started.
+    completed = platform_compat.run_killing_tree_on_timeout(
+        argv,
+        cwd=session._spawn_work_dir,
+        env=env,
+        start_new_session=platform_compat.IS_POSIX,
+        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=_OPENCODE_VERSION_TIMEOUT_S,
+    )
     if completed.returncode != 0:
-        return None
+        raise subprocess_mod.CalledProcessError(completed.returncode, argv)
     return _parse_opencode_major(completed.stdout)
 
 
@@ -260,6 +270,12 @@ async def _opencode_version_refusal(
     )
     try:
         major = await asyncio.to_thread(_opencode_reported_major, session, version_argv)
+    except (OSError, subprocess_mod.SubprocessError):
+        return (
+            "the version check of the resolved binary did not finish, so the launch "
+            f"cannot establish it is the tested major {tested}",
+            _opencode_version_check_remedy(),
+        )
     finally:
         # The same contract as the read-back's artifact: wrap_argv leaves a
         # launcher file the child consumes at exec, reclaimed as soon as the

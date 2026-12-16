@@ -124,12 +124,73 @@ async def test_an_unparsable_deck_answers_unreadable_so_the_panel_falls_back(tmp
 
 
 @pytest.mark.asyncio
-async def test_a_non_deck_extension_is_refused_like_the_slides_route(tmp_path, mock_sel):
-    doc = tmp_path / "notes.docx"
-    doc.write_bytes(b"PK\x03\x04")
+async def test_an_extension_the_panel_does_not_draw_is_refused_like_the_slides_route(
+    tmp_path, mock_sel
+):
+    doc = tmp_path / "notes.doc"
+    doc.write_bytes(b"\xd0\xcf\x11\xe0")
     status, _, body = await _get(str(doc))
     assert status == 415
     assert b"unsupported_slide_format" in body
+
+
+def _write_xlsx(path: Path, text: str) -> bytes:
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(
+            "xl/sharedStrings.xml",
+            '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f"<si><r><t>{text[:4]}</t></r><r><t>{text[4:]}</t></r></si></sst>",
+        )
+        zf.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>',
+        )
+    return path.read_bytes()
+
+
+def _write_docx(path: Path, text: str) -> bytes:
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f"<w:body><w:p><w:r><w:t>{text[:4]}</w:t></w:r><w:r><w:t>{text[4:]}</w:t></w:r>"
+            "</w:p></w:body></w:document>",
+        )
+    return path.read_bytes()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "write"),
+    [("model.xlsx", _write_xlsx), ("macro.xlsm", _write_xlsx), ("report.docx", _write_docx)],
+)
+async def test_a_clean_workbook_or_document_is_served_for_the_browser_to_draw(
+    tmp_path, mock_sel, name, write
+):
+    target = tmp_path / name
+    data = write(target, "Quarterly plan")
+    status, _, body = await _get(str(target))
+    assert status == 200
+    assert body == data
+    assert _outcomes(mock_sel) == [("success", "")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "write"), [("leaky.xlsx", _write_xlsx), ("leaky.docx", _write_docx)]
+)
+async def test_a_workbook_or_document_with_a_credential_split_across_runs_is_refused(
+    tmp_path, mock_sel, name, write
+):
+    # The token is split over two runs, as Office splits a word on any edit:
+    # the screen joins a paragraph's or shared string's runs as they are drawn.
+    target = tmp_path / name
+    write(target, github_classic(seed=11))
+    status, _, body = await _get(str(target))
+    assert status == 403
+    assert b"content_redacted" in body
+    assert ("denied", "content_redacted") in _outcomes(mock_sel)
 
 
 @pytest.mark.asyncio

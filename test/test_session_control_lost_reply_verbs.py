@@ -11,8 +11,9 @@ when the caller retries. Pinned here, for each of those tools:
 * except a broadcast, which posts once and reports a lost reply without a resend;
 
 and, for each of their routes, that a resend of the same id does the work once.
-A close is not replayed, but its lost reply is still reported as a close that may
-still finish, never as a refusal, because its repeat is refused once the first lands.
+A close is not replayed, but its lost reply, or its route raising after it acted,
+is still reported as a close that may still finish, never as a refusal, because its
+repeat is refused once the first lands.
 A last test lists every session-control route and fails when a new one is neither
 replayed nor named with the reason it cannot do its work twice.
 """
@@ -21,7 +22,9 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import io
 import json
+import urllib.error
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -39,6 +42,7 @@ from kiro_crew import mcp_session_once, remote_dispatch
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import session_control_replay
 from kiro_crew.dashboard.handlers import session_control as handlers_sc
+from kiro_crew.mcp_core_parts.gateway import _http_error_body
 from kiro_crew.mcp_dashboard import TABLE
 from kiro_crew.mcp_dashboard_session_runs import (
     BROADCAST_DELIVERY_BUDGET_SECS,
@@ -50,6 +54,11 @@ from kiro_crew.validation import KIRO_CLI_MCP_TIMEOUT_MS
 
 _LOST = {"error": "timed out", "transport_error": True}
 _CALLER = "dashboard:chat-1-100"
+
+
+def _http_error(status: int, body: bytes) -> urllib.error.HTTPError:
+    """The error urllib raises for a gateway reply of *status* carrying *body*."""
+    return urllib.error.HTTPError("http://127.0.0.1/api/x", status, "x", {}, io.BytesIO(body))
 
 
 @pytest.fixture(autouse=True)
@@ -269,6 +278,31 @@ def test_a_close_whose_reply_was_lost_says_it_may_still_land(args, landed, check
     assert out.startswith("Error: no reply from the gateway to this close after 1 try (timed out)")
     assert landed in out and "Do NOT close it again" in out
     assert check in out
+
+
+@pytest.mark.parametrize(("args", "landed", "check"), _CLOSES)
+def test_a_close_whose_route_raised_says_it_may_still_land(args, landed, check) -> None:
+    """The route closed the session and then raised: aiohttp's bare 500, no refusal."""
+    raised = _http_error_body(_http_error(500, b"500 Internal Server Error"))
+    out, sent = _call("session_close", args, {_CLOSE: raised})
+    assert len(sent) == 1
+    assert out.startswith("Error: no reply from the gateway to this close after 1 try")
+    assert landed in out and "Do NOT close it again" in out
+    assert check in out
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "fault"),
+    [
+        pytest.param(500, b"500 Internal Server Error", True, id="aiohttp-page"),
+        pytest.param(502, b"", True, id="empty-5xx"),
+        pytest.param(500, b'{"error": "rolled back", "code": "x"}', False, id="json-5xx"),
+        pytest.param(500, b'{"detail": "no error key"}', True, id="json-5xx-without-error"),
+        pytest.param(404, b"404: Not Found", False, id="bare-4xx"),
+    ],
+)
+def test_only_a_5xx_the_route_did_not_answer_is_a_server_fault(status, body, fault) -> None:
+    assert bool(_http_error_body(_http_error(status, body)).get("server_fault")) is fault
 
 
 @pytest.mark.parametrize("code", ["crew_peer_interrupted", "proxy_peer_unreachable"])

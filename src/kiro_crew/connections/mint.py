@@ -127,6 +127,9 @@ class MintState(TypedDict, total=False):
     # mint-state payload ONLY: the log and audit lines stay slug-only, so no
     # URL-derived text reaches a logger sink.
     rejected_endpoint: str
+    # The loopback port a Crew sign-in could not bind; only beside
+    # reason == "crew_oauth_callback_port_busy".
+    port: int
     started: float
     token: str  # row identity; see _new_mint_token
     client: Any
@@ -1513,4 +1516,6 @@ def pending_mint_for(slug: str) -> MintState | None:
         # Rides only beside reason == "mint_url_rejected"; see the field's note
         # on MintState for why this channel and not the logger.
         view["rejected_endpoint"] = entry["rejected_endpoint"]
+    if entry.get("port"):
+        view["port"] = entry["port"]
     return view

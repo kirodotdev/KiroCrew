@@ -1308,11 +1308,11 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                 "guidance": {
                     "type": "string",
                     "description": (
-                        "A worker guidance name this chat allows (your turn lists "
-                        "them), for agent=kirocrew-worker with agent_kind omitted or "
-                        "template only: the worker gets that file's text after its prompt. "
-                        "Omitted: the chat's default guidance, if any. Any other "
-                        "name is refused and nothing is created."
+                        "A worker guidance name from your turn's list, whose description "
+                        "fits this item's work, for agent=kirocrew-worker with agent_kind "
+                        "omitted or template only: the worker gets that file's text after "
+                        "its prompt. Omitted: the item runs with no guidance. A name with "
+                        "no usable file is refused and nothing is created."
                     ),
                 },
             },

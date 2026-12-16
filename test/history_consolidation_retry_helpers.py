@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 
 from kiro_crew import history as history_mod
 from kiro_crew.history import ConversationLog, HistoryConsolidator
+from kiro_crew.history_schema import HUMAN_TURN_META_KEY
 
 KEY = "dashboard:chat-retry"
 
@@ -41,15 +42,16 @@ async def _off_loop(write: Callable[[], _T]) -> _T:
     return await asyncio.to_thread(write)
 
 
-def _seed_log(tmp_path, key: str = KEY, count: int = 3) -> ConversationLog:
-    """A real transcript with *count* unconsolidated messages."""
+def _seed_log(tmp_path, key: str = KEY, count: int = 3, *, human: bool = False) -> ConversationLog:
+    """A real transcript with *count* unconsolidated messages; *human* stamps them a person's."""
     log = ConversationLog(base_dir=tmp_path / "sessions")
     log.init()
     # These tests run on the event loop; the mutations under test are the
     # production ones (offloaded inside _consolidate), not this fixture setup.
+    stamp = {HUMAN_TURN_META_KEY: True} if human else None
     with history_mod.allow_on_loop_persist():
         for i in range(count):
-            log.append(key, "user", f"m{i}")
+            log.append(key, "user", f"m{i}", extra_meta=stamp)
     return log
 
 

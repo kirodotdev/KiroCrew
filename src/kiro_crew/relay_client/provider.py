@@ -519,7 +519,16 @@ class RelayTunnelProvider:
 
     def status_snapshot(self) -> Optional[Dict[str, Any]]:
         if self._client is not None:
-            return self._client.snapshot()
+            snapshot = self._client.snapshot()
+            # Only while the issuer's key set cannot be fetched: relayed tokens are
+            # then refused ``key_set_unreachable``, and this names the URL to reach.
+            # Kept out of ``state`` and ``error``, which say whether the host
+            # connection is up, and that does not change.
+            ingress = self._ingress
+            check = ingress.access_check() if isinstance(ingress, LoopbackIngress) else None
+            if check is not None:
+                snapshot["access_check"] = check
+            return snapshot
         if self._error:
             return {
                 "state": self._error_state,

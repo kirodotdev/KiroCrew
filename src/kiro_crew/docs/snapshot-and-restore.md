@@ -59,7 +59,7 @@ declares more than the free space where it extracts.
 | memory | `memory.db`, `memory_index.db`, `workspace/memory/`, `workspace/knowledge/`, `memory_stores/` |
 | crons | `cron-store/crons.json` (named `crons.json` inside the bundle) |
 | config | `config.json`, `config.local.json`, `session_map.json`, `hooks.json`, `ui-prefs.json` (the dashboard's browser-held settings), `notification_settings.json` (notification mutes and priorities), `mcp.json` (the servers added on the MCP Servers page), `project_dir`, `workspace_dir` |
-| skills | `skills/` directory |
+| skills | `skills/` directory, `skill-usage.json` (when each skill was last used; a replace installs it, and a bundle without one leaves this install's) |
 | crew-teams | `crew-teams/teams.json` (the Bot team list) |
 | workspace | `workspace/`, `plan_memory/` directories |
 | notifications | `notifications.jsonl` |
@@ -111,8 +111,9 @@ such folder. The bundle's agent config inside those folders is held back exactly
 said on the source machine, and this install's `workspace_dir` is kept.
 
 No component carries chat history (`sessions/*.jsonl`, the dashboard's chats).
-Restoring `config` prints a warning that chats from the source machine will not
-appear.
+Creating a bundle that carries `config` prints a notice that chat history is not
+in it, while the source machine is still there, and restoring `config` prints a
+warning that chats from the source machine will not appear.
 
 A chat an app's schedule opened belongs to that app and schedule, by name, so the
 same schedule reaches it on another machine where the app's install gave it a new id.
@@ -389,7 +390,8 @@ component was being replaced.
   bundle's settings, re-run with `--mode replace --components config`, which
   saves the current files in the pre-restore backup first.
 - **Workspace and skills**: only files that do not exist at the destination are
-  copied
+  copied. `skill-usage.json` is merged per skill instead: each keeps its later last
+  use and its larger use count, so neither machine's last use of a skill is lost
 - **Crew teams**: `teams.json` is installed only where the destination has none.
   A replace from a bundle with no `crew-teams/` tree removes the live team
   document (saved to the pre-restore backup first), unless the bundle's
@@ -432,7 +434,9 @@ and prompt). Its tags, steering folders, and any app, crew member or channel
 it belonged to stay behind. A folder is not added where its parent already
 holds one of the same name, and one that would land inside a crew member's
 home goes to the top level. At most 500 folders are kept, and the import warns
-with how many folders it did not add.
+with how many folders it did not add. With the sidebar's folder order on
+**Custom** (the default), the folders it adds show after this install's own, in
+the order you dragged them into on the old computer.
 
 Installed apps and their data are not carried. Once the download starts, the
 dashboard export names every app that is on and every app you installed

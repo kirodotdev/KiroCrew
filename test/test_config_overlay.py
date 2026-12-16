@@ -741,41 +741,6 @@ class TestCliConfigSetLocal:
         assert cfg.slack_dm_activation == "mention"
         assert cfg.slack.open_channels == ["C1"]
 
-    def test_plain_set_emitted_elsewhere_key_still_refused(self, tmp_path: Path, capsys) -> None:
-        """Plain ``config set slack.dm_activation`` exits 1 with ``Unknown key``."""
-        import argparse
-
-        from kiro_crew.cli_config import _config_cmd
-
-        config_dir = tmp_path / ".kirocrew"
-        config_dir.mkdir()
-        base_file = config_dir / "config.json"
-        base_file.write_text("{}", encoding="utf-8")
-        local_file = config_dir / "config.local.json"
-
-        args = argparse.Namespace(
-            config_action="set",
-            key="slack.dm_activation",
-            value="mention",
-            file=None,
-            local=False,
-        )
-
-        with (
-            patch("kiro_crew.config.loader.config_dir", return_value=config_dir),
-            patch("kiro_crew.cli_config.config_local_path", return_value=local_file),
-            patch("kiro_crew.cli_config.sel"),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                _config_cmd(args)
-
-        assert exc.value.code == 1
-        assert "Unknown key: slack.dm_activation" in capsys.readouterr().err
-        assert "dm_activation" not in json.loads(base_file.read_text(encoding="utf-8")).get(
-            "slack", {}
-        )
-        assert not local_file.exists()
-
     @pytest.mark.parametrize(
         ("key", "value", "message"),
         [
@@ -1174,3 +1139,256 @@ class TestCliConfigSetDeclaredDictKeys:
 
         assert exc.value.code == 1
         assert "expected integer, got boolean" in capsys.readouterr().err
+
+
+_DESTINATIONS = pytest.mark.parametrize(
+    "local", [False, True], ids=["config.json", "config.local.json"]
+)
+
+#: A value of each registry type, for a write the key check refuses first.
+_VALUE_OF_TYPE = {
+    "string": "mention",
+    "integer": "5",
+    "number": "2",
+    "boolean": "true",
+    "array": '["B1"]',
+    "object": '{"C1": {"activation": "observe"}}',
+}
+
+
+def _top_level_spellings() -> tuple[list[tuple[str, str, str]], list[str]]:
+    """Both top-level spellings of each field `to_dict()` writes under its section.
+
+    Read from `_SECTION_KEYS_EMITTED_ELSEWHERE` and the registry. A spelling with
+    a registry row comes with its type and the section key the loader reads; one
+    without a row is an unknown key.
+    """
+    from kiro_crew.config.resolution import _SECTION_KEYS_EMITTED_ELSEWHERE
+    from kiro_crew.config.schema import SCHEMA_REGISTRY
+
+    types = {entry.path: entry.type for entry in SCHEMA_REGISTRY}
+    declared: list[tuple[str, str, str]] = []
+    undeclared: list[str] = []
+    for section, names in sorted(_SECTION_KEYS_EMITTED_ELSEWHERE.items()):
+        for name in sorted(names):
+            for spelling in (f"{section}_{name}", name):
+                if spelling in types:
+                    declared.append((spelling, types[spelling], f"{section}.{name}"))
+                else:
+                    undeclared.append(spelling)
+    return declared, undeclared
+
+
+class TestCliConfigSetSlackKeysReadFromSlack:
+    """`config set` writes the slack keys the loader reads, on both destinations.
+
+    The registry declares `slack_dm_activation`, `slack_channels`,
+    `observe_max_messages` and `observe_ttl_hours` by their dataclass spelling, and
+    the loader reads each one only from the `slack` section. The cases main already
+    passes, such as the `--local` writes, a stored channel's field and the keys
+    beside them, guard what stays the same.
+    """
+
+    @staticmethod
+    def _home(tmp_path: Path, stored: dict | None = None) -> Path:
+        """A data home whose `config.json` holds *stored*, or has none when it is None."""
+        config_dir = tmp_path / ".kirocrew"
+        config_dir.mkdir(parents=True)
+        if stored is not None:
+            (config_dir / "config.json").write_text(json.dumps(stored), encoding="utf-8")
+        return config_dir
+
+    @staticmethod
+    def _run(config_dir: Path, key: str, value: str, *, local: bool) -> None:
+        import argparse
+
+        from kiro_crew.cli_config import _config_cmd
+
+        args = argparse.Namespace(config_action="set", key=key, value=value, file=None, local=local)
+        with (
+            patch("kiro_crew.cli_config.config_path", return_value=config_dir / "config.json"),
+            patch(
+                "kiro_crew.cli_config.config_local_path",
+                return_value=config_dir / "config.local.json",
+            ),
+            patch("kiro_crew.config.loader.config_dir", return_value=config_dir),
+            patch("kiro_crew.cli_config.sel"),
+        ):
+            _config_cmd(args)
+
+    @staticmethod
+    def _load(config_dir: Path) -> KiroCrewConfig:
+        with patch("kiro_crew.config.loader.config_dir", return_value=config_dir):
+            return KiroCrewConfig.load()
+
+    @staticmethod
+    def _files(config_dir: Path) -> dict[str, bytes]:
+        return {p.name: p.read_bytes() for p in sorted(config_dir.iterdir())}
+
+    @_DESTINATIONS
+    @pytest.mark.parametrize(
+        ("key", "value", "field", "loaded"),
+        [
+            ("slack.observe_ttl_hours", "24", "observe_ttl_hours", 24.0),
+            ("slack.observe_max_messages", "5", "observe_max_messages", 5),
+            ("slack.dm_activation", "mention", "slack_dm_activation", "mention"),
+        ],
+    )
+    def test_slack_key_on_a_fresh_home_is_written_and_loaded(
+        self, tmp_path: Path, key: str, value: str, field: str, loaded: object, local: bool
+    ) -> None:
+        config_dir = self._home(tmp_path)
+
+        self._run(config_dir, key, value, local=local)
+
+        written_file = config_dir / ("config.local.json" if local else "config.json")
+        written = json.loads(written_file.read_text(encoding="utf-8"))
+        assert written["slack"][key.split(".")[1]] == loaded
+        assert field not in written
+        assert getattr(self._load(config_dir), field) == loaded
+
+    @_DESTINATIONS
+    def test_slack_channels_and_trusted_bots_on_a_fresh_home_load(
+        self, tmp_path: Path, local: bool
+    ) -> None:
+        config_dir = self._home(tmp_path)
+
+        self._run(config_dir, "slack.channels", '{"C1": {"activation": "observe"}}', local=local)
+        self._run(config_dir, "slack.trusted_bot_ids", '["B1"]', local=local)
+
+        written_file = config_dir / ("config.local.json" if local else "config.json")
+        written = json.loads(written_file.read_text(encoding="utf-8"))
+        assert written["slack"]["channels"] == {"C1": {"activation": "observe"}}
+        assert written["slack"]["trusted_bot_ids"] == ["B1"]
+        assert "slack_channels" not in written
+        cfg = self._load(config_dir)
+        assert cfg.slack_channels["C1"].activation == "observe"
+        assert cfg.slack.trusted_bot_ids == {"B1"}
+
+    @_DESTINATIONS
+    def test_each_declared_top_level_spelling_is_refused_and_names_the_slack_key(
+        self, tmp_path: Path, capsys, local: bool
+    ) -> None:
+        declared, _ = _top_level_spellings()
+        assert declared
+        for key, row_type, read_from in declared:
+            config_dir = self._home(tmp_path / key, {"slack": {"show_thinking": True}})
+            before = self._files(config_dir)
+
+            with pytest.raises(SystemExit) as exc:
+                self._run(config_dir, key, _VALUE_OF_TYPE[row_type], local=local)
+
+            assert exc.value.code == 1, key
+            expected = f"❌ {key} is read from {read_from}. Set that key instead."
+            assert expected in capsys.readouterr().err
+            assert self._files(config_dir) == before, key
+
+    @_DESTINATIONS
+    @pytest.mark.parametrize(
+        "stored",
+        [{}, {"slack_channels": {"C1": {"activation": "always"}}}],
+        ids=["fresh", "stored-top-level-map"],
+    )
+    def test_a_key_under_slack_channels_is_refused_as_read_by_nothing(
+        self, tmp_path: Path, capsys, stored: dict, local: bool
+    ) -> None:
+        config_dir = self._home(tmp_path, stored)
+        before = self._files(config_dir)
+
+        with pytest.raises(SystemExit) as exc:
+            self._run(config_dir, "slack_channels.C1.activation", "observe", local=local)
+
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert (
+            "❌ slack_channels.C1.activation: slack_channels is read from slack.channels,"
+            " so nothing reads a key under it." in err
+        )
+        assert "Set that key instead" not in err
+        assert self._files(config_dir) == before
+
+    @_DESTINATIONS
+    def test_a_stored_channel_field_still_writes_beside_a_top_level_map(
+        self, tmp_path: Path, local: bool
+    ) -> None:
+        channel = {"C1": {"activation": "always"}}
+        config_dir = self._home(
+            tmp_path, {"slack_channels": channel, "slack": {"channels": channel}}
+        )
+
+        self._run(config_dir, "slack.channels.C1.activation", "observe", local=local)
+
+        saved = json.loads((config_dir / "config.json").read_text(encoding="utf-8"))
+        assert saved["slack_channels"] == channel
+        assert self._load(config_dir).slack_channels["C1"].activation == "observe"
+
+    @_DESTINATIONS
+    def test_a_stored_top_level_value_stays_and_the_slack_key_loads(
+        self, tmp_path: Path, capsys, local: bool
+    ) -> None:
+        config_dir = self._home(tmp_path, {"observe_ttl_hours": 2})
+        before = self._files(config_dir)
+
+        with pytest.raises(SystemExit) as exc:
+            self._run(config_dir, "observe_ttl_hours", "3", local=local)
+
+        assert exc.value.code == 1
+        assert "slack.observe_ttl_hours" in capsys.readouterr().err
+        assert self._files(config_dir) == before
+
+        self._run(config_dir, "slack.observe_ttl_hours", "24", local=local)
+
+        saved = json.loads((config_dir / "config.json").read_text(encoding="utf-8"))
+        written_file = config_dir / ("config.local.json" if local else "config.json")
+        written = json.loads(written_file.read_text(encoding="utf-8"))
+        assert saved["observe_ttl_hours"] == 2
+        assert written["slack"]["observe_ttl_hours"] == 24
+        assert self._load(config_dir).observe_ttl_hours == 24.0
+
+    @_DESTINATIONS
+    @pytest.mark.parametrize(
+        ("key", "value", "message"),
+        [
+            ("slack.dm_activation", "zzz", "not one of the selectable values"),
+            ("slack.dm_activation", "null", "expected string"),
+            ("slack.observe_max_messages", "lots", "expected integer"),
+            ("slack.observe_ttl_hours", "null", "expected number"),
+        ],
+    )
+    def test_bad_value_for_a_stored_slack_key_is_refused(
+        self, tmp_path: Path, capsys, key: str, value: str, message: str, local: bool
+    ) -> None:
+        stored = {"slack": {"dm_activation": "observe", "observe_ttl_hours": 12}}
+        config_dir = self._home(tmp_path, stored)
+        before = self._files(config_dir)
+
+        with pytest.raises(SystemExit) as exc:
+            self._run(config_dir, key, value, local=local)
+
+        assert exc.value.code == 1
+        assert message in capsys.readouterr().err
+        assert self._files(config_dir) == before
+
+    @_DESTINATIONS
+    def test_keys_beside_them_still_answer_unknown_key(
+        self, tmp_path: Path, capsys, local: bool
+    ) -> None:
+        _, undeclared = _top_level_spellings()
+        assert undeclared
+        for key in [*undeclared, "slack.channels.C1.activation", "observe_ttl_hours.x"]:
+            config_dir = self._home(tmp_path / key, {})
+
+            with pytest.raises(SystemExit) as exc:
+                self._run(config_dir, key, "observe", local=local)
+
+            assert exc.value.code == 1, key
+            assert f"Unknown key: {key}" in capsys.readouterr().err
+
+    def test_a_slack_section_field_writes_as_before(self, tmp_path: Path) -> None:
+        config_dir = self._home(tmp_path, {})
+
+        self._run(config_dir, "slack.show_thinking", "false", local=False)
+
+        saved = json.loads((config_dir / "config.json").read_text(encoding="utf-8"))
+        assert saved["slack"] == {"show_thinking": False}
+        assert self._load(config_dir).slack.show_thinking is False

@@ -208,7 +208,8 @@ def _slot_refusal(slot: object) -> "tuple[str, str] | None":
       (``/kirocrew dashboard`` on Telegram, Teams and Webex), whose sends pass the
       resolver's user-sent arm: ``_turn_user_sent`` records that a person sent the
       turn, not which one. The owner mark is the gateway's own record of
-      ``is_owner_dashboard_request`` for the request that dispatched the turn:
+      ``is_host_owner_dashboard_request`` (a Shared Crew teammate is not the
+      owner) for the request that dispatched the turn:
       passed on the turn's own ``_run_chat`` call (``_directive_owner_origin``) by
       the dashboard send, regenerate and rewind handlers, carried on a queued
       entry under the same name and reduced by the drain over every entry it
@@ -327,8 +328,9 @@ async def _authorize_crew_read(request: web.Request, operation: str) -> "web.Res
 
     # The feature flag comes first: default off, and an install that has not
     # turned it on resolves nothing for the caller and reaches no peer. Its own
-    # code, so the tool can tell "disabled here" from a refused identity.
-    if not KiroCrewConfig.load().instances.crew_reads_enabled:
+    # code, so the tool can tell "disabled here" from a refused identity. Loaded
+    # in a thread: a load stats the config files, which can block on a slow disk.
+    if not (await asyncio.to_thread(KiroCrewConfig.load)).instances.crew_reads_enabled:
         _audit_crew(request, operation, "denied", error=CREW_READS_DISABLED_CODE)
         return web.json_response(
             {

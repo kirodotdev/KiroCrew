@@ -11,6 +11,7 @@ import { i18nT } from '../../i18n/t'
 import { useKiroAccountReading } from '../../hooks/useKiroAccountReading'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import HoverTip from '../../components/HoverTip'
+import { usageWindowsPillText } from '../../components/KiroUsageWindows'
 
 /** {@link useKiroAccountReading} plus the account modal's open state and the
  *  capsule's "Sign in to Kiro" segment. */
@@ -137,8 +138,13 @@ export function kiroUsageSegment({ kiroUsageState, usageSegmentHidden, setKiroUs
       // Names the account and subscription, not just the balance: this pill
       // is the desktop's way to the plan page behind the modal (#23812).
       const title = i18nT('app.kiro_account_credits')
+      // With usage windows (sent only while the `usage_limit_windows` preview is
+      // on) the pill shows each window's share instead of the credit count.
+      const windows = kiroUsageState.windows
       node = (<HoverTip key="usage" label={title}><button className={kiroUsageState.stale ? `${seg} opacity-60` : seg} onClick={() => setKiroUsageOpen(true)} aria-label={title}>
-        <Coins size={12} /> {!isMobile && <span className="tb-drop-usage font-mono text-[11px] whitespace-nowrap tabular-nums">{usedStr}<span className="text-muted">/{limitStr}</span></span>}
+        <Coins size={12} /> {!isMobile && (windows
+          ? <span className="tb-drop-usage font-mono text-[11px] whitespace-nowrap tabular-nums" data-testid="kiro-usage-windows-pill">{usageWindowsPillText(windows)}</span>
+          : <span className="tb-drop-usage font-mono text-[11px] whitespace-nowrap tabular-nums">{usedStr}<span className="text-muted">/{limitStr}</span></span>)}
       </button></HoverTip>)
     }
   }

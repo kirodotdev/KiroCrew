@@ -465,7 +465,8 @@ def terminate_microvm(
 
     The platform delivers no ``SIGTERM`` at teardown and the call returns before
     the guest's own terminate hook fires, so nothing inside the VM can be relied
-    on to run after this. That is why the pack sequence terminates LAST.
+    on to run after this. That is why the teardown releases the crew's activation,
+    node and secret from the host rather than leaving them to the guest.
     """
     checked_json(
         _argv("terminate-microvm", ["--microvm-identifier", microvm_id], endpoint_url=endpoint_url),

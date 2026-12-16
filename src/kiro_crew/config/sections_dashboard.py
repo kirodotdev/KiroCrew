@@ -68,6 +68,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "artifact_deploy",
     "bot_chat_app_tools",
     "bridge_approvals",
+    # Has server behavior: kiro_crew.channel_host.boot starts the channel servers
+    # (channel_servers.servers) at gateway start only while it is on.
+    "channel_servers",
     "chat_runtime_sharing",
     # Has server behavior: kiro_crew.worker_guidance.enabled gates every guidance
     # file read, conductor.md, work_dispatch(guidance=) and the chat's guidance route.
@@ -75,6 +78,7 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.connected_computers.flag gates enrollment,
     # the connector socket, the chat choice and every start on it.
     "connected_computers",
+    "crew_api_data",
     # Has server behavior: kiro_crew.auth.login.endpoints asks the edition for its
     # IAM Identity Center sign-in profiles only while it is on.
     "crew_client",
@@ -97,6 +101,13 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "remote_crew_chat",
     "session_environments",
     "session_harness",
+    # Has server behavior: kiro_crew.acp.usage_limit_window reads it, through
+    # usage_limit_contract.usage_limit_windows_on, when a Kiro limit error is raised.
+    "usage_limit_windows",
+    # Has server behavior: kiro_crew.usage_limit_pause.usage_limit_pause_on makes a
+    # spent usage limit that names its reset hold sub-agents, crons and background
+    # passes until then.
+    "usage_limit_pause",
     "visual_refresh",
     "webhooks",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on
@@ -964,7 +975,8 @@ class DashboardConfig:
                         "label": "Default shell",
                         "help": (
                             "Shell the built-in terminal launches — an absolute path or a "
-                            "command on PATH. Empty = the system default ($SHELL)."
+                            "command on PATH. Empty = $SHELL on macOS and Linux, Windows "
+                            "PowerShell on Windows."
                         ),
                     },
                 },
@@ -1002,7 +1014,7 @@ class DashboardConfig:
                         "label": "Default working directory",
                         "help": (
                             "Directory a terminal opens in when the chat passes no project "
-                            "directory of its own. Empty = $HOME."
+                            "directory of its own. Empty = your home folder."
                         ),
                     },
                 },
@@ -1289,6 +1301,24 @@ class DashboardConfig:
             "room, in the sidebar and in Search Everywhere. Off by default; off only "
             "hides the sidebar row and the search result, so the channels you made "
             "and the Channels page itself are kept.",
+        ),
+    )
+    schedule_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Schedule Enabled",
+            "Show Schedule in the sidebar and in Search Everywhere. Off only hides "
+            "the sidebar row and the search result: scheduled jobs still run and the "
+            "Schedule page still opens from a link.",
+        ),
+    )
+    bots_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Bots Enabled",
+            "Show Bots in the sidebar and in Search Everywhere. Off only hides the "
+            "sidebar row and the search result: your Bots keep working and the Bots "
+            "page still opens from a link.",
         ),
     )
     # Literal enum rather than FOLDER_SORT_MODES: that constant lives in

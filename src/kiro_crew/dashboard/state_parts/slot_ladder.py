@@ -42,9 +42,10 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_tool_stall_exhausted_emitted``, ``_tool_stall_retries``, ``_transient_5xx_retries``,
 ``_transient_ladder_started``, ``_turn_agent_started``, ``_turn_channel_narrowed``,
 ``_turn_channel_origin``, ``_turn_owner_sent``, ``_turn_retries``, ``_turn_row``,
+``_turn_run_from_channel``,
 ``_turn_user_sent``, ``_run_automation_started``, ``_turn_wrote_text``,
 ``_wait_contested``, ``_wait_last_ping``,
-``_wait_state``, ``_wait_steer_baseline``, ``replays``.
+``_wait_queue_seen``, ``_wait_state``, ``_wait_steer_baseline``, ``replays``.
 """
 
 from __future__ import annotations
@@ -359,6 +360,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # A segment cut a permission request owes: paid by ``append`` before the
     # next durable row, dropped when the request lands none. None when idle.
     self._owed_segment_cut = None
+    # True while the in-flight turn is a KAS workflow observe turn (published
+    # and cleared with _acp_client): a steer is refused and the message queues.
+    self._kas_observing = False
     # Native kiro-cli subagents run inside the parent ACP turn. Keep their
     # live and terminal state on the slot so reconnects can hydrate cards.
     self._native_subagent_tracker = {}
@@ -458,6 +462,19 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # mid-turn (the guide routes refuse a channel turn), which have
     # no other way to learn where the turn came from.
     self._turn_channel_origin = False
+    # The running turn reads the end of a workflow run channel content started,
+    # or of one whose origin the router did not keep: an observe turn
+    # (`kas_workflow_turn`), or a turn the run ended during (`handlers/kas_workflows`
+    # `_mark_running_turn`, as Kiro Agent folds the end into that turn). Read
+    # only by the `--approval yolo` grant's reach (`yolo_reaches`), by the
+    # origin a run the turn's model starts is kept with (`kas_step_mode`), by
+    # `grant_answers.grant_answering` and `yolo_would_answer`, and by the YOLO
+    # sweep's override check (`slot_approval`), so the turn keeps that grant
+    # away as the run's own steps do, and neither YOLO nor the owner's Trust
+    # answers a deny-rules override or a confirm-only ask on it. Both writers
+    # also set `_others_wrote`, so the chat's sub-agents lose their YOLO pass.
+    # Cleared beside `_turn_channel_narrowed`.
+    self._turn_run_from_channel = False
     # Whether the running turn is one the person sent from the dashboard
     # (`_run_chat(_directive_user_origin=True)` and not a channel's): set at
     # the turn's outermost start and cleared at its end beside
@@ -626,6 +643,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # what stops ONE unconsumed steer from ending every subsequent sleep in
     # the turn and handing the model a `wait` that returns instantly.
     self._wait_steer_baseline = 0.0
+    # Queued entry ids that already ended a sleep this turn, so one entry ends
+    # one sleep and a repeated `wait` still sleeps. Cleared at turn end.
+    self._wait_queue_seen = frozenset()
     # True once two sleeps have been seen sharing this slot: neither may be
     # tracked or ended, because there is no way to know which one the user is
     # looking at. Latched for the rest of the turn and cleared by the same

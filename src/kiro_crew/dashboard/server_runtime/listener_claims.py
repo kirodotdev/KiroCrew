@@ -8,7 +8,9 @@ listener-lost exit.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
+import stat
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -160,8 +162,17 @@ def _write_secret_file(secret_path: Path, secret: str) -> None:
     """
     try:
         secret_path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(secret_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # Replace an existing file whatever its Windows attributes: the chmod's
+        # write bit clears read-only, which refuses every write open, and the
+        # truncation waits until the file is open, because Windows refuses a
+        # truncating open of a hidden or system file. Only a regular file at the
+        # name is chmodded: the mode change must not reach through a link.
+        with contextlib.suppress(FileNotFoundError):
+            if stat.S_ISREG(os.lstat(secret_path).st_mode):
+                os.chmod(secret_path, 0o600)
+        fd = os.open(str(secret_path), os.O_WRONLY | os.O_CREAT, 0o600)
         try:
+            os.ftruncate(fd, 0)
             # Enforce perms even if the file already exists at looser mode.
             # restrict_to_owner (fail-loud), NOT fchmod_safe: fchmod_safe swallows
             # OSError, which would defeat the cleanup-and-reraise below — a
@@ -604,6 +615,11 @@ def _secondary_listener_given_up(
     not the one-explicit-sign-in degradation this terminal action exists for, so
     it escalates to the primary's action -- ending the process, which is what
     makes the readable value stop authenticating anywhere.
+
+    Serving on, the address is one this host has and this gateway cannot get
+    back, so it is treated as held by another process, exactly as a refused
+    first bind is: the gateway records the literal it still holds and every
+    login link names it instead of ``localhost`` (``run_marker.write_login_host``).
     """
     if not _withdraw_listener_sidecar(state, "secondary"):
         logger.critical(
@@ -618,12 +634,15 @@ def _secondary_listener_given_up(
         )
         _request_listener_lost_exit(state, reason)
         return
+    held = "127.0.0.1" if secondary.address == "::1" else "::1"
+    run_marker.write_login_host(port, held)
     logger.warning(
         "The second loopback listener on [%s]:%d is not coming back (%s). The gateway "
         "keeps serving its primary listener; clients dialling a name that resolves to "
-        "[%s] will sign in explicitly.",
+        "[%s] will sign in explicitly, and login links name %s instead of localhost.",
         secondary.address,
         port,
         reason,
         secondary.address,
+        held,
     )

@@ -127,6 +127,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 _SCRIPTS_DIR = str(REPO_ROOT / "scripts")
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
+from git_names import shown  # noqa: E402  (path set immediately above)
 from run_scoped_tests_argv import (  # noqa: E402  (path set immediately above)
     ARGV_CHAR_LIMIT,
     CMD_ARGV_CHAR_LIMIT,
@@ -392,7 +393,9 @@ def _read_text(root: Path, rel: str) -> str:
     except OSError:
         # A file that cannot be read cannot be cleared of referencing the diff,
         # and silently skipping it would be exactly the wrong direction.
-        raise SelectionUntrustworthy(f"cannot read {rel} while selecting related tests") from None
+        raise SelectionUntrustworthy(
+            f"cannot read {shown(rel)} while selecting related tests"
+        ) from None
 
 
 def reference_tokens(path: str) -> set[str]:
@@ -493,6 +496,21 @@ _SUBPROCESS_TIMEOUT_SECS = 120
 
 def _run(argv: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
     try:
+        if "-z" in argv:
+            # Bytes, decoded here: text mode turns a CR inside a name into a newline.
+            raw = subprocess.run(
+                argv,
+                cwd=str(cwd or REPO_ROOT),
+                capture_output=True,
+                check=False,
+                timeout=_SUBPROCESS_TIMEOUT_SECS,
+            )
+            return subprocess.CompletedProcess(
+                argv,
+                raw.returncode,
+                raw.stdout.decode("utf-8", "replace"),
+                raw.stderr.decode("utf-8", "replace"),
+            )
         return subprocess.run(
             argv,
             cwd=str(cwd or REPO_ROOT),
@@ -582,11 +600,11 @@ def has_broad_impact(paths: list[str]) -> str | None:
     for path in paths:
         name = Path(path).name
         if name in BROAD_IMPACT_NAMES:
-            return f"{path} (name {name!r})"
+            return f"{shown(path)} (name {name!r})"
         if name.startswith(BROAD_IMPACT_NAME_PREFIXES):
-            return f"{path} (config file {name!r})"
+            return f"{shown(path)} (config file {name!r})"
         if path.startswith(BROAD_IMPACT_PATH_PREFIXES):
-            return f"{path} (under a broad-impact path)"
+            return f"{shown(path)} (under a broad-impact path)"
     return None
 
 
@@ -1147,7 +1165,7 @@ def main(argv: list[str]) -> int:
 
     print(f"run_scoped_tests[{args.surface}]: {reason}")
     for target in targets[:20]:
-        print(f"  - {target}")
+        print(f"  - {shown(target)}")
     if len(targets) > 20:
         print(f"  ... +{len(targets) - 20} more")
     if not targets:

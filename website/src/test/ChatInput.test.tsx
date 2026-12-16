@@ -10,6 +10,7 @@ import { registerComposerUpload, reportComposerUploadProgress, unregisterCompose
 import { renderWithProviders } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { sseDisconnected } from '../store/dashboardSlice'
+import en from '../i18n/locales/en.manual.json'
 import { PREVIEW_STRIP_H, stubStripHeights } from './stripHeights'
 
 // The composer's own drag floor.
@@ -140,19 +141,26 @@ describe('ChatInput', () => {
   })
 
   describe('offline state', () => {
+    /** An outage: the page's first socket has closed, not still opening (#52479). */
+    const renderOffline = (ui: React.ReactElement) => {
+      const r = renderWithProviders(ui)
+      act(() => { r.store.dispatch(sseDisconnected()) })
+      return r
+    }
+
     it('disables Send button when connected=false even with text', () => {
-      renderWithProviders(<ChatInput {...defaultProps} value="hello" connected={false} />)
+      renderOffline(<ChatInput {...defaultProps} value="hello" connected={false} />)
       const btn = screen.getByRole('button', { name: /Send disabled/ })
       expect(btn).toBeDisabled()
     })
 
     it('exposes offline-aware aria-label on Send button when offline', () => {
-      renderWithProviders(<ChatInput {...defaultProps} value="hi" connected={false} />)
+      renderOffline(<ChatInput {...defaultProps} value="hi" connected={false} />)
       expect(screen.getByLabelText('Send disabled — gateway offline')).toBeInTheDocument()
     })
 
     it('shows tooltip explaining offline state on Send button', () => {
-      renderWithProviders(<ChatInput {...defaultProps} value="hi" connected={false} />)
+      renderOffline(<ChatInput {...defaultProps} value="hi" connected={false} />)
       const btn = screen.getByRole('button', { name: /Send disabled/ })
       expect(btn).toHaveAttribute('title', 'Gateway offline — reconnect to send')
     })
@@ -168,8 +176,24 @@ describe('ChatInput', () => {
     })
 
     it('gives the offline Optimize row the reconnect tooltip', () => {
-      renderWithProviders(<ChatInput {...defaultProps} value="hi" connected={false} />)
+      renderOffline(<ChatInput {...defaultProps} value="hi" connected={false} />)
       expect(optimizeRow()).toHaveAttribute('title', 'Gateway offline — reconnect to optimize')
+    })
+
+    it('while the first socket opens, each control keeps its name and says it is connecting (#52479)', () => {
+      const connecting = en.app.gateway_connecting
+      const first = renderWithProviders(<ChatInput {...defaultProps} value="hi" connected={false} />)
+      const send = screen.getByRole('button', { name: 'Send' })
+      expect(send).toBeDisabled()
+      expect(send).toHaveAccessibleDescription(connecting)
+      expect(optimizeRow()).toHaveAttribute('title', connecting)
+      first.unmount()
+      const resume = renderWithProviders(<ChatInput {...defaultProps} connected={false} continuable onContinue={vi.fn()} />)
+      expect(screen.getByTestId('composer-continue')).toHaveAccessibleDescription(connecting)
+      resume.unmount()
+      renderWithProviders(<ChatInput {...defaultProps} value="more" connected={false} isRunning canSteer busyMode="steer-only" onStop={vi.fn()} onSteer={vi.fn()} />)
+      expect(screen.getByTestId('steer-only-send')).toHaveAccessibleName('Send')
+      expect(screen.getByTestId('steer-only-send')).toHaveAccessibleDescription(connecting)
     })
 
     it('keeps the Optimize row enabled when connected=true with text', () => {

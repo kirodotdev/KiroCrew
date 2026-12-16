@@ -116,6 +116,14 @@ async def _stop_grant_turn(state: Any, slot: Any) -> dict[str, Any]:
     )
 
 
+def _running(state: Any, store: ResponseStore) -> list[dict[str, Any]]:
+    """Every running Crew API turn: those ``POST /v1/responses`` runs, and those a wake
+    runs (``crew_api_bot_wake``), each with its ``slot``, ``ended`` and ``stream``."""
+    from kiro_crew.dashboard.crew_api_bot_wake import running_entries
+
+    return [*store.live.values(), *running_entries(state)]
+
+
 async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
     """Stop every running turn whose session belongs to local grant *grant_id*.
 
@@ -143,7 +151,7 @@ async def _stop_turns_of_grant(
 ) -> int:
     """Stop *grant_id*'s running turns: those in *entries* when given (the sweep's
     snapshot), else every one live now."""
-    pool = list(store.live.values()) if entries is None else entries
+    pool = _running(state, store) if entries is None else entries
     running = [entry for entry in pool if belongs_to(entry, grant_id)]
     for entry in running:
         slot = entry["slot"]
@@ -195,7 +203,7 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
     store: ResponseStore | None = getattr(state, "_crew_api_response_store", None)
     if store is None:
         return 0
-    snapshot = list(store.live.values())
+    snapshot = _running(state, store)
     running = {grant_of(entry["slot"]) for entry in snapshot} - {""}
     if not running:
         return 0

@@ -22,6 +22,13 @@ import { approvalBtnClass } from './approval'
  * take the two panes for one request and wonder whether a click answers
  * half of it (UX review of 21b8e79b). The buttons return the moment the
  * tool decision lands; the Subagents tab can resolve the spawn meanwhile.
+ * A prompt that carries a reason (`approvalReason`, e.g. the guards its
+ * agent's file sets that the backend does not run) shows that sentence as
+ * plain text: under the one-line form, or in its own row. It is approved
+ * only on that card or row, so "Approve all" is drawn only while no pending
+ * prompt carries one; "Reject all" still covers every prompt. While the
+ * tool-approval bar is up the bar carries the sentence, so this card does not
+ * say it a second time.
  */
 export function SpawnApprovalCard({ pendingSpawnApprovals, hasApproval, spawnApprovalsResolving, resolveOneSpawn, resolveSpawnApprovals, reviewSpawnApprovals }: {
   pendingSpawnApprovals: SubagentActivity[]
@@ -31,6 +38,8 @@ export function SpawnApprovalCard({ pendingSpawnApprovals, hasApproval, spawnApp
   resolveSpawnApprovals: (action: 'approve' | 'reject') => void
   reviewSpawnApprovals: () => void
 }) {
+  const single = pendingSpawnApprovals.length === 1 ? pendingSpawnApprovals[0] : null
+  const bulkApprovable = pendingSpawnApprovals.every(a => !a.approvalReason)
   return (
     <AnimatePresence>
       {pendingSpawnApprovals.length > 0 && (
@@ -74,14 +83,20 @@ export function SpawnApprovalCard({ pendingSpawnApprovals, hasApproval, spawnApp
                 </motion.button>
               ) : (
                 <motion.div key="decide" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }} className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => resolveSpawnApprovals('approve')}
-                    className={approvalBtnClass}
-                  >
-                    <CheckCircle size={12} className="shrink-0" />
-                    {pendingSpawnApprovals.length === 1 ? i18nT('components.chatInput.approve') : i18nT('components.chatInput.approve_all')}
-                  </button>
+                  <AnimatePresence initial={false}>
+                  {(single || bulkApprovable) && (
+                    <motion.button
+                      key="approve"
+                      initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}
+                      type="button"
+                      onClick={() => (single ? resolveOneSpawn(single, 'approve') : resolveSpawnApprovals('approve'))}
+                      className={approvalBtnClass}
+                    >
+                      <CheckCircle size={12} className="shrink-0" />
+                      {single ? i18nT('components.chatInput.approve') : i18nT('components.chatInput.approve_all')}
+                    </motion.button>
+                  )}
+                  </AnimatePresence>
                   <button
                     type="button"
                     onClick={() => resolveSpawnApprovals('reject')}
@@ -101,6 +116,16 @@ export function SpawnApprovalCard({ pendingSpawnApprovals, hasApproval, spawnApp
               )}
               </AnimatePresence>
             </div>
+            {/* The one pending prompt's reason, as plain text under its line; it
+             *  collapses as the rows open, each row then carrying its own, and
+             *  while the tool-approval bar is up, which carries it. */}
+            <AnimatePresence initial={false}>
+            {single?.approvalReason && !hasApproval && (
+              <motion.p key="reason" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.15 }} data-testid="spawn-approval-reason" className="overflow-hidden px-3.5 pb-2.5 -mt-1 text-[12px] text-warn break-words">
+                {single.approvalReason}
+              </motion.p>
+            )}
+            </AnimatePresence>
             {/* Per-agent rows — only when more than one is pending, so a single
              *  spawn stays a compact one-liner. Each row resolves just its own
              *  sub-agent via resolveOneSpawn. They collapse out when a tool
@@ -113,9 +138,14 @@ export function SpawnApprovalCard({ pendingSpawnApprovals, hasApproval, spawnApp
               <div className="px-3.5 pb-2.5 flex flex-col gap-1.5">
                 {pendingSpawnApprovals.map(a => (
                   <div key={a.id} className="flex items-center gap-2 rounded-lg border border-border/60 bg-bg/40 px-2.5 py-1.5">
-                    <code className="text-[11px] font-mono text-muted/80 flex-1 min-w-0 truncate" title={a.task || a.agent || a.id}>
-                      {a.task || a.agent || a.id}
-                    </code>
+                    <div className="flex-1 min-w-0">
+                      <code className="block text-[11px] font-mono text-muted/80 truncate" title={a.task || a.agent || a.id}>
+                        {a.task || a.agent || a.id}
+                      </code>
+                      {a.approvalReason && (
+                        <p data-testid="spawn-approval-reason" className="mt-0.5 text-[11px] text-warn break-words">{a.approvalReason}</p>
+                      )}
+                    </div>
                     {a.approving ? (
                       <span className="inline-flex items-center gap-1 text-[11px] text-muted shrink-0">
                         <Loader2 size={11} className="animate-spin shrink-0" />{i18nT('components.chatInput.resolving')}

@@ -558,7 +558,7 @@ def _rebuild_locked(
         if not record.round_started_at and existing.round_started_at:
             record = dataclasses.replace(record, round_started_at=existing.round_started_at)
         if existing.worker_guidance and not record.worker_guidance:
-            # The owner's choice rides no entry, so the cache's is kept.
+            # An older build's stored choice rides no entry, so the cache's is kept.
             record = dataclasses.replace(record, worker_guidance=dict(existing.worker_guidance))
         if existing.recorded_at:
             record = dataclasses.replace(record, recorded_at=existing.recorded_at)
@@ -1279,7 +1279,6 @@ from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
     ensure_conductor,
     read_binding,
     read_work_brief,
-    set_worker_guidance,
 )
 
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.

@@ -7,7 +7,11 @@ from pathlib import Path
 
 import pytest
 from agent_helpers import _pinned_kiro_cli_version  # noqa: F401
-from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
+from hook_root_helpers import (  # noqa: F401
+    admitted_tmp_path_fixture,
+    hook_plant_root_fixture,
+    no_git_bash_fixture,
+)
 
 from conftest import requires_symlinks
 

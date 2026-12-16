@@ -49,5 +49,9 @@ setup('authenticate', async ({ page }) => {
   // test projects inherit it (the ephemeral gateway port makes a committed
   // state.json localStorage entry useless across runs, so it must be set live).
   await page.evaluate(() => window.localStorage.setItem('mc-onboarded', '1'))
+  // The year-in-review banner (WrappedBanner in pages/wrapped/WrappedHost.tsx) floats over the top of
+  // every page until dismissed, and the stub backend reports usage, so it would
+  // intercept clicks near the top. Mark it seen for the year wrappedData.ts shows.
+  await page.evaluate(() => window.localStorage.setItem('kirocrew.wrapped.seen', '2026'))
   await page.context().storageState({ path: STATE_PATH })
 })

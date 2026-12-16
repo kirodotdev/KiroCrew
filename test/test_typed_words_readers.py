@@ -228,6 +228,11 @@ READERS: dict[str, Reader] = {
         0,
         "passes False: the prompt is composed, not typed",
     ),
+    "src/kiro_crew/dashboard/crew_api_bot_wake.py::_run_turn": Reader(
+        {"_message_is_typed": 1},
+        0,
+        "passes False: the gateway writes the wake text",
+    ),
     "src/kiro_crew/dashboard/openai_compat.py::api_completions": Reader(
         {"_message_is_typed": 1},
         0,

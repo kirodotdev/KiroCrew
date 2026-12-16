@@ -1254,25 +1254,38 @@ def test_an_older_major_refuses_too(tmp_path, monkeypatch) -> None:
     assert "major 0" in issue
 
 
-@pytest.mark.parametrize(
-    ("gate_kwargs",),
-    [
-        ({"stdout": ""},),
-        ({"stdout": "opencode"},),
-        ({"returncode": 1, "stdout": "1.19.0"},),
-        ({"raise_exc": FileNotFoundError("no such binary")},),
-    ],
-    ids=["empty-output", "no-dotted-pair", "non-zero-exit", "child-would-not-run"],
-)
-def test_an_unreadable_answer_refuses_closed(tmp_path, monkeypatch, gate_kwargs) -> None:
+@pytest.mark.parametrize("stdout", ["", "opencode"], ids=["empty-output", "no-dotted-pair"])
+def test_an_unreadable_answer_refuses_closed(tmp_path, monkeypatch, stdout) -> None:
     """A version the gate cannot read is not a pass. Everything the launch does
     below the gate is measured against the tested major, so an unreadable answer
     establishes nothing and the direction that cannot silently downgrade is out."""
-    calls = _version_gate(monkeypatch, **gate_kwargs)
+    calls = _version_gate(monkeypatch, stdout=stdout)
     client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
     issue, remedy = _version_refusal(client, "/opt/bin/opencode")
     assert "did not report a readable version" in issue
     assert OPENCODE_INSTALL_COMMAND in remedy
+    assert calls["probes"] == 1
+
+
+@pytest.mark.parametrize(
+    ("gate_kwargs",),
+    [
+        ({"returncode": 1, "stdout": "1.19.0"},),
+        ({"raise_exc": FileNotFoundError("no such binary")},),
+        ({"raise_exc": opencode_mod.subprocess_mod.TimeoutExpired(["opencode"], 15.0)},),
+    ],
+    ids=["non-zero-exit", "child-would-not-run", "timeout"],
+)
+def test_a_check_that_did_not_finish_refuses_closed_as_a_retry(
+    tmp_path, monkeypatch, gate_kwargs
+) -> None:
+    """A check that did not finish is not a pass either, but it says nothing about
+    the installed binary: the refusal names the check and asks for a retry."""
+    calls = _version_gate(monkeypatch, **gate_kwargs)
+    client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+    issue, remedy = _version_refusal(client, "/opt/bin/opencode")
+    assert "version check of the resolved binary did not finish" in issue
+    assert "Send the message again to retry" in remedy
     assert calls["probes"] == 1
 
 

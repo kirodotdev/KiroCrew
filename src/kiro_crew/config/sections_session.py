@@ -140,8 +140,8 @@ class SessionConfig:
         default=True,
         metadata=_meta(
             "Conductor Context Cap",
-            "Trim a goal conductor's chat on the KAS backend at the start of a "
-            "dashboard turn, only once its prompt cache has expired: a chat over "
+            "Trim a goal conductor's or a Bot's own chat on the KAS backend at the "
+            "start of a dashboard turn, only once its prompt cache has expired: a chat over "
             "200K tokens whose previous turn ended 5 minutes or more ago starts that "
             "turn on a new session seeded with its session-ledger snapshot, a list "
             "of its tool results and the newest messages as text. A chat whose cache "
@@ -154,7 +154,7 @@ class SessionConfig:
         default=False,
         metadata=_meta(
             "Worker Context Cap",
-            "Trim a dispatched worker's chat (kirocrew-worker) on the KAS backend the "
+            "Trim a dispatched worker's or a Bot's worker's chat on the KAS backend the "
             "same way as the Conductor Context Cap, over 300K tokens and only once its "
             "prompt cache has expired (previous turn ended 5 minutes or more ago). A "
             "warm cache is never trimmed. Off by default. Read at each turn start, so "
@@ -325,8 +325,8 @@ class SessionConfig:
             "Watchdog RSS Limit (MiB)",
             "Recycle a session when its process tree resident memory exceeds "
             "this many MiB (default 4096). 0 disables; the internal background "
-            "runtime recycles at 1536 MiB, or at this value when it is lower. Busy sessions (turn in "
-            "flight) are never recycled. A process above the limit when the watchdog "
+            "runtime recycles once it grows past 1536 MiB, or past this value when it is lower. "
+            "Busy sessions (turn in flight) are never recycled. A process above the limit when the watchdog "
             "takes its size, at its second reading of it, is left running and recycled "
             "only once it doubles: so with many MCP servers or a long first turn. Not so "
             "for a process read under the limit more than about twelve minutes before, or for a "

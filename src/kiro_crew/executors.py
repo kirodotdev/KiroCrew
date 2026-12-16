@@ -58,10 +58,13 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from typing import Any, Awaitable, Callable, TypeVar
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.subprocess_pool import SubprocessPoolExecutor
+
+if TYPE_CHECKING:
+    from kiro_crew.embed_admission_wait import Admission
 
 logger = logging.getLogger(__name__)
 
@@ -1371,9 +1374,7 @@ TURN_BUILD_ADMISSION_TIMEOUT_SECS = 60.0
 _ADMISSION_BUSY = "Memory is busy, so this message could not be prepared. Try again in a moment."
 
 
-def _loop_admission(
-    loop: asyncio.AbstractEventLoop, admission_key: str, workers: int
-) -> asyncio.Semaphore:
+def _loop_admission(loop: asyncio.AbstractEventLoop, admission_key: str, workers: int) -> Admission:
     """The per-loop admission semaphore stored under *admission_key*, created once.
 
     One object per (loop, key), sized to *workers* on first use. Both the direct
@@ -1384,12 +1385,14 @@ def _loop_admission(
     """
     admission = getattr(loop, admission_key, None)
     if admission is None:
-        admission = asyncio.Semaphore(workers)
+        from kiro_crew.embed_admission_wait import Admission  # lazy: MCP listing budget
+
+        admission = Admission(workers)
         setattr(loop, admission_key, admission)
     return admission
 
 
-def _memory_admission(loop: asyncio.AbstractEventLoop) -> asyncio.Semaphore:
+def _memory_admission(loop: asyncio.AbstractEventLoop) -> Admission:
     """The per-loop MEMORY-build admission semaphore, created on first use.
 
     One shared object per event loop, so :func:`run_in_embed_pool` and
@@ -1419,8 +1422,9 @@ class _AdmissionSlot:
     :meth:`release` is still idempotent as a backstop.
     """
 
-    def __init__(self, sem: asyncio.Semaphore) -> None:
+    def __init__(self, sem: Admission, token: object) -> None:
         self._sem = sem
+        self._token = token
         self._released = False
         self._handed_off = False
 
@@ -1436,7 +1440,7 @@ class _AdmissionSlot:
         """Release the slot once; later calls are no-ops."""
         if not self._released:
             self._released = True
-            self._sem.release()
+            self._sem.give_back(self._token)
 
 
 async def acquire_embed_admission(timeout: float) -> _AdmissionSlot:
@@ -1456,12 +1460,14 @@ async def acquire_embed_admission(timeout: float) -> _AdmissionSlot:
     leaves nothing to restore. ``release`` is synchronous, so a caller can settle
     the slot from a suspension-free cleanup path.
     """
+    from kiro_crew.embed_admission_wait import acquire  # lazy: MCP listing budget
+
     sem = _memory_admission(asyncio.get_running_loop())
     try:
-        await asyncio.wait_for(sem.acquire(), timeout=timeout)
+        token = await acquire(sem, "a reserved prompt build", timeout)
     except asyncio.TimeoutError as exc:
         raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
-    return _AdmissionSlot(sem)
+    return _AdmissionSlot(sem, token)
 
 
 async def run_in_embed_pool(
@@ -1560,18 +1566,18 @@ async def _run_admitted(
     """
     loop = asyncio.get_running_loop()
     if held is None:
-        admission = _loop_admission(loop, admission_key, workers)
-        if timeout is None:
-            from kiro_crew.embed_admission_wait import acquire_unbounded  # lazy: MCP listing budget
+        from kiro_crew.embed_admission_wait import acquire  # lazy: MCP listing budget
 
-            await acquire_unbounded(admission, workers)
-        else:
-            try:
-                await asyncio.wait_for(admission.acquire(), timeout=timeout)
-            except asyncio.TimeoutError as exc:
-                raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
+        admission = _loop_admission(loop, admission_key, workers)
+        holder = getattr(call, "func", call)
+        try:
+            token = await acquire(
+                admission, getattr(holder, "__qualname__", type(holder).__name__), timeout
+            )
+        except asyncio.TimeoutError as exc:
+            raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
         # An unreserved call releases the per-loop semaphore it just acquired.
-        release = admission.release
+        release: Callable[[], None] = functools.partial(admission.give_back, token)
     else:
         # A pre-reserved slot holds the semaphore; its guarded release goes to the build future.
         release = held.release

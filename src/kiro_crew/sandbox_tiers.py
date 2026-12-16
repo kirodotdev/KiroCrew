@@ -235,7 +235,7 @@ _APP_BACKEND_OWNED_LEAVES: dict[str, tuple[str, ...]] = {
     # is denied by design, so ``wrap_argv`` runs its ``npm ci`` / build children inside
     # the SAME namespace — and a worktree's lifecycle script could then pick the code
     # the gateway execs next. The pointer stays masked; Dev Fleet moves the cutover to a
-    # gateway-process route instead (``dev_fleet/gateway_routes.py``).
+    # gateway-process route instead (``dashboard/handlers/gateway_cutover.py``).
     #
     # NOT here either: the Notes state. It lives under the app's own data directory, in
     # the directory its manifest declares in ``credentialMasks`` ("state/"), and its
@@ -1383,6 +1383,7 @@ _AGENT_DENIED_ENV_KEYS: list[str] = [
     "AZURE_DEVOPS_EXT_PAT",
     "BITBUCKET_EMAIL",
     "BITBUCKET_API_TOKEN",
+    "BITBUCKET_ACCESS_TOKEN",
     "KIROCREW_OWNER_ID",
     # The central-governance fetch configuration — see
     # ``platform/policy_distribution_source.py``. The URL is listed as well as the header,

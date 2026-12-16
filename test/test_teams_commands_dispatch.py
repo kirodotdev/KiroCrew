@@ -11,6 +11,7 @@ link helpers rather than hand-rolling the session-map writes.
 from __future__ import annotations
 
 import contextlib
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -287,6 +288,26 @@ class TestDashboardLink:
 
         assert "Could not generate" in client.sent[-1]
 
+    @pytest.mark.asyncio
+    async def test_the_local_fallback_names_the_held_loopback_literal(self, monkeypatch) -> None:
+        # While another process holds the loopback family the gateway could not
+        # bind, ``localhost`` reaches it on that family, so the fallback link
+        # names the literal the gateway holds.
+        from kiro_crew.dashboard.urls import parse_dashboard_url
+        from kiro_crew.instances import run_marker
+
+        monkeypatch.delenv("KIROCREW_PORT", raising=False)
+        _, port = parse_dashboard_url("")
+        # ``getattr``: prove.py runs this against the base, which has no writer.
+        getattr(run_marker, "write_login_host", lambda *_a: None)(port, "127.0.0.1")
+        client = _Client()
+        d = _dispatcher(client)
+
+        await d.handle_message(_inbound("/dashboard"))
+
+        assert f"http://127.0.0.1:{port}/?token=" in client.sent[-1]
+        assert f"localhost:{port}" not in client.sent[-1]
+
 
 class TestMirrorCommands:
     @pytest.mark.asyncio
@@ -315,6 +336,26 @@ class TestMirrorCommands:
 
         assert sessions.opt_outs[key] is True
         assert client.sent[-1]
+
+    @pytest.mark.asyncio
+    async def test_link_and_unlink_write_the_session_map_off_the_loop(self) -> None:
+        """On the loop the whole-map write skips its rename retry, so both write off it."""
+        client = _Client()
+        sessions = _Sessions()
+        d = _dispatcher(client, sessions)
+        wrote_on: list[int] = []
+        original = sessions.set_mirror_opt_out
+
+        def _recording(key, value) -> None:
+            wrote_on.append(threading.get_ident())
+            original(key, value)
+
+        sessions.set_mirror_opt_out = _recording  # type: ignore[method-assign]
+        await d.handle_message(_inbound("/link"))
+        await d.handle_message(_inbound("/unlink"))
+
+        assert len(wrote_on) == 2
+        assert threading.get_ident() not in wrote_on
 
     @pytest.mark.asyncio
     async def test_stop_goes_through_the_shared_handler(self) -> None:

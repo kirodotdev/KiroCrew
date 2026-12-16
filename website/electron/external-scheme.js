@@ -55,10 +55,9 @@ const { HOSTNAME_RE } = require("./validation");
 // handled separately (see classifyNavigation) because they may also be
 // same-origin, which stays in-app.
 //
-// MUST stay byte-identical to the backend's SETTINGS_URL_* constants
-// (`computer_use/permissions.py`) and their frontend mirrors
-// (`PANE_URL` in pages/settings/computerUseSetup.ts). A drift here is a dead button, not a
-// security hole — the panel's own test pins the frontend pair.
+// MUST stay byte-identical to the panel's pane URLs (`PANE_URL` in
+// pages/settings/computerUseSetup.ts), the only sender. A drift here is a dead
+// button, not a security hole; this module's own test pins the pair.
 const EXTERNAL_URLS = Object.freeze([
   "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
   "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",

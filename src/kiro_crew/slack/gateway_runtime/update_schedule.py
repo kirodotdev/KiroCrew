@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import asyncio
+    import contextlib
     import sys
 
     from kiro_crew.slack.gateway import (
@@ -125,6 +126,24 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
             except Exception:
                 logger.warning("in-flight count: workflow listing failed", exc_info=True)
                 unreadable("workflows")
+
+    # A Kiro Workflows run a live Kiro Agent process of this gateway drives: the
+    # restart stops that process. As for the Crew engine, a run paused on a
+    # person is not counted.
+    from kiro_crew.kas_workflows import router as kas_router
+    from kiro_crew.kas_workflows import wire as kas_wire
+
+    router = getattr(kas_router, "_ROUTER", None)
+    if router is not None:
+        try:
+            held.extend(
+                Holder(work_holders.WORKFLOW)
+                for row in router.rows()
+                if row.get("driven") and row.get("status") == kas_wire.STATUS_RUNNING
+            )
+        except Exception:
+            logger.warning("in-flight count: Kiro Workflows run rows failed", exc_info=True)
+            unreadable("kas workflows")
 
     for session_key, task in list(self._session_tasks.items()):
         if not task.done():
@@ -469,22 +488,11 @@ def _unresumable_work(self: GatewayOrchestrator) -> int:
         except Exception:
             logger.warning("unresumable count: subagent state failed", exc_info=True)
             count += 1
-    # Every cron fire for its whole span (a reminder's send included), and a
-    # message run's task: a restart cancels them and nothing reruns them.
-    fires = {
-        id(task): task
-        for task in (
-            *getattr(self, "_cron_fires_in_flight", ()),
-            *getattr(self, "_cron_runs_holding", ()),
-        )
-    }
-    count += sum(1 for task in list(fires.values()) if not task.done())
-    # Every claimed cron run, from its claim on: one still waiting out its jitter
-    # has not reached the callback, and a restart's cron stop cancels it.
-    claimed = getattr(self.cron_svc, "claimed_run_count", None)
-    if callable(claimed):
-        count += max(0, int(claimed()))
-    return count
+    # Every cron fire and every claimed cron run (restart_admission.cron_claims):
+    # a restart cancels them and nothing reruns them.
+    from kiro_crew.restart_admission import cron_claims
+
+    return count + cron_claims(self)
 
 
 async def _look_again_tonight(
@@ -735,7 +743,8 @@ async def _check_for_updates_via_provider(self: GatewayOrchestrator, provider: o
         if self.dashboard_state:
             self.dashboard_state.push_refresh("update_available")
     else:
-        print("👻 Already on latest version")
+        with contextlib.suppress(Exception):
+            print("👻 Already on latest version")
 
 
 async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:

@@ -658,6 +658,20 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "value passes through the credential chain (inside URLs too) before egress.",
     ),
     (
+        "Kiro Workflows API responses",
+        "dashboard/handlers/kas_workflows.py",
+        "Run rows, recipe details, step transcripts and error text the Kiro Workflows "
+        "routes serve to the dashboard. Each JSON body and error passes through the "
+        "credential + exfiltration-URL chain (_redact_obj) on its way out.",
+    ),
+    (
+        "Kiro Workflows rewind refusal",
+        "kas_workflows/chat.py",
+        "The run names a refused rewind, edit-resend or regenerate answers in its 409 "
+        "body. They are read from the router's rows, which Kiro Agent and the recipe "
+        "author supply, and pass through redact_via_context where the refusal is built.",
+    ),
+    (
         "Kiro Workflows run messages",
         "kas_workflows/router.py",
         "Run and step names, step notes, held approval titles, commands and plan text, "
@@ -974,6 +988,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "redacting it would overwrite the user's own file with markers.",
     ),
     (
+        "Kiro cloud steering listing",
+        "dashboard/handlers/steering_cloud.py",
+        "Descriptions, declared front-matter values and display paths of the steering "
+        "Kiro cloud syncs, in the /api/steering listing, through the Steering tab's "
+        "_redact_meta. No document body leaves this route.",
+    ),
+    (
         "Per-chat steering list",
         "dashboard/handlers/chat_steering.py",
         "Display paths in the /api/chat/slots/{slot}/steering listing, through the "
@@ -1050,6 +1071,22 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "credential scanner, and is then cut to its length cap; a grant with titles off "
         "gets null. Every other field of a row is an id, a time, a model name or a fixed "
         "value, never text written in the chat.",
+    ),
+    (
+        "Crew API chat items",
+        "dashboard/crew_api_chat_items.py",
+        "The text of each message item served by GET /v1/crew/chats/{chat_id}/items to "
+        "the machine owner, user text included. It passes the exfiltration-URL scanner, "
+        "then the credential scanner.",
+    ),
+    (
+        "Crew API knowledge search",
+        "dashboard/crew_api_knowledge.py",
+        "The title and snippet of each row served by POST /v1/crew/knowledge/search, to "
+        "the owner and to an app that holds knowledge.read and knowledge:read, pass the "
+        "knowledge redactor (exfiltration URLs, then credentials) before the snippet is "
+        "cut to its length cap. The score is a number and source_id an id; the query is "
+        "never logged or audited.",
     ),
     (
         "A conductor mode root's worker list and timeline",

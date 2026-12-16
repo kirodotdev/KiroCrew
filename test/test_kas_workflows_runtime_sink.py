@@ -295,7 +295,10 @@ async def _router_sink(rt: AcpRuntime, tmp_path, *, reader: bool):
     )
     if reader:
         router.note_chat_session(
-            "chat-1", None, mode=lambda: ("normal", "normal"), identity=lambda: ("", "")
+            "chat-1",
+            None,
+            mode=lambda _: ("normal", "normal"),
+            identity=lambda: ("", "", "dashboard:chat-1"),
         )
     return router
 
@@ -388,7 +391,10 @@ async def test_a_chat_reader_evicted_after_the_run_started_no_longer_claims(tmp_
     # read at request time, so it follows.
     for n in range(MAX_PARENT_SESSIONS):
         router.note_chat_session(
-            f"other-{n}", None, mode=lambda: ("normal", "normal"), identity=lambda: ("", "")
+            f"other-{n}",
+            None,
+            mode=lambda _: ("normal", "normal"),
+            identity=lambda: ("", "", "dashboard:chat-1"),
         )
     task = await _start_reader(rt)
     try:

@@ -100,16 +100,6 @@
       "cta_prompt": ""
     },
     {
-      "id": "dev-fleet",
-      "feature": "Dev Fleet",
-      "title": "Manage worktrees and pods from the dashboard",
-      "body": "Building Kiro Crew itself? Enable the **Dev Fleet** app under **Apps → Installed → Show**, then open **Dev Fleet** to manage git worktrees and isolated test pods.",
-      "why": "",
-      "doc": "",
-      "cta_prompt": "",
-      "action": { "kind": "route", "label": "Open Apps", "route": "/apps" }
-    },
-    {
       "id": "app-store",
       "feature": "Apps",
       "title": "Add new capabilities with Apps",

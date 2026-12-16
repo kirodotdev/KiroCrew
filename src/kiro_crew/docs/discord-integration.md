@@ -177,6 +177,14 @@ again; the save reconnects with the thread intents.
 
 ## Access control
 
+- **Everyone on `allowed_user_ids` runs your tools.** Their turns follow
+  `agent.approval_mode`: under the default `auto`, their tool calls run without a
+  prompt, as yours do. The deny rules, sensitive-path checks, governance ceiling
+  and OS sandbox still apply to them as they do to you. Only add people you would
+  let run your tools. To have their calls that need approval denied, set
+  `agent.approval_mode` to `interactive` and `discord.owner_id` to your own user
+  ID (it must also be on `allowed_user_ids`), then restart the gateway: you get
+  the prompt for your own calls, and theirs are denied.
 - **Two allow-lists for threads.** A server-thread turn runs only when both the
   sender and exact thread are approved. An empty user list denies all traffic;
   an empty thread list preserves DM-only behavior.
@@ -220,7 +228,8 @@ again; the save reconnects with the thread intents.
   link or changes the gateway's auto-approve grant. Those act on the OPERATOR's
   authority rather than the caller's, and the machine running the gateway (or the
   dashboard itself) is where they belong -- an allow-listed chat participant is
-  authorized to drive the agent, which is a different claim.
+  authorized to drive the agent, which is a different claim, though driving it
+  still runs your tools (see the first point above).
 - **Conversation scope.** Approved participants in one thread share that
   thread's agent session and context. DMs remain isolated per user.
 - **Token handling.** The token lives in `~/.kiro/crew/.env` (mode 0600), is

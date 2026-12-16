@@ -22,7 +22,6 @@ from kiro_crew import work_ledger as wl
 from kiro_crew import worker_guidance as wg
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.testing.links import make_dir_link
-from kiro_crew.work_vocab import WORK_MAX_DEPTH_MAX
 
 CONDUCTOR = "chat-g-conductor"
 _ACCEPT = {"kind": "human_approval"}
@@ -74,10 +73,10 @@ def test_off_reads_no_file_and_adds_nothing(_home: Path, _floor_monkeypatch) -> 
     _floor_monkeypatch.setattr(wg, "_read_text", lambda p, r: reads.append(str(p)) or "")
     assert wg.conductor_rules_section("kirocrew-conductor", None) == ""
     assert wg.worker_guidance_for_session("dashboard:w") == ""
-    assert wg.conductor_note("kirocrew-conductor", "dashboard:c", None) == ""
+    assert wg.conductor_note("kirocrew-conductor", None) == ""
     assert (
         wg.resolve_for_dispatch(
-            CONDUCTOR, None, requested=None, agent="kirocrew-worker", agent_kind="template"
+            None, requested=None, agent="kirocrew-worker", agent_kind="template"
         )
         is None
     )
@@ -86,9 +85,7 @@ def test_off_reads_no_file_and_adds_nothing(_home: Path, _floor_monkeypatch) -> 
 
 def test_off_refuses_an_explicit_guidance() -> None:
     with pytest.raises(wg.GuidanceRefused) as refused:
-        wg.resolve_for_dispatch(
-            CONDUCTOR, None, requested="x", agent="kirocrew-worker", agent_kind="template"
-        )
+        wg.resolve_for_dispatch(None, requested="x", agent="kirocrew-worker", agent_kind="template")
     assert refused.value.code == wg.CODE_PREVIEW_OFF
     assert "guidance_preview_off" in (wg.mcp_refusal({"guidance": "x"}) or "")
     assert wg.mcp_refusal({}) is None
@@ -118,7 +115,10 @@ def test_project_replaces_global_and_other_keys_are_listed_as_ignored(
     assert sorted(files) == ["test-writer", "ui-fixer"]
     assert files["test-writer"].description == "project one"
     assert files["test-writer"].layer == "project"
+    assert files["test-writer"].hides == str(_home / "workers" / "test-writer.md")
+    assert files["test-writer"].listing()["hides"] == files["test-writer"].hides
     assert files["ui-fixer"].layer == "global"
+    assert files["ui-fixer"].hides == ""
     assert files["test-writer"].ignored_keys == ("model", "tools")
     assert files["test-writer"].body == "Run the tests."
 
@@ -165,10 +165,8 @@ def test_a_file_with_a_byte_order_mark_lists_and_dispatches(
     assert [(f.name, f.layer, f.error, f.description) for f in _listed(repo)] == [
         ("test-writer", layer, "", "Writes tests.")
     ]
-    wl.ensure_conductor(CONDUCTOR, depth=0)
-    wl.set_worker_guidance(CONDUCTOR, {"allowed": ["test-writer"], "default": ""})
     chosen = wg.resolve_for_dispatch(
-        CONDUCTOR, repo, requested="test-writer", agent="kirocrew-worker", agent_kind="template"
+        repo, requested="test-writer", agent="kirocrew-worker", agent_kind="template"
     )
     assert chosen.body == "Run the tests."
 
@@ -229,39 +227,68 @@ def test_a_linked_workers_folder_is_never_read(_home: Path, tmp_path: Path, laye
 # ── the dispatch decision ────────────────────────────────────────────────
 
 
-def _board(settings: dict[str, Any] | None) -> None:
-    wl.ensure_conductor(CONDUCTOR, depth=0)
-    if settings is not None:
-        wl.set_worker_guidance(CONDUCTOR, settings)
+def _store_old_choice(slot: str, choice: dict[str, Any]) -> dict[str, Any]:
+    """Put an older build's per-chat ``worker_guidance`` on *slot*'s stored header."""
+    from kiro_crew.work_ledger_store import _CONDUCTOR_FILE, conductor_dir
+
+    wl.ensure_conductor(slot, depth=0)
+    path = conductor_dir(slot) / _CONDUCTOR_FILE
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["worker_guidance"] = choice
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return raw
 
 
-def _resolve(requested: str | None, agent: str = "kirocrew-worker", kind: str = "template") -> Any:
-    return wg.resolve_for_dispatch(
-        CONDUCTOR, None, requested=requested, agent=agent, agent_kind=kind
-    )
+def _resolve(
+    requested: str | None,
+    agent: str = "kirocrew-worker",
+    kind: str = "template",
+    workspace: Path | None = None,
+) -> Any:
+    return wg.resolve_for_dispatch(workspace, requested=requested, agent=agent, agent_kind=kind)
 
 
 @pytest.mark.parametrize("kind", ["", "template"])
-def test_an_allowed_name_resolves(on: None, _home: Path, kind: str) -> None:
+@pytest.mark.parametrize("layer", ["global", "project"])
+def test_any_usable_name_of_either_layer_resolves(
+    on: None, _home: Path, tmp_path: Path, kind: str, layer: str
+) -> None:
+    repo = tmp_path / "repo"
+    folder = _home / "workers" if layer == "global" else repo / ".kiro" / "crew" / "workers"
+    _write(folder, "test-writer", _guidance("test-writer"))
+    chosen = _resolve("test-writer", kind=kind, workspace=repo)
+    assert chosen.name == "test-writer" and chosen.layer == layer and chosen.sha256
+
+
+def test_the_workspace_file_wins_over_the_global_one(on: None, _home: Path, tmp_path: Path) -> None:
+    _write(_home / "workers", "test-writer", _guidance("test-writer", body="Global."))
+    repo = tmp_path / "repo"
+    _write(
+        repo / ".kiro" / "crew" / "workers", "test-writer", _guidance("test-writer", body="Repo.")
+    )
+    assert _resolve("test-writer", workspace=repo).body == "Repo."
+    assert _resolve("test-writer").body == "Global."
+
+
+@pytest.mark.parametrize("requested", [None, ""])
+def test_an_item_that_omits_guidance_runs_with_none(
+    on: None, _home: Path, requested: str | None
+) -> None:
     _write(_home / "workers", "test-writer", _guidance("test-writer"))
-    _board({"allowed": ["test-writer"], "default": ""})
-    chosen = _resolve("test-writer", kind=kind)
-    assert chosen.name == "test-writer" and chosen.sha256
+    assert _resolve(requested) is None
+    assert _resolve(requested, agent="kirocrew-conductor", kind="") is None
 
 
-def test_a_name_the_chat_did_not_allow_is_refused(on: None, _home: Path) -> None:
-    _write(_home / "workers", "test-writer", _guidance("test-writer"))
-    _board(None)
+@pytest.mark.parametrize("broken", ["gone", "no_description", "name_mismatch"])
+def test_an_unknown_or_broken_name_is_unresolved(on: None, _home: Path, broken: str) -> None:
+    if broken == "no_description":
+        _write(_home / "workers", broken, _guidance(broken, ""))
+    if broken == "name_mismatch":
+        _write(_home / "workers", broken, _guidance("other"))
     with pytest.raises(wg.GuidanceRefused) as refused:
-        _resolve("test-writer")
-    assert refused.value.code == wg.CODE_NOT_ALLOWED
-
-
-def test_an_allowed_name_with_no_file_is_unresolved(on: None) -> None:
-    _board({"allowed": ["gone"], "default": ""})
-    with pytest.raises(wg.GuidanceRefused) as refused:
-        _resolve("gone")
+        _resolve(broken)
     assert refused.value.code == wg.CODE_UNRESOLVED
+    assert "nothing was created" in str(refused.value)
 
 
 @pytest.mark.parametrize(
@@ -272,48 +299,38 @@ def test_guidance_for_another_agent_is_refused(
     on: None, _home: Path, agent: str, kind: str
 ) -> None:
     _write(_home / "workers", "test-writer", _guidance("test-writer"))
-    _board({"allowed": ["test-writer"], "default": ""})
     with pytest.raises(wg.GuidanceRefused) as refused:
         _resolve("test-writer", agent=agent, kind=kind)
     assert refused.value.code == wg.CODE_WRONG_AGENT
 
 
-def test_the_default_applies_only_to_a_stock_worker(on: None, _home: Path) -> None:
-    _write(_home / "workers", "test-writer", _guidance("test-writer"))
-    _board({"allowed": ["test-writer"], "default": "test-writer"})
-    assert _resolve(None).name == "test-writer"
-    assert _resolve(None, agent="kirocrew-conductor") is None
-    assert _resolve(None, kind="").name == "test-writer"
-    assert _resolve(None, kind="member") is None
-    assert _resolve(None, agent="kirocrew-conductor", kind="") is None
+def test_an_old_chats_stored_choice_is_kept_and_ignored(on: None, _home: Path) -> None:
+    # An older build stored {allowed, default} on the header. It neither narrows
+    # the names nor supplies a default, and no write drops or rewrites it.
+    _write(_home / "workers", "a", _guidance("a", "Does a."))
+    _write(_home / "workers", "b", _guidance("b", "Does b."))
+    old = {"allowed": ["a"], "default": "a"}
+    _store_old_choice(CONDUCTOR, old)
+    assert wl.read_conductor(CONDUCTOR).worker_guidance == old
+    assert _resolve(None) is None
+    assert _resolve("b").name == "b"
+    note = wg.conductor_note("kirocrew-conductor", None)
+    assert "- a: Does a." in note and "- b: Does b." in note
+    made = wl.apply_conductor_action(CONDUCTOR, "create", title="t", acceptance=_ACCEPT)
+    assert made["item"].item_id
+    wl.apply_conductor_action(CONDUCTOR, "goal", goal="next goal")
+    assert wl.read_conductor(CONDUCTOR).worker_guidance == old
 
 
-def test_a_child_conductor_is_held_to_its_parents_list(on: None) -> None:
-    _board({"allowed": ["a", "b"], "default": "a"})
-    parent = wl.apply_conductor_action(CONDUCTOR, "create", title="t", acceptance=_ACCEPT)
-    child = "chat-g-child"
-    wl.apply_conductor_action(
-        CONDUCTOR, "bind", item_id=parent["item"].item_id, worker_session_key=child
-    )
-    wl.ensure_conductor(child, depth=1, parent_item=parent["item"].item_id)
-    assert wg.effective_settings(child).allowed == ("a", "b")
-    wl.set_worker_guidance(child, {"allowed": ["b", "c"], "default": "c"})
-    narrowed = wg.effective_settings(child)
-    assert narrowed.allowed == ("b",) and narrowed.default == ""
-
-
-def test_the_deepest_conductor_is_held_to_the_root_list(_floor_monkeypatch) -> None:
-    headers = {
-        str(depth): SimpleNamespace(
-            worker_guidance={"allowed": ["a"] if depth == 0 else ["a", "b"], "default": ""}
-        )
-        for depth in range(WORK_MAX_DEPTH_MAX + 1)
-    }
-    _floor_monkeypatch.setattr(wl, "read_conductor", headers.get)
-    _floor_monkeypatch.setattr(
-        wl, "read_binding", lambda key: (str(int(key) - 1), "it_x") if int(key) else None
-    )
-    assert wg.effective_settings(str(WORK_MAX_DEPTH_MAX)).allowed == ("a",)
+@pytest.mark.parametrize("old", [{"allowed": "a", "default": 3}, {"junk": True}])
+def test_a_malformed_old_choice_reads_without_a_crash(
+    on: None, _home: Path, old: dict[str, Any]
+) -> None:
+    _write(_home / "workers", "a", _guidance("a"))
+    _store_old_choice(CONDUCTOR, old)
+    assert wl.read_conductor(CONDUCTOR) is not None
+    assert _resolve(None) is None
+    assert _resolve("a").name == "a"
 
 
 def test_a_file_past_the_listing_cap_is_counted_and_still_resolves(on: None, _home: Path) -> None:
@@ -322,8 +339,7 @@ def test_a_file_past_the_listing_cap_is_counted_and_still_resolves(on: None, _ho
     _write(_home / "workers", "zz-last", _guidance("zz-last"))
     files, omitted = wg.list_guidance_with_omitted(None)
     assert len(files) == wg.MAX_FILES_PER_LAYER and omitted == 1
-    _board({"allowed": ["zz-last"], "default": "zz-last"})
-    assert _resolve(None).name == "zz-last"
+    assert _resolve("zz-last").name == "zz-last"
 
 
 @pytest.mark.parametrize("valid", [True, False])
@@ -331,7 +347,7 @@ def test_project_override_past_listing_cap_matches_dispatch(
     _home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, valid: bool
 ) -> None:
     monkeypatch.setattr(wg, "MAX_FILES_PER_LAYER", 1)
-    _write(_home / "workers", "zz-last", _guidance("zz-last", "Global file."))
+    glob = _write(_home / "workers", "zz-last", _guidance("zz-last", "Global file."))
     repo = tmp_path / "repo"
     folder = repo / ".kiro" / "crew" / "workers"
     _write(folder, "a-first", _guidance("a-first"))
@@ -341,18 +357,10 @@ def test_project_override_past_listing_cap_matches_dispatch(
 
     assert omitted == 1
     assert [file.name for file in files] == ["a-first", "zz-last"]
-    assert files[1] == wg.find_guidance(repo, "zz-last")
     assert files[1].path == str(project)
     assert files[1].layer == "project"
+    assert files[1].hides == str(glob)
     assert files[1].error == ("" if valid else "no_description")
-
-
-def test_settings_are_validated() -> None:
-    with pytest.raises(ValueError):
-        wg.validate_settings({"allowed": ["Bad Name"]})
-    with pytest.raises(ValueError):
-        wg.validate_settings({"allowed": ["a"], "default": "b"})
-    assert wg.validate_settings({"allowed": ["a", "a"], "default": "a"}).allowed == ("a",)
 
 
 # ── prompt sections ──────────────────────────────────────────────────────
@@ -367,7 +375,7 @@ def test_the_worker_section_names_its_path_and_neutralizes_markers() -> None:
 
 def test_a_dispatched_worker_reads_its_items_guidance(on: None, _home: Path) -> None:
     _write(_home / "workers", "test-writer", _guidance("test-writer", body="Paste real output."))
-    _board({"allowed": ["test-writer"], "default": ""})
+    wl.ensure_conductor(CONDUCTOR, depth=0)
     chosen = _resolve("test-writer")
     wg.keep_body(chosen)
     record = {"name": chosen.name, "path": chosen.path, "hash": chosen.sha256}
@@ -389,7 +397,7 @@ def test_the_worker_contract_ends_with_its_guidance_and_others_do_not(
     from kiro_crew.context_assembly import agent_spec
 
     _write(_home / "workers", "test-writer", _guidance("test-writer", body="Use {bot_name} as is."))
-    _board({"allowed": ["test-writer"], "default": ""})
+    wl.ensure_conductor(CONDUCTOR, depth=0)
     chosen = _resolve("test-writer")
     wg.keep_body(chosen)
     record = {"name": chosen.name, "path": chosen.path, "hash": chosen.sha256}
@@ -449,135 +457,33 @@ def test_rules_layers_name_both_places_found_or_not(_home: Path, tmp_path: Path)
     ]
 
 
-def test_the_conductor_note_lists_only_allowed_files(on: None, _home: Path) -> None:
-    _write(_home / "workers", "test-writer", _guidance("test-writer", "Writes tests."))
+def test_the_conductor_note_lists_every_usable_file_of_both_layers(
+    on: None, _home: Path, tmp_path: Path
+) -> None:
+    _write(_home / "workers", "test-writer", _guidance("test-writer", "Global tests."))
     _write(_home / "workers", "ui-fixer", _guidance("ui-fixer", "Fixes UI."))
-    _board({"allowed": ["test-writer"], "default": "test-writer"})
-    note = wg.conductor_note("kirocrew-conductor", CONDUCTOR, None)
-    assert "test-writer" in note and "Writes tests." in note
-    assert "ui-fixer" not in note
-    assert "runs with `test-writer`" in note
-
-
-def _omitted(slot: str = CONDUCTOR, workspace: Path | None = None) -> str:
-    """What a kirocrew-worker item that omits guidance gets: a name, ``none`` or a code."""
-    try:
-        chosen = wg.resolve_for_dispatch(
-            slot, workspace, requested=None, agent="kirocrew-worker", agent_kind="template"
-        )
-    except wg.GuidanceRefused as refused:
-        return refused.code
-    return "none" if chosen is None else chosen.name
-
-
-def _note(slot: str = CONDUCTOR, workspace: Path | None = None) -> str:
-    return wg.conductor_note("kirocrew-conductor", slot, str(workspace) if workspace else None)
-
-
-def test_the_note_says_a_usable_default_or_none_as_before(on: None, _home: Path) -> None:
-    _write(_home / "workers", "test-writer", _guidance("test-writer"))
-    _board({"allowed": ["test-writer"], "default": "test-writer"})
-    assert _omitted() == "test-writer"
-    assert _note().endswith("\nAn item that omits guidance runs with `test-writer`.)")
-    wl.set_worker_guidance(CONDUCTOR, {"allowed": ["test-writer"], "default": ""})
-    assert _omitted() == "none"
-    assert _note().endswith("\nAn item that omits guidance runs with none.)")
-
-
-@pytest.mark.parametrize(
-    ("broken", "why"),
-    [
-        ("deleted", "no file has that name"),
-        ("no_description", "no_description"),
-        ("project_shadows_global", "no_description"),
-    ],
-)
-def test_the_note_says_an_unusable_default_is_refused(
-    on: None, _home: Path, tmp_path: Path, broken: str, why: str
-) -> None:
+    _write(_home / "workers", "broken", _guidance("broken", ""))
     repo = tmp_path / "repo"
-    _write(_home / "workers", "test-writer", _guidance("test-writer"))
-    if broken == "no_description":
-        _write(_home / "workers", "ui-fixer", _guidance("ui-fixer", ""))
-    if broken == "project_shadows_global":
-        _write(_home / "workers", "ui-fixer", _guidance("ui-fixer", "Fixes UI."))
-        _write(repo / ".kiro" / "crew" / "workers", "ui-fixer", _guidance("ui-fixer", ""))
-    _board({"allowed": ["test-writer", "ui-fixer"], "default": "ui-fixer"})
-
-    assert _omitted(workspace=repo) == wg.CODE_UNRESOLVED
-    note = _note(workspace=repo)
-    assert "- test-writer (global, " in note
-    assert "runs with" not in note
-    assert note.endswith(
-        f"\nThe chat's default `ui-fixer` cannot be used ({why}), so a kirocrew-worker item "
-        "that omits guidance is refused: pass guidance=<name> from this list, and tell the "
-        "person, who fixes the file or the chat's guidance chip.)"
-    )
-
-
-def test_the_note_is_given_when_the_broken_default_is_the_only_name(on: None) -> None:
-    _board({"allowed": ["gone"], "default": "gone"})
-    assert _omitted() == wg.CODE_UNRESOLVED
-    assert _note() == (
-        "\n\n(Worker guidance this chat allows: no allowed name has a usable file.\n"
-        "The chat's default `gone` cannot be used (no file has that name), so a "
-        "kirocrew-worker item that omits guidance is refused: tell the person, who fixes "
-        "the file or the chat's guidance chip.)"
-    )
-
-
-@pytest.mark.parametrize(
-    ("default_file", "dispatch"),
-    [
-        # The default was usable at the note's read and broken at the dispatch's.
-        ("usable", wg.GuidanceRefused(wg.CODE_UNRESOLVED, "x")),
-        # The default was broken at the note's read and fixed at the dispatch's.
-        ("broken", "ui-fixer"),
-        # A refusal other than an unusable default.
-        ("broken", wg.GuidanceRefused(wg.CODE_NOT_ALLOWED, "x")),
-    ],
-)
-def test_the_note_is_left_out_when_its_read_and_the_dispatch_disagree(
-    on: None,
-    _home: Path,
-    _floor_monkeypatch: pytest.MonkeyPatch,
-    default_file: str,
-    dispatch: Any,
-) -> None:
-    _write(_home / "workers", "test-writer", _guidance("test-writer"))
     _write(
-        _home / "workers",
-        "ui-fixer",
-        _guidance("ui-fixer", "Fixes UI." if default_file == "usable" else ""),
+        repo / ".kiro" / "crew" / "workers",
+        "test-writer",
+        _guidance("test-writer", "Writes tests."),
     )
-    _board({"allowed": ["test-writer", "ui-fixer"], "default": "ui-fixer"})
-
-    def _resolve(*_args: Any, **_kwargs: Any) -> wg.GuidanceFile:
-        if isinstance(dispatch, wg.GuidanceRefused):
-            raise dispatch
-        return SimpleNamespace(name=dispatch)  # type: ignore[return-value]
-
-    _floor_monkeypatch.setattr(wg, "resolve_for_dispatch", _resolve)
-    assert _note() == ""
+    note = wg.conductor_note("kirocrew-conductor", str(repo))
+    assert note.endswith("you.\n- test-writer: Writes tests.\n- ui-fixer: Fixes UI.)")
+    assert "pick the one name whose description fits its work" in note
+    assert "When nothing fits, omit guidance: the item runs with none." in note
+    assert "broken" not in note and "Global tests." not in note
+    assert "this chat allows" not in note and "default" not in note
+    assert [f.description for f in wg.offered(repo)] == ["Writes tests.", "Fixes UI."]
 
 
-def test_the_note_of_a_child_whose_list_drops_the_parent_default_says_none(
-    on: None, _home: Path
-) -> None:
-    _write(_home / "workers", "b", _guidance("b"))
-    _board({"allowed": ["a", "b"], "default": "a"})
-    parent = wl.apply_conductor_action(CONDUCTOR, "create", title="t", acceptance=_ACCEPT)
-    child = "chat-g-child"
-    wl.apply_conductor_action(
-        CONDUCTOR, "bind", item_id=parent["item"].item_id, worker_session_key=child
-    )
-    wl.ensure_conductor(child, depth=1, parent_item=parent["item"].item_id)
-    # The child's own list leaves out the parent's default `a` (and its own `c`
-    # is not on the parent's list), so effective_settings clears the default.
-    wl.set_worker_guidance(child, {"allowed": ["b", "c"], "default": "c"})
-    assert wg.effective_settings(child).default == ""
-    assert _omitted(child) == "none"
-    assert _note(child).endswith("\nAn item that omits guidance runs with none.)")
+def test_no_usable_file_means_no_note(on: None, _home: Path) -> None:
+    assert wg.conductor_note("kirocrew-conductor", None) == ""
+    _write(_home / "workers", "broken", _guidance("broken", ""))
+    assert wg.conductor_note("kirocrew-conductor", None) == ""
+    _write(_home / "workers", "ok", _guidance("ok"))
+    assert wg.conductor_note("kirocrew-worker", None) == ""
 
 
 # ── the record route ─────────────────────────────────────────────────────
@@ -639,7 +545,6 @@ async def test_route_on_records_the_guidance_on_the_item(
 ) -> None:
     _write(_home / "workers", "test-writer", _guidance("test-writer"))
     assert (await _record({"action": "goal", "goal": "g"}))[0] == 200
-    wl.set_worker_guidance(CONDUCTOR, {"allowed": ["test-writer"], "default": ""})
     status, body = await _record(
         _create(
             guidance="test-writer", worker_agent="kirocrew-worker", worker_agent_kind="template"
@@ -652,16 +557,25 @@ async def test_route_on_records_the_guidance_on_the_item(
 
 
 @pytest.mark.asyncio
-async def test_route_on_refuses_a_name_not_allowed(_route: None, on: None, _home: Path) -> None:
-    _write(_home / "workers", "test-writer", _guidance("test-writer"))
+async def test_route_on_refuses_an_unknown_name(_route: None, on: None, _home: Path) -> None:
     assert (await _record({"action": "goal", "goal": "g"}))[0] == 200
     status, body = await _record(
-        _create(
-            guidance="test-writer", worker_agent="kirocrew-worker", worker_agent_kind="template"
-        )
+        _create(guidance="gone", worker_agent="kirocrew-worker", worker_agent_kind="template")
     )
-    assert (status, body["code"]) == (409, wg.CODE_NOT_ALLOWED)
+    assert (status, body["code"]) == (409, wg.CODE_UNRESOLVED)
     assert wl.list_work_items(CONDUCTOR) == []
+
+
+@pytest.mark.asyncio
+async def test_route_on_an_old_default_is_not_applied(_route: None, on: None, _home: Path) -> None:
+    _write(_home / "workers", "test-writer", _guidance("test-writer"))
+    assert (await _record({"action": "goal", "goal": "g"}))[0] == 200
+    _store_old_choice(CONDUCTOR, {"allowed": ["test-writer"], "default": "test-writer"})
+    status, body = await _record(
+        _create(worker_agent="kirocrew-worker", worker_agent_kind="template")
+    )
+    assert status == 200, body
+    assert "guidance" not in body["item"]
 
 
 @pytest.mark.asyncio
@@ -700,83 +614,30 @@ async def test_the_chip_route_is_refused_while_the_preview_is_off() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_chip_route_saves_the_choice_on_a_new_chat(on: None, _home: Path) -> None:
-    from kiro_crew.dashboard.handlers import worker_guidance_chip as chip
-
-    _write(_home / "workers", "test-writer", _guidance("test-writer"))
-    assert wl.read_conductor(CONDUCTOR) is None
-    body = {"conductor": CONDUCTOR, "allowed": ["test-writer"], "default": "test-writer"}
-    resp = await chip.api_worker_guidance_put(_chip_request("PUT", body))
-    assert resp.status == 200, resp.text
-    payload = json.loads(resp.text)
-    assert payload["allowed"] == ["test-writer"] and payload["default"] == "test-writer"
-    assert [f["name"] for f in payload["files"]] == ["test-writer"]
-    assert wl.read_conductor(CONDUCTOR).worker_guidance == {
-        "allowed": ["test-writer"],
-        "default": "test-writer",
-    }
-    # Nothing is written to the guidance file.
-    assert (_home / "workers" / "test-writer.md").read_text(encoding="utf-8") == _guidance(
-        "test-writer"
-    )
-
-
-@pytest.mark.asyncio
-async def test_the_chip_route_refuses_a_default_that_is_not_allowed(on: None) -> None:
-    from kiro_crew.dashboard.handlers import worker_guidance_chip as chip
-
-    body = {"conductor": CONDUCTOR, "allowed": [], "default": "x"}
-    resp = await chip.api_worker_guidance_put(_chip_request("PUT", body))
-    assert resp.status == 400
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("prefix", ["", "dashboard:"])
-async def test_the_chip_uses_the_slots_effective_session_and_own_project(
-    on: None, tmp_path: Path, prefix: str
+async def test_the_chip_lists_both_layers_for_the_slots_own_project(
+    on: None, _home: Path, tmp_path: Path, prefix: str
 ) -> None:
-    from kiro_crew import session_ledger
     from kiro_crew.dashboard.handlers import worker_guidance_chip as chip
 
+    glob = _write(_home / "workers", "a", _guidance("a", "Global a."))
+    _write(_home / "workers", "g", _guidance("g", "Global g."))
     repo = tmp_path / "repo"
-    _write(repo / ".kiro" / "crew" / "workers", "a", _guidance("a"))
-    requested = prefix + CONDUCTOR
-    effective = session_ledger.ledger_key("slack:123.456")
-    wl.ensure_conductor(effective, depth=0)
-    wl.set_worker_guidance(effective, {"allowed": ["a"], "default": "a"})
-
-    def request(method: str, body=None):
-        req = _chip_request(method, body)
-        req.app["state"]._slots[CONDUCTOR] = SimpleNamespace(
-            key=CONDUCTOR, linked_session_key="slack:123.456", project=repo
-        )
-        if method == "GET":
-            req = req.clone(rel_url=f"/api/crew-board/guidance?conductor={requested}")
-        return req
-
-    resp = await chip.api_worker_guidance_get(request("GET"))
+    _write(repo / ".kiro" / "crew" / "workers", "a", _guidance("a", "Repo a."))
+    # An older build's stored choice is ignored by the read.
+    _store_old_choice(CONDUCTOR, {"allowed": ["g"], "default": "g"})
+    req = _chip_request("GET")
+    req.app["state"]._slots[CONDUCTOR] = SimpleNamespace(
+        key=CONDUCTOR, linked_session_key="slack:123.456", project=repo
+    )
+    req = req.clone(rel_url=f"/api/crew-board/guidance?conductor={prefix + CONDUCTOR}")
+    resp = await chip.api_worker_guidance_get(req)
     assert resp.status == 200, resp.text
     payload = json.loads(resp.text)
-    assert payload["allowed"] == ["a"] and payload["default"] == "a"
+    assert "allowed" not in payload and "default" not in payload
     assert payload["workspace"] == str(repo)
-    assert [f["name"] for f in payload["files"]] == ["a"]
-    resp = await chip.api_worker_guidance_put(
-        request("PUT", {"conductor": requested, "allowed": ["a"], "default": ""})
-    )
-    assert resp.status == 200, resp.text
-    assert json.loads(resp.text)["workspace"] == str(repo)
-    assert wl.read_conductor(effective).worker_guidance == {"allowed": ["a"], "default": ""}
-    assert wl.read_conductor(CONDUCTOR) is None
-
-
-@pytest.mark.asyncio
-async def test_the_chip_route_refuses_a_write_while_the_preview_is_off() -> None:
-    from kiro_crew.dashboard.handlers import worker_guidance_chip as chip
-
-    body = {"conductor": CONDUCTOR, "allowed": [], "default": ""}
-    resp = await chip.api_worker_guidance_put(_chip_request("PUT", body))
-    assert resp.status == 404
-    assert wl.read_conductor(CONDUCTOR) is None
+    rows = [(f["name"], f["layer"], f["description"], f["hides"]) for f in payload["files"]]
+    assert rows == [("a", "project", "Repo a.", str(glob)), ("g", "global", "Global g.", "")]
 
 
 @pytest.mark.asyncio
@@ -788,40 +649,18 @@ async def test_the_chip_route_needs_a_conductor(on: None) -> None:
     req["user"] = "owner"
     req["app"] = ""
     assert (await chip.api_worker_guidance_get(req)).status == 400
-    put = await chip.api_worker_guidance_put(_chip_request("PUT", {"allowed": []}))
-    assert put.status == 400
+    assert not hasattr(chip, "api_worker_guidance_put")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["oserror", "store"])
-async def test_the_chip_route_answers_a_store_fault_with_a_code(
-    on: None, _floor_monkeypatch: pytest.MonkeyPatch, fault: str
+async def test_the_chip_route_answers_a_read_fault_with_a_code(
+    on: None, _floor_monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from kiro_crew.dashboard.handlers import worker_guidance_chip as chip
 
     def _boom(*a: Any, **k: Any) -> Any:
-        if fault == "oserror":
-            raise OSError("disk")
-        raise wl.WorkLedgerError("bad", code=wl.CODE_INVALID_VALUE)
+        raise OSError("disk")
 
-    _floor_monkeypatch.setattr(wl, "read_conductor", _boom)
+    _floor_monkeypatch.setattr(wg, "list_guidance_with_omitted", _boom)
     resp = await chip.api_worker_guidance_get(_chip_request("GET"))
-    assert resp.status == (503 if fault == "oserror" else 400)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["oserror", "store"])
-async def test_the_chip_route_answers_a_failed_write_with_a_code(
-    on: None, _floor_monkeypatch: pytest.MonkeyPatch, fault: str
-) -> None:
-    from kiro_crew.dashboard.handlers import worker_guidance_chip as chip
-
-    def _boom(*a: Any, **k: Any) -> Any:
-        if fault == "oserror":
-            raise OSError("disk")
-        raise wl.WorkLedgerError("no ledger", code=wl.CODE_NO_LEDGER)
-
-    _floor_monkeypatch.setattr(wl, "set_worker_guidance", _boom)
-    body = {"conductor": CONDUCTOR, "allowed": [], "default": ""}
-    resp = await chip.api_worker_guidance_put(_chip_request("PUT", body))
-    assert resp.status == (503 if fault == "oserror" else 404)
+    assert resp.status == 503

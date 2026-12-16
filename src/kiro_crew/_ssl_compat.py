@@ -196,6 +196,35 @@ def system_trust_context() -> ssl.SSLContext:
     return ssl.create_default_context()
 
 
+def requests_trust_file() -> str | None:
+    """The CA file to pass as ``requests``' ``verify``, or ``None`` to leave it to ``requests``.
+
+    ``requests`` reads neither ``SSL_CERT_FILE`` nor OpenSSL's default paths:
+    ``verify=True`` trusts ``REQUESTS_CA_BUNDLE``, then ``CURL_CA_BUNDLE``, then
+    certifi. :func:`_derive_trust` sets neither variable when the operator set
+    ``SSL_CERT_FILE`` or the interpreter's default cafile exists, so this names
+    the file this process's ``ssl`` clients load then: that ``SSL_CERT_FILE``,
+    else the default cafile (not on Windows, whose clients load the system
+    store), when it exists. ``requests`` takes the file alone, without the
+    default directory (Debian, Ubuntu) or the Windows store ``ssl`` clients also
+    trust, so an operator's ``SSL_CERT_FILE`` is its whole CA set, as
+    ``REQUESTS_CA_BUNDLE`` is.
+
+    ``None`` when either ``requests`` variable is set, since ``requests`` reads
+    those itself, and on macOS while truststore is injected: ``requests``'
+    contexts are truststore's then, which leave trust to Security.framework, and
+    a file handed to them would add every root in it as a static anchor.
+    Changes no environment variable.
+    """
+    if os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE"):
+        return None
+    if sys.platform == "darwin" and _TRUSTSTORE_INJECTED:
+        return None
+    if sys.platform == "win32" and not os.environ.get("SSL_CERT_FILE"):
+        return None
+    return ssl.get_default_verify_paths().cafile
+
+
 def _ssl_context_has_ca_trust(context: ssl.SSLContext) -> bool:
     """Return whether *context* has a usable CA trust source.
 

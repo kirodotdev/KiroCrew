@@ -1330,14 +1330,15 @@ class CodexHarness(MembershipHarness):
     ) -> None:
         """Title a helper session, so codex-acp never generates one for it.
 
-        After a session's first turn, codex-acp's title generator starts an
-        ephemeral ``thread/start`` that carries only ``cwd``, not the session's
-        config. The ``CODEX_CONFIG`` disable override (:meth:`apply_spawn_env`)
-        reaches only the session's own thread, so codex starts every server in
-        the user's ``config.toml`` for that title thread. The generator skips a
-        session whose title is explicit, and codex-acp's ``/rename`` command,
-        handled without a Codex turn, sets one. A Bot's own chat and a conductor's
-        are helpers here too; any other chat keeps its generated title.
+        When a session's first prompt is recorded (after its first turn before
+        2.13.0), codex-acp's title generator starts an ephemeral ``thread/start``
+        that carries only ``cwd``, not the session's config. The ``CODEX_CONFIG``
+        disable override (:meth:`apply_spawn_env`) reaches only the session's own
+        thread, so codex starts every server in the user's ``config.toml`` for that
+        title thread. The generator skips a session whose title is explicit, and
+        codex-acp's ``/rename`` command, handled without a Codex turn, sets one. A
+        Bot's own chat and a conductor's are helpers here too; any other chat keeps
+        its generated title.
 
         codex-acp below :data:`TITLE_GENERATOR_SINCE` has no title generator, and
         would run ``/rename`` as a model turn, so it is sent nothing. An adapter

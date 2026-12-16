@@ -278,14 +278,16 @@ async def test_a_rotation_cut_off_half_way_takes_the_full_reader(
     # The read that found the overlap stored no count for the unfinished segment.
     assert _recorded_rows(rotating) is None
 
-    # The next append rotates again and archives those rows a second time.
+    # The next append rotates again. It leaves out the twenty rows the cut-off
+    # segment already holds, so no row is archived twice and the record, which a
+    # later read then trusts, counts every archived row once.
     await asyncio.to_thread(_append, log, 240, 400)
     state = _make_state(rotating)
     _resident_slot(state)
     corpus = _corpus(rotating)
     assert len(corpus) == 400
     _assert_newest_page(await _get(state, BOT_PAGE), corpus)
-    assert _recorded_rows(rotating) is None
+    assert _recorded_rows(rotating) == len(corpus) - len(log.read_messages(KEY))
 
 
 @pytest.mark.asyncio

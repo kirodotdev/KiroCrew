@@ -23,9 +23,11 @@ from datetime import timezone
 from pathlib import Path, PurePosixPath
 
 from kiro_crew import pinned_fs, platform_compat, sandbox_launch_mark
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
 from kiro_crew.sandbox_leaves import _CREW_HIDDEN_LEAVES
 from kiro_crew.snapshot_archive import (
     MANIFEST_VERSION,
@@ -521,19 +523,26 @@ def _build_snapshot(
         # spent and no unrestorable file lands where `--keep` and restore look.
         _refuse_oversized_tree(stage, max_bytes=max_archive_bytes)
 
-        # Tarball — write to temp file and rename atomically to avoid corrupt partials
-        out.mkdir(parents=True, exist_ok=True)
+        # Tarball — write to temp file and rename atomically to avoid corrupt partials.
+        # The bundle carries credentials, so a folder made here is owner-only and the
+        # temp is created 0600 before its first byte: a chmod after the write would not
+        # revoke a descriptor another account opened during it. The temp is opened
+        # exclusively outside the try, so a clash never unlinks a temp this run did not make.
+        mkdirs_owner_only(out)
         outfile = out / f"{name}.tar.gz"
         tmp_tar = outfile.with_suffix(".tar.gz.tmp")
+        raw = open(tmp_tar, "xb", opener=owner_only_opener)
         try:
-            with tarfile.open(str(tmp_tar), "w:gz") as tar:
+            with raw, tarfile.open(fileobj=raw, mode="w:gz") as tar:
                 tar.add(str(stage), arcname=arcname, filter=_data_filter)
-            # Lock the archive down BEFORE it is published: it can hold sel_hmac.key, and
-            # tarfile does not create it 0600. restrict_to_owner fails loud (chmod_safe
-            # would swallow OSError), so a failure publishes nothing. A same-directory
-            # rename keeps the Windows owner-only ACE.
+            # Lock the archive down BEFORE it is published: it can hold sel_hmac.key.
+            # This sets the Windows owner-only ACE and re-asserts the POSIX mode.
+            # restrict_to_owner fails loud (chmod_safe would swallow OSError), so a
+            # failure publishes nothing. A same-directory rename keeps the Windows
+            # owner-only ACE. It retries the Windows sharing violation a scanner holding
+            # the fresh temp causes, as the restore does.
             platform_compat.restrict_to_owner(str(tmp_tar))
-            tmp_tar.rename(outfile)
+            replace_with_retry(tmp_tar, outfile)
         except BaseException:
             tmp_tar.unlink(missing_ok=True)
             raise

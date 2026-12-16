@@ -153,6 +153,9 @@ class _ChatTurn:
     _admission_slot: "Any"
     _activity_after_terminal: "int"
     _allocation_kwargs: "dict[str, Any]"
+    # This attempt sent its hooks' agentSpawn output (a first prompt) or took the kept-copy
+    # arm (``turn_dispatch_gates``). Set in __init__ so every exit can read it.
+    _agent_spawn_context_sent: "bool"
     _answer_text: "str"
     _auth_required: "bool"
     _batch_cascade_steered: "bool"
@@ -223,6 +226,7 @@ class _ChatTurn:
     _is_refusal_retry_turn: "bool"
     _is_synthetic: "bool"
     _jev_route_text: "str"
+    _kas_observe: "bool"
     _l1_escalated: "bool"
     _l1_interrupted: "bool"
     _leak_card_posted: "bool"
@@ -279,6 +283,7 @@ class _ChatTurn:
     _pending_dir_tool: "dict[str, str]"
     _pending_input_digest: "dict[str, str]"
     _pending_tool_ids: "dict[str, PostToolIdentity]"
+    _pending_tool_inputs: "dict[str, dict | None]"
     _pending_tools: "dict[str, str]"
     _person_steered_turn: "bool"
     # This attempt ran its UserPromptSubmit fire (``turn_dispatch_gates``). Set in
@@ -546,6 +551,7 @@ class _ChatTurn:
         self._agent_turn_stream = None
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
+        self._agent_spawn_context_sent = False
         self._agent_cancel_event = None
         # No admission reservation until the context-builder branch opens one.
         self._admission_slot = None

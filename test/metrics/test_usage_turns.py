@@ -10,6 +10,7 @@ synthetic rows.
 
 import ast
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -113,6 +114,63 @@ class TestSlotTurnUsage:
         _write(_isolated_shards, [_row("s1", credits=9.0)])
         turns = slot_turn_usage("s1", days=2)
         assert [t["credits"] for t in turns] == [9.0]
+
+    @pytest.mark.parametrize(
+        "fixed_window, app",
+        [(False, None), (True, None), (False, "acme-app")],
+        ids=["rolling-window", "fixed-window", "app-caller"],
+    )
+    def test_turns_come_back_oldest_first_whatever_order_the_days_are_listed(
+        self, _isolated_shards, monkeypatch, fixed_window, app
+    ):
+        now = datetime.now(timezone.utc)
+        for credits, days_back in ((1.0, 3), (2.0, 2), (3.0, 1), (4.0, 0)):
+            when = now - timedelta(days=days_back, minutes=5)
+            row = _row("s1", ts=when.isoformat(), credits=credits, app="acme-app")
+            _write(_isolated_shards, [row], day=when.astimezone().strftime("%Y-%m-%d"))
+        listed = Path.iterdir
+
+        def newest_first(self):
+            # What an ext4 or overlayfs listing can give: the newest day first.
+            return iter(sorted(listed(self), reverse=True))
+
+        monkeypatch.setattr(Path, "iterdir", newest_first)
+        until = time.time() if fixed_window else None
+        turns = slot_turn_usage("s1", app=app, until=until)
+        assert [t["credits"] for t in turns] == [1.0, 2.0, 3.0, 4.0]
+
+    def test_every_reader_walks_the_days_oldest_first(self, _isolated_shards, monkeypatch):
+        today = datetime.now(timezone.utc).astimezone().date()
+        days = [(today - timedelta(days=n)).isoformat() for n in range(4)]
+        for day in days:
+            _write(_isolated_shards, [_row("s1")], day=day)
+        listed = Path.iterdir
+        monkeypatch.setattr(Path, "iterdir", lambda self: iter(sorted(listed(self), reverse=True)))
+        # A reader that keeps the last value it reads, as cost_breakdown keeps a
+        # session's app and transcript, keeps the newest day's.
+        assert [p.stem for p in usage_mod._shards_in_window(7)] == sorted(days)
+
+    def test_a_later_turn_written_to_an_earlier_days_shard_still_comes_back_last(
+        self, _isolated_shards, monkeypatch
+    ):
+        # A shard is named for the local day its row was written on: with the host's time
+        # zone moved west between two turns, the later one lands in an earlier day's shard.
+        now = datetime.now(timezone.utc)
+        local_now = now.astimezone()
+        _write(
+            _isolated_shards,
+            [_row("s1", ts=(now - timedelta(hours=2)).isoformat(), credits=1.0)],
+            day=local_now.strftime("%Y-%m-%d"),
+        )
+        _write(
+            _isolated_shards,
+            [_row("s1", ts=(now - timedelta(hours=1)).isoformat(), credits=2.0)],
+            day=(local_now - timedelta(days=1)).strftime("%Y-%m-%d"),
+        )
+        listed = Path.iterdir
+        # The days in name order, the order a sort by shard name gives.
+        monkeypatch.setattr(Path, "iterdir", lambda self: iter(sorted(listed(self))))
+        assert [t["credits"] for t in slot_turn_usage("s1")] == [1.0, 2.0]
 
 
 class TestApiUsageTurns:

@@ -196,7 +196,8 @@ def _read_terminal_config() -> dict:
 def _is_enabled(request: web.Request) -> bool:
     """Terminal panel is enabled by default. Disable via config.json:
     {"dashboard": {"terminal": {"enabled": false}}}
-    Cached for 30s to avoid disk I/O per request.
+    Cached for 30s to avoid disk I/O per request; a config file that is there but
+    cannot be read keeps the last answer, uncached, unless the readable one says off.
     """
     # The policy is read every call: a refusal installed inside the cache window binds now.
     if _policy_refuses_terminal():
@@ -205,6 +206,15 @@ def _is_enabled(request: web.Request) -> bool:
     if now - _enabled_cache[1] < 30:
         return _enabled_cache[0]
     result = _terminal_enabled(_get_config(request))
+    for path in (config_path(), config_local_path()):
+        try:
+            read_merged_config_files(path, strict=True)
+        except OSError:
+            # There but unreadable now (another program holding it open, on Windows),
+            # the file says nothing: keep the last answer unless what was read says off.
+            return result and _enabled_cache[0]
+        except (ValueError, RecursionError):
+            pass  # malformed reads as unset, as the read above took it
     _enabled_cache[0] = result
     _enabled_cache[1] = now
     return result

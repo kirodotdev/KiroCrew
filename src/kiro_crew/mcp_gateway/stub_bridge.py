@@ -197,6 +197,10 @@ class StubSession:
         #: server (it was switched off sharing): the gateway answered, so the
         #: terminal error must not say it stopped responding.
         self.target_withdrawn: bool = False
+        #: Set when a reconnect's replayed ``initialize`` got a different answer:
+        #: the server behind this session was replaced, so the terminal error says
+        #: this session's tools for it are stale.
+        self.server_replaced: bool = False
         self._subscribed: bool = False
         self._line_q: Optional["asyncio.Queue[bytes]"] = None
         #: Lines already taken off the queue that no pump has forwarded yet.
@@ -235,8 +239,8 @@ class StubSession:
         a reconnect that replayed only ``initialize`` would come back looking
         healthy while resource updates never arrived again. That is a silent
         degradation this fix must not introduce, so a subscribed session is
-        refused the reconnect and takes the pre-existing terminal exit instead --
-        the same outcome it had before, rather than a new quiet one.
+        refused the reconnect and takes the terminal ending instead, so each of
+        its later calls fails with an error the session can see.
         """
         return self._subscribed
 
@@ -292,8 +296,8 @@ class StubSession:
 
         For the terminal path only. These frames are normally forwarded by the
         next bridge, but when the reconnect gives up there is no next bridge, so
-        leaving them would mean those calls are never answered for the rest of a
-        session whose stdout is about to close. The ids join
+        leaving them would mean those calls are never answered for the rest of
+        the session. The ids join
         :attr:`outstanding_ids` and are answered by the terminal
         :func:`_emit_error_frames` -- the same single-response rule as everywhere
         else, which is why the frames are dropped as the ids are taken.
@@ -309,9 +313,14 @@ class StubSession:
         exists so the handshake replay can answer it for real, and by the time
         this is called no replay is coming.
 
-        The reader thread may still put another line in after this returns. That
-        one is genuinely unanswerable -- the process is on its way out and stdout
-        is about to close -- and no bookkeeping here can change it.
+        The reader thread may still put another line in after this returns. When
+        the stub stays up after a lost connection (``initialize`` consumed, a
+        :attr:`RECONNECTABLE` reason, the Kiro CLI harness's marker in its
+        environment), the terminal path keeps reading and answers it
+        (:func:`~kiro_crew.mcp_gateway.stub_link._serve_terminal_error`); otherwise
+        the process is on its way out and no bookkeeping here can answer it. An
+        end of stdin among the taken lines stays at the head, so that path still
+        reads it: the reader thread puts exactly one and then returns.
         """
         lines = list(self._head)
         self._head = []
@@ -321,6 +330,8 @@ class StubSession:
                     lines.append(self._line_q.get_nowait())
                 except asyncio.QueueEmpty:
                     break
+        if b"" in lines:
+            self._head = [b""]
         ids = []
         for line in lines:
             msg = parse_json_object_line(line)

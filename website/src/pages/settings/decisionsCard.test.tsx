@@ -24,7 +24,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 
 import { api } from '../../api/client'
+import { modelsQueryKey } from '../../hooks/useAvailableModels'
 import { i18next } from '../../i18n/all'
+import { modelsDegraded } from '../../providers/modelListHealth'
 import { namedCeiling } from '../../test/namedCeiling'
 import { PREVIEW_FLAG_PREFIX } from '../../utils/previewFlags'
 import {
@@ -54,6 +56,22 @@ const HOSTED_KEY_DRAWS = namedCeiling('HOSTED_KEY_DRAWS', 5000)
 /** An older gateway has no consent route: the client rejects with a 404. */
 const notFound = () => Object.assign(new Error('Not Found'), { status: 404 })
 
+/**
+ * Writes the models list this browser saved, under the route this file's config names
+ * (no `agent` section reads as `|`), with its `[1m]` row unmarked as a build that
+ * predates the `judge_pinnable` mark saved it. The clock is pinned to the save, so the
+ * list reads as fresh whatever day the suite runs.
+ */
+function saveUnmarkedModelList(): void {
+  const savedAt = new Date('2026-12-01T12:00:00Z')
+  vi.setSystemTime(savedAt)
+  localStorage.setItem('kc.acp.models.v1', JSON.stringify({
+    ts: savedAt.getTime(),
+    route: '|',
+    models: ['auto', 'example-model', 'example-model[1m]'].map(name => ({ name, description: '' })),
+  }))
+}
+
 describe('Decisions preview card', () => {
   beforeEach(() => {
     localStorage.clear()
@@ -62,6 +80,7 @@ describe('Decisions preview card', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+    vi.useRealTimers()
   })
 
   it('offers no write while the keystone has not been read', async () => {
@@ -773,6 +792,95 @@ describe('Decisions preview card', () => {
       expect(await screen.findByText('Which judge answers', {}, { timeout: 5000 })).toBeInTheDocument()
       unmount()
     }
+  })
+
+  it('offers the judge no advertised model its pin would refuse', async () => {
+    // The gateway marks an id the wake judge's pin refuses at save `judge_pinnable:
+    // false` -- here a `[1m]` window suffix, which the decision gate would scrub from
+    // every judge decision. The picker is the place that must not offer it: picking it
+    // would only earn the reader a refusal. Every other advertised id stays listed.
+    stubGateway(
+      { enabled: false, points: pointsOf(false, false, false, false, 'llm') },
+      { decisions: { bucket: 100, nudge_wake: { provider: 'llm', llm_model: '' } } },
+    )
+    vi.spyOn(api, 'models').mockResolvedValue([
+      { model_name: 'auto' },
+      { model_name: 'example-model' },
+      { model_name: 'example-model[1m]', judge_pinnable: false },
+    ] as never)
+    renderSection()
+    await waitFor(() => {
+      expect(pointRow('Quiet check-ins: wake or skip')).toBeInTheDocument()
+    })
+    openPoint('Quiet check-ins: wake or skip')
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Model for the small-model judge' }))
+    // Waited for, so the live list has landed before the absence below is read.
+    expect(await screen.findByRole('option', { name: 'example-model' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'example-model[1m]' })).not.toBeInTheDocument()
+  })
+
+  it('offers the judge only ids from a live answer, not the list this browser saved', async () => {
+    // The saved list stands in for `/api/models` until it answers, and a build that
+    // predates the mark saved its rows unmarked, so a `[1m]` id there reads as pinnable.
+    // The judge picker waits for the live answer, as a picker that writes from the list does.
+    stubGateway(
+      { enabled: false, points: pointsOf(false, false, false, false, 'llm') },
+      { decisions: { bucket: 100, nudge_wake: { provider: 'llm', llm_model: '' } } },
+    )
+    saveUnmarkedModelList()
+    let answer: (rows: unknown) => void = () => {}
+    vi.spyOn(api, 'models').mockImplementation(() => new Promise(resolve => { answer = resolve }) as never)
+    renderSection()
+    await waitFor(() => {
+      expect(pointRow('Quiet check-ins: wake or skip')).toBeInTheDocument()
+    })
+    openPoint('Quiet check-ins: wake or skip')
+    const trigger = await screen.findByRole('combobox', { name: 'Model for the small-model judge' })
+    fireEvent.click(trigger)
+    const offered = await screen.findAllByRole('option')
+    expect(offered.map(o => o.textContent)).toEqual(["Keep the judge agent's own model"])
+    fireEvent.keyDown(offered[0], { key: 'Escape' })
+    await act(async () => {
+      answer([
+        { model_name: 'auto' },
+        { model_name: 'example-model' },
+        { model_name: 'example-model[1m]', judge_pinnable: false },
+      ])
+    })
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Model for the small-model judge' }))
+    expect(await screen.findByRole('option', { name: 'example-model' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'example-model[1m]' })).not.toBeInTheDocument()
+  })
+
+  it('offers the judge none of the saved list that stands in for a failed answer', async () => {
+    // A failed `/api/models` read resolves with the saved list and flags it degraded, so
+    // the query reads as a success over rows a build that predates the mark saved unmarked.
+    stubGateway(
+      { enabled: false, points: pointsOf(false, false, false, false, 'llm') },
+      { decisions: { bucket: 100, nudge_wake: { provider: 'llm', llm_model: '' } } },
+    )
+    saveUnmarkedModelList()
+    vi.spyOn(api, 'models').mockRejectedValue(new Error('503'))
+    const { client } = renderSection()
+    await waitFor(() => {
+      expect(pointRow('Quiet check-ins: wake or skip')).toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(modelsDegraded('acp')).toBe(true)
+    })
+    // Until the failed read's list is the query's own answer the picker offers the same
+    // one option from its placeholder, so wait for that answer, then one macrotask so the
+    // card renders it before the picker opens.
+    await waitFor(() => {
+      expect(client.getQueryState(modelsQueryKey('acp'))?.status).toBe('success')
+    })
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    openPoint('Quiet check-ins: wake or skip')
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Model for the small-model judge' }))
+    const offered = await screen.findAllByRole('option')
+    expect(offered.map(o => o.textContent)).toEqual(["Keep the judge agent's own model"])
   })
 
   it('leaves the lane note out when Jev is the lane that would answer', async () => {

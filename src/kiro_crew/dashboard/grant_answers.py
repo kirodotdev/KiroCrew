@@ -96,6 +96,8 @@ def grant_answering(
     answers (a card's turn, a held Bot limit, a web ``ask``). *per_request* is
     ``False`` for an ask that is not the current permission request, which then
     reads only the turn's card origin.
+    Also ``""`` on a turn that reads the end of a workflow run channel content
+    started or whose origin was not kept (``_turn_run_from_channel``).
     """
     if getattr(turn, "_card_origin", False):
         return ""
@@ -103,6 +105,9 @@ def grant_answering(
         return ""
     turn_qualifies = turn_follows_chat_mode(slot) if chat_mode else turn_is_owners(slot)
     if not (slot_is_owners(slot) and turn_qualifies):
+        return ""
+    # Channel content reached this turn through the end of a workflow run it reads.
+    if getattr(slot, "_turn_run_from_channel", False) is True:
         return ""
     channel_origin = getattr(turn, "_directive_channel_origin", False) is True
     if state.is_yolo_active() and state.yolo_reaches(slot, channel_origin=channel_origin):
@@ -190,6 +195,8 @@ def yolo_would_answer(slot: Any, turn: Any, event: Any, *, override_card: bool) 
             getattr(turn, "_web_ask", "x") in ("", soft_confirm.TERM)
             and slot_is_owners(slot)
             and turn_is_owners(slot)
+            # Nor on a turn that reads the end of a run channel content started.
+            and getattr(slot, "_turn_run_from_channel", False) is not True
         )
     return getattr(event, "child_unconditional_grant_eligible", False) is True
 

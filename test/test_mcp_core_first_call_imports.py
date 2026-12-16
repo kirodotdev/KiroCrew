@@ -70,11 +70,13 @@ os.close(write_fd)
 sys.stdin = io.TextIOWrapper(io.open(read_fd, "rb"))
 server = mcp_entry.slim_server(["mcp-core"])
 assert server is not None, "mcp-core did not boot as a slim server"
+import gc
+booted_gc = {{"enabled": gc.isenabled(), "frozen": gc.get_freeze_count(), "threshold": gc.get_threshold()}}
 from kiro_crew import mcp_core
 
 replies = {{name: mcp_core._call_tool(name, args) for name, args in json.loads(sys.argv[2])}}
 sys.stdout.flush()
-sys.stderr.write({_MARK!r} + json.dumps({{"modules": sorted(sys.modules), "replies": replies}}) + "\\n")
+sys.stderr.write({_MARK!r} + json.dumps({{"modules": sorted(sys.modules), "replies": replies, "gc": booted_gc}}) + "\\n")
 """
 
 _REQUESTS = "".join(
@@ -170,6 +172,14 @@ def test_each_first_call_got_an_answer(after_calls: dict) -> None:
 def test_the_check_sees_the_handlers_loaded(after_calls: dict) -> None:
     loaded = set(after_calls["modules"])
     assert [name for name in LOADED_AFTER_THE_FIRST_CALLS if name not in loaded] == []
+
+
+def test_boot_ends_with_gc_on_and_its_heap_frozen(after_calls: dict) -> None:
+    """``mcp_entry._boot`` freezes what boot built, so no full pass walks it again."""
+    booted = after_calls["gc"]
+    assert booted["enabled"] is True
+    assert booted["frozen"] > 10_000  # the boot heap (about 135,000 objects on Linux)
+    assert booted["threshold"][2] == 1
 
 
 def test_no_forbidden_graph_loads_by_the_first_calls(after_calls: dict) -> None:

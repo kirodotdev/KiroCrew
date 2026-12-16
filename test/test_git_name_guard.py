@@ -664,7 +664,7 @@ def _constant(rel: str, name: str) -> tuple[str, ...]:
 def test_every_copy_of_the_pinned_output_config_is_the_same() -> None:
     reference = _constant("scripts/git_names.py", "SAFE_CONFIG")
     for rel in (
-        "src/kiro_crew/platform/update_governance.py",
+        "src/kiro_crew/git_output.py",
         f"{_PREPARE_PR}_tool_argv.py",
         "src/kiro_crew/remote_session/workspace_tools.py",
         ".github/scripts/backend_lint_scope.py",
