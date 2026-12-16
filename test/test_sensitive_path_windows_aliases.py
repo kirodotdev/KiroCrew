@@ -134,7 +134,7 @@ def test_contains_gate_refuses_alias_spellings(path: str) -> None:
     assert security.path_contains_sensitive(path)
 
 
-VOLUME = "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}"
+VOLUME = "\\\\?\\Volume{1b2e5f3a-7c4d-4e8f-9a6b-c3d2e1f0a9b8}"
 GLOBALROOT = "\\\\.\\GLOBALROOT\\Device\\HarddiskVolume3"
 DEVICE_ROOTS = (VOLUME, GLOBALROOT, "//?/GLOBALROOT/Device/HarddiskVolume3", "\\??\\" + VOLUME[4:])
 
