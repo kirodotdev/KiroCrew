@@ -47,6 +47,11 @@ def _entries(stem: str, *args: str) -> dict[str, str]:
     }
 
 
+def _folded(env: dict[str, str]) -> dict[str, str]:
+    """Env names folded: Windows reads them back upper-cased, the args hash is lower-case."""
+    return {k.upper(): v for k, v in env.items()}
+
+
 def _targets_now() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k.startswith(_PREFIX)}
 
@@ -135,11 +140,29 @@ async def test_a_changed_launch_swaps_only_that_server(routed, approved, owner):
     stale = {k: "" for k in routed if "ALPHA" in k and k not in new}
     assert stale
     expected = {**new, **stale, **{k: v for k, v in routed.items() if "BETA" in k}}
-    assert _targets_now() == expected
+    assert _folded(_targets_now()) == _folded(expected)
     # Only alpha's backend was retired; beta's keeps serving.
     assert alpha.shutdown.await_count == 1
     assert beta.shutdown.await_count == 0
     assert await pool.get(beta.pool_key) is beta
+
+
+@pytest.mark.asyncio
+async def test_a_new_entry_is_not_emptied_under_its_other_spelling(
+    routed, approved, owner, monkeypatch
+):
+    """Windows reads env names back upper-cased while the args hash is lower-case."""
+    approved["ALPHA"] = [["-c", "pass; pass"]]
+    new = _entries("ALPHA", "-c", "pass; pass")
+    hashed = next(k for k in new if "__" in k)
+    monkeypatch.setenv(hashed.upper(), _spec("-V"))
+    pool, _alpha, _beta = await _pool_with_both()
+
+    frame = {"type": "replace-targets", "servers": ["alpha"], "targets": new}
+    await control._serve_control_frame(frame, _writer(), pool)
+
+    assert os.environ[hashed] == new[hashed]
+    assert os.environ[hashed.upper()] != ""
 
 
 @pytest.mark.asyncio
@@ -173,7 +196,7 @@ async def test_a_frame_that_would_do_more_than_swap_is_refused(
     reply = _reply(writer)
     assert reply["type"] == "replace-targets-rejected"
     assert why in reply["reason"]
-    assert _targets_now() == routed
+    assert _folded(_targets_now()) == _folded(routed)
     assert alpha.shutdown.await_count == 0
 
 
@@ -188,7 +211,7 @@ async def test_only_the_owning_gateway_may_swap_a_target(routed, approved, owner
     await control._serve_control_frame(frame, writer, pool)
 
     assert _reply(writer) == {"type": "replace-targets-rejected", "reason": owner["refusal"]}
-    assert _targets_now() == routed
+    assert _folded(_targets_now()) == _folded(routed)
     assert alpha.shutdown.await_count == 0
 
 
@@ -260,7 +283,7 @@ async def test_a_server_with_a_private_backend_is_left_to_the_restart(routed, ap
     reply = _reply(writer)
     assert reply["type"] == "replace-targets-rejected"
     assert "connection-private" in reply["reason"]
-    assert _targets_now() == routed
+    assert _folded(_targets_now()) == _folded(routed)
     assert alpha.shutdown.await_count == 0
 
 
@@ -289,6 +312,32 @@ def test_chats_to_reset_keeps_only_the_chats_it_can_place_as_unused():
         "other",
         "used",
     ]
+
+
+def test_a_confined_chat_is_reset_since_its_stubs_never_register():
+    """A chat confined beyond ``standard`` runs each server itself (``PER_CHAT_ENV``),
+    so the mount ledger never names it and it would keep the old launch."""
+    from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
+
+    mark = {PER_CHAT_ENV: "1"}
+
+    class _Sessions:
+        def session_keys(self):
+            return frozenset({"confined", "confined-runtime", "shared", "shared-runtime"})
+
+        def get_provider(self, key):
+            if key.endswith("-runtime"):
+                # After a cold start the client is a session handle on a shared
+                # runtime, which holds the mark.
+                runtime = SimpleNamespace(_extra_env=mark if key.startswith("confined") else {})
+                client = SimpleNamespace(session_identity_token=f"tok-{key}", _runtime=runtime)
+            else:
+                env = mark if key == "confined" else {}
+                client = SimpleNamespace(session_identity_token=f"tok-{key}", _extra_env=env)
+            return SimpleNamespace(client=client)
+
+    reply = {"mounted": [], "unplaced": [], "complete": True}
+    assert chats_to_reset(_Sessions(), reply) == ["confined", "confined-runtime"]
 
 
 def test_a_swap_applies_only_when_nothing_else_moved():

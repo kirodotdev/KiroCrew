@@ -943,8 +943,12 @@ async def _apply_replace_targets(
     stale = [k for k in os.environ if launch_approval.target_env_stem(k) in stems]
     for key, spec in targets.items():
         os.environ[key] = spec
+    # Windows env names are case-insensitive and read back upper-cased, while the
+    # args hash in a key is lower-case hex: compare them folded, or the new entry
+    # would be emptied under its other spelling.
+    fresh = {key.upper() for key in targets}
     for key in stale:
-        if key not in targets:
+        if key.upper() not in fresh:
             os.environ[key] = ""
     evicted = draining = 0
     for server in servers:

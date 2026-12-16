@@ -15,6 +15,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Collection, Mapping
 
 from kiro_crew.mcp_gateway.launch_approval import target_env_stem, target_stem
+from kiro_crew.mcp_gateway.session_confinement import is_per_chat_env
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.manager import GatewayManager
@@ -83,7 +84,8 @@ def chats_to_reset(sessions: Any, reply: Mapping[str, Any]) -> list[str]:
     is refused for good). The daemon's reply names the sessions whose stubs
     registered for the swapped servers, by the digest of their stub session
     token. Every other chat keeps its MCP servers. A chat this cannot place is
-    reset, as before the swap existed: one whose provider carries no token, one
+    reset, as before the swap existed: a confined chat whose stubs run per chat
+    (``session_confinement.PER_CHAT_ENV``), one whose provider carries no token, one
     the daemon's ledger lost (``unplaced``), and every chat when the ledger may
     have forgotten one (``complete`` false).
     """
@@ -96,8 +98,19 @@ def chats_to_reset(sessions: Any, reply: Mapping[str, Any]) -> list[str]:
             continue
         inner = getattr(provider, "client", None) or getattr(provider, "_client", None) or provider
         token = getattr(inner, "session_identity_token", "")
+        # A confined chat's stubs run the server themselves and never register,
+        # so the ledger cannot name it. The mark is on the client before a cold
+        # start and on the shared runtime after it (``AcpSessionProvider._runtime``).
+        holders = (
+            inner,
+            provider,
+            getattr(inner, "_runtime", None),
+            getattr(provider, "_runtime", None),
+        )
+        per_chat = any(is_per_chat_env(getattr(h, "_extra_env", None)) for h in holders)
         if (
             not complete
+            or per_chat
             or not isinstance(token, str)
             or not token
             or hashlib.sha256(token.encode("utf-8", "replace")).hexdigest() in mounted
