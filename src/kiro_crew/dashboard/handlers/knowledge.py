@@ -222,6 +222,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew._sqlite_compat import fts5_segment_for_index  # noqa: F401
     from kiro_crew._sqlite_compat import sqlite3  # noqa: F401
     from kiro_crew.artifacts import get_default_store  # noqa: F401
+    from kiro_crew.cli_chat_run_session import CLI_SESSION_KEY  # noqa: F401
     from kiro_crew.config import live  # noqa: F401
     from kiro_crew.config.fields import _coerce_bool  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401

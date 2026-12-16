@@ -74,6 +74,14 @@ async def test_persistent_session_stores_the_document(add_doc):
 
 
 @pytest.mark.asyncio
+async def test_a_plain_terminal_chat_stores_the_document(add_doc):
+    """``kirocrew chat`` presents the fixed key ``cli_chat``: no slot, no transcript."""
+    status, body = await _post(_make_app({}), "cli_chat")
+    assert (status, body["status"]) == (200, "added")
+    add_doc.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "key,code",
     [(None, "missing_session_key"), ("dashboard:never-opened", "unknown_session")],

@@ -354,7 +354,10 @@ agent's: the `knowledge_add_document` MCP tool, gated off by default on
 gate, in its order, before it reads the setting: `_recognize_session` (400
 `missing_session_key` / `unknown_session`, since the restricted check answers False for
 a key it never saw), then `_is_restricted_session` (403 `restricted_session`, SEL deny
-row `restricted_session_block`). A user who wants such a chat's document kept adds it
+row `restricted_session_block`). Recognition is called with `memory_route=True`, so a
+Bot's terminal run (`cli_chat:<run>`) is known through its store binding, and the plain
+terminal chat's fixed key `cli_chat`, which has no slot, transcript or binding and is
+always persistent, is admitted by name. A user who wants such a chat's document kept adds it
 from the Library. Searching the library is unchanged: an incognito chat still uses it.
 
 **No auto-registration of any kind.** There is no workspace drop folder, no

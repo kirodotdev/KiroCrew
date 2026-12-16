@@ -14,6 +14,7 @@ import logging
 
 from aiohttp import web
 
+from kiro_crew.cli_chat_run_session import CLI_SESSION_KEY
 from kiro_crew.config.loader import KiroCrewConfig, coerce_config_field, data_home, read_config_text
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.crew_api_app_turn import knowledge_document_refusal
@@ -198,6 +199,18 @@ async def _private_session_refusal(request: web.Request) -> web.Response | None:
     state = request.app["state"]
     sk = _read_session_key(request)
     operation = "knowledge.agent_document.add"
+    if sk == CLI_SESSION_KEY:
+        # shortcut: a plain terminal chat has no slot, transcript or binding to be
+        # recognized by, and it is always persistent. If it ever gains a private
+        # mode, it needs a record this check can read.
+        sel().log_api_access(
+            caller=sk,
+            operation=operation,
+            outcome="allowed",
+            source="dashboard",
+            resources="cli_chat",
+        )
+        return None
     # ``memory_route=True``: a Bot's terminal run (``cli_chat:<run>``) is a persistent
     # session known only through its store binding, and it may file a document.
     refusal = await _recognize_session(
