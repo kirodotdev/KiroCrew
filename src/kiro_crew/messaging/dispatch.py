@@ -1915,6 +1915,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         routing_for,
     )
     from kiro_crew.agent_sdk.drivers.acp_vocab import (  # noqa: F401
+        continue_timed_out_calls,
         is_runtime_death,
     )
     from kiro_crew.embeddings_shared import (  # noqa: F401

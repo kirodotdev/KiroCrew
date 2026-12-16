@@ -776,7 +776,7 @@ class TurnDriver:
         # Bound here, not at module scope: ``kiro_crew.acp`` imports this package
         # while it initialises (``acp.prompt_blocks`` reads ``messaging.raster``).
         from kiro_crew.agent_sdk.capabilities import capabilities_of
-        from kiro_crew.messaging.dispatch_recovery import continue_timed_out_calls, resent
+        from kiro_crew.messaging.dispatch import continue_timed_out_calls, resent
 
         accumulated = ""
         self.empty_turn_notice = ""
