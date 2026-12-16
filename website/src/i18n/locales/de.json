@@ -12592,6 +12592,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}} hat die Berechtigungen abgelehnt, die diese Anmeldung angefordert hat.",
       "mint_failure_callback_unauthorized_client": "{{provider}} lässt diese App nicht zur Anmeldung zu.",
       "mint_failure_callback_refused": "{{provider}} hat die Anmeldung nicht abgeschlossen. Versuche erneut, eine Verbindung herzustellen.",
+      "mint_failure_callback_port_busy": "Die Anmeldung konnte den lokalen Port {{port}} nicht öffnen. Ein anderes Programm verwendet ihn, oder Windows hat ihn reserviert. Schließe dieses Programm oder prüfe unter Windows die reservierten Bereiche mit netsh interface ipv4 show excludedportrange protocol=tcp (und ipv6). Stelle die Verbindung dann erneut her.",
       "sign_in_redirect_exact": "Weiterleitungsadresse dieser Anmeldung",
       "sign_in_redirect_any_port": "Diese Anmeldung kehrt über einen jedes Mal neu gewählten Port zu diesem Computer zurück. Erlaube deshalb diese Weiterleitungsadressen auf jedem Port.",
       "needs_attention": "Aktion erforderlich",

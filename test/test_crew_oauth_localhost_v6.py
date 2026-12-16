@@ -95,6 +95,33 @@ def test_a_held_v6_loopback_refuses_and_frees_the_v4_port():
         holder.close()
 
 
+def test_a_refused_v6_bind_names_the_port(monkeypatch):
+    real_bind = socket.socket.bind
+    tried: list[int] = []
+
+    def _bind(self, address):
+        if address[0] == "::1":
+            tried.append(address[1])
+            raise OSError(errno.EADDRINUSE, "address in use")
+        return real_bind(self, address)
+
+    # At the socket, so this runs on a host with no IPv6 loopback as well.
+    monkeypatch.setattr(socket.socket, "bind", _bind)
+
+    async def _run():
+        sign_in = crew_oauth.SignIn("slack")
+        try:
+            await sign_in._bind(0, "/callback", localhost=True)
+        finally:
+            await sign_in.shutdown()
+
+    with pytest.raises(CrewOAuthError) as err:
+        asyncio.run(_run())
+    assert err.value.code == "callback_port_busy"
+    assert len(tried) == 1
+    assert getattr(err.value, "port", None) == tried[0]
+
+
 @pytest.mark.parametrize("code", [errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT])
 def test_no_v6_loopback_keeps_the_v4_listener(monkeypatch, code):
     real_bind = socket.socket.bind

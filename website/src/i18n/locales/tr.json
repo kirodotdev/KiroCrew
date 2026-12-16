@@ -13371,6 +13371,7 @@
       "managed_in_mcp_servers": "MCP Sunucuları bölümünde yönetiliyor",
       "mint_failure_callback_access_denied": "{{provider}} oturum açmayı reddetti. Ya {{provider}} onay sayfasında reddedildi ya da kuruluşunuzun yöneticisi bu bağlantıya izin vermiyor.",
       "mint_failure_callback_invalid_scope": "{{provider}}, bu oturum açmanın istediği izinleri reddetti.",
+      "mint_failure_callback_port_busy": "Oturum açma, {{port}} numaralı yerel bağlantı noktasını açamadı. Bu bağlantı noktasını başka bir program kullanıyor ya da Windows ayırmış. O programı kapatın veya Windows'ta ayrılmış aralıkları netsh interface ipv4 show excludedportrange protocol=tcp (ve ipv6) komutuyla denetleyin. Ardından yeniden bağlanın.",
       "mint_failure_callback_refused": "{{provider}} oturum açmayı tamamlamadı. Yeniden bağlanmayı deneyin.",
       "mint_failure_callback_unauthorized_client": "{{provider}}, bu uygulamanın oturum açmasına izin vermiyor.",
       "mint_failure_grant_unproven": "Kayıtlı oturum açma bilgisi doğrulanamadı. Yeniden bağlanmayı deneyin.",

@@ -12908,6 +12908,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}} ha rifiutato le autorizzazioni richieste da questo accesso.",
       "mint_failure_callback_unauthorized_client": "{{provider}} non consente a questa app di accedere.",
       "mint_failure_callback_refused": "{{provider}} non ha completato l’accesso. Prova a connetterti di nuovo.",
+      "mint_failure_callback_port_busy": "L’accesso non è riuscito ad aprire la porta locale {{port}}. Un altro programma la sta usando oppure Windows l’ha riservata. Chiudi quel programma oppure, su Windows, controlla gli intervalli riservati con netsh interface ipv4 show excludedportrange protocol=tcp (e ipv6). Poi connetti di nuovo.",
       "sign_in_redirect_exact": "Indirizzo di reindirizzamento di questo accesso",
       "sign_in_redirect_any_port": "Questo accesso torna su questo computer tramite una porta scelta ogni volta, quindi consenti questi indirizzi di reindirizzamento su qualsiasi porta.",
       "needs_attention": "Richiede attenzione",

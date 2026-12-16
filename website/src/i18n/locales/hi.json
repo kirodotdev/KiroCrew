@@ -12592,6 +12592,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}} ने वे अनुमतियाँ अस्वीकार कर दीं जो इस साइन-इन ने माँगी थीं।",
       "mint_failure_callback_unauthorized_client": "{{provider}} इस ऐप को साइन इन करने की अनुमति नहीं देता।",
       "mint_failure_callback_refused": "{{provider}} ने साइन-इन पूरा नहीं किया। फिर से कनेक्ट करने की कोशिश करो।",
+      "mint_failure_callback_port_busy": "साइन-इन लोकल पोर्ट {{port}} नहीं खोल सका। कोई दूसरा प्रोग्राम इसका इस्तेमाल कर रहा है, या Windows ने इसे आरक्षित कर लिया है। वह प्रोग्राम बंद करो, या Windows पर netsh interface ipv4 show excludedportrange protocol=tcp (और ipv6) चलाकर आरक्षित रेंज देखो। फिर से कनेक्ट करो।",
       "sign_in_redirect_exact": "इस साइन-इन का रीडायरेक्ट पता",
       "sign_in_redirect_any_port": "यह साइन-इन हर बार चुने गए पोर्ट से इस कंप्यूटर पर लौटता है, इसलिए इन रीडायरेक्ट पतों को किसी भी पोर्ट पर अनुमति दो।",
       "needs_attention": "ध्यान देने की ज़रूरत",

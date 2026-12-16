@@ -12592,6 +12592,7 @@
       "mint_failure_callback_invalid_scope": "এই সাইন-ইন যে অনুমতিগুলো চেয়েছিল, {{provider}} সেগুলো প্রত্যাখ্যান করেছে।",
       "mint_failure_callback_unauthorized_client": "{{provider}} এই অ্যাপকে সাইন ইন করতে দেয় না।",
       "mint_failure_callback_refused": "{{provider}} সাইন-ইন সম্পূর্ণ করেনি। আবার সংযোগ করার চেষ্টা করো।",
+      "mint_failure_callback_port_busy": "সাইন-ইন স্থানীয় পোর্ট {{port}} খুলতে পারেনি। অন্য কোনো প্রোগ্রাম এটি ব্যবহার করছে, অথবা Windows এটি সংরক্ষিত রেখেছে। সেই প্রোগ্রামটি বন্ধ করো, অথবা Windows-এ netsh interface ipv4 show excludedportrange protocol=tcp (এবং ipv6) চালিয়ে সংরক্ষিত পরিসর দেখো। তারপর আবার সংযোগ করো।",
       "sign_in_redirect_exact": "এই সাইন-ইনের রিডাইরেক্ট ঠিকানা",
       "sign_in_redirect_any_port": "এই সাইন-ইন প্রতিবার বেছে নেওয়া একটি পোর্টে এই কম্পিউটারে ফিরে আসে, তাই যেকোনো পোর্টে এই রিডাইরেক্ট ঠিকানাগুলোর অনুমতি দাও।",
       "needs_attention": "মনোযোগ প্রয়োজন",

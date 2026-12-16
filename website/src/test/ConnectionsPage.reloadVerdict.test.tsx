@@ -89,6 +89,37 @@ describe('a Connect this tab did not start', () => {
     expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
   })
 
+  it('names the busy callback port after a reload during the mint', async () => {
+    mcpServers.mockResolvedValue([server({ status: 'needs_auth' })])
+    connectionsStatus.mockResolvedValue({
+      schema_version: 1,
+      connections: [{ slug: 'notion', status: 'awaiting_consent', grantPresent: false }],
+    })
+    connectionsMintState.mockResolvedValue({
+      slug: 'notion', state: 'waiting', token: 'tok1', oauth_url: 'https://example.com/approve',
+    })
+    const { queryClient } = mount()
+    await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
+
+    connectionsMintState.mockResolvedValue({
+      slug: 'notion', state: 'failed', reason: 'crew_oauth_callback_port_busy', port: 48101, token: 'tok1',
+    })
+    connectionsStatus.mockResolvedValue({
+      schema_version: 1,
+      connections: [{
+        slug: 'notion', status: 'not_connected', grantPresent: false,
+        mintFailure: 'crew_oauth_callback_port_busy', mintFailurePort: 48101,
+      }],
+    })
+    await act(() => queryClient.invalidateQueries({ queryKey: ['connections-status'] }))
+
+    await waitFor(() => {
+      expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
+        'Action failed: Sign-in could not open local port 48101. Another program is using it, or Windows has reserved it. Close that program, or on Windows check the reserved ranges with netsh interface ipv4 show excludedportrange protocol=tcp (and ipv6). Then connect again.',
+      )
+    })
+  })
+
   it('fences the grant files a failed check left on disk after a reload', async () => {
     // A Reconnect over grant files already on disk: the row reads connected for
     // the whole mint, and only `mintInFlight` says the mint is running.

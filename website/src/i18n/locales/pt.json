@@ -12908,6 +12908,7 @@
       "mint_failure_callback_invalid_scope": "{{provider}} recusou as permissões que este login pediu.",
       "mint_failure_callback_unauthorized_client": "{{provider}} não permite que este app faça login.",
       "mint_failure_callback_refused": "{{provider}} não concluiu o login. Tente conectar novamente.",
+      "mint_failure_callback_port_busy": "O login não conseguiu abrir a porta local {{port}}. Outro programa está usando essa porta ou o Windows a reservou. Feche esse programa ou, no Windows, verifique os intervalos reservados com netsh interface ipv4 show excludedportrange protocol=tcp (e ipv6). Depois conecte novamente.",
       "sign_in_redirect_exact": "Endereço de redirecionamento deste login",
       "sign_in_redirect_any_port": "Este login volta para este computador por uma porta escolhida a cada vez, então permita estes endereços de redirecionamento em qualquer porta.",
       "needs_attention": "Requer atenção",
