@@ -1,8 +1,8 @@
-+346
++367
 Ten built-in deny rows for the Windows tools with the effect of mkfs, dd and a
 system-folder chmod: format on a drive letter, diskpart fed a clean, format,
 delete or convert, Clear-Disk, Format-Volume, cipher /w, vssadmin delete, wmic
-shadowcopy delete, a bcdedit delete, import or recovery/boot-device setting, and
+shadowcopy delete, a bcdedit delete, import, recovery-off or boot-device setting, and
 icacls or takeown on C:\, a Program Files folder itself or the Windows folder.
 The rows are in ``denied_rules_catalog``. The argv tests are in a new module,
 ``argv_rules_windows``, including the reader of what a pipeline feeds diskpart

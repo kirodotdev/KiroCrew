@@ -45,6 +45,21 @@ _VSS = "vss" + "admin"
         # A help command does not cover the next command fed in.
         (f'cmd /c "(echo select disk 1 & echo help & echo clean) | {_DP}"', "win-diskpart"),
         (f'"help", "{_FMT} fs=ntfs quick" | {_DP}', "win-diskpart"),
+        # A group keeps every separator it runs.
+        (f"(echo select disk 1 && echo clean) | {_DP}", "win-diskpart"),
+        (f"(echo select disk 1; echo clean) | {_DP}.exe", "win-diskpart"),
+        (f"(echo clean && echo exit) | {_DP}", "win-diskpart"),
+        # A quoted label is data, not the dry-run switch.
+        (
+            "Format-Volume -DriveLetter D -FileSystem NTFS "
+            "-NewFileSystemLabel 'Backup -WhatIf' -Force -Confirm:$false",
+            "win-format-volume",
+        ),
+        # ``..`` is resolved before the Temp exemption and the drive is kept.
+        ("icacls C:\\Windows\\Temp\\..\\System32 /grant Everyone:F /T", "win-icacls-system"),
+        ("takeown /f C:\\Windows\\Temp\\..\\System32 /r", "win-takeown-system"),
+        ("icacls %SystemRoot%\\Temp\\..\\System32 /grant Everyone:F", "win-icacls-system"),
+        ("icacls C:\\..\\Windows /grant Everyone:F", "win-icacls-system"),
         # Only a ``help`` verb asks for help; a label named help is an argument.
         (
             f'cmd /c "(echo select volume 1 & echo {_FMT} fs=ntfs label=help quick) | {_DP}"',
@@ -65,7 +80,7 @@ _VSS = "vss" + "admin"
         ("icacls %SystemDrive%\\ /grant x:F", "win-icacls-system"),
         # A dash switch is the same switch to these tools.
         ("bcdedit -set {default} recoveryenabled No", "win-bcdedit-change"),
-        ("bcdedit -deletevalue {current} safeboot", "win-bcdedit-change"),
+        ("bcdedit -delete {current}", "win-bcdedit-change"),
         # A quoted path inside a ``cmd /c`` line stays one argument.
         ('cmd /c icacls "C:\\Program Files" /grant Everyone:F', "win-icacls-system"),
     ],
@@ -116,6 +131,12 @@ def test_destructive_windows_call_is_refused(cmd: str, rule: str) -> None:
         f"echo help clean | {_DP}",
         f'cmd /c "echo help {_FMT} | {_DP}"',
         f"type C:\\ops\\{_FMT}\\list-volumes.txt | {_DP}",
+        f'type "C:\\ops\\{_FMT}\\list-volumes.txt" | {_DP}',
+        # Turning recovery back on and undoing a setting.
+        "bcdedit /set {default} recoveryenabled Yes",
+        "bcdedit /set {default} bootstatuspolicy displayallfailures",
+        "bcdedit /deletevalue useplatformclock",
+        "bcdedit /deletevalue {current} safeboot",
         # Ordinary boot setup, growing shadow storage and dry runs.
         "bcdedit /set hypervisorlaunchtype auto",
         "bcdedit /set {current} testsigning on",

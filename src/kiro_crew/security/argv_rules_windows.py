@@ -13,6 +13,7 @@ character is a ``/``, as it is to the Windows tools.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Callable
 
@@ -50,14 +51,20 @@ _ICACLS_CHANGES = (
     *("/setintegritylevel", "/inheritance", "/restore", "/substitute"),
 )
 
-#: ``bcdedit`` switches that remove or replace boot entries or the whole store.
-_BCDEDIT_REMOVES = frozenset({"/delete", "/deletevalue", "/import"})
+#: ``bcdedit`` switches that remove boot entries or replace the whole store.
+#: ``/deletevalue`` is left out: it is how a setting is undone (``safeboot``).
+_BCDEDIT_REMOVES = frozenset({"/delete", "/import"})
 
-#: The ``bcdedit /set`` settings that turn off recovery or point Windows at another
-#: boot device. Others (``hypervisorlaunchtype``, ``testsigning``) are ordinary setup.
-_BCDEDIT_BREAKING_SETTINGS = frozenset(
-    {"recoveryenabled", "bootstatuspolicy", "device", "osdevice", "path", "systemroot"}
-)
+#: The ``bcdedit /set`` settings that point Windows at another boot device or loader.
+_BCDEDIT_BOOT_TARGETS = frozenset({"device", "osdevice", "path", "systemroot"})
+
+#: ``bcdedit /set`` setting -> the values that turn recovery or boot-failure handling off.
+_BCDEDIT_RECOVERY_OFF = {
+    "recoveryenabled": frozenset({"no", "off", "false", "0"}),
+    "bootstatuspolicy": frozenset(
+        {"ignoreallfailures", "ignoreshutdownfailures", "ignorebootfailures"}
+    ),
+}
 
 
 def with_path_backslashes_as_slashes(text: str) -> str:
@@ -89,6 +96,11 @@ def is_system_path(word: str) -> bool:
         if path.startswith(variable):
             path = folder + path[len(variable) :]
             break
+    # ``C:\\Windows\\Temp\\..\\System32`` is System32: resolve ``.`` and ``..`` first.
+    # The drive is kept apart, so ``C:\\..\\Windows`` cannot climb above it.
+    drive, rest = (path[:2], path[2:]) if re.match(r"[a-z]:", path) else ("", path)
+    if rest.startswith("/") or (drive and rest):
+        path = drive + posixpath.normpath("/" + rest.lstrip("/")).rstrip("/")
     if path in _SYSTEM_FOLDERS:
         return True
     return path.startswith("c:/windows/") and not (path + "/").startswith("c:/windows/temp/")
@@ -109,7 +121,7 @@ def diskpart_line_destroys(text: str) -> bool:
                 # Only what feeds diskpart's standard input, before it in the pipeline,
                 # one diskpart command at a time: ``echo help clean`` asks for help, while
                 # ``(echo help & echo clean)`` prints help and then runs ``clean``.
-                for fed_line in re.split(r"[&,\n]", " ".join(stages[:at])):
+                for fed_line in re.split(r"[&,;\n]", " ".join(stages[:at])):
                     words = _fed_words(fed_line)
                     if words[:1] != ["help"] and not _DISKPART_DESTRUCTIVE.isdisjoint(words):
                         return True
@@ -124,8 +136,11 @@ def _fed_words(line: str) -> "list[str]":
     echoed = re.search(r"\becho\b(.*)", line)
     if echoed:
         text = echoed.group(1)
-    else:
+    elif line.lstrip(" \t(").startswith(("'", '"')):
+        # A PowerShell string written to the pipeline, not a quoted argument of a program.
         text = " ".join(a or b for a, b in re.findall(r"\"([^\"]*)\"|'([^']*)'", line))
+    else:
+        text = ""
     return re.findall(r"[a-z][a-z-]*", text)
 
 
@@ -135,16 +150,16 @@ def _line_words(text: str) -> "set[str]":
 
 
 def _split_command_chain(text: str) -> "list[str]":
-    """*text* cut at ``&&``, ``||``, ``;``, a newline and a ``&`` outside parentheses.
+    """*text* cut at ``&&``, ``||``, ``;``, ``&`` and a newline outside parentheses.
 
-    ``(echo a & echo clean) | diskpart`` keeps the ``&`` its group runs.
+    ``(echo a && echo clean) | diskpart`` keeps the separators its group runs.
     """
     pieces, depth, start, i = [], 0, 0, 0
     while i < len(text):
         ch = text[i]
         depth += (ch == "(") - (ch == ")")
         two = text[i : i + 2]
-        if two in ("&&", "||") or ch in ";\n" or (ch == "&" and depth <= 0):
+        if depth <= 0 and (two in ("&&", "||") or ch in ";\n&"):
             pieces.append(text[start:i])
             i += 2 if two in ("&&", "||") else 1
             start = i
@@ -192,7 +207,12 @@ def _changes_boot_store(_program: str, args: "list[str]") -> bool:
     words = _switch_words(args)
     if not _BCDEDIT_REMOVES.isdisjoint(words):
         return True
-    return "/set" in words and not _BCDEDIT_BREAKING_SETTINGS.isdisjoint(words)
+    if "/set" not in words:
+        return False
+    for setting, value in zip(words, [*words[1:], ""]):
+        if setting in _BCDEDIT_BOOT_TARGETS or value in _BCDEDIT_RECOVERY_OFF.get(setting, ()):
+            return True
+    return False
 
 
 def _icacls_changes_system(_program: str, args: "list[str]") -> bool:
@@ -219,7 +239,8 @@ _DRY_RUN = frozenset({"/?", "/whatif", "/whatif:$true"})
 def _unless_help(test: _ArgvTest) -> _ArgvTest:
     """*test*, except that a call asking for help (``/?``, ``-?``) or a PowerShell dry
     run (``-WhatIf``) only prints what it would do."""
-    return lambda program, args: _DRY_RUN.isdisjoint(_switch_words(args)) and test(program, args)
+    # Whole arguments only: a quoted label ``'Backup -WhatIf'`` is data, not the switch.
+    return lambda program, args: _DRY_RUN.isdisjoint(map(_norm, args)) and test(program, args)
 
 
 #: rule id -> (the program it is about, the test on that program's arguments).

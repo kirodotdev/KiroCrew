@@ -1415,8 +1415,8 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
         pattern="bcdedit /set <boot setting>",
         category="local-destructive",
         description=(
-            "Blocks bcdedit /delete, /deletevalue and /import, and /set of recovery, boot "
-            "status or boot device settings, which can stop Windows from starting."
+            "Blocks bcdedit /delete and /import, a /set that turns recovery or boot-failure "
+            "handling off, or a /set of the boot device, which can stop Windows starting."
         ),
     ),
     DeniedCommandRule(

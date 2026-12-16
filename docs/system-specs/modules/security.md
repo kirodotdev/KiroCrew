@@ -6942,11 +6942,13 @@ command on its own and read only from what `echo` or a quoted string writes, so
 and `echo list disk | diskpart` run), any `Clear-Disk` or
 `Format-Volume` call except a help or `-WhatIf` call, `cipher /w`, `vssadmin delete`
 (`resize` is not refused: the size alone cannot tell a shrink from a grow),
-`wmic shadowcopy … delete`, `bcdedit /delete`, `/deletevalue`, `/import` or a `/set` of
-`recoveryenabled`, `bootstatuspolicy`, `device`, `osdevice`, `path` or `systemroot`
-(`hypervisorlaunchtype`, `testsigning` and `/enum` run), and `icacls` (a change switch) or `takeown /f` on `C:\`, a
+`wmic shadowcopy … delete`, `bcdedit /delete`, `/import`, `/set recoveryenabled no`, a
+`/set bootstatuspolicy ignore…` or a `/set` of `device`, `osdevice`, `path` or
+`systemroot` (`/deletevalue`, turning recovery back on, `hypervisorlaunchtype`,
+`testsigning` and `/enum` run), and `icacls` (a change switch) or `takeown /f` on `C:\`, a
 Program Files folder itself, or the Windows folder and what is under it other than
-`Windows\Temp`, by drive letter or `%SystemRoot%`-style variable. An app's own folder
+`Windows\Temp`, by drive letter or `%SystemRoot%`-style variable, with `.` and `..` resolved below the
+drive first. An app's own folder
 under Program Files and another drive's root are not system folders here, and a call
 asking for help (`/?`, `-?`) or a `-WhatIf` dry run is never refused by these rows. A switch written with `-` (`bcdedit -set`) is the same switch, and a folder
 name must end at a separator, so `C:\WindowsTools` is not the Windows folder. These rows
