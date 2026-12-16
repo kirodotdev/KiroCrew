@@ -2319,7 +2319,12 @@ thread), and rides the hold as `BackendGuardHold.other`; an admission that reads
 inline does not probe, so its hold names no harness. The gateway records each set said, with
 where it was said, in a `guard-lines.json` file of the data home's sub-agents folder
 (bounded, marked only after the line was written, under one lock per event loop): a
-row in a chat ends it, a note on a result ends only more notes. On
+row in a chat ends it, a note on a result ends only more notes. A note on a sub-agent
+run's result is recorded only once the terminal report hands that run's outcome to
+its parent directly (`note_reached`); until then the gateway keeps the set in memory,
+so no other run of it gets one. A report that is queued, given up on or ends any
+other way forgets it (`note_unreached`), and so does a restart, so the next run says
+it again. A wave member held for its digest keeps it in memory and is not recorded. On
 any other backend the planned placement (the parent's process on the shared arm,
 else `subagent_start_backend`) adds a `BackendGuardHold` to the held reasons: its
 sentence goes ahead of rung 5's `spawn_run(...)` prompt. The dashboard decides such a
@@ -2336,7 +2341,11 @@ holds one, and an app embed's batch approve is not offered over a group that hol
 one). The dashboard
 record is `person_only`. On Telegram and on the Slack owner card such a prompt offers
 approve or reject only, and a Trust press on it approves that one start and makes no
-standing grant; every other held prompt keeps its Trust control. With nobody to ask,
+standing grant; every other held prompt keeps its Trust control. A dashboard chat's trust
+does not approve such a prompt either: the gateway's spawn approval
+(`turn_approvals._interactive_approval`) logs `subagent.backend_guards_held` for a
+trusted chat when only a guard hold holds the prompt, and `subagent.bot_limit_held`
+when a Bot's limit does. With nobody to ask,
 or a host decision made with nobody asked, the spawn is
 refused with the security-log reason `backend_guards_unapplied` (a new chat opened by `session_create` or
 `work_dispatch` is judged by the same reader and has no card: [session-control](session-control.md)).
