@@ -1,5 +1,5 @@
 ---
-title: Shared Slack access - the owner opts in to let named Slack users drive the Crew as the owner
+title: Shared Slack access - the owner opts in to let named Slack users drive the Crew, under a trust level the owner sets
 status: partial
 author: kyleseaman
 created: 2026-11-05
@@ -97,17 +97,10 @@ owner's:
 | Code channels the owner opened, including answering a card in one; in a code channel a shared user opened, Trust this channel, the approval-mode and agent pickers, the helper-agent Turn-on, the channel's slash commands and Archive | A code channel is a persistent session in the owner's repositories, and these controls change what it runs without the owner (amended 2026-11-20, below) |
 | Every other button | Settings, sessions, resume, links and the allowlist |
 
-**Approval mode (owner decision).** A shared user's turn runs under the owner's
-approval mode. `agent.approval_mode` (default `auto`) and an active owner
-`!yolo` cover a shared user's turns, so under either their tool calls run
-without a prompt. The deny rules, sensitive-path checks and governance ceiling
-run first and are not overridable. The owner's session Trust does not cover a
-shared user; their own `!trust` covers only their own turns in that thread. A
-shared user cannot turn `!yolo` on or off or change the mode.
-
 The agent itself runs as the owner: a tool it runs in a shared user's turn is
-governed by the same approvals the owner's turns are, and the shared user answers
-their own turn's prompts. The Crew tools the default agent runs without asking
+governed by the same approvals the owner's turns are, at the `owner` trust level
+(see "Trust level" below for `prompt`, the default, and `chat`), and the shared
+user answers their own turn's prompts. The Crew tools the default agent runs without asking
 would reach the owner's data for them, so the gateway refuses them to a session a
 shared user drives
 ([#30678](https://github.com/kirodotdev/KiroCrew/issues/30678)):
@@ -308,6 +301,88 @@ amendment.
 - *Admit every shared user in every code channel.* Rejected: any shared user could
   drive the owner's own code channels, answer their cards and steer their helper
   agents.
+
+## Trust level (amended 2026-12-12, acceptance requested from a maintainer)
+
+Until this amendment a shared user's turn ran under the owner's approval mode.
+`agent.approval_mode` (default `auto`) and an active owner `!yolo` both covered it,
+so a listed person's tool calls ran without a prompt on a default install. The
+other messaging channels already refuse that for a non-owner's grants (the owner
+check of [#49782](https://github.com/kirodotdev/KiroCrew/pull/49782)); Slack did
+not. The repository owner decided that the approval a shared user gets is the
+owner's choice, per person, and that the default asks.
+
+### Policy
+
+| Key | Meaning |
+|---|---|
+| `slack.shared_access.trust` | The level for every listed user. Default `prompt`. |
+| `slack.shared_access.trust_by_user` | Optional overrides: Slack member id to level. A listed user without an entry gets `trust`. An entry for an id that is not on `user_ids` does nothing and is logged as an error. |
+
+| Level | A shared user's turn |
+|---|---|
+| `owner` | Runs under the owner's approval mode: `agent.approval_mode` and an active owner `!yolo` cover it, as before this amendment. |
+| `prompt` | Every tool call needs approval, whatever the approval mode and whether or not `!yolo` is on. **The shared user answers their own prompt** (the decider is the requester's own, as for any shared-user prompt). The calls the hook gate would auto-approve by name (read-only calls, `auto_approve_tools` globs, the sub-agent spawn rung) ask too. Their own `!trust` still covers their own turns in that thread. Tools the agent spec pre-approves itself (`allowedTools`, which the harness runs without a permission request) are outside the ladder at every level, as they are for the owner. |
+| `chat` | No tools. The turn runs through the shared channel pipeline on the tool-less guest agent (`deny_all_tools`) with `minimal_context`, in a session of its own that the owner and other people never share: the posture the WeChat and WeCom guest has. A backend that cannot run a tool-less turn answers with the refusal note. |
+
+What does not change at any level: the owner's session Trust never covers a shared
+user, and a shared user cannot turn `!yolo` on or off or change the approval mode.
+The deny rules, sensitive-path checks and governance ceiling run first at every
+level. A `chat` turn reads no owner memory, lessons or history into its prompt.
+`chat` has no review-mode support: in a review-mode channel a `chat` user is told
+the channel does not take their messages.
+
+The level is read on every message, so a change applies to the next event.
+
+### Sessions with their own approval settings
+
+A code channel, a Conductor or Bot thread and a thread linked to a dashboard chat
+run a session whose approval comes from that session's own settings (the
+channel's approval mode, the chat's picker and Trust), not from the turn's
+sender. At `owner` and `prompt` this amendment leaves them as they are: shared
+users keep the access the 2026-11-20 amendment and
+`docs/decisions/2026-11-28-a-conductor-thread-admits-every-shared-slack-user.md`
+record, under those sessions' own approval settings. A `chat` user, a level
+the owner opts a person into, never drives a tooled session: `opener_of_request`
+records no opener for them (no code channel or Conductor thread opens), and
+`opener_admitted` refuses them as a code channel's opener (one they opened
+earlier refuses their messages and card answers). Conductor, Bot and
+dashboard-linked threads stay open to them, as the 2026-11-28 decision records:
+their message there is not routed to the thread's chat and gets their own
+tool-less turn instead.
+
+### Trusted bots
+
+Unchanged. A trusted bot (`slack.trusted_bot_ids`) is not a shared user: it keeps
+riding the owner's approval mode, `!yolo` and session Trust. This amendment adds no
+setting for bots; holding a bot to a level is a separate decision.
+
+### Validation
+
+`trust` must be one of `owner`, `prompt`, `chat`. Each `trust_by_user` key must be
+a well-formed Slack member id (`U...` or `W...`) that is on `user_ids`, and each value a level. A value
+that fails reads as `prompt`, the fail-safe level, and the loader logs an error
+that names the key and the allowed values, once per distinct problem, so a typo
+never widens access.
+
+### Breaking change and migration
+
+Breaking: a shared user whose calls ran without a prompt (default `auto`, or an
+owner `!yolo`) is now asked for each tool call by default, and answers it
+themselves. Writer sweep: the only writers of `slack.shared_access` are the owner's
+Settings page and `config.json`; neither sets the new keys, so every existing
+install takes the default. Migration: an owner who wants today's behaviour sets
+`slack.shared_access.trust` to `owner` (all users) or lists a person under
+`trust_by_user` (one user). Nothing is rewritten on disk.
+
+### Where it is built
+
+`slack/shared_access.py` (`trust_level`), `slack/code_channels/shared_refusal.py`
+(`opener_of_request`), `slack/handler_runtime/inbound.py` (`route_linked_thread`),
+`slack/transport_dispatch.py`
+(`handle_message_transport`, the transport path), `slack/shared_chat_turn.py` (the
+`chat` turn) and `slack/handler_runtime/permission_ladder.py` (the native ladder,
+used by review-mode channels). The tests are `test/test_slack_shared_trust.py`.
 
 ## Audit
 

@@ -319,6 +319,7 @@ from kiro_crew.slack.handler_runtime.access import (  # noqa: F401
     set_owner_id,
     set_tracking_channels,
     set_yolo_mode,
+    shared_trust_of,
     slack_cfg,
     track_background_task,
 )
@@ -1140,19 +1141,41 @@ async def handle_message(
     await _hydrate_conv_header(sessions, session_key)
     _hydrate_conv_flags(sessions, session_key)
 
+    _inbound_route = InboundRoute(
+        conversation_id=channel,
+        text=text if spool_text is None else spool_text,
+        user_id=user_id,
+        thread_id=reply_ts,
+        message_id=msg_ts,
+        attachments_dropped=spool_attachments,
+        attachment_names=spool_attachment_names,
+    )
     if not await admit_inbound_callback(
         sessions,
         channel_type="slack",
-        route=InboundRoute(
-            conversation_id=channel,
-            text=text if spool_text is None else spool_text,
-            user_id=user_id,
-            thread_id=reply_ts,
-            message_id=msg_ts,
-            attachments_dropped=spool_attachments,
-            attachment_names=spool_attachment_names,
-        ),
+        route=_inbound_route,
         restricted=_is_slack_restricted(session_key),
+    ):
+        return
+
+    # A shared user at the ``chat`` trust level runs no tools: every entry here (a
+    # queued message, an OPTIONS or modal answer) takes their own tool-less turn
+    # instead, after the channel-governance gate and callback admission above.
+    from kiro_crew.slack.shared_chat_turn import served_as_chat_user
+
+    if await served_as_chat_user(
+        slack,
+        sessions,
+        channel,
+        text,
+        thread_ts,
+        msg_ts,
+        user_id,
+        review=channel_activation == ACTIVATION_REVIEW,
+        context_builder=context_builder,
+        user_display_name=user_display_name,
+        start_priority=start_priority,
+        inbound_route=_inbound_route,
     ):
         return
 

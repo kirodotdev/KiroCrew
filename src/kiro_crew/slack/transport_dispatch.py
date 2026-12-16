@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import redaction_seams, running_bot_turns, runtime_death
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCELLED, is_user_worded_failure
+from kiro_crew.config.sections_slack import SHARED_TRUST_CHAT, SHARED_TRUST_OWNER
 from kiro_crew.context import session_store_for_turn
 from kiro_crew.dashboard.chat_utils import (
     expire_slack_options,
@@ -94,6 +95,7 @@ from kiro_crew.slack.handler import (
     maybe_apply_privacy_modifiers,
     maybe_handle_keyword_command,
     maybe_route_linked_thread,
+    shared_trust_of,
     shared_user_refused_for_session,
     track_background_task,
 )
@@ -104,6 +106,7 @@ from kiro_crew.slack.renderer import SlackApprovalDecider as _APPROVAL_REGISTRY
 from kiro_crew.slack.renderer import SlackRenderer, _display_safe
 from kiro_crew.slack.script_hooks import runs_script_hooks
 from kiro_crew.slack.shared_access import SHARED_OWNER_ONLY_TEXT, shared_command_refused
+from kiro_crew.slack.shared_chat_turn import run_shared_chat_turn
 from kiro_crew.slack.thread_parent import (
     ThreadParent,
     fetch_thread_parent,
@@ -558,6 +561,35 @@ async def handle_message_transport(
         team_id=team_id,
     ):
         return
+
+    # ── A shared user's trust level (slack.shared_access.trust, trust_by_user) ──
+    # ``chat`` runs no tools, in a session of the user's own, and none of the
+    # owner's machinery below. ``prompt`` (the default) asks for every tool call and
+    # the shared user answers it, whatever the approval mode or an owner !yolo
+    # says, so the turn is made interactive here and the gate's auto-approve by name
+    # is dropped in ``_tool_gate``. ``owner`` leaves the turn exactly as it was.
+    _shared_trust = shared_trust_of(user_id)
+    if _shared_trust == SHARED_TRUST_CHAT:
+        await run_shared_chat_turn(
+            slack,
+            sessions,
+            channel,
+            text,
+            thread_ts,
+            msg_ts,
+            user_id,
+            context_builder=context_builder,
+            reactions_enabled=reactions_enabled,
+            show_thinking=show_thinking,
+            user_display_name=user_display_name,
+            start_priority=start_priority,
+            inbound_route=inbound_route,
+            flat_dm=_flat_key is not None,
+        )
+        return
+    _shared_asks_every_call = _shared_trust not in (None, SHARED_TRUST_OWNER)
+    if _shared_asks_every_call:
+        approval_mode = APPROVAL_INTERACTIVE
 
     # ── Hook: auto-reply before touching the LLM (mirrors native) ──
     # A HOOK_REPLY from the context builder's hooks short-circuits the turn: post
@@ -1188,7 +1220,7 @@ async def handle_message_transport(
             _tool_gate.last_deny_rule = rule  # type: ignore[attr-defined]
             if denied:
                 return "deny"
-            if result.action == TOOL_AUTO_APPROVE:
+            if result.action == TOOL_AUTO_APPROVE and not _shared_asks_every_call:
                 return "auto_approve"
             return ""
 
@@ -1210,13 +1242,19 @@ async def handle_message_transport(
             approval_mode=approval_mode,
             decider=decider,
             # Slack's own YOLO (a dashboard-only CLI grant does not reach Slack).
-            soft_confirm_yolo=is_yolo_mode,
+            # A call a person must approve is held even under the owner's !yolo for
+            # a shared user who asks on every call.
+            soft_confirm_yolo=(lambda: False) if _shared_asks_every_call else is_yolo_mode,
             # Preserve native handle_message's auto_approve_subagent_spawn hook:
             # auto-approve spawn_run when the context builder's hook is enabled,
             # regardless of the interactive ladder. The predicate takes the
             # permission EVENT so identity comes from event.tool_name/is_shell,
             # never the model-authored title.
-            auto_approve_tool=lambda event: _should_auto_approve_spawn(context_builder, event),
+            auto_approve_tool=(
+                None
+                if _shared_asks_every_call
+                else lambda event: _should_auto_approve_spawn(context_builder, event)
+            ),
             # Per-session Trust (set via the Trust button) auto-approves all
             # subsequent tools for THIS session, mirroring native. Checked per
             # permission request so a mid-turn Trust click takes effect for the

@@ -29,7 +29,11 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from kiro_crew.config.sections_slack import is_slack_user_id
+from kiro_crew.config.sections_slack import (
+    DEFAULT_SHARED_TRUST,
+    is_slack_user_id,
+    shared_trust_level,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +61,10 @@ REASON_EMAIL_UNAVAILABLE = "email_lookup_unavailable"
 
 #: An email address as the add route takes it: one ``@``, no spaces, a dotted domain.
 _EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s.]+(\.[^@\s.]+)+")
+
+
+#: What a shared user at the ``chat`` trust level is told where a tool-less turn is not served.
+SHARED_CHAT_UNSERVED_TEXT = "This channel cannot answer a chat-only account. Ask the bot's owner."
 
 
 def is_email(value: str) -> bool:
@@ -128,6 +136,22 @@ def listed_ids(cfg: Any) -> list[str]:
     """The listed ids while the switch is on, none while it is off (not yet confirmed)."""
     enabled, ids = _settings(cfg)
     return ids if enabled else []
+
+
+def trust_level(cfg: Any, user_id: str) -> str:
+    """The trust level of a listed shared user: their ``trust_by_user`` entry, else ``trust``.
+
+    ``owner`` runs under the owner's approval mode, ``prompt`` asks for every tool
+    call, ``chat`` runs no tools. A missing or unreadable setting reads as the
+    fail-safe ``prompt``. Read live, so a change applies to the next message.
+    """
+    shared = getattr(getattr(cfg, "slack", None), "shared_access", None)
+    by_user = getattr(shared, "trust_by_user", None)
+    if isinstance(by_user, dict):
+        level = shared_trust_level(by_user.get(user_id))
+        if level:
+            return level
+    return shared_trust_level(getattr(shared, "trust", None)) or DEFAULT_SHARED_TRUST
 
 
 def is_shared_user(cfg: Any, user_id: str, *, owner: bool) -> bool:

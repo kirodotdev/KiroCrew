@@ -297,6 +297,7 @@ def _thread_follow_admits(
     """
     # Imported here: a module-level name of this owner is served through the events facade.
     from kiro_crew.slack import channel_handler, thread_opener
+    from kiro_crew.slack.shared_chat_turn import chat_session_key
 
     in_active_thread = (
         thread_follow
@@ -308,6 +309,8 @@ def _thread_follow_admits(
             or (orch.conv_log and orch.conv_log.has_log(thread_ts))
             or channel_handler.answered(channel, thread_ts)
             or thread_opener.opened(channel, thread_ts)
+            # A chat-level shared user's own tool-less session in this thread.
+            or orch.sessions.has_session(chat_session_key(sender_id, channel, thread_ts))
         )
     )
     if not in_active_thread:

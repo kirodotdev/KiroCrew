@@ -289,6 +289,20 @@ def is_shared_listed(user_id: str) -> bool:
     return shared_access.listed(slack_cfg(), user_id) or shared_access.was_shared(user_id)
 
 
+def shared_trust_of(user_id: str) -> str | None:
+    """The trust level of *user_id* when they are a shared user, ``None`` for anyone else.
+
+    ``owner``, ``prompt`` or ``chat`` (``slack.shared_access.trust`` and
+    ``trust_by_user``). The owner and a sender who is not shared have no level, so a
+    caller that branches on it leaves their turns exactly as they were.
+    """
+    if not is_shared_listed(user_id):
+        return None
+    from kiro_crew.slack import shared_access
+
+    return shared_access.trust_level(slack_cfg(), user_id)
+
+
 def set_tracking_channels(channel_ids: set[str]) -> None:
     """Set the tracked channel IDs (called by gateway/interactions)."""
     global _tracking_channels
