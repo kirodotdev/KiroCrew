@@ -283,3 +283,70 @@ async def test_a_cancel_during_the_close_is_raised_after_destroy_and_accounting(
     destroy.assert_awaited_once()
     record.assert_called_once()
     persist.assert_awaited_once()
+
+
+class _EffortHandle:
+    """A session that records each effort write, as a KAS session answers it."""
+
+    _model = "m"
+
+    def __init__(self) -> None:
+        self.writes: list[tuple[str, str]] = []
+        self.config_options: list[dict[str, Any]] = [{"id": "effortLevel", "currentValue": ""}]
+
+    def supports_config_option(self, config_id: str) -> bool:
+        return config_id == "effortLevel"
+
+    def get_valid_effort_levels(self) -> list[str]:
+        return ["low", "medium", "high"]
+
+    async def set_config_option(self, config_id: str, value: str) -> None:
+        self.writes.append((config_id, value))
+
+
+def _manager(background: str) -> SimpleNamespace:
+    """A session manager whose config gives the chat ``high`` and the background role *background*."""
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig()
+    cfg.agent.reasoning_effort = "high"
+    cfg.agent.role_efforts = {"background": background} if background else {}
+    return SimpleNamespace(_cfg=cfg)
+
+
+def _broken_manager() -> SimpleNamespace:
+    cfg = SimpleNamespace(resolve_session_effort=MagicMock(side_effect=OSError("unreadable")))
+    return SimpleNamespace(_cfg=cfg)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sessions", "writes"),
+    [
+        (lambda: _manager("low"), [("effortLevel", "low")]),
+        (lambda: _manager(""), []),
+        (_broken_manager, []),
+    ],
+    ids=["stored_not_the_chat_s", "not_stored", "unreadable"],
+)
+async def test_a_person_background_turn_runs_at_the_background_role_s_effort(
+    monkeypatch, sessions, writes
+) -> None:
+    """As main's background provider starts it (``resolve_session_effort`` on the
+    manager's config), never at the chat's effort; nothing resolved sends nothing."""
+    _turn_deps(monkeypatch, None, billed=False)
+    handle, destroy = _EffortHandle(), AsyncMock()
+    person = SimpleNamespace(handle=handle, runtime="runtime", destroy=destroy)
+    async with pbt.person_background_turn(
+        person,
+        sessions(),
+        task="consolidation",
+        agent=None,
+        crew_log_owner="owner",
+        crew_log_kind="memory_consolidation",
+        crew_log_session_key="dashboard:chat-1",
+        usage_key="usage-key",
+        record_crew_log=MagicMock(),
+    ) as client:
+        assert client.handle is handle and handle.writes == writes
+    destroy.assert_awaited_once()

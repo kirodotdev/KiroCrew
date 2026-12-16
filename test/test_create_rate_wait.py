@@ -287,3 +287,81 @@ def test_a_refused_create_leaves_its_item_exempt_for_the_retry(tmp_path, monkeyp
     assert bind.await_count == 0
     asyncio.run(start())
     assert bind.await_count == 1
+
+
+def _counting_window(monkeypatch) -> list[str]:
+    counted: list[str] = []
+
+    async def wait(_kind, key):
+        counted.append(key)
+        return True
+
+    monkeypatch.setattr(rl, "wait_for_create", wait)
+    return counted
+
+
+def _open_item(state, monkeypatch):
+    lead = _lead(state, monkeypatch)
+    conductor = session_ledger.ledger_key(lead.key)
+    wl.ensure_conductor(conductor, goal="g")
+    item = wl.apply_conductor_action(
+        conductor, "create", title="w", acceptance={"kind": "human_approval"}
+    )["item"].item_id
+    return lead, item
+
+
+async def _create(state, lead, item, *, refused: bool) -> bool:
+    """Spend the window as ``create_session`` does, then give back as its refusal does."""
+    spent = await session_create_fabric.spend_create_rate(state, lead.key, item, False)
+    if refused:
+        await asyncio.sleep(0)  # a racing create runs its own spend first
+        session_create_fabric.release_ledger_exempt(state, lead.key, item)
+    return spent
+
+
+def test_a_refused_create_that_took_the_exemption_gives_it_back(tmp_path, monkeypatch):
+    counted = _counting_window(monkeypatch)
+    state = _make_state(tmp_path)
+    lead, item = _open_item(state, monkeypatch)
+
+    async def run() -> None:
+        await _create(state, lead, item, refused=True)
+        await _create(state, lead, item, refused=False)
+
+    asyncio.run(run())
+    assert counted == []
+
+
+def test_a_counted_refused_create_does_not_re_arm_a_used_exemption(tmp_path, monkeypatch):
+    """The item's one exemption went to a create that succeeded; a later create was
+    counted and refused, and gives back nothing, so the next one is counted too."""
+    counted = _counting_window(monkeypatch)
+    state = _make_state(tmp_path)
+    lead, item = _open_item(state, monkeypatch)
+
+    async def run() -> None:
+        await _create(state, lead, item, refused=False)
+        await _create(state, lead, item, refused=True)
+        await _create(state, lead, item, refused=False)
+
+    asyncio.run(run())
+    assert counted == [lead.key, lead.key]
+
+
+def test_two_creates_racing_on_one_item_exempt_one(tmp_path, monkeypatch):
+    """Both spend before either settles: one is exempt, whichever wins; a later counted
+    and refused create gives back nothing, so the item exempts nothing more."""
+    counted = _counting_window(monkeypatch)
+    state = _make_state(tmp_path)
+    lead, item = _open_item(state, monkeypatch)
+
+    async def run() -> list[bool]:
+        raced = await asyncio.gather(
+            _create(state, lead, item, refused=False), _create(state, lead, item, refused=False)
+        )
+        await _create(state, lead, item, refused=True)
+        await _create(state, lead, item, refused=False)
+        return raced
+
+    assert asyncio.run(run()) == [True, True]
+    assert counted == [lead.key, lead.key, lead.key]
