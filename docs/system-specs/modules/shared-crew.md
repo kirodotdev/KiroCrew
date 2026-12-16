@@ -2501,7 +2501,8 @@ again, as choosing its row does; a refused mint for a page still on the relay's
 error page shows the unavailable notice (`electron/relay-crew-open.js`).
 While the unavailable notice is up, the window runs Check again by itself after
 10 s, 20 s, then every 30 s (`AUTO_CHECK_STEPS_S`), so a host that was only
-restarting reconnects with no click; the other notices wait for the person.
+restarting reconnects with no click. That reconnect reloads the window where it
+is and never focuses it; the other notices wait for the person.
 
 ### A relay Crew tab's top bar (desktop app)
 

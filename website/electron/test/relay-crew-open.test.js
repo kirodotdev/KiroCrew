@@ -844,6 +844,7 @@ test("Check again mints a new token and reloads when the host is back", async ()
   assert.equal(reloads, 1, "one reload, which removes the notice");
   assert.equal(made[1].isStopped(), false);
   assert.equal(w.opts.getToken(), `${TOKEN}-2`);
+  assert.equal(w.focused, 1, "the person's Check again brings the window forward");
   assert.equal(w.notices.length, 1, "no second notice");
   w.close();
 });
@@ -962,6 +963,7 @@ test("the unavailable notice checks again by itself, waiting longer each time, a
   assert.equal(w.opts.getToken(), `${TOKEN}-2`);
   assert.equal(w.notices.length, 4, "the first notice and three refused checks");
   assert.deepEqual(s.timers.waits(), [], "nothing checks behind a live page");
+  assert.equal(w.focused, 0, "a check that ran by itself never pulls the window forward");
 
   // A later outage starts again from the shortest wait.
   w.cbs.unreachable.forEach((cb) => cb());

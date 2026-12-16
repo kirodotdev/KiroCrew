@@ -155,7 +155,8 @@ function createRelayCrewOpener({
     entry.autoCheck = timers.setTimeout(() => {
       entry.autoCheck = null;
       if (!waiting()) return;
-      once(endpointId, () => restart(endpointId, entry)).then(() => {
+      // A timer is not the person: the window reloads where it is, unfocused.
+      once(endpointId, () => restart(endpointId, entry, { focus: false })).then(() => {
         if (!entry.autoCheck && waiting()) scheduleAutoCheck(endpointId, entry);
       });
     }, wait * 1000);
@@ -259,7 +260,7 @@ function createRelayCrewOpener({
   // and reload. A refusal answers its code and leaves the window as it is,
   // except that a refusal with a notice of its own shows it, and a notice
   // already up is shown again so Check again visibly tried.
-  async function restart(endpointId, entry, { ignoreCache = false } = {}) {
+  async function restart(endpointId, entry, { ignoreCache = false, focus = true } = {}) {
     // The same window, so the same sign-in: its first mint sends its marker.
     const crew = { signInMarker: entry.crew ? entry.crew.signInMarker : null };
     const { renewal, error } = await startRenewal(endpointId, entry.holder, crew);
@@ -294,8 +295,9 @@ function createRelayCrewOpener({
     entry.autoChecks = 0;
     wire(entry);
     entry.win.reload({ ignoreCache });
-    // A window of its own comes forward; a pane's tab is the dashboard's to show.
-    entry.win.focus();
+    // A window of its own comes forward after a person's action; a pane's tab is
+    // the dashboard's to show.
+    if (focus) entry.win.focus();
     say(endpointId, "renewed");
     return { ok: true };
   }
