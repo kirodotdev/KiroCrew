@@ -584,6 +584,7 @@ async def handle_message_transport(
             user_display_name=user_display_name,
             start_priority=start_priority,
             inbound_route=inbound_route,
+            flat_dm=_flat_key is not None,
         )
         return
     _shared_asks_every_call = _shared_trust not in (None, SHARED_TRUST_OWNER)
@@ -1241,7 +1242,9 @@ async def handle_message_transport(
             approval_mode=approval_mode,
             decider=decider,
             # Slack's own YOLO (a dashboard-only CLI grant does not reach Slack).
-            soft_confirm_yolo=is_yolo_mode,
+            # A call a person must approve is held even under the owner's !yolo for
+            # a shared user who asks on every call.
+            soft_confirm_yolo=(lambda: False) if _shared_asks_every_call else is_yolo_mode,
             # Preserve native handle_message's auto_approve_subagent_spawn hook:
             # auto-approve spawn_run when the context builder's hook is enabled,
             # regardless of the interactive ladder. The predicate takes the

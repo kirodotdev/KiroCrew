@@ -36,6 +36,11 @@ def chat_session_key(user_id: str, channel: str, reply_ts: str) -> str:
     return f"{CHAT_SESSION_PREFIX}:{user_id}:{channel}:{reply_ts}"
 
 
+#: The thread part of a flat DM's key (``slack.dm_single_session``): one session per
+#: person in their 1:1 DM, whatever message started a thread.
+FLAT_DM_THREAD = "dm"
+
+
 async def run_shared_chat_turn(
     slack: Any,
     sessions: Any,
@@ -51,9 +56,12 @@ async def run_shared_chat_turn(
     user_display_name: str | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
     inbound_route: InboundRoute | None = None,
+    flat_dm: bool = False,
 ) -> None:
     """Run one tool-less turn for *user_id* and post the answer in the thread.
 
+    *flat_dm* (``slack.dm_single_session`` in a 1:1 DM) keeps one session for the
+    person and answers a top-level message at the channel root, as the owner's DM does.
     *reactions_enabled* and *show_thinking* unset read the live Slack settings.
     *inbound_route* is what a shutdown refusal spools, so a message refused while
     the gateway restarts is replayed rather than lost.
@@ -67,11 +75,11 @@ async def run_shared_chat_turn(
         if show_thinking is None:
             show_thinking = cfg.slack_show_thinking(channel)
     reply_ts = thread_ts or msg_ts
-    session_key = chat_session_key(user_id, channel, reply_ts)
+    session_key = chat_session_key(user_id, channel, FLAT_DM_THREAD if flat_dm else reply_ts)
     renderer = SlackRenderer(
         slack,
         channel,
-        reply_ts,
+        thread_ts if flat_dm else reply_ts,
         react_ts=msg_ts,
         reactions_enabled=reactions_enabled,
         show_thinking=show_thinking,

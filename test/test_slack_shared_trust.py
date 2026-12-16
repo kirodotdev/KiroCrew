@@ -222,12 +222,12 @@ def test_a_bad_level_reads_as_prompt_and_is_reported_once(caplog):
         "trust": "yolo",
         "trust_by_user": {FRIEND: "root", PAL: "owner", "not-an-id": "owner"},
     }
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.ERROR, logger="kiro_crew.config.loader"):
         built = _build_shared_access(raw)
         _build_shared_access(raw)
     assert built.trust == "prompt"
     assert built.trust_by_user == {FRIEND: "prompt", PAL: "owner"}  # a typo never widens
-    text = [r.getMessage() for r in caplog.records]
+    text = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.config.loader"]
     assert len(text) == 4  # trust, FRIEND level, 'not-an-id', PAL not listed; twice read, once said
     assert any("trust is 'yolo'" in t and "owner, prompt, chat" in t for t in text)
     assert any(f"[{FRIEND}] is 'root'" in t for t in text)
@@ -658,3 +658,46 @@ def test_a_chat_turn_reads_the_live_slack_settings_and_keeps_its_spool_route(mon
     kw = renderer.call_args.kwargs
     assert kw["reactions_enabled"] is False and kw["show_thinking"] is False
     assert seen[0].inbound_route is route
+
+
+@pytest.mark.parametrize("level, held", [("owner", False), ("prompt", True), ("chat", True)])
+def test_native_soft_confirm_holds_a_call_under_yolo_below_owner(monkeypatch, level, held):
+    from kiro_crew import person_ask
+
+    _install(monkeypatch, trust=level)
+    asked: list = []
+
+    async def _held(event, *, soft_confirm=False):
+        asked.append(soft_confirm)
+        return []
+
+    monkeypatch.setattr(person_ask, "held_phrases", _held)
+    _native(monkeypatch, FRIEND, mode=APPROVAL_INTERACTIVE, yolo=True)
+    assert asked == [held]
+
+
+def test_transport_holds_a_soft_confirm_call_under_yolo_at_prompt(monkeypatch):
+    _, _, kw = _run(monkeypatch, FRIEND, mode="interactive", yolo=True)
+    assert kw["soft_confirm_yolo"]() is False
+    _install(monkeypatch, trust="owner")
+    _, _, kw = _run(monkeypatch, FRIEND, mode="interactive", yolo=True)
+    assert kw["soft_confirm_yolo"] is transport_dispatch.is_yolo_mode  # the owner's own read
+
+
+def test_a_flat_dm_chat_user_keeps_one_session_and_answers_at_the_root(monkeypatch):
+    seen: list = []
+
+    async def _drive(turn, *, sessions, ctx_builder):
+        seen.append(turn.session_key)
+
+    renderer = MagicMock()
+    monkeypatch.setattr(shared_chat_turn, "drive_turn", _drive)
+    monkeypatch.setattr(shared_chat_turn, "SlackRenderer", renderer)
+    for ts in ("1.1", "2.2"):
+        asyncio.run(
+            shared_chat_turn.run_shared_chat_turn(
+                MagicMock(), MagicMock(), "D1", "hi", None, ts, FRIEND, flat_dm=True
+            )
+        )
+    assert seen[0] == seen[1] == shared_chat_turn.chat_session_key(FRIEND, "D1", "dm")
+    assert renderer.call_args.args[2] is None  # posted at the DM root

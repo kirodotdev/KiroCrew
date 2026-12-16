@@ -203,6 +203,11 @@ async def _answer_permission_request(
     from kiro_crew import mate_held_rules, person_ask
     from kiro_crew.config.sections_slack import SHARED_TRUST_OWNER
 
+    # A shared user below the ``owner`` trust level (slack.shared_access.trust): the
+    # call asks, whatever the hook verdict, the spawn rung, the approval mode or an
+    # owner !yolo says. Only the person's own !trust grant (below) skips the prompt,
+    # and a call a person must approve (soft-confirm) is held even under !yolo.
+    _asks = shared_trust_of(getattr(turn, "user_id", "")) not in (None, SHARED_TRUST_OWNER)
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``),
     # or a call only a person may approve (``person_ask``): no rung
     # below approves a call it covers on its own; it reaches the prompt.
@@ -210,14 +215,10 @@ async def _answer_permission_request(
         await asyncio.to_thread(
             mate_held_rules.held_for, event, session_key=session_key, agent=_agent or ""
         )
-    ) + await person_ask.held_phrases(event, soft_confirm=not is_yolo_mode())
+    ) + await person_ask.held_phrases(event, soft_confirm=_asks or not is_yolo_mode())
     # The security gate's verdict first, then the agent spec's own PreToolUse hooks
     # where Crew runs them (``channel_spec_hooks``): a refusal from either outranks
     # every approval below, the gate's own auto-approve included.
-    # A shared user below the ``owner`` trust level (slack.shared_access.trust): the
-    # call asks, whatever the hook verdict, the spawn rung, the approval mode or an
-    # owner !yolo says. Only the person's own !trust grant (below) skips the prompt.
-    _asks = shared_trust_of(getattr(turn, "user_id", "")) not in (None, SHARED_TRUST_OWNER)
     tool_result = None
     if context_builder:
         from kiro_crew.wrapper_chain import effective_agent
