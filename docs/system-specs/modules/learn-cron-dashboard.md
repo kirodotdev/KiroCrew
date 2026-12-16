@@ -4168,7 +4168,31 @@ notice under it says delivery is not confirmed yet, the raising surface's compos
 shows the delivery-warning strip (`useDeliveryWarningStrip`) with the one exit that
 removes the bubble and hands its payload back (Bot panes and isolated sends raise none), and the footer's running indicator stays hidden
 while that bubble is the newest send (`selectTrailingSendUnconfirmed`). A late echo
-or receipt clears the mark.
+or receipt clears the mark. A slot refresh (the row-delivery watchdog's re-read, a
+reconnect, a turn's end) whose page carries the send nowhere (no row, no merged row's
+`sendIds`, no queue entry) keeps that bubble, its page strip and its recovery copy
+(page records only: `liftUnconfirmed` holds it out of the merge, `reinsertUnconfirmed` puts it
+back by `placeAboveUnseen`) while an idle
+page still settles the run state, so Stop gives way to Send. A chat switch keeps it too. A
+background pane's warm read keeps every unconfirmed bubble its page lacks, page record or
+not (the switch back then keeps only those with one), and moves it above rows the pane never
+showed only while the chat has no pending turn, also when its page replaces the cache (a rewind in
+another tab lowered the server's count, or a window walk never reached the cache); before the run settles (a refresh, or another turn's end),
+the pending turn stands and Stop stays. A refresh or switch drops the WARN notice row from the rows its
+page rebuilds (a warm read keeps it under the bubble); the bubble's pending line and the strip stay. Neither
+row counts as a saved row when it sits in the rows kept above a newer page, so the paging cursor still
+reaches the oldest one. A background trim of a cache no pane shows (`boundSlotWindow`) keeps both rows
+ahead of the rows it keeps and out of the cursor's shift. The approval bar does not take the bubble as
+the turn's start (`selectSlotPendingApproval`), so a card above it stays answerable. The bubble then waits for
+a late echo or receipt, a later page or queue that carries the send, or an older page
+from "Load earlier" that carries it, in the chat or a background pane (the send then shows
+once), the strip's exit, or a reload's hand-back. Not yet covered (#53865): a
+warm read while the chat has a pending turn (this send's or a later one's) whose cache
+already holds a later row the page carries (a live frame reached the background cache),
+or whose page replaces the cache, which drops the bubble; a bubble a warm seated first in a short cache, or a trim kept ahead of its rows, which an older page
+loaded later leaves below rows written after it; a refresh that lands
+while the POST is still open, a Stop the gateway answers `not running` before that read, and the
+split view, whose panes draw no page strip.
 Uncorrelated sends, actual queued/steered sends, and in-band/relay streams keep
 their existing event paths.
 
