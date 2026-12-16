@@ -7713,6 +7713,7 @@
       "mcp_server_use_now_remove": "開いているチャットを再起動して使うのをやめる",
       "mcp_server_share": "このサーバーを他のチャットや Bots と共有する",
       "mcp_server_learn_more": "詳細",
+      "mcp_server_restart_cost": "このサーバーを共有するか共有をやめるため、再起動のチェックボックスがオフでも、「適用」を押したときに開いているチャットが再起動します。応答中のチャットは応答が終わってから再起動します。",
       "reason_why": "理由",
       "carried_show_code": "コードを表示",
       "kind_workflow_save": "保存するワークフロー",

@@ -8005,6 +8005,7 @@
       "mcp_server_use_now_remove": "Reiniciar los chats abiertos para dejar de usarlo",
       "mcp_server_share": "Compartir este servidor con otros chats y Bots",
       "mcp_server_learn_more": "Más información",
+      "mcp_server_restart_cost": "Como este servidor se comparte, o deja de compartirse, pulsar Aplicar reinicia tus chats abiertos, aunque la casilla de reinicio no esté marcada. Un chat que está respondiendo se reinicia cuando termina su respuesta.",
       "reason_why": "Por qué",
       "carried_show_code": "Mostrar código",
       "kind_workflow_save": "Flujo de trabajo para guardar",

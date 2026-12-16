@@ -8005,6 +8005,7 @@
       "mcp_server_use_now_remove": "Redémarrer les chats ouverts pour ne plus l’utiliser",
       "mcp_server_share": "Partager ce serveur avec les autres chats et les Bots",
       "mcp_server_learn_more": "En savoir plus",
+      "mcp_server_restart_cost": "Comme ce serveur est partagé, ou cesse de l’être, tes chats ouverts redémarrent quand tu appuies sur Appliquer, même si la case de redémarrage n’est pas cochée. Un chat en train de répondre redémarre à la fin de sa réponse.",
       "reason_why": "Pourquoi",
       "carried_show_code": "Afficher le code",
       "kind_workflow_save": "Workflow à enregistrer",

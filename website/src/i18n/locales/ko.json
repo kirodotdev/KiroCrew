@@ -7713,6 +7713,7 @@
       "mcp_server_use_now_remove": "열린 채팅을 다시 시작해 사용 중지",
       "mcp_server_share": "이 서버를 다른 채팅 및 Bots와 공유",
       "mcp_server_learn_more": "자세히 보기",
+      "mcp_server_restart_cost": "이 서버를 공유하거나 공유를 중단하므로, 다시 시작 확인란을 선택하지 않았더라도 ‘적용’을 누를 때 열린 채팅이 다시 시작됩니다. 응답 중인 채팅은 응답이 끝나면 다시 시작됩니다.",
       "reason_why": "이유",
       "carried_show_code": "코드 보기",
       "kind_workflow_save": "저장할 워크플로",
