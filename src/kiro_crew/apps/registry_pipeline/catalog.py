@@ -36,7 +36,6 @@ from kiro_crew.apps.registry_pipeline.caches import (
     _read_installed_manifest_cache,
     _read_manifest_cache,
 )
-from kiro_crew.apps.registry_pipeline.checkout import _communicate_with_timeout
 from kiro_crew.apps.registry_pipeline.gh_credential import _github_https_repo
 from kiro_crew.apps.registry_pipeline.git_targets import (
     _FETCH_CAUSE_OTHER,
@@ -62,6 +61,7 @@ from kiro_crew.apps.registry_pipeline.manifests import (
     _merge_manifest,
     _resolve_manifest,
 )
+from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 from kiro_crew.apps.registry_pipeline.sources import (
     _edition_registry_rows,
     _effective_registries,
