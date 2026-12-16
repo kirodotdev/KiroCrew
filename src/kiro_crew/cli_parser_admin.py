@@ -594,7 +594,7 @@ def register_pod_parser(sub: _Commands) -> None:
             "Boot the pod but do NOT mint a dashboard token: `token` in the "
             "--json handle is empty and no /api/token/local call is made. The "
             "gateway's agent pod surface uses this so it can mint in-process "
-            "instead (see agent_pod_api); a sandboxed `pod up` child is in its "
+            "instead (Dev Fleet's pod tools); a sandboxed `pod up` child is in its "
             "own user namespace and the pod refuses to certify it as the local "
             "owner. A human running `pod up` should omit this and let the CLI "
             "mint, then `pod token` to re-mint."

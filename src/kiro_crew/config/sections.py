@@ -187,6 +187,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     MODEL_CONTEXT_TOKENS_MIN,
     OPTIMIZER_INSTRUCTIONS_HELP,
     OPTIMIZER_INSTRUCTIONS_MAX_CHARS,
+    PROVIDER_LIST_META,
     ROLE_MODEL_KEYS,
     TASK_KINDS,
     YOLO_UNTIL_SHUTDOWN,
@@ -286,6 +287,7 @@ from kiro_crew.config.sections_computer_use import (  # noqa: F401
     COMPUTER_USE_LIVE_MAX_FPS_CHOICES,
     COMPUTER_USE_LIVE_MAX_FPS_DEFAULT,
     ComputerUseConfig,
+    ComputerUseDesktopAgentConfig,
     ComputerUseLiveConfig,
     computer_use_live_max_fps_resolution,
 )

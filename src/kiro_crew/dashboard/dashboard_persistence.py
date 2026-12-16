@@ -560,7 +560,13 @@ class DashboardPersistenceCoordinator:
         slot_key: str,
         payload: dict,
     ) -> None:
-        """Broadcast one context reading and record its durable snapshot."""
+        """Broadcast one context reading and record its durable snapshot.
+
+        The snapshot carries ``at``, the wall-clock time this reading was first
+        recorded. An unchanged reading keeps its first ``at``: context grows with every
+        request, so a repeat measures no new one. The context cap reads it as the end
+        of the chat's last turn once the session that took the reading is gone.
+        """
         owner.broadcast_ws("context_usage", payload)
         slot = owner.get_slot(slot_key)
         if slot is None:
@@ -586,8 +592,13 @@ class DashboardPersistenceCoordinator:
             snapshot["window_tokens"] = window
             snapshot["used_tokens"] = payload.get("used_tokens", 0)
         with owner._context_snapshots_lock:
-            if owner._context_snapshots.get(slot_key) == snapshot:
+            previous = owner._context_snapshots.get(slot_key)
+            if (
+                isinstance(previous, dict)
+                and {key: value for key, value in previous.items() if key != "at"} == snapshot
+            ):
                 return
+            snapshot["at"] = self._wall_time_provider()
             owner._context_snapshots[slot_key] = snapshot
             owner._context_snapshots_dirty = True
 

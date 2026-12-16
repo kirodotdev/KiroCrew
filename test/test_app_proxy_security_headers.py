@@ -55,7 +55,17 @@ async def _backend() -> web.Application:
             headers={"Content-Security-Policy": "sandbox; default-src 'none'"},
         )
 
+    async def cookies(request: web.Request) -> web.Response:
+        resp = web.Response(text=_PAGE, content_type="text/html")
+        resp.headers.add("Set-Cookie", "example=1; Path=/")
+        resp.headers.add("Set-Cookie", "other=2; Path=/")
+        resp.headers.add("Clear-Site-Data", '"cache"')
+        resp.headers.add("X-App-Note", "one")
+        resp.headers.add("X-App-Note", "two")
+        return resp
+
     app = web.Application()
+    app.router.add_get("/api/cookies", cookies)
     app.router.add_get("/api/bare", bare)
     app.router.add_get("/api/own", own)
     app.router.add_get("/api/sandboxed", sandboxed)
@@ -123,3 +133,12 @@ async def test_a_backend_value_stays(monkeypatch, path, cache, framing, policies
     assert headers.get("X-Frame-Options") == framing
     assert headers.getall("Content-Security-Policy", []) == policies
     assert headers.get("X-Content-Type-Options") == "nosniff"
+
+
+@pytest.mark.asyncio
+async def test_a_backend_cannot_set_or_clear_the_dashboards_cookies(monkeypatch) -> None:
+    """The dashboard page calls this route with its own credentials."""
+    headers = await _relayed(monkeypatch, "cookies")
+    assert headers.getall("Set-Cookie", []) == []
+    assert headers.getall("Clear-Site-Data", []) == []
+    assert headers.getall("X-App-Note", []) == ["one", "two"]

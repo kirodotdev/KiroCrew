@@ -1223,12 +1223,23 @@ conflicts retain their usable values: accepting a Parent row moves only the
 accepted Parent baseline, an explicit local override on that row keeps applying
 on top of it, and an `inherit` or restore on that row adopts the current
 Parent value and advances that row's accepted baseline. Selected Parent rows can be accepted for
-several already-enrolled members of the same exact Parent in one request. The
-editor offers those members as a checklist drawn from the declared crew roster
-(the current member excluded); the backend alone decides eligibility and
-answers `member_parent_mismatch` for a member outside this exact Parent. The
-checklist hint says only that the names are declared members and that
-eligibility is verified at review; it never calls a listed member eligible. The
+several already-enrolled members of the same exact Parent in one request; the
+backend alone decides eligibility and answers `member_parent_mismatch` for a
+member outside this exact Parent. The bot editor's Abilities section lists the
+rows still waiting under "Updates from <template>": each change that needs
+acceptance and has no local override. A changed MCP server is left out only
+when the bot's own copy already runs every changed field as the template has
+it now (Kiro Crew keeps a managed or app server's plumbing current itself),
+and a changed field holding a hidden value the masked view cannot compare
+still waits. Each row names the ability and says New, Changed, or "Settings
+changed" with the changed field names and the field whose hidden value
+changed or may have changed; it never prints a value. An approval row, like
+its confirm, says the bot then runs it without asking, and is listed under
+"Auto-run". Its own Accept confirms, in a confirm not styled as destructive,
+then previews and saves that one row for this member alone; a row not
+accepted stays pending. Accept is unavailable while another save in the editor
+runs, and while an Approvals change is unsaved, when the box says to save or
+discard it. The
 pane's mode badge names the persisted following mode without a `Saved:` prefix;
 the separate Saved/"Unsaved draft" badge reports draft state, using the same
 "draft" word as the footer, its confirmation and the stale notice. Ticking
@@ -1241,30 +1252,11 @@ no propagation to running members. The locked **Built from** pane's navigation
 button reads "Edit in Capabilities"; the pane title stays "Capabilities".
 The preview lists every member the reviewed request covers, the current
 member first, and states "no effective value changes" when the effective values
-are unchanged, without implying that inheritance metadata is unchanged. Each
-Parent checkbox names its save-time action from the draft's actual Source first,
-then the saved row state: Override dismisses the update while keeping the override;
-Removed dismisses it while keeping the row removed; Inherited takes the Parent
-value or removal. An explicit `inherit` draft already takes the current Parent
-and advances its accepted baseline even unchecked, so its checkbox only selects
-that update for the chosen peers; a nearby accessible hint separates the current
-member's save outcome from the checkbox's peer-only effect in two short lines.
-Action labels lead with what is kept or taken.
-This replaces the generic acceptance label and duplicated selection/outcome prose.
-Parent change-kind badges say "Parent added/removed/changed this", separately from
-the impact list's Added/Removed/Changed labels and the conflict badge. The shared
+are unchanged, without implying that inheritance metadata is unchanged. The shared
 mode says the member runs the parent template as-is with no overrides, since it
 runs the Parent's own file and has no intent; the legacy mode says "Not following
 parent" with an own-copy qualifier. The visible `local` state label is
-Override; its API value remains `local`. The receipt then
-names each kept row under the current member, derived only from the reviewed
-selection, the server view's conflict flag and the sanitized preview projection
-(a row still `local` and present, or still `removed` and absent, with no impact
-entry), and shows Override or Stays removed beside its reference; it
-never prints a value, never reads the raw draft, and never invents kept-row
-details for a peer member, whose rows the response does not project. An
-Inherited row that follows a Parent removal is never labelled as a kept local
-choice; it is an impact entry when its effective presence changes.
+Override; its API value remains `local`.
 The Follow checkbox places the unchanged-until-save and value/empty-field
 preservation guarantee beside the control; one helper names checking the box as
 the way to follow the parent and add the member's own overrides on top, and says
@@ -1872,13 +1864,18 @@ goes by it and calls the `kirocrew-mate` tool `update_self` with `display_name`
 Bot -- the member is derived from the caller's own pinned thread, never from an
 argument -- and only from a turn the user sent in the dashboard (`_turn_user_sent`,
 so the hidden welcome kickoff, a wake or a cron turn is refused 403
-`not_user_turn`). The name is cleaned (control and format characters dropped, spaces
-collapsed, refused when empty) and checked by `validate_member_name`
+`not_user_turn`). The name is cleaned (control and format characters dropped, an emoji-block
+code point this Python's table leaves unassigned kept, spaces collapsed, refused when empty
+or credential-shaped once that code point is out too) and checked by `validate_member_name`
 (`MEMBER_NAME_MAX_CHARS`); the reserved `default` member and the configured default
 crew are refused, and so is a name `members.check_crew_label` refuses: one another crew
 already shows (`400 name_taken`) or a credential-shaped one (`400 invalid_name`). The rename is a `member/config` event, so the open chat header,
 the roster and the switcher show the new name at once through the roster projection,
-with no reload and no confirm card. The kickoff says the user has typed nothing,
+with no reload and no confirm card. The `update_self` tool's answer names in `warnings` each
+control, joiner or bidi control taken out of a name or a description, by code point, as a
+`key_result_progress` answer does for a reading (`mcp_mate._cleaning_warnings`). It reads
+them from the arguments as the Bot wrote them: the tool's argument pass drops most of them
+before the gateway sees the text. The kickoff says the user has typed nothing,
 frames it as the Bot's first conversation with the user, so it greets as someone it is meeting for the first time, and allows a user name only when the User Preferences block
 or a memory result states one, never one inferred from a username, home path, email
 or host name. The kickoff carries exactly one language sentence: the preamble's
@@ -4389,7 +4386,13 @@ The restore keeps every key result the card kept exactly as it is now, readings
 recorded since the card included, and brings back from `restore` only the ones
 the card removed, with their ids, readings and current value. A card's goal
 text and key results are cleaned as the record stores them
-(`member_goals.clean_text`), so its after-read shows the write.
+(`member_goals.clean_text`, which keeps an emoji-block code point this Python's table
+leaves unassigned unless the text would need redaction once it is out), so its after-read
+shows the write. The `set_goal` and `set_key_results` answers name in `warnings` each
+control, joiner or bidi control that cleaning took out, by code point
+(`mcp_mate._cleaning_warnings`), and the owner's `goals/long-term` and `goals/key-results`
+writes answer them as `dropped_characters`, which the Goals tab shows as a note where the
+save leaves the user.
 
 The side panel's **Dashboard** tab shows no goal summary: it is the Bot's
 own page, and the goal, its milestones and the reports are on the Goals tab
@@ -4728,6 +4731,21 @@ sync-shaped record the row was judged as. The pass itself:
   those installs too. All three markers are kept: each one's `removed` list is
   adoption provenance, and `removed_crewmate_names` unions the three, so
   deleting a marker would strand the records its pass left behind.
+- **Removal journal.** Before each delete commits, the pass appends the name
+  (one JSON string per line, synced) to
+  `<config dir>/crewmate_prune_v3_removed.jsonl`, and `removed_crewmate_names`
+  unions it with the markers. When the config write is then refused or fails,
+  the row stays and the pass cuts the journal back to its size before that
+  entry. Only a process killed between the entry and the write, or a take-back
+  that fails (it is logged), leaves a row that is still in `config.json`
+  listed, and the next pass judges it again. A pass that refuses a row writes
+  no marker, and neither does one that dies mid-pass; the journal keeps the
+  rows such a pass already deleted listed as removed. Each entry starts on a
+  fresh line, so a torn line adds nothing and cannot hide the next one. The
+  journal is written and read only as a regular file, never through a link or
+  junction at its name (POSIX and Windows), so a link, FIFO or device at its
+  path fails the pass before its first delete instead of redirecting the write
+  or hanging the pass.
 
 ### Records that picked a removed row
 
@@ -4743,8 +4761,9 @@ is unavailable`), and the prompt builder's member lookup.
 So the record DECODER answers once for every reader:
 `execution_from_record` passes each decoded record through
 `adopt_removed_synced_crewmate`, which re-reads exactly that shape as the
-installed template on the same `default` store when a prune marker lists its
-name as removed and the name is absent from `config.agents`. A name that is
+installed template on the same `default` store when a prune marker or the
+removal journal lists its name as removed and the name is absent from
+`config.agents`. A name that is
 merely absent, never recorded as removed, keeps refusing. That is the binding the removed row carried, so no other store
 becomes reachable. A member with an identity, its own store, or a name that
 differs from its template keeps refusing, and so does a record whose config
@@ -7019,8 +7038,9 @@ It never widens a record, and a Bot whose old agent cannot be read keeps its rec
 and is tried again. A dashboard card a held limit raised carries a notice naming
 the limit (`mate_held_rules.card_notice`, with each complete text redacted at the
 call site before truncation, and the final notice redacted too), so
-a person under Trust can tell why it asked; it points to no list, since no dashboard
-surface shows held limits yet (#40596). The governance ceiling still
+a person under Trust can tell why it asked, and names the "Asks you first" section
+of the Bot's Profile tab, which lists its held limits and ends them (left out while
+the record cannot be read, since that section cannot load then). The governance ceiling still
 governs the merged worker spec. A Bot an earlier release moved without its old
 agent's restrictions gets the same carry at startup
 (`mate_policy_repair.restore_dropped_policy`, run from `migrate_existing_crewmates`
@@ -7606,7 +7626,17 @@ kiro-cli that lacks its engine.
   (`memory_stores.check_member_approval_mode`) runs before the reload. A save
   that leaves the pin unchanged reloads nothing, and with no live chat it is a
   plain write. Workers already running keep their harness; new workers start on
-  the new one.
+  the new one. Any other harness write (the Settings harness a Bot with no pin
+  follows, or a pin written by `kirocrew config set` or a hand edit) only
+  rebuilds the factory. The Bot's live DM chat follows at its next turn: the
+  settle finds its session on another harness than the selection gate gives
+  the chat over the config the provider factory was built from
+  (`_live_session_off_slot_backend`; the session manager's `_factory_cfg`, not
+  its `_cfg`, which a change outside the factory's paths moves alone) and arms
+  the slot reset, so an idle session is replaced before the claim and a busy
+  one at its next idle point, with the conversation kept. A pin this gateway
+  cannot start resets nothing: the live session keeps running, and only a new
+  session is refused with the pin's reason.
 
 ### Dynamic capabilities
 

@@ -437,8 +437,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # or the OID the auto-apply already resolved and is about to reset to,
         # the filenames are fixed, and the git binary is whatever the calling
         # update path already uses for its own pull/reset (the trusted pinned
-        # binary on the unattended path). Same read shape and grounds as
-        # npm_preflight._extract above.
+        # binary on the unattended path).
         "dep_sync.py::_git_blob_text",
         # Browser Mode setup/install path, run only from the dashboard settings
         # save (off the event loop) or the `kirocrew browse setup` CLI. Fixed
@@ -873,8 +872,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # path when Dev Fleet calls build_and_stage (git= is threaded through);
         # the standalone callers fall back to a PATH `git`, the same resolution
         # the sibling frontend.py::_npm_build_and_stage_locked already uses for
-        # npm. Same trust class as npm_preflight.py::_install_already_proven and
-        # git_divergence.py::count_divergence.
+        # npm. Same trust class as git_divergence.py::count_divergence.
         "frontend.py::_write_build_source_fingerprint",
         # The shared ahead/behind divergence count: a read-only ``git rev-list
         # --count --left-right HEAD...<upstream>`` fixed list-argv (no shell)
@@ -1322,7 +1320,22 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # and value are size-capped before the spawn. Fixed argv + isolated
         # interpreter + stdin-only data + killed on timeout ⇒ benign, not routed.
         "validation_parts/json_schema_args.py::_bounded_pattern_search",
+        # The same shape for ``spawn_status``'s grep: our own ``sys.executable``
+        # with the constant argv ``-I -c <_CHILD_SRC>``, cwd inherited. The
+        # model-written pattern and the transcript lines travel only as a JSON
+        # stdin body; the child compiles the pattern, runs ``search`` per line and
+        # writes the matching indexes, nothing else. It exists so a backtracking
+        # pattern is KILLED at ``GREP_TIMEOUT_SECS`` instead of holding the GIL on
+        # the gateway loop. Fixed argv + isolated interpreter + stdin-only data +
+        # killed on timeout => benign, not routed.
+        "dashboard/grep_lines.py::grep_line_indexes",
         "voice_reply.py::stitch_mp3s",
+        # Asking a Windows PowerShell for its language mode, before the voice engine
+        # is reported or the headless desktop update arms a night: the binary is the
+        # one ``trusted_system_bin`` resolved, every argument is a module constant,
+        # nothing is written to stdin, and the one output line is compared, never
+        # run. Fixed argv + read-only output => benign, not routed.
+        "powershell_language_mode.py::full_language",
     }
 )
 

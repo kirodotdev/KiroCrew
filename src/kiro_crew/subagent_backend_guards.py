@@ -38,6 +38,8 @@ logger = logging.getLogger(__name__)
 
 #: The security-log ``reason`` of a start refused because nobody confirmed it.
 REFUSED_REASON = "backend_guards_unapplied"
+#: The security-log reason of a start a trusted chat could not approve for a guard.
+HELD_REASON = "backend_guards_held"
 
 GUARD_HOOK = "preToolUse hook"
 GUARD_SHELL = "shell limits"
@@ -1172,6 +1174,10 @@ _say_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]"
     weakref.WeakKeyDictionary()
 )
 
+#: Sets whose note is on a run that has not reported to its parent yet. Kept in
+#: memory only: a restart before that report loses the note, so the next run says it.
+_unreached: set[tuple[str, str, tuple[str, ...]]] = set()
+
 
 async def say_once(
     agent: str,
@@ -1198,6 +1204,10 @@ async def say_once(
         if place is None:
             return
         where, write = place
+        on_run = where == SAID_ON_RESULT and info is not None
+        key = (agent, backend, tuple(sorted(lost)))
+        if on_run and key in _unreached:
+            return
         if await asyncio.to_thread(already_said, agent, backend, lost, where):
             return
         other, switch = await asyncio.to_thread(_way_forward, lost, backend, origin_key)
@@ -1219,4 +1229,46 @@ async def say_once(
             source="subagent",
             resources=f"agent={agent},backend={backend},guards={'|'.join(lost)},in={where}",
         )
+        if on_run:
+            # The note lives on the run until its outcome reaches the parent. A
+            # later line on the same run (a failover hop) replaced the earlier one.
+            note_unreached(info)
+            _unreached.add(key)
+            info._guard_said = key
+            return
         await asyncio.to_thread(mark_said, agent, backend, lost, where)
+
+
+def note_reached(info: Any) -> "asyncio.Future[None] | None":
+    """Record that *info*'s guard note reached its parent, off the loop. Never raises.
+
+    Not awaited by the terminal report, so a cancellation there cannot skip the
+    report's own settling. ``None`` when the run carries no unrecorded note.
+    """
+    key = getattr(info, "_guard_said", None)
+    if key is None:
+        return None
+    info._guard_said = None
+    agent, backend, lost = key
+    try:
+        done = asyncio.get_running_loop().run_in_executor(
+            None, mark_said, agent, backend, lost, SAID_ON_RESULT
+        )
+    except Exception:  # noqa: BLE001 - not recorded means the next start says it again
+        logger.warning("guard line record not written", exc_info=True)
+        _unreached.discard(key)
+        return None
+    done.add_done_callback(lambda _done: _unreached.discard(key))
+    return done
+
+
+def note_unreached(info: Any) -> None:
+    """Forget *info*'s guard note, which did not reach its parent: the next run says it.
+
+    A wave member held for its digest keeps it, since the digest carries the note.
+    """
+    key = getattr(info, "_guard_said", None)
+    if key is None or getattr(info, "_digest_held", False):
+        return
+    info._guard_said = None
+    _unreached.discard(key)

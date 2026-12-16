@@ -727,6 +727,114 @@ class TestKeptOnDoubt:
         assert KiroCrewConfig.load().agents["scout"].model == "some-model"
         assert not mig.marker_path().exists()
 
+    @pytest.mark.parametrize("trigger", ["refuse", "crash"])
+    def test_rows_a_refused_or_interrupted_pass_deleted_stay_listed_as_removed(
+        self, trigger, old_style_config, bindings_dir, log, monkeypatch
+    ):
+        # radar and scout are both never chatted and judged in that order: the
+        # first pass deletes radar, then refuses scout (its spec vanished while
+        # judged) or dies before judging it. Neither writes a marker.
+        from kiro_crew.execution_context import (
+            EXECUTION_CONTEXT_KEY,
+            ExecutionContext,
+            MemoryStoreRef,
+            execution_from_record,
+        )
+
+        monkeypatch.setattr(mig, "_removed_cache", None)
+        original = mig.remove_never_chatted
+
+        def _second_goes_wrong(cfg_, cands, **kw):
+            if "scout" in cands:
+                if trigger == "crash":
+                    raise RuntimeError("the pass died after the radar delete")
+                _spec_path("scout").unlink()
+            return original(cfg_, cands, **kw)
+
+        with patch.object(mig, "remove_never_chatted", _second_goes_wrong):
+            if trigger == "crash":
+                with pytest.raises(RuntimeError):
+                    _run(old_style_config, log)
+            else:
+                assert _run(old_style_config, log).refused == ["scout"]
+        assert not mig.marker_path().exists()
+        assert "radar" not in KiroCrewConfig.load().agents
+        assert mig.removed_crewmate_names() == frozenset({"radar"})
+        record = ExecutionContext(
+            None, MemoryStoreRef("default"), "member", "radar", selection_name="radar"
+        )
+        decoded = execution_from_record({EXECUTION_CONTEXT_KEY: record.to_record()})
+        assert decoded.selection_kind == "template"
+
+        # The next pass judges scout again; both removals stay listed.
+        report = _run(old_style_config, log)
+        assert report.removed == ["scout"]
+        assert json.loads(mig.marker_path().read_text())["removed"] == ["scout"]
+        assert mig.removed_crewmate_names() == frozenset({"radar", "scout"})
+
+    def test_a_torn_journal_line_does_not_hide_the_next_entry(self, monkeypatch):
+        from kiro_crew.config.paths import config_dir
+
+        monkeypatch.setattr(mig, "_removed_cache", None)
+        journal = config_dir() / mig.PRUNE_JOURNAL
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text('"radar"\n"sco')  # an append torn before its sync
+        mig._journal_removal("scout")
+        assert mig.removed_crewmate_names() == frozenset({"radar", "scout"})
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
+    def test_a_fifo_at_the_journal_path_fails_the_pass_without_a_hang(
+        self, old_style_config, bindings_dir, log
+    ):
+        from kiro_crew.config.paths import config_dir
+
+        os.mkfifo(config_dir() / mig.PRUNE_JOURNAL)
+        with pytest.raises(OSError, match="not a regular file"):
+            _run(old_style_config, log)  # raises: neither open waits on the FIFO
+        assert {"radar", "scout"} <= set(KiroCrewConfig.load().agents)
+        assert not mig.marker_path().exists()
+        assert mig.removed_crewmate_names() == frozenset()
+
+    def test_a_delete_whose_config_write_is_refused_is_not_listed_as_removed(
+        self, old_style_config, bindings_dir, log, monkeypatch
+    ):
+        # An outside edit of config.json is pending, so the first delete's write is
+        # refused after its journal entry was synced; the entry must go with it.
+        from config_pending_helpers import make_config_json_pending
+
+        from kiro_crew.config.loader import PendingEditBlocksSave
+        from kiro_crew.config.paths import config_dir
+
+        monkeypatch.setattr(mig, "_removed_cache", None)
+        journal = config_dir() / mig.PRUNE_JOURNAL
+        journal.write_bytes(b'"gone"\n')  # an earlier pass's entry, which stays
+        make_config_json_pending(monkeypatch)
+        with pytest.raises(PendingEditBlocksSave):
+            _run(old_style_config, log)
+        assert {"radar", "scout"} <= set(KiroCrewConfig.load().agents)
+        assert not mig.marker_path().exists()
+        assert journal.read_bytes() == b'"gone"\n'
+        assert mig.removed_crewmate_names() == frozenset({"gone"})
+
+    def test_a_link_at_the_journal_path_fails_the_pass_and_leaves_its_target(
+        self, old_style_config, bindings_dir, log, monkeypatch, tmp_path
+    ):
+        from kiro_crew.config.paths import config_dir
+
+        monkeypatch.setattr(mig, "_removed_cache", None)
+        target = tmp_path / "elsewhere.json"
+        target.write_bytes(b'{"kept": true}')
+        try:
+            os.symlink(target, config_dir() / mig.PRUNE_JOURNAL)
+        except OSError as exc:
+            pytest.skip(f"cannot create a symlink here: {exc}")
+        with pytest.raises(OSError):
+            _run(old_style_config, log)
+        assert {"radar", "scout"} <= set(KiroCrewConfig.load().agents)
+        assert not mig.marker_path().exists()
+        assert mig.removed_crewmate_names() == frozenset()
+        assert target.read_bytes() == b'{"kept": true}'
+
     def test_a_legacy_row_with_fewer_keys_is_still_removed(
         self, old_style_config, bindings_dir, log
     ):

@@ -1188,6 +1188,30 @@ def test_windows_down_refusal_names_the_manual_procedure_once(startup, monkeypat
     assert err.count(win.MANUAL_RETIREMENT_POINTER) == 1
 
 
+def test_windows_down_refusal_of_a_home_in_use_names_no_manual_procedure(
+    startup, monkeypatch, capsys
+):
+    """Its way out is to stop what runs there; the manual procedure deletes the HOME."""
+    cfg, _state = startup
+    refusal = "a gateway still holds its gateway.lock, so its HOME was NOT deleted"
+    monkeypatch.setattr(rt, "pod_name_mutex", lambda *_a: contextlib.nullcontext())
+    monkeypatch.setattr(rt, "is_active", lambda *_a: False)
+    monkeypatch.setattr(
+        rt,
+        "stop_pod",
+        lambda *_a: subprocess.CompletedProcess(
+            ["stop"], 1, stdout=rt.HOME_IN_USE_MARKER, stderr=refusal
+        ),
+    )
+    monkeypatch.setattr(pod_cli, "_audit", lambda *_a, **_kw: None)
+    with pytest.raises(SystemExit) as exited:
+        pod_cli._down(cfg, argparse.Namespace(name="demo"))
+    assert exited.value.code == 1
+    err = capsys.readouterr().err
+    assert refusal in err
+    assert win.MANUAL_RETIREMENT_POINTER not in err
+
+
 @pytest.fixture
 def clock(startup, monkeypatch):
     """A modelled kernel uptime; a value of None makes the counter unreadable."""

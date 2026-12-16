@@ -485,6 +485,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         supervision_shape_failure,
     )
     from kiro_crew.platform_compat_metrics import (  # noqa: F401
+        _CF_NUMBER_SINT64,
+        _CORE_FOUNDATION_PATH,
         _EXTERNAL_PAGE_COUNT_ELEMENTS,
         _FD_DIRS,
         _HOST_VM_INFO64,
@@ -557,6 +559,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         linux_memory_psi_full_avg10,
         log_malloc_arena_cap,
         macos_vm_statistics,
+        macos_volume_available_bytes,
         memory_pressure_level,
         memory_pressure_name,
         power_source,
@@ -880,6 +883,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         trusted_system_bin_quiet,
         trusted_system_path,
         windows_documents_dir,
+        windows_powershell_env,
         windows_powershell_profile_paths,
     )
     from kiro_crew.platform_compat_winproc import (  # noqa: F401

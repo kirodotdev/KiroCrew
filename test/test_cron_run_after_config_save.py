@@ -7,7 +7,7 @@ terminal) is not, so a cron run whose pass and pin straddle that save was refuse
 run was lost. These tests pin that ``sandbox.refused_by_config_save`` recognises the
 pin's own refusal of that save and nothing else, that it takes the refusal only when the
 launcher marked that it stopped before the command ran, and that the cron runners start
-such a run over exactly once.
+such a run over exactly once, as the command shell probe does its launch.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from test_sandbox_launcher_program import launch, payload, refusal
 
 from kiro_crew import sandbox, sandbox_launcher_program
 from kiro_crew.config import write_provenance as wp
-from kiro_crew.cron_script import run_command_sandboxed, run_script_sandboxed
+from kiro_crew.cron_script import _probe_one_form, run_command_sandboxed, run_script_sandboxed
 from kiro_crew.sandbox_aliases import _referent_identity
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux namespace launcher only")
@@ -331,3 +331,31 @@ def test_a_started_commands_refusal_line_does_not_run_it_again(
 
     assert launcher.calls == 1
     assert result["status"] == "error", result
+
+
+@pytest.mark.parametrize(
+    ("refused", "marks", "launches", "passed"),
+    [(1, True, 2, True), (2, True, 2, False), (1, False, 1, False)],
+    ids=["one-save-probes-again", "a-second-save-is-the-answer", "a-started-shell-is-the-answer"],
+)
+def test_a_shell_probe_refused_by_a_config_save_probes_once_more(
+    _floor_monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    _home: Path,
+    refused: int,
+    marks: bool,
+    launches: int,
+    passed: bool,
+) -> None:
+    """A failed probe is believed for minutes and refuses every command cron meanwhile."""
+    launcher = _Launches(tmp_path, _home, refused, marks=marks)
+    _floor_monkeypatch.setattr("kiro_crew.cron_script.wrap_argv", launcher)
+    # A shell that keeps the literal, so the probe's answer is the launch's, whatever sh is here.
+    shell = tmp_path / "strict-sh"
+    shell.write_text("#!/bin/sh\nprintf '%s\\n' 'x.{a,a}'\n", newline="\n", encoding="utf-8")
+    shell.chmod(0o755)
+
+    with open(_home / "config.json", "rb"):
+        assert _probe_one_form(str(shell), False) is passed
+
+    assert launcher.calls == launches

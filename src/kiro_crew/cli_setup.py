@@ -1105,7 +1105,11 @@ def _setup_whatsapp() -> None:
     """
     from kiro_crew import extras
     from kiro_crew.config.paths import data_home
-    from kiro_crew.whatsapp.client import default_db_path, neonize_available
+    from kiro_crew.whatsapp.client import (
+        default_db_path,
+        neonize_available,
+        store_has_paired_device,
+    )
 
     print("── WhatsApp ──\n")
     print("  WhatsApp links as a device on your OWN account. There is no bot")
@@ -1127,7 +1131,8 @@ def _setup_whatsapp() -> None:
             print("     see Settings → Messaging Channels → WhatsApp")
 
     store = default_db_path(data_home())
-    if store.exists():
+    # The gateway's own reading (`session_exists`): a store it cannot read counts.
+    if store.exists() and store_has_paired_device(store) is not False:
         print(f"  ✅ A paired session store already exists: {store}")
     else:
         print("  ℹ️  Not paired yet. Pairing is a QR scan from the dashboard:")

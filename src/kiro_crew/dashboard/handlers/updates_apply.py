@@ -39,7 +39,7 @@ from kiro_crew.platform_compat import (
     reexec_launcher,
     reexec_python_module,
 )
-from kiro_crew.pre_exec_stops import run_pre_exec_stops
+from kiro_crew.pre_exec_stops import drain_queued_writes, run_pre_exec_stops
 from kiro_crew.restart_admission import REASON_PAUSE_HELD
 from kiro_crew.restart_session_close import close_sessions_for_restart
 from kiro_crew.safety_override import flush_breadcrumb_writes
@@ -334,6 +334,12 @@ async def _restart_gateway(
         # such owner registers its stop with the pre-exec seam.
         step("running pre-exec stops")
         await run_pre_exec_stops()
+        # The exec runs no atexit handler either, so the writes still queued in
+        # memory (the session's log, trace spans, the member event log) would die
+        # with this image: drained here, after the stops, which can still write,
+        # by the helper the exit path drains them with before its os._exit.
+        step("draining queued writes")
+        await drain_queued_writes()
         sys.stdout.flush()
         sys.stderr.flush()
         # The safety-override record publishes on a worker thread (its callers sit

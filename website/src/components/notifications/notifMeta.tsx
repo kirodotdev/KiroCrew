@@ -317,12 +317,14 @@ export function fmtFull(ts: string | number): string {
 /** Markdown → plain-text excerpt: images keep their alt text, links
  *  their label. Paired formatting delimiters are unwrapped; code contents and
  *  unpaired markers remain literal. Prose paragraphs are joined with a visible
- *  separator. Shared by notification previews and the transcript turn minimap. */
+ *  separator. Shared by notification previews, the transcript turn minimap,
+ *  and the desktop agent's caption under its mark. */
 export function stripMd(text: string): string {
   // A body arrives from persisted rows and the API, so the type is a hope,
   // not a guarantee: a legacy or corrupted row can carry a truthy non-string.
-  // Three consumers call this (OS banner, feed excerpt, minimap); guarding
-  // here keeps a bad row from throwing past any of them.
+  // Four consumers call this (OS banner, feed excerpt, minimap, the desktop
+  // agent's caption); guarding here keeps a bad row from throwing past any of
+  // them.
   if (typeof text !== 'string') return ''
   // The separator idiom the detail panel already uses between a label and a
   // session title. Punctuation, not copy.

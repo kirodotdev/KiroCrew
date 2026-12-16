@@ -2157,8 +2157,9 @@ representative rather than exhaustive.
   - `SlackEnterpriseGate.intercept_message(orch, *, channel, sender_id,
     clean_text, thread_ts, msg_ts) -> InterceptDecision` — wired in
     `slack/events.py::_route_message`, and through
-    `slack/message_gate.py::turn_admitted` at five other entry points that start a
-    turn (see "Other entry points" below). Default `PROCESS` (inline, OSS-identical).
+    `slack/message_gate.py::turn_admitted` at the entry points that start a turn
+    listed under "Other entry points" below. Default `PROCESS` (inline,
+    OSS-identical).
     **Ordering is security-critical:** the call site is placed after the
     user-allowlist check and the two activation drops that record nothing
     (`activation=off` without a `!channel` command; an unmentioned message in a
@@ -2217,9 +2218,16 @@ representative rather than exhaustive.
   several..." (`_answer_options`, before the claim and the card edit, so a refused
   card stays answerable), a review-mode revision (before the draft pop, so the draft
   is kept) and the Forward to Agent shortcut (judged on the DM, before the thread
-  post). Each asks after its own sender and channel checks and before its first side
-  effect, so a refused action leaves nothing behind and can be repeated once the
-  edition's step is done. It passes `clean_text=""` and `msg_ts=""` (a gate must not
+  post). A code channel's commands ask it too: `/summarize`, `/wrap-up` and
+  `/create-pr`, and the context bar's Create PR button, which runs `/create-pr`
+  (`code_channels/commands.run_command`, after its origin, archive, PR-capability and
+  policy checks, before the wrap-up is armed and the reply is sent), and so does each
+  commenter's batch of new plan-canvas comments (`code_channels/comments._deliver`,
+  after the live fences, before the route; a refused batch is marked read, as an
+  unauthorized commenter's is, so the minute poll does not ask again). Each asks
+  after its own sender and channel checks and before its first side effect, so a
+  refused action leaves nothing behind and can be repeated once the edition's step
+  is done. It passes `clean_text=""` and `msg_ts=""` (a gate must not
   replay a button answer or a slash command as a chat prompt) and the thread the turn
   runs in, `None` for a new thread, and keeps no dedup key, so a repeated delivery
   asks again. A non-`PROCESS` answer writes

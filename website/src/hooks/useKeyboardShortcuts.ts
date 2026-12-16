@@ -777,9 +777,13 @@ interface UseKeyboardShortcutsOpts {
   /** Show this session's terminal in the side panel, or hide the panel when it is showing. */
   onToggleSideTerminal?: () => void
   disabled?: boolean
+  /** This window answers no shell chord, the ones that ignore `disabled`
+   *  included: the desktop agent's panel holds one chat, and its own keys are
+   *  the only ones there. Escape still stops a reply being read aloud. */
+  off?: boolean
 }
 
-export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycleAgent, onCyclePrevAgent, onCycleReasoningEffort, onCyclePrevReasoningEffort, onCycleApprovalMode, onCyclePrevApprovalMode, onCycleModel, onCyclePrevModel, onToggleFocusMode, onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onPopOutSession, onToggleSideTerminal, disabled }: UseKeyboardShortcutsOpts) {
+export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycleAgent, onCyclePrevAgent, onCycleReasoningEffort, onCyclePrevReasoningEffort, onCycleApprovalMode, onCyclePrevApprovalMode, onCycleModel, onCyclePrevModel, onToggleFocusMode, onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onPopOutSession, onToggleSideTerminal, disabled, off = false }: UseKeyboardShortcutsOpts) {
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
   const guardedHistoryStep = useGuardedHistoryStep()
@@ -1331,7 +1335,7 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
   // Scoped to terminal targets on purpose: everywhere else the bubble path still
   // owns these chords, so `defaultPrevented` deference and ordering are unchanged.
   useEffect(() => {
-    if (!enabled || disabled) return
+    if (!enabled || disabled || off) return
     const onSkipShell = (e: KeyboardEvent) => {
       if (!isTerminalTarget(e.target)) return
       const id = matchPanelToggleEvent(e, panelBindings)
@@ -1348,10 +1352,11 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     }
     document.addEventListener('keydown', onSkipShell, true)
     return () => document.removeEventListener('keydown', onSkipShell, true)
-  }, [enabled, disabled, panelBindings, panelToggleActions])
+  }, [enabled, disabled, off, panelBindings, panelToggleActions])
 
   useEffect(() => {
+    if (off) return
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [handler])
+  }, [handler, off])
 }

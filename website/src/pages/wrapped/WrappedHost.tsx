@@ -13,7 +13,8 @@ import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap'
 import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
-import { saveBlob } from '../../utils/download'
+import { isAndroidWebView, saveBlob } from '../../utils/download'
+import { zipStore } from '../../utils/zipStore'
 import { buildIntentUrl, copyImageWithText, permittedShareSites, readShareSites, SHARE_REPO_URL, SHARE_SITES } from '../chat/share/shareSupport'
 import { STAT_IDS, WrappedCard, WrappedSummary, type StatId } from './WrappedCards'
 import {
@@ -207,14 +208,17 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   const [toast, setToast] = useState('')
   const [error, setError] = useState('')
   const [policy, setPolicy] = useState<Awaited<ReturnType<typeof readShareSites>> | null>(null)
-  // Read when the sheet opens and on every choice change, never inside the
-  // Share tap: a network wait there outlasts the tap's user activation.
+  const livePolicy = useSharePolicy()
+  const liveSites = livePolicy.sites?.join(',')
+  // Read when the sheet opens, on every choice change and when the live policy
+  // lists other sites, never inside the Share tap: a network wait there
+  // outlasts the tap's user activation.
   useEffect(() => {
     let live = true
     setPolicy(null)
     void readShareSites().then(read => { if (live) setPolicy(read) })
     return () => { live = false }
-  }, [mode, pick])
+  }, [mode, pick, liveSites])
   const currentPolicy = async () => {
     const read = await readShareSites()
     setPolicy(read)
@@ -226,9 +230,14 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   }
   const exportOne = useRef<HTMLDivElement>(null)
   const exportAll = useRef<HTMLDivElement>(null)
+  const exportRow = useRef<HTMLDivElement>(null)
   useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(''), 2400); return () => clearTimeout(id) }, [toast])
+  // On "All 5 cards" the menu holds only the sites: both saves are in the row.
+  // With no site to list (none allowed, or the read failed) the menu is not open.
+  const menuSites = policy && !policy.failed ? SITES.filter(({ id }) => policy.sites.includes(id)) : []
+  const menuOpen = menu && !(mode === 'all' && menuSites.length === 0)
   const dlg = useRef<HTMLDivElement>(null)
-  const onEscape = useCallback(() => { if (menu) setMenu(false); else onClose() }, [menu, onClose])
+  const onEscape = useCallback(() => { if (menuOpen) setMenu(false); else onClose() }, [menuOpen, onClose])
   useDialogFocusTrap(dlg, onEscape)
   // Keys stay in the dialog, so the page's own shortcuts do not fire behind it.
   const isolateKeys = (e: ReactKeyboardEvent) => { if (e.key !== 'Escape') e.stopPropagation() }
@@ -252,14 +261,29 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
     setToast('')
     try { setToast(await f()) } catch (e) { setError(i18nT('pages.wrapped.toast_failed', { reason: e instanceof Error ? e.message : String(e) })) } finally { setBusy(false) }
   }
+  const rowName = `kiro-crew-wrapped-${d.year}-row.png`
+  const zipName = `kiro-crew-wrapped-${d.year}.zip`
+  const rowBlob = () => nodeToBlob(exportRow.current!.firstElementChild as HTMLElement)
+  const saveRow = async () => {
+    await saveBlob(await rowBlob(), rowName)
+    return i18nT('pages.wrapped.toast_saved', { name: rowName })
+  }
+  // The cards leave as ONE zip: a browser asks before a second download, and
+  // a Crew opened inside the desktop app gets a Save dialog per download that
+  // takes only the first. An Android in-app browser can hand off only a PNG
+  // (saveBlob), so it still saves the cards one by one.
   const saveAll = async () => {
     const blobs = await allBlobs()
-    for (let i = 0; i < blobs.length; i++) {
-      await saveBlob(blobs[i], allName(i))
-      // A browser drops back-to-back downloads it has not been asked about.
-      await new Promise(r => setTimeout(r, 250))
+    if (isAndroidWebView()) {
+      for (let i = 0; i < blobs.length; i++) {
+        await saveBlob(blobs[i], allName(i))
+        await new Promise(r => setTimeout(r, 250))
+      }
+      return i18nT('pages.wrapped.toast_saved_all', { count: blobs.length })
     }
-    return blobs.length
+    const files = await Promise.all(blobs.map(async (b, i) => ({ name: allName(i), bytes: new Uint8Array(await b.arrayBuffer()) })))
+    await saveBlob(zipStore(files), zipName)
+    return i18nT('pages.wrapped.toast_saved_zip', { count: files.length, name: zipName })
   }
   const shareText = mode === 'all' || (isSum ? on.hours : init.card === 1)
     ? i18nT('pages.wrapped.share_text', { year: d.year, count: Math.round(d.hours), hours: fmtNumber(Math.round(d.hours)), url: SHARE_REPO_URL })
@@ -272,7 +296,8 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   }
   const onDownload = () => run(async () => { await saveBlob(await oneBlob(), oneName); return i18nT('pages.wrapped.toast_saved', { name: oneName }) })
   const onCopy = () => run(copyOne)
-  const onSaveAll = () => run(async () => { const n = await saveAll(); return i18nT('pages.wrapped.toast_saved_all', { count: n }) })
+  const onSaveAll = () => run(saveAll)
+  const onSaveRow = () => run(saveRow)
 
   // Prepare files ahead of the tap where the device can share them, so the tap
   // reaches navigator.share with no wait in between (user activation is short).
@@ -281,7 +306,6 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   // then opens the site menu). The sheet's own read on a choice change must
   // permit them all too, so neither copy can widen it.
   const hasPanel = !!navigator.share && !!navigator.canShare
-  const livePolicy = useSharePolicy()
   const mayShareNatively = !held && hasPanel && livePolicy.state === 'allowed' && !livePolicy.settling
     && SHARE_SITES.every(s => !!livePolicy.sites?.includes(s))
     && !!policy && !policy.failed && SHARE_SITES.every(s => policy.sites.includes(s))
@@ -324,7 +348,8 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
     })
   }
   // A web page cannot attach an image to another site's post box, so the image
-  // goes onto the clipboard (one image) or to disk (5 cards, or Instagram) first.
+  // goes onto the clipboard (one image) or to disk (all 5 cards the way "Save
+  // all 5" saves them, or Instagram) first.
   // The tab is reserved inside the tap, since a later window.open is blocked.
   const toSite = ({ id: site, name }: (typeof SITES)[number]) => {
     setMenu(false)
@@ -351,26 +376,27 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
       }
       tab.opener = null
       tab.location.href = site === 'instagram' ? 'https://www.instagram.com/' : buildIntentUrl(site, shareText)
-      const count = mode === 'one' ? 1 : CARD_COUNT
       return copied
         ? i18nT('pages.wrapped.toast_site_paste', { site: name })
-        : i18nT('pages.wrapped.toast_site_saved', { site: name, count })
+        : i18nT('pages.wrapped.toast_site_saved', { site: name, count: mode === 'one' ? 1 : CARD_COUNT })
     })
   }
 
-  const shareBtn = (
+  // No site is allowed: Share has nothing to offer on "All 5 cards", so it is
+  // not shown. A failed read keeps it: the tap reads again and shows why it failed.
+  const shareBtn = mode === 'all' && policy && !policy.failed && menuSites.length === 0 ? null : (
     <div className="kw-share-wrap">
-      <KwBtn className="kw-act" disabled={busy || held || !policy || (mayShareNatively && !ready && !prepFailed)} aria-haspopup="menu" aria-expanded={menu} data-testid="wrapped-share" onClick={() => (menu ? setMenu(false) : onShare())}>
+      <KwBtn className="kw-act" disabled={busy || held || !policy || (mayShareNatively && !ready && !prepFailed)} aria-haspopup="menu" aria-expanded={menuOpen} data-testid="wrapped-share" onClick={() => (menuOpen ? setMenu(false) : onShare())}>
         <Share2 size={15} className="lucide-inline" />{t('pages.wrapped.share')}
       </KwBtn>
-      {menu && (
+      {menuOpen && (
         <div className="kw-menu" role="menu" data-testid="wrapped-share-menu">
-          {policy && !policy.failed && SITES.filter(({ id }) => policy.sites.includes(id)).map(site => (
+          {menuSites.map(site => (
             <KwBtn key={site.id} role="menuitem" disabled={busy || held} className="kw-menu-item" data-site={site.id} onClick={() => toSite(site)}>{site.name}</KwBtn>
           ))}
-          <KwBtn role="menuitem" disabled={busy || held} data-testid={mode === 'one' ? 'wrapped-copy' : undefined} className="kw-menu-item" onClick={() => { setMenu(false); if (mode === 'one') onCopy(); else onSaveAll() }}>
-            {mode === 'one' ? t('pages.wrapped.copy') : t('pages.wrapped.save_all', { count: CARD_COUNT })}
-          </KwBtn>
+          {mode === 'one' && (
+            <KwBtn role="menuitem" disabled={busy || held} data-testid="wrapped-copy" className="kw-menu-item" onClick={() => { setMenu(false); onCopy() }}>{t('pages.wrapped.copy')}</KwBtn>
+          )}
         </div>
       )}
     </div>
@@ -423,6 +449,10 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
               <KwBtn className="kw-act kw-primary" disabled={busy || held} data-testid="wrapped-save-all" onClick={onSaveAll}>{t('pages.wrapped.save_all', { count: CARD_COUNT })}</KwBtn>
               {shareBtn}
             </div>
+            {/* Its own line, outside the row, so the primary save stays the clear first choice. */}
+            <div className="kw-acts-more">
+              <KwBtn className="kw-text-btn" disabled={busy || held} data-testid="wrapped-save-row" onClick={onSaveRow}>{t('pages.wrapped.save_row')}</KwBtn>
+            </div>
           </>
         )}
         <ErrorNotice message={error} askAgent onHandoff={onHandoff} />
@@ -433,6 +463,7 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
       <div className="kw-offscreen" aria-hidden="true">
         <div ref={exportOne}>{isSum ? <WrappedSummary d={d} on={on} /> : <WrappedCard i={init.card} d={d} credits={credits} flat />}</div>
         {mode === 'all' && <div ref={exportAll}>{Array.from({ length: CARD_COUNT }, (_, i) => <WrappedCard key={i} i={i} d={d} credits={credits} flat />)}</div>}
+        {mode === 'all' && <div ref={exportRow}><div className="kw-row" data-testid="wrapped-row">{Array.from({ length: CARD_COUNT }, (_, i) => <WrappedCard key={i} i={i} d={d} credits={credits} />)}</div></div>}
       </div>
       {toast && <div className="kw-toast" role="status"><Check size={16} className="kw-toast-icon" />{toast}</div>}
     </div>

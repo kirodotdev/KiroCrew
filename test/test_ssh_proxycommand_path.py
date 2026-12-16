@@ -861,6 +861,38 @@ def test_a_refused_aws_is_not_blamed_for_a_program_not_in_its_dir(monkeypatch, t
     assert cause == token_mint.proxy_tool_missing_message("/usr/bin:/bin")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
+def test_a_refused_aws_names_every_file_and_folder_the_check_refuses(monkeypatch, tmp_path):
+    """The check stops at the first refused component. The message names the folders
+    on the way too, so clearing the first does not lead to the next on the next try."""
+    from kiro_crew import github_runner, platform_compat
+
+    install = tmp_path / "usr-local-bin"
+    install.mkdir()
+    cli = _plant(install, "aws")
+    monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(install),))
+    monkeypatch.setattr(engine, "_REFUSED_AWS_BIN_DIRS", set())
+    monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+    monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+    # A third account owns every file and folder this test made, and the gateway's uid is
+    # pinned: as root the real owner is 0, which the check accepts.
+    owned_by_another = _tree_owned_by(_THIRD_PARTY_UID, tmp_path)
+    monkeypatch.setattr(github_runner, "Path", owned_by_another)
+    monkeypatch.setattr(platform_compat, "Path", owned_by_another)
+    monkeypatch.setattr(os, "geteuid", lambda: _GATEWAY_UID)
+    engine.refresh_aws_tool_trust()
+
+    message = token_mint.refused_aws_message().message
+
+    owned = f"is owned by another user (uid {_THIRD_PARTY_UID})"
+    assert (
+        f"but was refused: executable {owned}. The ownership check refuses each of these: "
+        in message
+    )
+    assert f"{os.path.realpath(cli)}: executable {owned}" in message
+    assert f"{os.path.realpath(install)}: executable parent {owned}" in message
+
+
 def test_a_refused_aws_is_not_blamed_when_its_dir_is_already_on_the_path(monkeypatch, tmp_path):
     """The gateway's own PATH carries the dir, so the refusal hid nothing."""
     install, refused_aws = _refused_aws_beside(monkeypatch, tmp_path, "cloudflared")

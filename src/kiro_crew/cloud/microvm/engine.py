@@ -82,8 +82,8 @@ ACTIVATION_EXPIRY_MINUTES = 60
 #: Seconds to wait for the guest's SSM node to come ``Online``.
 #:
 #: Online is NOT "the guest answers": a wait that passed and a first real call
-#: that failed with a connect error is how a healthy crew got stamped a pack
-#: failure. Callers that need the guest treat this as the floor and then wait on
+#: that failed with a connect error would mark a healthy crew's launch failed.
+#: Callers that need the guest treat this as the floor and then wait on
 #: the guest itself.
 ONLINE_TIMEOUT_SECONDS = 300
 

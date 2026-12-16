@@ -26,8 +26,9 @@ reported as unavailable rather than papered over.
 Windows answers `None` too when Windows PowerShell runs in Constrained Language
 Mode, the mode an AppLocker or WDAC policy imposes: both SAPI scripts need
 `Add-Type` and `New-Object`, which that mode refuses, so the engine would be
-reported and then fail every call. `_powershell_full_language()` asks PowerShell
-for `$ExecutionContext.SessionState.LanguageMode` once per process; a printed mode
+reported and then fail every call. `powershell_language_mode.full_language()`
+asks PowerShell for `$ExecutionContext.SessionState.LanguageMode` once per process
+(the headless desktop update's overnight check asks the same probe); a printed mode
 other than `FullLanguage` means no engine, so the dashboard's synthesis answers
 `voice_unavailable`. A manual Read aloud that allowed a client fallback is then
 spoken by the webview's own engine when client speech is available; any other
@@ -62,7 +63,9 @@ Two properties are load-bearing:
   provider skips it — each parses text it did not author. That entry point is
   chosen over a bare `wrap_argv` because it returns BOTH layers, the OS-level
   wrap and a credential-scrubbed environment, and the child is spawned with that
-  `env`. The distinction is load-bearing rather than stylistic: on a host with no
+  `env` (on Windows minus `PSModulePath`: the engine there is Windows PowerShell
+  5.1, see `windows_powershell_env` in platform-compat.md). The distinction is
+  load-bearing rather than stylistic: on a host with no
   sandbox backend the wrap is inert, so the env scrub is the only control that
   still applies, and a TTS child has no use for the gateway's credentials on any
   platform. macOS and Linux confine normally (`say` was

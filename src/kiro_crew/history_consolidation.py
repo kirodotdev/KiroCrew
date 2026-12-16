@@ -14,6 +14,8 @@ sibling owners, and the class binds each of their methods under its own name:
   attempt ends;
 * ``history_consolidation_lease`` -- the cross-process lease that excludes a second
   pass over one session, and the fence every durable write of a pass takes on it;
+* ``history_consolidation_selection`` -- which rows of an over-cap semantic table a pass
+  shows the model (``memory.consolidation_selection``);
 * ``history_consolidation_memory`` -- the memory a pass reads into its prompt and writes
   back;
 * ``history_consolidation_skills`` -- auto-skill detection, dedupe, staging and
@@ -59,6 +61,16 @@ from kiro_crew._facade_bindings import own_methods
 from kiro_crew.config import live
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.frontmatter import SKILL_UPDATE, frontmatter_value
+from kiro_crew.history_consolidation_memory import _semantic_snapshot
+from kiro_crew.history_consolidation_selection import (
+    _SEMANTIC_OMISSION_NOTICE_NEWEST,
+    _SEMANTIC_OMISSION_NOTICE_UNSCORED,
+    _consolidation_selection,
+    _newest_semantic_table,
+    _record_rotation,
+    _relevance_scores,
+    _select_semantic_block,
+)
 from kiro_crew.history_consolidation_skills import _session_touched_sensitive
 from kiro_crew.history_consolidation_span import (  # noqa: F401 - facade re-exports
     _CONSOLIDATION_DEFERRED,
@@ -102,7 +114,12 @@ from kiro_crew.vector_memory_constants import (
     _MAX_EPISODIC_PER_CONSOLIDATION,
     _MAX_LESSONS_PER_CONSOLIDATION,
     _MAX_SEMANTIC_PER_CONSOLIDATION,
+    _SEMANTIC_LESSON_CHARS_PER_CONSOLIDATION,
     _SEMANTIC_PROMPT_CAP_PER_CONSOLIDATION,
+    _SEMANTIC_RECENCY_CHARS_PER_CONSOLIDATION,
+    _SEMANTIC_RELEVANCE_EMBED_SECS_PER_CONSOLIDATION,
+    _SEMANTIC_RELEVANCE_SCAN_SECS_PER_CONSOLIDATION,
+    _SEMANTIC_ROTATION_CHARS_PER_CONSOLIDATION,
 )
 from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
 
@@ -809,18 +826,16 @@ class HistoryConsolidator:
         """Fire preferences/projects consolidation if message threshold exceeded.
 
         Called on the event loop after every completed turn, so it never reads
-        the transcript itself: the turn that just ended moved the file, the
-        message cache misses, and counting rows there would parse the whole
-        file on the loop. The count runs in a worker thread through
-        :meth:`_count_off_loop`, one at a time per transcript. A turn that ends
-        while a count is in flight starts nothing: the next turn's count
-        includes its rows, and the idle and session-end passes extract
+        the transcript or the config itself: the turn that just ended moved the
+        file, the message cache misses, and counting rows there would parse the
+        whole file on the loop. The write switch and the count run in worker
+        threads through :meth:`_threshold_pass`, one at a time per transcript. A
+        turn that ends while a count is in flight starts nothing: the next turn's
+        count includes its rows, and the idle and session-end passes extract
         preferences and projects from the same tail.
         """
         self._last_activity[key] = _time.time()
         self._seeded_keys.discard(key)  # a key with live activity is not a restored seed
-        if _persistence_disabled():
-            return
         if self._busy(key):
             return
         # A key inside its retry deadline would be refused after the count, so
@@ -835,8 +850,10 @@ class HistoryConsolidator:
             self._start_counted(claim, self._threshold_pass(key, claim))
 
     async def _threshold_pass(self, key: str, claim: _CountClaim) -> None:
-        """Count *key*'s rows off the loop, then run a prefs pass at the threshold."""
+        """Read the write switch and count *key*'s rows off the loop, then run a prefs pass."""
         try:
+            if await asyncio.to_thread(_persistence_disabled):
+                return
             floor = self._prefs_offset.get(key)
             floor_generation = self._prefs_generation.get(key)
             seed = None
@@ -1207,12 +1224,10 @@ class HistoryConsolidator:
         """
         if self._busy(key):
             return
-        if _persistence_disabled():
-            return
         # Idle expiry reaches this on the event loop long after the parsed
         # transcript cache has dropped the entry, so the eligibility reads below
-        # are cold full parses. They run in _session_end_pass's worker thread;
-        # the loop only pays for a stat and a metadata-line read.
+        # are cold full parses. They and the write switch (a config load) run in
+        # _session_end_pass's worker threads; the loop pays a stat and a metadata read.
         if not self._log._path(key).exists():
             return
         # This path consults no time-based throttle at all — every session expiry
@@ -1254,6 +1269,8 @@ class HistoryConsolidator:
         in :meth:`_count_off_loop`.
         """
         try:
+            if await asyncio.to_thread(_persistence_disabled):
+                return
             claim.reader = asyncio.ensure_future(
                 asyncio.to_thread(self._session_end_eligibility, key)
             )
@@ -1452,8 +1469,10 @@ class HistoryConsolidator:
 
 
 own_methods(HistoryConsolidator, _MEMBER_OWNERS)
-#: BASE imports this module binds for its importers and for the patches the mirror
-#: routes through it, though its own code does not read them.
+#: Imports this module binds for its importers and for the patches the mirror routes
+#: through it, though its own code does not read them: the BASE imports, and the names
+#: an owner binds that the one-module file lacked, which the facade must bind itself
+#: because it serves no name BASE never had.
 _BOUND_FOR_IMPORTERS = (
     AUTO_SKILL_MAX_PROCEDURE_CHARS,
     AutoSkillProvenance,
@@ -1472,7 +1491,20 @@ _BOUND_FOR_IMPORTERS = (
     _MAX_EPISODIC_PER_CONSOLIDATION,
     _MAX_LESSONS_PER_CONSOLIDATION,
     _MAX_SEMANTIC_PER_CONSOLIDATION,
+    _SEMANTIC_LESSON_CHARS_PER_CONSOLIDATION,
+    _SEMANTIC_OMISSION_NOTICE_NEWEST,
+    _SEMANTIC_OMISSION_NOTICE_UNSCORED,
     _SEMANTIC_PROMPT_CAP_PER_CONSOLIDATION,
+    _SEMANTIC_RECENCY_CHARS_PER_CONSOLIDATION,
+    _SEMANTIC_RELEVANCE_EMBED_SECS_PER_CONSOLIDATION,
+    _SEMANTIC_RELEVANCE_SCAN_SECS_PER_CONSOLIDATION,
+    _SEMANTIC_ROTATION_CHARS_PER_CONSOLIDATION,
+    _consolidation_selection,
+    _newest_semantic_table,
+    _record_rotation,
+    _relevance_scores,
+    _select_semantic_block,
+    _semantic_snapshot,
     authored_lesson_applies,
     background_turn,
     copy,
@@ -1499,6 +1531,7 @@ _BOUND_FOR_IMPORTERS = (
 _OWNERS = (
     "kiro_crew.history_consolidation_span",
     "kiro_crew.history_consolidation_lease",
+    "kiro_crew.history_consolidation_selection",
     "kiro_crew.history_consolidation_memory",
     "kiro_crew.history_consolidation_skills",
     "kiro_crew.history_consolidation_pass",
@@ -1542,17 +1575,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PLACEHOLDER_BODIES,
         _REFUSED_SEMANTIC_NOTE_DAYS,
         _REFUSED_SEMANTIC_NOTE_PREFIX,
-        _SEMANTIC_OMISSION_NOTICE,
         _SEMANTIC_SNAPSHOT_PAGE,
         _audit_oversized_semantic,
-        _bounded_semantic_table,
-        _BoundedTable,
         _EmbedBudget,
         _InheritGlobal,
         _is_plausible_memory_file,
         _LessonDeleteDecision,
         _OversizedItem,
-        _recency,
         _refuse_oversized_semantic,
         _refused_semantic_note,
         _refused_semantic_notice,
@@ -1566,6 +1595,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.history_consolidation_pass import (  # noqa: F401
         _facade_stream_and_collect_json,
+    )
+    from kiro_crew.history_consolidation_selection import (  # noqa: F401
+        _SEMANTIC_OMISSION_NOTICE,
+        _bounded_semantic_table,
+        _BoundedTable,
+        _recency,
     )
     from kiro_crew.history_consolidation_skills import (  # noqa: F401
         _SENSITIVE_TOOL_PATTERNS,
