@@ -616,11 +616,17 @@ async def api_file_kinds(request: web.Request) -> web.Response:
             _classify_request_paths, unique, stall_path=_batch_stall_path(unique)
         )
     except _PathProbeBusy:
-        return _probe_busy_response(resource=f"{len(unique)} paths", tool_name="file_read")
+        return _probe_busy_response(
+            resource=f"{len(unique)} paths", tool_name="file_read", tool_kind="file_viewer"
+        )
     sel = _sel()
     for _kind, outcome, resource in verdicts:
         sel.log_tool_invocation(
-            session_key="dashboard", tool_name="file_read", outcome=outcome, resources=resource
+            session_key="dashboard",
+            tool_name="file_read",
+            tool_kind="file_viewer",
+            outcome=outcome,
+            resources=resource,
         )
     return web.json_response({"kinds": {p: v[0] for p, v in zip(unique, verdicts)}})
 

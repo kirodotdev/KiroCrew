@@ -97,7 +97,9 @@ async def api_file_read(request: web.Request) -> web.Response:
                 stall_path=_project_relative_stall_path(raw_path),
             )
         except _PathProbeBusy:
-            return _probe_busy_response(resource=raw_path, tool_name="file_read")
+            return _probe_busy_response(
+                resource=raw_path, tool_name="file_read", tool_kind="file_viewer"
+            )
         if _resolve_err == "cannot_resolve":
             return web.json_response(
                 {"error": "cannot resolve: no project dir configured"},
@@ -115,6 +117,7 @@ async def api_file_read(request: web.Request) -> web.Response:
         _sel().log_tool_invocation(
             session_key="dashboard",
             tool_name="file_read",
+            tool_kind="file_viewer",
             outcome="denied",
             resources=raw_path,
         )
@@ -134,12 +137,15 @@ async def api_file_read(request: web.Request) -> web.Response:
             transfer=request.method != "HEAD",
         )
     except _PathProbeBusy:
-        return _probe_busy_response(resource=raw_path, tool_name="file_read")
+        return _probe_busy_response(
+            resource=raw_path, tool_name="file_read", tool_kind="file_viewer"
+        )
     path = outcome.path
     if outcome.kind == "invalid":
         _sel().log_tool_invocation(
             session_key="dashboard",
             tool_name="file_read",
+            tool_kind="file_viewer",
             outcome="denied",
             resources=raw_path,
         )
@@ -180,6 +186,7 @@ async def api_file_read(request: web.Request) -> web.Response:
         _sel().log_tool_invocation(
             session_key="dashboard",
             tool_name="file_read",
+            tool_kind="file_viewer",
             outcome="failure",
             resources=path,
             error="file_busy",
@@ -278,7 +285,11 @@ async def api_file_read(request: web.Request) -> web.Response:
     except Exception:
         logging.getLogger(__name__).exception("file_read failed for %s", path)
         _sel().log_tool_invocation(
-            session_key="dashboard", tool_name="file_read", outcome="failure", resources=path
+            session_key="dashboard",
+            tool_name="file_read",
+            tool_kind="file_viewer",
+            outcome="failure",
+            resources=path,
         )
         return web.json_response({"error": "failed to read file"}, status=500)
 
