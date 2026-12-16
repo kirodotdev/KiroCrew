@@ -1658,6 +1658,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
           <ErrorNotice
             title={remoteSessionsError.title}
             message={remoteSessionsError.message}
+            report={remoteSessionsError.report}
             askAgent
             actionPlacement="below"
             className="mx-2 mt-2 shrink-0"
