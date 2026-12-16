@@ -1117,6 +1117,9 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         # "off" is the lesson origin gate's documented rollback, so a stored off
         # may be the owner's choice.
         "memory.lesson_origin_gate",
+        # The same rollback reason for the two gates that followed it to enforce.
+        "memory.fact_origin_gate",
+        "memory.member_lesson_dedup",
     }
 
 
