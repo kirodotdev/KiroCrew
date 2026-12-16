@@ -39,4 +39,4 @@ def spawn_approval_reason(task: str) -> str:
     if preview == safe:
         return f"spawn_run({safe})"
     missing = len(safe) - len(preview[:-1].rstrip())
-    return f"spawn_run({preview} [+{missing} characters, read the whole task on the dashboard])"
+    return f"spawn_run({preview} [+{missing} characters not shown])"

@@ -2421,7 +2421,7 @@ screen tool approvals use) shows `spawn_run(task hidden: it holds characters tha
 change how it reads)` instead of its text. A task longer than 80 characters is cut
 with `clip_preview` and names what is left out, inside the parentheses so the
 dashboard's `spawnApprovalText.ts` parser still finds the task:
-`spawn_run(<preview> … [+N characters, read the whole task on the dashboard])`.
+`spawn_run(<preview> … [+N characters not shown])`.
 The sub-agent itself always gets the whole `info.task`. Pinned by
 `test_spawn_approval_preview.py`.
 

@@ -46,9 +46,7 @@ def test_a_task_of_80_characters_or_fewer_is_shown_whole():
 def test_a_cut_task_is_marked_and_says_how_much_is_missing():
     reason = spawn_approval_reason(LONG_TASK)
     missing = len(LONG_TASK) - len(SENTENCE)
-    assert reason == (
-        f"spawn_run({SENTENCE} … [+{missing} characters, read the whole task on the dashboard])"
-    )
+    assert reason == f"spawn_run({SENTENCE} … [+{missing} characters not shown])"
     assert "SECOND_PART_MARK" not in reason
 
 
@@ -133,7 +131,7 @@ async def test_discord_posts_the_mark_and_never_the_override(task: str) -> None:
     text, _components = cli.sent[-1]
     assert "\u202e" not in text
     if task == LONG_TASK:
-        assert "… [+65 characters, read the whole task on the dashboard])" in text
+        assert "… [+65 characters not shown])" in text
     else:
         assert TASK_HIDDEN in text
     pending.cancel()
