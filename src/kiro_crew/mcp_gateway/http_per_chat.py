@@ -247,7 +247,9 @@ class PerChatCopy:
                 if self.closed:
                     return "the chat's session ended"
                 self._failures += 1
-                delay = min(_MAX_RETRY_DELAY_SECS, float(2 ** (self._failures - 1)))
+                # The exponent stops at 16: 2**16 s is far past the cap, and an
+                # unbounded one overflows ``float`` after 1,024 failures in a row.
+                delay = min(_MAX_RETRY_DELAY_SECS, float(2 ** min(self._failures - 1, 16)))
                 self._retry_at = time.monotonic() + delay
                 self._last_failure = f"the MCP server {self.server!r} did not start: {exc}"
                 logger.warning("%s; next start in %.0f s", self._last_failure, delay)
@@ -531,14 +533,39 @@ class PerChatSession:
         #: The grant's caller (``http_front._per_chat_session``): this session's calls
         #: are audited as sent by it, though forwarded as the copy's caller.
         self.caller: Any = None
+        #: Refusals of evicted server requests in flight (:meth:`push`), held until done.
+        self._refusals: set[asyncio.Future[None]] = set()
         copy.sessions[self.session_id] = self
 
     def push(self, msg: dict[str, Any]) -> None:
         if self.closed:
             return
         if self.events.full():
-            self.events.get_nowait()
+            evicted = self.events.get_nowait()
+            if "method" in evicted and "id" in evicted:
+                # A server request this session's client never saw, so never answers.
+                task = asyncio.ensure_future(self._refuse_evicted(evicted))
+                self._refusals.add(task)
+                task.add_done_callback(self._refusals.discard)
         self.events.put_nowait(msg)
+
+    async def _refuse_evicted(self, evicted: dict[str, Any]) -> None:
+        """Answer a server request dropped from the full queue, as :meth:`PerChatCopy._refuse`.
+
+        Sent through :meth:`PerChatCopy.send_to_copy`, which also forgets the request's
+        owner; a copy that is not running has no server left to answer.
+        """
+        logger.warning(
+            "http_per_chat: %r sent %r to a full queue; refused", self.server, evicted["method"]
+        )
+        error = {
+            "code": _INTERNAL_ERROR,
+            "message": "not delivered: the client's event queue was full",
+        }
+        try:
+            await self.copy.send_to_copy({"jsonrpc": "2.0", "id": evicted["id"], "error": error})
+        except (ConnectionError, OSError):
+            logger.debug("http_per_chat: %r closed before the refusal", self.server)
 
     async def request(self, msg: dict[str, Any]) -> dict[str, Any]:
         method = msg.get("method")

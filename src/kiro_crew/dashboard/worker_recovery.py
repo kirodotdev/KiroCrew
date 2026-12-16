@@ -175,7 +175,8 @@ def tries_spent(summary: str, *, blocked: bool = False) -> int:
 
 def backoff_secs(tries: int) -> float:
     """The delay before the next resume after *tries* resumes, with +-50% jitter."""
-    base = min(MAX_DELAY_SECS, FIRST_DELAY_SECS * (2 ** max(0, tries)))
+    # The exponent stops at 16, far past the cap: an unbounded one overflows ``float``.
+    base = min(MAX_DELAY_SECS, FIRST_DELAY_SECS * (2 ** min(max(0, tries), 16)))
     return base * random.uniform(0.5, 1.5)
 
 

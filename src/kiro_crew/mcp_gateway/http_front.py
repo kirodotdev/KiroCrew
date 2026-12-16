@@ -879,10 +879,26 @@ class _VirtualSession:
                         waiter.set_result(msg)
                         continue
                 if self.events.full():
-                    self.events.get_nowait()
+                    await self._refuse_evicted(self.events.get_nowait())
                 self.events.put_nowait(msg)
         finally:
             self.close()
+
+    async def _refuse_evicted(self, evicted: dict[str, Any]) -> None:
+        """Answer a server request dropped from the full queue, so its server waits for nothing.
+
+        A dropped notification is owed nothing. A dropped request (``method`` and ``id``)
+        never reached the client, so no answer would come: it gets a JSON-RPC error.
+        Only :meth:`_pump` puts on the queue, so the room it freed stays free meanwhile.
+        """
+        if "method" not in evicted or "id" not in evicted:
+            return
+        logger.warning(
+            "http_front: %r sent %r to a full queue; refused", self.server, evicted["method"]
+        )
+        error = {"code": -32603, "message": "not delivered: the client's event queue was full"}
+        with contextlib.suppress(ConnectionError, OSError):
+            await self._write({"jsonrpc": "2.0", "id": evicted["id"], "error": error})
 
     async def request(self, msg: dict[str, Any]) -> dict[str, Any]:
         key = _id_key(msg.get("id"))
