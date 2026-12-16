@@ -10720,7 +10720,9 @@
         "events_count_other": "{{n}} 件のイベント"
       },
       "unreadMark": {
-        "unread": "未読"
+        "unread": "未読",
+        "mark_unread_from_here": "ここから未読にマーク",
+        "only_in_this_tab": "このタブのみ"
       },
       "pins": {
         "pinned_messages": "ピン留めされたメッセージ",

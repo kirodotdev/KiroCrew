@@ -10964,7 +10964,9 @@
         "events_count_other": "{{n}} इवेंट"
       },
       "unreadMark": {
-        "unread": "अपठित"
+        "unread": "अपठित",
+        "mark_unread_from_here": "यहाँ से अपठित चिह्नित करो",
+        "only_in_this_tab": "सिर्फ़ इस टैब में"
       },
       "pins": {
         "pinned_messages": "पिन किए गए संदेश",

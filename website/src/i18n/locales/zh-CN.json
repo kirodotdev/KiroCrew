@@ -10720,7 +10720,9 @@
         "events_count_other": "{{n}} 个事件"
       },
       "unreadMark": {
-        "unread": "未读"
+        "unread": "未读",
+        "mark_unread_from_here": "从此处标记为未读",
+        "only_in_this_tab": "仅在此标签页中"
       },
       "pins": {
         "pinned_messages": "已置顶消息",
