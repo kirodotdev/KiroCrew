@@ -54,6 +54,7 @@ def unattended_mcp_wait(*, shared_runtime: bool) -> float:
         return SHARED_RUNTIME_MCP_WAIT_SECS
     return UNATTENDED_MCP_WAIT_SECS
 
+
 #: How long the turn that starts an app chat's session holds its first prompt for
 #: the app agent's MCP servers. The eager spawn skips an app-bound slot, so the
 #: process, its servers and the prompt all start in that turn, and an app's own
