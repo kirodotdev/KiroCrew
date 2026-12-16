@@ -9,18 +9,17 @@ Windows, so ``echo hi`` + CR + a protected command reads as two statements there
 
 from __future__ import annotations
 
-import re
-
-_LONE_CR_RE = re.compile(r"\r(?!\n)")
+from .shell_normalizer_walk import _iter_shell_chars
 
 
 def _lone_cr_as_newline(command: str) -> str:
-    """*command* with each lone carriage return read as a line feed, on Windows only.
+    """*command* with each unquoted lone carriage return read as a line feed, on Windows.
 
-    A CRLF pair is left alone, so its reading does not change. Elsewhere the text is
-    returned as is: bash keeps a lone carriage return inside the word. On Windows the
-    harness may still hand the line to bash, where the split reads one statement as
-    two; that direction can only add a refusal.
+    Only a carriage return the shared quote walk reads as active becomes a line feed,
+    the same characters the tokenizer's line-feed split treats as a statement end: a
+    quoted or backslash-escaped one stays data, and a CRLF pair is left alone, so its
+    reading does not change. Off Windows the text is returned as is: bash keeps a lone
+    carriage return inside the word.
     """
     if "\r" not in command:
         return command
@@ -28,4 +27,8 @@ def _lone_cr_as_newline(command: str) -> str:
 
     if not platform_compat.IS_WINDOWS:
         return command
-    return _LONE_CR_RE.sub("\n", command)
+    out = []
+    for step in _iter_shell_chars(command):
+        crlf = command[step.offset + 1 : step.offset + 2] == "\n"
+        out.append("\n" if step.active and step.char == "\r" and not crlf else step.text)
+    return "".join(out)

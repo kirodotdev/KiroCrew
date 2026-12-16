@@ -45,9 +45,22 @@ def test_a_lone_carriage_return_is_a_statement_end_on_windows(
     assert _rule(is_denied(f"{lead}\r\n{_PRODUCT} {verb}")) == semicolon
 
 
-def test_a_quoted_carriage_return_stays_data_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        f"echo 'hi\r{_PRODUCT} stop'",
+        f"echo 'hi\r{_PRODUCT}' stop",
+        # The split reads quotes and escapes as the line-feed split does: a CR inside
+        # a message value, or one a backslash escapes, is data, not a statement end.
+        f'gh pr create --title t --body "\\\\\r\n`{_PRODUCT} restart\\\\\r\n`"',
+    ],
+    ids=["quoted-verb", "quoted-product", "message-value-crlf"],
+)
+def test_a_quoted_carriage_return_stays_data_on_windows(
+    monkeypatch: pytest.MonkeyPatch, cmd: str
+) -> None:
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
-    assert is_denied(f"echo 'hi\r{_PRODUCT} stop'") is None
+    assert is_denied(cmd) is None, repr(cmd)
 
 
 @pytest.mark.parametrize("lead", ("echo hi", "printf x", "cat x"))

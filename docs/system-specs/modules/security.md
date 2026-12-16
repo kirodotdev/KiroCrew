@@ -4858,8 +4858,9 @@ On Windows a lone carriage return (one no line feed follows) is read as a
 newline first (`shell_normalizer_line_ends._lone_cr_as_newline`, imported
 only when the text holds a carriage return, so no helper server loads it), because
 PowerShell ends a statement there: `echo hi` + CR + the product's `stop`,
-`restart` or token mint gets the rule id the `;` spelling gets. A CRLF pair
-keeps its reading, and off Windows the carriage return stays inside the word, as
+`restart` or token mint gets the rule id the `;` spelling gets. Only a carriage
+return the quote walk reads as active is split, as for a line feed: a quoted or
+backslash-escaped one stays data. A CRLF pair keeps its reading, and off Windows the carriage return stays inside the word, as
 bash reads it. Pinned by `test/test_denied_commands_security_lone_cr.py`
 ([#52034](https://github.com/kirodotdev/KiroCrew/issues/52034)).
 
