@@ -80,19 +80,20 @@ def _jj_reads_repo_config(root: str) -> bool:
 def _tree_has_link(top: str) -> bool:
     """Whether *top*, or any entry below it, is a link. Unreadable counts as a link.
 
+    A Windows junction counts as a link: it is not a symlink there, and reads as a directory.
     jj writes where a link leads, even for a read-only command: it rebuilds a missing index.
     The walk reads names only. It stops at ``_JJ_SCREEN_CAP`` directories, counted as they are
     found, which bounds depth and fan-out; a flat directory is read in full, at about 15 ms per
     50,000 names.
     """
-    if os.path.islink(top):
+    if os.path.islink(top) or os.path.isjunction(top):
         return True
     seen, stack = 1, [top]
     while stack:
         try:
             with os.scandir(stack.pop()) as entries:
                 for entry in entries:
-                    if entry.is_symlink():
+                    if entry.is_symlink() or entry.is_junction():
                         return True
                     if entry.is_dir(follow_symlinks=False):
                         seen += 1

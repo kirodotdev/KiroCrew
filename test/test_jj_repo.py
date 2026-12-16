@@ -8,6 +8,7 @@ is the first consumer.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -394,6 +395,47 @@ class TestProjectChipLabel:
         else:
             point_at(decoy)
             deny(jj_repo, 0o644)
+        _today(_answer(repo))
+        assert not jj.ran
+
+    @pytest.mark.parametrize("where", [".jj", ".jj/repo/index"])
+    def test_a_windows_junction_in_the_workspace_gets_no_label_and_jj_never_runs(
+        self, repo, jj, monkeypatch, where
+    ):
+        # POSIX cannot make a junction, so a real directory reports itself as Windows reports
+        # one: not a symlink, a directory when links are not followed, and a junction.
+        junction = repo / where
+        junction.mkdir(parents=True, exist_ok=True)
+        real = os.path.realpath(junction)
+        isjunction, scandir = os.path.isjunction, os.scandir
+
+        class Junction:
+            def __init__(self, entry):
+                self._entry = entry
+
+            def __getattr__(self, name):
+                return getattr(self._entry, name)
+
+            def is_junction(self):
+                return True
+
+        @contextlib.contextmanager
+        def scan(path):
+            with scandir(path) as entries:
+                yield [Junction(e) if os.path.realpath(e.path) == real else e for e in entries]
+
+        monkeypatch.setattr(
+            os.path, "isjunction", lambda p: os.path.realpath(p) == real or isjunction(p)
+        )
+        monkeypatch.setattr(
+            os,
+            "scandir",
+            lambda path=".": (
+                scan(path)
+                if isinstance(path, str) and os.path.realpath(path) == os.path.dirname(real)
+                else scandir(path)
+            ),
+        )
         _today(_answer(repo))
         assert not jj.ran
 
