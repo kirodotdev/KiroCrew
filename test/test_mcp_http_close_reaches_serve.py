@@ -35,11 +35,13 @@ def _note(i: int) -> dict[str, Any]:
 class _Daemon:
     """The daemon's side: answers the register handshake, then records what it reads."""
 
-    def __init__(self, ignore_eof: bool = False, gate: Any = None) -> None:
+    def __init__(self, ignore_eof: bool = False, gate: Any = None, keep_open: bool = False) -> None:
         self.forwarded: list[dict[str, Any]] = []
         self.torn_down = False
         self.writer: Any = None
         self.ignore_eof = ignore_eof
+        #: Serve ends but leaves its end of the socket open, as a hung daemon would.
+        self.keep_open = keep_open
         #: Held, serve stops reading after the handshake (a forward that is stuck).
         self.gate: Any = gate
 
@@ -63,7 +65,8 @@ class _Daemon:
                 self.forwarded.append(json.loads(line))
         finally:
             self.torn_down = True
-            writer.close()
+            if not self.keep_open:
+                writer.close()
 
 
 class _Recording(asyncio.Queue):  # type: ignore[type-arg]
@@ -190,6 +193,20 @@ async def test_a_serve_task_that_does_not_end_is_cancelled_at_the_bound(
 
 
 @pytest.mark.asyncio
+async def test_a_close_ends_at_the_bound_when_the_daemons_end_stays_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wire.install(monkeypatch, http_front)
+    daemon = _Daemon(keep_open=True)
+    session = await _opened(daemon)
+    session.close()
+    await async_wait_until(lambda: daemon.torn_down)  # serve ended and sends no EOF
+    await _an_hour_on()  # only the close's own bound is left to end the read
+    await _settled(session)
+    assert session.writer is not None and session.writer.is_closing()
+
+
+@pytest.mark.asyncio
 async def test_a_second_close_is_a_no_op() -> None:
     daemon = _Daemon()
     session = await _opened(daemon)
@@ -292,7 +309,7 @@ async def test_a_per_chat_refusal_then_the_copys_close_reaches_serve(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("end", ["serve reads", "close while parked"])
-@pytest.mark.parametrize("net", ["os sockets", "memory wire"])
+@pytest.mark.parametrize("net", ["os sockets", "memory wire", "memory wire with reset"])
 async def test_a_serve_that_stops_reading_stops_the_pump(
     monkeypatch: pytest.MonkeyPatch, end: str, net: str
 ) -> None:
@@ -301,7 +318,7 @@ async def test_a_serve_that_stops_reading_stops_the_pump(
     A close while the pump waits loses nothing: the refusal was written before the wait.
     """
     if net != "os sockets":
-        wire.install(monkeypatch, http_front)
+        wire.install(monkeypatch, http_front, rst_drops_unread=net.endswith("reset"))
     monkeypatch.setattr(http_front, "_MAX_BODY_BYTES", 4096)  # serve's reader pauses at 8 KB
     gate = asyncio.Event()
     daemon = _Daemon(gate=gate)
