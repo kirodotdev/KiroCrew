@@ -106,3 +106,21 @@ def test_off_windows_the_launch_passes_no_startupinfo(monkeypatch, tmp_path):
     # that is not None, so the module must neither build nor pass it there.
     seen = _spawn(monkeypatch, tmp_path, windows=False)
     assert seen.get("startupinfo") is None
+
+
+def test_a_windows_launch_gets_the_desktop_allowlist_not_the_gateway_environment(
+    monkeypatch, tmp_path
+):
+    # The launched app keeps the user's program lookup (Path, PathExt) and the Windows
+    # system names, and never a variable the gateway holds for itself.
+    for name in ("DUMMY_GATEWAY_SECRET", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN"):
+        monkeypatch.setenv(name, "dummy")
+    monkeypatch.setenv("Path", "C:\\Windows\\System32")
+    monkeypatch.setenv("SYSTEMROOT", "C:\\Windows")
+    seen = _spawn(monkeypatch, tmp_path, windows=False)
+    env = {k.upper(): v for k, v in seen["env"].items()}
+    assert "DUMMY_GATEWAY_SECRET" not in env
+    assert "AWS_SECRET_ACCESS_KEY" not in env
+    assert "GITHUB_TOKEN" not in env
+    assert env["PATH"] == "C:\\Windows\\System32"
+    assert env["SYSTEMROOT"] == "C:\\Windows"

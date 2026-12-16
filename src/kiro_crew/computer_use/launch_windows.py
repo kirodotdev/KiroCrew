@@ -77,7 +77,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import windows_rights_by_open
+from kiro_crew.computer_use import desktop_env, windows_rights_by_open
 from kiro_crew.computer_use.types import (
     MAX_LAUNCH_SUGGESTIONS,
     AmbiguousLaunchTarget,
@@ -1247,9 +1247,10 @@ def spawn_detached(executable: str) -> None:
     subprocess.Popen(  # noqa: S603 - argv is exactly [executable], verified by resolve_target
         [executable],
         cwd=os.path.dirname(executable) or None,
-        # The variables os.environ holds, so the app gets the user's own program
-        # lookup rather than the setting Kiro Crew keeps for its own starts.
-        env=dict(os.environ),
+        # The desktop allowlist, never the whole gateway environment. It keeps PATH and
+        # PATHEXT (the user's own program lookup, not the setting Kiro Crew keeps for its
+        # own starts) and the Windows system names, and drops the gateway's secrets.
+        env=desktop_env.desktop_env(os.environ, case_insensitive=True),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
