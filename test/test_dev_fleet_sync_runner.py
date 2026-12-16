@@ -177,9 +177,7 @@ class TestNodeModulesTransaction:
             txn.rc = 0
         assert txn.rc == 0
 
-    def test_enter_moves_the_tree_aside_once_a_short_windows_hold_ends(
-        self, tmp_path, monkeypatch
-    ):
+    def test_enter_moves_the_tree_aside_once_a_short_windows_hold_ends(self, tmp_path, monkeypatch):
         """A hold that ends inside the retry window does not end the sync."""
         stash = tmp_path / "node_modules"
         backup = tmp_path / ("node_modules" + _BACKUP)
