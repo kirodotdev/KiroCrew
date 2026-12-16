@@ -299,7 +299,7 @@ async def run_bg_oneliner(
         # Work on one chat's behalf runs on that chat's own person's KAS process, in a
         # fresh session destroyed below; everything else, and any refusal, takes ``_bg``.
         session = await _open_person_background(
-            crew_log_session_key, start_priority
+            crew_log_session_key, start_priority, _background_spawn_backend(sessions)
         ) or await sessions.get_bg_session(start_priority=start_priority)
     else:
         session = await sessions.get_bg_session(start_priority=start_priority)
@@ -526,7 +526,9 @@ async def run_bg_oneliner(
             raise close_cancelled
 
 
-async def _open_person_background(owner_session_key: str, start_priority: StartPriority) -> Any:
+async def _open_person_background(
+    owner_session_key: str, start_priority: StartPriority, background_backend: str | None
+) -> Any:
     """A fresh background-agent session on *owner_session_key*'s own KAS process, or None.
 
     See :mod:`kiro_crew.acp.person_background`. Never raises ``Exception``: a task
@@ -539,7 +541,10 @@ async def _open_person_background(owner_session_key: str, start_priority: StartP
         from kiro_crew.session import BACKGROUND_AGENT  # circular import
 
         return await open_person_background(
-            owner_session_key, agent=BACKGROUND_AGENT, start_priority=start_priority
+            owner_session_key,
+            agent=BACKGROUND_AGENT,
+            background_backend=background_backend,
+            start_priority=start_priority,
         )
     except Exception:
         logger.debug("person background unavailable for %s", owner_session_key, exc_info=True)

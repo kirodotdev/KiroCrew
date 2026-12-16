@@ -39,7 +39,7 @@ async def person_background_for_turn(
     agent: str | None,
     memory_store: str,
     spawn_backend: str | None,
-    open_person: Callable[[str, StartPriority], Awaitable[Any]],
+    open_person: Callable[[str, StartPriority, str | None], Awaitable[Any]],
 ) -> Any:
     """The owner's person session for a background-agent turn, or None.
 
@@ -65,7 +65,7 @@ async def person_background_for_turn(
     )
     if verdict is not True:
         return None
-    return await open_person(owner_session_key, StartPriority.BACKGROUND)
+    return await open_person(owner_session_key, StartPriority.BACKGROUND, spawn_backend)
 
 
 @asynccontextmanager
