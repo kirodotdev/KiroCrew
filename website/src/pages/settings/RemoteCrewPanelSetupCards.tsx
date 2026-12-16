@@ -354,7 +354,7 @@ export function LaunchFormCard({
   // A tier and a custom type are one choice: picking either clears the other.
   const pickTier = (k: SizeTier['key']) => { setCustomType(''); setSizeKey(k) }
   // '' for an empty field, which the Launch hint already names.
-  const startUrlError = ssoStartUrlRefusalText(identityStartUrlProblem)
+  const startUrlRefusal = ssoStartUrlRefusalText(identityStartUrlProblem)
   // Launching writes to the gateway, so both launch buttons are refused while
   // the dashboard is offline. The form's own choices stay live.
   const online = useConnected()
@@ -530,11 +530,16 @@ export function LaunchFormCard({
                     onChange={e => { onIdentity({ startUrl: e.target.value }) }}
                     placeholder="https://example.awsapps.com/start"
                     spellCheck={false}
-                    aria-invalid={startUrlError !== ''}
-                    aria-describedby={startUrlError ? IDENTITY_START_URL_ERROR_ID : undefined}
+                    aria-invalid={startUrlRefusal !== ''}
+                    aria-describedby={startUrlRefusal ? IDENTITY_START_URL_ERROR_ID : undefined}
                     className="mt-1 w-full px-2 py-1.5 text-[13px] font-mono bg-bg border border-border rounded text-text outline-hidden focus-visible:border-accent aria-invalid:border-danger"
                   />
-                  {startUrlError && <ErrorNotice id={IDENTITY_START_URL_ERROR_ID} variant="inline" className="mt-1" message={startUrlError} />}
+                  {/* A typing-time validation hint, not a failed action: a plain line, no alert (AUTOSDE errors-use-error-notice). */}
+                  {startUrlRefusal && (
+                    <span id={IDENTITY_START_URL_ERROR_ID} className="block mt-1 text-danger">
+                      {startUrlRefusal}
+                    </span>
+                  )}
                 </label>
                 <div className="block text-[12px] text-muted">
                   <span className="inline-flex items-center gap-1.5">
@@ -617,8 +622,8 @@ export function LaunchFormCard({
               ? i18nT('pages.settings.remoteCrewPanel.identity_choose')
               : i18nT('pages.settings.remoteCrewPanel.identity_resolving')
             : signinOnLaunch && !identityOk
-              ? identityMode === 'identity_center' && startUrlError
-                ? startUrlError
+              ? identityMode === 'identity_center' && startUrlRefusal
+                ? startUrlRefusal
                 : i18nT('pages.settings.remoteCrewPanel.identity_incomplete')
               : !regionOk
                 ? i18nT('pages.settings.remoteCrewPanel.region_required')
