@@ -219,7 +219,10 @@ def _build_messaging_config(messaging_data: dict) -> MessagingConfig:
 
 def _build_cron_config(cron_data: dict) -> CronConfig:
     section = SectionReader(CronConfig, cron_data)
-    return CronConfig(sign_in_notice=section.read("sign_in_notice", _safe_bool))
+    return CronConfig(
+        sign_in_notice=section.read("sign_in_notice", _safe_bool),
+        wait_for_host_sign_in=section.read("wait_for_host_sign_in", _safe_bool),
+    )
 
 
 def _build_cron_history_config(cron_history_data: dict) -> CronHistoryConfig:

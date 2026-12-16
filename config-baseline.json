@@ -3180,7 +3180,8 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "sign_in_notice": true
+        "sign_in_notice": true,
+        "wait_for_host_sign_in": true
       }
     },
     {
@@ -3193,6 +3194,20 @@
       "tags": [],
       "label": "Sign-in notice for held runs",
       "help": "Tell the job's owner when a scheduled run is not started because this host's own sign-in has expired: the dashboard bell, the job's conversation or channel, or a direct message, once per wait. Off tells nobody, for every job on this gateway, silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules page still shows the held run as an error with the sign-in remedy. Only an edition whose tools sign in with the host's credential holds a run.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
+      "path": "cron.wait_for_host_sign_in",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Run scheduled jobs only while signed in",
+      "help": "On, a scheduled agent job waits while this computer's sign-in has expired. Off, it starts anyway, and a tool that needs the sign-in fails.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true

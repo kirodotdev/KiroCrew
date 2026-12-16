@@ -61,6 +61,50 @@ async def _send(body: dict) -> tuple[int, dict]:
 # ── Which keys are listed, and how ──
 
 
+class _HostSignIn:
+    def __init__(self, has: object) -> None:
+        self._has = has
+
+    def has_host_credential(self) -> object:
+        if isinstance(self._has, Exception):
+            raise self._has
+        return self._has
+
+
+@pytest.mark.parametrize(
+    ("identity", "listed"),
+    [
+        (None, False),  # the public edition's default
+        (_HostSignIn(True), True),
+        (_HostSignIn(False), False),
+        (_HostSignIn(AttributeError("a companion built before the method")), False),
+    ],
+)
+def test_the_sign_in_wait_is_listed_only_where_the_edition_has_a_host_sign_in(
+    identity, listed
+) -> None:
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.platform.bootstrap import build_default_context
+    from kiro_crew.platform.context import reset_context, set_context
+
+    base = build_default_context(KiroCrewConfig())
+    if identity is not None:
+        import dataclasses
+
+        base = dataclasses.replace(base, identity=identity)
+    set_context(base)
+    try:
+        record = all_settings.descriptor(_BY_PATH["cron.wait_for_host_sign_in"])
+        spec = all_settings.generic_spec("cron.wait_for_host_sign_in")
+    finally:
+        reset_context()
+    if listed:
+        assert record == {"mode": "edit", "control": "bool", "resettable": True}
+        assert spec == {"type": "bool", "generic": True}
+    else:
+        assert (record, spec) == (None, None)
+
+
 def test_a_secret_a_section_and_a_map_are_not_listed() -> None:
     sensitive = next(e for e in SCHEMA_REGISTRY if e.sensitive)
     assert all_settings.descriptor(sensitive) is None
@@ -310,6 +354,9 @@ _REVIEWED_EDITABLE = frozenset(
         # Whether a scheduled run held for the host's own sign-in tells anyone. It
         # changes no sign-in, credential or hold, only whether a notice is sent.
         "cron.sign_in_notice",
+        # Whether a scheduled agent run waits for the host's own sign-in. Off only
+        # starts the run as before the hold; it changes no sign-in or credential.
+        "cron.wait_for_host_sign_in",
     }
 )
 

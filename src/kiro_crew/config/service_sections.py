@@ -164,6 +164,14 @@ class CronConfig:
             "whose tools sign in with the host's credential holds a run.",
         ),
     )
+    wait_for_host_sign_in: bool = field(
+        default=True,
+        metadata=_meta(
+            "Run scheduled jobs only while signed in",
+            "On, a scheduled agent job waits while this computer's sign-in has expired. "
+            "Off, it starts anyway, and a tool that needs the sign-in fails.",
+        ),
+    )
 
 
 @dataclass

@@ -596,10 +596,23 @@ class IdentityProvider(Protocol):
         ``kiro_crew.preflight.expired_host_credential``, off the event loop. When
         the answer says ``expired``, the run is not started and its owner is
         told ``remedy``; every scheduled agent turn waits, also one that calls
-        none of the edition's tools. ``None``: nothing to check. Public default
+        none of the edition's tools, unless the owner turned
+        ``cron.wait_for_host_sign_in`` off. ``None``: nothing to check. Public default
         = ``None``, so every run starts. Read the credential, never
         guess: a credential that cannot be read is not expired. v1 method
         addition (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
+
+    def has_host_credential(self) -> bool:
+        """Whether the edition's tools sign in with the host's own credential at all.
+
+        WIRED: ``dashboard/handlers/config_all_settings.py`` lists
+        ``cron.wait_for_host_sign_in`` on the settings page only when this is
+        ``True``, since only such an edition can hold a run for the sign-in
+        (:meth:`credential_freshness`). A static answer: never read the
+        credential here. Public default = ``False``. v1 method addition (no
+        ``CONTRACT_VERSION`` bump).
         """
         ...
 

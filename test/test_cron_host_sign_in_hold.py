@@ -345,6 +345,56 @@ async def test_the_sign_in_notice_setting_decides_whether_anyone_is_told(
     assert (first_pass_quiet, job.quiet_run) == (False, True)
 
 
+@pytest.mark.asyncio
+async def test_with_the_wait_off_an_expired_sign_in_starts_the_message_job(
+    install_identity,
+) -> None:
+    identity = _Identity(_EXPIRED)
+    install_identity(identity)
+    gw, job = _make_gw_for_llm(), _make_llm_job()
+    gw._cfg.cron.wait_for_host_sign_in = False
+
+    _, stream, _ = await _fire(gw, job)
+
+    stream.assert_awaited()
+    # Not even asked: the owner chose to start runs whatever the sign-in says.
+    assert identity.asked == 0
+    assert job.run_never_started is False
+    assert _told(gw) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["goal check-in", "stale-wake"])
+async def test_with_the_wait_off_an_expired_sign_in_starts_a_bots_tick(
+    install_identity, kind
+) -> None:
+    identity = _Identity(_EXPIRED)
+    install_identity(identity)
+    gw, job = _make_gw_for_llm(), _make_llm_job(silent=True)
+    gw._cfg.cron.wait_for_host_sign_in = False
+
+    with _bot_tick(kind) as fire:
+        await _fire(gw, job)
+
+    fire.assert_awaited_once()
+    assert identity.asked == 0
+    assert _told(gw) == 0
+
+
+@pytest.mark.asyncio
+async def test_the_wait_is_on_by_default(install_identity) -> None:
+    install_identity(_Identity(_EXPIRED))
+    gw, job = _make_gw_for_llm(), _make_llm_job()
+    gw._cfg.cron = KiroCrewConfig().cron
+    assert gw._cfg.cron.wait_for_host_sign_in is True
+
+    result, stream, _ = await _fire(gw, job)
+
+    assert result is None
+    stream.assert_not_awaited()
+    assert _told(gw) == 1
+
+
 async def _timer_pass(svc, job_id: str) -> None:
     job = svc.get_job(job_id)
     await svc._run_job_isolated(job, svc._claim_run(job_id, "scheduled"))

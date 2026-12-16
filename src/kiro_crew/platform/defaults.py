@@ -318,6 +318,10 @@ class DefaultIdentityProvider:
         # can hold a scheduled run. A companion reads its host credential here.
         return None
 
+    def has_host_credential(self) -> bool:
+        # No host sign-in, so the setting that decides the hold is not listed.
+        return False
+
 
 class DefaultAgentIdentityProvider:
     """Disabled agent-identity seam — standalone has no workload or Gateway.

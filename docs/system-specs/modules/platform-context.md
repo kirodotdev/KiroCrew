@@ -1071,6 +1071,11 @@ Wired sites:
   never hardcodes or interprets any credential path/content — the bytes are
   only hashed. Read through `safe_context_call` (fallback `[]`), so a
   pre-method companion adapter degrades to no-watcher instead of raising.
+- `dashboard/handlers/config_all_settings.py` — the Settings page lists
+  `cron.wait_for_host_sign_in` only when `IdentityProvider.has_host_credential()`
+  (v1 method addition; Default returns `False`) answers `True`, read under
+  `safe_context_call` (fallback `False`, so a companion built before the method
+  lists nothing). A static answer: the method reads no credential.
 - `slack/gateway_runtime/cron_fire.py` — before a scheduled agent turn (a
   message job, a Bot's goal check-in or stale-wake tick) starts, the cron
   callback asks `IdentityProvider.credential_freshness()` (v1 method addition;
