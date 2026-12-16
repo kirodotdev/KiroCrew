@@ -1284,7 +1284,7 @@ take the hold in `cli.main` after argument parsing.
   message and exits 0. The host is asked rather than `KIROCREW_DESKTOP_GATEWAY`,
   which a terminal's `kirocrew` never carries. Each Windows PowerShell child here (the
   signature read, the running-app probe, the helper) gets its environment without
-  `PSModulePath` (`_powershell_env`): a gateway started from PowerShell 7 carries 7's
+  `PSModulePath` (`windows_powershell_env`): a gateway started from PowerShell 7 carries 7's
   module path, which makes 5.1 load 7's modules and exit non-zero, so a valid installer
   read as unreadable. A restarting helper carries the gateway's own value as
   `KC_GATEWAY_PSMODULEPATH`, and `Restart-Gateway` puts it back (or leaves the
