@@ -95,9 +95,6 @@ export function useSessionTabs(
    * like any other activation.
    */
   createdOpensTab = false,
-  /** The store's last open that asked for its own tab (`chat.lastOwnTabOpen`),
-   *  honoured under the same setting as `createdOpensTab`. */
-  lastOwnTabOpen: { slot: string; requestId: string } | null = null,
 ): SessionTabsApi {
   const [tabs, setTabs] = useState<string[]>(() => (enabled ? loadSessionTabs(mode, activeSlot) : []))
   const [pinned, setPinned] = useState<string[]>(() => (enabled ? loadPinnedSessionTabs(mode) : []))
@@ -123,10 +120,6 @@ export function useSessionTabs(
   // Seeded from the mount value: Redux outlives this page, so the last create
   // of an earlier visit is not this visit's.
   const handledCreateRef = useRef(lastCreated?.requestId ?? null)
-  // The same spend-once rule for an open that asked for its own tab.
-  const lastOwnTabOpenRef = useRef(lastOwnTabOpen)
-  lastOwnTabOpenRef.current = lastOwnTabOpen
-  const handledOwnTabOpenRef = useRef(lastOwnTabOpen?.requestId ?? null)
 
   useEffect(() => { if (enabled) saveSessionTabs(mode, tabs, safeSetItem) }, [enabled, mode, tabs])
   useEffect(() => { if (enabled) savePinnedSessionTabs(mode, pinned, safeSetItem) }, [enabled, mode, pinned])
@@ -195,9 +188,8 @@ export function useSessionTabs(
   // Keep the invariant. An activation that is already a tab is just a
   // selection (the strip derives "active" from activeSlot, so there is nothing
   // to store); one that is not takes over the tab the user was looking at,
-  // unless that tab is pinned, or `lastCreated` names this session's create (or
-  // `lastOwnTabOpen` this session's open) and `createdOpensTab` is on, when it
-  // opens in a new tab beside it.
+  // unless that tab is pinned, or `lastCreated` names this session's create and
+  // `createdOpensTab` is on, when it opens in a new tab beside it.
   // A memory-mode switch is the exception: its new session SUCCEEDS the old
   // one (slotSuccession), so it takes over the tab and its pin, provisionally.
   //
@@ -220,10 +212,7 @@ export function useSessionTabs(
     const created = lastCreatedRef.current
     const createdHere = !!created && created.slot === activeSlot && created.requestId !== handledCreateRef.current
     if (createdHere) handledCreateRef.current = created.requestId
-    const asked = lastOwnTabOpenRef.current
-    const askedHere = !!asked && asked.slot === activeSlot && asked.requestId !== handledOwnTabOpenRef.current
-    if (askedHere) handledOwnTabOpenRef.current = asked.requestId
-    const ownTab = (createdHere || askedHere) && createdOpensTabRef.current
+    const ownTab = createdHere && createdOpensTabRef.current
     setTabs(latest => {
       if (latest.includes(activeSlot)) return latest
       if (latest.length === 0) return [activeSlot]

@@ -324,8 +324,7 @@ export const PENDING_OPEN_LEASE_MS = 10_000
 
 export const resumeFromHistory = createAsyncThunk<
   { ok: boolean; key: string; surface: string; nextBefore: number; messages: ReturnType<typeof filterMessages>; queue: SlotQueueItem[]; hasMore: boolean; total: number; folderId: string },
-  /** `opensTab`: as on `SwitchSlotArg`. */
-  { key: string; title: string; leaveSplit?: boolean; opensTab?: boolean },
+  { key: string; title: string; leaveSplit?: boolean },
   { pendingMeta: { startedAt: number }; fulfilledMeta: Required<OriginMeta> }
 >(
   'chat/resumeFromHistory',
@@ -842,7 +841,6 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
         if (!latest || !forkMayOpen({ chat: state }, origin)) return
         noteRequestActivation(state, origin)
         state.lastResumeActivation = { requestId: action.meta.requestId, replaced: state.activeSlot, ...(action.meta.arg.leaveSplit ? { leaveSplit: true } : {}) }
-        if (action.meta.arg.opensTab && state.activeSlot !== action.payload.key) state.lastOwnTabOpen = { slot: action.payload.key, requestId: action.meta.requestId }
         state.slotHistory = withoutKey(state.slotHistory, action.payload.key)
         if (state.activeSlot) {
           state.slotActivity[state.activeSlot] = { toolLog: state.toolLog, subagents: state.subagents, activityTab: state.activityTab, activityOpen: state.activityOpen }
