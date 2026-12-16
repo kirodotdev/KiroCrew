@@ -25,6 +25,7 @@ from kiro_crew.metrics import kiro_export, provider, signin_event
 _ACCESS = "aoaTestAccessToken0123456789"
 _DEVICE = "a1b2c3d4-e5f6-7890-abcd-ef0123456789R"
 _MACHINE = "f" * 64
+_PROFILE = "arn:aws:codewhisperer:us-east-1:111111111111:profile/TESTPROFILE"
 
 
 def _attrs(kvs) -> dict:
@@ -211,9 +212,9 @@ def test_a_policy_installed_after_the_build_that_refuses_the_host_stops_the_send
     wire, monkeypatch, fake_sel
 ):
     """The build kept the destination; the policy in force at the send refuses its host."""
-    assert signin_event.send_now(_ACCESS, _DEVICE) is True
+    assert signin_event.send_now(_ACCESS, _DEVICE, _PROFILE) is True
     _install_policy(monkeypatch, _otlp_hosts_only("otel.corp.example"))
-    assert signin_event.send_now(_ACCESS, _DEVICE) is False
+    assert signin_event.send_now(_ACCESS, _DEVICE, _PROFILE) is False
     assert len(wire.sent) == 1, "nothing is posted once the policy refuses the host"
     rows = [c[1] for c in fake_sel.log_governance_decision.call_args_list]
     # Each send is one audited decision: permitted with no policy, then refused.
@@ -225,7 +226,7 @@ def test_a_policy_installed_after_the_build_that_refuses_the_host_stops_the_send
 
 def test_a_policy_that_permits_the_host_lets_it_through(wire, monkeypatch, fake_sel):
     _install_policy(monkeypatch, _otlp_hosts_only("*.kiro.dev"))
-    assert signin_event.send_now(_ACCESS, _DEVICE) is True
+    assert signin_event.send_now(_ACCESS, _DEVICE, _PROFILE) is True
     assert len(wire.sent) == 1
 
 
@@ -233,17 +234,19 @@ def test_an_unreadable_policy_stops_the_send(wire, monkeypatch, fake_sel):
     from kiro_crew.metrics import otlp_governance
 
     monkeypatch.setattr(provider, "_policy_ceiling", lambda: otlp_governance.UNEVALUABLE)
-    assert signin_event.send_now(_ACCESS, _DEVICE) is False
+    assert signin_event.send_now(_ACCESS, _DEVICE, _PROFILE) is False
     assert wire.sent == []
 
 
 def test_it_posts_the_token_and_the_device_id_to_the_kiro_endpoint(wire):
-    assert signin_event.send_now(_ACCESS, _DEVICE) is True
+    assert signin_event.send_now(_ACCESS, _DEVICE, _PROFILE) is True
     [sent] = wire.sent
     assert sent.url == kiro_export.ENDPOINT
     assert sent.method == "POST"
     assert sent.headers["Authorization"] == f"Bearer {_ACCESS}"
     assert sent.headers[kiro_export.HEADER_MACHINE_ID] == _MACHINE
+    # The endpoint validates a Google or GitHub token only against its profile.
+    assert sent.headers["x-kiro-profile-arn"] == _PROFILE
     assert sent.headers["Content-Type"] == "application/x-protobuf"
     points = _points(sent.body)
     # Both points, in the one request that carries the bearer.
@@ -261,7 +264,7 @@ def test_a_netrc_login_for_the_host_cannot_replace_the_bearer(wire, tmp_path, mo
     netrc.write_text("machine telemetry.us-east-1.kiro.dev login someone password hunter2\n")
     netrc.chmod(0o600)
     monkeypatch.setenv("NETRC", str(netrc))
-    assert signin_event.send_now(_ACCESS, _DEVICE) is True
+    assert signin_event.send_now(_ACCESS, _DEVICE, _PROFILE) is True
     assert wire.sent[0].headers["Authorization"] == f"Bearer {_ACCESS}"
 
 
@@ -269,7 +272,7 @@ def test_a_netrc_login_for_the_host_cannot_replace_the_bearer(wire, tmp_path, mo
 def test_a_refused_send_is_false_and_logs_neither_secret(wire, status, caplog):
     wire.status = status
     with caplog.at_level(logging.DEBUG):
-        assert signin_event.send_now(_ACCESS, _DEVICE) is False
+        assert signin_event.send_now(_ACCESS, _DEVICE, _PROFILE) is False
     assert _ACCESS not in caplog.text and _DEVICE not in caplog.text
 
 
@@ -279,14 +282,21 @@ def test_a_transport_error_is_false_never_raised_and_logs_neither_secret(wire, c
 
     wire.send = _boom  # type: ignore[method-assign]
     with caplog.at_level(logging.DEBUG):
-        assert signin_event.send_now(_ACCESS, _DEVICE) is False
+        assert signin_event.send_now(_ACCESS, _DEVICE, _PROFILE) is False
     assert _ACCESS not in caplog.text and _DEVICE not in caplog.text
     assert "ConnectionError" in caplog.text
 
 
+@pytest.mark.parametrize("profile_arn", [None, ""])
+def test_a_token_without_a_profile_arn_sends_nothing(wire, profile_arn):
+    """The endpoint refuses the token without its profile, so nothing is posted."""
+    assert signin_event.send_now(_ACCESS, _DEVICE, profile_arn) is False
+    assert wire.sent == []
+
+
 def test_nothing_is_sent_while_the_kiro_destination_is_off(wire, monkeypatch):
     monkeypatch.setattr(signin_event, "enabled", lambda: False)
-    assert signin_event.send_now(_ACCESS, _DEVICE) is False
+    assert signin_event.send_now(_ACCESS, _DEVICE, _PROFILE) is False
     assert wire.sent == []
 
 
@@ -294,7 +304,7 @@ def test_a_privacy_hold_on_both_names_stops_the_send(wire, monkeypatch):
     from kiro_crew.metrics import product_metrics
 
     monkeypatch.setattr(product_metrics, "HELD_FROM_EXPORT", frozenset(signin_event.METRICS))
-    assert signin_event.send_now(_ACCESS, _DEVICE) is False
+    assert signin_event.send_now(_ACCESS, _DEVICE, _PROFILE) is False
     assert wire.sent == []
 
 
@@ -303,14 +313,14 @@ def test_a_privacy_hold_on_one_name_leaves_only_that_point_out(wire, monkeypatch
     from kiro_crew.metrics import product_metrics
 
     monkeypatch.setattr(product_metrics, "HELD_FROM_EXPORT", frozenset({held}))
-    assert signin_event.send_now(_ACCESS, _DEVICE) is True
+    assert signin_event.send_now(_ACCESS, _DEVICE, _PROFILE) is True
     [sent] = wire.sent
     assert set(_points(sent.body)) == set(signin_event.METRICS) - {held}
 
 
 def test_nothing_is_sent_without_an_install_id(wire, monkeypatch):
     monkeypatch.setattr(kiro_export, "machine_id_hash", lambda: "")
-    assert signin_event.send_now(_ACCESS, _DEVICE) is False
+    assert signin_event.send_now(_ACCESS, _DEVICE, _PROFILE) is False
     assert wire.sent == []
 
 
@@ -339,17 +349,17 @@ async def test_schedule_returns_at_once_and_sends_in_the_background(monkeypatch)
     release = threading.Event()
     calls = []
 
-    def _blocking(token, device_id):
-        calls.append((token, device_id))
+    def _blocking(token, device_id, profile_arn):
+        calls.append((token, device_id, profile_arn))
         assert release.wait(5), "the test never released the send"
         return True
 
     monkeypatch.setattr(signin_event, "send_now", _blocking)
-    signin_event.schedule(_ACCESS, _DEVICE)
+    signin_event.schedule(_ACCESS, _DEVICE, _PROFILE)
     assert len(signin_event._IN_FLIGHT) == 1
     try:
         await asyncio.wait_for(_until(lambda: calls), 5)
-        assert calls == [(_ACCESS, _DEVICE)]
+        assert calls == [(_ACCESS, _DEVICE, _PROFILE)]
     finally:
         release.set()
         await asyncio.gather(*signin_event._IN_FLIGHT)
@@ -358,19 +368,30 @@ async def test_schedule_returns_at_once_and_sends_in_the_background(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_a_send_that_raises_is_swallowed(monkeypatch):
-    def _raises(token, device_id):
+    def _raises(token, device_id, profile_arn):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(signin_event, "send_now", _raises)
-    signin_event.schedule(_ACCESS, _DEVICE)
+    signin_event.schedule(_ACCESS, _DEVICE, _PROFILE)
     await asyncio.gather(*signin_event._IN_FLIGHT)
     assert signin_event._IN_FLIGHT == set()
 
 
-@pytest.mark.parametrize(("token", "device_id"), [("", _DEVICE), (_ACCESS, ""), ("", "")])
-def test_schedule_without_a_token_or_a_device_id_does_nothing(monkeypatch, token, device_id):
+@pytest.mark.parametrize(
+    ("token", "device_id", "profile_arn"),
+    [
+        ("", _DEVICE, _PROFILE),
+        (_ACCESS, "", _PROFILE),
+        (_ACCESS, _DEVICE, None),
+        (_ACCESS, _DEVICE, ""),
+        ("", "", None),
+    ],
+)
+def test_schedule_without_a_token_a_device_id_or_a_profile_arn_does_nothing(
+    monkeypatch, token, device_id, profile_arn
+):
     monkeypatch.setattr(signin_event, "send_now", lambda *a: pytest.fail("sent"))
-    signin_event.schedule(token, device_id)  # no running loop needed: it returns first
+    signin_event.schedule(token, device_id, profile_arn)  # no running loop needed: it returns first
     assert signin_event._IN_FLIGHT == set()
 
 

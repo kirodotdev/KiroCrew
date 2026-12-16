@@ -238,6 +238,7 @@ or neither does.
 | What | Value |
 |---|---|
 | Header `Authorization` | `Bearer` and the Kiro access token that sign-in just saved. The endpoint turns it into its own pseudonymized user id, which is what lets either point name your Kiro account. |
+| Header `x-kiro-profile-arn` | The profile ARN that came with that token. The endpoint needs it to check a Google or GitHub token; without it the request is refused. |
 | Header `x-kiro-machineid` | The same install-id hash as every request |
 | `kirocrew.auth.signed_in` | `Feature` = `auth`, `Activity` = `signed_in`, `amplitude_device_id` (the sign-in page's own analytics device ID, unchanged), `ClientType` = `kiro-crew`, `machineId`. Links the sign-in page visit to your Kiro account. |
 | `kirocrew.auth.identified` | `Feature` = `auth`, `Activity` = `identified`, `ClientType` = `kiro-crew`, `machineId`; no `amplitude_device_id`. Product analytics then keys it on this install's `machineId`, the key every other Crew metric from this install is keyed on, so it **links this install's Kiro Crew usage, before and after the sign-in, to your Kiro account**. |

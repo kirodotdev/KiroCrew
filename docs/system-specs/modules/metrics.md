@@ -290,7 +290,8 @@ hash of the install id, nothing that names a person (no user id, email or
 account), and every off switch that stops recording stops it. The one exception
 is the sign-in request (`metrics/signin_event.py`): one request after a Google or
 GitHub loopback sign-in, sent to the same endpoint outside the reader with the
-new Kiro access token as a bearer, carrying `kirocrew.auth.signed_in` (with the
+new Kiro access token as a bearer and its profile ARN in `x-kiro-profile-arn`
+(without which the endpoint refuses the token), carrying `kirocrew.auth.signed_in` (with the
 sign-in page's `amplitude_device_id`) and `kirocrew.auth.identified` (without
 it, so the receiving side keys it on `machineId` and links this install's usage
 to the account). It does name the person. It is sent only while this

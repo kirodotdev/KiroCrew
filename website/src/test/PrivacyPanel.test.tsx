@@ -65,7 +65,11 @@ const REMOVED_FIELDS = [
   'governance posture',
 ] as const
 
-const EXCLUSION_DISCLOSURE = "Prompts, responses, files, hostnames, usernames, or your operating system. Your IP is not stored. No credentials, apart from the sign-in token described under Kiro telemetry."
+// A build with no Kiro telemetry destination never sends the sign-in token, so its
+// "Never sent" row keeps credentials in the list; the token exception is shown only
+// beside the Kiro telemetry row that explains it.
+const EXCLUSION_DISCLOSURE = "Prompts, responses, files, credentials, hostnames, usernames, or your operating system. Your IP is not stored."
+const EXCLUSION_DISCLOSURE_KIRO = "Prompts, responses, files, hostnames, usernames, or your operating system. Your IP is not stored. No credentials, apart from the sign-in token described under Kiro telemetry."
 
 const CONTROL_COMMANDS = [
   'kirocrew telemetry status',
@@ -136,6 +140,8 @@ describe('PrivacyPanel', () => {
       screen.getByText(/so these metrics and that sign-in page visit can be linked to your Kiro account/),
     ).toBeInTheDocument()
     expect(screen.queryByText(/anonymous identifiers/)).not.toBeInTheDocument()
+    expect(screen.getByText(EXCLUSION_DISCLOSURE_KIRO)).toBeInTheDocument()
+    expect(screen.queryByText(EXCLUSION_DISCLOSURE)).not.toBeInTheDocument()
   })
 
   it('discloses exactly the fixed five-field heartbeat payload', async () => {
@@ -183,6 +189,7 @@ describe('PrivacyPanel', () => {
     await openDetails()
 
     expect(screen.getByText(EXCLUSION_DISCLOSURE)).toBeInTheDocument()
+    expect(screen.queryByText(/sign-in token/)).not.toBeInTheDocument()
   })
 
   it('shows persistent and labelled cross-platform telemetry controls', async () => {

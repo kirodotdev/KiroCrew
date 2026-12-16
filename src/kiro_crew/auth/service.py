@@ -495,7 +495,7 @@ def _send_signed_in(token: KasToken, device_id: str) -> None:
     try:
         from kiro_crew.metrics import signin_event
 
-        signin_event.schedule(token.access_token, device_id)
+        signin_event.schedule(token.access_token, device_id, token.profile_arn)
     except Exception as exc:  # noqa: BLE001 - the sign-in has already succeeded
         logger.debug("sign-in event not started (%s)", type(exc).__name__)
 

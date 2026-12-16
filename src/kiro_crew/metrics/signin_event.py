@@ -25,7 +25,9 @@ Both points carry, and nothing else:
 * resource ``service.name`` and ``service.version`` only;
 
 and the request carries the headers ``Authorization: Bearer <the Kiro access
-token just saved>`` and ``x-kiro-machineid``. The endpoint turns the token into
+token just saved>``, ``x-kiro-profile-arn`` (that token's profile ARN, which the
+endpoint needs to validate a Google or GitHub token: without it the request is
+refused) and ``x-kiro-machineid``. The endpoint turns the token into
 its pseudonymized user id, which is what lets either point name the user. This is
 the only request from Crew's public build to that endpoint that carries a sign-in
 token. ``amplitude_device_id`` is the one open attribute value on any Crew point.
@@ -81,21 +83,25 @@ TIMEOUT_SECS = 5.0
 #: ``service.name`` as ``metrics/provider.py`` sets it on every Crew series.
 _SERVICE_NAME = "kirocrew"
 
+#: The header carrying the token's profile ARN, as other Crew callers of Kiro
+#: services send it (``apps/kiro_calls.py``, ``managed_env/client.py``).
+HEADER_PROFILE_ARN = "x-kiro-profile-arn"
+
 #: Sends in flight, held so the loop does not drop the task before it runs.
 _IN_FLIGHT: "set[asyncio.Task[None]]" = set()
 
 
-def schedule(access_token: str, device_id: str) -> None:
+def schedule(access_token: str, device_id: str, profile_arn: "str | None") -> None:
     """Send the sign-in points in the background. Never raises, never waits.
 
     Called from the event loop once the token is saved. Does nothing without a
-    token or a device ID.
+    token, a device ID or the token's profile ARN.
     """
-    if not access_token or not device_id:
+    if not access_token or not device_id or not profile_arn:
         return
     try:
         task = asyncio.get_running_loop().create_task(
-            _send(access_token, device_id), name="kirocrew-signin-event"
+            _send(access_token, device_id, profile_arn), name="kirocrew-signin-event"
         )
     except Exception as exc:  # noqa: BLE001 - the sign-in already succeeded
         logger.debug("sign-in event not scheduled (%s)", type(exc).__name__)
@@ -104,9 +110,9 @@ def schedule(access_token: str, device_id: str) -> None:
     task.add_done_callback(_IN_FLIGHT.discard)
 
 
-async def _send(access_token: str, device_id: str) -> None:
+async def _send(access_token: str, device_id: str, profile_arn: str) -> None:
     try:
-        await asyncio.to_thread(send_now, access_token, device_id)
+        await asyncio.to_thread(send_now, access_token, device_id, profile_arn)
     except Exception as exc:  # noqa: BLE001 - nothing may reach the sign-in
         logger.debug("sign-in event not sent (%s)", type(exc).__name__)
 
@@ -139,8 +145,10 @@ def policy_permits() -> bool:
     )
 
 
-def send_now(access_token: str, device_id: str) -> bool:
+def send_now(access_token: str, device_id: str, profile_arn: "str | None") -> bool:
     """Post both points if :func:`enabled`; True when the endpoint accepted them.
+
+    Nothing is sent without *profile_arn*: the endpoint refuses the token without it.
 
     One request, so both points go out or neither does. Blocking: run it on a
     worker thread. Raises nothing it can catch.
@@ -150,7 +158,7 @@ def send_now(access_token: str, device_id: str) -> bool:
 
         # A privacy hold reaches no network destination, this one included.
         names = tuple(name for name in METRICS if name not in HELD_FROM_EXPORT)
-        if not names or not enabled():
+        if not names or not profile_arn or not enabled():
             return False
         from kiro_crew.metrics import kiro_export
 
@@ -169,6 +177,7 @@ def send_now(access_token: str, device_id: str) -> bool:
             headers={
                 "Content-Type": "application/x-protobuf",
                 "Authorization": f"Bearer {access_token}",
+                HEADER_PROFILE_ARN: profile_arn,
             },
             timeout=TIMEOUT_SECS,
         )

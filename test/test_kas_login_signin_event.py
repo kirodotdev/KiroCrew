@@ -25,6 +25,7 @@ from kiro_crew.metrics import signin_event
 from kiro_crew.testing.wait import async_wait_until
 
 _DEVICE = "a1b2c3d4-e5f6-7890-abcd-ef0123456789R"
+_PROFILE = "arn:aws:kiro::1:p/s"  # what _Resp's token exchange returns
 _SUFFIX = "." + base64.urlsafe_b64encode(_DEVICE.encode()).rstrip(b"=").decode()
 
 
@@ -71,12 +72,14 @@ def loopback(monkeypatch, tmp_path):
     monkeypatch.setenv("KIRO_AUTH_TRANSPORT", Transport.LOOPBACK.value)
     monkeypatch.delenv("KIRO_AUTH_INSTALL_SHAPE", raising=False)
     monkeypatch.setattr(portal, "bind_allowed_port", _bind_ephemeral)
-    sent: list[tuple[str, str, bool]] = []
+    sent: list[tuple[str, str, "str | None", bool]] = []
 
-    def _schedule(token: str, device_id: str) -> None:
+    def _schedule(token: str, device_id: str, profile_arn: "str | None") -> None:
         # Whether the token was already on disk when the event was started.
         saved = TokenStore(tmp_path).resolve()
-        sent.append((token, device_id, saved is not None and saved.access_token == token))
+        sent.append(
+            (token, device_id, profile_arn, saved is not None and saved.access_token == token)
+        )
 
     monkeypatch.setattr(signin_event, "schedule", _schedule)
     return KasLoginService(TokenStore(tmp_path), session=_Session()), sent
@@ -108,7 +111,7 @@ async def test_a_sign_in_with_a_device_id_starts_one_event_after_the_save(loopba
     service, sent = loopback
     result = await _sign_in(service, provider, _SUFFIX)
     assert result["status"] == "authorized"
-    assert sent == [("at-new", _DEVICE, True)]
+    assert sent == [("at-new", _DEVICE, _PROFILE, True)]
 
 
 @pytest.mark.asyncio
@@ -140,7 +143,7 @@ async def test_two_polls_of_one_sign_in_start_one_event(loopback):
             await service.poll_device(begin["login_id"])
     finally:
         await portal.close_finished_listeners()
-    assert sent == [("at-new", _DEVICE, True)]
+    assert sent == [("at-new", _DEVICE, _PROFILE, True)]
 
 
 @pytest.mark.asyncio
@@ -168,7 +171,7 @@ async def test_a_sign_in_that_could_not_be_saved_starts_nothing(loopback, monkey
 async def test_an_event_that_raises_on_start_does_not_touch_the_sign_in(loopback, monkeypatch):
     service, _ = loopback
 
-    def _raises(token, device_id):
+    def _raises(token, device_id, profile_arn):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(signin_event, "schedule", _raises)
@@ -183,7 +186,7 @@ async def test_a_hung_send_does_not_delay_the_sign_in(loopback, monkeypatch):
     release = threading.Event()
     started = threading.Event()
 
-    def _hangs(token, device_id):
+    def _hangs(token, device_id, profile_arn):
         started.set()
         assert release.wait(10), "the test never released the send"
         return False

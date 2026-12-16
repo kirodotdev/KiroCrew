@@ -226,7 +226,9 @@ function DisclosureRow({
  * `shared`: the reader is a teammate on someone else's Crew, so the records stay
  * on the Crew's computer, not on their device. `kiroTelemetry`: this build lists
  * the Kiro telemetry destination, so its row is shown; a build without it (an
- * LTS build, a CI host) shows no row for a destination it does not have.
+ * LTS build, a CI host) shows no row for a destination it does not have, and its
+ * "Never sent" row keeps credentials in the list: only a build with that destination
+ * sends the sign-in token, so only it names the exception.
  */
 export function PrivacyDisclosureSections({ shared = false, kiroTelemetry = false }: { shared?: boolean; kiroTelemetry?: boolean } = {}) {
   return (
@@ -254,7 +256,11 @@ export function PrivacyDisclosureSections({ shared = false, kiroTelemetry = fals
       <DisclosureRow
         icon={<EyeOff className="lucide-inline" aria-hidden="true" />}
         title={i18nT('privacyDisclosure.dataNeverSentTitle')}
-        body={i18nT('privacyDisclosure.dataNeverSentBody')}
+        body={
+          kiroTelemetry
+            ? i18nT('privacyDisclosure.dataNeverSentKiroBody')
+            : i18nT('privacyDisclosure.dataNeverSentBody')
+        }
       />
       <DisclosureRow
         icon={<HardDrive className="lucide-inline" aria-hidden="true" />}
