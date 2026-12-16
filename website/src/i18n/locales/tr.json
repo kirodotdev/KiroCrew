@@ -2065,6 +2065,7 @@
       "agent_only_app": "Yalnızca ajan içeren uygulama",
       "app_crashed": "Uygulama çöktü",
       "app_updated_reload_to_open": "Bu uygulama güncellendi. Yeni sürümü açmak için sayfayı yeniden yükleyin.",
+      "app_updated_while_open": "Bu uygulama açıkken güncellendi, bu yüzden yeniden yükleyene kadar bazı işlemler başarısız olabilir. Yeniden yüklemek tüm paneli yeniler: önce bu sayfadaki çalışmanızı kaydedin.",
       "apps": "Uygulamalar",
       "enable_this_app_from_apps_to_use_it": "Bu uygulamayı kullanmak için Uygulamalar bölümünden etkinleştirin.",
       "encountered_an_error": "bir hatayla karşılaştı",
