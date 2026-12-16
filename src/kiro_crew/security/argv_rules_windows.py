@@ -43,20 +43,20 @@ _GLUED_SWITCH = re.compile(r"\s+/\S.*$")
 #: The words in a diskpart line that erase or rewrite a disk, partition or volume.
 _DISKPART_DESTRUCTIVE = frozenset({"clean", "format", "delete", "convert"})
 
+
 #: ``icacls`` switches that change an ACL; the others only read or save one.
 _ICACLS_CHANGES = (
     *("/grant", "/deny", "/remove", "/reset", "/setowner"),
     *("/setintegritylevel", "/inheritance", "/restore", "/substitute"),
 )
 
-#: ``bcdedit`` switches that change the boot store; ``/enum``, ``/v`` and ``/export`` do not.
-_BCDEDIT_CHANGES = frozenset(
-    {
-        *("/set", "/deletevalue", "/delete", "/create", "/copy", "/import", "/default"),
-        *("/timeout", "/bootsequence", "/displayorder", "/toolsdisplayorder", "/bootems"),
-        *("/ems", "/emssettings", "/bootdebug", "/debug", "/dbgsettings", "/event"),
-        *("/eventsettings", "/hypervisorsettings", "/mirror", "/sysstore", "/createstore"),
-    }
+#: ``bcdedit`` switches that remove or replace boot entries or the whole store.
+_BCDEDIT_REMOVES = frozenset({"/delete", "/deletevalue", "/import"})
+
+#: The ``bcdedit /set`` settings that turn off recovery or point Windows at another
+#: boot device. Others (``hypervisorlaunchtype``, ``testsigning``) are ordinary setup.
+_BCDEDIT_BREAKING_SETTINGS = frozenset(
+    {"recoveryenabled", "bootstatuspolicy", "device", "osdevice", "path", "systemroot"}
 )
 
 
@@ -110,10 +110,23 @@ def diskpart_line_destroys(text: str) -> bool:
                 # one diskpart command at a time: ``echo help clean`` asks for help, while
                 # ``(echo help & echo clean)`` prints help and then runs ``clean``.
                 for fed_line in re.split(r"[&,\n]", " ".join(stages[:at])):
-                    fed = _line_words(fed_line)
-                    if "help" not in fed and not _DISKPART_DESTRUCTIVE.isdisjoint(fed):
+                    words = _fed_words(fed_line)
+                    if words[:1] != ["help"] and not _DISKPART_DESTRUCTIVE.isdisjoint(words):
                         return True
     return False
+
+
+def _fed_words(line: str) -> "list[str]":
+    """The words of the diskpart command *line* writes: after ``echo``, or in a quoted
+    PowerShell string. A file another program prints (``type x.txt``) is not read, so
+    its path's words are not a command.
+    """
+    echoed = re.search(r"\becho\b(.*)", line)
+    if echoed:
+        text = echoed.group(1)
+    else:
+        text = " ".join(a or b for a, b in re.findall(r"\"([^\"]*)\"|'([^']*)'", line))
+    return re.findall(r"[a-z][a-z-]*", text)
 
 
 def _line_words(text: str) -> "set[str]":
@@ -165,7 +178,9 @@ def _wipes_free_space(_program: str, args: "list[str]") -> bool:
 
 def _deletes_shadows(_program: str, args: "list[str]") -> bool:
     words = [w for w in _switch_words(args) if not w.startswith("/")]
-    return words[:1] in (["delete"], ["resize"])
+    # shortcut: ``resize shadowstorage`` can shrink storage and so delete copies, but it
+    # grows it as often; it is not refused, since the target size alone cannot tell.
+    return words[:1] == ["delete"]
 
 
 def _wmic_deletes_shadows(_program: str, args: "list[str]") -> bool:
@@ -174,7 +189,10 @@ def _wmic_deletes_shadows(_program: str, args: "list[str]") -> bool:
 
 
 def _changes_boot_store(_program: str, args: "list[str]") -> bool:
-    return any(w in _BCDEDIT_CHANGES for w in _switch_words(args))
+    words = _switch_words(args)
+    if not _BCDEDIT_REMOVES.isdisjoint(words):
+        return True
+    return "/set" in words and not _BCDEDIT_BREAKING_SETTINGS.isdisjoint(words)
 
 
 def _icacls_changes_system(_program: str, args: "list[str]") -> bool:
@@ -194,10 +212,14 @@ WINDOWS_LINE_TESTS: dict[str, Callable[[str], bool]] = {
 
 _ArgvTest = Callable[[str, "list[str]"], bool]
 
+#: Switches that make a call print help or what it would do, and change nothing.
+_DRY_RUN = frozenset({"/?", "/whatif", "/whatif:$true"})
+
 
 def _unless_help(test: _ArgvTest) -> _ArgvTest:
-    """*test*, except that a call asking for help (``/?`` or ``-?``) only prints usage."""
-    return lambda program, args: "/?" not in _switch_words(args) and test(program, args)
+    """*test*, except that a call asking for help (``/?``, ``-?``) or a PowerShell dry
+    run (``-WhatIf``) only prints what it would do."""
+    return lambda program, args: _DRY_RUN.isdisjoint(_switch_words(args)) and test(program, args)
 
 
 #: rule id -> (the program it is about, the test on that program's arguments).

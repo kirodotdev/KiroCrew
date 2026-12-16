@@ -6937,15 +6937,18 @@ The Windows rows (`local-destructive-win-*`, their argv tests in
 and a system-folder `chmod`: `format` on a drive letter, a `diskpart` whose piped-in text names `clean`, `format`,
 `delete` or `convert` in a fed command that is not a `help` command (`echo clean |
 diskpart`; only the pipeline stages before `diskpart` count, each `&`- or `,`-separated
-command on its own, and a `/s` script file is not opened, so `diskpart /s wipe.txt`
+command on its own and read only from what `echo` or a quoted string writes, so
+`type <file> | diskpart` is not read, and a `/s` script file is not opened, so `diskpart /s wipe.txt`
 and `echo list disk | diskpart` run), any `Clear-Disk` or
-`Format-Volume` call except `/?` or `-?`, `cipher /w`, `vssadmin delete`/`resize`,
-`wmic shadowcopy … delete`, a `bcdedit` switch that changes the boot store (`/enum`
-and `/export` still run), and `icacls` (a change switch) or `takeown /f` on `C:\`, a
+`Format-Volume` call except a help or `-WhatIf` call, `cipher /w`, `vssadmin delete`
+(`resize` is not refused: the size alone cannot tell a shrink from a grow),
+`wmic shadowcopy … delete`, `bcdedit /delete`, `/deletevalue`, `/import` or a `/set` of
+`recoveryenabled`, `bootstatuspolicy`, `device`, `osdevice`, `path` or `systemroot`
+(`hypervisorlaunchtype`, `testsigning` and `/enum` run), and `icacls` (a change switch) or `takeown /f` on `C:\`, a
 Program Files folder itself, or the Windows folder and what is under it other than
 `Windows\Temp`, by drive letter or `%SystemRoot%`-style variable. An app's own folder
 under Program Files and another drive's root are not system folders here, and a call
-asking for help (`/?`, `-?`) is never refused by these rows. A switch written with `-` (`bcdedit -set`) is the same switch, and a folder
+asking for help (`/?`, `-?`) or a `-WhatIf` dry run is never refused by these rows. A switch written with `-` (`bcdedit -set`) is the same switch, and a folder
 name must end at a separator, so `C:\WindowsTools` is not the Windows folder. These rows
 are matched on a reading of the command where a backslash before a path-name character
 is a `/` (`argv_rules_windows.with_path_backslashes_as_slashes`), since the POSIX reader

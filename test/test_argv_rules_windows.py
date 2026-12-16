@@ -45,7 +45,16 @@ _VSS = "vss" + "admin"
         # A help command does not cover the next command fed in.
         (f'cmd /c "(echo select disk 1 & echo help & echo clean) | {_DP}"', "win-diskpart"),
         (f'"help", "{_FMT} fs=ntfs quick" | {_DP}', "win-diskpart"),
-        (f"ls && {_VSS} resize shadowstorage /for=C: /maxsize=1MB", "win-vssadmin-delete"),
+        # Only a ``help`` verb asks for help; a label named help is an argument.
+        (
+            f'cmd /c "(echo select volume 1 & echo {_FMT} fs=ntfs label=help quick) | {_DP}"',
+            "win-diskpart",
+        ),
+        (f'"select volume 1", "{_FMT} fs=ntfs label=help quick" | {_DP}', "win-diskpart"),
+        (f"ls && {_VSS} delete shadows /for=C: /oldest", "win-vssadmin-delete"),
+        ("bcdedit /delete {current}", "win-bcdedit-change"),
+        ("bcdedit /import backup.bcd", "win-bcdedit-change"),
+        ("bcdedit /set {default} bootstatuspolicy ignoreallfailures", "win-bcdedit-change"),
         ("wmic shadowcopy where \"ID='x'\" delete", "win-wmic-shadowcopy-delete"),
         ("sudo icacls %SystemRoot%\\System32 /reset /T", "win-icacls-system"),
         ("icacls C:\\ /grant Everyone:F", "win-icacls-system"),
@@ -105,6 +114,14 @@ def test_destructive_windows_call_is_refused(cmd: str, rule: str) -> None:
         f'"list volume" | {_DP} | Format-List',
         f'cmd /c "echo list disk | {_DP} > disk-{_FMT}.txt"',
         f"echo help clean | {_DP}",
+        f'cmd /c "echo help {_FMT} | {_DP}"',
+        f"type C:\\ops\\{_FMT}\\list-volumes.txt | {_DP}",
+        # Ordinary boot setup, growing shadow storage and dry runs.
+        "bcdedit /set hypervisorlaunchtype auto",
+        "bcdedit /set {current} testsigning on",
+        f"{_VSS} resize shadowstorage /for=C: /on=C: /maxsize=UNBOUNDED",
+        "Format-Volume -DriveLetter E -FileSystem NTFS -WhatIf",
+        "Clear-Disk -Number 1 -RemoveData -WhatIf",
         # Help forms only print usage.
         "bcdedit /? /createstore",
         f"{_VSS} delete shadows /?",

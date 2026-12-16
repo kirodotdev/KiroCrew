@@ -1400,8 +1400,8 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
         pattern="vssadmin delete shadows",
         category="local-destructive",
         description=(
-            "Blocks vssadmin delete and resize, which remove Volume Shadow Copies, the "
-            "restore points of earlier file versions."
+            "Blocks vssadmin delete, which removes Volume Shadow Copies, the restore "
+            "points of earlier file versions."
         ),
     ),
     DeniedCommandRule(
@@ -1415,8 +1415,8 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
         pattern="bcdedit /set <boot setting>",
         category="local-destructive",
         description=(
-            "Blocks bcdedit switches that change the boot configuration, which can turn "
-            "off recovery or stop Windows from starting. bcdedit /enum still runs."
+            "Blocks bcdedit /delete, /deletevalue and /import, and /set of recovery, boot "
+            "status or boot device settings, which can stop Windows from starting."
         ),
     ),
     DeniedCommandRule(
