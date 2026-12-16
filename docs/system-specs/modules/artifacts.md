@@ -2780,15 +2780,26 @@ out, so a tab still running a script from before the stamp existed never shows o
 as a person's nor submits one. A reply in a thread whose root is an app's is left
 out with it, so it never reads as an open thread of its own.
 
-**The version list on the Crew API.** `GET /v1/crew/owner/artifacts/{artifact_id}/versions`
-(`dashboard/crew_api_owner_artifacts.py`) serves the handler of
-`GET /api/artifacts/{slug}/versions`, with the path's `artifact_id` as the twin's `slug`,
-so a success body is the twin's body: every version of an artifact of any kind, in one
-answer. It serves the machine owner alone: `owner_route` refuses an app credential, and
-`_host_owner_refusal` refuses a Shared Crew teammate, each 403 `owner_only` before the
-store is read (`test_crew_api_owner_artifacts.py`). With the `crew_api_data` feature
-preview on, the dashboard's version list (`api.artifactVersions`) reads it, and falls back
-to `/api` on `owner_only`; off, it reads `/api` alone.
+**The library, the version list and the comments on the Crew API.**
+`dashboard/crew_api_owner_artifacts.py` serves three Owner reads, each the handler of
+an `/api/*` twin with the request's own query string:
+
+| Owner read | Twin |
+|---|---|
+| `GET /v1/crew/owner/artifacts` | `GET /api/artifacts` |
+| `GET /v1/crew/owner/artifacts/{artifact_id}/versions` | `GET /api/artifacts/{slug}/versions` |
+| `GET /v1/crew/owner/artifacts/{artifact_id}/comments` | `GET /api/artifacts/{slug}/comments` |
+
+The path's `artifact_id` is the twin's `slug`, so a success body is the twin's body:
+artifacts of every kind with every filter the library sends, every version, and every
+comment with the same redaction and the same fetch-on-view of a published artifact's
+provider comments, each in one answer. They serve the machine owner alone: `owner_route`
+refuses an app credential, and `_host_owner_refusal` refuses a Shared Crew teammate, each
+403 `owner_only` before the store is read (`test_crew_api_owner_artifacts.py`). With the
+`crew_api_data` feature preview on, the dashboard's list (`api.artifacts`: the Artifacts
+page, the command palette and a chat's Artifacts tab), version list
+(`api.artifactVersions`) and comments (`api.artifactComments`) read them, and each falls
+back to `/api` on `owner_only`; off, they read `/api` alone.
 
 **Forwarding filter.** `GET /api/artifacts/{slug}/comments?exclude_resolved=1`
 (or `=true`) drops resolved threads at thread-root granularity: a reply inherits

@@ -249,11 +249,16 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/owner/grants/{grant_id}/resume"): RouteAccess(
         "crew_api.grants.resume", PREVIEW
     ),
-    # Owner gate, then the machine owner alone (crew_api_owner_artifacts): the twin of
-    # GET /api/artifacts/{slug}/versions, same handler.
+    # Owner gate, then the machine owner alone (crew_api_owner_artifacts): the twins of
+    # GET /api/artifacts, GET /api/artifacts/{slug}/versions and
+    # GET /api/artifacts/{slug}/comments, same handlers.
     # Contract test: test_crew_api_owner_artifacts.py.
+    ("GET", "/v1/crew/owner/artifacts"): RouteAccess("crew_api.owner_artifacts.list", PREVIEW),
     ("GET", "/v1/crew/owner/artifacts/{artifact_id}/versions"): RouteAccess(
         "crew_api.owner_artifacts.versions.list", PREVIEW
+    ),
+    ("GET", "/v1/crew/owner/artifacts/{artifact_id}/comments"): RouteAccess(
+        "crew_api.owner_artifacts.comments.list", PREVIEW
     ),
     # Managed-environment lane (managed_env/routes.py): owner dashboard, 403 for a
     # teammate (teammate_access), 404 while the crew_client preview is off. The list
