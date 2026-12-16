@@ -43,7 +43,9 @@ class _Runtime:
         return True
 
 
-def _scenario(runtime, *, owner_person=ALICE, key_person=ALICE, closed=False):
+def _scenario(
+    runtime, *, owner_person=ALICE, key_person=ALICE, closed=False, backend=ACP_BACKEND_KAS
+):
     """Place OWNER's lease on *runtime*, keyed for *key_person*, then open a task."""
 
     async def run():
@@ -59,7 +61,9 @@ def _scenario(runtime, *, owner_person=ALICE, key_person=ALICE, closed=False):
             placed = await table.acquire(key, OWNER, spawn, cap=10)
             if closed:
                 table.close_to_joins(runtime.pid)
-            session = await pb.open_person_background(OWNER, agent="kirocrew-lite")
+            session = await pb.open_person_background(
+                OWNER, agent="kirocrew-lite", background_backend=backend
+            )
             return table, placed, session
         finally:
             sharing_fabric.set_share_principal_reader(None)
@@ -97,7 +101,10 @@ def test_anything_but_the_owner_s_own_open_kas_process_takes_the_bg_runtime(case
         pb.table = lambda: table
         try:
             # No reader: the owner is no known person, so nothing is joined.
-            assert asyncio.run(pb.open_person_background(OWNER, agent="kirocrew-lite")) is None
+            opened = pb.open_person_background(
+                OWNER, agent="kirocrew-lite", background_backend=ACP_BACKEND_KAS
+            )
+            assert asyncio.run(opened) is None
         finally:
             pb.table = ro.table
         return
@@ -131,7 +138,9 @@ def test_the_last_holder_s_task_ends_the_process():
                 return runtime
 
             placed = await table.acquire(key, OWNER, spawn, cap=10)
-            session = await pb.open_person_background(OWNER, agent="kirocrew-lite")
+            session = await pb.open_person_background(
+                OWNER, agent="kirocrew-lite", background_backend=ACP_BACKEND_KAS
+            )
             await table.release(placed.lease)  # the chat leaves mid-task
             runtime.kill.assert_not_awaited()
             await session.destroy()
@@ -155,7 +164,7 @@ def test_a_one_liner_for_a_chat_never_touches_the_bg_runtime(monkeypatch):
     handle.prompt = prompt
     opened: list[str] = []
 
-    async def fake_open(owner, start_priority):
+    async def fake_open(owner, start_priority, background_backend):
         opened.append(owner)
         return handle
 
@@ -179,7 +188,7 @@ def test_a_consolidation_for_a_chat_runs_in_a_session_destroyed_after(monkeypatc
         destroy=AsyncMock(),
     )
 
-    async def fake_open(owner, start_priority):
+    async def fake_open(owner, start_priority, background_backend):
         return person
 
     monkeypatch.setattr(bt, "_open_person_background", fake_open)
@@ -225,7 +234,7 @@ def test_a_consolidation_whose_spec_is_not_confirmed_after_start_uses_the_bg_ses
         destroy=AsyncMock(),
     )
 
-    async def fake_open(owner, start_priority):
+    async def fake_open(owner, start_priority, background_backend):
         return person
 
     seen: list[tuple[str, bool]] = []
@@ -281,7 +290,7 @@ def test_a_repair_landing_during_the_after_start_read_leaves_the_person_session_
         destroy=AsyncMock(),
     )
 
-    async def fake_open(owner, start_priority):
+    async def fake_open(owner, start_priority, background_backend):
         return person
 
     monkeypatch.setitem(bt._lite_rewrites, "begun", bt._lite_rewrites["begun"])
@@ -386,7 +395,7 @@ def test_a_consolidation_on_a_person_s_process_runs_the_real_kas_check(monkeypat
         destroy=AsyncMock(),
     )
 
-    async def fake_open(owner, start_priority):
+    async def fake_open(owner, start_priority, background_backend):
         return person
 
     monkeypatch.setattr(bt, "_open_person_background", fake_open)
@@ -449,74 +458,66 @@ def test_a_task_on_a_person_s_process_runs_on_the_background_role_s_model(monkey
     assert applied == [(runtime.handle, "role-pin", ACP_BACKEND_KAS)]
 
 
-_POLICY = "test-person-background-policy"
-
-
-def _configure(monkeypatch, backend):
-    """Give ``live.adopted`` an ``agent.acp_backend`` of *backend*; None makes it unreadable."""
+def _adopted(monkeypatch, backend):
+    """Make ``live.adopted`` read ``agent.acp_backend`` *backend*: the person path must not ask it."""
     from kiro_crew.config import live
 
-    def adopted():
-        if backend is None:
-            raise OSError("config.json unreadable")
-        return SimpleNamespace(agent=SimpleNamespace(acp_backend=backend))
-
-    monkeypatch.setattr(live, "adopted", adopted)
+    monkeypatch.setattr(
+        live, "adopted", lambda: SimpleNamespace(agent=SimpleNamespace(acp_backend=backend))
+    )
 
 
-def _policy(case):
-    if case == "policy_answers_codex":
-        return lambda configured, agent: ACP_BACKEND_CODEX
-    if case == "policy_raises":
+def _manager_reads(case):
+    """``_configured_bg_backend_raw`` as the session manager answers it for *case*."""
+    if case == "missing":
+        return {}
+    if case == "raises":
 
-        def raises(configured, agent):
-            raise RuntimeError("policy broke")
+        def raises():
+            raise RuntimeError("config broke")
 
-        return raises
-    return None
+        return {"_configured_bg_backend_raw": raises}
+    return {"_configured_bg_backend_raw": lambda: case}
 
 
-@pytest.mark.parametrize(
-    ("case", "configured", "reused"),
-    [
-        ("no_policy", ACP_BACKEND_KAS, True),
-        ("policy_answers_codex", ACP_BACKEND_KAS, False),
-        ("policy_raises", ACP_BACKEND_KAS, True),  # main keeps ``configured``
-        ("configured_not_kas", ACP_BACKEND_CODEX, False),
-        ("unreadable", None, False),
-    ],
-)
-def test_a_task_joins_the_person_s_process_only_when_its_background_backend_is_kas(
-    monkeypatch, case, configured, reused
+def _with_owner_on(runtime, coro_fn):
+    """Run *coro_fn* with OWNER's lease on *runtime*, keyed for ALICE."""
+
+    async def run():
+        table = FabricRuntimeOwnership()
+        pb.table = lambda: table
+        sharing_fabric.set_share_principal_reader(lambda key: _person(ALICE))
+        try:
+
+            async def spawn():
+                return runtime
+
+            await table.acquire(SimpleNamespace(trust_scope=(ALICE, "", "")), OWNER, spawn, cap=10)
+            return await coro_fn()
+        finally:
+            sharing_fabric.set_share_principal_reader(None)
+            pb.table = ro.table
+
+    return asyncio.run(run())
+
+
+# (the manager's background backend, what ``live.adopted`` reads, joined?)
+_BACKENDS = [
+    (ACP_BACKEND_CODEX, ACP_BACKEND_KAS, False),
+    (ACP_BACKEND_KAS, ACP_BACKEND_CODEX, True),
+    ("missing", ACP_BACKEND_KAS, False),
+    ("raises", ACP_BACKEND_KAS, False),
+]
+
+
+@pytest.mark.parametrize(("manager", "adopted", "joined"), _BACKENDS)
+def test_a_one_liner_joins_only_when_the_manager_s_background_backend_is_kas(
+    monkeypatch, manager, adopted, joined
 ):
-    from kiro_crew.background_backend import (
-        register_background_backend_policy,
-        unregister_background_backend_policy,
-    )
-
-    _configure(monkeypatch, configured)
-    policy = _policy(case)
-    if policy is not None:
-        register_background_backend_policy(_POLICY, policy)
-    try:
-        runtime = _Runtime()
-        _table, _placed, session = _scenario(runtime)
-    finally:
-        unregister_background_backend_policy(_POLICY)
-    assert (session is not None) is reused
-    if not reused:
-        runtime.create_session.assert_not_awaited()
-
-
-def test_a_one_liner_whose_policy_answers_another_backend_takes_main_s_bg_path(monkeypatch):
-    """The real ``_open_person_background`` answers None, so ``get_bg_session`` runs it."""
-    from kiro_crew.background_backend import (
-        register_background_backend_policy,
-        unregister_background_backend_policy,
-    )
+    """The backend ``get_bg_session`` would run it on decides, never a second config read."""
     from kiro_crew.llm_helpers_parts import background_turns as bt
 
-    _configure(monkeypatch, ACP_BACKEND_KAS)
+    _adopted(monkeypatch, adopted)
     runtime = _Runtime()
     bg = SimpleNamespace(served_model="", destroy=AsyncMock())
 
@@ -524,33 +525,54 @@ def test_a_one_liner_whose_policy_answers_another_backend_takes_main_s_bg_path(m
         yield SimpleNamespace(kind=bt.EVENT_TEXT_CHUNK, text="Title")
         yield SimpleNamespace(kind=bt.EVENT_COMPLETE, stop_reason="end_turn", text="")
 
-    bg.prompt = prompt
-    sessions = SimpleNamespace(get_bg_session=AsyncMock(return_value=bg))
-
-    async def run():
-        table = FabricRuntimeOwnership()
-        pb.table = lambda: table
-        sharing_fabric.set_share_principal_reader(lambda key: _person(ALICE))
-        try:
-            key = SimpleNamespace(trust_scope=(ALICE, "", ""))
-
-            async def spawn():
-                return runtime
-
-            await table.acquire(key, OWNER, spawn, cap=10)
-            return await bt.run_bg_oneliner(
-                sessions, "name it", crew_log_session_key=OWNER, memory_gate=False
-            )
-        finally:
-            sharing_fabric.set_share_principal_reader(None)
-            pb.table = ro.table
-
-    register_background_backend_policy(_POLICY, lambda configured, agent: ACP_BACKEND_CODEX)
-    try:
-        text = asyncio.run(run())
-    finally:
-        unregister_background_backend_policy(_POLICY)
+    bg.prompt = runtime.handle.prompt = prompt
+    sessions = SimpleNamespace(get_bg_session=AsyncMock(return_value=bg), **_manager_reads(manager))
+    text = _with_owner_on(
+        runtime,
+        lambda: bt.run_bg_oneliner(
+            sessions, "name it", crew_log_session_key=OWNER, memory_gate=False
+        ),
+    )
     assert text == "Title"
-    sessions.get_bg_session.assert_awaited_once()
-    bg.destroy.assert_awaited_once()
-    runtime.create_session.assert_not_awaited()
+    assert runtime.create_session.await_count == int(joined)
+    assert sessions.get_bg_session.await_count == int(not joined)
+
+
+@pytest.mark.parametrize(("manager", "adopted", "joined"), _BACKENDS)
+def test_a_background_turn_joins_only_when_the_manager_s_background_backend_is_kas(
+    monkeypatch, manager, adopted, joined
+):
+    from kiro_crew.agent_sdk import agent_specs
+    from kiro_crew.llm_helpers_parts import background_turns as bt
+
+    _adopted(monkeypatch, adopted)
+    monkeypatch.setattr(
+        agent_specs, "authored_spec_toolless_verdict", lambda name, backend=None: True
+    )
+    monkeypatch.setattr(
+        agent_specs,
+        "session_spec_declares_zero_tools",
+        lambda agent, runtime, authored_before_spawn: True,
+    )
+    monkeypatch.setattr(bt, "_lite_spec_unconfirmed", AsyncMock(return_value=False))
+    runtime = _Runtime()
+    bg_client = object()
+    sessions = SimpleNamespace(
+        get_or_create=AsyncMock(return_value=(bg_client, False, False)), **_manager_reads(manager)
+    )
+
+    async def turn():
+        async with bt.background_turn(
+            sessions,
+            task="consolidation",
+            agent="kirocrew-lite",
+            session_key="_consolidate",
+            crew_log_kind="memory_consolidation",
+            crew_log_session_key=OWNER,
+        ) as client:
+            return client
+
+    client = _with_owner_on(runtime, turn)
+    assert runtime.create_session.await_count == int(joined)
+    assert sessions.get_or_create.await_count == int(not joined)
+    assert (client is bg_client) is not joined

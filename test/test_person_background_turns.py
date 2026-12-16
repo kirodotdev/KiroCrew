@@ -77,7 +77,7 @@ async def test_a_tool_less_background_agent_opens_the_owners_person_session(monk
     _verdict(monkeypatch, True)
     opener = AsyncMock(return_value="person")
     assert await _for_turn(agent=BACKGROUND_AGENT, open_person=opener) == "person"
-    opener.assert_awaited_once_with("dashboard:chat-1", StartPriority.BACKGROUND)
+    opener.assert_awaited_once_with("dashboard:chat-1", StartPriority.BACKGROUND, "kas")
 
 
 @pytest.mark.asyncio
