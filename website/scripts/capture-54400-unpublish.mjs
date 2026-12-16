@@ -93,8 +93,11 @@ async function main() {
   const dialog = page.getByRole('dialog')
   await dialog.waitFor({ timeout: 5000 })
   const text = await dialog.textContent()
-  console.log(`ASSERT dialog_names_link=${text.includes(LINK)}`)
-  if (!text.includes(LINK)) throw new Error('the confirm does not name the link')
+  // The confirm body quotes the link as “<link>”; compare it whole, not as a substring.
+  const named = /“([^”]*)”/.exec(text)?.[1]
+  const namesLink = named === LINK
+  console.log(`ASSERT dialog_names_link=${namesLink}`)
+  if (!namesLink) throw new Error('the confirm does not name the link')
   await page.screenshot({ path: `${OUT}/after-confirm.png` })
   console.log('wrote', `${OUT}/after-panel.png`, `${OUT}/after-confirm.png`)
   await browser.close()
