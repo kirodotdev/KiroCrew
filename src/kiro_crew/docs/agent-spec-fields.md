@@ -208,7 +208,9 @@ Four cases, and the difference between them is the whole answer:
   abstract, so a new backend cannot inherit silence.
 - **`pi` has no mirror, so its spec fields have no field-by-field ruling.**
   Its broker stubs reach the session, but the spec's own `mcpServers` and per-tool
-  deny set are not projected. `model` still reaches it through
+  deny set are not projected. Its card names `autoApprove`,
+  `permissions.defaultMode`, `availableModels` and `hooks` as not sent, since no
+  route carries them. `model` still reaches it through
   `session/set_config_option` (`agent_sdk/backends_models.py`,
   `ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION`), and `prompt` arrives as ordinary
   context text. `registry.py` records this as `broker-only`: `MIRRORS` contains
