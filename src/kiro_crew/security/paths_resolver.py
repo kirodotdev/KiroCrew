@@ -1218,9 +1218,46 @@ def _lexical_root(expanded: str) -> str:
 
     Deliberately not ``os.path.abspath``: on Windows that calls
     ``GetFullPathName``, which strips a trailing space or dot -- and the
-    verbatim contract of ``paths_targets._resolved_env_root`` says the anchor must keep it, because the owning
+    verbatim contract of :func:`_resolved_env_root` says the anchor must keep it, because the owning
     resolvers run out of exactly the spelling the variable carries.
     """
     if not os.path.isabs(expanded):
         expanded = os.path.join(os.getcwd(), expanded)
     return os.path.normpath(expanded)
+
+
+def _resolved_env_root(name: str) -> str | None:
+    """Resolve an environment home override, or ``None`` when it is unset.
+
+    Falls back to the unresolved absolute form on OSError/ValueError the same way
+    the builder does. No validity check: an unsafe override falls back to its
+    default inside the owning helper, and that default is already covered by the
+    ``$HOME``-rooted entry, so an extra target under a bogus value is harmless
+    and fail-safe.
+
+    The value is read VERBATIM -- deliberately not stripped. Whitespace is a legal
+    POSIX path character, and the owning resolvers take the variable raw
+    (``_valid_override_home`` does ``Path(os.environ.get("KIROCREW_HOME"))``, and
+    ``config_dir`` then ``mkdir``s whatever that names). Stripping here would
+    anchor the target set on ``<root>`` while the process actually runs out of
+    ``"<root> "``, leaving the real ``.env``, signing keys and governance files
+    outside the floor this set defines. Emptiness is the only test, so an unset
+    or empty override still resolves to ``None``.
+    """
+    expanded = _expanded_env_root(name)
+    if expanded is None:
+        return None
+    # One child round trip; the gate itself batches every root through
+    # _resolve_root_anchors instead, so go through _resolved_root_key from the
+    # event loop.  A failure keeps the lexical form, exactly as the OSError arm
+    # did.  ``Path.resolve()`` is ``os.path.realpath`` underneath, so the
+    # resolved spelling is unchanged.
+    return _realpath_or_none(expanded) or _lexical_root(expanded)
+
+
+def _expanded_env_root(name: str) -> str | None:
+    """The ``~``-expanded value of an environment home override, or ``None``."""
+    raw = os.environ.get(name, "")
+    if not raw:
+        return None
+    return os.path.expanduser(raw)

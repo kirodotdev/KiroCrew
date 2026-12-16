@@ -844,13 +844,16 @@ def _anchored_home_targets(
     # normalisation -- it denies the paths it is handed -- so denying only the resolved
     # form would leave every credential reachable through the symlinked one.
     home_anchors = {resolved.home, resolved.logical_home}
-    # Git for Windows' own home (``paths_resolver._git_home_root``), both spellings. The mask labels
-    # real files, so a stale value that names no folder adds no root; this runs off
-    # the loop.
-    home_anchors.update(root for root in resolved.git_home if os.path.isdir(root))
     targets: set[str] = {
         os.path.join(anchor, *_leaf_segments(d)) for anchor in home_anchors for d in kept
     }
+    # Git for Windows' home (``paths_resolver._git_home_root``), both spellings, for
+    # the read floor only. The mask labels real files, so a stale value that names no
+    # folder adds no root; this runs off the loop.
+    for git_home in (r for r in resolved.git_home if os.path.isdir(r)):
+        targets.update(
+            os.path.join(git_home, *_leaf_segments(d)) for d in kept if d in _SENSITIVE_HOME_DIRS
+        )
     # KIROCREW_HOME: the crew secrets (signing keys, governance ceiling, .env)
     # live directly under the override, not under either default crew prefix.
     if resolved.crew_home:
@@ -1097,6 +1100,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_fault_streak,
         _child_fault_warned,
         _child_request,
+        _expanded_env_root,
         _expanded_spellings,
         _extend_cooldown,
         _fold_same_file_alias,
@@ -1115,6 +1119,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _realpath_or_none,
         _realpaths_or_none,
         _resolve_on_calling_thread,
+        _resolved_env_root,
         _resolved_forms_bounded,
         _resolved_spellings,
         _resolved_spellings_inline,
@@ -1133,6 +1138,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _APP_READONLY_ROWS,
         _APP_ROWS_BUDGET_SECS,
         _APP_ROWS_TTL_SECS,
+        _GIT_HOME_LEAVES,
         _HOME_TARGETS_TTL_COST_RATIO,
         _HOME_TARGETS_TTL_MAX_SECS,
         _HOME_TARGETS_TTL_SECS,
@@ -1154,7 +1160,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _caller_canonical,
         _declarations_generation,
         _env_float,
-        _expanded_env_root,
+        _git_home_anchored,
         _home_dir_targets_uncached,
         _home_targets_cache,
         _home_targets_inline_lock,
@@ -1169,7 +1175,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _on_event_loop,
         _rebuild_targets_bounded,
         _report_expiry_pin,
-        _resolved_env_root,
         _resolved_root_key,
         _spelling_forms,
         caller_canonicalised,

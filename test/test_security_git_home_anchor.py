@@ -15,6 +15,7 @@ import pytest
 
 from kiro_crew import security
 from kiro_crew.security import paths, paths_resolver
+from kiro_crew.security.paths_resolver import PathResolutionStalled, StallCause
 from kiro_crew.testing.links import make_dir_link
 
 _LEAVES = (".git-credentials", ".ssh/id_ed25519", ".netrc")
@@ -85,6 +86,34 @@ def test_a_linked_leaf_under_git_home_is_refused_at_its_real_path(
     make_dir_link(git_home / ".ssh", store)
     monkeypatch.setenv("HOME", str(git_home))
     assert security.is_sensitive_path(str(store / "id_ed25519"))
+
+
+def test_a_git_home_that_stalls_keeps_every_other_path_decided(homes, monkeypatch) -> None:
+    """An unreachable Git home: its names stay refused and the profile still decides."""
+    profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    real = paths._realpaths_or_none
+    asked: list[str] = []
+
+    def stall_on_git_home(batch: list[str]) -> list[str | None]:
+        if batch[0] == str(git_home):
+            asked.append(batch[0])
+            raise PathResolutionStalled(batch[0], str(git_home), cause=StallCause.FILESYSTEM_STALL)
+        assert all(not p.startswith(str(git_home)) for p in batch)
+        return real(batch)
+
+    monkeypatch.setattr(paths, "_realpaths_or_none", stall_on_git_home)
+    assert security.is_sensitive_path(str(profile / ".netrc"))
+    assert not security.is_sensitive_path(str(profile / "notes.txt"))
+    assert security.is_sensitive_path(str(git_home / ".netrc"))
+    assert not security.is_sensitive_path(str(git_home / "notes.txt"))
+    assert asked
+
+
+def test_a_relative_home_adds_no_root(homes, monkeypatch) -> None:
+    profile, _git_home = homes
+    monkeypatch.setenv("HOME", "githome")
+    assert paths_resolver._git_home_root(str(profile)) is None
 
 
 def test_homedrive_homepath_is_a_root_when_home_is_unset(homes, monkeypatch) -> None:

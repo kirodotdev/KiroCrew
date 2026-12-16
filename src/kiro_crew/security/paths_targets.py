@@ -48,11 +48,12 @@ from .paths_resolver import (
     PathResolutionStalled,
     StallCause,
     StallStage,
+    _expanded_env_root,
     _expanded_spellings,
     _fold_windows_alias,
     _git_home_root,
     _lexical_root,
-    _realpath_or_none,
+    _outside_bounded_call,
     _realpaths_or_none,
     _resolved_forms_bounded,
     _resolved_spellings_inline,
@@ -463,8 +464,12 @@ def _anchor_targets(
     # ``/home/x -> /local/home/x`` could not be followed in time.
     if logical_home.casefold() != home.casefold():
         sensitive_targets |= {_anchor(logical_home, d) for d in home_dirs}
+    # Git for Windows' home: the floor entries and publish-artifact parents, under
+    # each spelling, plus each one's resolved form, which the roots carry
+    # (:func:`_git_home_anchors`) so this build never touches that folder.
     for git_home in resolved.git_home:
-        sensitive_targets |= {_anchor(git_home, d) for d in home_dirs}
+        sensitive_targets |= {_anchor(git_home, d) for d in _GIT_HOME_LEAVES if d in listed}
+    sensitive_targets |= {real.casefold() for d, real in resolved.git_home_leaves if d in listed}
     # Each WSL Windows profile is one more home for the floor entries and the publish-artifact
     # parents (not a write-only row): each is anchored there and resolved, as under ``$HOME``.
     anchored = _SENSITIVE_HOME_DIRS + _KEYSTONE_ARTIFACT_PARENTS
@@ -509,13 +514,11 @@ def _anchor_targets(
     #
     # Same shape as the crew-prefix arm above: the lexical form is already in the
     # set, and its resolved spelling joins it. Driven from the caller's own
-    # *home_dirs*, so a write-tier leaf never reaches the read gate's set. Git for
-    # Windows' home (its resolved spelling, the last one) is resolved the same way.
-    for root in (home, *resolved.git_home[-1:]):
-        for d in home_dirs:
-            full_real = resolve_target(_spelled_under(root, d))
-            if full_real is not None:
-                sensitive_targets.add(full_real.casefold())
+    # *home_dirs*, so a write-tier leaf never reaches the read gate's set.
+    for d in home_dirs:
+        full_real = resolve_target(_spelled_under(home, d))
+        if full_real is not None:
+            sensitive_targets.add(full_real.casefold())
     # Both kiro-cli leaves follow ``KIRO_HOME`` — kiro-cli's own home override,
     # honoured by ``kiro_agents_dir()`` and by the registry's own resolver. When it
     # is set, the specs the gateway execs live at ``<KIRO_HOME>/agents`` and the
@@ -1014,6 +1017,8 @@ class _ResolvedRoots(NamedTuple):
     os_home: str | None
     #: Git for Windows' home, as spelled and resolved, when not ``Path.home()``.
     git_home: tuple[str, ...] = ()
+    #: Each ``_GIT_HOME_LEAVES`` entry under it and its resolved form, when resolved.
+    git_home_leaves: tuple[tuple[str, str], ...] = ()
 
 
 #: Sensitive leaf -> the ``$HOME``-override VARIABLES that move it, and the
@@ -1040,43 +1045,6 @@ _ADAPTER_ROOT_ENVS: tuple[str, ...] = tuple(
         + tuple(env for _l, envs, _u in identity_stores.override_anchored_leaves() for env in envs)
     )
 )
-
-
-def _resolved_env_root(name: str) -> str | None:
-    """Resolve an environment home override, or ``None`` when it is unset.
-
-    Falls back to the unresolved absolute form on OSError/ValueError the same way
-    the builder does. No validity check: an unsafe override falls back to its
-    default inside the owning helper, and that default is already covered by the
-    ``$HOME``-rooted entry, so an extra target under a bogus value is harmless
-    and fail-safe.
-
-    The value is read VERBATIM -- deliberately not stripped. Whitespace is a legal
-    POSIX path character, and the owning resolvers take the variable raw
-    (``_valid_override_home`` does ``Path(os.environ.get("KIROCREW_HOME"))``, and
-    ``config_dir`` then ``mkdir``s whatever that names). Stripping here would
-    anchor the target set on ``<root>`` while the process actually runs out of
-    ``"<root> "``, leaving the real ``.env``, signing keys and governance files
-    outside the floor this set defines. Emptiness is the only test, so an unset
-    or empty override still resolves to ``None``.
-    """
-    expanded = _expanded_env_root(name)
-    if expanded is None:
-        return None
-    # One child round trip; the gate itself batches every root through
-    # _resolve_root_anchors instead, so go through _resolved_root_key from the
-    # event loop.  A failure keeps the lexical form, exactly as the OSError arm
-    # did.  ``Path.resolve()`` is ``os.path.realpath`` underneath, so the
-    # resolved spelling is unchanged.
-    return _realpath_or_none(expanded) or _lexical_root(expanded)
-
-
-def _expanded_env_root(name: str) -> str | None:
-    """The ``~``-expanded value of an environment home override, or ``None``."""
-    raw = os.environ.get(name, "")
-    if not raw:
-        return None
-    return os.path.expanduser(raw)
 
 
 #: The HOST's own override roots :func:`_resolve_root_anchors` resolves, in field
@@ -1107,7 +1075,7 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
     adapters = tuple((env, _expanded_env_root(env)) for env in _ADAPTER_ROOT_ENVS)
     git_home = _git_home_root(logical_home)
-    wanted = [logical_home, *overrides.values(), *(root for _env, root in adapters), git_home]
+    wanted = [logical_home, *overrides.values(), *(root for _env, root in adapters)]
     distinct = list(dict.fromkeys(p for p in wanted if p is not None))
     answers = dict(zip(distinct, _realpaths_or_none(distinct)))
 
@@ -1116,12 +1084,32 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
             return None
         return answers[expanded] or _lexical_root(expanded)
 
-    return _ResolvedRoots(
+    roots = _ResolvedRoots(
         home=answers[logical_home] or logical_home,
         logical_home=logical_home,
         adapter_roots=tuple((env, _root(root)) for env, root in adapters),
-        git_home=tuple(dict.fromkeys(r for r in (git_home, _root(git_home)) if r)),
+        git_home=(git_home,) if git_home else (),
+        git_home_leaves=(),
         **{field: _root(root) for field, root in overrides.items()},
+    )
+    # Off a bounded call nothing waits on the loop, so Git's home resolves here. Under
+    # one, :func:`_resolved_root_key` resolves it in its own call instead.
+    return _git_home_anchored(roots) if git_home and _outside_bounded_call() else roots
+
+
+#: The entries anchored under Git for Windows' home: the read floor and the
+#: publish-artifact parents, as under a WSL Windows profile, never a write-only row.
+_GIT_HOME_LEAVES = tuple(dict.fromkeys(_SENSITIVE_HOME_DIRS + _KEYSTONE_ARTIFACT_PARENTS))
+
+
+def _git_home_anchored(roots: _ResolvedRoots) -> _ResolvedRoots:
+    """*roots* with Git's home and each ``_GIT_HOME_LEAVES`` entry under it resolved."""
+    git_home = roots.git_home[0]
+    leaves = [os.path.join(git_home, *_leaf_segments(d)) for d in _GIT_HOME_LEAVES]
+    answers = _realpaths_or_none([git_home, *leaves])
+    return roots._replace(
+        git_home=tuple(dict.fromkeys(r for r in (git_home, answers[0]) if r)),
+        git_home_leaves=tuple((d, r) for d, r in zip(_GIT_HOME_LEAVES, answers[1:]) if r),
     )
 
 
@@ -1196,6 +1184,18 @@ def _resolved_root_key() -> _ResolvedRoots:
         raise PathResolutionStalled(
             logical_home, _stall_prefix(logical_home), cause=cause, stage=StallStage.ROOTS
         )
+    if roots.git_home:
+        # Git's home may sit on a share the profile does not, so it is resolved in a
+        # call of its own, charged to its own prefix. A stall there keeps its lexical
+        # anchors, so the names under it stay refused and every other path decides.
+        try:
+            lexical = roots
+            anchored = _run_resolution_bounded(
+                roots.git_home[0], lambda _: _git_home_anchored(lexical)
+            )
+        except PathResolutionStalled:
+            anchored = None
+        return anchored or roots
     return roots
 
 

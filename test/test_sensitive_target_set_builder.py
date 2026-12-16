@@ -26,6 +26,7 @@ import pytest
 from conftest import requires_symlinks
 from kiro_crew.security import paths_lists, paths_resolver, paths_targets
 from kiro_crew.security.paths_targets import _ResolvedRoots
+from kiro_crew.testing.links import make_dir_link
 
 _LISTS = {
     "read": list(paths_lists._SENSITIVE_HOME_DIRS),
@@ -88,7 +89,12 @@ def _reference_targets(home_dirs: list[str], roots: _ResolvedRoots) -> tuple[set
     if roots.logical_home.casefold() != home.casefold():
         targets |= {anchor(roots.logical_home, entry) for entry in home_dirs}
     for git_home in roots.git_home:
-        targets |= {anchor(git_home, entry) for entry in home_dirs}
+        targets |= {
+            anchor(git_home, entry)
+            for entry in home_dirs
+            if entry in paths_targets._GIT_HOME_LEAVES
+        }
+    targets |= {real.casefold() for entry, real in roots.git_home_leaves if entry in home_dirs}
     if roots.crew_home:
         for entry in home_dirs:
             for prefix in paths_lists._CREW_HOME_PREFIXES:
@@ -102,11 +108,10 @@ def _reference_targets(home_dirs: list[str], roots: _ResolvedRoots) -> tuple[set
                     if full_real is not None:
                         targets.add(full_real.casefold())
                     break
-    for root in (home, *roots.git_home[-1:]):
-        for entry in home_dirs:
-            full_real = resolve(os.path.join(root, *segments(entry)))
-            if full_real is not None:
-                targets.add(full_real.casefold())
+    for entry in home_dirs:
+        full_real = resolve(os.path.join(home, *segments(entry)))
+        if full_real is not None:
+            targets.add(full_real.casefold())
     if roots.kiro_home:
         for leaf in (*paths_lists._KIRO_CLI_WRITE_TIER_LEAVES, paths_lists._KAS_KEYS_DIR):
             if leaf not in home_dirs:
@@ -196,6 +201,28 @@ def test_a_git_for_windows_home_builds_the_reference_set(monkeypatch, tmp_path):
     assert roots.git_home
     sets = _assert_same_set(roots)
     assert str(git_home / ".ssh").casefold() in sets["read"]
+    # Only the read floor and publish-artifact parents, never a write-only row.
+    write_only = set(paths_lists._WRITE_PROTECTED_HOME_PATHS) - set(paths_targets._GIT_HOME_LEAVES)
+    assert write_only
+    for entry in write_only:
+        assert str(git_home.joinpath(*entry.split("/"))).casefold() not in sets["write"]
+
+
+def test_a_linked_git_for_windows_home_builds_the_reference_set(monkeypatch, tmp_path):
+    """Git's home behind a link is anchored under its link and its real spelling."""
+    home = tmp_path / "home"
+    home.mkdir()
+    real = tmp_path / "githome-real"
+    _make_leaves(real, 3)
+    link = tmp_path / "githome"
+    make_dir_link(link, real)
+    monkeypatch.setattr(paths_resolver, "_ON_WINDOWS", True)
+    monkeypatch.setenv("HOME", str(link))
+    roots = _roots(monkeypatch, home)
+    assert len(roots.git_home) == 2
+    sets = _assert_same_set(roots)
+    for root in (link, real):
+        assert str(root / ".ssh").casefold() in sets["read"]
 
 
 @requires_symlinks
