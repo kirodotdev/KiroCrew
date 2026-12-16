@@ -1785,6 +1785,13 @@
       "guidable": false
     },
     {
+      "id": "computer-use.private-desktop",
+      "label": "Private desktop",
+      "tab": "computer-use",
+      "route": "/settings/computer-use?highlight=computer-use.private-desktop",
+      "guidable": false
+    },
+    {
       "id": "computer-use.screenshot-width",
       "label": "Screenshot width",
       "tab": "computer-use",

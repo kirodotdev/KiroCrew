@@ -17258,6 +17258,22 @@
         "live_view": "Live-Ansicht des Agentenfensters",
         "live_view_summary": "Teammitglieder sehen sie nie."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Privater Desktop",
+        "offer_title": "Privaten Desktop starten",
+        "offer_what": "Ein verborgener Bildschirm auf diesem Computer, auf dem der Agent Apps öffnet.",
+        "offer_risk": "Nur dieses Computerkonto kann ihn erreichen. Apps, die der Agent dort öffnet, können die Dateien und das Netzwerk dieses Kontos nutzen, bis du Privater Desktop unter Einstellungen › Computer-Nutzung ausschaltest.",
+        "start_action": "Privaten Desktop starten",
+        "missing_title": "Installiere die fehlenden Programme",
+        "unavailable_title": "Der private Desktop kann hier nicht laufen",
+        "failed_title": "Der private Desktop läuft nicht",
+        "stuck_title": "{{productName}} neu starten",
+        "status_running": "Läuft.",
+        "row_idle": "Startet bei der nächsten Computer-Use-Aktion des Agenten.",
+        "row_computer_use_off": "Startet, sobald Computer Use aktiviert ist.",
+        "row_starting": "Wird gestartet.",
+        "status_not_running": "An, läuft aber nicht."
+      },
       "computerUseSetup": {
         "dialog_title": "Computer Use einrichten",
         "loading": "Einrichtungsstatus wird gelesen…",
@@ -18149,6 +18165,7 @@
           "hint_deny_all_off": "Schaltet alle integrierten Regeln aus, die Befehle sperren.",
           "hint_deny_rules": "Ändert, welche Regeln zum Sperren von Befehlen gelten.",
           "hint_computer_use_on": "Lässt Agents Bildschirm, Tastatur und Maus dieses Computers steuern.",
+          "hint_private_desktop_on": "Lässt Agents Apps auf einem privaten Desktop außerhalb ihrer Sandbox ausführen.",
           "hint_section": "Dieser Teil der Datei enthält Sicherheitseinstellungen.",
           "no_key_changes": "Keine Einstellung wurde geändert. Nur die Formatierung der Datei ist anders.",
           "truncated": "Es wurden mehr Schlüssel geändert, als hier aufgeführt sind.",

@@ -16812,6 +16812,22 @@
         "live_view": "智能体窗口的实时视图",
         "live_view_summary": "队友永远看不到。"
       },
+      "computerUsePrivateDesktop": {
+        "label": "私有桌面",
+        "offer_title": "启动私有桌面",
+        "offer_what": "这台电脑上的一个隐藏屏幕，代理会在其中打开应用。",
+        "offer_risk": "只有这台电脑上的这个账户能访问它。代理在其中打开的应用可以使用这个账户的文件和网络，直到你在设置 › 电脑操作 中关闭“私有桌面”。",
+        "start_action": "启动私有桌面",
+        "missing_title": "安装缺少的程序",
+        "unavailable_title": "私有桌面无法在这里运行",
+        "failed_title": "私有桌面未在运行",
+        "stuck_title": "重启 {{productName}}",
+        "status_running": "正在运行。",
+        "row_idle": "会在代理下一次执行 Computer Use 操作时启动。",
+        "row_computer_use_off": "开启 Computer Use 后启动。",
+        "row_starting": "正在启动。",
+        "status_not_running": "已开启，但未在运行。"
+      },
       "computerUseSetup": {
         "dialog_title": "设置 Computer Use",
         "loading": "正在读取设置状态…",
@@ -17689,6 +17705,7 @@
           "hint_deny_all_off": "关闭所有内置的命令拒绝规则。",
           "hint_deny_rules": "改变哪些命令拒绝规则生效。",
           "hint_computer_use_on": "允许智能体控制这台电脑的屏幕、键盘和鼠标。",
+          "hint_private_desktop_on": "允许智能体在私有桌面上运行应用，不受沙箱限制。",
           "hint_section": "文件的这一部分包含安全设置。",
           "no_key_changes": "没有设置被修改，只是文件排版不同。",
           "truncated": "修改的键比这里列出的更多。",

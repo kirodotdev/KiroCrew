@@ -1,16 +1,17 @@
 """The backend's desktop-session refusal, asked by the dispatch chokepoint.
 
-``ComputerUseBackend.session_refusal`` is the chokepoint's session check:
-``tools._dispatch`` asks it of every backend, after the keystone enable and before
-the app is resolved, for every tool but ``computer_end_turn``. Two halves are pinned
+``ComputerUseBackend.session_refusal_for_call`` (``session_refusal`` unless a driver
+starts a desktop for a call) is the chokepoint's session check: ``tools._dispatch``
+asks it of every backend, after the keystone enable and before the app is resolved,
+for every tool but ``computer_end_turn``. Two halves are pinned
 here. The seam itself, against a fake backend that refuses: every desktop tool
 returns the refusal, audited, with nothing sent to the driver. And the Windows
-driver (the native Linux driver and the upstream driver keep the default and refuse
-inside their own calls; the macOS driver's answer is pinned in
-``test_computer_use_session_macos.py``): Session 0 and an unreadable session
-id refuse every tool with the
-exact sentence ``setup`` and ``status()`` show, before any UI Automation, capture or
-``SendInput`` call. Runs on every platform: the Windows fact is injected.
+driver (the upstream driver keeps the default and refuses inside its own calls, and
+so does the native Linux driver unless the private desktop is asked for; the macOS
+driver's answer is pinned in ``test_computer_use_session_macos.py``): Session 0 and
+an unreadable session id refuse every tool with the exact sentence ``setup`` and
+``status()`` show, before any UI Automation, capture or ``SendInput`` call. Runs on
+every platform: the Windows fact is injected.
 """
 
 from __future__ import annotations
@@ -97,6 +98,24 @@ class _AskedBackend(FakeComputerUseBackend):
         return self.answer
 
 
+class _CallBackend(FakeComputerUseBackend):
+    """A backend whose read refuses nothing and whose answer for a call refuses."""
+
+    def __init__(self, answer: str) -> None:
+        super().__init__()
+        self.answer = answer
+        self.asked = 0
+        self.read = 0
+
+    def session_refusal(self) -> "str | None":
+        self.read += 1
+        return None
+
+    def session_refusal_for_call(self) -> "str | None":
+        self.asked += 1
+        return self.answer
+
+
 def _register(backend: ComputerUseBackend) -> None:
     cu_backend.register_computer_use_backend(lambda: backend)
     cu_backend.reset_shared_backend()
@@ -142,6 +161,16 @@ class TestTheSeamRefusesEveryDesktopTool:
         row = recorder.log_tool_invocation.call_args.kwargs
         assert (row["tool_name"], row["outcome"], row["resources"]) == (tool, "refused", "")
 
+    def test_a_call_asks_the_answer_for_a_call_and_never_the_read(
+        self, keystone: Path, registered: Any
+    ) -> None:
+        """Only the dispatch may start a desktop, so only it asks for a call's answer."""
+        _enable(keystone)
+        starting = _CallBackend(_REFUSAL)
+        registered(starting)
+        assert _dispatch(TOOL_LIST_APPS) == f"{ERROR_PREFIX}{_REFUSAL}"
+        assert (starting.asked, starting.read, starting.calls) == (1, 0, [])
+
     def test_end_turn_still_runs(self, keystone: Path, registered: Any) -> None:
         _enable(keystone)
         refusing = _AskedBackend(_REFUSAL)
@@ -162,10 +191,18 @@ class TestTheSeamRefusesEveryDesktopTool:
 
 class TestNoRefusalChangesNothing:
     def test_every_backend_without_a_session_fact_answers_none(self) -> None:
-        """Only the Windows and macOS drivers answer the question; every other keeps the default."""
+        """The Windows and macOS drivers answer the question, and the native Linux driver
+        only while the private desktop is asked for
+        (``test_computer_use_private_desktop_wiring``); every other keeps the default."""
         assert MacOSBackend.session_refusal is not ComputerUseBackend.session_refusal
-        for cls in (FakeComputerUseBackend, LinuxBackend, CuaBackend):
+        for cls in (FakeComputerUseBackend, CuaBackend):
             assert cls.session_refusal is ComputerUseBackend.session_refusal, cls.__name__
+        # Only the native Linux driver starts something for a call.
+        for cls in (FakeComputerUseBackend, CuaBackend, MacOSBackend, WindowsBackend):
+            default = ComputerUseBackend.session_refusal_for_call
+            assert cls.session_refusal_for_call is default, cls.__name__
+        assert LinuxBackend(env={"DISPLAY": ":0"}).session_refusal() is None
+        assert LinuxBackend(env={"DISPLAY": ":0"}).session_refusal_for_call() is None
         assert UnsupportedBackend("x", "y").session_refusal() is None
         assert FakeComputerUseBackend().session_refusal() is None
 

@@ -398,6 +398,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     # (``computer_use.check_record``). As ``browser-harness``: READONLY in-sandbox and fenced from
     # file tools, so nothing sandboxed can swap the driver or a record, or record a check as passed.
     "computer-use",
+    # The private desktop's cookie copy, bus sockets and app home; sandbox-masked too.
+    "computer-use-desktop",
     # The Harness daemon's runtime directory: its IPC socket (the Windows port file
     # carries the IPC token), pid file and log (``browser_harness.supervisor``).
     # Whoever can open the socket drives the user's Chrome, so only the gateway may.
