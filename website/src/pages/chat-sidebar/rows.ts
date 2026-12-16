@@ -203,6 +203,8 @@ export interface RowPlacement {
  *  row and nothing else does. */
 export interface RowShell {
   connected: boolean
+  /** `useGatewayConnecting()`: the page's first socket is still opening. */
+  gatewayConnecting: boolean
   mode: string | undefined
   /** A phone-width viewport or any touch screen: the single ⋯ menu instead of the
    *  hover-revealed action cluster. */
