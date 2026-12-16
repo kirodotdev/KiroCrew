@@ -289,6 +289,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _refuse_aliased_masked_leaves,
         _refuse_multilinked_credential_leaves,
         _same_entry,
+        _tree_holds,
         credential_alias_refused,
         masked_credential_leaf_aliases,
     )

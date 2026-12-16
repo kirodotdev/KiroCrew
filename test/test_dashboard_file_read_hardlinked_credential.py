@@ -397,3 +397,38 @@ def test_the_disk_targets_cover_every_target_the_read_gate_matches(
     )
 
     assert sorted(_posix(gate) - covered) == []
+
+
+def test_a_symlinked_member_of_a_refused_directory_is_judged_by_its_referent(
+    tmp_path, only_the_test_home
+):
+    # A dotfile manager links ``~/.ssh/id_ed25519`` to the real key elsewhere; a hard
+    # link to that key is the same credential under a third name.
+    key = tmp_path / "dotfiles" / "id_ed25519"
+    alias = _link_out(key, tmp_path)
+    ssh = only_the_test_home / ".ssh"
+    ssh.mkdir()
+    os.symlink(key, ssh / "id_ed25519")
+
+    assert _refused(alias) is True
+
+
+def test_a_symlinked_subdirectory_of_a_refused_directory_is_walked(tmp_path, only_the_test_home):
+    keys = tmp_path / "dotfiles" / "keys"
+    alias = _link_out(keys / "deploy", tmp_path)
+    ssh = only_the_test_home / ".ssh"
+    ssh.mkdir()
+    os.symlink(keys, ssh / "keys")
+
+    assert _refused(alias) is True
+
+
+def test_a_symlink_cycle_in_a_refused_directory_ends_the_walk(tmp_path, only_the_test_home):
+    ssh = only_the_test_home / ".ssh"
+    ssh.mkdir()
+    os.symlink(ssh, ssh / "loop")
+    original = tmp_path / "notes.md"
+    original.write_text("hello")
+    os.link(original, tmp_path / "notes-link.md")
+
+    assert _refused(tmp_path / "notes-link.md") is False
