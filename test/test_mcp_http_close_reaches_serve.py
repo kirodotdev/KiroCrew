@@ -16,7 +16,7 @@ import contextlib
 import json
 import random
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 
@@ -96,6 +96,28 @@ async def _settled(session: http_front._VirtualSession) -> None:
     await asyncio.wait(session.tasks, timeout=getattr(http_front, "_SERVE_END_SECS", 0) + 5)
     assert all(t.done() for t in session.tasks)
     assert asyncio.all_tasks() == {asyncio.current_task()}
+
+
+def _waiting_drains(writer: Any) -> Callable[[], int]:
+    """How many ``drain`` calls on *writer* have started and not returned.
+
+    A drain returns at once while the transport is below its mark, so one that has not
+    returned is parked for room. That is the product's own state, and it holds on any
+    platform: the kernel's socket buffers decide how many bytes sit in the transport
+    when the writer parks (macOS holds far less than Linux), so a byte count cannot.
+    """
+    drain = writer.drain
+    pending = [0]
+
+    async def counted() -> None:
+        pending[0] += 1
+        try:
+            await drain()
+        finally:
+            pending[0] -= 1
+
+    writer.drain = counted
+    return lambda: pending[0]
 
 
 def _answers(daemon: _Daemon) -> list[Any]:
@@ -252,14 +274,12 @@ async def test_a_serve_that_stops_reading_stops_the_pump(
     session = await _opened(daemon)
     transport = session.writer.transport  # type: ignore[union-attr]
     high = transport.get_write_buffer_limits()[1]
-    parked = asyncio.Event()
-    #: Set when a drain at the high-water mark ended with the session open and no room.
+    parked = _waiting_drains(session.writer)  # the pump's drain waits until serve reads
+    #: Set when a drain was cancelled with the session open: it gave up on no room.
     gave_up = asyncio.Event()
     drain = session.writer.drain  # type: ignore[union-attr]
 
     async def watched() -> None:
-        if transport.get_write_buffer_size() > high:
-            parked.set()  # this drain waits until serve reads
         try:
             await drain()
         except asyncio.CancelledError:
@@ -268,7 +288,7 @@ async def test_a_serve_that_stops_reading_stops_the_pump(
             raise
 
     session.writer.drain = watched  # type: ignore[method-assign, union-attr]
-    # About 2 MB of refusals, far past the socket's and serve's buffers.
+    # About 2 MB of refusals: more than serve and the sockets take, whatever their sizes.
     ids = [f"srv-{i}" for i in range(20_000)]
 
     async def flood() -> None:
@@ -279,14 +299,13 @@ async def test_a_serve_that_stops_reading_stops_the_pump(
                 await daemon.writer.drain()
             daemon.writer.write_eof()
 
+    flood_waits = _waiting_drains(daemon.writer)
     flooding = asyncio.ensure_future(flood())
-    theirs = daemon.writer.transport
-    their_high = theirs.get_write_buffer_limits()[1]
     bound = 4 * high
     # The pump stopped: its drain waits, so it reads no more and the daemon's own
-    # write buffer fills past its mark. A drain that gives up lets the pump go on.
+    # drain waits for room too. A drain that gives up lets the pump go on.
     await async_wait_until(
-        lambda: (parked.is_set() and theirs.get_write_buffer_size() > their_high)
+        lambda: (parked() > 0 and flood_waits() > 0)
         or transport.get_write_buffer_size() > bound
         or gave_up.is_set()
     )
@@ -353,9 +372,8 @@ async def test_a_per_chat_relay_waits_for_each_refusal(
                 await daemon.writer.drain()
             daemon.writer.write_eof()
 
+    flood_waits = _waiting_drains(daemon.writer)
     flooding = asyncio.ensure_future(flood())
-    theirs = daemon.writer.transport
-    their_high = theirs.get_write_buffer_limits()[1]
     # The relay parked in a refusal's drain, so the copy's queue filled behind it and
     # the pump parked too; a refusal left to a task would let the relay go on.
     await async_wait_until(
@@ -363,7 +381,7 @@ async def test_a_per_chat_relay_waits_for_each_refusal(
             chat.events.full()
             # Less the one the relay holds and the one the pump took out to refuse.
             and virtual.events.qsize() >= http_front._MAX_QUEUED_EVENTS - 2
-            and theirs.get_write_buffer_size() > their_high
+            and flood_waits() > 0
         )
         or len(chat._refusals) > 1
         or transport.get_write_buffer_size() > bound
