@@ -940,6 +940,8 @@ def resolve_template_path(template: str, project: str | None = None) -> Path | N
                 spec_path = path
     user_refusal: ValueError | None = None
     if spec_path is None:
+        from kiro_crew.agent_files import is_mate_service_agent
+
         try:
             spec_path = agent_mod.session_agent_spec_path(template)
         except AgentSpecPinError as exc:
@@ -952,7 +954,13 @@ def resolve_template_path(template: str, project: str | None = None) -> Path | N
             # below, and this refusal stands if it does not.
             user_refusal = exc
         except ValueError as exc:
-            raise MemberEssentialContextError(f"Essential template {template!r}: {exc}") from exc
+            if is_mate_service_agent(template):  # not the folder read_template_spec reads
+                raise MemberEssentialContextError(
+                    f"Essential template {template!r}: {exc}"
+                ) from exc
+            # Several files declare the name and no pin picks one: read_template_spec's
+            # parse read takes identical copies as one spec and refuses differing ones.
+            return None
     if spec_path is None:
         # A crewmate's own config lives in the mate store, not the user-level
         # agents dir the picker reads. Mirror the resolution order the KAS and
@@ -985,8 +993,9 @@ def read_template_spec(
 ) -> tuple[Path, dict[str, Any] | None] | None:
     """Resolve and parse one template; the spec is ``None`` when it is unusable.
 
-    :func:`resolve_template_path` answers first. A template it does not find is
-    looked up by declared name in the global agents directory through
+    :func:`resolve_template_path` answers first. A template it does not find, or
+    finds several unpinned user-level files for, is looked up by declared name in
+    the global agents directory through
     :func:`linked_global_template_spec`, so a linked global spec is read once,
     behind the managed-state fence.
     """
@@ -1004,12 +1013,13 @@ def linked_global_template_spec(
 ) -> tuple[Path, dict[str, Any]] | None:
     """The global spec declaring *template*, read through links in the agents directory.
 
-    For a template :func:`kiro_crew.agent.session_agent_spec_path` does not find:
-    that path resolver shares the writer's no-link fence. Each entry is read by the
-    hardened reader under :func:`_managed_template_target_refused`, so a target
-    outside the agents directory and inside managed memory or member private
-    state reads as unusable, and a managed root that cannot be verified refuses
-    every such target. Claimants with differing content raise
+    For a template :func:`kiro_crew.agent.session_agent_spec_path` does not find, or
+    refuses because several files declare it with no pin: that path resolver shares
+    the writer's no-link fence. Each entry is read by the hardened reader under
+    :func:`_managed_template_target_refused`, so a target outside the agents
+    directory and inside managed memory or member private state reads as unusable,
+    and a managed root that cannot be verified refuses every such target.
+    Claimants with differing content raise
     :class:`~kiro_crew.agent_discovery.AmbiguousAgentSpecError`.
     """
     if not is_registered_agent_name(template):

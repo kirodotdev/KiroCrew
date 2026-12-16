@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ShortcutsModal from '../components/ShortcutsModal'
 import type { ChatSection } from '../hooks/useChatNavigation'
 import { SHORTCUTS_ENABLED_KEY, useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts'
+import { peekTurn, subscribeTurnStep } from '../pages/chat/turnStep'
 import { useTurnStepper } from '../pages/chat/useTurnStepper'
 import type { RootState } from '../store'
 import { createTestStore, renderHookWithProviders, renderWithProviders } from './helpers'
@@ -182,6 +183,30 @@ describe('Alt+↑ / Alt+↓ step through the turns of the open chat', () => {
     const { jump } = setup({ offset: 300, active: false })
     expect(press('ArrowDown')).toBe(false)
     expect(jump).not.toHaveBeenCalled()
+  })
+
+  it('peeks where its next step lands and notifies after a step and after a forget that changed something', () => {
+    const heard = vi.fn()
+    const unsubscribe = subscribeTurnStep(heard)
+    try {
+      const { hook } = setup({ offset: 300 })
+      // Row 5 is the first row below the line: Alt+↓ goes to 6, Alt+↑ to 3.
+      expect(peekTurn(1)?.id).toBe('turn-2')
+      expect(peekTurn(-1)?.id).toBe('turn-1')
+      heard.mockClear()
+      press('ArrowDown')
+      expect(heard).toHaveBeenCalledTimes(1)
+      expect(peekTurn(1)?.id).toBe('turn-3')
+      act(() => { document.body.dispatchEvent(new WheelEvent('wheel', { deltaY: 40, bubbles: true })) })
+      expect(heard).toHaveBeenCalledTimes(2)
+      expect(peekTurn(1)?.id).toBe('turn-2')
+      act(() => { document.body.dispatchEvent(new WheelEvent('wheel', { deltaY: 40, bubbles: true })) })
+      expect(heard).toHaveBeenCalledTimes(2)
+      hook.unmount()
+      expect(peekTurn(1)).toBeNull()
+    } finally {
+      unsubscribe()
+    }
   })
 })
 

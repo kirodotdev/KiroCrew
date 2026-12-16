@@ -89,7 +89,7 @@ def test_resolution_exact_prefix_ambiguous_and_near(monkeypatch: pytest.MonkeyPa
 
 
 def test_terminals_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(launch_linux, "_secure_chain", lambda path: True)
+    monkeypatch.setattr(launch_linux, "secure_chain", lambda path: True)
     with pytest.raises(ComputerUseError, match="terminal"):
         launch_linux.resolve_target(
             "xterm",
@@ -324,3 +324,30 @@ def test_the_spawn_hands_the_app_its_launch_environment_and_nothing_inherited(
     # No default that falls back to the gateway's own environment.
     default = inspect.signature(launch_linux.spawn_detached).parameters["env"].default
     assert default is inspect.Parameter.empty
+
+
+@pytest.mark.parametrize(
+    "target, own",
+    [
+        ("/usr/bin/gedit\0gedit", False),
+        ("/usr/bin/vim.gtk3\0gvim", False),
+        ("/usr/bin/flatpak\0flatpak\0run\0org.gnome.Calculator", True),
+        ("/usr/bin/flatpak\0/usr/bin/flatpak\0run\0org.gnome.Calculator", True),
+        ("/usr/libexec/flatpak-launcher\0flatpak\0run\0org.x.App", True),
+        ("/usr/bin/env\0env\0GDK_BACKEND=x11\0flatpak\0run\0org.x.App", True),
+        ("/usr/bin/env\0env\0GDK_BACKEND=x11\0gedit", False),
+        ("/usr/bin/snap\0snap\0run\0firefox", True),
+        ("/usr/bin/snap\0/snap/bin/firefox", True),
+        (
+            "/usr/bin/env\0env\0BAMF_DESKTOP_FILE_HINT=/var/lib/snapd/desktop/applications/"
+            "firefox_firefox.desktop\0/snap/bin/firefox",
+            True,
+        ),
+        ("/usr/bin/env\0/snap/bin/env\0gedit", True),
+        ("/snap/firefox/current/usr/lib/firefox/firefox\0firefox", True),
+        ("/var/lib/snapd/snap/bin/app\0app", True),
+        ("/usr/bin/snapshot\0snapshot", False),
+    ],
+)
+def test_flatpak_and_snap_targets_run_in_a_sandbox_of_their_own(target: str, own: bool) -> None:
+    assert launch_linux.runs_own_sandbox(target) is own

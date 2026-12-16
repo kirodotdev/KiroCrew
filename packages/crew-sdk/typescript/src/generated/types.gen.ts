@@ -1323,6 +1323,68 @@ export type OwnerApproval = {
         truncated: boolean;
     };
     /**
+     * Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted.
+     */
+    background_request?: {
+        /**
+         * Set when the call is a first use of an AWS account and role, which a person must approve.
+         */
+        aws_first_use?: string;
+        /**
+         * The refused command, redacted.
+         */
+        deny_override_command?: string;
+        /**
+         * More detail on the rule, redacted.
+         */
+        deny_override_detail?: string;
+        /**
+         * The rule's family, which names what it protects.
+         */
+        deny_override_family?: string;
+        /**
+         * The rule's reason.
+         */
+        deny_override_reason?: string;
+        /**
+         * Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
+         */
+        deny_override_rule?: string;
+        /**
+         * The id the job gave the request. It can recur; instance names this request.
+         */
+        id: string;
+        instance: string;
+        /**
+         * Which job asked, in plain text, when the job names itself (a cron job's id, agent and name). Redacted, one line, bounded.
+         */
+        requester?: string;
+        /**
+         * The task run a task gate belongs to.
+         */
+        run_task_id?: string;
+        /**
+         * Names the high-risk row the call matched, set when a person must confirm it.
+         */
+        soft_confirm?: string;
+        /**
+         * That row's reason.
+         */
+        soft_confirm_why?: string;
+        /**
+         * Which kind of job raised it. Open set.
+         */
+        source: string;
+        /**
+         * The task in that run.
+         */
+        task_index?: number;
+        /**
+         * When the request was raised, in Unix seconds.
+         */
+        ts: number;
+    } | null;
+    /**
      * The app that owns that session; null for the owner's own, and null on every record from before a gateway restart, whoever owned the session (the owner is not kept on disk).
      */
     client_id?: string | null;
@@ -1383,6 +1445,14 @@ export type OwnerApprovalList = {
 };
 
 export type OwnerApprovalState = 'pending' | 'allowed' | 'denied' | 'expired';
+
+/**
+ * The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/versions).
+ */
+export type OwnerArtifactVersions = {
+    slug: string;
+    versions: Array<number>;
+};
 
 /**
  * This grant's quota and usage.
@@ -3731,6 +3801,58 @@ export type DecideOwnerApprovalResponses = {
 };
 
 export type DecideOwnerApprovalResponse = DecideOwnerApprovalResponses[keyof DecideOwnerApprovalResponses];
+
+export type ListOwnerArtifactVersionsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The artifact's slug, the id GET /api/artifacts lists.
+         */
+        artifact_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/artifacts/{artifact_id}/versions';
+};
+
+export type ListOwnerArtifactVersionsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+};
+
+export type ListOwnerArtifactVersionsError = ListOwnerArtifactVersionsErrors[keyof ListOwnerArtifactVersionsErrors];
+
+export type ListOwnerArtifactVersionsResponses = {
+    /**
+     * The version numbers the artifact keeps
+     */
+    200: OwnerArtifactVersions;
+};
+
+export type ListOwnerArtifactVersionsResponse = ListOwnerArtifactVersionsResponses[keyof ListOwnerArtifactVersionsResponses];
 
 export type ListOwnerBotsData = {
     body?: never;

@@ -841,11 +841,60 @@ class TestMiseNodeInstallsDir:
     def test_default_layout_is_unchanged(self, tmp_path, monkeypatch):
         from kiro_crew.acp import client as client_mod
 
+        monkeypatch.setattr(client_mod.platform_compat, "IS_WINDOWS", False)
         monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
         assert (
             client_mod._mise_node_installs_dir()
             == tmp_path / ".local" / "share" / "mise" / "installs" / "node"
         )
+
+    def test_windows_node_exe_in_the_version_folder_is_resolved(self, tmp_path, monkeypatch):
+        """mise on Windows: data dir ``%LOCALAPPDATA%\\mise``, and ``node.exe`` in the
+        version folder itself. A ``.cmd`` launcher there gets no interpreter."""
+        from kiro_crew.acp import client as client_mod
+
+        monkeypatch.setattr(client_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "L"))
+        version_dir = tmp_path / "L" / "mise" / "installs" / "node" / "20.0.0"
+        script = version_dir / "node_modules" / "adapter" / "cli.js"
+        script.parent.mkdir(parents=True)
+        script.write_text("#!/usr/bin/env node\n")
+        shim = version_dir / "adapter.cmd"
+        shim.write_text("@echo off\n")
+        assert client_mod._resolve_node_for_script(str(script)) is None
+
+        (version_dir / "node.exe").write_bytes(b"MZ")
+        node = str(version_dir.resolve() / "node.exe")
+        assert client_mod._resolve_node_for_script(str(script)) == node
+        assert client_mod._resolve_node_for_script(str(shim)) is None
+
+    def test_windows_older_mise_root_is_read_second(self, tmp_path, monkeypatch):
+        """On Windows ``~\\.local\\share\\mise``, mise's data dir there before
+        ``%LOCALAPPDATA%\\mise``, is the second installs dir; ``MISE_DATA_DIR`` or a
+        POSIX host leaves one."""
+        from kiro_crew.acp import client as client_mod
+        from kiro_crew.acp import launch
+
+        monkeypatch.setattr(client_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "L"))
+        new = tmp_path / "L" / "mise" / "installs" / "node"
+        old = tmp_path / ".local" / "share" / "mise" / "installs" / "node"
+        assert launch._mise_node_installs_dirs() == (new, old)
+        for installs in (new, old):
+            version_dir = installs / "22.0.0"
+            script = version_dir / "node_modules" / "adapter" / "cli.js"
+            script.parent.mkdir(parents=True)
+            script.write_text("#!/usr/bin/env node\n")
+            (version_dir / "node.exe").write_bytes(b"MZ")
+            node = str(version_dir.resolve() / "node.exe")
+            assert client_mod._resolve_node_for_script(str(script)) == node
+
+        monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path / "moved"))
+        assert launch._mise_node_installs_dirs() == (tmp_path / "moved" / "installs" / "node",)
+        monkeypatch.delenv("MISE_DATA_DIR")
+        monkeypatch.setattr(client_mod.platform_compat, "IS_WINDOWS", False)
+        assert launch._mise_node_installs_dirs() == (old,)
 
     def test_mise_data_dir_env_is_honoured(self, tmp_path, monkeypatch):
         from kiro_crew.acp import client as client_mod

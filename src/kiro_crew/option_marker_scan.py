@@ -234,37 +234,103 @@ def closed_fence_spans(text: str, walk: Callable[[], Any]) -> list[tuple[int, in
     """The ``[start, end)`` of every closed code fence's inner lines in *text*, in order.
 
     *walk* makes the fence walker (``constants._FenceWalk``). Only a fence it pairs for certain
-    counts: an unterminated one is left out, and the walk stops at an ambiguous candidate (a
-    list, quote or 4-space container), a line that may open an HTML block (in such a container
-    too), a backtick opener whose info string holds a backtick (CommonMark 4.5), an opener or
-    closer indented by a tab, a closer trailed by other whitespace than spaces and tabs, and a
-    non-blank line less indented than its opener. Only ``\\n`` and ``\\r`` end a line.
+    counts: an unterminated one is left out, and the walk stops where :class:`FencePairing`
+    stops. Only ``\\n`` and ``\\r`` end a line.
     """
     spans: list[tuple[int, int]] = []
     if "```" not in text and "~~~" not in text:
         return spans
-    fence, pos, inner, indent = walk(), 0, 0, 0
+    pairing, pos, inner = FencePairing(walk), 0, 0
     for line in text.replace("\r", "\n").split("\n"):
-        was_open = fence.open_run is not None
-        fence.feed(line)
-        if fence.ambiguous or not was_open and re.match(r"[ \t>+*\-\d.)]{0,40}<[A-Za-z/!?]", line):
+        was_inside = pairing.inside
+        closed = pairing.feed(line)
+        if pairing.stopped:
             break
-        lead = line[: len(line) - len(line.lstrip(" \t"))]
-        if "\t" in lead and was_open != (fence.open_run is not None):
-            break
-        if not was_open and fence.open_run is not None:
-            run = fence.open_run
-            if run[0] == "`" and "`" in line[len(lead) + len(run) :]:
-                break
-            inner, indent = pos + len(line) + 1, len(lead)
-        elif was_open and lead != line and "\t" not in lead and len(lead) < indent:
-            break
-        elif was_open and fence.open_run is None and line.strip(" \t").strip(run[0]):
-            break
-        elif was_open and fence.open_run is None:
+        if not was_inside and pairing.inside:
+            inner = pos + len(line) + 1
+        elif closed:
             spans.append((inner, pos))
         pos += len(line) + 1
     return spans
+
+
+class FencePairing:
+    """The fence pairing :func:`closed_fence_spans` reads, one line at a time.
+
+    It stops for good at an ambiguous candidate (a list, quote or 4-space container), a line
+    that may open an HTML block (in such a container too), a backtick opener whose info
+    string holds a backtick (CommonMark 4.5), an opener or closer indented by a tab, a closer
+    trailed by other whitespace than spaces and tabs, and a non-blank line less indented than
+    its opener: after that it pairs no fence. A stream keeps one per message and cuts its
+    text with :meth:`pieces`, so it reads each line once, as it ends.
+    """
+
+    __slots__ = ("_fence", "_run", "_indent", "_line", "stopped")
+
+    def __init__(self, walk: Callable[[], Any]) -> None:
+        self._fence = walk()
+        self._run = ""
+        self._indent = 0
+        self._line: list[str] = []  # the line :meth:`pieces` has read so far, in parts
+        self.stopped = False
+
+    @property
+    def inside(self) -> bool:
+        """Whether the next line starts inside a fence the pairing may still close."""
+        return not self.stopped and self._fence.open_run is not None
+
+    def feed(self, line: str) -> bool:
+        """Read one line, without its break; whether it closes a fence the pairing counts."""
+        if self.stopped:
+            return False
+        fence = self._fence
+        was_open = fence.open_run is not None
+        fence.feed(line)
+        if fence.ambiguous or not was_open and re.match(r"[ \t>+*\-\d.)]{0,40}<[A-Za-z/!?]", line):
+            self.stopped = True
+            return False
+        lead = line[: len(line) - len(line.lstrip(" \t"))]
+        if "\t" in lead and was_open != (fence.open_run is not None):
+            self.stopped = True
+        elif not was_open and fence.open_run is not None:
+            run = fence.open_run
+            if run[0] == "`" and "`" in line[len(lead) + len(run) :]:
+                self.stopped = True
+            self._run, self._indent = run, len(lead)
+        elif was_open and lead != line and "\t" not in lead and len(lead) < self._indent:
+            self.stopped = True
+        elif was_open and fence.open_run is None and line.strip(" \t").strip(self._run[0]):
+            self.stopped = True
+        elif was_open and fence.open_run is None:
+            return True
+        return False
+
+    def pieces(self, text: str) -> Iterator[tuple[str, bool]]:
+        """*text*, the next part of the message, cut after each \\n and \\r, each piece with
+        whether its line starts inside a fence the pairing may still close.
+
+        Each line is read once it ends, after its last piece is handled, so while a piece is
+        handled :attr:`inside` and :attr:`stopped` describe the lines before it.
+        """
+        flat = text.replace("\r", "\n")
+        at, end = 0, flat.find("\n")
+        while end >= 0:
+            yield text[at : end + 1], self.inside
+            self._line.append(text[at:end])
+            self.feed("".join(self._line))
+            self._line.clear()
+            at, end = end + 1, flat.find("\n", end + 1)
+        if at < len(text):
+            yield text[at:], self.inside
+            self._line.append(text[at:])
+
+    def end(self) -> bool:
+        """Read the line still open where the message ends, as :func:`closed_fence_spans`
+        reads a last line; whether the fence that line was in is closed for certain."""
+        was_inside, was_stopped = self.inside, self.stopped
+        closed = self.feed("".join(self._line))
+        self._line.clear()
+        return closed if was_inside else not was_stopped
 
 
 def unfenced(

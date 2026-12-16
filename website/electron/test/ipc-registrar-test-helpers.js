@@ -441,6 +441,14 @@ function harness({
       return gatewayUrl === backendUrl ? internalSecret : "";
     },
     clipboardImageTimeoutMs: 20,
+    // The desktop pets' screen-capture setting; its calls land in windowCalls.
+    petContentProtection: {
+      get: recordWindow("petContentProtection.get", true),
+      set: (...args) => {
+        windowCalls.push(["petContentProtection.set", ...args]);
+        return args[0] !== false;
+      },
+    },
   });
 
   return {
@@ -547,6 +555,8 @@ const SHELL_HANDLES = [
   "minimize-to-tray:get",
   "minimize-to-tray:set",
   "pane:clear-http-cache",
+  "pet-content-protection:get",
+  "pet-content-protection:set",
   "relay-crew:close-all",
   "relay-crew:open",
   "relay-crew:open-pane",

@@ -15,8 +15,6 @@ import { useAppSelector, useAppStore } from '../../store'
 import {
   clearSwitchSlotGone,
   createSlot,
-  deleteSlot,
-  fetchHistory,
   resumeFromHistory,
   setActiveSlot,
   dropActiveSlot,
@@ -57,8 +55,8 @@ const APP_LAUNCH_LIST_WAIT_MS = 5_000
 export { PENDING_OPEN_LEASE_MS }
 
 /**
- * Owns ChatPage's session-entry state machine: history seeding, the tab working
- * set, URL/deep-link activation, active-slot recovery, and history resume.
+ * Owns ChatPage's session-entry state machine: the tab working set,
+ * URL/deep-link activation, active-slot recovery, and history resume.
  *
  * Keep the effect order in this hook aligned with the former inline ChatPage
  * block. Several URL paths intentionally hand ownership to the next effect by
@@ -69,15 +67,11 @@ export function useChatPageSessionController({
   activeSlotRef,
   connected,
   dispatch,
-  drafts,
   embedMode,
   embedded,
-  fileDrafts,
   filteredSlots,
   filteredSlotsRef,
-  history,
   createdChatOpensTab,
-  inputNonBlank,
   isMobile,
   locationKey,
   locationPathname,
@@ -87,38 +81,13 @@ export function useChatPageSessionController({
   navigationType,
   newSessionRef,
   noUrlSync,
-  pasteDrafts,
   popout,
-  prevSlot,
-  saveDrafts,
   searchParams,
   slots,
   splitMode,
   tokenConsumingRef,
   tokenReleaseTick,
 }: UseChatPageSessionControllerArgs) {
-  // Older-sessions history is fetched lazily, not on mount: the
-  // sidebar's "Older sessions" section self-fetches when expanded (see
-  // chat-sidebar/HistoryPane.tsx's footer toggle -- the section starts collapsed and its open
-  // state is not persisted, so it can never be open at mount), which leaves
-  // the welcome-screen "Continue a previous chat?" suggestions as the only
-  // consumer that can need the payload before that. They need it only once
-  // the user has typed something, so seed on the FIRST keystroke (raw input,
-  // not the 300ms-debounced historyQuery -- keying off the debounce would
-  // stack a round-trip after it, and on the high-RTT tunnels this targets
-  // the suggestions could land after the user already hit Enter; this way
-  // the fetch rides inside the debounce window at the same request cost).
-  // An unconditional mount fetch cost one round-trip on every warm reload
-  // for a list that is usually never shown. Once-only: the ref latches even
-  // when the list is already populated (the sidebar fetched first), so
-  // typing never re-fetches.
-  const historySeededRef = useRef(false)
-  useEffect(() => {
-    if (historySeededRef.current || !inputNonBlank) return
-    historySeededRef.current = true
-    if (history.length === 0) dispatch(fetchHistory(false))
-  }, [inputNonBlank, history.length, dispatch])
-
   // Persist active slot to localStorage for refresh recovery (per-mode)
   const slotStorageKey = `mc-active-slot-${mode || 'chat'}`
   const slotStorageKeyRef = useRef(slotStorageKey); slotStorageKeyRef.current = slotStorageKey
@@ -1089,8 +1058,7 @@ export function useChatPageSessionController({
         // A refused, renamed or off-surface resume never reaches `?sid=`
         // (the reducer leaves activeSlot alone off-surface); release URL sync.
         // Nor does one the reducer declined to open because the user moved
-        // while it ran, so the live active slot decides, as it does in
-        // handleResumeSession.
+        // while it ran, so the live active slot decides.
         const resumed = resumeFromHistory.fulfilled.match(result) && result.payload.ok
           && result.payload.key === target.key && isChatPageSurface(result.payload.surface)
           && store.getState().chat.activeSlot === target.key
@@ -1526,41 +1494,10 @@ export function useChatPageSessionController({
   // "at bottom" on switch used to yank a restored mid-history reader the moment
   // a tip band or a running-state tick fired.
 
-  const handleResumeSession = useCallback(async (key: string, title: string) => {
-    try {
-      const resuming = dispatch(resumeFromHistory({ key, title }))
-      const result = await resuming.unwrap()
-      // The cleanup below is the SECOND half of a swap: it retires the tab the
-      // resumed session is replacing. A resume that answered with a surface
-      // this page cannot display never performs the first half — the reducer
-      // short-circuits, so `activeSlot` still names the tab the user is in and
-      // the history row is still in the list. Running the cleanup anyway
-      // deleted that tab and discarded the text just typed into it, while the
-      // session the user asked for never opened. `ok` alone cannot tell the two
-      // apart: the wire request succeeds either way, which is why the thunk
-      // returns `surface` at all.
-      if (!result.ok || !isChatPageSurface(result.surface)) return
-      // Nor when the resume did not take the view: the user opened another
-      // session (or clicked a newer row) while it was pending, so the tab it
-      // would retire is not being replaced.
-      if (store.getState().chat.activeSlot !== result.key) return
-      // Nor when it took the view from another session than the tab captured
-      // here: a repeated click from a session the user opened since, or a
-      // create that opened first, is what the resume replaced.
-      const opened = store.getState().chat.lastResumeActivation
-      if (opened?.requestId !== resuming.requestId || opened.replaced !== activeSlot) return
-      if (activeSlot && activeSlot !== key) {
-        delete drafts.current[activeSlot]; delete fileDrafts.current[activeSlot]; delete pasteDrafts.current[activeSlot]; prevSlot.current = null; saveDrafts()
-        dispatch(deleteSlot(activeSlot)).unwrap().catch(() => {})
-      }
-    } catch { /* resume failed — keep current slot */ }
-  }, [activeSlot, dispatch, drafts, fileDrafts, pasteDrafts, prevSlot, saveDrafts, store])
-
   return {
     closeSessionTab,
     drawerPopRef,
     ensureSlotTab,
-    handleResumeSession,
     appSlotLaunch,
     setAppSlotLaunch,
     highlightTs,

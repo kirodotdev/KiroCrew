@@ -122,7 +122,8 @@ Onto that base:
    pass then decides afresh (`mcp_cleanup.adopt_copied_launch`). An unstamped entry
    (one the user wrote into the spec) keeps its own launch: a `url` never displaces
    its `command`. Neither does a name whose launch the `~/.kiro/crew/mcp.json` store
-   declares: step 4 decides it.
+   declares, nor any name in a pass that could not read the store, which may declare
+   it: step 4 decides it.
    A stdio entry's `command`, `args` and `env` are reconciled as one unit: the
    three are written for one program. A source naming the program the entry
    already runs (the discovery module's `_commands_diverged`, which reads the
@@ -157,7 +158,8 @@ Onto that base:
    and logs a warning, instead of dropping the server. Two kinds of entry are not
    switched: one carrying a provenance record (an agent-only declaration), and one
    whose command the `~/.kiro/crew/mcp.json` store declares, which step 4 writes as
-   before. The unit is projected, not merged: a key the source dropped is removed.
+   before. In a pass that could not read the store, no entry's launch is reconciled
+   at all (url or command unit): the store may declare it, so it waits for a read. The unit is projected, not merged: a key the source dropped is removed.
    A name the edition supplies through `extra_mcp_servers()` keeps its whole
    command unit (`command`, `args` and `env`), because that invocation is the
    edition's (`_refresh_dynamic_fields()` refreshes its `command` and `args`, and
@@ -171,7 +173,10 @@ Onto that base:
    retired, so it is left alone. Empty in this build.
 4. **`~/.kiro/crew/mcp.json`** via `update()` on an existing entry, so
    Kiro Crew's `command`/`args`/`env` win while user-set fields such as
-   `autoApprove` survive. A name no earlier step claimed in this pass (a server
+   `autoApprove` survive. An entry stamped `x-kirocrew-copied` takes a declaring store
+   entry's whole launch first (`mcp_cleanup.adopt_copied_launch`, as in step 2),
+   so a scope global's `url`, `type` or `headers` never stay beside the store's
+   `command`, nor its `command` beside the store's `url`. A name no earlier step claimed in this pass (a server
    only the store declares) is reconciled first by the step 2 rule: `timeout`,
    `disabled` and (from a declaring entry) `disabledTools` follow the store, and
    one the store has since dropped is removed, so a tool switched back on in the
@@ -1783,6 +1788,9 @@ own spec. One record keyed by template name.
 - **No launch line from the agent.** An entry is the gateway-resolved server entry
   (`command`/`args`/`env` or `url`/`headers`, `type`, `timeout`) plus who approved it,
   when, and the card id. The caller builds the entry; the record only stores it.
+  For a managed server (such as the Settings sets) the merge launches the current
+  invocation instead of the stored one (`with_managed_launch`): the stored line names
+  the installed version's runtime, which an upgrade removes.
 - **No trust.** `autoApprove`, `allowedTools` and every key outside `ENTRY_KEYS` are
   refused on write and skipped on read. A merge adds the server and its `@server`
   mount in `tools`, never a grant, so its tools prompt until the user grants them
@@ -2626,7 +2634,7 @@ generation. Either condition closes that connection. At cold start the stub
 takes its normal per-session `fallback_exec`, so a package upgrade cannot leave
 current MCP servers consuming stale caller-identity or directive frames. On a
 mid-session reconnect no exec remains (`initialize` is long consumed), so the
-stub refuses that generation terminally -- the same exit as the `poolable_ack`
+stub refuses that generation terminally -- the same ending as the `poolable_ack`
 and `tenant_nonce` refusals -- rather than retrying a daemon that is up and will
 keep answering the same way for the whole reconnect budget. This is a protocol
 compatibility check, not an authorization proof. Third-party targets send no
@@ -6878,7 +6886,10 @@ drop would turn into a card no agent can move out again. The person's drag is
 never gated.
 The route's rejections carry a `code`: `not_status_lane` and `state_lane` read as
 "Not moved" (calling again changes nothing), while `session_gone` comes back as an
-error telling the caller to re-resolve the session. The member chat-route gate admits
+error telling the caller to re-resolve the session. A drop the route takes onto a
+column whose whole filter still keeps the card out (match all with a label the card
+lacks, or match none over the status it gives) reads as taken but not shown there,
+naming the column's filter and those tags. The member chat-route gate admits
 `POST` on the path; the tool is withheld from unattended conductors and blocked
 for channel agents at the prompt and at dispatch.
 

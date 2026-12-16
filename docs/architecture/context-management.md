@@ -67,7 +67,7 @@ begin on its own line; the assembly newline-terminates the caller's
 | 2 | `[CRITICAL RULES]` | `_critical_rules_for` (runtime-conditional) | unless the agent sets `includeCrewContext: false`, or the session head holds this exact text |
 | 3 | `[CURRENT DATE]` | `session_start.current_date_block`: `get_local_tz` + `KiroCrewConfig.timezone`, the zone's abbreviation followed by its IANA name (`18:26 PST (America/Los_Angeles)`) unless the abbreviation is the name (`UTC`) | always |
 | 4 | `[CURRENT AGENT]` / `[RUNTIME]` | `_runtime_display_name`, trusted `runtime_source` from the dispatcher | when a session key exists |
-| 4a | `[TOOL NAMES]` | `context_assembly/tool_names.py` → `tool_names_block` | Selected by `provider_type`, one block per harness naming that harness's own loader: kiro-cli `tool_search` by `<server>::<tool>` id, Claude Code `ToolSearch` with `select:mcp__<server>__<tool>`, MiMo Code `mcp_tool_search`, a one-line no-loading note on every harness that lists its tools directly, and for KAS the text below; an unknown or absent label gets none. Prompts and skills point at this block instead of naming a loader. Also in a minimal start and re-sent after compaction; left out of a full session start when the session head holds this exact text. On KAS, direct calls use active definitions, with qualified-name examples and recovery for legacy loaders that return only bare names. Loader inputs copy exact catalogue IDs; executor calls preserve the returned ID and never use the direct-call fallback |
+| 4a | `[TOOL NAMES]` | `context_assembly/tool_names.py` → `tool_names_block` | Selected by `provider_type`, one block per harness naming that harness's own loader: kiro-cli `tool_search` by `<server>::<tool>` id, Claude Code `ToolSearch` with `select:mcp__<server>__<tool>`, MiMo Code `mcp_tool_search`, a one-line no-loading note on every harness that lists its tools directly, and for KAS the text below; an unknown or absent label gets none. Prompts and skills point at this block instead of naming a loader. Also in a minimal start and re-sent after compaction; left out of a full session start when the session head holds this exact text. On KAS, direct calls use active definitions, with qualified-name examples and recovery for legacy loaders that return only bare names. The KAS block also follows the session's agent: `memory_recall` is a direct-call example only for an agent whose `JOB_TOOLS` row keeps it direct, and every other agent is told to call it directly only when its active tool definitions list it, to load it first when the current catalogue lists it, and that it is not available when neither does. Loader inputs copy exact catalogue IDs; executor calls preserve the returned ID and never use the direct-call fallback |
 | 4b | `[ACTIVE MODEL]` | `context_assembly/sections.py` → `active_model_block`, from the live provider's `served_model` (the accessor the dashboard's model label reads); the harness gate in `agent_sdk/served_model_identity.py` | goose sessions only (`crew_states_served_model`: goose's own system prompt names no model, kiro-cli's does), when the session reports a model; also in a minimal start and a slim resume, and restated every follow-up (§2). Without it a model asked which model it is answers from training priors |
 | 5 | `[CREW MEMBER OPERATING MODE]` | constant prose | member DM slot, and `_member_dispatch_held`: the live session's `member_dispatch_mounted` (whether its composer actually appended the session-control entry), falling back to `_member_backend_can_dispatch` only when no provider evidence reached the build |
 | 6 | `[MEMBER IDENTITY]` … | `_build_member_section` (see §5) | V1 member sessions |
@@ -429,7 +429,7 @@ after the client is ready.
 
 | What happens | Why the next prompt carries the block again |
 |---|---|
-| the turn that carried it did not complete (cancelled, failed, no answer) | no acknowledgment; the delivery voids the attempt, except that a `cancelled` turn on KAS or Claude Code (`keeps_history_on_cancel`) keeps the earlier acknowledgments |
+| the turn that carried it did not complete (cancelled, failed, no answer) | no acknowledgment; the delivery voids the attempt, except that a `cancelled` turn on KAS or Claude Code (`keeps_history_on_cancel`) keeps the earlier acknowledgments and, once the model had answered, acknowledges its own, and a turn that failed before any model output keeps the earlier ones on KAS and kiro-cli (`keeps_history_on_unanswered_failure`); every other harness voids them on any failed turn |
 | a start, a reload, a new provider | the provider's `start` invalidates; a new provider has a new delivery |
 | a new engine session, a fresh conversation on a warm process, a replaced client or process | the acknowledgment names another `context_incarnation` |
 | `/clear`, `/compact`, a compaction Kiro Crew starts, a cancel (not on KAS or Claude Code) | invalidated before the send (`prepare_command`, `invalidate`) |
@@ -705,7 +705,13 @@ re-adds, once:
 
 If that turn does not land (cancelled, stalled, refused, errored, no completion),
 `rearm_reinjection` puts the flag back, so the context is never lost to a failed
-turn. A turn the backend cut at its token or step cap (`max_tokens`,
+turn. A dashboard turn cancelled after the model answered, on a harness that keeps
+a cancelled turn (`keeps_history_on_cancel`: KAS, Claude Code), is landed for this
+verdict (`prompt_assembly._copy_landed`): its copy is in the conversation. That
+cancel is what a Bot's responsive steer sends once its grace runs out
+(`responsive_chat.STEER_GRACE_SECONDS`); before, it re-armed the flag, and the
+steer's own turn re-sent the whole post-compaction set into a conversation that
+held it (133,473 characters on 2026-12-14 18:58:51). A turn the backend cut at its token or step cap (`max_tokens`,
 `max_turn_requests`) did land: the backend keeps it, so the channel, cron and
 heartbeat loops pass `reinjection_landed` (or `driver_reinjection_landed`) to the
 re-arm, and no second copy goes out. The dashboard re-arms on the same verdict

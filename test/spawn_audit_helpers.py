@@ -162,6 +162,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # process-group supervisor and spawns through create_subprocess_limited
         # in a new session. Nothing agent-influenced reaches the argv here.
         "kiro_prerequisite_process.py::spawn_supervised_oneshot",
+        # The spawn primitive for a tree its starter owns (``supervised_tree``): it only
+        # puts the immutable process-group supervisor, in control mode, in front of the
+        # caller's argv, with the caller's whole environment and no shell. Its name is
+        # in the audit's bare-name list, so every caller is a spawn site of its own,
+        # routed or allowlisted there.
+        "supervised_tree.py::spawn_supervised",
         # The Windows off-loop one-shot for provider CLI reads. Its only caller,
         # dashboard/source_providers/runner.py::_run_provider, has already
         # OS-isolated and env-scrubbed the argv (through its own routed sandbox
@@ -466,8 +472,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         #   * ``supervisor.py::_spawn`` starts three children of the gateway: Kiro's
         #     Chromium (the downloaded binary under the sealed prefix, flags from
         #     ``_CHROMIUM_ARGS``, the profile path under the data home), the Harness
-        #     daemon (``<prefix>/bin/python -m browser_harness.daemon``) and the
-        #     helper worker (``<prefix>/bin/python -I helper_worker.py``), each in
+        #     daemon (``<prefix>/bin/python -I daemon_launch.py`` on Linux,
+        #     ``-I -m browser_harness.daemon`` elsewhere) and the helper worker
+        #     (``<prefix>/bin/python -I helper_worker.py``), each in
         #     the fenced environment ``env.daemon_env`` builds. The agent's browser
         #     ops reach these children only through ``HarnessSupervisor.call``'s
         #     helper allowlist, never through argv; the children must reach the

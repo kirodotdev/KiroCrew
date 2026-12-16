@@ -794,8 +794,8 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       // tell, hence the `reason` split. Both are recorded rather than left
       // for each caller to re-derive: this is the one place that already
       // knows the resume did not leave the user in a usable session, so
-      // every entry point -- sidebar row, ChatPage's "Continue a previous
-      // chat" list, the notification panel, and the two palette providers
+      // every entry point -- sidebar row, the notification panel, and the
+      // two palette providers
       // that have no component to render into -- reads the same answer
       // (#5925).
       if (!action.payload.ok || !isChatPageSurface(action.payload.surface)) {

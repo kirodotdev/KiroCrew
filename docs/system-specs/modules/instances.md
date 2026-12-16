@@ -2316,8 +2316,9 @@ refuses when it is absent, because an entry that merely shares the port is a
 fail-open wearing a hit's clothing. What the credential buys is a dashboard token,
 and that token is a bearer, so the question is which listeners the name a client
 dials can reach. The answer is made safe at the SOURCE rather than by rewriting
-the destination: a gateway bound to a loopback literal, or to `0.0.0.0` (which
-already serves `127.0.0.1`), also binds the other loopback family on the same port and the same `web.AppRunner`
+the destination: a gateway bound to a loopback literal, to `0.0.0.0` (which
+already serves `127.0.0.1`), or to `::` (bound `IPV6_V6ONLY`, so it already serves
+`::1` but not `127.0.0.1`), also binds the other loopback family on the same port and the same `web.AppRunner`
 (`_start_secondary_loopback_site`), publishing one address-keyed entry per bound
 address. A client about to dial an ambiguous name therefore requires an entry for
 EVERY family that name resolves to, and refuses when one is missing

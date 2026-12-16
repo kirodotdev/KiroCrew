@@ -320,7 +320,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, result: 'dict', key: 'str', vector_store: \"'VectorMemoryStore | None | _InheritGlobal'\" = <_InheritGlobal>, *, facets: \"'MemoryFacets | None'\" = None, snapshot: 'dict | None' = None, visible_keys: 'frozenset[str] | None' = None, messages: 'list[dict] | None' = None, commit_state: '_RunCommitState | None' = None, changes_out: 'dict[str, int] | None' = None) -> 'None'",
     ),
-    "check_idle_sessions": ("function", False, False, "(self) -> 'None'"),
+    "check_idle_sessions": (
+        "function",
+        False,
+        False,
+        "(self, *, persistence_disabled: 'bool | None' = None) -> 'None'",
+    ),
     "consolidate_now": ("function", True, False, "(self, key: 'str') -> 'bool'"),
     "consolidate_session": ("function", False, False, "(self, key: 'str') -> 'None'"),
     "maybe_consolidate": ("function", False, False, "(self, key: 'str') -> 'None'"),

@@ -1075,3 +1075,38 @@ async def test_a_rewind_drops_the_held_reports_with_the_queue_it_discards(tmp_pa
     assert settled.call_args.args[2] == [REPORT, second]
     if slot.task:
         slot.task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_rewind_settles_a_report_still_queued_for_the_timeline_it_cuts(
+    tmp_path, monkeypatch
+):
+    """With no Stop held, a report waits in the queue the rewind discards: its delivery
+    is settled with it, so a restart does not announce the run again."""
+    from aiohttp.test_utils import TestClient, TestServer
+    from chat_test_helpers import _make_app, _make_state
+
+    from kiro_crew.subagent_parts.run_output import SubagentDelivery
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_rewind._run_chat", AsyncMock(return_value=None))
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("src")
+    slot._titled = True
+    slot.append("user", "first question", "msg msg-u", ts="2026-05-21T16:00:00Z")
+    slot.append("assistant", "first answer", "msg msg-a", ts="2026-05-21T16:00:01Z")
+    slot.drain()
+    state.sessions._session_map.get = MagicMock(return_value="")
+    _queue_report(slot)
+    slot.note_pending_subagent_delivery(REPORT, [SubagentDelivery("a1", 1.0, 0.1)])
+
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post(
+            "/api/chat/slots/src/rewind",
+            json={"at_message_index": 0, "content": "edited first question"},
+        )
+        assert resp.status == 200, await resp.text()
+
+    assert slot._queue == []
+    assert slot._subagent_delivery_pending == {}
+    if slot.task:
+        slot.task.cancel()

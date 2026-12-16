@@ -404,9 +404,16 @@ Kiro-family apps share a single directory a user can secure. `config_dir()`
 is the single accessor and resolves to:
 
 1. `$KIROCREW_HOME` when set (expanded and resolved; refuses any filesystem or
-   drive root and system directories such as `/usr`, `/System`, `/etc` and the
-   macOS-resolved `/private/etc`), else
+   drive root, system directories such as `/usr`, `/System`, `/etc` and the
+   macOS-resolved `/private/etc` with everything under them, and on Windows a
+   system folder itself), else
 2. `~/.kiro/crew` (the default).
+
+The Windows system folders refused are `%SystemRoot%`, `%SystemRoot%\System32`,
+`%ProgramData%`, `%ProgramFiles%` and `%ProgramFiles(x86)%`; a folder inside one
+stays valid. `KIRO_HOME` and `KIROCREW_OS_HOME` refuse the same values, and the
+desktop app's resolver applies the same Windows rule to `KIROCREW_HOME`, without
+following links.
 
 The override is resolved and validated once per distinct raw value
 (`_override_home_pin`, keyed on the env string): a changed value is resolved
@@ -2045,8 +2052,11 @@ has two shapes: `{key: value}` for a dataclass-backed section, and
 `{record_name: {key: value}}` for the maps of named records (`agents`,
 `workspaces`, `memory_stores`), whose records are parsed field-by-field and
 re-emitted with `asdict` and so lose unmodelled keys the same way a section
-does. `hooks` needs neither: it is emitted raw and round-trips whole. A record
-deleted in memory stays deleted — restore fills into existing records only.
+does. A record map nested inside a section, `slack.channels.<id>` (rebuilt from
+`slack_channels` with `asdict`), takes the record shape under its dotted path:
+`{"slack.channels": {<id>: {key: value}}}` (`_NESTED_RECORD_MAPS`). `hooks`
+needs neither: it is emitted raw and round-trips whole. A record deleted in
+memory stays deleted — restore fills into existing records only.
 
 A top-level key the core does not model is captured into `_extra_sections` and
 round-tripped, and by default also reported as `Config: unrecognized top-level
@@ -2312,7 +2322,14 @@ it lists before the builders run, so those reach their builders in range, and
 clears. So do `_coerced_section`'s notice that a whole section is not a JSON object, the
 loader's checks of `publish.allowed_destinations`, `workspaces`, the `memory_stores`
 names and `default_memory_store`, and its notice that a degraded load skips the
-write-back.
+write-back. Readers the build calls from outside the section owners use the same set,
+each on its own logger: `resolve_selected_backend` (an `agent.acp_backend` that is not
+selectable), `coerce_spec_pins`, `coerce_branch_prefix` (`agent.member_branch_prefix`),
+`coerce_project_profiles` and the `session_environments` `load_*` readers.
+`resolve_selected_backend`, `coerce_spec_pins` and the `session_environments` readers
+also run outside a load (a run-time backend pick, an `AgentConfig` built directly, a
+dashboard config write), and the set covers those calls too: a line already logged
+since the last disk read is not logged again, and a line with different text is.
 A channel's `soft_threshold_pct`/`hard_threshold_pct` report through `read` as well,
 the soft read bounded by the hard value (`_threshold_pair`); the `agent` start widths
 (`session_start_concurrency` and its two siblings) through `read`'s bounds; and
@@ -3088,8 +3105,10 @@ typed an explicit command and sees the result on stdout. Pinned by
 ### `config_dir() -> Path`
 Returns `~/.kiro/crew/` (nested under kiro-cli's `~/.kiro/` base). Overridden by
 `KIROCREW_HOME` env var (refuses system directories like `/`, `/usr`, `/System`,
-`/etc`). It creates the selected home and, on the default path, refreshes the
-recovery breadcrumb; it never reads or migrates a leftover `~/.kirocrew` tree.
+`/etc`, and on Windows a system folder itself such as `C:\Windows` or
+`C:\ProgramData`). It creates the selected home and, on the default path,
+refreshes the recovery breadcrumb; it never reads or migrates a leftover
+`~/.kirocrew` tree.
 Inside `run_with_data_home(home, ...)` it returns *home* on that thread (see above).
 
 ### `config_path() -> Path`
@@ -4514,12 +4533,21 @@ lifted.
 - **`allowed_apps` / `extra_denied_apps`** — the operator's own narrowing. These
   are the ONLY keys `PolicyConfig.from_state` reads; `enabled` is read by
   `computer_use.enable_state`.
+- **`virtual_desktop`**: turns on the private desktop of a Linux gateway with no
+  desktop session ([computer-use](computer-use.md)). Off by default and read with the
+  same strict `is True` test (`enable_state.virtual_desktop`). Only the dashboard's
+  Start and Stop setup actions write it; the config PUT refuses it
+  (`virtual_desktop_read_only`). The apps Computer Use opens there run outside the
+  agent's sandbox, so it is a security key of the keystone
+  (`loosening_provenance._SECURITY_KEYS`): the Settings review of a hand edit lists it
+  first, and Apply refuses that edit.
 
 **There is no `allow_pointer_move` key, and writing one has no effect.** There is no
 second consent switch for `click_method: "global"` (the one path that warps the real
 mouse pointer) and no `capabilities.computer_use_pointer` governance row: there are no `computer_use.*` governance scopes at all, and
-the state file's only other keys read are `allowed_apps`, `extra_denied_apps` and
-`keep_screen_awake` (the screen hold, which grants nothing), so a hand-written
+the state file's only other keys read are `allowed_apps`, `extra_denied_apps`,
+`keep_screen_awake` (the screen hold, which grants nothing) and `virtual_desktop`
+(the private desktop, above), so a hand-written
 `{"enabled": true, "allow_pointer_move": false}` silently grants the pointer path —
 the operator would believe they had withheld consent. What actually contains that
 path is that the model must NAME the method (`auto` never resolves onto it) and every

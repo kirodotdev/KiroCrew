@@ -414,6 +414,13 @@ contextBridge.exposeInMainWorld("minimizeToTrayAPI", {
   set: (on) => ipcRenderer.invoke("minimize-to-tray:set", on === true),
 });
 
+// Whether the desktop pets are hidden from screen capture, as a boolean.
+// Answered only to the main window's own dashboard, like closeActionAPI.
+contextBridge.exposeInMainWorld("petContentProtectionAPI", {
+  get: () => ipcRenderer.invoke("pet-content-protection:get"),
+  set: (on) => ipcRenderer.invoke("pet-content-protection:set", on !== false),
+});
+
 // File-open bridge for the chat path chip's "Open in editor" affordance. Hands
 // a filesystem PATH — never a URL scheme — to the main process, which validates
 // it and calls shell.openPath so the file opens in the OS default handler on the

@@ -320,8 +320,9 @@ async def _alert_cron_failure(
     Contract, so the two failure surfaces cannot drift:
 
     * ``record_failure()`` is NOT called here. Every call site already
-      counted the run (or deliberately did not, for a policy denial), and
-      the counter has one owner per run — see :func:`_apply_gate_verdict`.
+      counted the run (or deliberately did not, as for a policy denial or a
+      run that never started), and the counter has one owner per
+      run — see :func:`_apply_gate_verdict`.
       Callers therefore alert AFTER counting, so ``consecutive_failures``
       reads true if a future body wants it.
     * Dedup reuses the SAME ``last_failure_hash`` / ``last_failure_at``
@@ -381,8 +382,10 @@ async def _alert_cron_failure(
         # as a dup of a same-worded crash (and vice versa); so do exit codes.
         reason = text if exit_code is None else f"{exit_code}:{text}"
         fh = _result_hash(f"{kind}:{reason}")
-        # Every call site counted the run already, so the streak is the counter.
-        streak = job.consecutive_failures
+        # The streak is the counter, floored at 1 as _failure_alert_due floors it:
+        # a run its call site did not count (a policy denial, a run that never
+        # started) is still one failure, never "failure 0 of N".
+        streak = max(job.consecutive_failures, 1)
         if not _failure_alert_due(job, streak, denied=denied or awaiting_sign_in):
             limit = job.alert_after_limit()
             logger.info(

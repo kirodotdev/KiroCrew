@@ -19,6 +19,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew import platform_compat
 from kiro_crew.cron import CronJob, CronSchedule, CronService, _RunClaim
 from kiro_crew.dashboard.handlers.cron import api_cron_run
 from kiro_crew.testing.wait import async_wait_until
@@ -205,7 +206,7 @@ class TestApiCronRunStaleFinishedTask:
         svc._claims[job.id] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - 60,
-            started_monotonic=time.monotonic() - 60,
+            started_monotonic=platform_compat.awake_now() - 60,
             task=stale,
         )
         assert svc.is_running(job.id)

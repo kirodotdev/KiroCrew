@@ -1852,6 +1852,13 @@ never spawns `kiro-cli` in tests. Two production adapters:
   `caller_record_missing`. A run nobody attributed to an app passes neither keyword and
   is unchanged. Pinned by `test/test_app_workflows_sdk.py`.
 
+  **A step's tool calls are judged as the step's agent.** Both executors also stream with
+  `agent=` from `agent_exec.step_gate_agent`: the agent the live session on the step's key
+  runs, when the session manager records one (a `session=` step can reuse a session another
+  agent started), else the agent the step asked for. So a task profile bound to that agent
+  judges the step's tool calls when no app's profile does. Pinned by
+  `test/test_workflow_step_task_profile.py`.
+
 Named workflow sessions retain their provider and conversation, not their turn
 lease. Both adapters release every successfully acquired named lease in a
 `finally` block with `cleanup=False`, on success, exception and cancellation.

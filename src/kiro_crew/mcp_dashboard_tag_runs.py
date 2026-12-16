@@ -713,4 +713,26 @@ def _run_session_move_to_column(args: dict[str, Any], ctx: ToolContext) -> str:
     )
     final = [str(t) for t in (d.get("tags") or []) if isinstance(t, str)]
     shown = ", ".join(f"`{names_by_id.get(t, t)}`" for t in final) or "none"
+    # The drop gives the column's one status tag and keeps the plain labels (the
+    # drag's rule), but the board draws a card by the column's whole filter
+    # (``columnMatches`` in the board UI): a column that also needs a label the
+    # card lacks, or that excludes that status, still does not show it. The card
+    # always keeps that status, so the board's untagged-card rule never applies.
+    column = next((c for c in columns if c.get("id") == column_id), {})
+    raw_ids = column.get("tag_ids")
+    col_ids = [t for t in raw_ids if isinstance(t, str)] if isinstance(raw_ids, list) else []
+    if column.get("mode") == "all":
+        verb, keep_out = "lacks", [t for t in col_ids if t not in final]
+    elif column.get("mode") == "none":
+        verb, keep_out = "carries", [t for t in col_ids if t in final]
+    else:
+        verb, keep_out = "", []
+    if keep_out:
+        named = ", ".join(f"`{names_by_id.get(t, t)}`" for t in keep_out)
+        label = _chat_tag_column_label(column, names_by_id)
+        return redact(
+            f"Session `{slot_key}` took the status of column `{column_name}`, but the board "
+            f"does not show it there: the column shows {label}, and the session {verb} "
+            f"{named}. Tags now: {shown}."
+        )
     return redact(f"Moved session `{slot_key}` into column `{column_name}`. Tags now: {shown}.")

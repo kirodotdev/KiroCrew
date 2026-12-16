@@ -994,21 +994,32 @@ def setup_session_info(
 ) -> desktop_session.SessionInfo:
     """The session as the setup document reports it for the built-in Linux driver.
 
-    *env* defaults to ``os.environ``, which is only read. When that names no display
-    server, ``x11_discovery.session_env`` adds the display and cookie of the user's
-    own desktop, as the driver does, within the same deadline. *inject* reaches
-    :func:`classify` (``proc_root``, ``uid``, ``open_display``, ``bus_state``), and its
-    ``proc_root`` and ``uid`` reach the discovery too.
+    *env* defaults to ``os.environ``, which is only read. While the keystone asks for
+    the private desktop, the session is that desktop's alone
+    (``private_desktop.Owner.session_env``) and nothing is discovered. Otherwise, when
+    ``os.environ`` names no display server, ``x11_discovery.session_env`` adds the
+    display and cookie of the user's own desktop, as the driver does, within the same
+    deadline. *inject* reaches :func:`classify` (``proc_root``, ``uid``,
+    ``open_display``, ``bus_state``), and its ``proc_root`` and ``uid`` reach the
+    discovery too.
 
     A supported session's ``check_identity`` names the desktop a passed desktop
     check holds for (:func:`_check_identity`), or is empty, with
-    :data:`LIMIT_UNNAMED_DESKTOP`, where its compositor's name could not be read.
+    :data:`LIMIT_UNNAMED_DESKTOP`, where its compositor's name could not be read. The
+    private desktop's names no display, since each start may get another number
+    (``private_desktop.check_identity``).
     """
     deadline = clock() + CLASSIFY_DEADLINE_SECS
     uid = inject.pop("uid", None)
     if uid is None:
         uid = platform_compat.effective_uid()
-    if env is None:
+    # Imported here, so importing this module loads no owner code.
+    from kiro_crew.computer_use import private_desktop
+
+    private = env is None and private_desktop.wanted()
+    if private:
+        environ: Mapping[str, str] = private_desktop.get_shared().session_env(os.environ)
+    elif env is None:
         # Imported here: x11_discovery builds on this module's /proc scan.
         from kiro_crew.computer_use import x11_discovery
 
@@ -1040,7 +1051,10 @@ def setup_session_info(
             limits.append(LIMIT_ATSPI_OFF)
         if verdict.route == ROUTE_X:
             limits.append(LIMIT_FOREGROUND_INPUT if verdict.xtest else LIMIT_NO_XTEST)
-        identity = _check_identity(verdict, environ, uid=uid, deadline=deadline, clock=clock)
+        if private:
+            identity = private_desktop.check_identity(uid)
+        else:
+            identity = _check_identity(verdict, environ, uid=uid, deadline=deadline, clock=clock)
         if not identity:
             limits.append(LIMIT_UNNAMED_DESKTOP)
         return desktop_session.SessionInfo(

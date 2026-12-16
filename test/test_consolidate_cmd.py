@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from default_data_home_helpers import default_data_home  # noqa: F401
 from kind_label_helpers import label_answer
 
 
@@ -444,6 +445,7 @@ class TestConsolidateCmdExceptionPath:
     @patch("kiro_crew.cli.HistoryConsolidator")
     @patch("kiro_crew.cli.ConversationLog")
     @patch("kiro_crew.cli.KiroCrewConfig")
+    @pytest.mark.usefixtures("default_data_home")
     def test_consolidate_finished_and_skipped_keys_exit_0(
         self, mock_cfg_cls, mock_log_cls, mock_consolidator_cls,
         mock_mem_cls, mock_sess_cls, mock_skills_cls, mock_sel,

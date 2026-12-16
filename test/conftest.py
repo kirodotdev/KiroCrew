@@ -489,6 +489,7 @@ from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_cron_deny_allow import _forget_cron_deny_allow_once  # noqa: E402,F401
 from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_app_event_declarations,
     _forget_chat_event_streams,
     _forget_chat_list_event_books,
     _forget_chat_turn_event_writes,
@@ -516,6 +517,9 @@ from conftest_resets_dev_fleet import (  # noqa: E402,F401 -- bound for pytest a
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_discord_component_registries,
     _forget_discord_intent_answers,
+)
+from conftest_resets_essential_delivery import (  # noqa: E402,F401 -- bound for pytest
+    _forget_retained_essential_receipts,
 )
 from conftest_resets_feature_days import _reset_feature_days  # noqa: E402,F401
 
@@ -671,7 +675,10 @@ from conftest_resets_spawn_call_receipts import (  # noqa: E402,F401 -- bound fo
 from conftest_resets_stop_declines import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stop_declines_in_flight,
 )
-from conftest_resets_taskq import _forget_taskq_journal_choices  # noqa: E402,F401
+from conftest_resets_taskq import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_open_task_stores,
+    _forget_taskq_journal_choices,
+)
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_crew_api_chat_places,
     _forget_gateway_instance_log,

@@ -435,8 +435,7 @@ class HeartbeatService:
         except MemoryStartupUnavailable:
             # Healthy member backups and idle consolidation remain eligible
             # while this gateway's Global memory awaits owner recovery.
-            if self._consolidator:
-                self._consolidator.check_idle_sessions()
+            await self._check_idle_sessions()
             return
         self._schedule_heartbeat_file()
 
@@ -446,13 +445,15 @@ class HeartbeatService:
             logger.info("FTS index rebuilt: %d files", count)
 
         if self._tick % _PRUNE_TICKS == _PRUNE_OFFSET:
-            max_days = KiroCrewConfig.load().memory.history_max_days
+            # Loaded in a thread, like every config read in this beat: see _check_idle_sessions.
+            cfg = await asyncio.to_thread(KiroCrewConfig.load)
+            max_days = cfg.memory.history_max_days
             loop = asyncio.get_running_loop()
             from kiro_crew.memory_provider import resolver as _memory_provider
 
             # Paused while a provider replaces Crew's memory, so switching back
             # finds every day that was there when it was switched away.
-            if _memory_provider.builtin_background_allowed():
+            if _memory_provider.builtin_background_allowed(config=cfg):
                 await loop.run_in_executor(
                     maintenance_executor(),
                     functools.partial(self._memory.prune_history, keep_days=max_days),
@@ -485,8 +486,21 @@ class HeartbeatService:
                     pass
 
         # Check for idle sessions needing history consolidation (every tick)
-        if self._consolidator:
-            self._consolidator.check_idle_sessions()
+        await self._check_idle_sessions()
+
+    async def _check_idle_sessions(self) -> None:
+        """Run the idle sweep with the memory write switch read in a worker thread.
+
+        The switch is a config load, and loading stats the config files. On a disk
+        whose scanner holds a just-written file that stat can take tens of seconds,
+        which on the loop freezes every task until the loop watchdog ends the gateway.
+        """
+        if not self._consolidator:
+            return
+        from kiro_crew import history_consolidation
+
+        disabled = await asyncio.to_thread(history_consolidation._persistence_disabled)
+        self._consolidator.check_idle_sessions(persistence_disabled=disabled)
 
     def _schedule_heartbeat_file(self) -> None:
         """Start one HEARTBEAT.md pass unless the previous one is still running.

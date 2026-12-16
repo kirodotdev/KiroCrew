@@ -13,7 +13,9 @@ info:
       (list and revoke a grant) and 9 in phase 2. Manifests are written over a control channel into
       the gateway, which is Internal and not in this file.
     - One more route wraps an existing one and is not counted in the 11: GET /v1/crew/owner/bots,
-      which wraps GET /api/members from the same handler.
+      which wraps GET /api/members from the same handler. One more does the same for an artifact's
+      versions (proposed amendment, 2026-12-15): GET /v1/crew/owner/artifacts/{artifact_id}/versions
+      wraps GET /api/artifacts/{slug}/versions.
     - x-crew-reused-routes lists the 96 existing routes the inventory assigns to the Owner tier (98
       registrations, 96 distinct method+path once 2 duplicates are removed), with only path, method,
       summary and source, no full schema; all are x-crew-stability: experimental. They are candidates,
@@ -50,6 +52,8 @@ tags:
   description: Bot roster (Owner view)
 - name: approvals
   description: Tool approvals without a dashboard (amendment, 2026-11-20)
+- name: artifacts
+  description: An artifact's versions (Owner view; proposed amendment, 2026-12-15)
 - name: connectors
   description: connector
 - name: consent
@@ -971,6 +975,59 @@ paths:
         approval_already_resolved refusals. An audit failure does not change the response.
         Not in this amendment: allow_always, and an answer from a Shared Crew teammate. The host owner''s credential is required; authenticated remote access is allowed. Shared Crew teammates,
         app tokens and loopback internal callers receive 403 owner_only.'
+  /v1/crew/owner/artifacts/{artifact_id}/versions:
+    get:
+      operationId: get_v1_crew_owner_artifacts_artifact_id_versions
+      summary: An artifact's versions (Owner view)
+      tags:
+      - artifacts
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: artifact_id
+        in: path
+        required: true
+        description: The artifact's slug, the id GET /api/artifacts lists.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The version numbers the artifact keeps
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerArtifactVersions'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+      x-crew-tier: owner
+      x-crew-scope: instance:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: GET /api/artifacts/{slug}/versions
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/artifacts_parts/library_reads.py (api_artifact_versions)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-15. Every version number an artifact of any kind keeps, in one answer
+        with no paging. It returns the same body as GET /api/artifacts/{slug}/versions, from the same handler. The
+        dashboard''s version list reads it while the crew_api_data feature preview is on. A
+        malformed id is 400 and an id no artifact has is 404. The host owner''s credential is required; authenticated
+        remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403
+        owner_only.'
   /v1/crew/owner/connectors:
     get:
       operationId: get_v1_crew_owner_connectors
@@ -1617,6 +1674,67 @@ components:
             via:
               type: string
               description: api. Open set.
+        background_request:
+          type:
+          - object
+          - 'null'
+          description: 'Only on a pending approval that a background job raised (a cron job, a subagent, a task
+            run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it
+            waits. It says which kind of job asked (source) and which job (requester), the task run a task gate
+            belongs to, and the card marks that change what approving means; id, instance and ts name the request.
+            The tool, its input, its reason and the session are fields of the approval itself. Null on every other
+            approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted.'
+          required:
+          - id
+          - instance
+          - source
+          - ts
+          properties:
+            id:
+              type: string
+              description: The id the job gave the request. It can recur; instance names this request.
+            instance:
+              type: string
+            source:
+              type: string
+              description: Which kind of job raised it. Open set.
+            requester:
+              type: string
+              description: Which job asked, in plain text, when the job names itself (a cron job's id, agent and
+                name). Redacted, one line, bounded.
+            ts:
+              type: number
+              description: When the request was raised, in Unix seconds.
+            aws_first_use:
+              type: string
+              description: Set when the call is a first use of an AWS account and role, which a person must approve.
+            soft_confirm:
+              type: string
+              description: Names the high-risk row the call matched, set when a person must confirm it.
+            soft_confirm_why:
+              type: string
+              description: That row's reason.
+            deny_override_rule:
+              type: string
+              description: Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
+            deny_override_reason:
+              type: string
+              description: The rule's reason.
+            deny_override_family:
+              type: string
+              description: The rule's family, which names what it protects.
+            deny_override_detail:
+              type: string
+              description: More detail on the rule, redacted.
+            deny_override_command:
+              type: string
+              description: The refused command, redacted.
+            run_task_id:
+              type: string
+              description: The task run a task gate belongs to.
+            task_index:
+              type: integer
+              description: The task in that run.
     OwnerApprovalList:
       type: object
       required:
@@ -1650,6 +1768,19 @@ components:
           enum:
           - allow
           - deny
+    OwnerArtifactVersions:
+      type: object
+      required:
+      - slug
+      - versions
+      description: The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/versions).
+      properties:
+        slug:
+          type: string
+        versions:
+          type: array
+          items:
+            type: integer
     GrantStatus:
       enum:
       - active
@@ -3045,6 +3176,7 @@ x-crew-reused-routes:
   streaming: 'no'
   x-crew-source: src/kiro_crew/dashboard/server_runtime/mcp_routes.py:764
   x-crew-stability: experimental
+  x-crew-wrapped-by: GET /v1/crew/owner/artifacts/{artifact_id}/versions
 - method: get
   path: /api/artifacts/{slug}/versions/{version}
   summary: Artifact read and write, versions, comments

@@ -19,7 +19,8 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_mcp_spec_dropped``, ``_mcp_stub_lost``, ``_mcp_withheld``, ``_member_stub_allowlist``,
 ``_mimocode_governed_stop``,
 ``_oauth_emitted_servers``, ``_pending_oauth_requests``, ``_pi_mcp_handoff``,
-``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_pi_worker_stub_names``, ``_pid``,
+``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_pi_switched_off_tools``,
+``_pi_worker_stub_names``, ``_pid``,
 ``_process``, ``_process_adapter``, ``_process_instance``, ``_process_tree_confirmed_dead``,
 ``_prompt_or_tool_seen``, ``_resume_session_id``, ``_resumed``, ``_retryable_stderr_line``,
 ``_sandbox_cleanup``,
@@ -715,6 +716,7 @@ def _reset_state(self: AcpClient) -> None:
     self._pi_mcp_handoff = ("", b"")
     self._pi_mcp_server_names = ()
     self._pi_mcp_refused = ()
+    self._pi_switched_off_tools = frozenset()
     if handoff_path:
         try:
             os.remove(handoff_path)

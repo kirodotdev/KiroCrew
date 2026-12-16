@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from kiro_crew.dashboard.app_credential_cutoff import app_credential_lapsed
 from kiro_crew.dashboard.token_auth_paths import _deny
 from kiro_crew.dashboard.ws_event_scope import (
     _TIER0_ALWAYS,
@@ -111,6 +112,15 @@ def _unreadable_now(app: str) -> bool:
     except Exception:
         logger.debug("sse: live declarations unknown for app %r", app, exc_info=True)
         return True
+
+
+def reader_credential_lapsed(app: str, issued_at: object, event_type: str) -> bool:
+    """Whether an app reader's credential predates its app's token cutoff, as
+    ``api_ws`` judges a socket; the stream then ends. Audited when it does."""
+    if not app_credential_lapsed(app, issued_at):
+        return False
+    _audit_deny_quietly(app, event_type, "app_token_revoked")
+    return True
 
 
 def log_scope_granted(app: str, connect_events: frozenset[str]) -> bool:

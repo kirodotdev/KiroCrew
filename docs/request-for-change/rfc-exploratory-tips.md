@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Exploratory tips beside "Thinking..."
 
-- Status: draft. Its implementation is on main, and main has moved past the Design below: no divider sits before the tip, "Tip:" is in the accent color, keys and commands are keycaps (`<kbd>`), the tip shows only once the turn has run 3 seconds (`TIP_DELAY_MS` in `website/src/pages/chat/ThinkingTip.tsx`), it shows on a phone as well as a desktop, crew worker chats show none (`website/src/pages/chat/page/ChatTranscriptView.tsx`), and the shipped list holds 12 tips: the 11 below plus `e15-stash-draft`, which teaches the prompt stash, Cmd+S or Ctrl+S (`src/kiro_crew/data/tips_exploratory.json`). The Design below is the design as proposed. It asks a maintainer to accept one change to what the chat shows by default while a turn runs. A maintainer records acceptance on this Status line, in the `status` field and in the index row.
+- Status: draft. Its implementation is on main, and main has moved past the Design below: no divider sits before the tip, "Tip:" is in the accent color, keys and commands are keycaps (`<kbd>`), the tip shows only once the turn has run 3 seconds (`TIP_DELAY_MS` in `website/src/pages/chat/ThinkingTip.tsx`), it shows on a phone as well as a desktop, crew worker chats show none (`website/src/pages/chat/page/ChatTranscriptView.tsx`), and the shipped list holds 12 tips: the 11 below plus `e15-stash-draft`, which teaches the prompt stash, Cmd+S or Ctrl+S, and shows only while that chord is drawn (`src/kiro_crew/data/tips_exploratory.json`). The Design below is the design as proposed. It asks a maintainer to accept one change to what the chat shows by default while a turn runs. A maintainer records acceptance on this Status line, in the `status` field and in the index row.
 - Tracking issue: [#39753](https://github.com/kirodotdev/KiroCrew/issues/39753) (its design comment has the same screenshots).
 - Implementation: [#39769](https://github.com/kirodotdev/KiroCrew/pull/39769), merged on 2026-11-25; it was read at head `02e732ded1` while still a draft. Main was read at `cb3c2f0703`.
 - Why this lands first: the First Principles lane blocked #39769 because the tip shows on every desktop turn by default and the only tips RFC on the base, [rfc-tips-kit.md](rfc-tips-kit.md), is `draft`. That lane reads the decision off the base branch, so it needs this document merged with a non-draft status.
@@ -77,7 +77,7 @@ If reading the tips fails with an error other than 404, the row shows a short in
 
 ### The tips
 
-The list is its own file, `src/kiro_crew/data/tips_exploratory.json`, separate from `tips_curated.json`. Each entry has an id, one line of copy, a `requires` list and a docs link. Copy is split into plain, bold and code runs and is never parsed as HTML or markdown.
+The list is its own file, `src/kiro_crew/data/tips_exploratory.json`, separate from `tips_curated.json`. Each entry has an id, one line of copy, a `requires` list and a docs link. An entry may also name a `shortcut` action. The dashboard draws that action's live chord as keycaps after the copy, and draws none when shortcuts are off or the action is unbound, so copy never spells a chord. Copy is split into plain, bold and code runs and is never parsed as HTML or markdown.
 
 | Id | What it teaches | Requires |
 |---|---|---|

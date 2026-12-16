@@ -19,15 +19,17 @@ from cron_gateway_integration_helpers import _make_gw
 from test_cron_reaper import _kill_seam, _live_task, _make_job, _mock_sessions  # noqa: F401
 
 from kiro_crew import cron as cron_mod
+from kiro_crew import platform_compat
 from kiro_crew.cron import _JOB_TIMEOUT_SECS, CronJob, CronService, _RunClaim
 from kiro_crew.cron_history import CronHistoryStore
+from kiro_crew.cron_service.service import run_execution
 
 pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
 
 @pytest.fixture
 def short_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A real deadline of a few ticks: the run below is cancelled by ``wait_for`` itself."""
+    """A real deadline of a few ticks: the run below is cancelled by its deadline wait itself."""
     monkeypatch.setattr(cron_mod, "effective_wake_budget", lambda job: 0.05)
     for allowance in ("_pool_queue_allowance", "_gate_budget_allowance", "_vet_allowance"):
         monkeypatch.setattr(cron_mod, allowance, lambda job: 0)
@@ -77,7 +79,7 @@ async def test_a_timeout_that_is_not_counted_is_not_alerted(
         setattr(job, marker, True)
         raise asyncio.TimeoutError
 
-    monkeypatch.setattr(cron_mod.asyncio, "wait_for", _timeout)
+    monkeypatch.setattr(run_execution, "_wait_awake", _timeout)
     await svc._execute_with_timeout(job)
     await _settle(svc)
 
@@ -150,7 +152,7 @@ async def test_a_failing_alert_is_logged_and_the_run_still_settles(
         (False, False, False, False),
         # Stopped at the fire-time gate: the payload never started.
         (True, True, False, False),
-        # The wait_for arm (or the callback) already counted this run.
+        # The deadline wait's arm (or the callback) already counted this run.
         (True, False, True, False),
     ],
 )
@@ -170,7 +172,9 @@ async def test_the_reaper_alerts_a_reaped_run_on_the_terms_it_counts_it(
         trigger="scheduled",
         claimed_at=time.time() - _JOB_TIMEOUT_SECS - 10,
         task=_live_task(),
-        started_monotonic=(time.monotonic() - _JOB_TIMEOUT_SECS - 10) if started else None,
+        started_monotonic=(
+            (platform_compat.awake_now() - _JOB_TIMEOUT_SECS - 10) if started else None
+        ),
     )
 
     with patch("kiro_crew.sel.sel"), patch.object(svc, "_save"):

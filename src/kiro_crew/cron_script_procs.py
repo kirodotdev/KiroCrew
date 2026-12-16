@@ -14,17 +14,20 @@ reaches every name here, and a patch through it reaches this module too
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import signal
 import subprocess
 import threading
 import time
-from typing import Any
+from typing import Any, Callable, ParamSpec
 
 from kiro_crew import platform_compat
 
 logger = logging.getLogger("kiro_crew.cron_script")
+
+_P = ParamSpec("_P")
 
 
 # ── Running-subprocess registry (user-initiated cancellation) ──
@@ -332,3 +335,34 @@ def _log_run_timings(job_id: str, total: float, marks: Any) -> None:
         setup,
         body,
     )
+
+
+#: The key a run's result carries when its launch was refused by a config save landing
+#: under its pin (``sandbox.refused_by_config_save``). :func:`_once_more_after_a_config_save`
+#: takes it off before anyone else sees the result.
+_CONFIG_SAVE_REFUSED = "_config_save_refused"
+
+
+def _once_more_after_a_config_save(run: Callable[_P, dict]) -> Callable[_P, dict]:
+    """*run*, started over once when its launch was refused by a config save under its pin.
+
+    A ``config.json`` save by another process (``kirocrew config set`` in a terminal)
+    that lands between a launch's pre-spawn pass and the launcher's pin refuses that
+    launch before anything in it runs. Running *run* again takes a fresh pass and launch,
+    which pin whatever the name holds then, exactly as a run started a moment later
+    would. A second refusal is the run's answer.
+    """
+
+    @functools.wraps(run)
+    def _run(*args: _P.args, **kwargs: _P.kwargs) -> dict:
+        result = run(*args, **kwargs)
+        if result.pop(_CONFIG_SAVE_REFUSED, False):
+            logger.info(
+                "Cron run's launch was refused by a config save under its sandbox pin; "
+                "running it once more"
+            )
+            result = run(*args, **kwargs)
+            result.pop(_CONFIG_SAVE_REFUSED, None)
+        return result
+
+    return _run

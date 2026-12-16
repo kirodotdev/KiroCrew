@@ -361,6 +361,11 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     if not isinstance(slot_name, str) and slot_name is not None:
         slot_name = None  # coerce non-string slot to auto-generate
     _requested_key = _normalize_slot_key(slot_name) if slot_name else ""
+    # A card claim is judged on its caller before anything below names, loads or
+    # reads the thread, so a refused caller learns nothing about that thread's state.
+    card_origin = card_send.claims_card_origin(body)
+    if card_origin and (card_caller_refused := card_send.card_caller_refusal(request)):
+        return card_caller_refused
     # Which of the owner's tabs is talking in this slot, so a live guide
     # observation asks that tab and no other (``guide_observe``), and which
     # language that tab's dashboard shows (``X-UI-Lang``), so ``find_ui`` quotes
@@ -412,7 +417,6 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # so a refused one leaves no trace, and then reduced to the text and the
     # thread. Whatever else the body carries (agent, theme, steer, meta, files) is
     # dropped: a card is words from a page, nothing more.
-    card_origin = card_send.claims_card_origin(body)
     if card_origin:
         card_refusal = await card_send.card_send_refusal(request, state, existing, message)
         if card_refusal is not None:

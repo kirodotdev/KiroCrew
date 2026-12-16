@@ -201,12 +201,8 @@ def _writes(gateway: Gateway, _chat_id: str) -> None:
     assert gateway.owner_call("POST", PUBLIC_LIST, {}).status in (200, 201)
 
 
-def _items(gateway: Gateway, chat_id: str) -> None:
-    assert gateway.owner_call("GET", f"{PUBLIC_LIST}/{chat_id}/items").status == 200
-
-
 #: What the dashboard reads that the Crew API does not serve, with the reason. Strict
-#: xfail. The ids are final-A's D1, D4 and D5.
+#: xfail. The ids are final-A's D1 and D4.
 KNOWN_DIFFERENCES: dict[str, tuple[str, Callable[[Gateway, str], None]]] = {
     "D1 live state stays on /api/ws": (
         "No Public live read for dashboard chats exists; a conversation stream takes a "
@@ -218,11 +214,78 @@ KNOWN_DIFFERENCES: dict[str, tuple[str, Callable[[Gateway, str], None]]] = {
         "/api/chat/slots/*.",
         _writes,
     ),
-    "D5 the content page renders from /api/* only": (
-        "No Crew API route serves a dashboard chat's messages yet.",
-        _items,
-    ),
 }
+
+
+# ── an artifact's versions: the Owner route against its /api twin ────────────
+
+
+def _dashboard_post(gateway: Gateway, target: str, payload: Any) -> Any:
+    """A write as the owner's dashboard page makes it, through the session cookie."""
+    reply = gateway.owner_as_dashboard("POST", target, payload)
+    assert reply.status in (200, 201), (target, reply.status)
+    return json.loads(reply.body)
+
+
+@pytest.fixture(scope="module")
+def library(seeded: tuple[Gateway, dict[str, str]]) -> dict[str, str]:
+    """Artifacts the dashboard made on the same gateway, by kind: a markdown one with
+    three versions and a canvas one, a kind the Public routes do not serve."""
+    gateway, _chats = seeded
+    made = {
+        "markdown": _dashboard_post(
+            gateway,
+            "/api/artifacts",
+            {"name": "Parity notes", "content": "# notes", "kind": "markdown"},
+        )["slug"],
+        "canvas": _dashboard_post(
+            gateway,
+            "/api/artifacts",
+            {"name": "Parity board", "content": '{"nodes": [], "edges": []}', "kind": "canvas"},
+        )["slug"],
+    }
+    for text in ("# notes v2", "# notes v3"):
+        changed = gateway.owner_call(
+            "PATCH", f"/v1/crew/artifacts/{made['markdown']}", {"content": text}
+        )
+        assert changed.status == 200, changed.status
+    return made
+
+
+def _pair(gateway: Gateway, api_target: str, owner_target: str) -> tuple[Any, Any]:
+    """The /api body and the Owner body, read between two /api reads that agree."""
+    pair: list[Any] = []
+
+    def still() -> bool:
+        first = gateway.owner_as_dashboard("GET", api_target)
+        owner = gateway.owner_call("GET", owner_target)
+        again = gateway.owner_as_dashboard("GET", api_target)
+        assert (first.status, owner.status, again.status) == (200, 200, 200)
+        pair[:] = [json.loads(first.body), json.loads(owner.body)]
+        return json.loads(again.body) == pair[0]
+
+    wait_until(
+        still,
+        timeout=FALLBACK_TIMEOUT_SECS,
+        interval=0.5,
+        describe=lambda: f"the dashboard's read kept changing\n{gateway.diagnostics()}",
+    )
+    return pair[0], pair[1]
+
+
+@pytest.mark.parametrize("kind", ["markdown", "canvas"])
+def test_the_owner_versions_are_the_dashboards(
+    seeded: tuple[Gateway, dict[str, str]], library: dict[str, str], kind: str
+) -> None:
+    gateway, _chats = seeded
+    slug = library[kind]
+    legacy, owner = _pair(
+        gateway,
+        f"/api/artifacts/{slug}/versions",
+        f"/v1/crew/owner/artifacts/{slug}/versions",
+    )
+    assert owner == legacy
+    assert owner["versions"] == ([1, 2, 3] if kind == "markdown" else [1])
 
 
 @pytest.mark.parametrize(

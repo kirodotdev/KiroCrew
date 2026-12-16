@@ -803,9 +803,10 @@ def test_the_workflow_runs_this_script_from_a_sparse_checkout() -> None:
     doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     steps = doc["jobs"]["sweep"]["steps"]
     checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
-    # The scan script, the withheld-verdict republisher, and the
-    # disposition gate the republisher shells out to plus the sibling
-    # modules pr_status.py and its owners load. All are required at run time, so a dropped
+    # The scan script, the withheld-verdict republisher, the stranded fork
+    # lane re-runner (which loads the republisher), and the disposition gate
+    # the republisher shells out to plus the sibling modules pr_status.py and
+    # its owners load. All are required at run time, so a dropped
     # entry here is a run-time ImportError the sweep would only hit in
     # production.
     sparse = {
@@ -816,6 +817,7 @@ def test_the_workflow_runs_this_script_from_a_sparse_checkout() -> None:
     assert sparse == {
         ".github/scripts/readiness_sweep_scan.py",
         ".github/scripts/republish_withheld_verdict.py",
+        ".github/scripts/rerun_stranded_fork_lanes.py",
         "src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/pr_status.py",
         "src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/_review_contract.py",
         "src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/_review_fences.py",

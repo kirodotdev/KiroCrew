@@ -244,6 +244,35 @@ test("the overlay is excluded from screen capture", () => {
   }
 });
 
+test("turning content protection off reaches the open overlays and later ones, not the brain window", () => {
+  const stub = stubElectron();
+  try {
+    const { overlay, index } = loadModules();
+    // main.js reaches the setter through index.js, the only module it may require.
+    assert.strictEqual(index.setCrewCompanionContentProtection, overlay.setOverlayContentProtection);
+    overlay.setOverlayTarget("http://localhost:5476", "");
+    overlay.openPetWindow();
+    const displayOverlays = () => stub.created.filter((w) => !w.destroyed && w.opts.transparent === true);
+    const brains = () => stub.created.filter((w) => !w.destroyed && w.opts.transparent !== true);
+    assert.strictEqual(displayOverlays().length, 2);
+    assert.strictEqual(brains().length, 1);
+
+    index.setCrewCompanionContentProtection(false);
+    assert.deepStrictEqual(displayOverlays().map((w) => w.contentProtection), [false, false]);
+    assert.strictEqual(brains()[0].contentProtection, true);
+
+    overlay.closePetWindow();
+    overlay.openPetWindow();
+    assert.deepStrictEqual(displayOverlays().map((w) => w.contentProtection), [false, false]);
+    assert.strictEqual(brains()[0].contentProtection, true);
+
+    overlay.setOverlayContentProtection(true);
+    assert.deepStrictEqual(displayOverlays().map((w) => w.contentProtection), [true, true]);
+  } finally {
+    stub.restore();
+  }
+});
+
 test("the overlay accepts the first mouse click, or nothing in it can be clicked", () => {
   const stub = stubElectron();
   try {

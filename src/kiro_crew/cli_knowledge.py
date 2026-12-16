@@ -387,4 +387,6 @@ def _consolidate_cmd(args) -> None:
     if unfinished:
         print(f"\n{unfinished} session(s) did not finish consolidating.", file=sys.stderr)
         sys.exit(1)
-    print("\nDone. Check ~/.kiro/crew/skills/auto/ for new skills.")
+    from kiro_crew.config.paths import data_home_display
+
+    print(f"\nDone. Check {data_home_display('skills', 'auto')}/ for new skills.")

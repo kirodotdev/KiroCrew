@@ -63,6 +63,10 @@ _FLATPAK_INFO_BYTES = 64 * 1024
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/games"
 
 MAX_SUGGESTIONS = 5
+#: Programs that start an app in a sandbox of their own (:func:`runs_own_sandbox`).
+_OWN_SANDBOX_RUNNERS = frozenset({"flatpak", "snap"})
+#: Where Snap keeps its programs and apps.
+_SNAP_ROOTS = ("/snap/", "/var/lib/snapd/")
 
 _FIELD_CODE_RE = re.compile(r"%%|%[fFuUdDnNickvm]")
 
@@ -93,7 +97,7 @@ def _secure_owner(path: Path) -> bool:
     return st.st_uid == 0 and not (st.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
 
 
-def _secure_chain(path: Path) -> bool:
+def secure_chain(path: Path) -> bool:
     """*path* and each directory above it are root-owned and not group/other-writable."""
     current = path
     while True:
@@ -163,7 +167,7 @@ def _entry_file(path: Path, link_root: "str | None") -> "Path | None":
     base = Path(link_root)
     if base not in target.parents or not target.is_file():
         return None
-    if not _secure_owner(target) or not _secure_chain(target.parent):
+    if not _secure_owner(target) or not secure_chain(target.parent):
         return None
     return target
 
@@ -176,7 +180,7 @@ def installed_apps(
     seen: dict[str, DesktopEntry] = {}
     for directory in dirs:
         root = Path(directory)
-        if not root.is_dir() or not _secure_chain(root):
+        if not root.is_dir() or not secure_chain(root):
             continue
         try:
             names = sorted(os.listdir(root))
@@ -208,7 +212,7 @@ def resolve_program(program: str) -> str:
     real = Path(os.path.realpath(candidate))
     if not real.is_file() or not os.access(real, os.X_OK):
         raise ValueError("not an executable file")
-    if not _secure_chain(real):
+    if not secure_chain(real):
         raise ValueError("owned by a non-root user or writable by others")
     return str(real)
 
@@ -303,6 +307,32 @@ def executed_name(target: str) -> str:
     return os.path.basename(program)
 
 
+def runs_own_sandbox(target: str) -> bool:
+    """Whether *target* starts its app through Flatpak or Snap.
+
+    Either one runs the app in a sandbox of its own, which reaches the display and the
+    session bus by a socket path, so the private desktop refuses both. *target* is
+    :func:`resolve_target`'s: the vetted program's real path, then the entry's argv.
+    Each program it names (that path, ``argv[0]``, and the program an ``env`` wrapper
+    runs) is judged by its name and by its path: the real path names Snap's own
+    program even for a ``/snap/bin`` link, and an entry Snap exports runs its
+    ``/snap/bin`` link through ``env``.
+    """
+    program, _, rest = target.partition("\0")
+    argv = rest.split("\0") if rest else []
+    named = [program]
+    if argv:
+        named.append(argv[0])
+        if os.path.basename(argv[0]) == "env":
+            inner = _wrapped(argv, 1)
+            if inner:
+                named.append(inner)
+    return any(
+        os.path.basename(path) in _OWN_SANDBOX_RUNNERS or path.startswith(_SNAP_ROOTS)
+        for path in named
+    )
+
+
 def target_identity(target: str, display: str) -> LaunchIdentity:
     return LaunchIdentity(display=display, key=launch_key(target.split("\0")[1:]))
 
@@ -395,6 +425,7 @@ __all__ = [
     "parse_entry",
     "resolve_program",
     "resolve_target",
+    "runs_own_sandbox",
     "spawn_detached",
     "spawn_env",
     "strip_field_codes",

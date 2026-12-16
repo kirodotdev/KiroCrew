@@ -88,7 +88,7 @@ def test_stop_accepts_a_never_started_empty_plane(model, monkeypatch):
         # `/Delete` are non-zero (no task), but the plane-folder query answers rc 0.
         # That reachability is what lets `stop` treat the plane as proven-empty;
         # without it a failed `/Delete` could not be distinguished from residue.
-        rc = 0 if args == ("/Query", "/TN", win.TASK_FOLDER_ROOT + "\\") else 1
+        rc = 0 if args[0] == "/Query" and args[-1].endswith("\\") else 1
         return subprocess.CompletedProcess([], rc, "", "")
 
     monkeypatch.setattr(win, "schtasks", scheduler)
