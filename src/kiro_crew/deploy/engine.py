@@ -31,7 +31,10 @@ import time
 from collections.abc import Callable
 from typing import Any, NamedTuple, Optional
 
+from kiro_crew.name_grant_tables import _COMSPEC_SCRIPT_EXTENSIONS
+from kiro_crew.platform_compat import IS_WINDOWS, trusted_system_bin
 from kiro_crew.sandbox import cgroup_scope_argv, run_limited, without_python_env, wrap_argv
+from kiro_crew.shell_quoting import WindowsCommandLine, windows_batch_command_line
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 logger = logging.getLogger(__name__)
@@ -588,6 +591,22 @@ def _aws(args: list[str], profile: str) -> list[str]:
     return cmd
 
 
+def aws_spawn_command(sandboxed: list[str]) -> list[str] | WindowsCommandLine:
+    """*sandboxed* as the spawn takes it: for a Windows batch-file head, one cmd.exe line.
+
+    AWS CLI v1 installs ``aws.cmd``, and CreateProcess runs a ``.cmd`` or ``.bat``
+    through ``cmd.exe``, which parses the command line again. Such a head gets the line
+    :func:`~kiro_crew.shell_quoting.windows_batch_command_line` writes, for the system
+    ``cmd.exe``, so each argument reaches the CLI as given. Every other head, every other
+    platform, and a host with no system ``cmd.exe`` keep the argv.
+    """
+    if IS_WINDOWS and os.path.splitext(sandboxed[0])[1].lower() in _COMSPEC_SCRIPT_EXTENSIONS:
+        cmd_exe = trusted_system_bin("cmd")
+        if cmd_exe:
+            return windows_batch_command_line(cmd_exe, sandboxed)
+    return sandboxed
+
+
 def run_aws(
     args: list[str],
     profile: str,
@@ -605,9 +624,11 @@ def run_aws(
     Since deploy-web is LLM-triggerable (chat-native skill), the invocation is
     routed through the same OS-level sandbox (:func:`wrap_argv`) as every other
     agent-triggerable subprocess. ``mode="standard"`` is used because the AWS CLI
-    must read ``~/.aws`` to resolve credentials; the argv is fixed (no shell, no
+    must read ``~/.aws`` to resolve credentials; the argv is fixed (no
     user-controlled command structure — only ``--profile`` and validated args are
-    appended), so ``standard`` is the correct tier (same as app subprocesses).
+    appended, and a batch-file head gets the ``cmd.exe`` line
+    :func:`aws_spawn_command` quotes), so ``standard`` is the correct tier (same as
+    app subprocesses).
 
     ``extra_visible_dirs`` re-exposes an agent-hidden tree to THIS spawn alone: a
     transfer that must land in a directory every agent sandbox masks (so a
@@ -644,8 +665,8 @@ def run_aws(
     # anything it spawns.
     stdin_arg: Any = subprocess.DEVNULL if stdin_fd is None else stdin_fd
     try:
-        proc = run_limited(  # noqa: S603 — fixed argv, no shell, sandbox-wrapped
-            sandboxed,
+        proc = run_limited(  # noqa: S603 — fixed argv, sandbox-wrapped (aws_spawn_command)
+            aws_spawn_command(sandboxed),
             capture_output=True,
             # The CLI writes UTF-8 because it inherits the PYTHONUTF8=1 that
             # ensure_utf8_console publishes, which aws-cli v1 and v2 honour.

@@ -1153,7 +1153,10 @@ class TestSlotLifecycle:
         assert callback == state.push_slots_update
 
     @pytest.mark.asyncio
-    async def test_list_slots_omits_status_and_refresh_for_non_owner(self, tmp_path, monkeypatch):
+    async def test_list_slots_refuses_a_non_owner_before_status_or_refresh(
+        self, tmp_path, monkeypatch
+    ):
+        """A session that is neither the owner nor a teammate gets no list at all."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         from kiro_crew.dashboard import state as state_module
         from kiro_crew.dashboard.handlers import source_providers
@@ -1183,16 +1186,9 @@ class TestSlotLifecycle:
             resp = await client.get("/api/chat/slots")
             payload = await resp.json()
 
-        assert resp.status == 200
-        link = next(item for item in payload if item["key"] == "source")["source_links"][0]
-        assert link == {
-            "provider": "github",
-            "number": 12,
-            "url": url,
-            "kind": "change",
-            "label": "#12",
-            "identity": '["github","github.com","acme","private",12,"","change",""]',
-        }
+        assert resp.status == 403
+        assert payload["code"] == "owner_only"
+        assert url not in json.dumps(payload)
         scheduler.assert_not_called()
 
     def test_slot_status_serialization_requires_owner_opt_in(self, tmp_path, monkeypatch):

@@ -158,10 +158,10 @@ export interface ComputerUsePrivateDesktop {
   /** Apps open on it while it runs. */
   apps: number
   reason: string
-  /** The restart the host check's refusal waits on: the chat sessions (one started
-   *  while the agent sandbox was off still runs), the gateway (its folder was removed
-   *  while it ran), or none. */
-  restart: '' | 'sessions' | 'gateway'
+  /** The restart the host check's refusal waits on: the gateway's (an agent process
+   *  that started while the agent sandbox was off still runs, or its folder was
+   *  removed while it ran), or none. */
+  restart: '' | 'gateway'
 }
 
 export interface ComputerUseSetupStep {

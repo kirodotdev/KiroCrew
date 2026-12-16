@@ -5,6 +5,7 @@ import { api, type DashboardManifest } from '../../api/client'
 import { RemountOnHostMove } from '../../components/AdoptPaneHost'
 import { apiErrorCode, isNotFoundError } from '../../api/apiError'
 import { retryPolicy } from '../../api/queryClient'
+import { asFrontRead } from '../../api/readGate'
 import { Badge, Btn, IconButton } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useTheme } from '../../hooks/useTheme'
@@ -386,6 +387,9 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
   // step-2 (sandbox-doc POST) and step-3 (frame load) effects below can time against
   // the same load start. A timing probe only -- see lib/dashboardTiming.
   const timingRef = useRef<DashboardLoadTiming | null>(null)
+  /** A read has landed in this mount, so a page is on screen and a later read (a
+   *  refetch, a language switch) is one nobody is waiting on. */
+  const readLandedRef = useRef(false)
   const timingLabel =
     target.kind === 'member' ? `member:${target.slug}` : `session:${target.slot}`
   const queryKey = [...dashboardQueryKey(target), locale, staged ? 'preview' : 'live']
@@ -399,9 +403,16 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
       // then clears the ref so an EARLIER load's timer can never catch step 2 and
       // step 3 of this read (a theme change re-mints the url the same way).
       timingRef.current = timer
-      const res = await (target.kind === 'member'
+      const read = () => (target.kind === 'member'
         ? (staged ? api.memberDashboard(target.slug, target.member, locale, true) : api.memberDashboard(target.slug, target.member, locale))
         : api.sessionDashboard(target.slot, locale, staged))
+      // Until a read lands a Bot's dashboard shows only its skeleton, so that read is
+      // one a person waits on: it goes to the front of the read line (api/readGate),
+      // ahead of the thirty or so reads the Bot page queues on open. A root session's
+      // page sits beside its own chat, whose page read goes first, so it keeps the
+      // ordinary line; so does every later read in this mount, under a drawn page.
+      const front = target.kind === 'member' && !readLandedRef.current
+      const res = await (front ? asFrontRead(read) : read())
       if (timer) {
         timer.step('step1-get')
       }
@@ -430,6 +441,7 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
     // up to a minute. A quick switch away and back costs nothing.
     refetchOnWindowFocus: (query) => Date.now() - query.state.dataUpdatedAt > DASHBOARD_FALLBACK_REFETCH_MS ? 'always' : false,
   })
+  if (data !== undefined) readLandedRef.current = true
   // The crewmate behind a member target; empty for a root-session target, which has
   // neither a slug nor a package and so arms neither the refetch nor the push below.
   const memberSlug = target.kind === 'member' ? target.slug : ''

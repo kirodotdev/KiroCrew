@@ -14,6 +14,8 @@ The heartbeat service (`kiro_crew/heartbeat.py`) runs periodic background tasks 
 
 While `require_memory_ready()` raises `MemoryStartupUnavailable` (Global memory awaiting owner recovery), a beat runs only idle consolidation (and the backup schedule above) and returns: no task processing, no FTS rebuild, no prune.
 
+`KIROCREW_HEARTBEAT_TASKS=0` (or `false`, `no`, in any case; on by default, read like `KIROCREW_AUTONUDGE`) turns task processing off: `_schedule_heartbeat_file` starts no pass, so no HEARTBEAT.md task becomes a turn, while items 2-5 keep their cadence. No pass reads or rewrites the file, so its tasks stay and run once the gateway is started without the variable (any other value is on too); `start()` logs once that tasks are off, through `log_gate.info_past_default_gate`, so a gateway log at the default `agent.log_level` carries the line.
+
 ## HEARTBEAT.md Format
 
 ```md

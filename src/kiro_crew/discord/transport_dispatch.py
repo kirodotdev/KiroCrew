@@ -410,7 +410,7 @@ class DiscordDispatcher:
             agent=self._resolve_agent,
             record=lambda record: self._record_turn(record, images),
             notice=lambda where, key, provider: self._maybe_notice(
-                where[0], where[1], key, provider
+                where[0], where[1], key, provider, gen=where[2]
             ),
             surface=self._surface_own_session,
             restricted=self._session_restricted,
@@ -921,6 +921,7 @@ class DiscordDispatcher:
             session_key = monitor_session_key
         else:
             session_key = resumed_key or self._session_key(user_id, thread_id)
+        gen = self._conv.current_gen(scope_id)
         if origin_tag and session_provenance_tag(session_key) != origin_tag:
             # REVALIDATE against the FINAL key: ``maybe_rotate`` above can bump
             # the native generation between the pre-busy gate and here, and the
@@ -1060,7 +1061,7 @@ class DiscordDispatcher:
                         )
                     ),
                     audit_caller=f"discord:{user_id}",
-                    reply_to=(channel_id, scope_id),
+                    reply_to=(channel_id, scope_id, gen),
                     resumed=resumed_key is not None,
                     # Record the conversation's REAL send target, the one ``!link``
                     # and ``!unlink`` also name, so unattended output about the
@@ -1628,19 +1629,26 @@ class DiscordDispatcher:
         await surface_dispatcher_session(self)
 
     async def _maybe_notice(
-        self, channel_id: str, scope_id: str, session_key: str, provider: Any
+        self, channel_id: str, scope_id: str, session_key: str, provider: Any, *, gen: int
     ) -> None:
         """Soft-threshold context warning as a SEPARATE message (not persisted).
 
         The hard-compaction backstop is the backend autocompactor
         (``session.autocompact_pct``).
+
+        *gen* is the conversation's generation when the turn began. Once ``!new``
+        has moved it on, the warning and its once-per-conversation flag belong to
+        the fresh conversation, so the old turn neither sends one nor touches it.
         """
+        current = self._conv.current_gen(scope_id) == gen
         pct = self.sessions.check_context_usage(session_key, provider)
         soft_pct = self._soft_threshold()
         if recycle_backend(provider):
             # Crew restarts this backend's session at the threshold; warn once
             # before it, offering a fresh start instead of a compaction.
-            if recycle_warning_should_send(self.sessions, self._conv, scope_id, session_key, pct):
+            if current and recycle_warning_should_send(
+                self.sessions, self._conv, scope_id, session_key, pct
+            ):
                 assert self.client is not None
                 await self.client.send_message(channel_id, context_recycle_warning("`!new`"))
             return
@@ -1649,7 +1657,7 @@ class DiscordDispatcher:
             # backend refuses — it compacts on its own as context fills, so
             # there is nothing for the user to act on.
             return
-        if pct >= soft_pct and not self._conv.is_awaiting(scope_id):
+        if pct >= soft_pct and current and not self._conv.is_awaiting(scope_id):
             self._conv.set_awaiting(scope_id)
             assert self.client is not None
             await self.client.send_message(

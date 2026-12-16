@@ -153,11 +153,10 @@ async def _dispatch_events(
     ends with a synthetic ``end_turn``.
     """
     deadline = time.monotonic() + timeout
-    # The idle clocks below, and every stamp they measure from, are on
-    # platform_compat.awake_now(), which a host sleep does not advance: on
-    # Windows time.monotonic() counts a sleep, so a turn silent across one would
-    # be probed or ended at wake. The consumer parks they subtract are durations
-    # on time.monotonic(), so a sleep inside a park can only lengthen a window.
+    # The idle clocks below, every stamp they measure from and the consumer parks
+    # they subtract are on platform_compat.awake_now(), which a host sleep does not
+    # advance: on Windows time.monotonic() counts a sleep, so a turn silent across
+    # one would be probed or ended at wake.
     last_data_ts = platform_compat.awake_now()
     # Observed-turn state. Unread on a prompted turn (observe_idle is None).
     _observe_t0 = last_data_ts

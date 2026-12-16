@@ -7713,6 +7713,7 @@
       "mcp_server_use_now_remove": "열린 채팅을 다시 시작해 사용 중지",
       "mcp_server_share": "이 서버를 다른 채팅 및 Bots와 공유",
       "mcp_server_learn_more": "자세히 보기",
+      "mcp_server_restart_cost": "이 서버를 공유하거나 공유를 중단하므로, 다시 시작 확인란을 선택하지 않았더라도 ‘적용’을 누를 때 열린 채팅이 다시 시작됩니다. 응답 중인 채팅은 응답이 끝나면 다시 시작됩니다.",
       "reason_why": "이유",
       "carried_show_code": "코드 보기",
       "kind_workflow_save": "저장할 워크플로",
@@ -10727,6 +10728,9 @@
       "workflowSidebarRow": {
         "could_not_load_snapshot": "스냅샷을 불러올 수 없습니다:",
         "events_count_other": "이벤트 {{n}}개"
+      },
+      "unreadMark": {
+        "unread": "읽지 않음"
       },
       "pins": {
         "pinned_messages": "Pinned messages",
@@ -14044,6 +14048,7 @@
       "why_credentials": "자격 증명을 내주므로 채팅마다 MCP 서버를 따로 실행합니다.",
       "why_no_stdio": "stdio 파이프가 없어서 채팅마다 따로 연결합니다.",
       "why_session_label": "채팅의 세션 레이블을 요청하는데 공유 백엔드는 이를 전달할 수 없으므로 채팅마다 따로 실행됩니다.",
+      "why_edition_per_chat": "공유 백엔드가 닿을 수 없는 것(채팅의 ssh-agent 등)으로 로그인하므로 채팅마다 따로 실행됩니다.",
       "why_roots": "각 채팅의 폴더에서 시작되므로 채팅마다 따로 실행됩니다.",
       "stub_error_cwd_roots": "{{name}}은(는) 각 채팅의 폴더에서 시작되므로 채팅마다 따로 실행됩니다. 폴더를 사용하지 않으면 ‘공유 허용(폴더를 사용하지 않음)’을 선택하세요.",
       "cwd_roots_not_used": "공유 허용(폴더를 사용하지 않음)",
@@ -20778,9 +20783,11 @@
       "copy": "이미지 복사",
       "share": "공유",
       "save_all_other": "{{count}}장 모두 저장",
+      "save_row": "가로로 이어 저장",
       "share_text_other": "{{productName}}와(과) 함께한 나의 {{year}}년: 에이전트 작업 {{hours}}시간. 나만의 크루 만들기: {{url}}",
       "toast_saved": "저장됨: {{name}}",
       "toast_saved_all_other": "이미지 {{count}}장을 순서대로 저장했습니다.",
+      "toast_saved_zip_other": "카드 {{count}}장을 저장했습니다({{name}})",
       "toast_copied": "이미지를 복사했습니다. 원하는 곳에 붙여 넣으세요.",
       "toast_copy_unsupported": "이 브라우저에서는 이미지를 복사할 수 없어 대신 저장했습니다.",
       "toast_shared": "공유했습니다.",

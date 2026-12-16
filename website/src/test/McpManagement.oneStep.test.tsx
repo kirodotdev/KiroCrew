@@ -737,6 +737,11 @@ describe('the launch a share approves', () => {
       'why_session_label',
     ],
     [
+      'a server the edition keeps in each chat that also asks for roots',
+      server({ can_stub: false, cwd_roots: true, edition_per_chat: true }),
+      'why_edition_per_chat',
+    ],
+    [
       'a server whose env keeps it per chat',
       server({ stub: true, in_allowlist: true, pooling_blocked_by_env: true }),
       'state_direct_env_reason',

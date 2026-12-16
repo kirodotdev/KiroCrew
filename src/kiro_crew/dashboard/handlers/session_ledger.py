@@ -4,7 +4,9 @@ Thin mapping over :mod:`kiro_crew.session_ledger`. The security contract is
 the Issue Radar crew-route one: the ledger a request touches is derived from
 the CALLING SESSION's identity (``X-Session-Key``, vetted by
 ``_recognize_session``), never from the request body — so a session can only
-ever read or write its own ledger, and raw HTTP with no recognized session
+ever read or write its own ledger. A caller token auth did not admit as
+internal (a browser cookie, an app token) is refused before the key is used,
+and raw HTTP with no recognized session
 identity is refused. So is an internal-secret request over loopback TCP whose
 declared key no ``X-Session-Token`` attests (the requests ``token_auth`` logs as
 "would refuse"), with ``session_unattested`` and before recognition; the
@@ -54,6 +56,29 @@ async def _resolve_ledger_key(
     """
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
+    claim = request.get("app")
+    app_claim = claim if isinstance(claim, str) else ""
+    if request.get("internal_auth") is not True:
+        # On loopback a strict path with no secret header falls through to cookie
+        # or app-token auth, and the session key is then only the caller's word
+        # for whose ledger it is. An agent's MCP tools come in with the secret or
+        # the agent-socket capability, which token auth marks internal.
+        sel().log_api_access(
+            caller=str(request.get("user") or "unknown"),
+            operation=operation,
+            outcome="denied",
+            source="dashboard",
+            resources="cookie_caller_block",
+            error="internal_auth_required",
+            app=app_claim,
+        )
+        return None, web.json_response(
+            {
+                "error": "The work ledger is reachable only by an agent's own tools.",
+                "code": "internal_auth_required",
+            },
+            status=403,
+        )
     if request.get("unattested_session_key") is True:
         # An internal-secret TCP caller whose declared key no transport attests:
         # the set ``token_auth`` logs as "would refuse", refused here in either
@@ -66,6 +91,7 @@ async def _resolve_ledger_key(
             source="dashboard",
             resources="unattested_session_block",
             error="caller session is not attested",
+            app=app_claim,
         )
         return None, web.json_response(
             {"error": "caller session is not attested", "code": "session_unattested"},
@@ -84,6 +110,7 @@ async def _resolve_ledger_key(
             source="dashboard",
             resources="restricted_session_block",
             error="Ledger writes are not allowed in this session mode.",
+            app=app_claim,
         )
         return None, web.json_response(
             {

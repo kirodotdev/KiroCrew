@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import threading
 import time
@@ -239,7 +240,19 @@ class Ledger:
                 continue
             try:
                 d = json.loads(line)
-                self._seen[d["fp"]] = LedgerEntry(**d)
+                entry = LedgerEntry(**d)
+                ts = entry.ts
+                if (
+                    isinstance(ts, bool)
+                    or not isinstance(ts, (int, float))
+                    or not math.isfinite(ts)
+                ):
+                    entry.ts = 0.0
+                if not all(
+                    isinstance(v, str) for v in (entry.fp, entry.kind, entry.target, entry.status)
+                ):
+                    continue
+                self._seen[entry.fp] = entry
             except Exception:  # noqa: BLE001
                 continue  # tolerate a torn final line (crash mid-append)
 
@@ -273,7 +286,9 @@ class Ledger:
             if self.retry_cooldown_s <= 0:
                 return False  # always retryable
             now = time.time() if now is None else now
-            return (now - e.ts) < self.retry_cooldown_s
+            age = now - e.ts
+            # A stamp more than a window ahead is a clock step or a bad row, not a recent miss.
+            return -self.retry_cooldown_s < age < self.retry_cooldown_s
         return True  # hard-terminal
 
     def status_of(self, fp: str) -> str | None:

@@ -8005,6 +8005,7 @@
       "mcp_server_use_now_remove": "Reiniciar los chats abiertos para dejar de usarlo",
       "mcp_server_share": "Compartir este servidor con otros chats y Bots",
       "mcp_server_learn_more": "Más información",
+      "mcp_server_restart_cost": "Como este servidor se comparte, o deja de compartirse, pulsar Aplicar reinicia tus chats abiertos, aunque la casilla de reinicio no esté marcada. Un chat que está respondiendo se reinicia cuando termina su respuesta.",
       "reason_why": "Por qué",
       "carried_show_code": "Mostrar código",
       "kind_workflow_save": "Flujo de trabajo para guardar",
@@ -11215,6 +11216,9 @@
         "events_count_one": "{{n}} evento",
         "events_count_many": "{{n}} eventos",
         "events_count_other": "{{n}} eventos"
+      },
+      "unreadMark": {
+        "unread": "Sin leer"
       },
       "pins": {
         "pinned_messages": "Mensajes fijados",
@@ -14762,6 +14766,7 @@
       "why_credentials": "Entrega credenciales, así que cada chat inicia su propio servidor MCP.",
       "why_no_stdio": "No tiene canal stdio, así que cada chat se conecta por su cuenta.",
       "why_session_label": "Pide la etiqueta de sesión del chat, que un backend compartido no puede transmitir, así que cada chat ejecuta su propia copia.",
+      "why_edition_per_chat": "Inicia sesión mediante algo que un backend compartido no puede alcanzar, como el ssh-agent del chat, así que cada chat ejecuta su propia copia.",
       "why_roots": "Se inicia en la carpeta de cada chat, así que cada chat ejecuta su propia copia.",
       "stub_error_cwd_roots": "{{name}} se inicia en la carpeta de cada chat, así que cada chat ejecuta su propia copia. Si no usa la carpeta, elige \"Permitir compartir (no usa la carpeta)\".",
       "cwd_roots_not_used": "Permitir compartir (no usa la carpeta)",
@@ -21800,6 +21805,7 @@
       "save_all_one": "Guardar {{count}} imagen",
       "save_all_many": "Guardar las {{count}}",
       "save_all_other": "Guardar las {{count}}",
+      "save_row": "Guardar en fila",
       "share_text_one": "Mi {{year}} con {{productName}}: {{hours}} hora de trabajo de agentes. Crea tu propio equipo: {{url}}",
       "share_text_many": "Mi {{year}} con {{productName}}: {{hours}} horas de trabajo de agentes. Crea tu propio equipo: {{url}}",
       "share_text_other": "Mi {{year}} con {{productName}}: {{hours}} horas de trabajo de agentes. Crea tu propio equipo: {{url}}",
@@ -21807,6 +21813,9 @@
       "toast_saved_all_one": "Se guardó {{count}} imagen.",
       "toast_saved_all_many": "Se guardaron {{count}} imágenes, en orden.",
       "toast_saved_all_other": "Se guardaron {{count}} imágenes, en orden.",
+      "toast_saved_zip_one": "Se guardó {{count}} tarjeta ({{name}})",
+      "toast_saved_zip_many": "Se guardaron {{count}} tarjetas ({{name}})",
+      "toast_saved_zip_other": "Se guardaron {{count}} tarjetas ({{name}})",
       "toast_copied": "Imagen copiada. Pégala donde quieras.",
       "toast_copy_unsupported": "Este navegador no puede copiar imágenes, así que se guardó la imagen.",
       "toast_shared": "Compartido.",

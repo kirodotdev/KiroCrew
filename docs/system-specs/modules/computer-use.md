@@ -1548,7 +1548,7 @@ the application themselves, which is recoverable — where a launch verb that ru
 the agent wrote is not.
 
 A **command interpreter is refused by name** on both platforms (`cmd`, `powershell`,
-`wt`, `Terminal.app`, …). That list is explicitly *not* a security boundary and does
+`wt`, Git for Windows' `git-bash`, `git-cmd` and `mintty`, `Terminal.app`, …). That list is explicitly *not* a security boundary and does
 not claim completeness — an IDE with an embedded terminal defeats it. It exists
 because a shell is the one target the no-arguments rule cannot bound: it takes its
 work from a subsequent keystroke, so launching one and then using
@@ -5975,9 +5975,10 @@ uses is Pillow, for the JPEG).
   listens there either, the refusal says the abstract socket belongs to another user
   (`x11_wire.X11ForeignSocket`, `linux_session.R_FOREIGN_SOCKET`), or why it was not
   used (`x11_wire.X11RefusedSocket`, `linux_session.R_REFUSED_SOCKET`). The path is
-  not checked: the root-owned sticky `/tmp/.X11-unix` keeps another user from
+  not checked here: the root-owned sticky `/tmp/.X11-unix` keeps another user from
   replacing a running display's socket, and a server another account runs, or one a
-  container's backend cannot read the namespace of, stays reachable there.
+  container's backend cannot read the namespace of, stays reachable there. A Flatpak
+  launch on an X11 session checks it before the app starts (**Launching** below).
   A display with a peer guard (`x11_wire.register_peer_guard`, which only the
   [private desktop](#private-desktop-linux-no-desktop-session) registers) is decided by
   its guard alone: each socket that connects for it goes to the guard before its
@@ -6368,7 +6369,28 @@ uses is Pillow, for the JPEG).
   `spawn_env`, and that driver's child environment (`driver_runtime/env.py`)
   through the same allowlist, so neither passes it on. Residual: a gateway
   started with the switch set, from a shell or from the desktop app, is a proof
-  row no host has run yet. The launched
+  row no host has run yet. **What the app loads from the home directory.** On the
+  user's own desktop session the app runs outside the agent's sandbox with the
+  gateway's home directory as its working directory (`spawn_detached`), and the
+  allowlist passes the gateway's `HOME`, `TMPDIR` and `XDG_DATA_DIRS` but not
+  `XDG_CONFIG_HOME` or `XDG_DATA_HOME`, so the app uses `~/.config` and
+  `~/.local/share`. The launch itself hands it no variable that points a program
+  at extra code to load (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `GTK_MODULES`,
+  `GTK_PATH`, `PYTHONPATH` and the like are outside the allowlist), no program
+  but the root-owned one a system desktop entry names, and no entry from a
+  user-writable applications folder. The app then reads the home as it does when the user starts it, for
+  example the GTK 3 modules `~/.config/gtk-3.0/settings.ini` names, the GIO
+  handlers in `~/.local/share/applications`, `~/.config/mimeapps.list` and any
+  home folder `XDG_DATA_DIRS` lists, and a Python app's user site under
+  `~/.local/lib`. No sandbox tier seals those files (they are not run-later
+  folders, [security](security.md)), so the agent can write them and what such an
+  app loads can follow an agent write. The Computer Use opt-in accepts this as a
+  stated limit: `allowed_apps` and `extra_denied_apps` say which apps the agent may
+  drive, not what those apps load. An operator who wants those folders kept can
+  list them in `agent.sandbox_readonly_paths`. On the private desktop each app
+  gets that desktop's own home and XDG folders instead (`private_desktop_spawn.app_env`).
+  Pinned by `test_computer_use_launch_linux.py`
+  (`test_a_launched_app_starts_in_the_home_folder_with_no_variable_that_loads_code`). The launched
   window is matched on its executable name AND a program file only root can have
   written (`linux_driver_apps.exe_is_trusted`, through `/proc/<pid>/exe`). The name is
   the one the entry calls the program by or, for an entry that starts its program
@@ -6378,7 +6400,23 @@ uses is Pillow, for the JPEG).
   app nor reported as "already running". After the window appears, the launch
   waits up to 5 s (`LAUNCH_TREE_WAIT_SECS`) for its accessibility frame, because
   a GTK 4 app maps its window before it publishes its tree; the result is the
-  same either way.
+  same either way. Flatpak hands its app the display's socket file in
+  `/tmp/.X11-unix`, not the abstract name every other X client reaches first, so a
+  Flatpak target on an X11 session (not Wayland, by `desktop_session.env_facts`) is
+  checked before `spawn_detached` starts it (`launch_linux._flatpak_display_refusal`):
+  when the abstract name answers and something listens at the file, that listener's
+  `SO_PEERCRED` pid and uid must be the abstract name's, or the launch refuses with
+  `ERR_FLATPAK_DISPLAY`. Each connect sends nothing and never waits. The file is asked
+  first, so with nothing listening there the abstract name is not connected to: an X
+  server with no other client resets when that connection closes. Both pids are the
+  kernel's record of each `listen()`, so another process's matches only if the number
+  was reused between the two; a pid the kernel does not give (a server outside this
+  pid namespace) and any other failed connect, such as to a listener whose queue is
+  full, refuse as one that cannot be identified. With no abstract name every client
+  reaches the file, and with nothing listening at the file the app reaches no one
+  through it, so both launches go ahead as before; a Wayland session is not checked.
+  The check covers a file that is not the X server's when the launch starts, not one
+  replaced between the check and Flatpak's start.
 - **The secure rule** (`atspi_tree.secure_verdict`). Role `PASSWORD_TEXT` is
   `password text`. `unproven text` is an unreadable role, or a text-bearing node
   (a text-input role, an editable combo box or spin button, or an editable role
@@ -6645,8 +6683,12 @@ the refusal each one gives:
 `not_linux`, `root`, `no_pidfd`, `no_sandbox`, `unsafe_program`,
 `unsafe_a11y_config`, `a11y_bus_outside` and `path_too_long` are permanent
 (`Availability.permanent`): only a change to the host or the gateway clears them.
-`missing`, `unconfined_session` and `folder_changed` clear after an install, a
-restart of the chat sessions or a restart of the gateway.
+`missing` clears after an install; `unconfined_session` and `folder_changed` clear
+after a restart of the gateway. A restart of the chat sessions (`POST
+/api/sessions/restart`) does not clear `unconfined_session`: the agent processes it
+counts include the gateway's shared background runtime (chat suggestions, auto
+titles), which that restart leaves running, while the gateway's restart closes it with
+every other session before it execs.
 
 The package table lives once, in `private_desktop_host.REQUIRED` (`Xvfb`,
 `dbus-daemon`, the accessibility bus launcher and the GSettings schemas) and
@@ -6944,8 +6986,12 @@ thread posts a request or waits for an answer, and a read never raises.
   `starting`, `running`, `failed`, `latched`, `stuck`), `display` and `size` while it
   runs, `missing` (at most 6 programs), `install_hint`, `apps` (the count), `reason`
   and `restart`, the restart the host check's refusal waits on
-  (`private_desktop_setup.RESTART_*`): `sessions` for `unconfined_session`, `gateway`
-  for `folder_changed`, else `""`. There is no block off
+  (`private_desktop_setup.RESTART_GATEWAY`): `gateway` for `unconfined_session` and
+  `folder_changed`, else `""`. Both name one verdict: while the host check refuses,
+  `reason` is that refusal's, so the line beside Restart Kiro Crew is the refusal the
+  restart clears and never what an earlier stop was for; only while it does not refuse
+  is `reason`, with the key on, the owner's own (a failed start's, a stop's, three
+  stops), else the host check's. There is no block off
   Linux, in a process that is not the gateway (the CLI; `private_desktop.gateway_owner()`
   is `None` there), while the key is off under the upstream driver, or while it is off
   on a computer where a desktop session the native driver can use is found. With the
@@ -6974,7 +7020,9 @@ thread posts a request or waits for an answer, and a read never raises.
   from the moment a start is asked for, before its thread takes it, and a start that
   raises ends `failed`. Each problem says one next step:
   a reason that names its own (a host refused for good, a refusal that can clear,
-  stuck) is also the `user_action`; latched names its state alone as the message,
+  stuck) is also the `user_action`; stuck's is its own text (`TEXT_STUCK`) even while
+  the host check refuses, since its view offers the restart that text names; latched
+  names its state alone as the message,
   "The private desktop stopped three times in ten minutes and no longer starts by
   itself." (`TEXT_LATCHED_STOPS`, without the agent's pointer to Settings), and leaves
   the step to the Start beside it
@@ -7038,13 +7086,12 @@ thread posts a request or waits for an answer, and a read never raises.
   for good has Close, and a failed start with the key on and latched have Start
   alone: a stopped desktop stays stopped until Start, which checks the host itself,
   so a read would show the same view. A `private_desktop_failed` whose block names a
-  `restart` offers, before that action, the restart its reason asks for: for
-  `sessions`, Settings › Connections' Apply & Restart (`RestartButton`, `POST
-  /api/sessions/restart`, with its own confirm), after which the dialog reads the
-  document again, so the refusal clears and Start shows; for `gateway`, the same
-  Restart Kiro Crew a stuck desktop has. Both are routes the dashboard already
-  serves. The restart is then the one primary, and Start beside it is not: Start is
-  refused again until the restart ran. Stuck has the restart its title names, the
+  `restart` (`gateway`) offers, before that action, the restart its reason asks for:
+  the same Restart Kiro Crew a stuck desktop has, a route the dashboard already
+  serves. It is never the chat sessions' Apply & Restart, which leaves the gateway's
+  shared background runtime running. The restart is then the one primary, and Start
+  beside it is not: Start is refused again until the restart ran. Stuck has the
+  restart its title names, the
   About tab's two-step `RestartGatewayButton` posting `POST /api/restart`, beside
   Check again, since it also clears once its programs end; a restart that fails says
   so on the dialog's error line.
@@ -7133,7 +7180,7 @@ things:
   `state` within the owner's vocabulary, `display` only as `:<digits>`, `size` only
   as `<digits>x<digits>`, `missing` at most 6 names of at most 32 characters,
   `install_hint` at most 300 characters, `apps` an integer from 0 to 12, `offered`
-  true only for a JSON `true`, and `restart` within `""`, `sessions` and `gateway`. A raised exception, including a missing setup module, becomes a
+  true only for a JSON `true`, and `restart` within `""` and `gateway`. A raised exception, including a missing setup module, becomes a
   shaped `error` document whose sentence is the handler's own, never the
   exception text.
 
@@ -8261,7 +8308,7 @@ runner's display.
 | `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled. Also which privileges the token holds |
 | `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn that asks for its window without activation; `installed_program_verdict`, the one owner of "is this a program file this account cannot change", shared with the allowed-apps identity check |
 | `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -g -a` (pinned absolute, launched without coming forward) with no document and no arguments |
-| `computer_use/launch_linux.py` | The Linux launch catalog, under either driver: root-owned system desktop entries only, the launched app's environment (`spawn_env`), the detached spawn, the program file and Flatpak id a running pid is named by, and whether a target runs in a Flatpak or Snap sandbox of its own (`runs_own_sandbox`) |
+| `computer_use/launch_linux.py` | The Linux launch catalog, under either driver: root-owned system desktop entries only, the launched app's environment (`spawn_env`), the detached spawn, the program file and Flatpak id a running pid is named by, whether a target runs in a Flatpak or Snap sandbox of its own (`runs_own_sandbox`), and the display check before a Flatpak launch on an X11 session (`_flatpak_display_refusal`) |
 | `computer_use/desktop_env.py` | The environment a launched desktop app may inherit (`desktop_env`): display, session bus, locale, accessibility switches and the GTK renderer, by an allowlist that never holds `NO_AT_BRIDGE` and copies a switch that can also turn the bridge off only with the value that keeps it on (`BRIDGE_ON_VALUES`) |
 | `computer_use/desktop_session.py` | The desktop session facts every driver shares: `SessionInfo` and its kinds, the five named capabilities a session claims (`capability_flags`), the Linux session's kind from the environment (`env_facts`), the macOS session through `session_macos`, the Windows session check over `windows_desktop`'s facts (`detect_windows`), and `detect`, which asks the driver in use for its Linux claim |
 | `computer_use/linux_driver.py` | `LinuxBackend`: the X11 and AT-SPI driver behind `driver: auto` and `native`. The import path and patch surface (a `_facade_mirror` facade over the five owners below) and the one class body, which binds the owners' members by name and keeps the session and AT-SPI client plumbing, the lane it picks by route, the X connection a raw-input verb must open (`_input_session`), `status`, `probe_permissions`, `snapshot`, `window_bounds` and `close` |

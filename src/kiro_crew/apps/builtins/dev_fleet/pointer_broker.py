@@ -139,7 +139,7 @@ class GatewayPointerBroker:
         try:
             token = await self._ensure_token()
             payload = await self._get_state(token, fresh)
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
             raise live.PointerUnavailable(f"gateway live-target route unreachable: {exc}") from exc
         if payload is None:
             # The token was refused: it may have expired or the gateway may have
@@ -148,7 +148,7 @@ class GatewayPointerBroker:
             try:
                 token = await self._ensure_token()
                 payload = await self._get_state(token, fresh)
-            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
                 raise live.PointerUnavailable(
                     f"gateway live-target route unreachable: {exc}"
                 ) from exc
@@ -304,7 +304,7 @@ class GatewayPointerBroker:
                             f"gateway removal-lease route answered HTTP {resp.status}"
                         )
                     data = await resp.json(content_type=None)
-            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
                 raise live.PointerUnavailable(
                     f"gateway removal-lease route unreachable: {exc}"
                 ) from exc
