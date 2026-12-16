@@ -7389,7 +7389,8 @@ actual Messages.app and reply to real people.
 ## WhatsApp channel
 
 A QR-linked **personal** account, paired as a linked device over the WhatsApp Web
-protocol (`neonize`, an optional extra installed with `kirocrew[whatsapp]`). There
+protocol (`neonize`, the optional `whatsapp` extra's dependency, installed by its
+own name). There
 is no bot identity and no Business account, so the agent sends **as the
 operator**, which is what makes the two invariants below load-bearing rather
 than tidy.
