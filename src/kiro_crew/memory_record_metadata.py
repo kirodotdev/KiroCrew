@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from kiro_crew import memory_v2
 from kiro_crew._sqlite_compat import sqlite3
 
 logger = logging.getLogger(__name__)
@@ -664,7 +665,9 @@ def sync_record(
             (record_id,),
         )
         if after and not after.get("is_deleted") and current["status"] == "active":
-            body = " ".join(str(after.get(key) or "") for key in ("key", "text", "value_json"))
+            # A fact's value_json writes a line break as an escape; index its visible text.
+            value = memory_v2.visible_text(str(after.get("value_json") or ""))
+            body = " ".join((str(after.get("key") or ""), str(after.get("text") or ""), value))
             db.execute("INSERT INTO memory_fts (path,content) VALUES (?,?)", (record_id, body))
     return result
 

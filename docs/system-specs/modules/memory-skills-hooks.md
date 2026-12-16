@@ -586,7 +586,11 @@ V2 preference/project reads preserve the guarded manual-file reader. A refused
 source remains an error, not an empty document. V2 FTS rebuild is an explicit
 transaction over current database facts, rules, episodes and history; it reads no
 learning sidecars and creates no separate database. Every normal content mutation
-updates its FTS projection in the same transaction. Recall checks current record
+updates its FTS projection in the same transaction. The projection holds a fact's or
+rule's value as `memory_v2.visible_text` reads it, at a write and at a rebuild, so a
+word after a line break in the value is found; an episode's text is held as written.
+A search row an older build wrote keeps its escaped text until a write publishes
+that record's row again or the index is rebuilt; no open re-indexes it. Recall checks current record
 status and validity before returning matches. A write's metadata is a patch over
 the record's current metadata, except that a fact write through `set_semantic`
 that sets a different value (compared as `_json_value_equal` does) does not
