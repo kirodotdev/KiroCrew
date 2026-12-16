@@ -250,10 +250,10 @@ describe('SteeringTab', () => {
     // every row would bury the ones that mean something. In the header there is
     // room, and the mode is the document's own property.
     renderTab()
-    await waitFor(() => expect(screen.getByText('personal.md')).toBeInTheDocument())
+    // The header's chip comes with the auto-selection, a render after the rows.
+    await waitFor(() => expect(screen.getAllByText('always').length).toBe(1))
     const list = screen.getByRole('group', { name: 'Steering files' })
     expect(within(list).queryByText('always')).not.toBeInTheDocument()
-    expect(screen.getAllByText('always').length).toBe(1)
   })
 
   it('chips a non-default mode with the token the file actually declares', async () => {
