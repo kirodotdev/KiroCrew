@@ -392,11 +392,11 @@ def test_the_captured_spawn_keeps_the_turn_on_the_tool_branch_until_it_settles()
 
     in_flight, settled = (True, False), (False, True)
     assert [row[:2] for row in seen] == [
-        ("toolu_bdrk_0176a9Qi5zhiWrirZuH41zak", "in_progress"),
-        ("toolu_bdrk_0176a9Qi5zhiWrirZuH41zak", "completed"),
-        ("toolu_bdrk_01ALBGDwjDbLTfxjk3UHTSg5", "pending"),
-        ("toolu_bdrk_01ALBGDwjDbLTfxjk3UHTSg5", "in_progress"),
-        ("toolu_bdrk_01ALBGDwjDbLTfxjk3UHTSg5", "completed"),
+        ("toolu_bdrk_01QPWcZ1G2mxVxGcgMitpjqA", "in_progress"),
+        ("toolu_bdrk_01QPWcZ1G2mxVxGcgMitpjqA", "completed"),
+        ("toolu_bdrk_01CHzjR2B6QgnvteEC6M1uZT", "pending"),
+        ("toolu_bdrk_01CHzjR2B6QgnvteEC6M1uZT", "in_progress"),
+        ("toolu_bdrk_01CHzjR2B6QgnvteEC6M1uZT", "completed"),
         ("invoke_subagent", "pending"),
         ("invoke_subagent", "in_progress"),
         ("run_command", "pending"),
