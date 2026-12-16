@@ -35,6 +35,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from kiro_crew import platform_compat
+from kiro_crew.bounded_read import bounded_read_regular_file
 
 logger = logging.getLogger("kiro_crew.host_timezone")
 
@@ -63,9 +64,24 @@ _STATE_LOCK = threading.Lock()
 _REFRESH_LOCK = threading.Lock()
 
 _LOCALTIME = Path("/etc/localtime")
-# Debian and Ubuntu name the zone here too, which is what is left when /etc/localtime
-# is a copied file rather than a link (container images, a bind mount).
+# Debian and Ubuntu name the zone here too: after a link that names no zoneinfo/ path, and for a
+# copied /etc/localtime (container images, a bind mount) when that zone's file holds the copy's
+# bytes or the walk names no zone for them.
 _ETC_TIMEZONE = Path("/etc/timezone")
+#: The largest zone file or zone1970.tab read, in bytes; no real one nears it.
+_ZONE_FILE_MAX = 64 * 1024
+# shortcut: past this many entries the walk for a copied /etc/localtime names nothing (a
+# zoneinfo tree holds about 600 without posix/ and right/); a zoneinfo.TZPATH root above that
+# tree (PYTHONTZPATH=/usr/share:/usr/share/zoneinfo) walks far more. Raise it if a tree nears it.
+_WALK_MAX_ENTRIES = 5000
+#: tzdata's geographic areas: a name below one (Asia/Tokyo) comes before a legacy alias (Japan).
+_AREAS = frozenset(
+    "Africa America Antarctica Arctic Asia Atlantic Australia Europe Indian Pacific".split()
+)
+# ((/etc/localtime's bytes, *each root's stamp), the zone the walk named), kept across ticks.
+_LOCALTIME_ZONE: list[tuple[tuple[object, ...], str] | None] = [None]
+# The last (/etc/timezone zone, zone used instead) warned about.
+_STALE_ETC_TIMEZONE_WARNED = [("", "")]
 _UNDETECTED_WARNED = [False]
 # The last unloadable TZ value warned about, so an unchanged TZ is not warned about again.
 _UNLOADABLE_TZ_WARNED = [""]
@@ -129,9 +145,16 @@ def _zone_of_tz_file(path: str) -> str:
 
 
 def _detect_system_zone() -> str:
-    """The zone the system itself is set to, ignoring ``TZ``, or ``""``."""
+    """The zone the system itself is set to, ignoring ``TZ``, or ``""``.
+
+    A linked ``/etc/localtime`` names it by the path it links to, else ``/etc/timezone`` does. A
+    copied one names it by ``/etc/timezone`` if that zone's file holds the copy's bytes, else by
+    the zone file that does, else by ``/etc/timezone`` as written.
+    """
+    linked = False
     try:
-        if _LOCALTIME.is_symlink():
+        linked = _LOCALTIME.is_symlink()
+        if linked:
             target = str(_LOCALTIME.resolve())
             if "zoneinfo/" in target:
                 return target.split("zoneinfo/", 1)[1]
@@ -139,9 +162,11 @@ def _detect_system_zone() -> str:
         pass
     if not platform_compat.IS_WINDOWS:
         try:
-            named = _ETC_TIMEZONE.read_text(encoding="utf-8").strip()
+            named = _zone_file_bytes(_ETC_TIMEZONE).decode("utf-8").strip()
         except Exception:
             named = ""
+        if not linked:
+            named = _zone_of_copy(named)
         if named:
             return named
     if platform_compat.IS_WINDOWS:
@@ -187,11 +212,16 @@ def _zone_file_bytes(path: str | Path, size: int | None = None) -> bytes:
     """The regular file *path*'s bytes if *size* long (64 KiB at most if no size), else ``b""``."""
     try:
         info = os.stat(path)
-        # A FIFO or a device would block the read or never end it; no zone file nears 64 KiB.
-        fits = info.st_size <= 64 * 1024 if size is None else info.st_size == size
-        return Path(path).read_bytes() if stat.S_ISREG(info.st_mode) and fits else b""
+        fits = info.st_size <= _ZONE_FILE_MAX if size is None else info.st_size == size
+        if not (stat.S_ISREG(info.st_mode) and fits):
+            return b""
+        # Opened non-blocking and refused unless still a regular file, so a FIFO or a device
+        # swapped in after the stat never blocks. One byte past the size checked, itself 64 KiB
+        # at most: a file that grew is refused.
+        data = bounded_read_regular_file(os.fspath(path), info.st_size + 1)
     except (OSError, ValueError):  # ValueError: a NUL byte in the path
         return b""
+    return data if len(data) == info.st_size else b""
 
 
 def _holds(name: str, data: bytes) -> bool:
@@ -202,9 +232,133 @@ def _holds(name: str, data: bytes) -> bool:
     return bool(first) and _zone_file_bytes(first, len(data)) == data
 
 
-def _loadable(name: str) -> bool:
+def _zone_of_copy(named: str) -> str:
+    """The zone of ``/etc/localtime`` as a copied file, the file the C library reads.
+
+    *named*, ``/etc/timezone``'s zone, if its file holds the copy's bytes, else the zone the walk
+    names for them, with one warning when *named* is another, else *named*.
+    """
+    data = _zone_file_bytes(_LOCALTIME)
+    if _holds(named, data) and _loadable(named, fresh=True):
+        return named
+    found = _zone_like_localtime(data)
+    if found and named and _STALE_ETC_TIMEZONE_WARNED[0] != (named, found):
+        _STALE_ETC_TIMEZONE_WARNED[0] = (named, found)
+        logger.warning(
+            "%s names %r, but %s is a copy of %s; using it", _ETC_TIMEZONE, named, _LOCALTIME, found
+        )
+    return found or named
+
+
+def _zone_like_localtime(data: bytes) -> str:
+    """The zone the walk names for *data*, cached on the bytes and each ``zoneinfo.TZPATH`` root.
+
+    A refresh runs on every timer tick, so the walk runs again only when the bytes change, a root
+    is added, removed or changes its own entries (tzdata installed, a tree mounted), or the zone
+    named stops holding the bytes (a tzdata update rewrites its files).
+    """
+    key = (data, *map(_stamp, zoneinfo.TZPATH))
+    cached = _LOCALTIME_ZONE[0]
+    if cached is None or cached[0] != key or (cached[1] and not _holds(cached[1], data)):
+        cached = (key, _zone_holding(data))
+        _LOCALTIME_ZONE[0] = cached
+    return cached[1]
+
+
+def _stamp(root: str) -> tuple[str, int, int]:
+    """A ``zoneinfo.TZPATH`` root with its inode and modification time, zeros when it is missing."""
     try:
-        ZoneInfo(name)
+        info = os.stat(root)
+    except (OSError, ValueError):
+        return (root, 0, 0)
+    return (root, info.st_ino, info.st_mtime_ns)
+
+
+def _zone_holding(data: bytes) -> str:
+    """The zone whose first file on ``zoneinfo.TZPATH`` holds *data*, or ``""``.
+
+    Of several, a zone ``zone1970.tab`` lists, then ``UTC`` (else ``Etc/UTC``), then an Area/City
+    name before a legacy alias, then the shortest, then by name. Without a ``zone1970.tab`` to
+    read, several name none unless one is UTC's: a tree that installs aliases as hard links or
+    copies marks no name as the zone (``Europe/Oslo`` holds ``Europe/Berlin``'s bytes).
+    """
+    found = _names_holding(data) if data.startswith(b"TZif") else set()
+    if found is None:
+        return ""
+    # posixrules holds the default DST rules, and localtime (Debian's link back to
+    # /etc/localtime) the system zone: neither is a name.
+    names = [
+        name
+        for name in found - {"posixrules", "localtime"}
+        if _holds(name, data) and _loadable(name, fresh=True)
+    ]
+    if len(names) < 2:
+        return names[0] if names else ""
+    table = _zone_table()
+    utc = ("UTC", "Etc/UTC")
+    if table is None:
+        return next((n for n in utc if n in names), "")
+    return min(
+        names,
+        key=lambda n: (n not in table, n not in utc, n.partition("/")[0] not in _AREAS, len(n), n),
+    )
+
+
+def _names_holding(data: bytes) -> set[str] | None:
+    """The names below the ``zoneinfo.TZPATH`` roots whose files hold *data*, or None past the cap.
+
+    Below a root the walk follows no link to a folder, which could lead to a tree of any size, so a
+    zone reachable only through one is no name here. It counts each entry as it is listed, so one
+    huge folder stops it at the cap too.
+    """
+    names: set[str] = set()
+    entries = 0
+    for root in zoneinfo.TZPATH:
+        folders = [""]
+        while folders:
+            rel = folders.pop()
+            try:
+                with os.scandir(os.path.join(root, rel)) as listing:
+                    for entry in listing:
+                        entries += 1
+                        if entries > _WALK_MAX_ENTRIES:
+                            return None
+                        name = f"{rel}/{entry.name}" if rel else entry.name
+                        if not entry.is_dir(follow_symlinks=False):
+                            if _zone_file_bytes(entry.path, len(data)) == data:
+                                names.add(name)
+                        # Leap-second and POSIX-rule variants, which available_timezones() skips
+                        # too, and a zoneinfo tree nested in a root: no zone key has such a part.
+                        elif entry.name not in ("posix", "right", "zoneinfo"):
+                            folders.append(name)
+            except (OSError, ValueError):  # a folder that vanished or cannot be listed: skipped
+                continue
+    return names
+
+
+def _zone_table() -> frozenset[str] | None:
+    """The zones the ``zone1970.tab`` tables under the ``zoneinfo.TZPATH`` roots list, or None.
+
+    tzdata's table of each place's own zone, never an alias: its rows are country codes,
+    coordinates, the zone, then an optional comment. None when no root has one listing a zone.
+    """
+    zones = set()
+    for root in zoneinfo.TZPATH:
+        text = _zone_file_bytes(os.path.join(root, "zone1970.tab")).decode("utf-8", "replace")
+        for line in text.splitlines():
+            columns = line.split("\t")
+            if not line.startswith("#") and len(columns) >= 3 and columns[2]:
+                zones.add(columns[2])
+    return frozenset(zones) or None
+
+
+def _loadable(name: str, *, fresh: bool = False) -> bool:
+    """Whether *name* loads as a zone; *fresh* reads its file now, not ``ZoneInfo``'s cache."""
+    # shortcut: ZoneInfo opens the file blocking, so a FIFO swapped in after the bounded read
+    # stalls this load; loading the bytes already read would close it, worth it once a zoneinfo
+    # tree is writable by anyone but root.
+    try:
+        (ZoneInfo.no_cache if fresh else ZoneInfo)(name)
     except Exception:
         return False
     return True
@@ -374,6 +528,8 @@ def reset_host_timezone() -> None:
     global _STATE
     with _STATE_LOCK:
         _STATE = None
+    _LOCALTIME_ZONE[0] = None
+    _STALE_ETC_TIMEZONE_WARNED[0] = ("", "")
     _UNDETECTED_WARNED[0] = False
     _UNLOADABLE_TZ_WARNED[0] = ""
     _SYSTEM_ZONE_WARNED[0] = ""

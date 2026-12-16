@@ -31,7 +31,7 @@
         "title": {}
       }
     },
-    "agent_version": "2.12.1",
+    "agent_version": "2.13.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -106,13 +106,13 @@
           "server": "probe",
           "tool": "delete_file"
         },
-        "title": "mcp.probe.delete_file",
+        "title": "probe: delete_file",
         "tool_call_id": "call_probe_1",
         "tool_identity_trusted": true,
         "tool_input": "{\n  \"server\": \"probe\",\n  \"tool\": \"delete_file\",\n  \"arguments\": {\n    \"path\": \"probe.txt\"\n  }\n}",
         "tool_kind": "execute",
         "tool_name": "delete_file",
-        "wire_title": "mcp.probe.delete_file"
+        "wire_title": "probe: delete_file"
       }
     ],
     "frame": "session/update",
@@ -251,12 +251,6 @@
     "session_update": "session_info_update"
   },
   {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "session_info_update"
-  },
-  {
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
@@ -266,5 +260,11 @@
       0
     ],
     "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
   }
 ]

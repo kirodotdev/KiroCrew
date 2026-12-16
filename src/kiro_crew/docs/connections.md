@@ -47,6 +47,19 @@ its url reads **Sign-in unavailable**, unless its `oauth` block names a `clientI
 of your own. A confidential client's secret goes on that server's row on the
 **MCP Servers** page.
 
+### Connecting from a chat
+
+You do not have to open this page first. Ask for something in a service that is
+not connected, such as "what is in my Gmail inbox?", and the agent puts a
+**Connect** card in the chat. Press **Connect**, sign in on the provider's own page,
+and the agent carries on with what you asked.
+
+For a provider in the second row above, the card shows the OAuth app form the first
+time: enter the Client ID and Client secret there and press **Save**, then
+**Connect** on the same card. One Google app serves all six Google products, and a
+Save on any Google card sets up the others. The agent never sees what you type
+into the form.
+
 ## Adding your own MCP server
 
 Anything not in the catalogue is added by hand on the **MCP Servers** page

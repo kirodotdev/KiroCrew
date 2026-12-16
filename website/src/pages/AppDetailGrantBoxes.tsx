@@ -1,8 +1,8 @@
-import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, ShieldAlert, Webhook } from 'lucide-react'
+import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, ShieldAlert, Webhook, Wrench } from 'lucide-react'
 import { useState } from 'react'
 import { i18nT } from '../i18n/t'
 import { api } from '../api/client'
-import { Toggle } from '../components/ui'
+import { Badge, Toggle } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { desktopCapabilityLine, knownDesktopCapabilities, type DesktopCapability } from '../components/appstore/desktopCapabilities'
 import { browserVerbLine, knownBrowserVerbs, type BrowserVerb } from '../components/appstore/browserVerbs'
@@ -343,6 +343,31 @@ export function KiroOperationsBox({ grant }: { grant?: { approved: string[]; sta
       </div>
       <div className="mt-1.5 text-[11px] text-muted">
         {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>kiroOperations</code>
+      </div>
+    </div>
+  )
+}
+
+/** `permissions.harnessRequirements`: every known declared guarantee, the held-back ones marked. */
+export function HarnessRequirementsBox({ grant }: { grant?: { approved: string[]; staged: string[] } }) {
+  const names = [...(grant?.approved || []), ...(grant?.staged || [])]
+  if (names.length === 0) return null
+  return (
+    <div className="rounded-md border border-border px-2.5 py-2" data-testid="harness-requirements">
+      <div className="flex items-start gap-2 text-text">
+        <Wrench size={13} className="mt-[2px] shrink-0 text-muted" />
+        <div className="flex min-w-0 flex-col gap-1">
+          <span>{i18nT('pages.appDetailPage.harness_requirements_card_heading')}</span>
+          <div className="flex flex-wrap gap-1">
+            {names.map(req => (
+              <span key={req} data-testid={`harness-requirement-${req}`} className="inline-flex max-w-full flex-wrap items-center gap-1">
+                {/* One unbroken chip: a known name is short, and a cut inside it misreads. */}
+                <code className="whitespace-nowrap bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{req}</code>
+                {grant?.staged.includes(req) && <Badge variant="warn">{i18nT('pages.appDetailPage.grant_not_approved')}</Badge>}
+              </span>
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   )

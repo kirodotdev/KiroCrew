@@ -283,6 +283,24 @@ test("the pet overlay is a non-activating panel on macOS only", () => {
   }
 });
 
+test("turning content protection off reaches the open overlay and later ones", () => {
+  const { mod, created } = loadPetOverlays();
+  try {
+    mod.openPetWindow("http://localhost:6777", "tok");
+    assert.strictEqual(created[0].contentProtection, true);
+    mod.setOverlayContentProtection(false);
+    assert.strictEqual(created[0].contentProtection, false);
+    mod.closePetWindow();
+    mod.openPetWindow("http://localhost:6777", "tok");
+    assert.strictEqual(created.length, 2);
+    assert.strictEqual(created[1].contentProtection, false);
+    mod.setOverlayContentProtection(true);
+    assert.strictEqual(created[1].contentProtection, true);
+  } finally {
+    mod.closePetWindow();
+  }
+});
+
 // #11865: on Windows a non-activatable window has every mouse button-down eaten
 // by Chromium (WM_MOUSEACTIVATE -> MA_NOACTIVATEANDEAT), so the pet could never
 // be clicked or dragged. It must stay activatable there, and only there.

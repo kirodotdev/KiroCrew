@@ -28,6 +28,7 @@ from history_consolidation_retry_helpers import (
 
 from kiro_crew import history as history_mod
 from kiro_crew.history import ConversationLog
+from kiro_crew.history_schema import HUMAN_TURN_META_KEY
 from kiro_crew.testing.wait import await_until, finished
 
 
@@ -265,7 +266,7 @@ async def test_persistence_disabled_after_extraction_refuses_before_marking(
     from kiro_crew import history_consolidation
     from kiro_crew.history_consolidation import _CONSOLIDATION_REFUSED
 
-    log = _seed_log(tmp_path)
+    log = _seed_log(tmp_path, human=True)
     c = _make_consolidator(log)
     c._migrated = False
     disabled = False
@@ -294,7 +295,7 @@ async def test_persistence_disabled_after_extraction_refuses_before_marking(
 async def test_persistence_flip_after_first_commit_finishes_the_run(tmp_path, monkeypatch):
     from kiro_crew import history_consolidation
 
-    log = _seed_log(tmp_path)
+    log = _seed_log(tmp_path, human=True)
     c = _make_consolidator(log)
     c._migrated = False
     disabled = False
@@ -331,7 +332,7 @@ async def test_cas_refused_first_publication_does_not_arm_commit_latch(tmp_path,
     from kiro_crew import history_consolidation
     from kiro_crew.history_consolidation import _CONSOLIDATION_REFUSED
 
-    log = _seed_log(tmp_path)
+    log = _seed_log(tmp_path, human=True)
     c = _make_consolidator(log)
     c._migrated = False
     disabled = False
@@ -404,7 +405,7 @@ async def test_a_refused_hold_after_the_first_commit_marks_the_span(
     it again and ``append_history`` -- which carries no receipt -- appends the
     same entry twice. The later outputs are skipped with a warning instead.
     """
-    log = _seed_log(tmp_path)
+    log = _seed_log(tmp_path, human=True)
     c = _make_consolidator(log)
     c._migrated = False
     c._call_llm = AsyncMock(
@@ -821,7 +822,7 @@ async def test_pending_extraction_rechecks_its_actual_transcript(
         log = _seed_log(tmp_path, count=0)
         quote = "Please replace old@example.com with new@example.com."
         with history_mod.allow_on_loop_persist():
-            log.append(KEY, "user", quote)
+            log.append(KEY, "user", quote, extra_meta={HUMAN_TURN_META_KEY: True})
         c = _make_consolidator(log, vector_store=vectors)
         monkeypatch.setattr("kiro_crew.context.store_of_session", lambda *_: store_name)
         monkeypatch.setattr(ContextBuilder, "ensure_store", AsyncMock(return_value=vectors))

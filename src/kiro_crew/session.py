@@ -569,6 +569,7 @@ class SessionManager:
     _continuable_fallback = _views._continuable_fallback
     _compacting = _views._compacting
     _compact_cooldown_until = _views._compact_cooldown_until
+    _compact_timeout_backoff = _views._compact_timeout_backoff
     _compact_pending_verdict = _views._compact_pending_verdict
     _on_compacted = _views._on_compacted
     _pool_started = _views._pool_started
@@ -675,6 +676,7 @@ class SessionManager:
     start_pool = _runtimes.start_pool
     _ensure_background = _runtimes._ensure_background
     _configured_bg_backend_raw = _runtimes._configured_bg_backend_raw
+    _bg_backend_override = _runtimes._bg_backend_override
     _configured_bg_backend = _runtimes._configured_bg_backend
     _bg_backend_supports_runtime = _runtimes._bg_backend_supports_runtime
     _reap_drained_bg_runtimes_locked = _runtimes._reap_drained_bg_runtimes_locked
@@ -899,6 +901,10 @@ class SessionManager:
         # whatever the last load in this process happened to publish.
         self._adopted_autocompact_pct = published_autocompact_pct()
         self._provider_factory = provider_factory
+        # The config the factory was built from. A change outside the factory's
+        # paths adopts ``_cfg`` alone, so a check of where a new session starts
+        # reads this one (``_live_session_off_slot_backend``).
+        self._factory_cfg = cfg
         # Installed by the dashboard once its state exists (set_subagent_probe);
         # None means "no dashboard, so no children can be attached".
         self._subagent_probe: "Callable[[str], bool | Awaitable[bool]] | None" = None

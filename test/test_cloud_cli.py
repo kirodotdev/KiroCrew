@@ -10,6 +10,7 @@ import shutil
 import sys
 
 import pytest
+from test_ssh_proxycommand_path import _GATEWAY_UID, _THIRD_PARTY_UID, _tree_owned_by
 
 from kiro_crew import cli_cloud, platform_compat
 from kiro_crew.cloud import connect as connect_mod
@@ -858,6 +859,50 @@ class TestDoctor:
         assert f"but refused: executable is owned by another user (uid {uid})" in out
         for folder in (link_dir, binary.parent):
             owned = f"executable parent is owned by another user (uid {uid})"
+            assert f"Refused: {os.path.realpath(folder)}: {owned}" in out
+
+    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="POSIX ownership semantics")
+    def test_doctor_names_every_file_and_folder_the_check_refuses_for_the_cli(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """The aws CLI row lists the refused folders too, as the plugin row does."""
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        cli = tmp_path / "pkg" / "aws"
+        cli.parent.mkdir()
+        cli.write_text("#!/bin/sh\n")
+        cli.chmod(0o755)
+        link_dir = tmp_path / "bin"
+        link_dir.mkdir()
+        (link_dir / "aws").symlink_to(cli)
+        empty_bin = tmp_path / "emptybin"
+        empty_bin.mkdir()
+        monkeypatch.setenv("PATH", str(empty_bin))
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(engine, "_REFUSED_AWS_BIN_DIRS", set())
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # A third account owns every file and folder this test made, and the gateway's uid
+        # is pinned: as root the real owner is 0, which the check accepts.
+        owned_by_another = _tree_owned_by(_THIRD_PARTY_UID, tmp_path)
+        monkeypatch.setattr(github_runner, "Path", owned_by_another)
+        monkeypatch.setattr(platform_compat, "Path", owned_by_another)
+        monkeypatch.setattr(os, "geteuid", lambda: _GATEWAY_UID)
+        monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-west-2"))
+        monkeypatch.setattr(cli_cloud.ssm, "session_manager_plugin_installed", lambda: True)
+        monkeypatch.setattr(cli_cloud.ssm, "session_manager_plugin_left_off", lambda: None)
+        monkeypatch.setattr(
+            cli_cloud.iam,
+            "reachability_check",
+            lambda profile, region: {"reachable": False, "note": ""},
+        )
+
+        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 1
+        out = capsys.readouterr().out
+        assert f"aws CLI found at {link_dir / 'aws'} but refused: executable is owned" in out
+        owned = f"executable parent is owned by another user (uid {_THIRD_PARTY_UID})"
+        for folder in (link_dir, cli.parent):
             assert f"Refused: {os.path.realpath(folder)}: {owned}" in out
 
     @pytest.mark.parametrize(

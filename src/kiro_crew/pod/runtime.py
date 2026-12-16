@@ -126,6 +126,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
     )
     from kiro_crew.pod.runtime_lifecycle import (  # noqa: F401
         DRAIN_TIMEOUT_SECS,
+        HOME_IN_USE_MARKER,
         RECLAIMED_MARKER,
         cgroup_procs_file,
         drain_cgroup,
@@ -290,7 +291,7 @@ def read_env_file(cfg: PodConfig, name: str) -> dict[str, str]:
     unreadable pods dir and a comments-only file all yield the same empty
     mapping, so a caller that must tell "absent" from "exists but cannot be
     positively read" MUST NOT read the pin through here -- see
-    ``dev_fleet._read_pin_strict``, which propagates the failure instead.
+    Dev Fleet's ``_read_pin_strict``, which propagates the failure instead.
 
     Takes the pod NAME, so the path read is one an operator named. A caller that
     instead reads whatever files happen to be in the pods directory is choosing its
@@ -438,7 +439,7 @@ def write_env_file(cfg: PodConfig, name: str, updates: dict[str, str]) -> None:
         for key, val in data.items():
             if not env_overrides.is_single_line_env_value(val):
                 raise PodError(f"pod env value for {key!r} must be single-line")
-        cfg.pods_dir.mkdir(parents=True, exist_ok=True)
+        cfg.make_owner_only_pods_dir()
         # Keep a UTF-8 byte-order mark the file was saved with: it is what makes
         # read_env_file decode the file as UTF-8, and dropping it would leave a
         # non-ASCII value to the locale decode on the next read. Read off the base's
@@ -1814,6 +1815,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
     ),
     "kiro_crew.pod.runtime_lifecycle": (
         "DRAIN_TIMEOUT_SECS",
+        "HOME_IN_USE_MARKER",
         "RECLAIMED_MARKER",
         "_CGROUP_ROOT",
         "_install_pod_dropin",

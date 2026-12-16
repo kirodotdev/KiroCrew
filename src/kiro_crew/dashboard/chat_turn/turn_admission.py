@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import turn_timing
 from kiro_crew.agent_sdk.kas_telemetry_notice import deliver as deliver_kas_telemetry_note
+from kiro_crew.agent_sdk.mcp_problems import APP_CHAT_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.config.loader import normalize_agent_model
 from kiro_crew.context import discard_memory_prefetch
 from kiro_crew.dashboard.chat_utils import (
@@ -17,6 +18,10 @@ from kiro_crew.dashboard.chat_utils import (
     APP_AGENT_REFUSED_KIND,
     slot_history_key,
     tighten_live_slot_memory_mode,
+)
+from kiro_crew.dashboard.claude_project_settings_notice import (
+    offer_settings_for_refused_start,
+    surface_claude_project_settings,
 )
 from kiro_crew.dashboard.crew_api_app_turn import grant_of, runs_listed_bot
 from kiro_crew.dashboard.effort_overlay_mark import (
@@ -35,6 +40,7 @@ from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_
 from kiro_crew.platform import redact_log_via_context
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
+from kiro_crew.requested_start_agent import requested_start_agent
 from kiro_crew.session_context_scope import allocation_kwargs as _context_scope_allocation_kwargs
 
 if TYPE_CHECKING:
@@ -956,7 +962,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     _requested_model = slot.model or agent_model or ""
     _overlay_mark = effort_overlay_clear_kwargs(slot)
     _allocation_kwargs: dict[str, Any] = dict(
-        agent=kiro_agent or slot.agent or None,
+        agent=requested_start_agent(kiro_agent, None, slot.agent),
         # Same canonical crew identity as the eager-spawn path — the two
         # must agree or an eager session and its real first turn would
         # carry different watchdog windows.
@@ -1127,7 +1133,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         except BaseException as exc:
             # A start that failed builds nothing: drop the memory read early for it.
             discard_memory_prefetch(slot.workspace or None, memory_store, message)
-            shown = await offer_cards_for_refused_start(state, slot, session_key, exc)
+            shown = await offer_cards_for_refused_start(
+                state, slot, session_key, exc
+            ) or await offer_settings_for_refused_start(state, slot, exc)
             if shown is not None:
                 raise shown from exc
             raise
@@ -1183,6 +1191,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # Held but not yet marked acquired: release it if this await is cancelled, like
     # the reprojection above.
     try:
+        if is_new and app_agent_binding_applies(slot):
+            # The eager spawn skips an app-bound slot, so this turn started the
+            # app agent's MCP servers; its prompt waits (bounded) for them.
+            await wait_for_declared_mcp(client, APP_CHAT_MCP_WAIT_SECS, run="App chat turn")
         _fallback = await _fallback_turn_project(
             _turn_project,
             getattr(client, "cwd", None),
@@ -1434,6 +1446,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         _notice_steer_upgrade(state, slot, client)
         await deliver_kas_telemetry_note(state, client)
         await _notice_seed_declined(state, slot, client)
+        await surface_claude_project_settings(state, slot, client)
         await _notice_unresolved_control_plane(state, slot, client)
         await surface_harness_project_config(state, slot, client)
         _notice_crew_left_out_mcp(state, slot, client)

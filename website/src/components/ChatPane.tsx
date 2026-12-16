@@ -34,6 +34,8 @@ import { preparingCaption as preparingCaptionFor } from './chat/preparingCaption
 import CrewmateLiveActivity from './chat/CrewmateLiveActivity'
 import PreparingReplyBubble from './chat/PreparingReplyBubble'
 import { useUnreadLanding } from './chat/useUnreadLanding'
+import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
+import { useChatSetting } from '../hooks/useChatSetting'
 import { useRedactionHostsReload } from './chat/useRedactionHostsReload'
 import ErrorNotice from './ErrorNotice'
 import { GUIDE_KEEP_CLEAR } from '../guide/trustRoot'
@@ -114,6 +116,9 @@ import { useChatPaneStop, useChatPaneRunSync } from './useChatPaneTurnControl'
 import { useChatPaneContinue } from './useChatPaneContinue'
 import { useChatPaneRenderers, ChatPaneAboveRows } from './ChatPaneTranscript'
 import { useQuoteJump } from '../pages/chat/useQuoteJump'
+import { useSearchHitWalk } from '../pages/chat/useSearchHitWalk'
+import SearchHighlightContext from '../hooks/SearchHighlightContext'
+import type { ChatHistoryHit } from '../api/client'
 import { slotRowByKey } from '../store/slotIndex'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { useMarkTranscriptShown } from '../hooks/useAckCronNotesInView'
@@ -192,6 +197,9 @@ export default function ChatPane({
   // In-pane report of a title rename / regenerate that did not land (#9727):
   // the main header routes the same failure into its action banner.
   const [titleError, setTitleError] = useState<{ title: string; message: string } | null>(null)
+  // A search jump can page beyond this pane's held transcript. A rejected page
+  // stays as an error until dismissed or the reader tries another jump.
+  const [historyLoadError, setHistoryLoadError] = useState<{ slot: string; message: string } | null>(null)
   // The transcript is virtualized (chat-core P5-e): ChatMessageList owns the
   // scroller and the stick-to-bottom follow through VirtualTranscript. The pane
   // keeps the element ref for the pinned-prompt hook, a handle for the jump
@@ -439,6 +447,7 @@ export default function ChatPane({
     loading: pagesActiveSlot ? loadingOlder : paneLoadingOlder,
     load: pagesActiveSlot ? loadOlder : pagesPane ? loadOlderPane : null,
   }), [pagesActiveSlot, activeHasMore, warmHasMore, loadingOlder, paneLoadingOlder, loadOlder, pagesPane, loadOlderPane])
+  const showSectionMarkers = useChatSetting('showSectionMarkers')
   const { unreadRun, unreadCount } = useUnreadLanding({
     enabled: !!crewmate,
     slotKey,
@@ -456,6 +465,7 @@ export default function ChatPane({
     getDisplayItems,
     mountIndex: mountRowIndex,
     restoreOwned: transcriptRestoreOwned,
+    undrawn: showSectionMarkers ? undefined : isSectionMarkerRow,
   })
   // What the crewmate is doing right now, for the status line above the
   // working indicator: read through the SAME seam the DM header's identity
@@ -930,6 +940,37 @@ export default function ChatPane({
     scrollerEl: () => scrollerRef.current,
     claimScroll: pin.cancelJumpInPlace,
   })
+  // The history search's "Show in chat": a held row lands through the quote
+  // jump above (unfold, glide, ring); one not held yet pages older history in
+  // through the pane's own walk until it arrives.
+  const { jumpToMessage: landHit, say: sayHitNotice } = quoteJump
+  const { showHit } = useSearchHitWalk({
+    messages,
+    older: {
+      hasMore: olderHasMore,
+      loading: (pagesActiveSlot ? loadingOlder : paneLoadingOlder) || !transcriptLoaded,
+      failed: pagesActiveSlot ? olderFailed : paneOlderFailed,
+      load: pagesActiveSlot ? loadOlder : pagesPane ? loadOlderPane : null,
+    },
+    land: landHit,
+    miss: why => {
+      if (why === 'failed') {
+        setHistoryLoadError({ slot: slotKey, message: i18nT('components.chatPane.earlier_messages_load_failed') })
+        return
+      }
+      sayHitNotice(i18nT('pages.chat.deepLink.message_unavailable'))
+    },
+    resetKey: slotKey,
+  })
+  const showHitInChat = useCallback((hit: ChatHistoryHit) => {
+    setHistoryLoadError(null)
+    showHit({ ts: hit.ts, mid: hit.mid })
+  }, [showHit])
+  // The search's text, marked in this pane's rows while the search is open.
+  const [historyTerm, setHistoryTerm] = useState('')
+  const historyHighlight = useMemo(() => ({
+    term: search.isOpen ? historyTerm : '', caseSensitive: false, currentMessageIdx: -1, currentOccurrenceIdx: -1,
+  }), [search.isOpen, historyTerm])
 
   // The composer dock floats over the bottom of the scroller (ChatPage's
   // layout, shared measurement): `dockH` is what the scroller pays below its
@@ -983,6 +1024,9 @@ export default function ChatPane({
         data-pane-slot={slotKey}
         data-chat-scope=""
         aria-busy={firstPageSkeleton || undefined}
+        /* The host band floating over the pane's top (see `topInset`), for the
+           approval card's cap (requestRegionCap.ts), which must stay under it. */
+        data-pane-top-inset={topInset || undefined}
         {...dropTargetProps}
         /* No background of its own, like the single chat page's pane: each
            host paints `bg-bg` under it (the split grid, the side panel, the
@@ -1125,6 +1169,8 @@ export default function ChatPane({
           slotKey={slotKey}
           bot={crewmate ? { name: crewmate.label || crewmate.name, seed: crewmate.name, avatar: crewmate.avatar } : undefined}
           onQuoteMessage={messageQuote.quoteMessage}
+          onQueryChange={setHistoryTerm}
+          onShowInChat={showHitInChat}
         />
         <div className="relative z-[2]" style={topInset ? { top: topInset } : undefined}>
           <div ref={pin.pinFoldRef} aria-hidden className="h-0" />
@@ -1158,6 +1204,7 @@ export default function ChatPane({
         <ChatProjectDirCtx.Provider value={paneProjectDir}>
           <RunInTerminalOriginSlot.Provider value={crewmate ? slotKey : null}>
           <JumpRevealContext.Provider value={quoteJump.reveal}>
+          <SearchHighlightContext.Provider value={historyHighlight}>
           <ChatMessageList
             ref={listRef}
             messages={listMessages}
@@ -1284,6 +1331,7 @@ export default function ChatPane({
               ),
             }}
           />
+          </SearchHighlightContext.Provider>
           </JumpRevealContext.Provider>
           </RunInTerminalOriginSlot.Provider>
         </ChatProjectDirCtx.Provider>
@@ -1377,6 +1425,13 @@ export default function ChatPane({
             <StatusNotice testId="chat-pane-quote-unavailable" message={quoteJump.notice} onDismiss={quoteJump.dismissNotice} />
           </div>
         )}
+        {/* No hand-off: navigating away would discard this pane's unsent composer draft. */}
+        <ErrorNotice
+          className="mx-4 mt-2 mb-0 animate-rise"
+          testId="chat-pane-history-load-error"
+          message={historyLoadError?.slot === slotKey ? historyLoadError.message : ''}
+          onDismiss={() => setHistoryLoadError(null)}
+        />
         <StatusNotice
           className="mx-4 mt-2 mb-0 animate-rise"
           testId="chat-pane-upload-hint"

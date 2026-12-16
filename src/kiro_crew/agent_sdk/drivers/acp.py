@@ -92,6 +92,7 @@ __all__ = [
     "run_kiro_native_commands",
     "settings_default_model",
     "strands_model_is_foreign",
+    "strands_provider_request_shape",
     "drain_skill_view_aliases",
     "prune_skill_view_aliases_at_stop",
     "skill_view_alias_census",
@@ -453,6 +454,33 @@ def advertised_model_ids(entries: object) -> list[str]:
     from kiro_crew.acp.client import advertised_model_ids as _impl
 
     return _impl(entries)
+
+
+def strands_provider_request_shape(entry: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """``(shape, key)`` for a Test connection on one ``agent.strands_providers`` entry.
+
+    *shape* is what the entry's preset flags change on the wire: ``bearer`` (the
+    Anthropic auth flag), ``chat_thinking`` (the Chat ``thinking`` field or ``None``)
+    and ``responses_drop`` (Responses fields left out). *key* is the entry's key read
+    from the vault, ``""`` for none. Raises :exc:`ValueError` when the key's vault
+    entry is missing. Blocking. Delegates to the Strands harness so the route reaches
+    it through the SDK surface, function-local as :func:`strands_model_is_foreign`.
+    """
+    import json
+
+    from kiro_crew.acp.harness import strands_presets as presets
+    from kiro_crew.acp.harness.strands import _strands_entry_env, strands_entry_flags
+
+    flags = strands_entry_flags(entry)
+    thinking = flags.get(presets.CHAT_THINKING_FLAG)
+    shape = {
+        "bearer": flags.get(presets.ANTHROPIC_AUTH_FLAG) == "bearer",
+        "chat_thinking": json.loads(thinking) if thinking else None,
+        "responses_drop": [f for f in flags.get(presets.RESPONSES_DROP_FLAG, "").split(",") if f],
+    }
+    key_ref = entry.get("key", "")
+    key = _strands_entry_env({"key": key_ref}).pop("key", "") if key_ref else ""
+    return shape, key
 
 
 def strands_model_is_foreign(model_id: str) -> bool:
@@ -1480,9 +1508,11 @@ def strands_python_env_missing() -> tuple[str, str]:
     on the way, owner-only, which is also what the first spawn would do. Blocking.
     """
     from kiro_crew.acp.harness.strands import (
+        STRANDS_PYTHON_FLOOR,
         strands_project_dir,
         strands_python_env_issue,
         strands_python_setup_command,
+        strands_venv_too_old,
     )
 
     try:
@@ -1491,6 +1521,16 @@ def strands_python_env_missing() -> tuple[str, str]:
         return f"Strands project directory ({exc})", ""
     if not strands_python_env_issue(project_dir):
         return "", ""
+    old = strands_venv_too_old(project_dir)
+    if old is not None:
+        # The setup command alone leaves the old environment in place.
+        venv = os.path.join(project_dir, ".venv")
+        need = ".".join(str(part) for part in STRANDS_PYTHON_FLOOR)
+        return (
+            f"Strands Python environment (Python {old[0]}.{old[1]} at {venv}; delete it and "
+            f"create it again with Python {need} or newer)",
+            strands_python_setup_command(project_dir),
+        )
     return "Strands Python environment", strands_python_setup_command(project_dir)
 
 

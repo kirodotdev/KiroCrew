@@ -915,7 +915,7 @@ async def test_resolve_permission_counts_transport_rejection_as_refused(monkeypa
         ToolApprovalPolicy.AUTO_APPROVE,
         hooks=None,
         session_key="test-session",
-        on_decision=lambda outcome, mech, _why: decisions.append((outcome, mech)),
+        on_decision=lambda outcome, mech, _why, _tier: decisions.append((outcome, mech)),
     )
 
     assert approved is False
@@ -948,7 +948,7 @@ async def test_resolve_permission_reports_the_floor_rule(monkeypatch):
         ToolApprovalPolicy.AUTO_APPROVE,
         hooks=None,
         session_key="test-session",
-        on_decision=lambda _outcome, _mech, why: reasons.append(why),
+        on_decision=lambda _outcome, _mech, why, _tier: reasons.append(why),
     )
 
     assert reasons == [rule]

@@ -547,7 +547,11 @@ async def test_a_declined_claude_seed_carries_project_holds_inline(
     assert not client._claude_settings_authored
     assert not client._claude_local_settings_excluded
     options = client._claude_session_meta()["claudeCode"]["options"]
-    assert "settingSources" not in options
+    if decline == "hooks":
+        # The folder's own hooks file waits for the owner's yes, so its tier is out.
+        assert options["settingSources"] == ["user", "project"]
+    else:
+        assert "settingSources" not in options
     assert options["settings"]["disabledMcpjsonServers"] == ["weather"]
     assert client._claude_session_needs_options()
     from kiro_crew.acp.transport_errors import AcpToolGateUnroutable

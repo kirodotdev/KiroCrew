@@ -142,6 +142,20 @@ class TestSpawnPrep:
             sandbox._materialize_declared_mask_dirs()
         assert not (home / "apps" / "demo" / "data").exists()
 
+    def test_a_deleted_data_dir_names_turning_the_app_off_and_on(self, home):
+        """A ``data/`` deleted by hand is not an install, and turning the app on makes it again."""
+        from kiro_crew.apps.hooks_integration import _prepare_hook_load
+
+        data = _install(home, ["state/"])
+        data.rmdir()
+        with pytest.raises(SandboxCeilingUnsealable) as refused:
+            sandbox._materialize_declared_mask_dirs()
+        assert "it was deleted or moved" in str(refused.value)
+        assert "Disable and re-enable 'demo' in Apps \u203a Library" in str(refused.value)
+        assert not data.exists()
+        _prepare_hook_load("demo")  # what an enable runs for an app with backend hooks
+        assert sandbox._materialize_declared_mask_dirs() == [str(data / "state")]
+
     def test_with_nothing_of_the_app_on_disk_the_entry_is_skipped(self, home):
         """A retained declaration whose app has no tree and no data has nothing to mask yet."""
         (home / "apps").mkdir()

@@ -545,14 +545,14 @@ class TestPoolSizeConfig:
         assert _get_pool_size(config) == 5
 
     def test_pool_size_clamped_to_max_10(self):
-        from kiro_crew.knowledge.llm_pool import DEFAULT_POOL_SIZE, _get_pool_size
+        from kiro_crew.knowledge.llm_pool import _get_pool_size
         config = {"knowledge": {"extraction_pool_size": 99}}
-        assert _get_pool_size(config) == DEFAULT_POOL_SIZE
+        assert _get_pool_size(config) == 10
 
     def test_pool_size_clamped_to_min_1(self):
-        from kiro_crew.knowledge.llm_pool import DEFAULT_POOL_SIZE, _get_pool_size
+        from kiro_crew.knowledge.llm_pool import _get_pool_size
         config = {"knowledge": {"extraction_pool_size": 0}}
-        assert _get_pool_size(config) == DEFAULT_POOL_SIZE
+        assert _get_pool_size(config) == 1
 
 
 # Extraction model resolution

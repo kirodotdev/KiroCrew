@@ -10,6 +10,7 @@
  * and the import map will resolve it to the host's vendored copy.
  */
 import {
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -31,9 +32,10 @@ import { AppIdentityProvider, useAppIdentity, type AppOrigin } from './identity'
 import { AppQueryClientProvider } from './appQueryClient'
 // The scoped-API layer, kept in its own module so it is NOT published on this
 // barrel -- see the header of ./scopedApi for why.
-import { useCtx, AppScopedApiProvider, type AppApi, type AppApiError, type AppInfo, type AppUpdate } from './scopedApi'
+import { useCtx, AppScopedApiProvider, refuseSendBesideSend, type AppApi, type AppApiError, type AppInfo, type AppUpdate } from './scopedApi'
 import type { SlotPush } from './slotPush'
 import { chatLaunchMemoryMode, chatLaunchOpensDraft, type ChatLaunchMemoryMode } from './chatLaunch'
+import { ComposerSpotCallerContext } from './composerSpots'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 // Re-exported as TYPES: the barrel<->vendor-stub parity gate counts value
 // exports, and a type vanishes at runtime, so an app author keeps these names
@@ -514,16 +516,22 @@ export function useChatLauncher(): {
    */
   createChat: (opts: ChatCreateOptions) => Promise<string>
 } {
-  const { navigate, launchChat, isActive } = useCtx()
+  const { navigate, launchChat, isActive, info } = useCtx()
+  const spotCaller = useContext(ComposerSpotCallerContext)?.name
 
   const openChat = useCallback((opts: ChatLaunchOptions = {}) => {
     // Session-shaping options describe a NEW session, so they are dropped for a
     // targeted launch rather than applied to a session the user already has.
     const memoryMode = opts.slotKey ? undefined : chatLaunchMemoryMode(opts.memoryMode)
     const sessionFolder = !opts.slotKey && opts.sessionFolder === false ? false : undefined
+    const opensDraft = opts.slotKey
+      ? opts.autoSend === false
+      : chatLaunchOpensDraft({ autoSend: opts.autoSend, memoryMode, sessionFolder })
+    // A launch with a message that does not only open a draft sends it for the person.
+    if (opts.message && !opensDraft) refuseSendBesideSend(spotCaller, info.name)
     const target = opts.slotKey
       ? `/chat?sid=${encodeURIComponent(opts.slotKey)}`
-      : chatLaunchOpensDraft({ autoSend: opts.autoSend, memoryMode, sessionFolder }) ? '/chat?new=1' : '/chat'
+      : opensDraft ? '/chat?new=1' : '/chat'
     // A hidden page leaves no launch intent behind, since the next /chat entry would
     // claim it; `navigate` then refuses the move itself.
     if (!isActive || isActive()) {
@@ -538,7 +546,7 @@ export function useChatLauncher(): {
       }
     }
     navigate(target)
-  }, [navigate, isActive])
+  }, [navigate, isActive, spotCaller, info.name])
 
   const createChat = useCallback((opts: ChatCreateOptions) => (
     launchChat
@@ -756,3 +764,7 @@ export type { KeepAliveStatus } from './keepAlive'
 
 export { useClaimChatLinks } from './chatLinkClaims'
 export type { ChatLinkClaim } from './chatLinkClaims'
+
+// A startup app's own box beside the docked composer's send button (level 99).
+export { useComposerSpots } from './composerSpots'
+export type { ComposerSpot } from './composerSpots'

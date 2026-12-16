@@ -434,6 +434,14 @@ def build_preview(
                 f"{risk_key} is set in Settings > Agent Harness > "
                 f"{DASHBOARD_KEYED_ENV_MAPS[risk_key]}, one key at a time",
             )
+        if risk_key == "agent.strands_providers":
+            # Keyed by entry id the same way, and an entry's base URL is where its
+            # vault key is sent, so an agent cannot propose one: a person adds it.
+            raise _fail(
+                "setting_not_editable",
+                f"{risk_key} is set in Settings > Agent Harness > Strands > Your "
+                "providers, one entry at a time",
+            )
         if before == p["value"]:
             raise _fail("no_change", f"'{label}' already has that value")
         out["title"] = f"Change {label}"

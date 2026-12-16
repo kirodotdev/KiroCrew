@@ -373,7 +373,7 @@ For Python app hooks with an existing cron grant, use
 use the toggle methods instead. Foreign and missing job IDs are refused.
 `await ctx.cron.run_job_async(job_id)` runs an owned job now, paused or not,
 without touching its schedule. It returns `False` when a run of that job is
-already in flight, and has no sync form.
+already in flight or the gateway is restarting, and has no sync form.
 
 To decide what to pause or resume, read your jobs fresh with
 `await ctx.cron.list_jobs_async(include_disabled=True)` (App Kit seam level 27): it
@@ -452,8 +452,8 @@ undeclared paths throws an error.
 
 ## Python Client
 
-Python apps, CLI tools and services use the source-only `kirocrew-client`
-package from a Kiro Crew checkout. Install steps, the constructor and the full
+Python apps, CLI tools and services use the `kirocrew-client` package,
+released to PyPI as a pre-release. Install steps, the constructor and the full
 method table are in [API Reference](api-reference.md#python-client).
 
 ## Publishing Your App

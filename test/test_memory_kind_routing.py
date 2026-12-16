@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from member_memory_helpers import declare_v2_store
 
+from kiro_crew import memory_fact_origin_gate as mfg
 from kiro_crew import memory_kind_routing as mkr
 from kiro_crew.config.section_builders import _build_memory_config
 from kiro_crew.history import _CONSOLIDATION_MAX_ATTEMPTS, HistoryConsolidator
@@ -724,6 +725,9 @@ async def _sorry(prompt: str) -> object:
 async def test_the_attempt_that_would_abandon_the_span_writes_it_without_the_routed_items(
     tmp_path, monkeypatch
 ) -> None:
+    # The answer's pref.* / user.* items are written: this span has no person's
+    # turn, so the fact origin gate is pinned off to test kind routing alone.
+    monkeypatch.setattr(mfg, "configured_mode", lambda: "off")
     seen: dict = {}
     _, store = await _run_pass(
         tmp_path,
@@ -746,6 +750,9 @@ async def test_the_attempt_that_would_abandon_the_span_writes_it_without_the_rou
 async def test_the_span_written_without_routed_items_never_pulls_an_item_into_the_window(
     tmp_path, monkeypatch
 ) -> None:
+    # The answer's pref.* / user.* items are written: this span has no person's
+    # turn, so the fact origin gate is pinned off to test kind routing alone.
+    monkeypatch.setattr(mfg, "configured_mode", lambda: "off")
     from kiro_crew.vector_memory_constants import _MAX_SEMANTIC_PER_CONSOLIDATION as cap
 
     def overflowing() -> dict:

@@ -140,6 +140,13 @@ def _is_bash_shell(shell: str) -> bool:
     return name in {"bash", "bash.exe"}
 
 
+def _is_windows_powershell(shell: str) -> bool:
+    """Whether *shell* is Windows PowerShell 5.1 (``powershell.exe``), not PowerShell 7's
+    ``pwsh``: 5.1 must not inherit a PowerShell 7 gateway's ``PSModulePath``."""
+    name = shell.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in {"powershell", "powershell.exe"}
+
+
 def _pty_child_env(extra: dict[str, str]) -> dict[str, str]:
     """Build the interactive shell's environment: the gateway environment plus
     *extra*, minus Kiro Crew's own Python startup variables.

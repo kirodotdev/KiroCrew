@@ -72,7 +72,8 @@ Resources:
   #     outbound-authenticated, so nothing needs to dial in, and an empty ingress
   #     list is the difference between a crew that is reachable by its owner and
   #     one that is reachable by the internet. Egress is open so the task can
-  #     pull its image and reach the model endpoint.
+  #     pull its image and reach the model endpoint, on both address families:
+  #     a declared egress list replaces the group's default rules.
   TaskSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -82,6 +83,9 @@ Resources:
         - IpProtocol: "-1"
           CidrIp: 0.0.0.0/0
           Description: Allow all outbound
+        - IpProtocol: "-1"
+          CidrIpv6: "::/0"
+          Description: Allow all outbound IPv6
       Tags:
         - { Key: "kirocrew:managed", Value: "true" }
         - { Key: "kirocrew:fargate", Value: !Ref StackTag }

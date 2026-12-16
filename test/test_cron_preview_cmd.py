@@ -13,6 +13,7 @@ import pytest
 from test_cron_call_tool_scan import (
     ACCOUNT_RESOURCE,
     CODEDEPLOY_TARGET,
+    CONFIRM_TOKEN,
     DRIVE_ID,
     GRAPH_MESSAGE_ID,
 )
@@ -410,6 +411,38 @@ class TestCronPreviewCallToolPath:
         assert received == calls
         assert "not sent: args.text reads as a credential" in out
         assert GITHUB_TOKEN not in out
+
+    def test_call_tool_sends_a_server_its_own_confirm_token_back(self, tmp_path: Path, capsys):
+        """The production rule: a token that reads as a credential only beside ``token`` is
+        refused until the same server has returned it, then sent to it as written."""
+        _write_script(
+            tmp_path, "s.py",
+            "from kiro_crew.cron_script import Report\n"
+            "def run(ctx):\n"
+            "    try:\n"
+            f"        ctx.call_tool('srv', 'confirm', {{'token': {CONFIRM_TOKEN!r}}})\n"
+            "    except ValueError as exc:\n"
+            "        print('first:', exc)\n"
+            "    minted = ctx.call_tool('srv', 'begin', {})\n"
+            "    ctx.call_tool('srv', 'confirm', {'token': minted})\n"
+            "    raise Report('sent')\n")
+        received = []
+        mock_client = type("MC", (), {
+            "call_tool": lambda self, tool, args: (
+                received.append((tool, args)), CONFIRM_TOKEN if tool == "begin" else "ok"
+            )[1],
+            "is_running": lambda self: True,
+            "close": lambda self: None,
+        })()
+        with _patch_resolve(tmp_path):
+            with patch("kiro_crew.cron_script.McpToolClient", return_value=mock_client):
+                _cron_preview(_make_args(f"{tmp_path / 's.py'}:run"))
+        out = capsys.readouterr().out
+        refused = "first: call_tool('srv', 'confirm') not sent: args.token reads as a credential"
+        assert f"{refused} beside its name" in out
+        assert CONFIRM_TOKEN not in out
+        assert received == [("begin", {}), ("confirm", {"token": CONFIRM_TOKEN})]
+        assert "Report:\nsent" in out
 
     def test_notify_prints_suppressed(self, tmp_path: Path, capsys):
         """ctx.notify() prints suppression message instead of delivering."""

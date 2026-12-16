@@ -228,7 +228,7 @@ async def test_weixin_hard_threshold_compaction_on_a_stalled_backend_ends(monkey
         monkeypatch.setattr(mgr, "check_context_usage", lambda _key, _prov: 99.0)
 
         await finished(
-            d._maybe_notice("userA", key, provider),
+            d._maybe_notice("userA", key, provider, gen=d._conv.current_gen("userA")),
             "weixin hard-threshold compaction on a backend that never ends the prompt",
         )
 

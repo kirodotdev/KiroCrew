@@ -37,6 +37,20 @@ _CONTROL_FD_FLAG = "--control-fd="
 #: the group is ended, at most :data:`_MAX_STOP_GRACE_SECONDS`.
 _STOP_GRACE_FLAG = "--stop-grace="
 _MAX_STOP_GRACE_SECONDS = 30.0
+#: ``--exec-path=<absolute path>``: the program to exec, so the command keeps its own
+#: ``argv[0]`` (a bare name, say) while no ``PATH`` lookup decides what runs. That
+#: ``argv[0]`` may then be any name, one starting with ``--`` included, so the options
+#: must end with :data:`_END_OF_OPTIONS`, and the name must not be empty.
+_EXEC_PATH_FLAG = "--exec-path="
+#: ``--``: the end of the options; every argument after it is the command's own.
+_END_OF_OPTIONS = "--"
+#: ``--parent-death-signal``: the command gets SIGKILL when this supervisor dies (Linux).
+#: The command alone, not what it started, and only while its credentials stay as they
+#: were: the kernel drops the tie when they change, as when it execs a set-user-ID,
+#: set-group-ID or file-capability program.
+_PARENT_DEATH_FLAG = "--parent-death-signal"
+#: ``prctl(2)`` option, the same number on every Linux architecture.
+_PR_SET_PDEATHSIG = 1
 
 
 def _apply_rlimits(spec: str) -> None:
@@ -189,15 +203,22 @@ _SYS_PIDFD_OPEN = 434
 _libc: object = None
 
 
-def _syscall(number: int, *args: object) -> int:
+def _libc_handle() -> object:
     global _libc
     if _libc is None:
         _libc = ctypes.CDLL(None, use_errno=True)
-    result = _libc.syscall(number, *args)  # type: ignore[attr-defined]
+    return _libc
+
+
+def _checked(result: int) -> int:
     if result < 0:
         errno = ctypes.get_errno()
         raise OSError(errno, os.strerror(errno))
     return int(result)
+
+
+def _syscall(number: int, *args: object) -> int:
+    return _checked(_libc_handle().syscall(number, *args))  # type: ignore[attr-defined]
 
 
 def _pidfd_open(pid: int) -> int:
@@ -224,6 +245,24 @@ def can_reap() -> bool:
     except (OSError, AttributeError):
         return False
     return True
+
+
+def _die_with_parent(parent: int) -> None:
+    """In the forked command, before it execs: SIGKILL once *parent* is gone.
+
+    The kernel sends it when the THREAD that forked this process exits, and the
+    supervisor is single-threaded, so that is the supervisor itself. A supervisor that
+    died before the ``prctl`` took effect has already handed this process to another
+    parent, and that death sends no signal, so a parent other than *parent* raises.
+    """
+    try:
+        prctl = _libc_handle().prctl  # type: ignore[attr-defined]
+    except AttributeError as exc:
+        raise OSError("the C library has no prctl") from exc
+    unused = ctypes.c_ulong(0)
+    _checked(prctl(_PR_SET_PDEATHSIG, ctypes.c_ulong(int(signal.SIGKILL)), unused, unused, unused))
+    if os.getppid() != parent:
+        raise OSError(f"the supervisor {parent} ended before the command was tied to it")
 
 
 def _signal_member(pid: int, pgid: int, sig: int) -> bool:
@@ -372,6 +411,13 @@ def _parse_stop_grace(raw: str) -> float:
     return grace
 
 
+def _parse_exec_path(raw: str) -> str:
+    """The program the owner named, refused unless it is an absolute path."""
+    if not Path(raw).is_absolute():
+        raise SystemExit(127)
+    return raw
+
+
 def _exit_code(status: int) -> int:
     if os.WIFEXITED(status):
         return os.WEXITSTATUS(status)
@@ -400,9 +446,26 @@ def main() -> None:
     # stop channel, see :func:`_wait_under_control`. It runs only where this process
     # leads its own group and can pin a member before signalling it, so a refused
     # host exits 127 before the command is started.
+    #
+    # Optional leading --exec-path=<absolute path>: exec that program while the
+    # command keeps its own argv[0], which may then be a bare name. That name can be
+    # anything, one starting with "--" included, so the options must then end with
+    # "--", and an empty name (execve refuses one) exits 127 before the fork.
+    #
+    # Optional "--": the end of the options; every argument after it is the command.
+    #
+    # Optional leading --parent-death-signal: the command is tied to this process with
+    # PR_SET_PDEATHSIG before it execs, so it gets SIGKILL when this supervisor dies,
+    # SIGKILL included. The tie holds the command alone, not what it starts, and the
+    # kernel drops it when the command's credentials change, as on an exec of a
+    # set-user-ID, set-group-ID or file-capability program. Linux only; elsewhere it
+    # exits 127 before the command starts.
     reap_survivors = False
     control_fd: int | None = None
     grace = _REAP_GRACE_SECONDS
+    exec_path: str | None = None
+    parent_death = False
+    options_ended = False
     while argv and argv[0].startswith("--"):
         if argv[0].startswith(_RLIMIT_FLAG):
             _apply_rlimits(argv[0][len(_RLIMIT_FLAG) :])
@@ -412,12 +475,24 @@ def main() -> None:
             control_fd = _parse_control_fd(argv[0][len(_CONTROL_FD_FLAG) :])
         elif argv[0].startswith(_STOP_GRACE_FLAG):
             grace = _parse_stop_grace(argv[0][len(_STOP_GRACE_FLAG) :])
+        elif argv[0].startswith(_EXEC_PATH_FLAG):
+            exec_path = _parse_exec_path(argv[0][len(_EXEC_PATH_FLAG) :])
+        elif argv[0] == _PARENT_DEATH_FLAG:
+            parent_death = True
+        elif argv[0] == _END_OF_OPTIONS:
+            options_ended = True
+            argv = argv[1:]
+            break
         else:
             raise SystemExit(127)
         argv = argv[1:]
-    if not argv or not Path(argv[0]).is_absolute():
+    if not argv or (exec_path is None and not Path(argv[0]).is_absolute()):
+        raise SystemExit(127)
+    if exec_path is not None and not (options_ended and argv[0]):
         raise SystemExit(127)
     if control_fd is not None and (os.getpgrp() != os.getpid() or not can_reap()):
+        raise SystemExit(127)
+    if parent_death and not sys.platform.startswith("linux"):
         raise SystemExit(127)
 
     # The gateway sends TERM to the whole session, then escalates to KILL.
@@ -425,6 +500,7 @@ def main() -> None:
     # while a pipe-holding descendant is still running.
     signal.signal(signal.SIGTERM, lambda _signum, _frame: None)
 
+    supervisor_pid = os.getpid() if parent_death else 0
     child_pid = os.fork()
     if child_pid == 0:
         try:
@@ -433,11 +509,15 @@ def main() -> None:
                 # The stop channel is this supervisor's alone: a command holding the
                 # read end could keep the owner's end of file from ever arriving here.
                 os.close(control_fd)
-            # This private supervisor is launched only by `_run_process`, which
-            # supplies a server-owned absolute executable and fixed argv. Avoid
-            # PATH lookup and keep the inherited, already-sanitized environment.
+            if parent_death:
+                _die_with_parent(supervisor_pid)
+            # The program is an absolute path (argv[0], or --exec-path), refused
+            # above otherwise, so no PATH lookup picks what runs. The arguments are
+            # the owner's command as the owner built it, and need not be fixed: an
+            # App Kit child's are the app's own. Keep the environment the owner
+            # handed over, scrubbed or named in full.
             os.execve(  # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
-                argv[0],
+                argv[0] if exec_path is None else exec_path,
                 argv,
                 os.environ,
             )

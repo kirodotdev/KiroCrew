@@ -559,6 +559,24 @@ async def drain_log_queue_before_hard_exit(timeout: float = 2.0) -> None:
         pass  # includes TimeoutError: reaching the exit is what matters
 
 
+def _under_kiro_crew(name: str) -> bool:
+    """Whether logger *name* sits under the ``kiro_crew`` logger, by name or by parent.
+
+    An admitted companion's top-level logger is made a child of ``kiro_crew``
+    (``platform.discovery._log_through_kiro_crew``), so its records reach every
+    ``kiro_crew`` handler although the name does not say so.
+    """
+    if name == "kiro_crew" or name.startswith("kiro_crew."):
+        return True
+    kiro_crew = logging.getLogger("kiro_crew")
+    node = logging.Logger.manager.loggerDict.get(name)
+    while isinstance(node, logging.Logger):
+        if node is kiro_crew:
+            return True
+        node = node.parent
+    return False
+
+
 def _kept_on_console(record: logging.LogRecord, own: str) -> bool:
     """False for an internal ``kiro_crew`` record below ERROR, which is already in ``gateway.log``.
 
@@ -568,8 +586,7 @@ def _kept_on_console(record: logging.LogRecord, own: str) -> bool:
     name = record.name
     if record.levelno >= logging.ERROR or name == own:
         return True
-    internal = name == "kiro_crew" or name.startswith("kiro_crew.")
-    return not internal or str(record.msg).startswith("SECURITY")
+    return not _under_kiro_crew(name) or str(record.msg).startswith("SECURITY")
 
 
 def _not_a_terminal_notice(record: logging.LogRecord) -> bool:
@@ -678,7 +695,9 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
     In every shape the ``kiro_crew`` logger is the SINGLE level gate: the file
     handler and the queue handler carry no level of their own, so a runtime
     ``agent.log_level`` change (``handlers/updates_streams.py::apply_log_level``) that
-    moves the logger reaches ``gateway.log`` with nothing else to update.
+    moves the logger reaches ``gateway.log`` with nothing else to update. An
+    admitted companion's top-level logger is made a child of ``kiro_crew``
+    (``platform.discovery._log_through_kiro_crew``), so the same gate covers it.
 
     Only the ``gateway`` command rotates ``gateway.log``. Every other process
     writes through ``_AppendOnlyLogFileHandler``, which never rotates and holds

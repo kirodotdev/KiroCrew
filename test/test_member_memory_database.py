@@ -16,6 +16,7 @@ import pytest
 
 from kiro_crew import memory_record_metadata, memory_schema, memory_stores
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.history_schema import HUMAN_TURN_META_KEY
 from kiro_crew.hooks import FileTooLargeError
 from kiro_crew.memory import MemoryStore
 from kiro_crew.vector_memory import (
@@ -530,7 +531,11 @@ async def test_unknown_metadata_field_commits_the_span_on_its_one_billed_extract
     """Through the consolidator: the extraction carrying an unknown metadata
     field commits on its only model call, advances the transcript marker and
     charges no failed attempt, so no retry re-bills the span."""
-    first = {"role": "user", "content": "My work email is a@example.com."}
+    first = {
+        "role": "user",
+        "content": "My work email is a@example.com.",
+        "meta": {HUMAN_TURN_META_KEY: True},
+    }
     second = {"role": "assistant", "content": "Noted your work email."}
     extraction = {
         "history_entry": "Recorded the work email.",
@@ -566,7 +571,12 @@ def _editor_on_vim(store) -> dict:
 def _switch_turn(snapshot: dict, said: str = _SWITCH) -> dict:
     """The person's turn *said*, a second after the fact's last change in *snapshot*."""
     at = datetime.fromisoformat(snapshot["user.editor"]["updated_at"]) + timedelta(seconds=1)
-    return {"role": "user", "content": said, "ts": at.isoformat()}
+    return {
+        "role": "user",
+        "content": said,
+        "ts": at.isoformat(),
+        "meta": {HUMAN_TURN_META_KEY: True},
+    }
 
 
 def _switch(key: str = "user.editor") -> dict:

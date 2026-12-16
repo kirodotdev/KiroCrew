@@ -82,6 +82,7 @@ from kiro_crew import __version__, _facade_mirror, platform_compat  # noqa: F401
 from kiro_crew.agent_discovery import list_agents  # noqa: F401
 from kiro_crew.atomic_write import atomic_write, fsync_dir, replace_with_retry  # noqa: F401
 from kiro_crew.config.paths import data_home, kiro_sessions_dir  # noqa: F401
+from kiro_crew.context_assembly.replay import _opens_wake_turn
 
 # The import path's layering note (why chat_handlers is imported function-locally)
 # is in ``session_transfer_install``, beside the code it governs.
@@ -568,6 +569,12 @@ def _assemble_bundle(
             continue
         role = m.get("role")
         injected = _turn_opening_inject_kind(m)
+        if not injected and _opens_wake_turn(m):
+            if not m.get("content"):
+                continue
+            # A sub-agent report or a monitor or AutoNudge wake that opened a
+            # turn travels the same way, named by its role.
+            injected = role
         meta = m.get("meta")
         if (
             role == "user"
@@ -578,10 +585,11 @@ def _assemble_bundle(
             # goes out as the generic one and the next import withholds it too.
             injected = "injected"
         if injected:
-            # A cron notification, an app message, a workflow or heartbeat wake:
-            # the chat shows it and the next reply answers it, so leaving it out
-            # drops a turn. It travels as the ``user`` prompt the model received,
-            # which every importer accepts, and the additive ``injected`` key says
+            # A cron notification, an app message, a workflow or heartbeat wake,
+            # a sub-agent report, or a monitor or AutoNudge wake: the chat shows
+            # it and the next reply answers it, so leaving it out drops a turn.
+            # It travels as a ``user`` row holding the stored row's text, which
+            # every importer accepts, and the additive ``injected`` key says
             # who sent it: the importer withholds the person's authority from it,
             # and the Markdown heading names the sender.
             role = "user"

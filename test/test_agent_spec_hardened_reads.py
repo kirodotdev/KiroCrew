@@ -1189,6 +1189,7 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/dashboard/handlers/connections.py": [("connections_mint", "dashboard")],
     "kiro_crew/dashboard/handlers/mcp_agent_sync.py": [("mcp_app_owned_servers", "dashboard")],
     "kiro_crew/dashboard/handlers/mcp_config_entries.py": [("mcp_find_server_spec", "dashboard")],
+    "kiro_crew/dashboard/handlers/mcp_custom.py": [("mcp_restart_notice", "dashboard")],
     "kiro_crew/dashboard/handlers/mcp_gateway_routes.py": [
         ("mcp_server_rows", "dashboard"),
         ("mcp_stub_eligibility", "dashboard"),

@@ -274,7 +274,13 @@ def test_computer_use_dispatch_refuses_a_remote_session(home, monkeypatch):
     _bind(home, "dashboard:a")
     name = sorted(computer_tools.MCP_COMPUTER_SCHEMAS)[0]
     out = computer_tools._dispatch(
-        name, {}, session_key="dashboard:a", agent="default", app="", approval_recorded=False
+        name,
+        {},
+        session_key="dashboard:a",
+        agent="default",
+        app="",
+        approval_recorded=False,
+        attested=True,
     )
     payload = json.loads(out) if out.lstrip().startswith("{") else {"text": out}
     assert "remote workspace" in json.dumps(payload)
@@ -480,7 +486,7 @@ code_channel_wrap_up delete_message deploy_artifact
 dismiss_notification get_chat_session kiro_cli_logs knowledge_add_document knowledge_dedup
 knowledge_list_sources learn_add learn_list learn_remove learn_update list_sessions
 local_knowledge_search mcp_server_wait memory_recall monitor_inspect monitor_start monitor_stop
-monitor_update monitor_watch nothing_to_do ops_mission_control_api pinned_memory pod_ls pod_provision_status pod_status
+monitor_update monitor_watch nothing_to_do ops_mission_control_api permissions pinned_memory pod_ls pod_provision_status pod_status
 read_slack_history read_slack_profile register_hook reset_conversation resource_status
 resource_subscribe resource_subscriptions resource_unsubscribe route_crew
 search_chat_history section_marker select_crew send_message send_notification session_ledger_read

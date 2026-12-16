@@ -7,9 +7,10 @@ trusted project's ``.kiro/skills``, and the bounds on how long a walk's answer i
 Each function here whose first parameter is ``self`` is a ``SkillsLoader`` method: the class
 binds it by name.
 
-Instance fields written: ``_configured_extra_paths``, ``_extra_paths``.
+Instance fields written: ``_configured_extra_paths``, ``_edition_extra_paths``,
+``_extra_paths``, ``_shipped_root_memo``.
 
-Instance fields read: ``_edition_extra_paths``, ``_roots_lock``.
+Instance fields read: ``_roots_lock``.
 """
 
 from __future__ import annotations
@@ -956,3 +957,51 @@ def _adopt_extra_paths(self, resolved_paths: list[Path]) -> None:
                 merged.append(edition_path)
         self._extra_paths = merged
         _catalog._retire_root_set(self)
+
+
+def _read_edition_paths(configured: list[Path]) -> list[Path] | None:
+    """Screen the edition's ``extra_skills()`` roots; ``None`` when that failed.
+
+    The one screening for construction and refresh -- expanduser, resolve, skip a
+    root *configured* or an earlier entry already holds, ``is_sensitive_path``
+    reject, existence check. ``None``, not ``[]``, so a refresh can tell a failed
+    lookup from an edition that contributes nothing, and keep the roots it has.
+    """
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def screened() -> list[Path]:
+        kept: list[Path] = []
+        for edition_path in current_context().mcp_tooling.extra_skills():
+            resolved = Path(edition_path).expanduser().resolve()
+            if resolved in configured or resolved in kept:
+                continue
+            if is_sensitive_path(str(resolved)):
+                logger.warning("Skipping sensitive edition skill path: %s", edition_path)
+            elif resolved.is_dir():
+                kept.append(resolved)
+            else:
+                logger.debug("Edition skill path does not exist: %s", edition_path)
+        return kept
+
+    return safe_context_call(screened, fallback=None, log_message="extra_skills lookup failed")
+
+
+def _refresh_edition_paths(self) -> bool:
+    """Re-read the edition's skill roots; adopt them if they changed. True if adopted.
+
+    ``extra_skills()`` can answer differently while a loader lives (a package
+    manager installs a new version into a new folder), so each catalog walk asks
+    again (``catalog._run_catalog_build``). A changed answer replaces the edition
+    roots, still last, and retires the lists as a config change does. An unchanged
+    answer or a failed lookup changes nothing.
+    """
+    found = _read_edition_paths(self._configured_extra_paths)
+    with self._roots_lock:
+        if found is None or found == self._edition_extra_paths:
+            return False
+        self._edition_extra_paths = found
+        self._shipped_root_memo.clear()
+        # The same list object: the gateway's boot adoption checks its identity
+        # (``service_boot._adopt_unless_reloaded``) to tell a reload landed.
+        self._adopt_extra_paths(self._configured_extra_paths)
+    return True

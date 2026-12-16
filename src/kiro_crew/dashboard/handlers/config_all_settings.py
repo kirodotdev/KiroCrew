@@ -79,6 +79,9 @@ READONLY_REASONS: dict[str, str] = {
     # off loosens what the monitors run, so it is set outside the dashboard.
     "monitoring.require_system_cli": WHY_SAFETY,
     "hooks.batch_write_guard": WHY_SAFETY,
+    # Off, a workflow or report turn whose governance check fails runs the call
+    # (unattended_fail_closed.py), so turning it off is set outside the dashboard.
+    "hooks.fail_closed_unattended": WHY_SAFETY,
     "skills.project_skills_enabled": WHY_SAFETY,
     "skills.generate_scripts": WHY_SAFETY,
     "skills.approval_required": WHY_SAFETY,
@@ -153,6 +156,10 @@ READONLY_REASONS: dict[str, str] = {
     "wakatime.send_heartbeats": WHY_SHARE,
     # Lets memory and knowledge text leave this machine for a remote Ollama host.
     "memory.ollama_allow_remote": WHY_SHARE,
+    # On, every request to that host is signed with the AWS credentials the
+    # default chain or memory.ollama_aws_profile resolves; `kirocrew config set`
+    # writes it.
+    "memory.ollama_auth": WHY_SIGN_IN,
     # On, each turn's spans go to the collector the config or the gateway's
     # environment names (tracing/otlp.py:206-237); this route refuses the same
     # for telemetry.enabled (core_config_patch.py:664-690).

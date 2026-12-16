@@ -47,7 +47,12 @@ from kiro_crew.acp.harness.pi_node import (
     node_engine_floor,
 )
 from kiro_crew.acp.harness.pi_steer import PiSteerChannel, new_pi_steer_channel
-from kiro_crew.acp.mcp_session_report import WITHHELD_NAME_REFUSED, WITHHELD_TRANSPORT_REFUSED
+from kiro_crew.acp.kas_tool_limits import kas_globs
+from kiro_crew.acp.mcp_session_report import (
+    WITHHELD_NAME_REFUSED,
+    WITHHELD_TOOL_LIMIT,
+    WITHHELD_TRANSPORT_REFUSED,
+)
 from kiro_crew.acp.pi_mcp_registration import REGISTRATION_ENV, registration_path
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable, PiGateExtensionTampered
 from kiro_crew.agent_sdk.backends import (
@@ -150,6 +155,13 @@ _PI_MANIFEST_SEARCH_DEPTH = 4
 # the dispatch parser accepts only envelopes this session's own extension wrote.
 _ENV_PI_GATE_SESSION = "KIROCREW_PI_GATE_SESSION"
 
+# Windows: the folder the ``.cmd`` launcher changes into before it runs pi
+# (:func:`_pi_launch_dir`). cmd.exe cannot keep a network (UNC) folder as its
+# current directory, so it starts in the Windows directory instead. Read from the
+# environment rather than written into the shared launcher, which cmd decodes in
+# the OEM page: an environment value reaches cmd whole.
+_ENV_PI_LAUNCH_DIR = "KIROCREW_PI_LAUNCH_DIR"
+
 # Names the per-session MCP handoff file in the child's environment. The PATH
 # travels in the environment, never the servers: an element's ``env`` can carry a
 # credential, and the agent's own shell tool prints this process's environment.
@@ -214,6 +226,7 @@ def _resolve_pi_acp_bin() -> tuple[list[str] | None, str]:
         vendored_entry=lambda: launch_mod._vendored_adapter_entry(
             _PI_ACP_PKG_ENTRY, _PI_ACP_DEP_MARKER
         ),
+        package_entry=_PI_ACP_PKG_ENTRY,
     )
 
 
@@ -597,12 +610,32 @@ def _pi_gate_launcher_body(pi_bin: str, extension_path: str, program: tuple[str,
     shell for exactly that extension. *program*, when given, is what runs in place
     of *pi_bin* -- ``(node, pi's script)`` when pi's shebang would find a Node below
     pi's floor (:func:`~kiro_crew.acp.harness.pi_node.choose_pi_node`, POSIX only).
+    The ``.cmd`` first changes into the folder ``KIROCREW_PI_LAUNCH_DIR`` names, when
+    the environment sets one (:func:`_pi_launch_dir`).
     """
     if platform_compat.IS_WINDOWS:
         pi_lit, ext_lit = _pi_cmd_literal(pi_bin), _pi_cmd_literal(extension_path)
-        return f'@echo off\r\n"{pi_lit}" %* {_PI_EXTENSION_FLAG} "{ext_lit}"\r\n'
+        cd = f'if defined {_ENV_PI_LAUNCH_DIR} cd /d "%{_ENV_PI_LAUNCH_DIR}%"\r\n'
+        return f'@echo off\r\n{cd}"{pi_lit}" %* {_PI_EXTENSION_FLAG} "{ext_lit}"\r\n'
     run = " ".join(shlex.quote(part) for part in (program or (pi_bin,)))
     return f'#!/bin/sh\nexec {run} "$@" {_PI_EXTENSION_FLAG} {shlex.quote(extension_path)}\n'
+
+
+def _pi_launch_dir(work_dir: str) -> str:
+    """The drive-letter spelling of a network (UNC) *work_dir*, or ``""``.
+
+    Windows only. A drive letter of this logon session already linked to the
+    network name the folder lies under names the same folder over the same
+    connection, so the launcher starts pi there and nothing is mapped. With no such
+    letter pi starts where cmd.exe falls back to, as before.
+
+    Blocking (reads the drive table); callers run it off the loop.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return ""
+    from kiro_crew.dashboard.chat_folders_paths import _drive_spelling
+
+    return _drive_spelling(work_dir) or ""
 
 
 def _pi_gate_launcher_encoding() -> str:
@@ -720,13 +753,38 @@ def _pi_mcp_server_config(element: dict) -> dict | None:
     }
 
 
+def _pi_hidden_tool_exposure(tools: list[str]) -> dict[str, str] | None:
+    """pi ``toolExposure`` hiding each of *tools*, or ``None`` when one has no pi spelling.
+
+    *tools* are a server's switched-off ``disabledTools`` entries. pi reads a
+    ``toolExposure`` key as an exact server tool name, or as a pattern where ``*``
+    matches any characters, and a ``hidden`` tool is registered but neither declared
+    to the model nor callable. A kiro-cli entry without a wildcard is an exact name;
+    a ``{a,b}`` group expands to one key per branch (:func:`kas_globs`). pi has no
+    ``?`` and no class, so such an entry cannot be carried and the caller withholds
+    the server whole.
+    """
+    out: dict[str, str] = {}
+    for tool in tools:
+        globs = kas_globs(tool)
+        if globs is None or "?" in tool:
+            return None
+        out.update((glob, "hidden") for glob in globs)
+    return out
+
+
 def new_pi_mcp_handoff_key() -> bytes:
     """A fresh AES-256-GCM key for one spawn's handoff file."""
     return os.urandom(32)
 
 
 def pi_mcp_handoff_payload(
-    elements: list, nonce: str, key: bytes, *, withheld_out: dict[str, str] | None = None
+    elements: list,
+    nonce: str,
+    key: bytes,
+    *,
+    withheld_out: dict[str, str] | None = None,
+    switched_off: frozenset[tuple[str, str]] = frozenset(),
 ) -> tuple[bytes, tuple[str, ...]]:
     """The handoff file's bytes for *elements*, and the names it carries.
 
@@ -745,7 +803,15 @@ def pi_mcp_handoff_payload(
 
     *withheld_out* receives ``{server: reason code}`` for each named element left
     out (``McpSessionReport.record_withheld``): the wire array still carries it.
+
+    *switched_off* is the session's ``(server, tool)`` pairs from
+    ``session_mcp_disabled_tools``. Each such server is handed over with those tools
+    ``hidden`` in its ``toolExposure`` (:func:`_pi_hidden_tool_exposure`), or left
+    out whole when an entry has no pi spelling.
     """
+    hidden: dict[str, list[str]] = {}
+    for server, tool in sorted(switched_off):
+        hidden.setdefault(server, []).append(tool)
     servers: dict[str, dict] = {}
     held: dict[str, str] = {}
     for element in elements:
@@ -766,6 +832,17 @@ def pi_mcp_handoff_payload(
             )
             held.setdefault(name, WITHHELD_TRANSPORT_REFUSED)
             continue
+        if name in hidden:
+            exposure = _pi_hidden_tool_exposure(hidden[name])
+            if exposure is None:
+                logger.warning(
+                    "pi: MCP server %r has a switched-off tool pattern pi cannot match "
+                    "(only * is carried); it is not mounted",
+                    name,
+                )
+                held.setdefault(name, WITHHELD_TOOL_LIMIT)
+                continue
+            config = {**config, "toolExposure": exposure}
         servers.setdefault(name, config)
     if withheld_out is not None:
         withheld_out.update((name, code) for name, code in held.items() if name not in servers)
@@ -883,6 +960,7 @@ def _verify_pi_gate(
     extension_path: str,
     *,
     worker: bool = False,
+    launch_dir: str = "",
 ) -> tuple[str, str]:
     """Ask the harness's own command registry whether Crew's gate extension loaded.
 
@@ -931,6 +1009,10 @@ def _verify_pi_gate(
     env.pop(_ENV_PI_MCP_GRANT_ONLY, None)
     if worker:
         env[_ENV_PI_MCP_GRANT_ONLY] = "1"
+    # And starts pi in the folder its session will (*launch_dir*).
+    env.pop(_ENV_PI_LAUNCH_DIR, None)
+    if launch_dir:
+        env[_ENV_PI_LAUNCH_DIR] = launch_dir
     try:
         # In its own process group, so a timeout ends everything the probe started.
         completed = platform_compat.run_killing_tree_on_timeout(
@@ -996,6 +1078,8 @@ class PiLaunch(ProcessAdapter):
         self._steer: PiSteerChannel | None = None
         self._session: ProcessSession | None = None
         self._worker = False
+        # The folder the Windows launcher starts pi in (:func:`_pi_launch_dir`).
+        self._launch_dir = ""
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
         """Refuse or mask, resolve both components, check pi's version, seal and verify the gate."""
@@ -1107,7 +1191,12 @@ class PiLaunch(ProcessAdapter):
         self._mcp_key = new_pi_mcp_handoff_key()
         refused: dict[str, str] = {}
         payload, names = pi_mcp_handoff_payload(
-            elements, self._nonce, self._mcp_key, withheld_out=refused
+            elements,
+            self._nonce,
+            self._mcp_key,
+            withheld_out=refused,
+            # The tools switched off for this session, read with the array above.
+            switched_off=session._pi_switched_off_tools,
         )
         self._mcp_handoff = await asyncio.to_thread(publish_pi_mcp_handoff, self._nonce, payload)
         session._pi_mcp_handoff = (self._mcp_handoff, payload)
@@ -1119,6 +1208,7 @@ class PiLaunch(ProcessAdapter):
         self._launcher = await asyncio.to_thread(
             _ensure_pi_gate_launcher, pi_bin, extension_path, node_choice.argv
         )
+        self._launch_dir = await asyncio.to_thread(_pi_launch_dir, session._spawn_work_dir)
         # Wrapped in the SAME sandbox with the SAME credential mask as the session
         # spawn, for the same reason the opencode read-back is: this child is the
         # agent itself, loading extensions out of the operator's own directories,
@@ -1139,6 +1229,7 @@ class PiLaunch(ProcessAdapter):
                 readback_argv,
                 extension_path,
                 worker=self._worker,
+                launch_dir=self._launch_dir,
             )
         finally:
             if readback_cleanup:
@@ -1190,6 +1281,9 @@ class PiLaunch(ProcessAdapter):
             env.pop(_ENV_PI_MCP_GRANT_ONLY, None)
             if self._worker:
                 env[_ENV_PI_MCP_GRANT_ONLY] = "1"
+            env.pop(_ENV_PI_LAUNCH_DIR, None)
+            if self._launch_dir:
+                env[_ENV_PI_LAUNCH_DIR] = self._launch_dir
             if self._mcp_handoff:
                 env[_ENV_PI_MCP_HANDOFF] = self._mcp_handoff
                 env[_ENV_PI_MCP_KEY] = self._mcp_key.hex()

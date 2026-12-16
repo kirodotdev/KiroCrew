@@ -863,9 +863,9 @@ def _read_queued_prompts(r: _Read) -> None:
         # the startup purposes do. Use the slot key for the log either way.
         name = slot.key if isinstance(r.purpose, Resume) else r.purpose.name
         logger.info("Restored %d queued prompt(s) for slot %s", len(queue), name)
-    # Stamped whatever was restored, so the first flush re-persists only a queue
-    # that actually changed.
-    slot._queue_persisted_sig = sqr.queue_persist_signature(slot.durable_queue_entries())
+    # Stamped as written, unless the line carried entries the writer would not
+    # keep: then the first flush rewrites it with what fits.
+    slot._queue_persisted_sig = sqr.restored_queue_signature(slot.durable_source())
 
 
 def _read_memory_mode(r: _Read) -> None:

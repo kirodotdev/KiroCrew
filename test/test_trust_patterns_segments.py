@@ -12,6 +12,7 @@ from trust_patterns_helpers import (
 )
 
 from kiro_crew import platform_compat
+from kiro_crew.shell_grant_match import shell_grant_covers
 from kiro_crew.trust_patterns import (
     base_trust_patterns,
     redirect_outside_grant,
@@ -240,6 +241,8 @@ class TestMatchesTrustedPatternQuoted:
         patterns = base_trust_patterns("dir") | base_trust_patterns("curl")
         with patch.object(platform_compat, "IS_WINDOWS", True):
             assert _matches_trusted_pattern('dir "C:\\x\\"', patterns) == "dir *"
+            assert _matches_trusted_pattern('dir "C:\\Program Files (x86)"', patterns) == "dir *"
+            assert _matches_trusted_pattern('dir "C:\\x\\(y\\)"', patterns) == "dir *"
             assert _matches_trusted_pattern('curl -d "{\\"a\\":1}" u', patterns) == "curl *"
             assert split_command_segments('dir "C:\\x" ; calc') == (
                 'dir "C:\\x" ; calc',
@@ -269,6 +272,45 @@ class TestMatchesTrustedPatternQuoted:
             assert split_command_segments(command) == (command, ["whoami \r", "Write-Output X"])
             assert _matches_trusted_pattern(command, patterns) == "whoami *,Write-Output *"
             assert _matches_trusted_pattern(command, base_trust_patterns("whoami")) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'echo "a\u201d ; Write-Output X',
+            'echo "a\u201c ; Write-Output X',
+            'echo "a\u201e ; Write-Output X',
+            "echo 'a\u2018 ; Write-Output X",
+            "echo 'a\u2019 ; Write-Output X",
+            "echo 'a\u201a ; Write-Output X",
+            "echo 'a\u201b ; Write-Output X",
+            'echo \u201ca" ; Write-Output X',
+        ],
+    )
+    def test_on_windows_a_typographic_quote_leaves_no_grant(self, command):
+        """PowerShell closes a string at a typographic quote; the splitter reads it as text."""
+        patterns = base_trust_patterns("echo")
+        with patch.object(platform_compat, "IS_WINDOWS", False):
+            assert _matches_trusted_pattern(command, patterns) == "echo *"
+        with patch.object(platform_compat, "IS_WINDOWS", True):
+            assert _matches_trusted_pattern(command, patterns) is None
+            assert shell_grant_covers(command, ["echo *"]) is False
+            assert split_command_segments(command) is not None
+            assert _matches_trusted_pattern('echo "a ; b"', patterns) == "echo *"
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "type (Get-Date)",
+            "type @(hostname)",
+            "type \\(whoami)",
+            'type "a\\" (whoami) \\"b"',
+        ],
+    )
+    def test_on_windows_a_paren_outside_quotes_gets_no_grant(self, command):
+        """PowerShell runs the command inside a ``(`` outside quotes; the grant
+        names only the program before it."""
+        with patch.object(platform_compat, "IS_WINDOWS", True):
+            assert _matches_trusted_pattern(command, base_trust_patterns("type")) is None
 
 
 class TestSplitterPlaceholderForgery:

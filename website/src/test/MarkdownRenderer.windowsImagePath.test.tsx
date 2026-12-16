@@ -153,17 +153,17 @@ describe('windows image paths render through file-raw (issue #3497)', () => {
     expect(container.querySelector('button')?.getAttribute('title')).toBe('https://example.com/x.png')
   })
 
-  it('a drive-path LINK still gets no live href — now as inert text, not an empty anchor (#9925)', () => {
-    // The strict default still REJECTS a drive path on href (only image `src`
-    // gets the pass-through). Pre-#9925 the rejection rendered `<a href="">`,
-    // which this test pinned; an empty href resolves to the CURRENT page, so
-    // the pinned shape was itself the #9925 defect. The rejection now renders
-    // the label as inert text: no anchor, and nothing carrying href="".
+  it('a drive-path LINK is an anchor with a same-origin href, never a `c:` destination or an empty one', () => {
+    // A drive path is a local file reference, as a `/home/…` link is. The DOM
+    // href is rooted on the dashboard origin so the browser never reads the
+    // drive letter as a scheme, and it is never the `href=""` that resolves
+    // to the current page.
     const { container } = render(
       <MarkdownRenderer content="[open](C:/Users/me/doc.html)" />,
     )
-    expect(container.textContent).toContain('open')
-    expect(container.querySelector('a')).toBeNull()
+    const a = container.querySelector('a')
+    expect(a?.textContent).toBe('open')
+    expect(a?.getAttribute('href')).toBe('/C:/Users/me/doc.html')
     expect(container.querySelector('[href=""]')).toBeNull()
   })
 })

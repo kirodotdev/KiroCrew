@@ -23,6 +23,7 @@ import { KiroAccountStatusLine } from './KiroAccountStatusLine'
 import { CrewmateHarnessLine } from './CrewmateHarnessLine'
 import { KasBundleCard, KasEngineDeepLink } from './KasBundleCard'
 import { OrchestratorMemoryDeepLink, OrchestratorMemoryToggle } from './OrchestratorMemoryToggle'
+import { STRANDS_PYTHON_ENV_QUERY_KEY, StrandsPythonEnvCard } from './StrandsPythonEnvCard'
 import { StrandsSetupCard, StrandsSetupDeepLink } from './StrandsSetupCard'
 import { DeepSeekKeyCard } from './DeepSeekKeyCard'
 import { MCP_SERVERS_HREF } from '../connections/connectionsLinks'
@@ -499,6 +500,9 @@ export function AgentBackendTab() {
       // row's unread error is not this request's to discard.
       setStripError(prev => (prev && prev.backend === backend.id ? null : prev))
       spliceProbeRow(backend)
+      // The Python environment card reads its own status; a re-check after a
+      // terminal setup must refresh it too.
+      if (backend.id === STRANDS) void qc.invalidateQueries({ queryKey: STRANDS_PYTHON_ENV_QUERY_KEY })
     },
     // Surfaced, unlike a failed probe GET. A failed poll is absent information the
     // user did not ask for; a failed re-check is a button they pressed, and silence
@@ -1541,6 +1545,11 @@ export function AgentBackendTab() {
                     {value === KIRO_SIGN_IN_BACKEND && offered.includes(KIRO_SIGN_IN_BACKEND) && (
                       <ErrorBoundary scope="developer-kiro-account-status" fallback={null}>
                         <KiroAccountStatusLine />
+                      </ErrorBoundary>
+                    )}
+                    {value === STRANDS && (
+                      <ErrorBoundary scope="developer-strands-python-env" fallback={null}>
+                        <StrandsPythonEnvCard />
                       </ErrorBoundary>
                     )}
                     {value === STRANDS && (

@@ -228,6 +228,9 @@ from kiro_crew.dashboard.handlers.files import (  # noqa: E402, F401
     api_workspaces_delete,
     api_workspaces_update,
 )
+from kiro_crew.dashboard.handlers.job_deny_rules import (  # noqa: E402, F401
+    api_cron_deny_rules,
+)
 from kiro_crew.dashboard.handlers.kiro_prerequisite import (  # noqa: E402, F401
     api_kiro_prerequisite_repair_specs,
     api_kiro_prerequisite_status,
@@ -1069,6 +1072,26 @@ from kiro_crew.dashboard.handlers.computer_use import (  # noqa: E402, F401
     api_computer_use_config_save,
     api_computer_use_frame,
     api_computer_use_invoke,
+)
+
+# The owner's desktop agent panel on macOS: its state, summon, ask, the run controls
+# and the panel's own input marks.
+from kiro_crew.dashboard.handlers.computer_use_desktop_agent import (  # noqa: E402, F401
+    api_desktop_agent_ask,
+    api_desktop_agent_panel_input,
+    api_desktop_agent_pause,
+    api_desktop_agent_read,
+    api_desktop_agent_resume,
+    api_desktop_agent_stop,
+    api_desktop_agent_summon,
+    bind_desktop_agent,
+)
+
+# The owner's Computer Use live stream: the panel's visibility and frame acks.
+from kiro_crew.dashboard.handlers.computer_use_live import (  # noqa: E402, F401
+    api_computer_use_live_ack,
+    api_computer_use_live_visibility,
+    bind_computer_use_live_hub,
 )
 
 # Computer use setup (the first-use dialog and the Settings status card).

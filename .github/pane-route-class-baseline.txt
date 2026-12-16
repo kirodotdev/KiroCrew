@@ -98,8 +98,6 @@ GET /api/apps/code-review-sage/runs/{run_id}
 GET /api/apps/code-review-sage/runs/{run_id}/report
 GET /api/apps/code-review-sage/settings
 GET /api/apps/dev-fleet/live-target
-GET /api/apps/dev-fleet/pod/list
-GET /api/apps/dev-fleet/pod/status
 GET /api/apps/issue-radar/ci-runs
 GET /api/apps/issue-radar/crew
 GET /api/apps/issue-radar/crew/fabric
@@ -154,6 +152,7 @@ GET /api/cards/agent/settings
 GET /api/cards/agent/status
 GET /api/chat/headroom
 GET /api/chat/slots/{slot}/work-item
+GET /api/computer-use/desktop-agent
 GET /api/connected-computers/devices
 GET /api/connected-computers/local/grants
 GET /api/connections/oauth/callback
@@ -279,6 +278,8 @@ GET /v1/crew/bots/{bot_id}/goals
 GET /v1/crew/bots/{bot_id}/reports
 GET /v1/crew/capabilities
 GET /v1/crew/chats
+GET /v1/crew/chats/{chat_id}/items
+GET /v1/crew/chats/{chat_id}/stream
 GET /v1/crew/events
 GET /v1/crew/grant
 GET /v1/crew/info
@@ -361,17 +362,8 @@ POST /api/apps/code-review-sage/runs/{run_id}/archive
 POST /api/apps/code-review-sage/runs/{run_id}/cancel
 POST /api/apps/code-review-sage/runs/{run_id}/dismiss
 POST /api/apps/code-review-sage/runs/{run_id}/post
-POST /api/apps/dev-fleet/create-release-worktree
 POST /api/apps/dev-fleet/live-target/removal-lease
 POST /api/apps/dev-fleet/make-live
-POST /api/apps/dev-fleet/pod-down
-POST /api/apps/dev-fleet/pod-relay
-POST /api/apps/dev-fleet/pod-restart
-POST /api/apps/dev-fleet/pod-token
-POST /api/apps/dev-fleet/pod-up
-POST /api/apps/dev-fleet/pod/down
-POST /api/apps/dev-fleet/pod/restart
-POST /api/apps/dev-fleet/pod/up
 POST /api/apps/dev-fleet/restart-gateway
 POST /api/apps/issue-radar/comments
 POST /api/apps/issue-radar/connect
@@ -437,8 +429,16 @@ POST /api/chat/slots/{slot}/question/dismiss
 POST /api/chat/slots/{slot}/question/steer
 POST /api/chat/slots/{slot}/terminal-run
 POST /api/chat/work-items/pull
+POST /api/computer-use/desktop-agent/ask
+POST /api/computer-use/desktop-agent/panel-input
+POST /api/computer-use/desktop-agent/pause
+POST /api/computer-use/desktop-agent/resume
+POST /api/computer-use/desktop-agent/stop
+POST /api/computer-use/desktop-agent/summon
 POST /api/computer-use/frame
 POST /api/computer-use/invoke
+POST /api/computer-use/live/ack
+POST /api/computer-use/live/visibility
 POST /api/connected-computers/devices/{device_id}/remove
 POST /api/connected-computers/devices/{device_id}/revoke
 POST /api/connected-computers/local/off
@@ -558,6 +558,7 @@ POST /api/shutdown
 POST /api/slack-history
 POST /api/slack-profile
 POST /api/slack/code-channel/tool
+POST /api/slack/permissions
 POST /api/slack/pins
 POST /api/slack/reactions
 POST /api/slack/upload-file
@@ -603,6 +604,8 @@ POST /v1/crew/artifacts
 POST /v1/crew/artifacts/{artifact_id}/comments
 POST /v1/crew/bots/{bot_id}/wake
 POST /v1/crew/github/commands/{command_id}
+POST /v1/crew/knowledge/search
+POST /v1/crew/notifications
 POST /v1/crew/owner/approvals/{approval_id}/decision
 POST /v1/crew/owner/grant-requests/{request_id}/decision
 POST /v1/crew/owner/grants/{grant_id}/resume

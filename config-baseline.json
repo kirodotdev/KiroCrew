@@ -55,6 +55,7 @@
         "strands_project_sha256": "",
         "strands_provider": "bedrock",
         "strands_model": "auto",
+        "strands_providers": [],
         "sweep_agents_backups": false,
         "sandbox": "auto",
         "harness_sandbox": {},
@@ -218,7 +219,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Per-role models",
-      "help": "Optional per-task-class model overrides. Keys: 'background' (lite / heartbeat background workers), 'subagent' (spawned sub-agents), 'subagent_light' (sub-agents a spawn marks light, while Light Sub-agent Tier is on) and 'optimizer' (Optimize prompt, which runs on the 'background' model while this is unset). An empty value or 'auto' defers to the chat default (agent.model) and then to the provider default, so an unpinned role stays usable on every subscription tier. Pin a cheaper model here to run background / sub-agent work on it without changing the interactive chat default. A 'subagent' pin still shares the parent chat's runtime where its backend sets a model per session (kiro-cli and codex) and no reasoning effort applies; elsewhere it runs each spawned sub-agent in its own runtime (its own agent process and MCP servers, about 0.55 GB of memory each).",
+      "help": "Optional per-task-class model overrides. Keys: 'background' (lite / heartbeat background workers), 'subagent' (spawned sub-agents), 'subagent_light' (sub-agents a spawn marks light, while Light Sub-agent Tier is on), 'subagent_coding', 'subagent_research', 'subagent_writing' and 'subagent_review' (sub-agents a spawn names that kind of work for, spawn_run task_kind; each outranks 'subagent') and 'optimizer' (Optimize prompt, which runs on the 'background' model while this is unset). An empty value or 'auto' defers to the chat default (agent.model) and then to the provider default, so an unpinned role stays usable on every subscription tier. Pin a cheaper model here to run background / sub-agent work on it without changing the interactive chat default. A 'subagent' pin still shares the parent chat's runtime where its backend sets a model per session (kiro-cli and codex) and no reasoning effort applies; elsewhere it runs each spawned sub-agent in its own runtime (its own agent process and MCP servers, about 0.55 GB of memory each).",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {}
@@ -246,7 +247,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Per-role reasoning effort",
-      "help": "Optional per-task-class reasoning effort, paired with role_models (keys: 'background', 'subagent', 'subagent_light', 'optimizer'). Empty for a role inherits the chat default (agent.reasoning_effort) and then the provider/model default; an empty 'optimizer' runs Optimize prompt at the 'background' effort. Only applies on reasoning-capable models. A 'subagent' effort runs each spawned sub-agent in its own runtime (about 0.55 GB of memory each) where it could otherwise share the parent chat's.",
+      "help": "Optional per-task-class reasoning effort, paired with role_models (same keys as role_models; a task-kind effort outranks the 'subagent' one). Empty for a role inherits the chat default (agent.reasoning_effort) and then the provider/model default; an empty 'optimizer' runs Optimize prompt at the 'background' effort. Only applies on reasoning-capable models. A 'subagent' effort runs each spawned sub-agent in its own runtime (about 0.55 GB of memory each) where it could otherwise share the parent chat's.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {}
@@ -870,6 +871,34 @@
       "defaultValue": "auto"
     },
     {
+      "path": "agent.strands_providers",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Strands providers",
+      "help": "Your own model providers for the Strands harness ('strands' backend), each a vendor with its own key, base URL and models, set up under Settings > Agent Harness > Strands > Your providers. Each entry has 'id' (a lowercase slug, not a built-in provider name), 'preset', 'wire' (openai-responses, openai-chat, anthropic, bedrock, bedrock-mantle or google), 'base_url' (https, or http to this machine; only for the first three wires), 'key' (a 'secret://<vault name>' reference; empty only for a server on this machine), 'models' (model ids) and 'region' (the two Bedrock wires only). A chat picks '<id>/<model>' in its model picker; that launch hands the harness only this entry's settings, never agent.strands_env. A chat on a removed entry is refused at its next start. Ignored by every other backend.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": []
+    },
+    {
+      "path": "agent.strands_providers.*",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
       "path": "agent.sweep_agents_backups",
       "kind": "core",
       "type": "boolean",
@@ -877,8 +906,8 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "Sweep foreign agent backups",
-      "help": "When true, the agents-directory janitor also deletes aged backup files (*.bak-<digits> / *.json.bak.<digits>, older than 14 days) from the shared kiro agents directory. OFF by default: Kiro Crew does not author those backups, so every one it would delete belongs to another tool whose retention policy is not ours to decide. The orphaned atomic-write TEMP sweep (24h) always runs and reclaims most of the growth at near-zero risk; enable this only if you also want foreign backups in that directory reaped.",
+      "label": "Sweep agent backups",
+      "help": "When true, the agents-directory janitor also deletes aged backup files (*.bak-<digits> / *.json.bak.<digits>, older than 14 days) from the shared kiro agents directory, including a JSON template's recovery copy (<name>.json.bak.<epoch>, not a symlink) aged from the delete, or from its last edit if the delete could not reset its timestamp. OFF by default: every other such backup belongs to another tool whose retention policy is not ours to decide. The orphaned atomic-write TEMP sweep (24h) always runs and reclaims most of the growth at near-zero risk; enable this only if you also want the backups in that directory reaped.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -2292,7 +2321,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Light Sub-agent Tier",
-      "help": "Let a spawn mark a helper sub-agent (search, lookup, run-and-report, summarize) as light. A light spawn runs on the model in agent.role_models.subagent_light and the effort in agent.role_efforts.subagent_light for whichever of the two its call left unset; a model or effort the call names always wins. A spawn that names an agent, a crew or a backend is not changed. A pinned model or effort decides whether the sub-agent shares its parent's process the way any per-spawn pin does. Off by default: with it off every spawn picks the model and effort it always has.",
+      "help": "Let a spawn mark a helper sub-agent (search, lookup, run-and-report, summarize) as light. A light spawn runs on the model in agent.role_models.subagent_light and the effort in agent.role_efforts.subagent_light for whichever of the two both its call and its task-kind role pin (subagent_<kind>) left unset; a model or effort the call names always wins, then the task-kind pin. A spawn that names an agent, a crew or a backend is not changed. A pinned model or effort decides whether the sub-agent shares its parent's process the way any per-spawn pin does. Off by default: with it off every spawn picks the model and effort it always has.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -2659,7 +2688,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Conductor Context Cap",
-      "help": "Trim a goal conductor's chat on the KAS backend at the start of a dashboard turn, only once its prompt cache has expired: a chat over 200K tokens whose previous turn ended 5 minutes or more ago starts that turn on a new session seeded with its session-ledger snapshot, a list of its tool results and the newest messages as text. A chat whose cache is still warm is never trimmed, at any size. Older messages and tool output stay in the chat's transcript. Read at each turn start, so a change needs no restart.",
+      "help": "Trim a goal conductor's or a Bot's own chat on the KAS backend at the start of a dashboard turn, only once its prompt cache has expired: a chat over 200K tokens whose previous turn ended 5 minutes or more ago starts that turn on a new session seeded with its session-ledger snapshot, a list of its tool results and the newest messages as text. A chat whose cache is still warm is never trimmed, at any size. Older messages and tool output stay in the chat's transcript. Read at each turn start, so a change needs no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -2673,7 +2702,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Worker Context Cap",
-      "help": "Trim a dispatched worker's chat (kirocrew-worker) on the KAS backend the same way as the Conductor Context Cap, over 300K tokens and only once its prompt cache has expired (previous turn ended 5 minutes or more ago). A warm cache is never trimmed. Off by default. Read at each turn start, so a change needs no restart.",
+      "help": "Trim a dispatched worker's or a Bot's worker's chat on the KAS backend the same way as the Conductor Context Cap, over 300K tokens and only once its prompt cache has expired (previous turn ended 5 minutes or more ago). A warm cache is never trimmed. Off by default. Read at each turn start, so a change needs no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -2874,7 +2903,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Watchdog RSS Limit (MiB)",
-      "help": "Recycle a session when its process tree resident memory exceeds this many MiB (default 4096). 0 disables; the internal background runtime recycles at 1536 MiB, or at this value when it is lower. Busy sessions (turn in flight) are never recycled. A process above the limit when the watchdog takes its size, at its second reading of it, is left running and recycled only once it doubles: so with many MCP servers or a long first turn. Not so for a process read under the limit more than about twelve minutes before, or for a chat recycled in the last 24 hours.",
+      "help": "Recycle a session when its process tree resident memory exceeds this many MiB (default 4096). 0 disables; the internal background runtime recycles once it grows past 1536 MiB, or past this value when it is lower. Busy sessions (turn in flight) are never recycled. A process above the limit when the watchdog takes its size, at its second reading of it, is left running and recycled only once it doubles: so with many MCP servers or a long first turn. Not so for a process read under the limit more than about twelve minutes before, or for a chat recycled in the last 24 hours.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 4096
@@ -3261,6 +3290,10 @@
         "ollama_url": "http://127.0.0.1:11434",
         "ollama_model": "",
         "ollama_allow_remote": false,
+        "ollama_auth": "none",
+        "ollama_aws_region": "",
+        "ollama_aws_service": "execute-api",
+        "ollama_aws_profile": "",
         "embedding_threads": 4,
         "embedding_bulk_threads": 1,
         "embedding_bulk_duty": 0.2,
@@ -3296,16 +3329,17 @@
         "pref_kind_routing": "off",
         "extraction_instructions": "",
         "lesson_origin_gate": "enforce",
-        "fact_origin_gate": "off",
+        "fact_origin_gate": "enforce",
         "defer_unattended_consolidation": false,
         "lesson_tier_policy": "off",
         "lesson_fold": "enforce",
         "pinned_memory": "off",
         "lesson_topic_index": "off",
         "rule_authority_order": "enforce",
-        "member_lesson_dedup": "off",
+        "member_lesson_dedup": "enforce",
         "relevance_rule": "enforce",
         "dream": "off",
+        "consolidation_selection": "newest",
         "inject_memory": true,
         "inject_lessons": true,
         "inject_lessons_per_turn": "off",
@@ -3403,6 +3437,69 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "memory.ollama_auth",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Ollama Request Signing",
+      "help": "How requests to memory.ollama_url are authenticated. 'none' sends them as they are. 'aws_sigv4' signs every request with AWS Signature Version 4, for a server behind an IAM-authorized endpoint such as API Gateway; credentials come from the AWS default chain or memory.ollama_aws_profile and need the botocore package. A request that cannot be signed is not sent.",
+      "hasChildren": false,
+      "enumValues": [
+        "none",
+        "aws_sigv4"
+      ],
+      "defaultValue": "none",
+      "requiresRestart": true
+    },
+    {
+      "path": "memory.ollama_aws_region",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Ollama AWS Region",
+      "help": "Region the 'aws_sigv4' signature is scoped to (for example 'us-west-2'). Empty uses AWS_REGION, then AWS_DEFAULT_REGION; with none of them set the backend sends nothing.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": "",
+      "requiresRestart": true
+    },
+    {
+      "path": "memory.ollama_aws_service",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Ollama AWS Service",
+      "help": "Service name the 'aws_sigv4' signature is scoped to. 'execute-api' is API Gateway; 'lambda' is a Lambda function URL.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": "execute-api",
+      "requiresRestart": true
+    },
+    {
+      "path": "memory.ollama_aws_profile",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Ollama AWS Profile",
+      "help": "Named AWS profile whose credentials sign 'aws_sigv4' requests. Empty uses the default credential chain. Only the name is stored, never a secret.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": "",
       "requiresRestart": true
     },
     {
@@ -3972,14 +4069,13 @@
       "sensitive": false,
       "tags": [],
       "label": "Fact Origin Gate",
-      "help": "Whether facts about you (pref.* and user.* keys, and the preferences file) may be learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run). 'off' (default) keeps today's prompt and writes. 'shadow' writes every fact as before and only counts, within fixed size caps, what the gate would hold back. 'enforce' does not write or delete those facts, or change the preferences file, from such turns. Project facts, episodes and stored facts are never changed.",
+      "help": "Whether facts about you (pref.* and user.* keys, and the preferences file) may be learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run). 'enforce' (default) does not write or delete those facts, or change the preferences file, from such turns. 'off' writes them as before. A stored 'shadow' reads as 'enforce'. Project facts, episodes and stored facts are never changed.",
       "hasChildren": false,
       "enumValues": [
         "off",
-        "shadow",
         "enforce"
       ],
-      "defaultValue": "off"
+      "defaultValue": "enforce"
     },
     {
       "path": "memory.defer_unattended_consolidation",
@@ -3990,7 +4086,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Wait for Your Message to Consolidate",
-      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce (memory.lesson_origin_gate's default, so set it to off to use this).",
+      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce (the default of both, so set both to off to use this).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -4091,14 +4187,13 @@
       "sensitive": false,
       "tags": [],
       "label": "Private Lesson Dedup",
-      "help": "Whether a private memory store folds a consolidation lesson into a stored copy of the same rule (same scope and tier, the same text, or stored vectors at cosine 0.95 or more). 'off' (default) keeps today's writes. 'shadow' writes every lesson as before and only counts, within fixed size caps, what the fold would do. 'enforce' skips a textual copy and retires a new near-copy with a saved revision before a dashboard turn has been given it; turning the flag off restores those rows. Lessons you taught are never folded.",
+      "help": "Whether a private memory store folds a consolidation lesson into a stored copy of the same rule (same scope and tier, the same text, or stored vectors at cosine 0.95 or more). 'enforce' (default) skips a textual copy and retires a new near-copy with a saved revision before a dashboard turn has been given it, when the stored rule it copies is yours or newer; a near-copy of an older inferred rule is kept. 'off' writes every lesson as before, and turning the flag off restores the rows it retired. A stored 'shadow' reads as 'enforce'. Lessons you taught are never folded.",
       "hasChildren": false,
       "enumValues": [
         "off",
-        "shadow",
         "enforce"
       ],
-      "defaultValue": "off"
+      "defaultValue": "enforce"
     },
     {
       "path": "memory.relevance_rule",
@@ -4133,6 +4228,23 @@
         "propose"
       ],
       "defaultValue": "off"
+    },
+    {
+      "path": "memory.consolidation_selection",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Consolidation Row Selection",
+      "help": "Which stored facts consolidation shows the model when they are too many for its table. 'newest' (default) shows the most recently updated ones, as before. 'relevance' shows the facts that match the conversation, the newest, recent lessons and a slice that rotates through the rest, so old facts can be updated or retired too.",
+      "hasChildren": false,
+      "enumValues": [
+        "newest",
+        "relevance"
+      ],
+      "defaultValue": "newest"
     },
     {
       "path": "memory.inject_memory",
@@ -5362,7 +5474,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Enabled",
-      "help": "Main switch for local usage metrics. On by default: a local-first JSONL sink under ~/.kiro/crew/metrics records how long things take and how often features are used (no prompts, files or credentials), with no network egress. Turn it off here, in Settings > Privacy, with kirocrew telemetry disable, KIROCREW_TELEMETRY=0 or DO_NOT_TRACK=1. When off, metric call sites are no-ops and nothing is written.",
+      "help": "Main switch for usage metrics. On by default: a local-first JSONL sink under ~/.kiro/crew/metrics records how long things take and how often features are used (no prompts, files or credentials). While it is on, the public build also sends product usage metrics to Kiro telemetry with a hashed install ID; Settings > Privacy lists where metrics go. Your own OTLP collectors need this switch turned on explicitly. Turn it off here, in Settings > Privacy, with kirocrew telemetry disable, KIROCREW_TELEMETRY=0 or DO_NOT_TRACK=1. When off, metric call sites are no-ops and no metrics are written or sent.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -5446,7 +5558,7 @@
       "sensitive": true,
       "tags": [],
       "label": "OTLP Endpoint",
-      "help": "Opt-in OpenTelemetry OTLP/HTTP metrics endpoint (e.g. http://localhost:4318/v1/metrics). EMPTY = no network egress (default). When set, aggregated metrics are ALSO pushed to this collector in addition to the local JSONL sink; requires the OTLP exporter from the otlp package extra to be installed. Kept for compatibility: when set it is the first entry of the OTLP Endpoints list below.",
+      "help": "Opt-in OpenTelemetry OTLP/HTTP metrics endpoint (e.g. http://localhost:4318/v1/metrics). EMPTY = no collector of your own (default). When set, aggregated metrics are ALSO pushed to this collector in addition to the local JSONL sink; requires the OTLP exporter from the otlp package extra to be installed. Kept for compatibility: when set it is the first entry of the OTLP Endpoints list below.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
@@ -5460,7 +5572,7 @@
       "sensitive": true,
       "tags": [],
       "label": "OTLP Endpoints",
-      "help": "Opt-in list of OpenTelemetry OTLP/HTTP metrics collectors, each its own destination, sent to IN ADDITION to the local JSONL sink and to OTLP Endpoint above. EMPTY = no network egress (default). Each entry is {endpoint, name, enabled, headers_env, temporality, allow, point_attributes, resource_allow}: endpoint is an http(s) URL; headers_env maps a header name to an environment variable that holds its value, so no secret is stored here (there is no key for a literal header value, and an entry with one is skipped). An entry sends only those headers: the OTEL_EXPORTER_OTLP_HEADERS variables apply to OTLP Endpoint above, not to these entries. temporality is '' (core default), 'cumulative' or 'delta'; allow is a list of metric names or the preset 'PRODUCT_METRICS', and without it the collector gets every metric except a held one (no destination gets those); point_attributes adds fixed labels from a reviewed key set (ClientType); resource_allow keeps only the named resource keys. Set enabled to false to turn an entry off. Every entry obeys the 'enabled' switch above and the capabilities.telemetry otlp_hosts policy. A malformed entry is skipped with a warning. See docs/guides/telemetry-otlp-export.md.",
+      "help": "Opt-in list of OpenTelemetry OTLP/HTTP metrics collectors, each its own destination, sent to IN ADDITION to the local JSONL sink and to OTLP Endpoint above. EMPTY = no collector of your own (default). Each entry is {endpoint, name, enabled, headers_env, temporality, allow, point_attributes, resource_allow}: endpoint is an http(s) URL; headers_env maps a header name to an environment variable that holds its value, so no secret is stored here (there is no key for a literal header value, and an entry with one is skipped). An entry sends only those headers: the OTEL_EXPORTER_OTLP_HEADERS variables apply to OTLP Endpoint above, not to these entries. temporality is '' (core default), 'cumulative' or 'delta'; allow is a list of metric names or the preset 'PRODUCT_METRICS', and without it the collector gets every metric except a held one (no destination gets those); point_attributes adds fixed labels from a reviewed key set (ClientType); resource_allow keeps only the named resource keys. Set enabled to false to turn an entry off. Every entry obeys the 'enabled' switch above and the capabilities.telemetry otlp_hosts policy. A malformed entry is skipped with a warning. See docs/guides/telemetry-otlp-export.md.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -5603,7 +5715,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Anonymous Usage Beacon",
-      "help": "Anonymous daily heartbeat so maintainers can see how many copies are actively running, which versions are in use, and which distribution channels they came from. Sends EXACTLY five fields, at most once per day: a random installation id, app release (major.minor.patch only — build stamps are stripped), Python minor version, distribution channel, and a first-run bit. NEVER sends prompts, model output, file contents, paths, repo names, credentials, hostname, username, IP address, operating system, CPU architecture, release channel, or governance posture. Automatically suppressed in CI and for a non-default KIROCREW_HOME. Opt out with KIROCREW_TELEMETRY_DISABLED=1 or by turning this off; an enterprise policy can also pin it off via the capabilities.telemetry governance scope, which this switch cannot override. Independent of the 'enabled' switch above, which is local-only metrics collection and egresses only to a configured export destination after recording was turned on explicitly.",
+      "help": "Anonymous daily heartbeat so maintainers can see how many copies are actively running, which versions are in use, and which distribution channels they came from. Sends EXACTLY five fields, at most once per day: a random installation id, app release (major.minor.patch only — build stamps are stripped), Python minor version, distribution channel, and a first-run bit. NEVER sends prompts, model output, file contents, paths, repo names, credentials, hostname, username, IP address, operating system, CPU architecture, release channel, or governance posture. Automatically suppressed in CI and for a non-default KIROCREW_HOME. Opt out with KIROCREW_TELEMETRY_DISABLED=1 or by turning this off; an enterprise policy can also pin it off via the capabilities.telemetry governance scope, which this switch cannot override. Independent of the 'enabled' switch above, which records local usage metrics and, in the public build, also sends product usage metrics to Kiro telemetry; a configured export destination of your own gets them only after recording was turned on explicitly.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -5663,6 +5775,51 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": "https://d175o3ylxqum0e.cloudfront.net"
+    },
+    {
+      "path": "channel_servers",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Channel Servers",
+      "help": "Chat apps served as channel MCP servers for bots. Off by default.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "servers": {}
+      }
+    },
+    {
+      "path": "channel_servers.servers",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": true,
+      "tags": [],
+      "label": "Servers",
+      "help": "Server name -> {command, env, account, bots, channel_type}. channel_type names the chat app for the channels policy and defaults to the server name; two bots on one app are two entries with the same channel_type. command is the argv list that starts the server. env is passed to that process only; a credential-shaped key (TOKEN, SECRET, PASSWORD, KEY) must be a secret://NAME reference to a Settings -> Secrets entry, never a value. bots maps a bot name to {session, allow_senders}: session is the session key new messages are delivered to, allow_senders the chat user ids the bot may hear (none means it hears no one). The dashboard answers the bot's tool approvals. A bad entry is skipped with a warning. Takes effect after a restart.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {},
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.servers.*",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null
     },
     {
       "path": "stt",
@@ -6055,7 +6212,14 @@
         "screenshot_max_px": 1280,
         "screenshot_jpeg_quality": 55,
         "cursor_motion": false,
-        "refresh_diff": false
+        "refresh_diff": false,
+        "live": {
+          "enabled": false,
+          "max_fps": 5
+        },
+        "desktop_agent": {
+          "speak_replies": false
+        }
       }
     },
     {
@@ -6166,6 +6330,85 @@
       "tags": [],
       "label": "Changed-Rows Refresh",
       "help": "Let an action's refreshed tree list only the rows that changed since the window's last state, when every index stayed put; otherwise the whole tree is sent. macOS and Windows only. Off sends the whole tree every time.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "computer_use.live",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Live view",
+      "help": "The owner's live view of the window the agent drives.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "enabled": false,
+        "max_fps": 5
+      }
+    },
+    {
+      "path": "computer_use.live.enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Stream the driven window",
+      "help": "While a session drives a window and you watch its Computer Use panel, the panel shows that window live instead of only the agent's screenshots. Each frame passes the same checks as the agent's own screenshot. Off shows only the agent's screenshots.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "computer_use.live.max_fps",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Max frame rate",
+      "help": "Frames per second the live view never exceeds: 1, 2 or 5. A large window streams slower, because each frame reads the window first.",
+      "hasChildren": false,
+      "enumValues": [
+        1,
+        2,
+        5
+      ],
+      "defaultValue": 5
+    },
+    {
+      "path": "computer_use.desktop_agent",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Desktop agent",
+      "help": "The desktop agent panel's preferences.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "speak_replies": false
+      }
+    },
+    {
+      "path": "computer_use.desktop_agent.speak_replies",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Speak replies",
+      "help": "Read the desktop agent's replies aloud.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -7433,6 +7676,10 @@
           "max_ops": 0,
           "max_repeats": 0,
           "max_minutes": 0
+        },
+        "windows": {
+          "max_open": 4,
+          "idle_minutes": 15
         }
       }
     },
@@ -7777,6 +8024,51 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
+    },
+    {
+      "path": "browser.windows",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Chat windows",
+      "help": "Each chat browses in a window of its own, at the same time as other chats: how many such windows may be open, and when an idle one closes.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "max_open": 4,
+        "idle_minutes": 15
+      }
+    },
+    {
+      "path": "browser.windows.max_open",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Most chat windows at once",
+      "help": "Each chat browses in a browser window of its own, and chats in different windows browse at the same time. This is how many such windows may be open at once. A chat that needs one more waits up to about two minutes for another chat's window to close, then is told the browser is busy. Each window costs memory, about as much as one open tab.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4
+    },
+    {
+      "path": "browser.windows.idle_minutes",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Close an idle chat window after (minutes)",
+      "help": "A chat's browser window closes on its own after this many minutes without a browser step, and when the chat ends. The chat's next step opens a new one; shared sign-ins stay, a separate chat's own cookies do not.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 15
     },
     {
       "path": "decisions",
@@ -9082,7 +9374,7 @@
         "slack"
       ],
       "label": "Code Channel Dispatch",
-      "help": "Let a Slack code channel's own session hand work to worker sessions: create them, bind them to its work ledger and follow their status. Only on turns the owner started, only for workers it created itself, one level deep, filed in the channel's folder, with the channel's own approval mode and never more; channels shared beyond this workspace are excluded. Needs slack.code_channels on as well; a save that first turns that on from the settings page turns this on with it, unless a value is already stored (an explicit off is kept). Off keeps the full channel containment: a conductor in a code channel cannot hand off work. Off when unset, and a missing, unreadable or malformed value reads as off. Takes effect on the next call; no restart.",
+      "help": "Let a Slack code channel's own session hand work to worker sessions: create them, bind them to its work ledger and follow their status. Only on turns the owner started, only for workers it created itself, one level deep, filed in the channel's folder, with the channel's own approval mode and never more; channels shared with another organisation (Slack Connect) are excluded. Needs slack.code_channels on as well; a save that first turns that on from the settings page turns this on with it, unless a value is already stored (an explicit off is kept). Off keeps the full channel containment: a conductor in a code channel cannot hand off work. Off when unset, and a missing, unreadable or malformed value reads as off. Takes effect on the next call; no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -9681,7 +9973,7 @@
         "telegram"
       ],
       "label": "Allowed User IDs",
-      "help": "Numeric Telegram user IDs permitted to DM the bot. Empty = deny all (fail closed): a Telegram bot is globally reachable by @username.",
+      "help": "Numeric Telegram user IDs allowed to use this Crew (they run your tools). Empty = deny all (fail closed): a Telegram bot is globally reachable by @username.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -9883,7 +10175,7 @@
         "telegram"
       ],
       "label": "Allowed User IDs",
-      "help": "Numeric Telegram user IDs permitted to DM this bot account.",
+      "help": "Numeric Telegram user IDs allowed to use this Crew through this bot account (they run your tools).",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -11586,6 +11878,8 @@
         "expand_linked_items": false,
         "command_bar_enabled": true,
         "channels_enabled": false,
+        "schedule_enabled": true,
+        "bots_enabled": true,
         "folder_sort": "custom",
         "session_sort": "date-desc",
         "unfiled_sessions_above_folders": false,
@@ -12139,6 +12433,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.channel_servers",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: channel_servers",
+      "help": "Turn on the 'channel_servers' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.chat_runtime_sharing",
       "kind": "core",
       "type": "boolean",
@@ -12176,6 +12484,20 @@
       "tags": [],
       "label": "Feature preview: connected_computers",
       "help": "Turn on the 'connected_computers' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.crew_api_data",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: crew_api_data",
+      "help": "Turn on the 'crew_api_data' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -12358,6 +12680,34 @@
       "tags": [],
       "label": "Feature preview: session_harness",
       "help": "Turn on the 'session_harness' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.usage_limit_windows",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: usage_limit_windows",
+      "help": "Turn on the 'usage_limit_windows' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.usage_limit_pause",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: usage_limit_pause",
+      "help": "Turn on the 'usage_limit_pause' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -13124,7 +13474,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Default shell",
-      "help": "Shell the built-in terminal launches — an absolute path or a command on PATH. Empty = the system default ($SHELL).",
+      "help": "Shell the built-in terminal launches — an absolute path or a command on PATH. Empty = $SHELL on macOS and Linux, Windows PowerShell on Windows.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
@@ -13166,7 +13516,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Default working directory",
-      "help": "Directory a terminal opens in when the chat passes no project directory of its own. Empty = $HOME.",
+      "help": "Directory a terminal opens in when the chat passes no project directory of its own. Empty = your home folder.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
@@ -13542,6 +13892,34 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.schedule_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Schedule Enabled",
+      "help": "Show Schedule in the sidebar and in Search Everywhere. Off only hides the sidebar row and the search result: scheduled jobs still run and the Schedule page still opens from a link.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
+      "path": "dashboard.bots_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Bots Enabled",
+      "help": "Show Bots in the sidebar and in Search Everywhere. Off only hides the sidebar row and the search result: your Bots keep working and the Bots page still opens from a link.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.folder_sort",
@@ -14571,6 +14949,20 @@
       "tags": [],
       "label": "Webhook answer return",
       "help": "Off by default. When true, a POST /api/hooks/agent call that sends wait (seconds, at most 300) is held until its run ends or the wait runs out, and a run that finished its turn answers with its outcome and the redacted text delivery sends (a timeout or error run, with its outcome alone). Without it, wait is ignored with a warning and the call returns the accept receipt.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "hooks.fail_closed_unattended",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Fail closed on unattended workflow and report turns",
+      "help": "Off by default. When true, a workflow step and a sub-agent report delivered to a parent no open dashboard tab shows are judged as unattended turns, as cron and heartbeat turns are: when the governance check itself fails, their tool call is refused instead of allowed. A call governance can judge is unchanged. Read on each turn; no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

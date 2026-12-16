@@ -2,8 +2,10 @@
 
 The argument vocabulary (the ``ARG_*`` wire names) and the readers that turn a validated
 payload into values and pointer requests (``_opt_int``, ``_opt_bool``, ``_opt_point``,
-``_build_click_request``, ``_build_drag_request``) live in ``tools_args``. ``tools`` is a
-:mod:`kiro_crew._facade_mirror` facade over it. What these tests pin:
+``_build_click_request``, ``_build_drag_request``) live in ``tools_args``; the response
+shaping (``_shape_desktop_sentence``, ``_render_apps``, ``_render_snapshot`` and the element
+payload helpers) lives in ``tools_shape``. ``tools`` is a :mod:`kiro_crew._facade_mirror`
+facade over both. What these tests pin:
 
 * ``__all__`` is the list the module had;
 * every name the moved code defined resolves on the facade as the owner's object, and so
@@ -24,7 +26,7 @@ import owner_import_scan
 import pytest
 import source_corpus
 
-from kiro_crew.computer_use import tools, tools_args
+from kiro_crew.computer_use import tools, tools_args, tools_shape
 from kiro_crew.computer_use.types import ClickRequest, DragRequest
 
 #: Every top-level name the moved code defined, as it stood in ``tools`` before the split.
@@ -78,6 +80,31 @@ _IMPORTED_FOR_MOVED_CODE = frozenset(
     }
 )
 
+#: Every top-level name the response shaping defined, as it stood in ``tools``.
+_MOVED_SHAPE = frozenset(
+    {
+        "_QUOTED_RUN_RE",
+        "_element_from_payload",
+        "_element_payload",
+        "_frame_from_payload",
+        "_render_apps",
+        "_render_snapshot",
+        "_shape_desktop_sentence",
+        "_strip_desktop_detail",
+        "_with_notes",
+    }
+)
+#: Names ``tools`` imported only for the shaping code; the facade still answers them.
+_IMPORTED_FOR_SHAPE = frozenset(
+    {
+        "GOVERNED_VALUE_PLACEHOLDER",
+        "OBS_ELEMENT_VALUES",
+        "OBS_SUPPRESSED_BY_POLICY",
+        "OBS_SUPPRESSED_KEY",
+        "Snapshot",
+    }
+)
+
 
 def test_all_is_the_list_it_was_before_the_split() -> None:
     assert tools.__all__ == ["dispatch", "dispatch_tool", "refuse_while_stopping"]
@@ -86,6 +113,11 @@ def test_all_is_the_list_it_was_before_the_split() -> None:
 @pytest.mark.parametrize("name", sorted(_MOVED | _IMPORTED_FOR_MOVED_CODE))
 def test_every_moved_name_resolves_on_the_facade_as_the_owners_object(name: str) -> None:
     assert getattr(tools, name) is getattr(tools_args, name)
+
+
+@pytest.mark.parametrize("name", sorted(_MOVED_SHAPE | _IMPORTED_FOR_SHAPE))
+def test_every_shaping_name_resolves_on_the_facade_as_the_owners_object(name: str) -> None:
+    assert getattr(tools, name) is getattr(tools_shape, name)
 
 
 def _defined(path: Path) -> set[str]:
@@ -102,11 +134,35 @@ def _defined(path: Path) -> set[str]:
 
 def test_the_owner_defines_exactly_the_moved_names() -> None:
     assert _defined(Path(tools_args.__file__)) == _MOVED
+    assert _defined(Path(tools_shape.__file__)) == _MOVED_SHAPE
 
 
 def test_the_facade_defines_none_of_them_again() -> None:
     """A second definition would be a second object, which the mirror refuses to serve."""
-    assert _defined(Path(tools.__file__)) & _MOVED == set()
+    assert _defined(Path(tools.__file__)) & (_MOVED | _MOVED_SHAPE) == set()
+
+
+def test_a_patch_through_the_facade_reaches_the_shaping_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_render_snapshot`` reads ``_element_payload`` in the owner; the patch lands there."""
+    seen: list[int] = []
+
+    def counting(elem: Any) -> dict[str, Any]:
+        seen.append(elem.index)
+        return {"index": elem.index, "role": elem.role}
+
+    monkeypatch.setattr(tools, "_element_payload", counting)
+    assert tools_shape._element_payload is counting
+    from kiro_crew.computer_use.types import AppRef, ElementRec, Snapshot, SnapshotRequest
+
+    snap = Snapshot(
+        app=AppRef(name="Files", pid=1, bundle_id="com.example.files", window_id=2),
+        window_title="Docs",
+        elements=(ElementRec(index=4, role="AXButton", title="Save"),),
+    )
+    tools._render_snapshot(snap, SnapshotRequest(), session_key="dashboard:main", agent="", app="")
+    assert seen == [4]
 
 
 def test_a_patch_through_the_facade_reaches_the_moved_code(

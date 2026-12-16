@@ -849,6 +849,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _clean_bool,
         _clean_cron,
         _clean_str,
+        _connectable_slugs,
         _fail,
         _goal_text,
         _import_parts,
@@ -935,6 +936,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         MAX_PER_CREATOR_MAX,
         MAX_PER_CREATOR_MIN,
         MEMBER_APPROVAL_MODES,
+        TASK_KINDS,
         effective_pin_scope,
         normalize_agent_model,
     )

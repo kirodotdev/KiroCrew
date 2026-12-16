@@ -6,6 +6,7 @@ The vault is a real ``TokenStore`` in a temporary directory.
 from __future__ import annotations
 
 import os
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -667,6 +668,59 @@ class TestDoctor:
         cli_doctor._doctor_lts_sign_in(issues)
         assert "no Kiro sign-in was found" in capsys.readouterr().out
         assert issues and issues[0].startswith("LTS sign-in: no Kiro sign-in")
+
+    @pytest.mark.parametrize(
+        ("confined", "printed", "absent", "counted"),
+        [
+            (
+                True,
+                "sign-in: ⏭  skipped — {denied} is not readable from this shell",
+                "kas logout",
+                0,
+            ),
+            (False, "Kiro Crew's own sign-in could not be read; sign in again", "skipped", 1),
+        ],
+        ids=["agent-shell", "own-terminal"],
+    )
+    def test_a_vault_the_sandbox_hides_is_a_skip_from_its_shell(
+        self, store, tmp_path, monkeypatch, capsys, confined, printed, absent, counted
+    ) -> None:
+        """From an agent's shell the sandbox refuses the vault read, so the row is a
+        skip with no sign-out remedy and no issue; from the user's own terminal a
+        refused read is still a refusal the build will not start on."""
+        import errno
+
+        from kiro_crew import cli_doctor
+        from kiro_crew.doctor_checks import confinement
+
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        denied = str(tmp_path / "vault" / "kas" / ".vault" / "secrets.enc")
+
+        def refused() -> bool:
+            raise PermissionError(errno.EPERM, "Operation not permitted", denied)
+
+        monkeypatch.setattr(store, "holds_no_identity", refused)
+        monkeypatch.setattr(confinement, "_doctor_vantage_confined", lambda: confined)
+        issues: list[str] = []
+        cli_doctor._doctor_lts_sign_in(issues)
+        out = capsys.readouterr().out
+        assert printed.format(denied=repr(denied)) in out
+        assert absent not in out
+        assert len(issues) == counted
+
+    def test_a_vault_probe_that_cannot_load_keeps_the_refusal(self, monkeypatch, capsys) -> None:
+        """A broken install's vault module (the cryptography wheel) is no hidden vault:
+        the refusal row and its issue stay, and doctor goes on."""
+        from kiro_crew import cli_doctor
+
+        row = "❌ Kiro Crew's own sign-in could not be read"
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        monkeypatch.setattr(sign_in, "describe", lambda: row)
+        monkeypatch.setitem(sys.modules, "kiro_crew.auth.bridge", None)
+        issues: list[str] = []
+        cli_doctor._doctor_lts_sign_in(issues)
+        assert f"sign-in:     {row}" in capsys.readouterr().out
+        assert len(issues) == 1
 
     def test_an_oss_doctor_prints_no_sign_in_row(self, store, capsys) -> None:
         from kiro_crew import cli_doctor

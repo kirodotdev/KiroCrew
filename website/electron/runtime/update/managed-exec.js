@@ -6,6 +6,8 @@
  * The marker already passed readExternallyManaged's provenance test before this
  * is built; what this owns is the ENVIRONMENT the commands run in.
  */
+const { windowsSystemRoot } = require("../../find-bin");
+
 function createManagedExec({ managed, managedPath, log }) {
   // Bound retained output so a chatty command cannot exhaust memory (we keep
   // DRAINING both streams either way), and cap how long an apply / check runs.
@@ -13,15 +15,19 @@ function createManagedExec({ managed, managedPath, log }) {
   const MANAGED_APPLY_TIMEOUT_MS = 30 * 60 * 1000; // 30 min ceiling for an apply
   const MANAGED_CHECK_TIMEOUT_MS = 45 * 1000; // a check must not hang the UI
   const MANAGED_VERSION_CAP = 128; // a version string is short; cap like the sibling
+  // The Windows directory the shell and taskkill are named under: the one the
+  // kernel names, as in managedPath(). `%SystemRoot%` is as user-settable as
+  // ComSpec (find-bin.js says why); `C:\Windows` stands in only when the
+  // kernel's answer is not a plain `X:\Windows`.
+  const windowsRoot = () => windowsSystemRoot(require("fs")) || "C:\\Windows";
   // The interpreter the marker command runs under. On Windows `shell: true`
   // would read `process.env.ComSpec` -- user-level, and therefore settable by
   // the same agent this whole construction defends against -- so the system
-  // cmd.exe is named by PATH instead, anchored on the SystemRoot that
-  // managedPath() already trusts. On POSIX Node resolves /bin/sh by path, so
-  // `true` is already pinned.
+  // cmd.exe is named by path instead, under windowsRoot(). On POSIX Node
+  // resolves /bin/sh by path, so `true` is already pinned.
   const managedShell = () =>
     process.platform === "win32"
-      ? `${process.env.SystemRoot || "C:\\Windows"}\\System32\\cmd.exe`
+      ? `${windowsRoot()}\\System32\\cmd.exe`
       : true;
   // The child's environment is CONSTRUCTED, not filtered.
   //
@@ -89,6 +95,9 @@ function createManagedExec({ managed, managedPath, log }) {
     for (const k of keys) {
       if (process.env[k] !== undefined) e[k] = process.env[k];
     }
+    // cmd.exe and the command it runs may load modules from under SystemRoot,
+    // so the environment names the shell's directory, not the inherited one.
+    if (process.platform === "win32") e.SystemRoot = windowsRoot();
     return e;
   };
 
@@ -168,7 +177,7 @@ function createManagedExec({ managed, managedPath, log }) {
       // same agent that managedEnv() defends against can set -- so the trusted
       // command would run under an attacker-chosen shell before its first
       // token was parsed. managedShell() names the system cmd.exe by path
-      // (the same SystemRoot anchor managedPath() already relies on) and the
+      // (under the same Windows directory as managedPath()) and the
       // app's COMSPEC is not inherited -- cmd.exe sets its own to the pinned
       // path, so nothing the child re-reads names another shell. POSIX keeps
       // `shell: true`: Node resolves /bin/sh by path there, not from the env.
@@ -198,12 +207,14 @@ function createManagedExec({ managed, managedPath, log }) {
     // follows the kernel's parent links from cmd.exe and ends the whole tree.
     // The pid is still ours when the timer fires: the timer is cancelled on
     // `exit`, and until then Node holds the process handle, so Windows cannot
-    // reuse the pid. taskkill is named by path under the same SystemRoot
-    // anchor as the shell, and a taskkill that cannot run falls back to the
-    // single kill. That fallback is logged first, at error like this file's
-    // other failures (the start-time log has no warn), with taskkill's exit
-    // code, its spawn error code or the signal its own bound sent; never the
-    // message, which carries the path and taskkill's output.
+    // reuse the pid. taskkill is named by path under the same Windows
+    // directory as the shell, and it loads modules from under its own
+    // SystemRoot, so its environment names that directory too, whatever case
+    // the app's environment spells the name in. A taskkill that cannot run
+    // falls back to the single kill. That fallback is logged first, at error
+    // like this file's other failures (the start-time log has no warn), with
+    // taskkill's exit code, its spawn error code or the signal its own bound
+    // sent; never the message, which carries the path and taskkill's output.
     const killOnTimeout = () => {
       if (process.platform !== "win32" || !child.pid) { child.kill(); return; }
       const singleKill = (err) => {
@@ -211,8 +222,11 @@ function createManagedExec({ managed, managedPath, log }) {
         child.kill();
       };
       try {
-        const taskkill = `${process.env.SystemRoot || "C:\\Windows"}\\System32\\taskkill.exe`;
-        cp.execFile(taskkill, ["/T", "/F", "/PID", String(child.pid)], { windowsHide: true, timeout: 10000 }, (err) => {
+        const root = windowsRoot();
+        const taskkill = `${root}\\System32\\taskkill.exe`;
+        const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== "systemroot"));
+        env.SystemRoot = root;
+        cp.execFile(taskkill, ["/T", "/F", "/PID", String(child.pid)], { windowsHide: true, timeout: 10000, env }, (err) => {
           if (err) singleKill(err);
         });
       } catch (err) {

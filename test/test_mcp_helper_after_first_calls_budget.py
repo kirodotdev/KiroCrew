@@ -1,0 +1,592 @@
+"""What each chat helper server holds once it has booted and answered a chat's first calls.
+
+Every chat runs its own helper servers (``mcp-core``, ``mcp-guide``, ``mcp-cron``,
+``mcp-dashboard``, and ``mcp-work``, ``mcp-panel``, ``mcp-mate``), and each keeps every
+module it imported for the chat's whole life. Their sum after the first calls is the
+"helper memory per chat" reading, which lazy imports brought to within about 1.4 MB of
+its 250 MB goal. One new eager import on a boot or first-call path is enough to pass it,
+and one on a path every server shares (``kiro_crew.security``, ``mcp_shared``,
+``mcp_entry``) is paid seven times a chat.
+
+Each check starts the server the way a chat does (``argv`` is the bare command, so
+``kiro_crew.mcp_no_openssl`` applies), runs its entry function and stdio loop on
+``initialize``, ``tools/list`` and the calls a chat sends first (none for the three that
+are mostly idle), and reads what is loaded. RSS is too noisy for CI, so the modules stand
+in for it:
+
+- A named list (:data:`FORBIDDEN_AFTER_THE_FIRST_CALLS`) says which known heavy graph came
+  back. It holds on every platform.
+- :data:`BASELINE_FILE` lists, per server, what is loaded then beyond the bare
+  interpreter's startup set (``site``, ``.pth`` hooks, ``sitecustomize``, which differ
+  between virtual environments, not between commits): each ``kiro_crew`` module by name,
+  and each other top-level package (``xml``, ``croniter``), since submodules of the
+  standard library and of unpinned dependencies move between releases; build and
+  private names (``_sysconfigdata_*``, ``_cython_*``, ``_uuid``) are left out. A module or package loaded now
+  that the list lacks fails, however small. A ``kiro_crew`` module the list holds that does not load
+  fails too, so the list stays exact: loading fewer modules is the goal, and the change
+  that does it lowers the list in the same PR (run ``--update``), the way the repository's
+  other ratchets click (``test_wait_discipline_ratchet``), so a dropped module cannot come
+  back unseen. The record is one line per module, so two changes
+  that each add a module edit different lines and both land checked; there is no shared
+  total or headroom to use up. It holds on :data:`BASELINE_PLATFORM`, the CI lane the
+  list is read on; ``--update`` refuses to run anywhere else.
+
+The modules cannot see memory that grows without a new module (a large table built at
+import, a module that grows); that is the price of not reading RSS.
+
+A failure names the import that began each new graph. Move that import into the function
+that needs it (a lazy import), or, when the module must load there (a line-cap split
+moves code into one, for instance), refresh the list on purpose and say why in the PR::
+
+    PYTHONPATH=src python test/test_mcp_helper_after_first_calls_budget.py --update
+
+Refresh it on Linux with Python 3.12, in a virtual environment installed the way the
+Backend Tests job installs one (``uv pip install -e ".[voice,desktop,otlp]" --group dev``):
+a venv without an optional dependency drops that package's line, and CI then fails on it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import http.server
+import json
+import socketserver
+import subprocess
+import sys
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from test_mcp_slim_entry import _child_env
+
+from kiro_crew import mcp_no_openssl
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
+
+# Keep interpreter cold starts on one worker and the module-scoped readings shared.
+pytestmark = pytest.mark.xdist_group(name="mcp_helper_after_first_calls_budget")
+
+BASELINE_FILE = Path(__file__).resolve().parent / "mcp_helper_after_first_calls_baseline.json"
+
+#: The interpreter the baseline is read on and held on: the Linux CI lane.
+BASELINE_PLATFORM = "linux 3.12"
+
+#: server -> the calls a chat sends it first (the whole-chat rig's workload). The three
+#: with no calls are read idle: booted, listed, handlers imported.
+CALLS: dict[str, tuple[tuple[str, dict], ...]] = {
+    "mcp-core": (
+        ("resource_status", {}),
+        ("spawn_list", {}),
+        ("memory_recall", {"query": "what did we decide"}),
+    ),
+    "mcp-cron": (("cron_list", {}),),
+    "mcp-dashboard": (("chat_folder_tree", {}),),
+    "mcp-guide": (("find_ui", {"query": "where is the model setting"}),),
+    "mcp-mate": (),
+    "mcp-panel": (),
+    "mcp-work": (),
+}
+
+#: OpenSSL stays out of every helper (``mcp_no_openssl``) unless a ``kirocrew.plugins``
+#: companion is installed, which keeps it by design (``mcp_no_openssl.policy_signal``).
+OPENSSL = ("_hashlib", "_ssl", "ssl")
+_COMPANION_HERE = mcp_no_openssl._companion_installed()
+
+#: Never loaded by any helper's boot and first calls: the cloud and HTTP client stacks,
+#: the local model runtimes, ``jsonschema`` (``config.schema_check`` replaced it),
+#: OpenSSL, and the package graphs only another kind of call needs.
+_NEVER = (() if _COMPANION_HERE else OPENSSL) + (
+    "aiohttp",
+    "awscrt",
+    "boto3",
+    "botocore",
+    "faiss",
+    "jsonschema",
+    "llama_cpp",
+    "multiprocessing",
+    "numpy",
+    "slack_sdk",
+    "usearch",
+    "kiro_crew.acp.client",
+    "kiro_crew.autonudge",
+    "kiro_crew.channel",
+    "kiro_crew.cli",
+    "kiro_crew.context",
+    "kiro_crew.history_consolidation",
+    "kiro_crew.llm_helpers",
+    "kiro_crew.mcp_gateway.manager",
+    "kiro_crew.security.argv_floor",
+    "kiro_crew.session",
+    "kiro_crew.subagent",
+)
+#: Also never loaded by the servers that keep no database and do not reach the core
+#: server's graph: the conversation store, the hook and roster graph, the validation
+#: facade, memory and embeddings, telemetry.
+_SMALL = (
+    "kiro_crew.embeddings",
+    "kiro_crew.history",
+    "kiro_crew.hooks",
+    "kiro_crew.knowledge",
+    "kiro_crew.mcp_core",
+    "kiro_crew.members",
+    "kiro_crew.skills",
+    "kiro_crew.validation",
+    "opentelemetry",
+    "pysqlite3",
+    "sqlite3",
+)
+#: And by the servers that never read a schedule: the cron engine and its date stack.
+_NO_SCHEDULE = ("croniter", "dateutil", "kiro_crew.cron", "kiro_crew.sandbox", "pytz", "zoneinfo")
+
+FORBIDDEN_AFTER_THE_FIRST_CALLS: dict[str, tuple[str, ...]] = {
+    "mcp-core": _NEVER,
+    "mcp-cron": _NEVER + _SMALL,
+    "mcp-dashboard": _NEVER + _SMALL + _NO_SCHEDULE,
+    "mcp-guide": _NEVER + _SMALL + _NO_SCHEDULE,
+    "mcp-mate": _NEVER + _SMALL + _NO_SCHEDULE,
+    "mcp-panel": _NEVER + _SMALL + _NO_SCHEDULE,
+    "mcp-work": _NEVER + _SMALL + _NO_SCHEDULE,
+}
+
+#: Loaded by then, so the check is not blind: each server's handlers.
+HANDLERS = {
+    "mcp-core": "kiro_crew.mcp_core",
+    "mcp-cron": "kiro_crew.mcp_cron",
+    "mcp-dashboard": "kiro_crew.mcp_dashboard",
+    "mcp-guide": "kiro_crew.mcp_guide",
+    "mcp-mate": "kiro_crew.mcp_mate",
+    "mcp-panel": "kiro_crew.mcp_panel",
+    "mcp-work": "kiro_crew.mcp_work",
+}
+
+_MARK = "AFTER-FIRST-CALLS "
+#: The first id of the ``tools/call`` requests; ``initialize`` is 1 and ``tools/list`` 2.
+_FIRST_CALL_ID = 10
+
+#: ``argv`` is ``["-c", "<command>"]``, the shape the package's ``__init__`` reads to
+#: start a server without OpenSSL. A finder records who imported each module, for the
+#: failure message. The server then runs as a chat runs it: the entry, its entry
+#: function and its stdio loop, which answers the requests the test writes to stdin and
+#: returns at EOF. What is loaded then is the reading.
+_PROBE = f"""
+import sys
+
+startup = set(sys.modules)
+importers = {{}}
+
+
+class _Who:
+    def find_spec(self, name, path=None, target=None):
+        if name not in importers:
+            frame = sys._getframe(1)
+            while frame is not None and (
+                frame.f_code.co_filename.startswith("<frozen")
+                or frame.f_globals.get("__name__", "").startswith("importlib")
+                or frame.f_globals.get("__name__") == __name__
+            ):
+                frame = frame.f_back
+            importers[name] = frame.f_globals.get("__name__", "?") if frame else "?"
+        return None
+
+
+sys.meta_path.insert(0, _Who())
+
+import json, os
+from kiro_crew import mcp_entry
+
+server = mcp_entry.slim_server([sys.argv[1]])
+assert server is not None, sys.argv[1]
+server()
+modules = {{}}
+for name, module in sorted(sys.modules.items()):
+    if module is None:
+        continue  # marked absent (mcp_no_openssl), not loaded
+    path = getattr(module, "__file__", None) or ""
+    try:
+        size = os.path.getsize(path) if path.endswith(".py") else 0
+    except OSError:
+        size = 0
+    modules[name] = [size, importers.get(name, "")]
+reading = {{"modules": modules, "startup": sorted(startup)}}
+sys.stderr.write({_MARK!r} + json.dumps(reading) + "\\n")
+"""
+
+
+def _requests(command: str) -> str:
+    """The frames a chat sends *command* first: ``initialize``, ``tools/list``, its calls."""
+    frames: list[dict] = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "first-call", "version": "0"},
+            },
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+    ]
+    frames += [
+        {
+            "jsonrpc": "2.0",
+            "id": _FIRST_CALL_ID + index,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": args},
+        }
+        for index, (name, args) in enumerate(CALLS[command])
+    ]
+    return "".join(json.dumps(frame) + "\n" for frame in frames)
+
+
+def _answers(stdout: Path) -> dict[int, dict]:
+    """The responses *stdout* holds so far, by id."""
+    answers = {}
+    for line in stdout.read_text(encoding="utf-8").splitlines():
+        if line.startswith("{"):
+            with contextlib.suppress(ValueError):
+                frame = json.loads(line)
+                if isinstance(frame, dict) and "id" in frame:
+                    answers[frame["id"]] = frame
+    return answers
+
+
+#: path -> the body the stub gateway answers, so each first call takes its success path:
+#: no folders and the caller's own unfiled chat for ``chat_folder_tree`` (its slot is
+#: ``KIROCREW_SESSION_KEY``), an empty job list for ``cron_list``. Every other read and
+#: write gets an empty object.
+_GATEWAY_ANSWERS = {
+    "/api/chat/folders": b"[]",
+    "/api/chat/slots": b'[{"key": "first-call", "title": "First call"}]',
+    "/api/crons/tools": b'{"result": "No cron jobs."}',
+}
+
+
+class _Gateway(http.server.BaseHTTPRequestHandler):
+    """Answers the gateway reads and writes the calls make (:data:`_GATEWAY_ANSWERS`)."""
+
+    def _answer(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            self.rfile.read(length)
+        body = _GATEWAY_ANSWERS.get(self.path.split("?")[0], b"{}")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = _answer  # noqa: N815 - the handler protocol's names
+
+    def log_message(self, *_args: object) -> None:
+        pass
+
+
+class _LoopbackServer(http.server.ThreadingHTTPServer):
+    """Binds without ``HTTPServer.server_bind``'s host-name lookup, which can stall."""
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+
+
+def _read_all(tmp_root: Path, port: int) -> dict[str, dict]:
+    """What each server holds after its first calls: ``{command: {"modules": {name:
+    [bytes, importer]}, "startup": [name], "replies": {tool: text}}}``.
+
+    The servers run side by side, each in its own home, with stdout and stderr in files
+    (a reading is larger than a pipe's buffer). Each one's stdin stays open until it has
+    answered every request, as a chat's does, then closes, and the loop returns."""
+    started: list[tuple[str, subprocess.Popen, Path, Path]] = []
+    readings = {}
+    with contextlib.ExitStack() as files:
+        try:
+            for command in sorted(CALLS):
+                tmp_path = tmp_root / command
+                home = tmp_path / "home"
+                (home / "models").mkdir(parents=True)
+                # Core starts without OpenSSL only while its local model is on disk; a
+                # sparse file past the size check stands in for it (nothing embeds: the
+                # store is empty).
+                with open(home / "models" / mcp_no_openssl.MODEL_LEAF[-1], "wb") as model:
+                    model.truncate(mcp_no_openssl.MODEL_MIN_BYTES + 1)
+                out, err = tmp_path / "stdout.txt", tmp_path / "stderr.txt"
+                child = subprocess.Popen(
+                    [sys.executable, "-c", _PROBE, command],
+                    env=_child_env(
+                        tmp_path,
+                        KIROCREW_PROJECT_DIR=str(tmp_path),
+                        KIROCREW_PORT=str(port),
+                        KIROCREW_SESSION_KEY="dashboard:first-call",
+                    ),
+                    cwd=str(tmp_path),
+                    stdin=subprocess.PIPE,
+                    stdout=files.enter_context(open(out, "wb")),
+                    stderr=files.enter_context(open(err, "wb")),
+                )
+                started.append((command, child, out, err))
+                assert child.stdin is not None
+                child.stdin.write(_requests(command).encode("utf-8"))
+                child.stdin.flush()
+            for command, child, out, err in started:
+                ids = {1, 2} | {_FIRST_CALL_ID + i for i in range(len(CALLS[command]))}
+                wait_until(
+                    lambda: ids <= set(_answers(out)) or child.poll() is not None,
+                    describe=lambda: err.read_text(encoding="utf-8", errors="replace")[-4000:],
+                )
+                assert child.stdin is not None
+                child.stdin.close()
+                returncode = child.wait(timeout=FALLBACK_TIMEOUT_SECS)
+                stderr = err.read_text(encoding="utf-8", errors="replace")
+                marked = [line for line in stderr.splitlines() if line.startswith(_MARK)]
+                assert returncode == 0 and marked, (command, stderr[-4000:])
+                answers = _answers(out)
+                assert ids <= set(answers), (command, sorted(answers), stderr[-4000:])
+                reading = json.loads(marked[-1][len(_MARK) :])
+                reading["replies"] = {
+                    name: _reply_text(answers[_FIRST_CALL_ID + i])
+                    for i, (name, _args) in enumerate(CALLS[command])
+                }
+                readings[command] = reading
+        finally:
+            for _command, child, _out, _err in started:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=FALLBACK_TIMEOUT_SECS)
+    return readings
+
+
+def _reply_text(answer: dict) -> str:
+    """The text of a ``tools/call`` answer (its first content item), or the error."""
+    if "error" in answer:
+        return f"Error: {answer['error']}"
+    content = answer.get("result", {}).get("content") or [{}]
+    return str(content[0].get("text", ""))
+
+
+def _is_package(name: str) -> bool:
+    return name.split(".")[0] == "kiro_crew"
+
+
+#: Module names that name a build, not the import graph: the Cython runtime a compiled
+#: wheel carries. Private top-level names (``_sysconfigdata_*``, ``_cython_*``, C
+#: accelerators such as ``_uuid``, which a Python build has or lacks) are left out too:
+#: the public module that imports one is listed, and the forbidden list names the
+#: private ones that matter (``_ssl``, ``_hashlib``).
+_BUILD_NAMES = ("cython_runtime",)
+
+
+def _key(name: str) -> str | None:
+    """What the list records for module *name*: a ``kiro_crew`` module by its full name
+    (the package is this checkout, so the names are exact), any other module by its
+    top-level package (submodules of the standard library and of unpinned dependencies
+    move between patch releases), and nothing for a build-specific or private name."""
+    if _is_package(name):
+        return name
+    root = name.split(".")[0]
+    if root.startswith("_") or root in _BUILD_NAMES:
+        return None
+    return root
+
+
+def _held(reading: dict) -> set[str]:
+    """The list keys a reading holds beyond the bare interpreter's startup set."""
+    startup = set(reading["startup"])
+    keys = {_key(name) for name in reading["modules"] if name not in startup}
+    return {key for key in keys if key is not None} - {_key(name) for name in startup}
+
+
+def _platform() -> str:
+    return f"{sys.platform} {sys.version_info[0]}.{sys.version_info[1]}"
+
+
+def _load_baseline() -> dict:
+    return json.loads(BASELINE_FILE.read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def gateway_port() -> Iterator[int]:
+    server = _LoopbackServer(("127.0.0.1", 0), _Gateway)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=FALLBACK_TIMEOUT_SECS)
+
+
+@pytest.fixture(scope="module")
+def readings(tmp_path_factory: pytest.TempPathFactory, gateway_port: int) -> dict[str, dict]:
+    return _read_all(tmp_path_factory.mktemp("after_first_calls"), gateway_port)
+
+
+def test_the_baseline_names_every_budgeted_server() -> None:
+    baseline = _load_baseline()
+    assert set(baseline["servers"]) == set(CALLS) == set(FORBIDDEN_AFTER_THE_FIRST_CALLS)
+    assert set(HANDLERS) == set(CALLS)
+
+
+@pytest.mark.parametrize("command", sorted(CALLS))
+def test_each_first_call_got_an_answer(command: str, readings: dict[str, dict]) -> None:
+    replies = readings[command]["replies"]
+    assert set(replies) == {name for name, _args in CALLS[command]}
+    for name, reply in replies.items():
+        assert isinstance(reply, str) and reply, name
+        assert not reply.startswith("Error"), (name, reply[:200])
+    assert HANDLERS[command] in readings[command]["modules"]
+
+
+@pytest.mark.parametrize("command", sorted(CALLS))
+def test_no_heavy_graph_is_loaded_after_the_first_calls(
+    command: str, readings: dict[str, dict]
+) -> None:
+    modules = readings[command]["modules"]
+    loaded = set(FORBIDDEN_AFTER_THE_FIRST_CALLS[command]) & set(modules)
+    if not loaded:
+        return
+    # The imports that began a graph first: those a module the baseline held made.
+    known = set(_load_baseline()["servers"][command]) | set(readings[command]["startup"])
+    order = sorted(loaded, key=lambda name: (modules[name][1] not in known, name))
+    lines = [f"{command} loaded heavy modules after its first calls:"]
+    lines += [f"  {name}  (imported by {modules[name][1] or '?'})" for name in order]
+    if loaded & set(OPENSSL):
+        lines.append(
+            "OpenSSL: keep ssl out of the server's start path. kiro_crew.mcp_no_openssl "
+            "marks it absent before asyncio loads, under its start rule (no policy signal; "
+            "for core, a local embedder and the model on disk); see test_mcp_no_openssl."
+        )
+    if loaded - set(OPENSSL):
+        lines.append("Import it inside the function that needs it (a lazy import).")
+    pytest.fail("\n".join(lines), pytrace=False)
+
+
+@pytest.mark.parametrize("command", sorted(CALLS))
+def test_no_module_loads_that_the_baseline_does_not_list(
+    command: str, readings: dict[str, dict]
+) -> None:
+    known = set(_listed_baseline()["servers"][command])
+    modules = readings[command]["modules"]
+    new = _held(readings[command]) - known
+    if not new:
+        return
+    old = {name for name in modules if _key(name) not in new}
+    graphs = _new_graphs(modules, old)
+    count = sum(n for n, _size in graphs.values())
+    lines = [
+        f"{command} loads {count} module(s) after its first calls that the baseline does not "
+        f"list ({len(new)} new list entries): {sorted(new)}"
+    ]
+    lines += _graph_lines(graphs)
+    lines.append(
+        "Fix: import the module inside the function that needs it (a lazy import). "
+        "If it must load there, refresh the baseline on purpose and say why in the PR: " + _UPDATE
+    )
+    pytest.fail("\n".join(lines), pytrace=False)
+
+
+@pytest.mark.parametrize("command", sorted(CALLS))
+def test_every_listed_package_module_still_loads(command: str, readings: dict[str, dict]) -> None:
+    """Exact both ways for the package: a change that stops loading a module drops its line."""
+    listed = {name for name in _listed_baseline()["servers"][command] if _is_package(name)}
+    gone = sorted(listed - _held(readings[command]))
+    assert gone == [], (
+        f"Good: {command} loads {len(gone)} fewer listed module(s) after its first calls "
+        f"than the baseline: {gone[:20]}. Lower the baseline in this same change, so a "
+        f"module dropped here cannot come back unseen (the ratchet clicking): {_UPDATE}"
+    )
+
+
+_UPDATE = "PYTHONPATH=src python test/test_mcp_helper_after_first_calls_budget.py --update"
+
+
+def _listed_baseline() -> dict:
+    """The baseline, or a skip where it is not held."""
+    baseline = _load_baseline()
+    if _platform() != BASELINE_PLATFORM:
+        pytest.skip(f"the baseline is read on {BASELINE_PLATFORM}, not {_platform()}")
+    if _COMPANION_HERE:
+        pytest.skip("a kirocrew.plugins companion is installed here: OpenSSL loads by design")
+    return baseline
+
+
+def test_the_baseline_was_read_on_the_ci_lane() -> None:
+    """A baseline refreshed elsewhere would turn the checks off on CI without a word."""
+    assert (
+        _load_baseline()["platform"] == BASELINE_PLATFORM
+    ), f"refresh the baseline on Linux with Python 3.12: {_UPDATE}"
+
+
+def _new_graphs(modules: dict[str, list], known: set[str]) -> dict[tuple[str, str], tuple]:
+    """The imports that brought in modules *known* lacks: ``{(importer, module):
+    (modules it brought in, their source bytes)}``, one entry per import a known module
+    made of a new one."""
+    new = {name for name in modules if name not in known}
+
+    def root(name: str) -> str:
+        seen = set()
+        while modules[name][1] in new and name not in seen:
+            seen.add(name)
+            name = modules[name][1]
+        return name
+
+    graphs: dict[str, list[str]] = {}
+    for name in new:
+        graphs.setdefault(root(name), []).append(name)
+    return {
+        (modules[top][1] or "?", top): (len(names), sum(modules[n][0] for n in names))
+        for top, names in graphs.items()
+    }
+
+
+def _graph_lines(graphs: dict[tuple[str, str], tuple]) -> list[str]:
+    """Message lines for :func:`_new_graphs`, largest first."""
+    order = sorted(graphs, key=lambda edge: (-graphs[edge][1], edge))
+    total = sum(count for count, _size in graphs.values())
+    lines = [f"  {total} modules, by the import that began each:"]
+    for importer, top in order[:15]:
+        count, size = graphs[(importer, top)]
+        lines.append(f"  {importer} imports {top}: {count} modules, {size:,} B of source")
+    if len(order) > 15:
+        lines.append(f"  ... and {len(order) - 15} more")
+    return lines
+
+
+def _update(tmp_root: Path) -> None:
+    """Read every server now and write :data:`BASELINE_FILE`."""
+    server = _LoopbackServer(("127.0.0.1", 0), _Gateway)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        servers = {
+            command: sorted(_held(reading))
+            for command, reading in _read_all(tmp_root, server.server_address[1]).items()
+        }
+    finally:
+        server.shutdown()
+        server.server_close()
+    document = {
+        "_about": "Read by test/test_mcp_helper_after_first_calls_budget.py; refresh with "
+        "PYTHONPATH=src python test/test_mcp_helper_after_first_calls_budget.py --update",
+        "platform": BASELINE_PLATFORM,
+        "servers": servers,
+    }
+    BASELINE_FILE.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8")
+    for command, names in servers.items():
+        print(command, len(names), "modules")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--update"]:
+        raise SystemExit(f"usage: PYTHONPATH=src python {sys.argv[0]} --update")
+    if _platform() != BASELINE_PLATFORM:
+        raise SystemExit(
+            f"refused: the baseline is read on {BASELINE_PLATFORM} (the CI lane), "
+            f"and this is {_platform()}; a baseline read here would turn the checks off on CI"
+        )
+    import tempfile
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    with tempfile.TemporaryDirectory() as tmp:
+        _update(Path(tmp))

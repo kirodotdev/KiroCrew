@@ -48,6 +48,40 @@ pytestmark = [
 clean_backend = sandbox_argv_helpers.clean_backend
 
 
+def _require_live_sandbox_exec() -> None:
+    """Skip unless the real ``sandbox-exec`` can apply a profile here.
+
+    On a GitHub macOS runner a missing or refused sandbox-exec fails the test, so a green
+    shard means the kernel ran it and not that it was skipped.
+    """
+    if sys.platform != "darwin":
+        pytest.skip("needs macOS sandbox-exec")
+    on_ci = os.environ.get("GITHUB_ACTIONS") == "true"
+    if not os.path.exists("/usr/bin/sandbox-exec"):
+        if on_ci:
+            pytest.fail("the macOS runner has no /usr/bin/sandbox-exec")
+        pytest.skip("needs macOS sandbox-exec")
+    probe = subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"],
+        capture_output=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        if on_ci:
+            pytest.fail(f"sandbox-exec cannot apply a profile on the runner: {probe.stderr!r}")
+        pytest.skip("already inside a sandbox: sandbox_apply is refused")
+
+
+def _run_sandboxed(profile: str, *cmd: str) -> subprocess.CompletedProcess[bytes]:
+    """Run *cmd* under *profile* with the real ``sandbox-exec``."""
+    return subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", profile, *cmd],
+        capture_output=True,
+        check=False,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+
+
 class TestDetectBackend:
     def test_off_mode(self):
         result = detect_backend(config_mode="off")
@@ -271,24 +305,7 @@ class TestBuildSeatbeltProfile:
         and shows the rename then succeeds, so the first case does not pass by accident.
         Only a temporary HOME is used.
         """
-        if sys.platform != "darwin":
-            pytest.skip("needs macOS sandbox-exec")
-        # On a GitHub macOS runner a missing or refused sandbox-exec fails the test, so a
-        # green shard means the kernel ran it and not that it was skipped.
-        on_ci = os.environ.get("GITHUB_ACTIONS") == "true"
-        if not os.path.exists("/usr/bin/sandbox-exec"):
-            if on_ci:
-                pytest.fail("the macOS runner has no /usr/bin/sandbox-exec")
-            pytest.skip("needs macOS sandbox-exec")
-        probe = subprocess.run(
-            ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"],
-            capture_output=True,
-            check=False,
-        )
-        if probe.returncode != 0:
-            if on_ci:
-                pytest.fail(f"sandbox-exec cannot apply a profile on the runner: {probe.stderr!r}")
-            pytest.skip("already inside a sandbox: sandbox_apply is refused")
+        _require_live_sandbox_exec()
         # Seatbelt matches the resolved path, and macOS temp dirs sit behind a symlink.
         home = (tmp_path / "home").resolve()
         creds = home / ".config" / "gcloud" / "creds"
@@ -304,12 +321,7 @@ class TestBuildSeatbeltProfile:
             assert rule not in profile
 
         def run(*cmd: str) -> subprocess.CompletedProcess[bytes]:
-            return subprocess.run(
-                ["/usr/bin/sandbox-exec", "-p", profile, *cmd],
-                capture_output=True,
-                check=False,
-                timeout=FALLBACK_TIMEOUT_SECS,
-            )
+            return _run_sandboxed(profile, *cmd)
 
         moved = run("/bin/mv", str(home / ".config"), str(home / ".config2"))
         if guarded:
@@ -325,6 +337,42 @@ class TestBuildSeatbeltProfile:
         wrote = run("/bin/sh", "-c", f": > '{home / '.config' / 'x' / 'f'}'")
         assert wrote.returncode == 0, wrote.stderr
         assert (home / ".config" / "x" / "f").exists()
+
+    @pytest.mark.parametrize("level", ["standard", "cc", "strict"])
+    def test_the_kernel_keeps_the_default_home_vault_unwritable(self, level, monkeypatch, tmp_path):
+        """Run the rendered profile under the real ``sandbox-exec`` (macOS only).
+
+        At both ``$HOME`` spellings of the data home, overwriting a vault file, creating
+        one and moving one out of ``.vault`` all fail and leave the vault as it was, while
+        a file beside ``.vault`` stays writable. Only a temporary HOME is used.
+        """
+        _require_live_sandbox_exec()
+        # Seatbelt matches the resolved path, and macOS temp dirs sit behind a symlink.
+        home = (tmp_path / "home").resolve()
+        vaults = [home / ".kiro" / "crew" / ".vault", home / ".kirocrew" / ".vault"]
+        for vault in vaults:
+            vault.mkdir(parents=True)
+            (vault / "secrets.enc").write_text("stored")
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile(level)
+
+        for index, vault in enumerate(vaults):
+            stored = vault / "secrets.enc"
+            moved_to = home / f"moved-{index}"
+            wrote = _run_sandboxed(profile, "/bin/sh", "-c", f"echo x > '{stored}'")
+            made = _run_sandboxed(profile, "/usr/bin/touch", str(vault / "planted"))
+            moved = _run_sandboxed(profile, "/bin/mv", str(stored), str(moved_to))
+            assert wrote.returncode != 0, wrote.stderr
+            assert made.returncode != 0, made.stderr
+            assert moved.returncode != 0, moved.stderr
+            assert stored.read_text() == "stored"
+            assert not (vault / "planted").exists()
+            assert not moved_to.exists()
+        beside = home / ".kiro" / "crew" / "notes.txt"
+        wrote = _run_sandboxed(profile, "/bin/sh", "-c", f": > '{beside}'")
+        assert wrote.returncode == 0, wrote.stderr
+        assert beside.exists()
 
     def test_strict_denies_ssh_write(self):
         profile = _build_seatbelt_profile("strict")

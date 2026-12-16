@@ -401,6 +401,42 @@ function hasDocumentEndMarker(block: string): boolean {
   return block.split('\n').some(line => /^\.\.\.(\s|$)/.test(line))
 }
 
+/** Whether clearing managed fields would change a field the user did not clear.
+ *
+ *  A cleared field loses its line and the bytes around it are copied through, so the
+ *  lines below it now follow the field above. Under keep chomping (`|+`) a block's
+ *  trailing blank lines are content, so a blank line below a removed `always: true`
+ *  joins the description above it. Rather than list such layouts, this runs the
+ *  writer: it clears every field the form can clear except one, in turn (an empty one
+ *  too, which the writer leaves in place), and compares the parsed value of every
+ *  top-level field it did not clear, nested ones included.
+ *  Clearing more lines only brings more of them up against a value, so that covers
+ *  every combination. Each block is read with the newline that ends its last line
+ *  before the closing fence, which under `|+` is content too. */
+function clearingChangesAnotherField(block: string, doc: Document.Parsed): boolean {
+  const reads = (text: string) => {
+    const parsed = parseDocument(`${text}\n`)
+    const items = isMap(parsed.contents) ? (parsed.contents.items as Pair<unknown, unknown>[]) : []
+    return Object.fromEntries(items.map(pair => [pairKey(pair), JSON.stringify(pair.value ?? null)]))
+  }
+  const before = reads(block)
+  const meta = metaOf(doc, block)
+  const original: SkillFormData = {
+    name: meta.name ?? '', category: '', body: '',
+    description: meta.description ?? '', triggers: meta.triggers ?? '', tags: meta.tags ?? '',
+    always: (meta.always ?? '').trim().toLowerCase() === 'true',
+  }
+  const clearable = ['description', 'triggers', 'tags', 'always'] as const
+  return [undefined, ...clearable].some(kept => {
+    const data = { ...original, description: '', triggers: '', tags: '', always: false }
+    if (kept === 'always') data.always = original.always
+    else if (kept) data[kept] = original[kept]
+    const after = reads(spliceManaged(block, doc, data))
+    return Object.keys(before).some(key =>
+      (key === kept || !(clearable as readonly string[]).includes(key)) && after[key] !== before[key])
+  })
+}
+
 /** Every reason a block cannot be spliced, in one place.
  *
  *  One list, two questions: `isRewritable` asks whether ANY rule refuses, and
@@ -419,6 +455,7 @@ const REFUSAL_RULES: { id: 'comment' | 'other'; refuses: (block: string, doc: Do
   { id: 'comment', refuses: (_b, doc) => managedFieldCarriesComment(doc) },
   { id: 'other', refuses: (_b, doc) => managedListUnrepresentable(doc) },
   { id: 'other', refuses: (block, doc) => !everyTopKeyAtColumnZero(block, doc) },
+  { id: 'other', refuses: (block, doc) => clearingChangesAnotherField(block, doc) },
 ]
 
 function isRewritable(block: string, doc: Document.Parsed | null): boolean {
@@ -565,6 +602,12 @@ function asBlockLiteral(key: string, value: string): string | null {
   return /:\s[|>][+-]?(\s|$)/.test(text.split('\n')[0] ?? '') ? text : null
 }
 
+/** Whether a rendered field is a keep-chomped block scalar (`description: |+`), the form
+ *  the writer gives a value ending in two or more line breaks. */
+function writesKeepChomped(rendered: string): boolean {
+  return /^[^\n]*: [|>]\+(\n|$)/.test(rendered)
+}
+
 /* `flowCollectionPadding: false` keeps `tags: [a, b]`, the exact spacing this editor
    has always written. The library pads to `[ a, b ]` by default, which would rewrite
    that line in every file anyone edits -- a gratuitous byte change in a change whose
@@ -700,6 +743,8 @@ function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData)
      measuring it as trailing whitespace instead captured newlines that BELONG to a
      keep-chomped (`|+`) scalar, whose trailing blank lines are content. */
   let lastFieldEnd = 0
+  // Where a value this splice wrote keep-chomped (`|+`) ends in `out`; see below.
+  let keepEnd: number | undefined
 
   for (const pair of items) {
     const key = pairKey(pair)
@@ -748,11 +793,15 @@ function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData)
       // `always: true` would leave a blank line where the key used to be. A
       // comment cannot be on this line -- `isRewritable` refuses such a block --
       // and a comment on the line ABOVE is untouched, since only this line goes.
+      // The block's last line has no break after it, so the one before it goes
+      // instead, or the closing fence would gain a blank line.
       const newline = block.indexOf('\n', cursor)
+      if (newline === -1) out = out.replace(/\r?\n$/, '')
       cursor = newline === -1 ? block.length : newline + 1
       continue
     }
     out += rendered
+    if (writesKeepChomped(rendered)) keepEnd = out.length
     // A trailing comment lives OUTSIDE the replaced range, so it is copied
     // through. A bare key's null value ends flush against that comment
     // (`triggers: # none yet` replaces `triggers: `, space included), which would
@@ -764,21 +813,35 @@ function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData)
 
   out += block.slice(cursor)
 
+  /* Under `|+` every blank line below the value is part of it, so a blank line the
+     author left under the field, or one that a field dropped below it now exposes,
+     would join the text the user typed. Drop them, down to the break that ends the
+     value. When only the closing gap follows, the line break before the fence ends the
+     value, so the gap goes as well, unless a field appended below takes it over. */
+  let keepAtEnd = false
+  if (keepEnd !== undefined) {
+    const rest = out.slice(keepEnd)
+    keepAtEnd = !rest.trim()
+    if (!keepAtEnd) out = out.slice(0, keepEnd) + rest.replace(/^[ \t]*(?:\r?\n[ \t]*)*?(?=\r?\n[ \t]*\S)/, '')
+  }
+
   // A managed field the file never declared is appended, in the form's order.
   const added = MANAGED_ORDER
     .filter(key => !written.has(key))
     .map(key => renderManaged(key, data))
     .filter((line): line is string => line !== null)
-  if (!added.length) return out
+  if (!added.length) return keepAtEnd ? out.slice(0, keepEnd) : out
   // Insert BEFORE the gap that precedes the closing fence rather than trimming it:
   // a blank line the author left there is theirs. The gap is the newline-led
   // whitespace AFTER the last field ends -- everything past that point is copied
   // verbatim, so the same run sits at the end of `out`.
   const gap = /(?:\r?\n[ \t]*)*$/.exec(block.slice(lastFieldEnd))?.[0] ?? ''
-  const trailing = gap && out.endsWith(gap) ? gap : ''
+  const trailing = keepAtEnd ? out.slice(keepEnd) : gap && out.endsWith(gap) ? gap : ''
   const head = out.slice(0, out.length - trailing.length)
   const joined = added.join('\n')
-  return head ? `${head}\n${joined}${trailing}` : `${joined}${trailing}`
+  // The same gap would join a keep-chomped value appended last.
+  const after = writesKeepChomped(added[added.length - 1]) ? '' : trailing
+  return head ? `${head}\n${joined}${after}` : `${joined}${after}`
 }
 
 /** Assemble YAML frontmatter + body from structured fields */

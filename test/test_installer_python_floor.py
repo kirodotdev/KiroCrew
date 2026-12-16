@@ -38,9 +38,12 @@ the reuse paths need a pre-3.12 venv.
 
 from __future__ import annotations
 
+import functools
+import io
 import re
 import subprocess
 import sys
+import types
 from pathlib import Path
 from unittest.mock import patch
 
@@ -53,6 +56,7 @@ INSTALL_SH = REPO / "install.sh"
 SETUP_SH = REPO / "setup.sh"
 CLOUD_INSTALL_SH = REPO / "cloud-install.sh"
 INSTALL_PS1 = REPO / "install.ps1"
+MAKE_PS1 = REPO / "make.ps1"
 
 # The predicate the shell installers use to decide a venv is still reusable.
 _VENV_FLOOR_PROBE = "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)"
@@ -263,6 +267,60 @@ def test_install_ps1_runs_pip_through_the_resolved_interpreter():
         if re.search(r"(?<![&$\w.-])python -m ", line)
     ]
     assert not offenders, "these calls bypass the resolved interpreter:\n" + "\n".join(offenders)
+
+
+# install.ps1 / make.ps1: pywinpty, required on Windows, ships no 32-bit wheel, so a
+# 32-bit interpreter that clears the version floor still sends pip to a source build.
+
+
+def _windows_probes(script: Path) -> list[str]:
+    """The Python one-liners the script runs on a candidate interpreter, verbatim."""
+    body = script.read_text(encoding="utf-8")
+    if script == INSTALL_PS1:
+        fn = body.split("function Resolve-Python312 {", 1)[1].split("\n}", 1)[0]
+        probes = re.findall(r'& \$candidate -c "([^"]+)"', fn)
+    else:
+        fn = body.split("function Test-PythonUsable($path) {", 1)[1].split("\n}", 1)[0]
+        probes = [
+            code.replace("$MinPyMajor", "3").replace("$MinPyMinor", "12")
+            for code in re.findall(r'\$code = "([^"]+)"', fn)
+        ]
+    assert probes, f"{script.name} runs no probe"
+    return probes
+
+
+def _windows_probe_accepts(script: Path, maxsize: int, version: tuple[int, int, int]) -> bool:
+    """Exec each probe in this process against a stand-in `sys`, the only module it imports.
+
+    install.ps1 returns a candidate when every probe exits 0; make.ps1 when its probe prints ok.
+    """
+    stand_in = types.SimpleNamespace(version_info=version, maxsize=maxsize, exit=sys.exit)
+    for code in _windows_probes(script):
+        printed = io.StringIO()
+        scope = {
+            "__builtins__": {
+                "__import__": lambda name, *_: {"sys": stand_in}[name],
+                "print": functools.partial(print, file=printed),
+            }
+        }
+        try:
+            exec(code, scope)  # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+        except SystemExit as stop:
+            if stop.code != 0:
+                return False
+        if script == MAKE_PS1 and printed.getvalue().strip() != "ok":
+            return False
+    return True
+
+
+@pytest.mark.parametrize("script", [INSTALL_PS1, MAKE_PS1], ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    ("maxsize", "version", "usable"),
+    [(2**63 - 1, (3, 12, 0), True), (2**31 - 1, (3, 12, 0), False), (2**63 - 1, (3, 11, 9), False)],
+    ids=["64-bit-3.12", "32-bit-3.12", "64-bit-3.11"],
+)
+def test_the_windows_probes_accept_only_a_64_bit_interpreter(script, maxsize, version, usable):
+    assert _windows_probe_accepts(script, maxsize, version) is usable
 
 
 # Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page, where a

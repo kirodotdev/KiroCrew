@@ -499,6 +499,67 @@ class TestSandboxedAgentRootIsRecognised:
             f"slot, which authorizes a SIGKILL of a tree Crew never spawned: {admitted}"
         )
 
+    def test_a_launcher_started_as_the_gateways_program_by_pid_is_managed(self) -> None:
+        """``/proc/<pid>/exe`` is the launcher's ``argv[0]`` once the gateway's runtime
+        was replaced while it runs (``supervised_tree.running_interpreter_path``)."""
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        cmdline = _launcher_cmdline("/usr/local/bin/kiro-cli", "acp", interpreter="/proc/1234/exe")
+        assert _cmdline_names_a_harness(cmdline) is True
+
+    @pytest.mark.parametrize(
+        "interpreter",
+        [
+            "/proc/self/exe",
+            "/proc/12a/exe",
+            "/proc/1234/exe/x",
+            "/tmp/proc/1234/exe",
+            "/home/1234/exe",
+            "/proc/1234/cwd",
+            "/proc/0123/exe",
+            "/proc//exe",
+            "/proc/exe",
+            "proc/1234/exe",
+            "/PROC/1234/EXE",
+        ],
+    )
+    def test_no_other_proc_spelling_opens_the_slot(self, interpreter: str) -> None:
+        """Only the exact spelling the writer produces names the gateway's program."""
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        cmdline = _launcher_cmdline("/usr/local/bin/kiro-cli", "acp", interpreter=interpreter)
+        assert _cmdline_names_a_harness(cmdline) is False
+
+    def test_the_proc_spelling_keeps_every_other_condition(self) -> None:
+        """``/proc/<pid>/exe`` stands for the interpreter only: each near miss of the
+        launcher shape still opens no slot with it in ``argv[0]``."""
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        admitted = [
+            broken
+            for broken, argv in self._near_misses().items()
+            if broken != "not the interpreter"
+            and _cmdline_names_a_harness(
+                b"\x00".join(t.encode() for t in ("/proc/1234/exe", *argv[1:]))
+            )
+        ]
+        assert not admitted, admitted
+
+    def test_the_mcp_sweep_reaches_a_launcher_started_by_pid(self) -> None:
+        """A launcher whose gateway died is reached by the orphan-MCP sweep with either
+        interpreter spelling, and ``/proc/<pid>/exe`` admits nothing but the launcher."""
+        import kiro_crew.session_pid as sp
+
+        by_pid = _launcher_cmdline("/usr/local/bin/kiro-cli", "acp", interpreter="/proc/1234/exe")
+        assert sp._is_orphan_mcp(by_pid) is True
+        stub = b"\x00".join(
+            t.encode() for t in ("/proc/1234/exe", "-m", "kiro_crew.mcp_gateway.stub")
+        )
+        assert sp._is_orphan_mcp(stub) is False
+        for other in ("/proc/self/exe", "/tmp/proc/1234/exe", "/proc/12a/exe"):
+            cmdline = _launcher_cmdline("/usr/local/bin/kiro-cli", "acp", interpreter=other)
+            assert sp._is_orphan_mcp(cmdline) is False, other
+
     def test_a_default_home_under_a_dot_dot_HOME_still_matches(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:

@@ -162,6 +162,34 @@ def test_rows_outside_the_window_or_without_a_key_are_skipped(parse) -> None:
     assert r["total_sessions"] == 1
 
 
+@pytest.mark.parametrize(
+    ("names", "sessions"),
+    [
+        ({"provider": ["claude_code"]}, 2),
+        ({"provider": {"claude_code": 1}}, 2),
+        # A counted provider still counts the row; only its harness reads as missing.
+        ({"harness": ["kas"]}, 3),
+        # Not counted by its provider; its model holds the text the reader looks for.
+        ({"provider": "acp", "model": "claude_code", "harness": {"codex": 1}}, 2),
+    ],
+    ids=["provider-list", "provider-object", "harness-list", "harness-object"],
+)
+def test_a_provider_or_harness_that_is_not_text_reads_as_missing(parse, names, sessions) -> None:
+    """Such a row (a hand edit, an older or a foreign writer) counts as the same row
+    without that field does, and the parse, which the Usage page waits on, does not fail."""
+    shards, run = parse
+    today = _noon(0)
+    row = {**_row(today, "claude_code", transcript="dashboard:chat-20-20"), **names}
+    other = _row(today, "claude_code", transcript="dashboard:chat-21-21")
+    _write_shard(shards, _day(today), [row, other])
+    got = run()
+    # The kiro-cli transcript, chat-21 and, when it still counts, chat-20.
+    assert got["total_sessions"] == sessions
+    kept = {k: v for k, v in row.items() if k not in ("provider", "harness") or isinstance(v, str)}
+    _write_shard(shards, _day(today), [kept, other])
+    assert got == run()
+
+
 def test_a_slot_only_row_joins_the_transcript_session_of_its_chat(parse) -> None:
     shards, run = parse
     today, yesterday = _noon(0), _noon(1)

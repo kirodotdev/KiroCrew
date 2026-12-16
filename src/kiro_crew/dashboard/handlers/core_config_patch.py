@@ -25,6 +25,10 @@ from kiro_crew.config import session_environments as _session_environments
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import DASHBOARD_KEYED_ENV_MAPS, merge_env_patch
 from kiro_crew.config.sections_tailnet import TAILNET_OPENING_PATHS
+from kiro_crew.config.strands_providers import (
+    STRANDS_PROVIDERS_PATH,
+    merge_strands_providers_patch,
+)
 from kiro_crew.config.superseded_defaults import ack_explicit_write_tree
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
@@ -753,7 +757,11 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                     },
                     status=409,
                 )
-    if not isinstance(value, dict) and await asyncio.to_thread(overlay_pins, *path_key.split(".")):
+    # The provider list is a keyed change too, but config.local.json can only
+    # replace the list whole, so the overlay question is asked of the whole list.
+    if (
+        not isinstance(value, dict) or path_key == STRANDS_PROVIDERS_PATH
+    ) and await asyncio.to_thread(overlay_pins, *path_key.split(".")):
         _log_sel("denied", f"{path_key}=overlay_owned")
         return web.json_response(
             {
@@ -822,13 +830,18 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                 "session_environments.boxd_profiles",
             ):
                 # A list may not drop the profile the saved default names: every
-                # new chat would then run locally, and the next whole save fail.
-                _check_default_profile_is_saved(
-                    {**section, parts[-1]: value}, section.get("default_profile")
-                )
+                # new chat would then run locally, and the next whole save fail. A
+                # default that names no saved profile has none to drop; it is
+                # dropped below, as by every other write to the section.
+                default = section.get("default_profile")
+                if default and isinstance(default, str) and default in _profile_ids(section):
+                    _check_default_profile_is_saved({**section, parts[-1]: value}, default)
             if path_key in DASHBOARD_KEYED_ENV_MAPS:
                 # A keyed change, merged under the lock with the map saved now.
                 stored = merge_env_patch(section.get(parts[-1]), value)
+            if path_key == STRANDS_PROVIDERS_PATH:
+                # By id, under the lock, with the list saved now.
+                stored = merge_strands_providers_patch(section.get(parts[-1]), value)
             if path_key == "dashboard.update_nudge":
                 # This host's clock beside the browser's ``snoozed_until``.
                 # Nothing decides an install from the record

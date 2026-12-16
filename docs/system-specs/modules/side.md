@@ -504,6 +504,10 @@ Six prompt constants, two lifted from the upstream protocol:
   the policy say the same thing on purpose — a prompt that forbids every tool
   makes a compliant model redirect a read-backed question instead of reading;
   one that permits more than the gate makes it claim a tool is unconfigured.
+  Every read-only boundary also tells the model to say why when it sends the
+  user to the main chat: Side Chat has no approval prompt, and no setting turns
+  changes on (`_MAIN_CHAT_REASON`). Without the reason a refusal reads as a
+  setting left off. The context-only boundary keeps its own backend reason.
 - `SIDE_BOUNDARY_PROMPT_NO_TOOLS` — the variant for a harness outside
   `ACP_BACKENDS_SIDE_READONLY`, saying tools are unavailable.
 - `SIDE_BOUNDARY_PROMPT_NO_SHELL` — the same read-only boundary for a session
@@ -550,7 +554,11 @@ Six prompt constants, two lifted from the upstream protocol:
   the session (`get_or_create` reported a new, non-resumed session — a rebind
   or an eviction), so a fresh process is never handed a bare question.
 - `_format_parent_snapshot(slot)` — renders parent user/assistant turns as
-  read-only text block (max 32K chars, 500 chars/line truncation).
+  read-only text block (max 32K chars, 500 chars/line truncation), newest kept;
+  the rows that opened a turn without the person (`subagent` and `nudge` rows
+  not steered into a running turn, `inject` rows whose `meta.injectKind` is in
+  `TURN_OPENING_INJECT_KINDS`) fill the room those leave as `Automation:` lines,
+  at most a quarter of the block with their newlines.
 - `_format_side_history(slot)` — renders prior side turns for session
   cold-start recovery.
 
@@ -608,7 +616,9 @@ user's own agent, or a symlink) — none of them is rewritten. Because it sits i
 the same registry as the user's agents, the derived spec is NOT a sub-agent:
 `agent_discovery.is_internal_agent_spec` recognises it by that owner marker, and
 every spawn roster leaves it out while the spawn gate refuses it with
-`agent_internal` (`subagent.md` § Typed rejections). A kiro-cli that refuses the
+`agent_internal` (`subagent.md` § Typed rejections); the skills listing's
+`loaded_by_agents` leaves it out too, so the Skills page credits none of its
+skills to it. A kiro-cli that refuses the
 mode because it started before the spec was published gets
 `side_readonly_spec.unavailable_mode_explanation`, which names the base agent
 instead of telling the user to run `kirocrew setup --agent-only` — setup never
@@ -742,7 +752,7 @@ Any other composition, unknown owner, or shadow makes each DeepSeek side turn
 `REJECT_ALL` (`deepseek_read_only_issue`, refused in `llm_helpers`). strands
 has no pre-approval store in project mode: Crew's gate module makes every Strands
 `Agent` ask once per tool call, and its envelope names the tool's owner, read off
-the tool object Strands resolved. Captured live on Strands CLI 0.6.0 through a real
+the tool object Strands resolved. Captured live on Strands CLI 0.7.0 through a real
 `side_read_only` session under `READ_ONLY` (`acp_frames/strands/side-read-only-live.jsonl`):
 the built-in `read` ran, `shell` running `ls` and `write` were refused.
 A side session (`side_read_only`) launches with no MCP server. Only the
@@ -1071,7 +1081,8 @@ can bypass the `READ_ONLY` gate, and the gate refuses everything it cannot prove
 read-only. The helper is picked by `GET /api/chat/side/tools`, the turn's own
 check, so the frontend keeps no copy of `ACP_BACKENDS_SIDE_READONLY`.
 The backend's empty-output fallback in `_run_side_turn` and the model-facing
-`SIDE_BOUNDARY_PROMPT` use the same vocabulary. Unlike an empty-state note, the
+`SIDE_BOUNDARY_PROMPT` use the same vocabulary; the read-only fallback adds the
+same reason the prompt asks for (Side Chat has no approval prompt). Unlike an empty-state note, the
 helper remains visible after messages exist.
 
 The composer's DRAFT behaviour is not owned here. It comes from the chat SDK's

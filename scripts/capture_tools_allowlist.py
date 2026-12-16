@@ -940,6 +940,23 @@ def vault_token_answer() -> dict[str, Any] | None:
     return answer
 
 
+def initialize_params() -> dict[str, Any]:
+    """The ``initialize`` params, with the ``clientInfo`` Crew's own client sends.
+
+    The engine names a model request's origin from ``clientInfo.name``: without it
+    the request goes out as ``AI_EDITOR``, which an organization's Kiro profile may
+    refuse (HTTP 403 ``AccessDeniedException``) while it serves Crew's own
+    ``KIRO_CREW`` origin.
+    """
+    from kiro_crew.acp.client_start import CLIENT_NAME, CLIENT_VERSION
+
+    return {
+        "protocolVersion": 1,
+        "clientInfo": {"name": CLIENT_NAME, "version": CLIENT_VERSION},
+        "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}},
+    }
+
+
 def engine_argv() -> tuple[list[str], str]:
     """The bundle engine's argv and version, resolved the way Crew resolves them."""
     from kiro_crew.acp.kas_bundle import installed_bundle
@@ -1302,13 +1319,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         with StdioDriver(
             argv_engine, work, args.timeout, allow_subagent=args.allow_subagent
         ) as driver:
-            driver.request(
-                "initialize",
-                {
-                    "protocolVersion": 1,
-                    "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}},
-                },
-            )
+            driver.request("initialize", initialize_params())
             new = driver.request("session/new", projection.params)
             session_id = str(new.get("sessionId") or (new.get("_meta") or {}).get("id") or "")
             if not session_id:

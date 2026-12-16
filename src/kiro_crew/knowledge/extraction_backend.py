@@ -2,8 +2,8 @@
 
 Only the gateway's extraction pool reads it: it builds its ``LLMPool`` with
 ``backend_key=KEY``, and a pool built without one keeps reading
-``agent.acp_backend``. An absent key and ``""`` are
-"no choice": the pool then runs exactly the ``agent.acp_backend`` path it ran
+``agent.acp_backend``. An absent key, a blank string and a non-string are
+"no choice" (:func:`stored_pick`): the pool then runs exactly the ``agent.acp_backend`` path it ran
 before the key existed. A pick is stored in that key's vocabulary (Kiro CLI is
 ``"kiro"``) and meets the same gate and zero-tool questions
 (``llm_pool._get_acp_backend``). ``llm_pool`` imports this module, so the functions
@@ -35,14 +35,15 @@ logger = logging.getLogger(__name__)
 KEY = "extraction_backend"
 
 
-def stored_pick(data: dict, key: Optional[str]) -> object:
+def stored_pick(data: dict, key: Optional[str]) -> Optional[str]:
     """The value stored under ``knowledge.<key>``, or ``None`` for no choice.
 
-    A pool bound to no key, an absent key and ``""`` are all no choice.
+    Read as the config view loads it: a string stripped, so a pool bound to no
+    key, an absent key, a blank string and a non-string are all no choice.
     """
     section = data.get("knowledge") if key else None
     value = section.get(key) if isinstance(section, dict) else None
-    return None if value == "" else value
+    return (value.strip() or None) if isinstance(value, str) else None
 
 
 def selection(pick: object, data: dict, sessions: Any) -> object:

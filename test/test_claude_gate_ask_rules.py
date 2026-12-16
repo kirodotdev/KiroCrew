@@ -27,7 +27,8 @@ from acp_session_mcp_helpers import _adapter_transport, _write_spec
 
 from kiro_crew import model_registry as mr
 from kiro_crew.acp import client_claude_seed
-from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.client import AcpClient, AcpToolGateUnroutable
+from kiro_crew.acp.client_claude_session import CLAUDE_ACP_TESTED_INSTALL
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, CC_PERMISSION_MODE_AUTO
 
 _GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
@@ -101,6 +102,43 @@ class TestDontAskStart:
     ):
         client = self._seeded(tmp_path, agents_dir)
         sent, killed = self._adapter_transport(client, monkeypatch, started_mode=started_mode)
+        await client._initialize_session()
+        assert killed == []
+        assert "session/set_mode" not in [m for m, _ in sent]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("version", "named"),
+        [
+            ("0.33.1", "claude-agent-acp 0.33.1 is older than 0.84.0"),
+            (None, "This claude-agent-acp is not verified to be 0.84.0 or newer"),
+        ],
+    )
+    async def test_is_stopped_with_an_upgrade_step_on_an_adapter_below_the_floor(
+        self, tmp_path, agents_dir, monkeypatch, version, named
+    ):
+        # An adapter below the floor is never pinned, so a ``dontAsk`` start would
+        # refuse every call with no card; the chat is stopped and says how to fix it.
+        client = self._seeded(tmp_path, agents_dir)
+        sent, killed = self._adapter_transport(
+            client, monkeypatch, started_mode="dontAsk", version=version
+        )
+        with pytest.raises(AcpToolGateUnroutable) as raised:
+            await client._initialize_session()
+        assert killed
+        assert "session/set_mode" not in [m for m, _ in sent]
+        text = str(raised.value)
+        assert named in text and "dontAsk" in text
+        assert CLAUDE_ACP_TESTED_INSTALL in text
+
+    @pytest.mark.asyncio
+    async def test_an_asking_start_still_runs_on_an_adapter_below_the_floor(
+        self, tmp_path, agents_dir, monkeypatch
+    ):
+        client = self._seeded(tmp_path, agents_dir)
+        sent, killed = self._adapter_transport(
+            client, monkeypatch, started_mode="default", version="0.33.1"
+        )
         await client._initialize_session()
         assert killed == []
         assert "session/set_mode" not in [m for m, _ in sent]

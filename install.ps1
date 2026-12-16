@@ -107,12 +107,18 @@ Write-Step 1 4 "Python"
 # existence test here and then be refused by pip at step 4 -- after the AWS CLI
 # and the SSM plugin had already been installed. Resolve the interpreter ONCE
 # and use that same command for every later python call.
+# 64-bit only: pywinpty, required on Windows, has no 32-bit wheel, so pip would
+# try to build it from source. Set when a 3.12+ candidate is skipped as 32-bit.
+$Py32Found = $false
 function Resolve-Python312 {
     $ErrorActionPreference = "Continue"
     foreach ($candidate in @("python3.12", "python", "python3")) {
         if (-not (Have $candidate)) { continue }
         & $candidate -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" *> $null
+        if ($LASTEXITCODE -ne 0) { continue }
+        & $candidate -c "import sys; sys.exit(0 if sys.maxsize > 2**32 else 1)" *> $null
         if ($LASTEXITCODE -eq 0) { return $candidate }
+        $script:Py32Found = $true
     }
     return $null
 }
@@ -121,6 +127,7 @@ $PyExe = Resolve-Python312
 if ($PyExe) {
     Write-Ok ("python found ({0})" -f (& $PyExe --version 2>&1))
 } else {
+    if ($Py32Found) { Write-Warn "32-bit Python found, install 64-bit Python 3.12" }
     if ($pm -eq "winget") {
         Write-Info "Installing Python 3.12 via winget..."
         winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements

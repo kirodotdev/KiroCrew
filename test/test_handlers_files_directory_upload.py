@@ -474,8 +474,8 @@ async def test_windows_only_names_upload_on_posix(tmp_path: Path, mock_sel, file
     platform_compat.IS_WINDOWS, reason="the trailing-dot name rule applies on Windows"
 )
 async def test_trailing_dot_is_not_a_name_refusal_on_posix(tmp_path: Path, mock_sel) -> None:
-    """On POSIX ``notes.`` passes the name rule; its empty suffix is then
-    refused by the extension allowlist, like any extension-less name."""
+    """On POSIX ``notes.`` passes the name rule and is created like any other
+    file name."""
     async with TestClient(TestServer(_make_app())) as client:
         resp = await _upload_raw_filename(
             client,
@@ -483,22 +483,32 @@ async def test_trailing_dot_is_not_a_name_refusal_on_posix(tmp_path: Path, mock_
             content=b"payload",
             filename="notes.",
         )
-        assert resp.status == 400, await resp.text()
-        body = await resp.json()
-    assert body["code"] == "unsupported_file_type"
-    assert not any(tmp_path.iterdir())
+        assert resp.status == 200, await resp.text()
+    assert (tmp_path / "notes.").read_bytes() == b"payload"
 
 
 @pytest.mark.asyncio
-async def test_unsupported_extension_is_rejected_before_any_write(tmp_path: Path, mock_sel) -> None:
+@pytest.mark.parametrize(
+    ("filename", "content"),
+    [
+        ("payload.exe", b"MZ\x90\x00"),
+        ("Makefile", b"all:\n\techo hi\n"),
+        (".gitignore", b"node_modules/\n"),
+        ("fix.patch", b"--- a/x\n+++ b/x\n"),
+        ("deck.key", b"PK\x03\x04"),
+    ],
+    ids=[".exe", "Makefile", ".gitignore", ".patch", ".key"],
+)
+async def test_any_file_type_is_created_without_an_exec_bit(
+    tmp_path: Path, mock_sel, filename: str, content: bytes
+) -> None:
     async with TestClient(TestServer(_make_app())) as client:
-        resp = await _upload(
-            client, directory=str(tmp_path), content=b"MZ\x90\x00", filename="payload.exe"
-        )
-        assert resp.status == 400, await resp.text()
-        body = await resp.json()
-    assert body["code"] == "unsupported_file_type"
-    assert not any(tmp_path.iterdir())
+        resp = await _upload(client, directory=str(tmp_path), content=content, filename=filename)
+        assert resp.status == 200, await resp.text()
+    created = tmp_path / filename
+    assert created.read_bytes() == content
+    if not platform_compat.IS_WINDOWS:
+        assert created.stat().st_mode & 0o111 == 0
 
 
 @pytest.mark.asyncio
@@ -509,20 +519,6 @@ async def test_new_msg_file_is_created_with_a_text_body(tmp_path: Path, mock_sel
         resp = await _upload(client, directory=str(tmp_path), content=b"\n", filename="Pose.msg")
         assert resp.status == 200, await resp.text()
     assert (tmp_path / "Pose.msg").read_bytes() == b"\n"
-
-
-@pytest.mark.asyncio
-async def test_iwork_document_refusal_names_the_export_remedy(tmp_path: Path, mock_sel) -> None:
-    async with TestClient(TestServer(_make_app())) as client:
-        resp = await _upload(
-            client, directory=str(tmp_path), content=b"PK\x03\x04", filename="deck.key"
-        )
-        assert resp.status == 400, await resp.text()
-        body = await resp.json()
-    assert body["code"] == "unsupported_file_type"
-    assert body["error"].startswith("Unsupported file type: .key.")
-    assert "File > Export To" in body["error"]
-    assert not any(tmp_path.iterdir())
 
 
 @pytest.mark.asyncio
@@ -605,9 +601,16 @@ async def test_sensitive_directory_is_rejected(tmp_path: Path, mock_sel, monkeyp
     not depend on this host's actual home-directory layout."""
     sensitive_dir = tmp_path / "sensitive"
     sensitive_dir.mkdir()
+
+    def flagged(p: str) -> bool:
+        return os.path.realpath(p) == os.path.realpath(str(sensitive_dir))
+
+    monkeypatch.setattr("kiro_crew.hooks.is_sensitive_path", flagged)
+    # The route asks the gate a second time to tell a match from a stall; the
+    # stand-in answers that reading as a confirmed match too.
     monkeypatch.setattr(
-        "kiro_crew.hooks.is_sensitive_path",
-        lambda p: os.path.realpath(p) == os.path.realpath(str(sensitive_dir)),
+        "kiro_crew.hooks.sensitive_path_refusal",
+        lambda p: "sensitive path (test stand-in)" if flagged(p) else None,
     )
     async with TestClient(TestServer(_make_app())) as client:
         resp = await _upload(

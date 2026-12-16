@@ -336,8 +336,56 @@ async def test_a_wake_app_reads_the_ends_of_its_own_wakes_alone(client) -> None:
     assert mine["events"][0]["conversation"] is None
 
 
+def _chat_list_events(client, *keys: str) -> list[str]:
+    log = client.app[CONVERSATIONS_KEY].instance
+    chat = "chat_" + "a" * 32
+    payloads = {
+        "chat.created": {"status": "idle"},
+        "chat.updated": {"changed": ["status"], "status": "running"},
+        "chat.closed": {},
+        "chat.turn.started": {"turn": 1},
+    }
+    for kind, data in payloads.items():
+        log.announce(kind, None, keys=keys, chat=chat, **data)
+    return list(payloads)
+
+
+@pytest.mark.parametrize("scopes", ["chats:list", "bots:wake"])
+@pytest.mark.parametrize("sse", [{}, SSE])
+@pytest.mark.asyncio
+async def test_chat_list_event_reads_require_chats_list_in_json_and_sse(
+    client, scopes, sse
+) -> None:
+    kinds = _chat_list_events(client, GRANT)
+    # A different grant's lines must not appear on this grant's stream.
+    _chat_list_events(client, OTHER_GRANT)
+    headers = {**_as_grant(scopes=scopes), **sse}
+    expected = kinds if scopes == "chats:list" else []
+    if sse:
+        response = await client.get(PATH, params={"since": "0"}, headers=headers)
+        assert response.status == 200, await response.text()
+        try:
+            stream = _Stream(response)
+            assert await stream.frame() == "id: 0"
+            if expected:
+                sent = await stream.events(len(expected))
+                assert [event["type"] for event in sent] == expected
+                assert [event["seq"] for event in sent] == [1, 2, 3, 4]
+            else:
+                # The next frame advances past every hidden line, with no event.
+                assert await stream.frame() == "id: 4"
+        finally:
+            response.close()
+    else:
+        response, page = await _get(client, headers, since=0)
+        assert response.status == 200
+        assert [event["type"] for event in page["events"]] == expected
+        assert (page["latest_seq"], page["has_more"]) == (4, False)
+
+
 def _one_of_each_type(client) -> None:
     log = client.app[CONVERSATIONS_KEY].instance
+    _chat_list_events(client, GRANT)
     _chat_turn(client, events.OWNER_STREAM, GRANT, turn=1)
     log.announce(
         "bot.turn.completed", None, keys=(GRANT,), bot="writer", wake_ref="m1", result="completed"
@@ -355,7 +403,7 @@ async def test_a_token_is_sent_only_the_instance_event_types_of_the_scopes_it_ho
     scope = events.INSTANCE_EVENT_SCOPES[kind]
     others = [s for s in events.INSTANCE_SCOPES if s != scope]
     for held, sent in (
-        (scope, [kind]),
+        (scope, sorted(k for k, s in events.INSTANCE_EVENT_SCOPES.items() if s == scope)),
         (" ".join([scope, *others]), sorted(events.INSTANCE_EVENT_SCOPES)),
     ):
         if sse:

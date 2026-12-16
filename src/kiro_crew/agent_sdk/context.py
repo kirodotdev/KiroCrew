@@ -80,3 +80,6 @@ class ContextPromptProvider(Protocol):
 
     @property
     def loads_project_memory(self) -> bool: ...
+
+    @property
+    def local_memory_held(self) -> bool | None: ...

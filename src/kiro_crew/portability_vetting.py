@@ -165,7 +165,7 @@ def _sanitize_imported_crons(
     ``drop_malformed=False`` is for a caller with its own shape handling (the CLI
     restore, whose merge skips an unusable store and whose replace validates it):
     an unreadable or misshapen store, and a job that is not an object, are left
-    exactly as they are for that caller to judge, and only rules 2 and 3 below are
+    exactly as they are for that caller to judge, and only rules 2 to 4 below are
     applied to the jobs that are objects.
 
     Returns ``(dropped, paused, unrunnable)`` — three lists, because they are three
@@ -218,7 +218,11 @@ def _sanitize_imported_crons(
        mark (``person_owner_key``) and the job's own ``approval_mode``. A job that
        arrives enabled would otherwise auto-approve its first fire here with an
        approval this install never gave. ``owner_member_id`` stays: it names who made
-       the job and grants nothing by itself.
+       the job and grants nothing by itself. A ``created_by`` that is a Slack user id
+       (no ``:``) becomes ``import:settings``: a channel-less job DMs its result and
+       failure alerts to that id, so kept, it would report to whoever the archive
+       named. Tagged, it reports to this install's owner, as an onboarding import's
+       job does. A tagged creator (``app:<name>``, ``import:<source>``) is kept.
     """
     # The store is resolved ONCE for the read and published by an atomic replace
     # in the same pinned directory. A by-name read followed by a by-name rewrite is
@@ -402,6 +406,13 @@ def _sanitize_cron_text(
             if field in job:
                 del job[field]
                 changed = True
+        # A colon-free created_by is a Slack user id, and a channel-less job DMs its
+        # result to it (delivery._cron_dm_user). Tagged like an onboarding import's
+        # job, it reports to this install's owner instead. Tags (app:<name>) stay.
+        creator = job.get("created_by")
+        if isinstance(creator, str) and creator and ":" not in creator:
+            job["created_by"] = "import:settings"
+            changed = True
         kept.append(job)
 
     if changed:

@@ -22,14 +22,10 @@ if TYPE_CHECKING:
         _ALLOWED_AUDIO_EXT,
         _ALLOWED_DOC_EXT,
         _ALLOWED_IMAGE_EXT,
-        _ALLOWED_TEXT_EXT,
         _ALLOWED_VIDEO_EXT,
         _CONTROL_CHARS_RE,
         _DEFAULT_NAME_MAX,
-        _HEIC_HINT_EXT,
         _HEIF_BRANDS,
-        _IWORK_HINT,
-        _IWORK_HINT_EXT,
         _MAGIC_PREFIXES,
         _MAX_STORED_NAME_BYTES,
         _MAX_UPLOAD_FILES,
@@ -41,7 +37,6 @@ if TYPE_CHECKING:
         _STORED_NAME_PREFIX_BYTES,
         _STORED_NAME_TEMP_BYTES,
         _UPLOAD_DIR,
-        _VIDEO_HINT_EXT,
         _ZIP_CONTAINER_EXTS,
         OWNER_ONLY_FILE_MODE,
         PATH_MARKS,
@@ -50,6 +45,7 @@ if TYPE_CHECKING:
         _is_path_too_long_error,
         _PathProbeBusy,
         _probe_busy_response,
+        _refuse_if_unverified,
         _run_path_probe,
         _sel,
         _validate_dashboard_path,
@@ -180,9 +176,8 @@ def _content_matches_ext(ext: str, data: bytes) -> bool:
 
     Returns False only when the signature is KNOWN and does not match, so an
     attacker can't store arbitrary bytes (e.g. an HTML/script payload) under an
-    allowed binary extension (CWE-434). Unknown / text extensions (and ``.svg``)
-    return True — there is no reliable signature — and stay gated by the
-    extension allowlist alone.
+    known binary extension (CWE-434). Unknown / text extensions (and ``.svg``)
+    return True: there is no reliable signature, and they are stored as sent.
     """
     if ext in _ZIP_CONTAINER_EXTS:
         # OOXML / ODF / zip all begin with a local-file-header, empty-archive,
@@ -319,13 +314,6 @@ async def api_upload_file(request: web.Request) -> web.Response:
     if reader is None:
         return not_multipart  # type: ignore[return-value]
     paths: list[str] = []
-    allowed = (
-        _ALLOWED_IMAGE_EXT
-        | _ALLOWED_TEXT_EXT
-        | _ALLOWED_DOC_EXT
-        | _ALLOWED_VIDEO_EXT
-        | _ALLOWED_AUDIO_EXT
-    )
     caller = request.get("user", "dashboard")
 
     async def _cleanup(*also: Path) -> None:
@@ -421,34 +409,11 @@ async def api_upload_file(request: web.Request) -> web.Response:
             # A browser sends any length; past the file-system's name limit the
             # open below would refuse it with "File name too long".
             safe_name = _fit_stored_name(safe_name, name_max)
-            if ext not in allowed:
-                await _cleanup()
-                _sel().log_api_access(
-                    caller=caller,
-                    operation="upload.file",
-                    outcome="rejected",
-                    source="dashboard",
-                    resources=f"file:{fname} reason:unsupported_type:{ext}",
-                )
-                detail = f"Unsupported file type: {ext}"
-                if ext in _VIDEO_HINT_EXT:
-                    # Name the way out. A browser plays several containers this
-                    # boundary refuses, so the bare refusal reads as "no video
-                    # support" when the remedy is a re-encode.
-                    accepted = ", ".join(sorted(_ALLOWED_VIDEO_EXT))
-                    detail = f"{detail} — accepted video containers: {accepted}"
-                elif ext in _HEIC_HINT_EXT:
-                    detail = (
-                        f"{detail}. The dashboard converts HEIC photos to JPEG "
-                        "before uploading them: reload the page and attach the "
-                        "photo again, or export it as a JPEG."
-                    )
-                elif ext in _IWORK_HINT_EXT:
-                    detail = f"{detail}. {_IWORK_HINT}"
-                return web.json_response(
-                    {"error": detail, "code": "unsupported_file_type"},
-                    status=400,
-                )
+            # Any file type is accepted. Nothing here runs or renders an upload:
+            # it is stored 0o600 with no exec bit, file-read serves text/plain,
+            # file-download is attachment + nosniff, and file-raw content-sniffs.
+            # A KNOWN binary extension still has its signature checked below, so
+            # a .png that is really HTML is refused.
             # UUID prefix guarantees uniqueness even within a single request.
             # Resolved before any byte is read because media streams straight
             # to this destination rather than buffering the part first.
@@ -674,15 +639,15 @@ async def api_directory_upload(request: web.Request) -> web.Response:
     multipart read, so a non-owner holding a channel-created dashboard session
     cannot use it to plant files into the workspace.
 
-    Reuses the existing admission gates rather than inventing new ones: the
-    SAME extension allowlist and the SAME magic-byte content-signature check
-    (``_content_matches_ext``)
-    ``api_upload_file`` applies to a chat attachment. The per-file size cap
-    here is ``dashboard.upload_max_mb`` (``upload_max_bytes``) for EVERY admitted file, video
+    Reuses the existing admission gates rather than inventing new ones: any
+    file type is accepted, as for a chat attachment, and a known binary type
+    gets the SAME magic-byte content-signature check (``_content_matches_ext``)
+    ``api_upload_file`` applies. The per-file size cap
+    here is ``dashboard.upload_max_mb`` (``upload_max_bytes``) for EVERY file, video
     containers included: unlike ``api_upload_file``, which streams a video
     against the larger ``_MAX_VIDEO_UPLOAD_BYTES`` (512 MB), this endpoint
-    applies no media-specific cap, so a video or audio file the shared
-    allowlist admits is still refused past that limit (``file_too_large``). There is no
+    applies no media-specific cap, so a video or audio file is still refused
+    past that limit (``file_too_large``). There is no
     credential/secret content scan here, deliberately matching
     ``api_upload_file``'s own boundary rather than the OUTBOUND ``file_send``
     gate's (``_gate_upload_file``'s credential scan): that scan protects
@@ -854,8 +819,18 @@ async def api_directory_upload(request: web.Request) -> web.Response:
         refusal surfaces as a 503 rather than a silent stall.
         """
         validated = _validate_dashboard_path(raw)
-        if not validated or not os.path.isdir(validated):
+        if not validated:
+            _refuse_if_unverified(raw)
             return ""
+        if not os.path.isdir(validated):
+            return ""
+        return validated
+
+    def _validate_destination(dest: str) -> str | None:
+        """``_validate_dashboard_path`` on *dest*, a stall raised as busy, off the loop."""
+        validated = _validate_dashboard_path(dest)
+        if not validated:
+            _refuse_if_unverified(dest)
         return validated
 
     try:
@@ -916,7 +891,7 @@ async def api_directory_upload(request: web.Request) -> web.Response:
     # above -- never the shared default executor.
     candidate_dest = os.path.join(target_dir, safe_name)
     try:
-        dest_ok = await _run_path_probe(_validate_dashboard_path, candidate_dest)
+        dest_ok = await _run_path_probe(_validate_destination, candidate_dest)
     except _PathProbeBusy:
         return _probe_busy_response(
             resource=candidate_dest,
@@ -932,22 +907,11 @@ async def api_directory_upload(request: web.Request) -> web.Response:
             resources=candidate_dest,
         )
 
+    # Any file type, extensionless ones (Makefile, .gitignore) included: the
+    # destination gate above, the O_EXCL create below and the absent exec bit
+    # are what keep an upload from replacing or running anything. A KNOWN
+    # binary extension still has its signature checked after the read.
     ext = Path(safe_name).suffix.lower()
-    allowed = (
-        _ALLOWED_IMAGE_EXT
-        | _ALLOWED_TEXT_EXT
-        | _ALLOWED_DOC_EXT
-        | _ALLOWED_VIDEO_EXT
-        | _ALLOWED_AUDIO_EXT
-    )
-    if ext not in allowed:
-        detail = f"Unsupported file type: {ext}"
-        if ext in _VIDEO_HINT_EXT:
-            accepted = ", ".join(sorted(_ALLOWED_VIDEO_EXT))
-            detail = f"{detail} — accepted video containers: {accepted}"
-        elif ext in _IWORK_HINT_EXT:
-            detail = f"{detail}. {_IWORK_HINT}"
-        return _denied("unsupported_file_type", detail, 400, resources=filename)
 
     # ``dashboard.upload_max_mb``, read off the loop like api_upload_file.
     max_upload_bytes = await asyncio.to_thread(upload_max_bytes)

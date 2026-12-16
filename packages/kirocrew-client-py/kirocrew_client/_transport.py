@@ -186,7 +186,8 @@ class Transport(_Base):
         return self._token() if callable(self._token) else self._token
 
     def build(self, method: str, path: str, **parts: Any) -> httpx.Request:
-        return self._request(self._http, self.bearer(), method, path, **parts)
+        token = self.bearer() if "bearer" in parts["auth"] else None
+        return self._request(self._http, token, method, path, **parts)
 
     def call(
         self,
@@ -256,7 +257,8 @@ class AsyncTransport(_Base):
         return token
 
     async def build(self, method: str, path: str, **parts: Any) -> httpx.Request:
-        return self._request(self._http, await self.bearer(), method, path, **parts)
+        token = await self.bearer() if "bearer" in parts["auth"] else None
+        return self._request(self._http, token, method, path, **parts)
 
     async def call(
         self,

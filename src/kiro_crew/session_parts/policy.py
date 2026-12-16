@@ -106,6 +106,7 @@ POOL_DECISIONS: frozenset[str] = frozenset(
         "bypass_subagent_mcp",
         "bypass_parent_denies",
         "bypass_session_masks",
+        "bypass_spawn_policy",
         "bypass_model_at_launch",
         "bypass_required_run",
         "disabled",

@@ -246,10 +246,10 @@ async def _apply_claim(
     out-of-range pid, or an empty/malformed caller, updates nothing and is
     audited as denied. A valid claim REPLACES existing identities (gateway-
     trusted; this is what keeps callers correct across warm-pool re-claims) —
-    except on a connection whose register-time start token for the PID
-    definitively differs from the frame's ``pid_start_id`` (the PID was
-    recycled to a different process); those are skipped and audited as
-    denied rather than silently misattributed.
+    except, when the frame carries a ``pid_start_id``, on a connection whose
+    register-time start token for the PID differs from it or could not be read
+    (the PID may have been recycled to a different process); those are skipped
+    and audited as denied rather than silently misattributed.
 
     ``stub_session_token`` narrows the claim from the RUNTIME to one of the ACP
     sessions it hosts: a connection is retargeted only when it carries that same
@@ -327,11 +327,11 @@ async def _apply_claim(
     skipped = 0
     # PID-recycle guard: the frame's token identifies the process the gateway
     # actually claimed; the recorded token identifies the process that owned
-    # the PID at register time. Skip a connection only on a DEFINITE mismatch
-    # (both tokens known and unequal) — ``None`` on either side means
-    # "identity unknown" (Windows, unreadable /proc, legacy claim frames) and
-    # MUST count as a match, otherwise every claim on those platforms would
-    # be rejected.
+    # the PID at register time. When the frame carries a token, skip a
+    # connection whose recorded token differs from it or could not be read:
+    # an unreadable record cannot rule out a recycled PID. A frame with no
+    # token (a claimant that could not read one, a platform with no reader)
+    # checks the PID alone, so those claims still land.
     # Pass 1: retarget every eligible connection SYNCHRONOUSLY (no awaits)
     # before any eviction runs — see the wrong-principal note below.
     retargeted: list[tuple[Any, str]] = []
@@ -403,12 +403,12 @@ async def _apply_claim(
             )
             continue
         recorded_token = conn.pid_start_ids.get(pid)
-        if claim_token is not None and recorded_token is not None and claim_token != recorded_token:
+        if claim_token is not None and claim_token != recorded_token:
             skipped += 1
             reason = (
                 f"pid {pid} recycled: claim start-token {claim_token} != "
-                f"register-time token {recorded_token} — refusing to retarget "
-                f"stub {conn.stub_uuid}"
+                f"register-time token {recorded_token or 'unreadable'} — refusing "
+                f"to retarget stub {conn.stub_uuid}"
             )
             logger.warning("claim skipped stale connection: %s", reason)
             _audit_caller_claimed(

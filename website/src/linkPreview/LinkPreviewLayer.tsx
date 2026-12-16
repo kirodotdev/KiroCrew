@@ -2,8 +2,9 @@
  * LinkPreviewLayer — runs app-contributed link previews (`contributes.linkPreviews`).
  *
  * The host owns detection: which links (the provider's declared hosts, https
- * only), the hover delay, leave and dismissal. No app code runs until a matching
- * link is hovered. Then the provider's card frame is created: an iframe that is
+ * only), the hover delay, a tap on a touch screen, leave and dismissal. No app
+ * code runs until a matching link or text match is hovered, or a text match is
+ * tapped. Then the provider's card frame is created: an iframe that is
  * `sandbox="allow-scripts"` with no `allow-same-origin`, loading the gateway's
  * frame document, which imports the app's ESM `entry` and calls its
  * `activate(ctx)`. The card never runs in this document: it gets the hovered URL
@@ -28,10 +29,18 @@ import { resolveLinkPreviews, providerFor, setServedLinkPreviews, type ResolvedL
 import { withoutQuery } from '../appFrame/hosts'
 import { currentTheme } from '../appFrame/sandboxFrame'
 import { FrameHost, mintFrame, type FailureCause, type FrameHostOptions } from './linkPreviewFrames'
+import type { Modifiers } from './linkPreviewProtocol'
 import { resolveTextPreview, setLinkPreviewTextPatterns, setTextPatternsOff } from './textPatterns'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 const HOVER_DELAY_MS = 300
+const TAP_MODIFIERS: Modifiers = { alt: false, shift: false, ctrl: false, meta: false }
+/** A touch press is a tap only when it lifts this soon and this near where it
+ *  began, with no scroll of what holds it from this long before: a longer press is
+ *  the system's long press, a farther one a drag, and one in a scroll stops a fling. */
+const TAP_MAX_MS = 500
+const TAP_SLOP_PX = 10
+const TAP_AFTER_SCROLL_MS = 100
 /** A provider whose frame failed to load or activate is tried again on a hover this long after. */
 export const RETRY_AFTER_MS = 30_000
 /** The failure card's height, for placing it above the link when it does not fit below. */
@@ -137,7 +146,7 @@ export default function LinkPreviewLayer() {
   const hideAllRef = useRef<(reason: string) => void>(() => {})
   // The hover in progress and its provider: a frame's failure is shown only under
   // its own hover, and nothing is shown once the user has left it.
-  const anchorRef = useRef<{ el: HTMLElement; key: string; appName: string; link: { url?: string; text?: string } } | null>(null)
+  const anchorRef = useRef<{ el: HTMLElement; key: string; appName: string; link: { url?: string; text?: string }; tap: boolean } | null>(null)
 
   // A routed app page on screen may show a card's chat link itself (`useClaimChatLinks`).
   const chip = useFrameLinkBridge(frameRefs, undefined, undefined, undefined, undefined, undefined, claimChatLink)
@@ -190,15 +199,15 @@ export default function LinkPreviewLayer() {
     const host = hostRef.current
     if (!host) return
     const doc = document
-    let current: { a: HTMLElement; key: string } | null = null
+    let current: { a: HTMLElement; key: string; tap: boolean } | null = null
     let timer: number | undefined
     // The link the latest card belongs to and where it was when the hover began.
     // Kept after the pointer moves on into the card: a scroll only dismisses the
     // card when it moved this link.
-    let watched: { el: HTMLElement; key: string; left: number; top: number } | null = null
-    const watch = (el: HTMLElement, key: string) => {
+    let watched: { el: HTMLElement; key: string; left: number; top: number; tap: boolean } | null = null
+    const watch = (el: HTMLElement, key: string, tap: boolean) => {
       const r = el.getBoundingClientRect()
-      watched = { el, key, left: r.left, top: r.top }
+      watched = { el, key, left: r.left, top: r.top, tap }
     }
     // True from a hover until its delay runs out: a scroll that moves the link
     // may still cancel that show.
@@ -235,6 +244,8 @@ export default function LinkPreviewLayer() {
     const moved = (e: PointerEvent) => Math.abs(e.clientX - pointer.x) >= 1 || Math.abs(e.clientY - pointer.y) >= 1
 
     const onOver = (e: PointerEvent) => {
+      // A finger's over and out belong to its tap (onTapUp), never a hover.
+      if (e.pointerType === 'touch') return
       if (kept && current) {
         // A link the scroll slid under a still pointer is not a hover. A real
         // move off the kept link is a leave first, so its card gets `leave`.
@@ -246,7 +257,18 @@ export default function LinkPreviewLayer() {
       if (!hit) return
       // Back on a link (its own or another): a close pending from leaving goes.
       cancelGraceOf(graceRef)
-      if (hit.a === current?.a) return
+      if (hit.a === current?.a) {
+        // A mouse or pen on the span a finger tapped: its card is a hover's now.
+        if (current.tap) { current.tap = false; if (watched) watched.tap = false; if (anchorRef.current) anchorRef.current.tap = false }
+        return
+      }
+      // No move seen yet (a link slid under a still pointer): this hover's own
+      // spot is the baseline, so a later move still counts.
+      if (Number.isNaN(pointer.x)) pointer = { x: e.clientX, y: e.clientY }
+      start(hit, { alt: e.altKey, shift: e.shiftKey, ctrl: e.ctrlKey, meta: e.metaKey }, false)
+    }
+    // A hover shows its card after the delay; a tap shows it at once.
+    const start = (hit: NonNullable<ReturnType<typeof linkOf>>, modifiers: Modifiers, tap: boolean) => {
       const key = hit.p.key
       const lastFailed = failedAt.current.get(key)
       const link = hit.url ? { url: hit.url } : { text: hit.text }
@@ -254,32 +276,29 @@ export default function LinkPreviewLayer() {
       // pointerout ended it (the failure card's leave grace defers that): its
       // pending show, a Retry's included, is dropped and its app told `leave`.
       if (current) host.leave(current.key)
-      current = { a: hit.a, key }
-      anchorRef.current = { el: hit.a, key, appName: hit.p.appName, link }
+      current = { a: hit.a, key, tap }
+      anchorRef.current = { el: hit.a, key, appName: hit.p.appName, link, tap }
       kept = false
-      // No move seen yet (a link slid under a still pointer): this hover's own
-      // spot is the baseline, so a later move still counts.
-      if (Number.isNaN(pointer.x)) pointer = { x: e.clientX, y: e.clientY }
-      watch(hit.a, key)
+      watch(hit.a, key, tap)
       window.clearTimeout(timer)
       pending = true
       // A different link: a failure card for an earlier one goes.
       setNotice(null)
+      const after = (run: () => void) => { if (tap) run(); else timer = window.setTimeout(run, HOVER_DELAY_MS) }
       if (lastFailed !== undefined && Date.now() - lastFailed.at < RETRY_AFTER_MS) {
         // A failed frame is not final, but it is not retried on every hover
         // either: the card says why it failed, and its Retry loads it now.
-        timer = window.setTimeout(() => {
+        after(() => {
           pending = false
           if (current?.a !== hit.a || !hit.a.isConnected) return
           setNotice({ key, cause: lastFailed.cause, ...spotFor(hit.a), retrying: false })
-        }, HOVER_DELAY_MS)
+        })
         return
       }
       // Create the frame during the delay, so the first card is not late by the load.
       const frame = host.hoverFrame(key, hit.p.appName)
       const a = hit.a
-      const modifiers = { alt: e.altKey, shift: e.shiftKey, ctrl: e.ctrlKey, meta: e.metaKey }
-      timer = window.setTimeout(() => {
+      after(() => {
         pending = false
         if (current?.a !== a || !a.isConnected) return
         host.hideUnpinned('other-provider', key)
@@ -287,7 +306,7 @@ export default function LinkPreviewLayer() {
         void host.show(frame, link, { left: r.left, top: r.top, width: r.width, height: r.height }, modifiers).then((ok) => {
           if (ok) failedAt.current.delete(key)
         })
-      }, HOVER_DELAY_MS)
+      })
     }
     const endHover = () => {
       setNotice(null)
@@ -301,7 +320,7 @@ export default function LinkPreviewLayer() {
       host.leave(key)
     }
     const onOut = (e: PointerEvent) => {
-      if (!current || kept) return
+      if (e.pointerType === 'touch' || !current || kept) return
       const to = e.relatedTarget instanceof Element ? e.relatedTarget.closest('a[href], [data-link-preview-text]') : null
       if (to === current.a) return
       // Into the failure card: the hover goes on, so its Retry can be pressed.
@@ -332,6 +351,39 @@ export default function LinkPreviewLayer() {
       // The pointer may be resting on a link whose hover was skipped above.
       onOver(e)
     }
+    // The finger down now, while its press may still be a tap: one finger only
+    // (a second one ends it), and a pan the browser takes over ends in pointercancel.
+    let press: { id: number; x: number; y: number; at: number; on: EventTarget | null } | null = null
+    // When each scroller last scrolled: the document, or an element that may hold the span.
+    const scrolled = new WeakMap<Node, number>()
+    const onTapDown = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') press = e.isPrimary ? { id: e.pointerId, x: e.clientX, y: e.clientY, at: e.timeStamp, on: e.target } : null
+    }
+    const onTapCancel = (e: PointerEvent) => { if (press?.id === e.pointerId) press = null }
+    // A tap: a touch pointer only, read from the event, so a mouse or pen on a
+    // touch screen still hovers. A tap on a text match shows its card at once and
+    // the lift does not end it; a tap on a link stays a click. A tap anywhere else
+    // ends a tapped card the way leaving its span does: a tap in the card is in its
+    // frame and never reaches this document, and one on the failure card is on its buttons.
+    const onTapUp = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch') return
+      const p = press
+      press = null
+      if (p?.id !== e.pointerId || e.timeStamp - p.at > TAP_MAX_MS || Math.hypot(e.clientX - p.x, e.clientY - p.y) > TAP_SLOP_PX) return
+      for (let n = p.on instanceof Node ? p.on : null; n; n = n.parentNode) if ((scrolled.get(n) ?? -Infinity) > p.at - TAP_AFTER_SCROLL_MS) return
+      const hit = linkOf(e)
+      if (hit && hit.url === undefined) {
+        cancelGraceOf(graceRef)
+        // A card on screen stays a hover's, and a second tap ends a tapped one. Any other
+        // tap on a span (a hover still in its delay, a card its app closed or pinned) opens it now.
+        if (current?.a === hit.a && (host.isVisible(current.key) || noticeRef.current)) { if (current.tap) endHover(); return }
+        start(hit, TAP_MODIFIERS, true)
+        return
+      }
+      if (!current?.tap || e.composedPath().includes(current.a)) return
+      if (e.target instanceof Node && cardRef.current?.contains(e.target)) return
+      closeCardRef.current()
+    }
     const hideAll = (reason: string) => {
       setNotice(null)
       window.clearTimeout(timer)
@@ -361,11 +413,13 @@ export default function LinkPreviewLayer() {
     // pointer moves off, through the usual leave. Only the latest hover's link
     // is known, so a card from an earlier hover (pinned, then unpinned) still
     // goes on any scroll.
-    const onScroll = () => {
+    // A tapped card has no pointer to keep it: a scroll that moves its span closes it.
+    const onScroll = (e: Event) => {
+      scrolled.set(e.target instanceof Node ? e.target : document, e.timeStamp)
       if (watched && watched.el.isConnected && !host.hasUnpinnedDetached()) {
         const r = watched.el.getBoundingClientRect()
         if (Math.abs(r.left - watched.left) < 1 && Math.abs(r.top - watched.top) < 1) return
-        if (!pending && host.isShown(watched.key)) {
+        if (!pending && !watched.tap && host.isShown(watched.key)) {
           // The pointer is still where the link was: what the browser reports
           // for this scroll is not the user leaving.
           if (current?.a === watched.el) kept = true
@@ -385,6 +439,9 @@ export default function LinkPreviewLayer() {
     doc.addEventListener('pointerover', onOver, true)
     doc.addEventListener('pointerout', onOut, true)
     doc.addEventListener('pointermove', onMove, true)
+    doc.addEventListener('pointerdown', onTapDown, true)
+    doc.addEventListener('pointerup', onTapUp, true)
+    doc.addEventListener('pointercancel', onTapCancel, true)
     doc.addEventListener('keydown', onKey)
     window.addEventListener('scroll', onScroll, true)
     window.addEventListener('blur', onBlur)
@@ -408,6 +465,9 @@ export default function LinkPreviewLayer() {
       doc.removeEventListener('pointerover', onOver, true)
       doc.removeEventListener('pointerout', onOut, true)
       doc.removeEventListener('pointermove', onMove, true)
+      doc.removeEventListener('pointerdown', onTapDown, true)
+      doc.removeEventListener('pointerup', onTapUp, true)
+      doc.removeEventListener('pointercancel', onTapCancel, true)
       doc.removeEventListener('keydown', onKey)
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('blur', onBlur)
@@ -416,12 +476,14 @@ export default function LinkPreviewLayer() {
 
   // The app list could not be read, so no provider is known. A hover on a chat
   // link says so, and asks for the list again (at most every RETRY_AFTER_MS).
+  // A tap on a link stays a click, so a finger's press is not a hover here either.
   useEffect(() => {
     if (!unreadable) return
     let timer: number | undefined
     let over: Element | null = null
     let askedAt = 0
     const onOver = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return
       const path = e.composedPath()
       if (!path.some((n) => n instanceof HTMLElement && n.hasAttribute('data-link-preview-scope'))) return
       const a = path.find((n): n is HTMLAnchorElement => n instanceof HTMLAnchorElement && n.protocol === 'https:')
@@ -442,7 +504,7 @@ export default function LinkPreviewLayer() {
       setNotice(null)
     }
     const onOut = (e: PointerEvent) => {
-      if (!over || !e.composedPath().includes(over)) return
+      if (e.pointerType === 'touch' || !over || !e.composedPath().includes(over)) return
       if (e.relatedTarget instanceof Node && over.contains(e.relatedTarget)) return
       if (e.relatedTarget instanceof Node && cardRef.current?.contains(e.relatedTarget)) return
       if (noticeRef.current) closeAfterGraceOf(graceRef, leave)
@@ -499,7 +561,7 @@ export default function LinkPreviewLayer() {
     host.hideUnpinned('other-provider', n.key)
     const frame = host.retryFrame(n.key, a.appName)
     const r = a.el.getBoundingClientRect()
-    void host.show(frame, a.link, { left: r.left, top: r.top, width: r.width, height: r.height }).then((ok) => {
+    void host.show(frame, a.link, { left: r.left, top: r.top, width: r.width, height: r.height }, a.tap ? TAP_MODIFIERS : undefined).then((ok) => {
       if (!ok) {
         // Dropped (a newer hover, a provider refresh): Retry can be pressed again.
         setNotice((cur) => (cur?.key === n.key && cur.retrying ? { ...cur, retrying: false } : cur))
@@ -509,7 +571,8 @@ export default function LinkPreviewLayer() {
       // The app's card now stands where this one was: end the hover as if the
       // pointer had moved from the link into it, so the app is told `leave`.
       // Only this Retry's own hover: a newer one (even on the same provider) is left alone.
-      if (anchorRef.current === a) closeCardRef.current()
+      // A tapped card lasts until the next tap or a dismissal: no pointer rests on its span.
+      if (anchorRef.current === a && !a.tap) closeCardRef.current()
       else setNotice((cur) => (cur?.key === n.key ? null : cur))
     })
   }
@@ -527,7 +590,8 @@ export default function LinkPreviewLayer() {
           className="fixed z-[2147482000] flex flex-col gap-2 rounded-lg border border-border bg-bg-elevated p-3 text-text shadow-lg"
           style={{ left: notice.left, top: notice.top, width: notice.width }}
           onPointerEnter={() => cancelGraceOf(graceRef)}
-          onPointerLeave={(e) => leaveCardRef.current(e.relatedTarget)}
+          // A finger leaves the card at the end of every press on it.
+          onPointerLeave={(e) => { if (e.pointerType !== 'touch') leaveCardRef.current(e.relatedTarget) }}
         >
           {/* No hand-off: the chat composer's unsent draft sits beside this card, and the hand-off navigates away from it. */}
           <ErrorNotice variant="inline" className="w-full" messageClassName="flex-1" message={i18nT(FAILED_LINE[notice.cause])} onDismiss={() => closeCardRef.current()} />

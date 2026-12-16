@@ -58,6 +58,7 @@ from kiro_crew.aws_project_profiles import (
 )
 from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
+from kiro_crew.mcp_gateway.claim import await_rekey_handoff
 from kiro_crew.metrics.sessions import (
     END_REASON_EVICTED,
     discard_session_start,
@@ -73,6 +74,7 @@ from kiro_crew.runtime_ownership import (
 from kiro_crew.session_allocation_parts import memory_policy as _memory_policy
 from kiro_crew.session_allocation_parts.cold_start_reads import (
     _bot_chat_mount_key,
+    _claude_spawn_ask_needs_cold_start,
     _crew_oauth_bridges_chat,
     _held_to_parent_denies,
     _is_crewmate_worker_key,
@@ -1065,6 +1067,12 @@ async def _get_or_create_impl(
     elif await asyncio.to_thread(_session_masks_need_cold_start, key):
         # A pooled process cannot acquire this session's masks after its spawn.
         pool_decision = "bypass_session_masks"
+    elif owner._cfg.agent.acp_backend == ACP_BACKEND_CLAUDE and await asyncio.to_thread(
+        _claude_spawn_ask_needs_cold_start, owner, key, agent
+    ):
+        # A pooled claude process asked the spawn policy for no session; this one's
+        # profile adds the sub-agent asks, which only a session/new built for it carries.
+        pool_decision = "bypass_spawn_policy"
     else:
         pool_decision = ""
 
@@ -1115,12 +1123,15 @@ async def _get_or_create_impl(
                     return crew, self._deps.load_watchdog_settings(crew)
 
                 claim_crew, claim_watchdog = await asyncio.to_thread(resolve_claim_watchdog)
-                cast(Any, provider).client.rekey(
+                handoff = cast(Any, provider).client.rekey(
                     key,
                     channel_id,
                     crew_agent=claim_crew,
                     watchdog=claim_watchdog,
                 )
+                # The session's first request must not run under the identity
+                # gatewayd still holds for the session this runtime served before.
+                await await_rekey_handoff(handoff)
                 if model:
                     # The warm process launched on the pool template's
                     # templates.<name>.model when this harness claims it (the

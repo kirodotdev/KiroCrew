@@ -557,9 +557,9 @@ export function InstanceFormFields({
   const { values, set, isSsm, isFargate, ssmFields, portValid, ttlValid } = form
   // Machine-identity fields freeze when the caller locks the transport.
   const identityFrozen = lockTransport
-  // The ssh transport is not yet supported when the gateway runs on native
-  // Windows (docs/guides/windows-install.md). It stays selectable, because a host
-  // whose OpenSSH client is on PATH can still connect, but the list and the hint
+  // The ssh transport needs the OpenSSH client on PATH when the gateway runs on
+  // native Windows (docs/guides/windows-install.md). It stays selectable, because
+  // a host whose OpenSSH client is on PATH can connect, but the list and the hint
   // say so up front instead of only after a failed connect.
   const sshUnsupported = useGatewayPlatform() === 'windows'
   const sshUnsupportedLabel = i18nT('pages.settings.instancesPanel.ssh_tunnel_not_supported_windows')

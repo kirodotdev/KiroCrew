@@ -96,6 +96,7 @@ CAPABILITY_FIELDS = (
     "loads_steering_natively",
     "keeps_prompt_on_unlanded_turn",
     "keeps_history_on_cancel",
+    "keeps_history_on_unanswered_failure",
     "ends_turn_on_permission_reject",
     "names_crew_tools_by_fused_name",
     "model_auto_switches_in_place",

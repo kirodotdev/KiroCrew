@@ -1,12 +1,12 @@
 ---
 title: A startup app may draw in its own box beside the docked composer's send button
-status: draft
+status: accepted
 author: Wunders, with Kiro Crew
 created: 2026-12-03
-last-audited: 2026-12-03
-audited-at: c9e555fef4
+last-audited: 2026-12-14
+audited-at: d3878a7329
 doc-pr: 46875
-implementation-prs: []
+implementation-prs: [50298]
 tracking-issues: [46334]
 supersedes: []
 superseded-by: []
@@ -14,13 +14,17 @@ superseded-by: []
 
 # RFC: A startup app may draw in its own box beside the docked composer's send button
 
-Status: draft. [#46334](https://github.com/kirodotdev/KiroCrew/issues/46334) needs a
-design sign-off from a maintainer, and approving this pull request is that sign-off.
-When it's approved I'll push a commit that sets the status to `accepted` with a link to
-the review, before it merges. This lands ahead of any code because it adds a new App Kit
+Status: accepted by maintainer bolichen97 on 2026-12-12 ([decision](https://github.com/kirodotdev/KiroCrew/pull/50298#issuecomment-7656732349)), with one limit: the box is
+display-only. An app that calls the hook may not send for the person, so the SDK lets
+it write only to its own app routes. This landed ahead of any code because it adds a new App Kit
 export and a new region to the composer, and the First Principles lane reads that kind
 of decision from the base branch. Code references were read on main at `c9e555fef4`,
 and this document doesn't change any code.
+
+[#50298](https://github.com/kirodotdev/KiroCrew/pull/50298) builds the hook, the region
+and the two-app cap at seam level 99. The owner setting in "Which apps get a box", its
+Settings list and the notice for an app left out come in a follow-up PR. Until then the
+first two apps that ask get the boxes, with ties broken by name.
 
 ## Summary
 
@@ -34,8 +38,11 @@ button in the docked composer, which is the message box at the bottom of the mai
 page. Along with the box it tells the app which session that composer is showing,
 whether the draft is empty, and whether the composer is offering a send right now.
 
-The hook can't send, change the draft or read what's in it, and an app that wants to send
-keeps using `useHostSessions().send`. At most two apps get a box, the same limit session
+The hook can't send, change the draft or read what's in it, and the box is display-only.
+A startup component that calls the hook can't send through the SDK either: its scoped
+client writes only to its own `/api/apps/<name>/` routes, and `useHostSessions()`
+`send`, `decide` and `create`, `useChatLauncher().createChat` and an `openChat` that
+would send refuse it. At most two apps get a box, the same limit session
 controls have. The owner picks which two in Settings, and the host tells them when an
 app is left out. The host clips each box and labels it with the app's name so nothing
 an app draws can leave the box or pass for a host control.
@@ -106,13 +113,15 @@ wrote for #46334 already needs three fallback selectors just to find send.
   host HTML.
 - The app knows which session the composer is showing, whether the draft is empty and
   whether send is offered, and it re-renders when any of those change.
-- There's no new way to send, change the draft or read the draft's text.
+- There's no new way to send, change the draft or read the draft's text, and an app that
+  draws beside send can't send at all.
 - Nothing an app draws can leave its box or be mistaken for a host control.
 - People who don't install an app that uses the hook see no change.
 
 ## Non-goals
 
-- Changing who can send. `useHostSessions().send` keeps its own rules.
+- Changing who else can send. `useHostSessions().send` keeps its own rules for every app
+  that doesn't call this hook.
 - Reading what's in the draft. The hook only reports whether it's empty.
 - Any composer other than the main chat page's dock, so not Split View, the side chat,
   a chat embedded in an app or artifact, a pop-out window, Bot threads or phones.
@@ -157,6 +166,8 @@ false in those last two cases. The region stays drawn in every state so the boxe
 jump around, and apps are expected to hide their content while `canSend` is false.
 
 ### Which apps get a box
+
+This part comes in a follow-up PR to #50298, which gives boxes first come, first served.
 
 The owner picks. A new setting, `dashboard.composer_spot_apps` in `DashboardConfig`,
 is an ordered list of app names, empty by default. Settings shows it as "Apps beside
@@ -206,14 +217,11 @@ away from an app's open menu.
 
 ### Example: a quick prompts dropdown
 
-Here's roughly what the app I want would do. It reads my saved prompts from
+Here's roughly what an app can do with it. It reads my saved prompts from
 `GET /api/slash-commands`, and while `spot.empty` and `spot.canSend` are both true it
-draws a small dropdown into `spot.box`. Clicking a prompt calls
-`useHostSessions().send(spot.sessionKey, '/<name>')`, which the gateway expands the same
-way it would if I'd typed `/<name>`. If a turn is already running the message gets
-queued, regardless of the busy mode the person picked in the composer
-(`effectiveBusyMode` and `steerAuto` in `ChatInput`). An app that wants to steer
-the running turn can pass `{ steer: true }`.
+draws a small dropdown into `spot.box` that lists them. The box is display-only, so the
+app can't send a prompt from it. `useChatLauncher().openChat({ message, autoSend: false })`
+still puts a prompt in the draft, and the person reads it and presses send.
 
 The example doesn't put a prompt in the draft. `openChat({ slotKey, autoSend: false })`
 can do that, but it navigates to the session, and when that session is already on
@@ -289,16 +297,21 @@ dashboard's own origin, and the server can't tell its requests apart from the ow
 (startup-modules §7). That means any approved startup app can post to `/api/chat` and
 send into any of the person's sessions, whether or not it lists `/api/chat` in
 `permissions.api`. That list only drives the SDK's own check and what the trust dialog
-says. The agent then acts on that message with its tools. A quick prompts app runs on
-every page and sends messages, so people should only approve one they trust. Because
-this hook makes apps like that easier to build, the trust dialog and the startup
-approval matter more than they did.
+says. The agent then acts on that message with its tools.
 
-A message an app sends isn't marked as coming from the app. It only carries a send id
-(`sendTurn`'s `meta` in `hostSessions.ts`), so the transcript and audit log show it as
-the person's own
-message. Recording the sending app on the turn would be a good follow-up, but it's out
-of scope here.
+The box is display-only, so while a startup component that calls `useComposerSpots` is
+mounted, its scoped client (`useAppApi()`) may read anything it declares but may write
+only to its own `/api/apps/<name>/` routes. The rule is an allowlist rather than a list
+of routes that send, so a route added later can't be missed. It reads the
+percent-decoded path, so an encoded `/api/chat` or an encoded `..` or `/` can't reach
+another route. `useHostSessions()` `send`, `decide` and `create` refuse it and their
+`can` flags read false, and `useChatLauncher().createChat` and an `openChat` that would
+send refuse it too. A
+draft-only `openChat` (`autoSend: false`, a `memoryMode` or `sessionFolder: false`)
+still works. This is an SDK guardrail, not a server boundary. It keeps an app from speaking for the person through the SDK
+([#27715](https://github.com/kirodotdev/KiroCrew/issues/27715)). A raw `fetch` to
+`/api/chat` from the same origin is outside what the frontend can stop, the same as for
+every startup app today, so people should still only approve a startup app they trust.
 
 Since the box sits right next to the real send button, the host clips it and shows the
 app's name on it. Without that, an app could draw a fake send or approve button, or
@@ -345,18 +358,11 @@ any of the composer's own elements.
 ## Open questions
 
 1. Should a startup app be allowed to send from a control it draws in the composer?
-   §5 of `rfc-app-contribution-points.md` keeps "Auto-sending" away from an app's
-   sandboxed frame because "App text must be read by the user first"
-   (`rfc-app-contribution-points.md`), and
-   [#27715](https://github.com/kirodotdev/KiroCrew/issues/27715), which added
-   `composerActions`, turned down app sends because "an app must never speak for the
-   user". `useHostSessions().send` came later for an app's own page code, so a startup
-   app can already send today, and this hook doesn't add another way to. It does make
-   sending from the composer much easier to build, which puts Tenet 1 (safety first)
-   up against Tenet 5 (letting people shape Kiro Crew around how they work). In my
-   example the app only sends the person's own saved prompt when they click it, though
-   the message isn't marked as the app's. I'm proposing that this is allowed and would
-   like a maintainer to rule on it. Owner: maintainers.
+   No ([decision](https://github.com/kirodotdev/KiroCrew/pull/50298#issuecomment-7656732349)). The box may draw, but the app must not send a message for the person, by
+   `useHostSessions().send` or any other path, which keeps
+   [#27715](https://github.com/kirodotdev/KiroCrew/issues/27715) ("an app must never
+   speak for the user"). The SDK's send paths refuse a startup component that calls the
+   hook (see Security considerations). Owner: maintainers.
 2. Session control chips have the same two gaps today: a dropped chip is silent and the
    owner can't pick which two show. Should a later change give them the same setting and
    notice? Owner: app-kit maintainers.

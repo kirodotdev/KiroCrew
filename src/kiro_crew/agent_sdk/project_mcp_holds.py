@@ -400,13 +400,20 @@ async def hold_project_servers(
 
 
 async def hold_session_params(
-    backend: str, agent: str | None, params: dict[str, Any]
+    backend: str,
+    agent: str | None,
+    params: dict[str, Any],
+    *,
+    agent_version: str | None = None,
 ) -> dict[str, Any]:
     """Hold project servers in direct-client sessions, model probes and parking loads.
 
     Use the request's folder, not the process's launch folder. Ordinary runtime
     sessions apply their hold before KAS hoisting and remote-workspace rewriting.
-    File reads and stub construction stay off-loop.
+    File reads and stub construction stay off-loop. On the Claude backend the same
+    step also gives a request with no ``settingSources`` the folder's settings hold
+    (:mod:`kiro_crew.acp.claude_aux_settings`); *agent_version* is the adapter's
+    version, when the caller has one.
     """
     import asyncio
 
@@ -416,7 +423,21 @@ async def hold_session_params(
     if not work_dir:
         return params
 
-    return await asyncio.to_thread(_apply_session_hold, backend, agent, params)
+    if backend not in ACP_BACKENDS_SEED_LOCAL_SETTINGS:
+        return await asyncio.to_thread(_apply_session_hold, backend, agent, params)
+    return await asyncio.to_thread(
+        _apply_claude_session_hold, backend, agent, params, agent_version
+    )
+
+
+def _apply_claude_session_hold(
+    backend: str, agent: str | None, params: dict[str, Any], agent_version: str | None
+) -> dict[str, Any]:
+    """The project-server hold, then the settings hold of a bare request. Blocking."""
+    from kiro_crew.acp.claude_aux_settings import aux_claude_settings
+
+    held = _apply_session_hold(backend, agent, params)
+    return aux_claude_settings(backend, held, agent_version=agent_version)
 
 
 def _apply_session_hold(

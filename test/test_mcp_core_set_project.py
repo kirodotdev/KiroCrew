@@ -96,7 +96,7 @@ class TestResolveSessionKeyStrict:
     def test_unsigned_host_pid_file_refused(self, monkeypatch, tmp_path):
         """FORGERY: an agent writes a bare session_pid_<pid>.txt pointing at
         another slot's key. Without the HMAC sidecar (which requires the
-        agent-unreadable SEL key) the strict resolver must refuse."""
+        SEL key) the strict resolver must refuse."""
         from kiro_crew import session_pid_sig
 
         monkeypatch.delenv("KIROCREW_SESSION_KEY", raising=False)

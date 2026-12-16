@@ -509,6 +509,25 @@ describe('SecurityPanel — denied commands', () => {
     expect(screen.getByText(NOTED_PATTERN).parentElement!.querySelector('p')).not.toBeNull()
   })
 
+  it('a user rule the gate checks only in part says so on its row', async () => {
+    const capped = 'wipe-tool\\s+.*--everything'
+    const full = 'wipe-tool .*--everything'
+    await renderPanel(snapshot({
+      user_added: [
+        { id: 'user-1', pattern: capped, enabled: true, capped: true },
+        { id: 'user-2', pattern: full, enabled: true, capped: false },
+        { id: 'user-3', pattern: USER_PATTERN, enabled: true },
+      ],
+    }))
+
+    const line = i18nT('pages.settings.securityPanel.custom_rule_capped')
+    expect(within(screen.getByText(capped).parentElement!).getByText(line)).toBeVisible()
+    // Only the capped row: false and an older gateway's absent field say nothing.
+    expect(screen.getAllByText(line)).toHaveLength(1)
+    expect(screen.getByText(full).parentElement!.querySelector('p')).toBeNull()
+    expect(screen.getByText(USER_PATTERN).parentElement!.querySelector('p')).toBeNull()
+  })
+
   it('delete is only available on user rows', async () => {
     await renderPanel()
 

@@ -576,6 +576,9 @@ def main() -> None:
 
     _register_remote_control(sub)
     cli_parser_admin.register_telemetry_parser(sub)
+    from kiro_crew.project_settings_cli import register_parser as _register_project_settings
+
+    _register_project_settings(sub)
     cli_parser_admin.register_policy_parser(sub)
 
     register_perf_parser(sub)
@@ -1246,6 +1249,10 @@ def main() -> None:
         from kiro_crew.cli_commands import _tailnet
 
         _tailnet(args)
+    elif args.command == "project-settings":
+        from kiro_crew.project_settings_cli import run as _project_settings
+
+        _project_settings(args)
     elif args.command == "remote-control":
         from kiro_crew.remote_control.cli import run as _remote_control
 
@@ -1298,7 +1305,8 @@ def main() -> None:
             # The desktop app's pid-pinned stop, which it runs before an update and to
             # restart a stuck gateway, and its "Stop and restart" of an older gateway
             # (``--keeps-grants``): not a stop the user chose, so grants are kept.
-            _stop(args.port, expect_pid=args.expect_pid)
+            keeps = bool(getattr(args, "keeps_grants", False))
+            _stop(args.port, expect_pid=args.expect_pid, keeps_grants=keeps)
         else:
             # The mark always lands in this data home: a spurious one ends only this
             # home's kept grants, the safe direction. A --port gateway this home
@@ -1369,7 +1377,9 @@ def main() -> None:
 
         _logs_cmd(args)
     elif args.command == "token":
-        from kiro_crew.cli_server import _token
+        # From the owner, not the ``cli_server`` facade: the facade's own imports
+        # (session, context, vector memory) cost ~1,200 modules ``token`` never uses.
+        from kiro_crew.cli_server_requests import _token
 
         _token(args)
     elif args.command == "grants":
@@ -1396,7 +1406,8 @@ def main() -> None:
         else:
             _logout(port, link)
     elif args.command == "status":
-        from kiro_crew.cli_server import _status
+        # From the owner, as ``token`` above.
+        from kiro_crew.cli_server_status import _status
 
         _status(args)
     elif args.command == "usage":
@@ -1609,6 +1620,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stop_console_queue_listener,
         _stop_file_log_listener,
         _stop_log_queue_listener,
+        _under_kiro_crew,
         drain_log_queue_before_hard_exit,
     )
     from kiro_crew.config.migration import GATEWAY_LOG_ONLY  # noqa: F401
