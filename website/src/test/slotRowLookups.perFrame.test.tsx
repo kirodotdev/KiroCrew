@@ -25,7 +25,7 @@ const OPEN = 'open-chat'
 /** The open chat is the newest row, so a linear lookup walks every other row first. */
 function sessionRows(n: number): ChatSlot[] {
   const rows = Array.from({ length: n - 1 }, (_, i) => ({ key: `slot-${i}`, title: `Session ${i}`, messages: 3, running: false }) as ChatSlot)
-  rows.push({ key: OPEN, title: 'Open chat', messages: 3, running: true, run_started_ts: 1_800_000_000, project: '/repo' } as ChatSlot)
+  rows.push({ key: OPEN, title: 'Open chat', messages: 3, running: true, project: '/repo' } as ChatSlot)
   return rows
 }
 
