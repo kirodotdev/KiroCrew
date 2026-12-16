@@ -21,6 +21,7 @@ import { crewRouteNotServed, liveCrewWorkerRows, liveCrewWorkers, mergeCrewWorke
 import { shallowEqual } from 'react-redux'
 import { CREW_CLOSED_PAGE, crewWorkersGapMs, readCrewWorkers, showOlderCrewWorkers } from '../../../lib/crewWorkersPoll'
 import { crewModeRoot, crewRootOf, runsCrewMode } from '../../../lib/crewMode'
+import { creatorParent } from '../../../lib/creatorParent'
 import ConductorModeCrewPanel from './ConductorModeCrewPanel'
 import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 
@@ -397,7 +398,7 @@ export function CrewWorkersTab({ slot, active, onAct, onOpenSteering }: { slot: 
   // A chat with messages that was just switched on is in the same gap: it already
   // runs conductor mode while the root stamp has not reached the row.
   if (!root && row && !row.crew_root && (!row.messages
-    || (!row.created_by && !row.parent && runsCrewMode(row.agent, row.agent_kind, row.crew_mode_agent)))) return <ConductorModeCrewPanel root={row.key} viewing={slot} active={active} onAct={onAct} onOpenSteering={onOpenSteering} />
+    || (!row.created_by && !creatorParent(row.parent) && runsCrewMode(row.agent, row.agent_kind, row.crew_mode_agent)))) return <ConductorModeCrewPanel root={row.key} viewing={slot} active={active} onAct={onAct} onOpenSteering={onOpenSteering} />
   if (!root) return <p className="p-3 text-sm text-muted" data-testid="crew-workers-none">{t('commandCenter.workers_not_crew')}</p>
   return <ConductorModeCrewPanel root={root} viewing={slot} active={active} onAct={onAct} onOpenSteering={onOpenSteering} />
 }

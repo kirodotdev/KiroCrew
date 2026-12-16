@@ -162,6 +162,8 @@ class _ChatSlot:
         "_saved_created_by",
         "_unconfirmed_creator",
         "_lineage_minted",
+        "_nest_parent",
+        "_nest_minted",
         "_reports_to_creator",
         "_work_aggregate",
         "_revived_by",
@@ -533,6 +535,8 @@ class _ChatSlot:
     _saved_created_by: str
     _unconfirmed_creator: str
     _lineage_minted: bool
+    _nest_parent: str
+    _nest_minted: bool
     _reports_to_creator: bool
     _work_aggregate: dict[str, Any] | None
     _revived_by: str
