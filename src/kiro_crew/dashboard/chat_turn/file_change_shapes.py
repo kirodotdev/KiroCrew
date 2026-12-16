@@ -31,7 +31,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.chat_runner import validate_file_path
+    from kiro_crew.dashboard.chat_runner import _share_as_drive, validate_file_path
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _MAX_SNAPSHOT_PATH_CHARS,
         _disk_before_snapshot,
@@ -189,7 +189,7 @@ def _snapshot_tool_writes(event: Any, cwd: str = "") -> list[dict[str, Any]]:
         anchored = _anchored(path, cwd)
         if anchored is None:
             continue
-        canonical = validate_file_path(anchored)
+        canonical = validate_file_path(_share_as_drive(anchored))
         if canonical is not None:
             snapshots.append(_marked_if_missing(_disk_before_snapshot(anchored, canonical)))
     return snapshots
