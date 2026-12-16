@@ -695,6 +695,70 @@ class Arguments(BaseModel):
     """
 
 
+class BackgroundRequest(BaseModel):
+    """
+    Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted.
+    """
+
+    aws_first_use: str | None = None
+    """
+    Set when the call is a first use of an AWS account and role, which a person must approve.
+    """
+    deny_override_command: str | None = None
+    """
+    The refused command, redacted.
+    """
+    deny_override_detail: str | None = None
+    """
+    More detail on the rule, redacted.
+    """
+    deny_override_family: str | None = None
+    """
+    The rule's family, which names what it protects.
+    """
+    deny_override_reason: str | None = None
+    """
+    The rule's reason.
+    """
+    deny_override_rule: str | None = None
+    """
+    Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
+    """
+    id: str
+    """
+    The id the job gave the request. It can recur; instance names this request.
+    """
+    instance: str
+    requester: str | None = None
+    """
+    Which job asked, in plain text, when the job names itself (a cron job's id, agent and name). Redacted, one line, bounded.
+    """
+    run_task_id: str | None = None
+    """
+    The task run a task gate belongs to.
+    """
+    soft_confirm: str | None = None
+    """
+    Names the high-risk row the call matched, set when a person must confirm it.
+    """
+    soft_confirm_why: str | None = None
+    """
+    That row's reason.
+    """
+    source: str
+    """
+    Which kind of job raised it. Open set.
+    """
+    task_index: int | None = None
+    """
+    The task in that run.
+    """
+    ts: float
+    """
+    When the request was raised, in Unix seconds.
+    """
+
+
 class DecidedBy2(BaseModel):
     """
     Who answered through this API, never a token. Null while pending, for an ending made elsewhere (the dashboard, a Stop), and on every record from before a gateway restart (it is not kept on disk). State reflects the saved ending, with a saved pending row reading expired after a restart.
@@ -1490,6 +1554,10 @@ class OwnerApproval(BaseModel):
     arguments: Arguments | None = None
     """
     input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted.
+    """
+    background_request: BackgroundRequest | None = None
+    """
+    Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted.
     """
     client_id: str | None = None
     """

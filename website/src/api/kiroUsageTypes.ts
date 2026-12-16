@@ -59,6 +59,8 @@ export interface KiroUsagePayload {
   email?: string
   account_type?: string
   start_url?: string
+  /** The account's user id (`userInfo.userId`), the one the Kiro IDE shows. */
+  user_id?: string
 }
 
 /** `POST /api/sessions/usage/refresh` — the GET envelope plus the declined-scrape marker. */
@@ -110,4 +112,5 @@ export interface KiroCreditUsage {
   email?: string
   accountType?: string
   startUrl?: string
+  userId?: string
 }

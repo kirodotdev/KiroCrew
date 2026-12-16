@@ -275,6 +275,10 @@ STATE_KEY_EXTRA_DENIED_APPS = "extra_denied_apps"
 #: because on macOS and Windows the hold also keeps the screen saver and the
 #: screen lock that follows it from starting.
 STATE_KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
+#: Run a private desktop on a Linux gateway with no desktop session. Owner-only and
+#: default off: only the Start and Stop setup actions write it, because the apps
+#: Computer Use opens there run outside the agent's sandbox.
+STATE_KEY_VIRTUAL_DESKTOP = "virtual_desktop"
 
 # ── Snapshot index lifecycle ──
 # Element indices address a LIVE UI, so a cached snapshot is only usable for a

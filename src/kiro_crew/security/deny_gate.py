@@ -746,6 +746,7 @@ def is_denied(
     reason_notes: dict[str, str] | None = None,
     waived: "frozenset[str]" = frozenset(),
     rm_floor: bool = True,
+    posix_shell: bool = False,
 ) -> str | None:
     """Check tool name against the built-in/effective + extra deny patterns.
 
@@ -830,6 +831,8 @@ def is_denied(
             caller passes ``False`` only for a string it proved is a document body,
             not a command line: the floor has no override, so a page that quotes
             ``rm -rf /`` would be refused with no way out. The rows still read it.
+        posix_shell: ``True`` when a POSIX ``sh`` runs *tool_name* whatever this gateway
+            runs (a remote workspace's call): the push floor splits words as ``sh`` does.
 
     Returns:
         Denial reason string (mentioning the matched pattern), or
@@ -1000,7 +1003,7 @@ def is_denied(
     if publish_sources:
         floor_tags: frozenset[str] = frozenset()
         for publish_source in publish_sources:
-            floor_tags |= _argv._git_publish_floor_tags(publish_source)
+            floor_tags |= _argv._git_publish_floor_tags(publish_source, posix_shell)
         # The ungated tag denies regardless of opt-out: it marks a command whose
         # target could not be verified at all, which is what keeps the gated
         # rules below non-bypassable. Report it under the brace-expansion rule,
@@ -1221,17 +1224,20 @@ def is_denied(
     return None
 
 
-def would_deny(tool_name: str, *, denied_regexes: list[str] | None = None) -> str | None:
+def would_deny(
+    tool_name: str, *, denied_regexes: list[str] | None = None, posix_shell: bool = False
+) -> str | None:
     """:func:`is_denied`'s answer for *tool_name*, with nothing written to the audit log.
 
     For a caller that needs only the decision, such as one classifying a denial the
     enforcing call already decided and audited: a second :func:`is_denied` call would
     write a second ``deny_event`` for that one denial. A deny exception is granted
-    here only if the log can be built, as :func:`is_denied` requires.
+    here only if the log can be built, as :func:`is_denied` requires. *posix_shell*
+    is :func:`is_denied`'s, so the answer reads the command as the enforcing call did.
     """
     token = _AUDIT_MUTED.set(True)
     try:
-        return is_denied(tool_name, denied_regexes=denied_regexes)
+        return is_denied(tool_name, denied_regexes=denied_regexes, posix_shell=posix_shell)
     finally:
         _AUDIT_MUTED.reset(token)
 

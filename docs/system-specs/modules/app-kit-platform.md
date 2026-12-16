@@ -4819,7 +4819,10 @@ Four properties keep the tier from becoming a hole, and none is optional:
   every registry git spawn carries `-c lfs.url=<endpoint derived from the clone
   URL>` (`git_targets._lfs_endpoint_pin_argv`), which outranks a repository's
   committed `.lfsconfig`, so its `lfs.url` or `remote.<name>.lfsurl` cannot send
-  the checkout's smudge step to another address.
+  the checkout's smudge step to another address. That includes the rollback of a
+  refused checkout (`_unpoison_rejected_checkout`): its `git reset --keep` and
+  manifest `git checkout` carry the hooks/fsmonitor neutralizer and the pin for
+  the URL the checkout came from.
 - **It is never index-supplied.** `_registry_trust_tier` reads the
   build-pinned registry row. A `trust` key on an index ENTRY
   is ignored — otherwise a hostile index would grant itself credentials. The
@@ -8063,7 +8066,9 @@ percent-decoding aiohttp applies), because `token_auth` reads the dashboard and
 app token from `?token=`. `_forwarded_query` removes those fields before the
 request-target is built, keeping every other field's wire bytes and order, so the
 v1, v2 and principal signatures cover exactly the target the backend receives.
-An app that does not opt in receives no principal header. A
+The path in that target is the percent-decoded path the proxy's checks judged,
+escaped once with `urllib.parse.quote` (safe `/:@!$&'()*+,=`), so a backend that
+decodes once reads exactly that path. An app that does not opt in receives no principal header. A
 signer refusal returns 502 `proxy_principal_sign_failed` rather than forwarding
 an opted-in request without its claim.
 
@@ -8108,7 +8113,7 @@ Writers: `apps/routes_proxy.py`, `apps/proxy_auth.py`, `apps/manifest_sections.p
 `test/test_app_proxy_auth.py`, `test/test_app_proxy_auth_v2.py`,
 `test/test_app_proxy_auth_v2_node_reference.py`, `test/test_app_manifest.py`,
 `test/test_gateway_appkit_endpoints_signed_proxy.py`,
-`test/test_app_proxy_query_credential.py`.
+`test/test_app_proxy_query_credential.py`, `test/test_app_proxy_forwarded_path.py`.
 
 ## 24a. An app writes a Bot's Dashboard value through the shared record door
 
@@ -11206,11 +11211,19 @@ rollback gets one is a maintainer decision. Pinned by
 `TestDowngradeGateRefusesAnOlderVersionBeforeTheBuild`.
 
 **Security residual (recorded, not fenced).** Before adoption the app's in-process
-Python lived in the read-only installed package; after it, it lives in
-`apps/<name>/` and `app-sources/<name>/`, like every trusted registry app. The
-checkout under `app-sources/<name>/` is sealed read-only for a sandboxed shell
-(`sandbox._CREW_READONLY_LEAVES`) as well as fenced by the tool gate; the installed
-copy under `apps/<name>/` is protected by the tool gate only (tracked in #51361).
+Python lived in the read-only installed package; after it, the gateway loads it from
+the installed copy under `apps/<name>/`, like every trusted registry app, and
+`app-sources/<name>/` holds the checkout an install or update builds and copies from.
+The checkout is sealed read-only for a sandboxed shell
+(`sandbox._CREW_READONLY_LEAVES`) as well as fenced by the tool gate. The installed
+copy is not sealed apart from its `app.json` and declared fences: there the file-edit
+tools refuse only its `app.json` (`app_manifest_files.app_manifest_write`), the
+directories its `agentReadOnlyDirs` declares, its declared credential masks, an app
+data leaf the core tables list and, while it holds one of those fences, its retained
+record. The rest of `apps/<name>/`
+is held only by the tool approval prompt and is writable from a
+sandboxed shell, and the gateway loads the former built-in's in-process code from it
+(tracked in #51361; [the security deep dive's known gaps](../../architecture/security-deep-dive.md#known-gaps)).
 
 Not covered: the headless `start_api_server` registers no built-in routes and does
 not adopt. A host without git adopts from the verified pin archive, but every later
@@ -11697,8 +11710,10 @@ A window has an `id` (`^[a-z][a-z0-9-]{0,31}$`), an `entry` (a `.js`/`.mjs` path
 the app's `ui/` directory, the base `contributes.panelTabs[].entry` uses, contained
 against the app root at install), a `kind` and optional `openOnEnable`. The kinds are a
 closed set. An `overlay` covers the display under the cursor: frameless, transparent,
-always on top, on every workspace, invisible to screen capture, non-focusable outside
-Windows, and click-through except over the hit regions its page reports. With
+always on top, on every workspace, invisible to screen capture (unless the user turns
+off the desktop app's **Hide pets from screen capture**: some macOS display setups do not
+draw such a window at all), non-focusable outside Windows, and click-through except over
+the hit regions its page reports. With
 `displays: "all"` (default `"cursor"`) it spans every display instead, with one avatar
 the shell hands between them (below); an app has at most one such overlay. A `panel` is a
 frameless always-on-top window of a declared `width` (160 to 1600) and `height` (120 to
@@ -15486,7 +15501,9 @@ refuses the install, and the reader skips every provider of a block with an erro
 **The gateway is the only caller.** `memory_provider/app_client.py` posts
 `/api/<route>/v1/<op>` to the backend on loopback with the same v1 and replay-proof v2
 proxy signature the app proxy sends, so a backend verifies it exactly as it verifies a
-proxied request. The health watch gates it: `get_app_backend_port` answers only for a
+proxied request. The app proxy refuses a path under a declared route (403
+`memory_provider_route`) and forwards the path it judged, escaped once, so the
+backend reads the same path the refusal judged. The health watch gates it: `get_app_backend_port` answers only for a
 healthy backend, and an unhealthy one is unavailable without a call. No app code runs in
 the gateway, the CLI, the recall pool or the consolidation child for it; those reach a
 provider through the gateway's routes or not at all. The contract, the modes and every
@@ -16308,7 +16325,8 @@ directory, and no segment `.` or `..` once the path is percent-decoded until it 
 changing (four passes at most, refused past them) and split, so `..%2F..` or
 `%252e%252e` in a name placeholder refuses while a real name with an encoded slash
 (`area%2Fui`) still matches, and the query string the copy's literal with
-only its own variable parts open; then every flag the copy passes, each once unless the
+only its own variable parts open (and the issue list's `labels=` filter, below); then every flag
+the copy passes, each once unless the
 copy repeats it, with only the values it passes. A `--jq` filter is one of the copy's
 literals (one read's filter embeds a lowercase login), because `gh`'s jq reads the
 environment (`$ENV`, `env`); `--input` is only `-`; a GraphQL `query=` is one of the
@@ -16317,6 +16335,9 @@ to that shape); a `-F` value is one of the copy's typed variables and never star
 `@`, which `gh` reads as a file. Any other token, a `--flag=value` spelling, a second
 endpoint, a `-R`, a `-H`, a `--template`, an absolute URL or a `--` matches nothing. Two
 write helpers of the deleted copy that no caller reached are not in it. A new shape is a change to this module, reviewed as a widening.
+One query part was added after the copies: the issue list (`GET repos/{owner}/{repo}/issues`)
+may end in a `labels=` filter, label names percent-encoded (no raw `:`, `{`, `&`, `=` or
+`;`) and joined by commas, which only narrows what the read returns.
 
 **The declaration and the grant.** `permissions.githubCli` lists command ids; an entry the
 catalog does not hold, a repeat and anything but a list are dropped (`declared_commands`),

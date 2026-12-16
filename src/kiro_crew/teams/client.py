@@ -175,7 +175,9 @@ TEAMS_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 #: file arrives in a handful of iterations, small enough that the over-cap check
 #: fires long before an oversized body is written whole.
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
-_DOWNLOAD_TIMEOUT_SECS = 30.0
+#: A silent peer is cut at the idle bound; the total fits the 20 MiB cap at ~0.3 Mbit/s.
+_DOWNLOAD_TIMEOUT_SECS = 600.0
+_DOWNLOAD_IDLE_SECS = 30.0
 #: Redirect hops followed for an attachment fetch. Followed MANUALLY, one hop at a
 #: time, so every hop is re-validated and the credential decision is retaken for
 #: the host that actually serves the bytes.
@@ -1326,7 +1328,11 @@ class TeamsClient:
             async with session.get(
                 current,
                 headers=headers,
-                timeout=aiohttp.ClientTimeout(total=_DOWNLOAD_TIMEOUT_SECS),
+                timeout=aiohttp.ClientTimeout(
+                    total=_DOWNLOAD_TIMEOUT_SECS,
+                    sock_connect=_DOWNLOAD_IDLE_SECS,
+                    sock_read=_DOWNLOAD_IDLE_SECS,
+                ),
                 allow_redirects=False,
             ) as resp:
                 if 300 <= resp.status < 400:

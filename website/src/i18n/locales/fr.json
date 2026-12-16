@@ -2336,7 +2336,11 @@
       "usage_window_weekly": "Limite hebdomadaire",
       "usage_window_monthly": "Limite mensuelle",
       "usage_window_pack": "Pack supplémentaire",
-      "usage_window_used": "{{percent}} utilisés"
+      "usage_window_used": "{{percent}} utilisés",
+      "user_id": "ID utilisateur",
+      "copy_user_id": "Copier l’ID utilisateur",
+      "user_id_copied": "Copié",
+      "user_id_copy_failed": "Échec de la copie"
     },
     "agentDropdownList": {
       "active_in_this_session": "Actif dans cette session",
@@ -9609,6 +9613,7 @@
       "random_domain_note": "Le contenu est servi sur un domaine *.cloudfront.net aléatoire — ne publiez rien que vous ne mettriez pas sur l'Internet ouvert.",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "This installation does not permit provisioning infrastructure in a cloud account, so artifact deployment is unavailable. Contact your administrator if you believe this is a mistake.",
+      "cloud_deployment_disabled_windows_detail": "Lance la passerelle {{productName}} sous WSL (Windows Subsystem for Linux) pour déployer des artefacts. Les scripts de déploiement exigent un shell bash, absent de Windows natif.",
       "recall_title": "Retirer le site ?",
       "recall_button": "Retirer le site",
       "destroy_title": "Détruire le site ?",
@@ -12024,6 +12029,7 @@
       "return_to_main_window": "Rattacher à la fenêtre principale",
       "return_to_split_view": "Revenir à la vue divisée",
       "scroll_to_bottom": "Aller en bas",
+      "next_prompt": "Prompt suivant",
       "send_failed": "Échec de l’envoi",
       "mcp_sign_in_message": "Se connecter à {{name}}",
       "send_failed_connection": "Envoi impossible — vérifiez votre connexion et réessayez.",
@@ -17699,6 +17705,22 @@
         "live_view": "Vue en direct de la fenêtre de l’agent",
         "live_view_summary": "Tes coéquipiers ne la voient jamais."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Bureau privé",
+        "offer_title": "Démarrer un bureau privé",
+        "offer_what": "Un écran caché sur cet ordinateur, où l’agent ouvre des apps.",
+        "offer_risk": "Seul ce compte de l’ordinateur peut l’atteindre. Les apps que l’agent y ouvre peuvent utiliser les fichiers et le réseau de ce compte jusqu’à ce que tu désactives Bureau privé dans Paramètres › Utilisation de l'ordinateur.",
+        "start_action": "Démarrer le bureau privé",
+        "missing_title": "Installe les programmes manquants",
+        "unavailable_title": "Le bureau privé ne peut pas tourner ici",
+        "failed_title": "Le bureau privé ne tourne pas",
+        "stuck_title": "Redémarre {{productName}}",
+        "status_running": "En marche.",
+        "row_idle": "Démarre à la prochaine action de l’agent dans Computer Use.",
+        "row_computer_use_off": "Démarre une fois Computer Use activé.",
+        "row_starting": "Démarrage.",
+        "status_not_running": "Activé, mais ne tourne pas."
+      },
       "computerUseSetup": {
         "dialog_title": "Configurer Computer Use",
         "loading": "Lecture de l’état de la configuration…",
@@ -18062,6 +18084,8 @@
         "minimize_to_tray": "Réduire dans la zone de notification",
         "minimize_to_tray_desc": "Réduire la fenêtre la masque dans la zone de notification au lieu de la barre des tâches. Clique sur l'icône pour la rouvrir.",
         "minimize_to_tray_locked": "Active d'abord « Afficher l'icône dans la zone de notification », car c'est l'icône qui permet de rouvrir la fenêtre.",
+        "hide_pets_from_screen_capture": "Masquer les animaux de compagnie des captures d'écran",
+        "hide_pets_from_screen_capture_desc": "Exclut Crew Companion et Mochi des captures d'écran, des enregistrements et du partage d'écran. Désactive cette option si un animal n'apparaît pas sur ton écran.",
         "choose_zip_file": "Choisir un fichier .zip",
         "theme_experience": "Expérience",
         "theme_experience_sounds": "Sons",
@@ -18604,6 +18628,7 @@
           "hint_deny_all_off": "Désactive toutes les règles intégrées qui bloquent des commandes.",
           "hint_deny_rules": "Change les règles de blocage de commandes qui s’appliquent.",
           "hint_computer_use_on": "Permet aux agents de contrôler l’écran, le clavier et la souris de cet ordinateur.",
+          "hint_private_desktop_on": "Permet aux agents d’exécuter des applications sur un bureau privé, hors de leur sandbox.",
           "hint_section": "Cette partie du fichier contient des réglages de sécurité.",
           "no_key_changes": "Aucun réglage n’a changé. Seule la mise en forme du fichier diffère.",
           "truncated": "Plus de clés ont changé que celles listées ici.",

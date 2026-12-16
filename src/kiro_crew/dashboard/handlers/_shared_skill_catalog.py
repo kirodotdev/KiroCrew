@@ -26,6 +26,7 @@ from kiro_crew.dashboard.handlers._shared_skill_roots import (
     _canonical_skill_roots,
     _edition_package_roots,
     _leaf_is_contained,
+    _names_another_share,
     _path_at_or_under,
     _resolved_set,
     fold_package_keys,
@@ -626,6 +627,9 @@ def read_skill_file(skill_root: Path, rel_path: str) -> tuple[str, str | None]:
     """
     if not rel_path or ".." in rel_path.split("/") or rel_path.startswith("/"):
         return "", "invalid path"
+    if _names_another_share(rel_path, skill_root):
+        # The answer the containment check below gives, without resolving the join.
+        return "", "not found"
     target = skill_root / rel_path
     try:
         resolved = target.resolve(strict=True)

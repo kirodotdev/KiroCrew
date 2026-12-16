@@ -524,6 +524,37 @@ def _session_pid_entry_index(my_gw_pid: int) -> dict[int, tuple[str, str | None]
     return index
 
 
+def _ledger_pairs() -> list[tuple[int, int]]:
+    """``(gateway pid, child pid)`` of each ledger line; raises ``OSError``.
+
+    Read-only, under the file's own lock. A line whose gateway pid does not parse
+    as a positive integer (a byte that is not UTF-8 included) is skipped, as the
+    boot sweep has already pruned it; a child pid that does not parse reads as 0.
+    """
+    path = _session_pid_file_path()
+    with _session_pid_file_lock():
+        if not path.exists():
+            return []
+        text = _read_pid_file_text(path)
+    pairs: list[tuple[int, int]] = []
+    for line in text.splitlines():
+        parts = line.strip().split(":")
+        if len(parts) not in (2, 3):
+            continue
+        gw_pid = _pid_field(parts[0])
+        if gw_pid > 0:
+            pairs.append((gw_pid, _pid_field(parts[1])))
+    return pairs
+
+
+def _pid_field(field: str) -> int:
+    """*field* as a pid, or 0 when it does not parse as one."""
+    try:
+        return int(field)
+    except ValueError:
+        return 0
+
+
 def retained_gateway_pids() -> frozenset[int]:
     """The gateway pids that still have an entry in ``kiro_session_pids.txt``.
 
@@ -538,24 +569,17 @@ def retained_gateway_pids() -> frozenset[int]:
     does: a gateway-pid field it lands in fails its parse and the line is skipped,
     as the boot sweep has already pruned it.
     """
-    path = _session_pid_file_path()
-    with _session_pid_file_lock():
-        if not path.exists():
-            return frozenset()
-        text = _read_pid_file_text(path)
-    lines = text.splitlines()
-    retained: set[int] = set()
-    for line in lines:
-        parts = line.strip().split(":")
-        if len(parts) not in (2, 3):
-            continue
-        try:
-            gw_pid = int(parts[0])
-        except ValueError:
-            continue
-        if gw_pid > 0:
-            retained.add(gw_pid)
-    return frozenset(retained)
+    return frozenset(gw_pid for gw_pid, _child in _ledger_pairs())
+
+
+def recorded_session_pids(gw_pid: int) -> frozenset[int]:
+    """The agent runtime pids the ledger records for gateway *gw_pid*, alive or not.
+
+    Read-only, like :func:`retained_gateway_pids`, and it raises ``OSError`` for a
+    ledger that cannot be read: the private desktop refuses to start on that answer,
+    since an agent runtime it cannot see may run outside the sandbox.
+    """
+    return frozenset(child for gw, child in _ledger_pairs() if gw == gw_pid and child > 0)
 
 
 def retire_windows_tree_tracking(root_pid: int) -> None:

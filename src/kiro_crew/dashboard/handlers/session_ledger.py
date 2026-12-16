@@ -5,9 +5,12 @@ the Issue Radar crew-route one: the ledger a request touches is derived from
 the CALLING SESSION's identity (``X-Session-Key``, vetted by
 ``_recognize_session``), never from the request body — so a session can only
 ever read or write its own ledger, and raw HTTP with no recognized session
-identity is refused. Restricted (incognito/temporary/guest) sessions are
-refused too: a ledger is durable on-disk state, which is exactly what those
-modes promise not to leave behind.
+identity is refused. So is an internal-secret request over loopback TCP whose
+declared key no ``X-Session-Token`` attests (the requests ``token_auth`` logs as
+"would refuse"), with ``session_unattested`` and before recognition; the
+Unix-socket and agent-socket transports keep their own checks. Restricted
+(incognito/temporary/guest) sessions are refused too: a ledger is durable
+on-disk state, which is exactly what those modes promise not to leave behind.
 
 Both routes are MCP-only (no browser caller) and listed in
 ``server._STRICT_INTERNAL_API_PATHS`` — without that entry the internal-secret
@@ -51,6 +54,23 @@ async def _resolve_ledger_key(
     """
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
+    if request.get("unattested_session_key") is True:
+        # An internal-secret TCP caller whose declared key no transport attests:
+        # the set ``token_auth`` logs as "would refuse", refused here in either
+        # ``dashboard.unattested_session_keys`` mode, and before recognition, so the
+        # answer says nothing about whether the key names a live session.
+        sel().log_api_access(
+            caller=sk,
+            operation=operation,
+            outcome="denied",
+            source="dashboard",
+            resources="unattested_session_block",
+            error="caller session is not attested",
+        )
+        return None, web.json_response(
+            {"error": "caller session is not attested", "code": "session_unattested"},
+            status=403,
+        )
     refusal = await _recognize_session(
         state, sk, operation, blocks_persisted_mode=is_incognito_transcript
     )

@@ -47,7 +47,12 @@ from kiro_crew.acp.harness.pi_node import (
     node_engine_floor,
 )
 from kiro_crew.acp.harness.pi_steer import PiSteerChannel, new_pi_steer_channel
-from kiro_crew.acp.mcp_session_report import WITHHELD_NAME_REFUSED, WITHHELD_TRANSPORT_REFUSED
+from kiro_crew.acp.kas_tool_limits import kas_globs
+from kiro_crew.acp.mcp_session_report import (
+    WITHHELD_NAME_REFUSED,
+    WITHHELD_TOOL_LIMIT,
+    WITHHELD_TRANSPORT_REFUSED,
+)
 from kiro_crew.acp.pi_mcp_registration import REGISTRATION_ENV, registration_path
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable, PiGateExtensionTampered
 from kiro_crew.agent_sdk.backends import (
@@ -747,13 +752,38 @@ def _pi_mcp_server_config(element: dict) -> dict | None:
     }
 
 
+def _pi_hidden_tool_exposure(tools: list[str]) -> dict[str, str] | None:
+    """pi ``toolExposure`` hiding each of *tools*, or ``None`` when one has no pi spelling.
+
+    *tools* are a server's switched-off ``disabledTools`` entries. pi reads a
+    ``toolExposure`` key as an exact server tool name, or as a pattern where ``*``
+    matches any characters, and a ``hidden`` tool is registered but neither declared
+    to the model nor callable. A kiro-cli entry without a wildcard is an exact name;
+    a ``{a,b}`` group expands to one key per branch (:func:`kas_globs`). pi has no
+    ``?`` and no class, so such an entry cannot be carried and the caller withholds
+    the server whole.
+    """
+    out: dict[str, str] = {}
+    for tool in tools:
+        globs = kas_globs(tool)
+        if globs is None or "?" in tool:
+            return None
+        out.update((glob, "hidden") for glob in globs)
+    return out
+
+
 def new_pi_mcp_handoff_key() -> bytes:
     """A fresh AES-256-GCM key for one spawn's handoff file."""
     return os.urandom(32)
 
 
 def pi_mcp_handoff_payload(
-    elements: list, nonce: str, key: bytes, *, withheld_out: dict[str, str] | None = None
+    elements: list,
+    nonce: str,
+    key: bytes,
+    *,
+    withheld_out: dict[str, str] | None = None,
+    switched_off: frozenset[tuple[str, str]] = frozenset(),
 ) -> tuple[bytes, tuple[str, ...]]:
     """The handoff file's bytes for *elements*, and the names it carries.
 
@@ -772,7 +802,15 @@ def pi_mcp_handoff_payload(
 
     *withheld_out* receives ``{server: reason code}`` for each named element left
     out (``McpSessionReport.record_withheld``): the wire array still carries it.
+
+    *switched_off* is the session's ``(server, tool)`` pairs from
+    ``session_mcp_disabled_tools``. Each such server is handed over with those tools
+    ``hidden`` in its ``toolExposure`` (:func:`_pi_hidden_tool_exposure`), or left
+    out whole when an entry has no pi spelling.
     """
+    hidden: dict[str, list[str]] = {}
+    for server, tool in sorted(switched_off):
+        hidden.setdefault(server, []).append(tool)
     servers: dict[str, dict] = {}
     held: dict[str, str] = {}
     for element in elements:
@@ -793,6 +831,17 @@ def pi_mcp_handoff_payload(
             )
             held.setdefault(name, WITHHELD_TRANSPORT_REFUSED)
             continue
+        if name in hidden:
+            exposure = _pi_hidden_tool_exposure(hidden[name])
+            if exposure is None:
+                logger.warning(
+                    "pi: MCP server %r has a switched-off tool pattern pi cannot match "
+                    "(only * is carried); it is not mounted",
+                    name,
+                )
+                held.setdefault(name, WITHHELD_TOOL_LIMIT)
+                continue
+            config = {**config, "toolExposure": exposure}
         servers.setdefault(name, config)
     if withheld_out is not None:
         withheld_out.update((name, code) for name, code in held.items() if name not in servers)
@@ -1141,7 +1190,12 @@ class PiLaunch(ProcessAdapter):
         self._mcp_key = new_pi_mcp_handoff_key()
         refused: dict[str, str] = {}
         payload, names = pi_mcp_handoff_payload(
-            elements, self._nonce, self._mcp_key, withheld_out=refused
+            elements,
+            self._nonce,
+            self._mcp_key,
+            withheld_out=refused,
+            # The tools switched off for this session, read with the array above.
+            switched_off=session._pi_switched_off_tools,
         )
         self._mcp_handoff = await asyncio.to_thread(publish_pi_mcp_handoff, self._nonce, payload)
         session._pi_mcp_handoff = (self._mcp_handoff, payload)

@@ -2668,6 +2668,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1
   },
   {
+    "id": "computer-use.private-desktop",
+    "label": "Private desktop",
+    "labelKey": "pages.settings.computerUsePrivateDesktop.label",
+    "tab": "computer-use",
+    "type": "toggle",
+    "occurrence": 1
+  },
+  {
     "id": "computer-use.screenshot-width",
     "label": "Screenshot width",
     "labelKey": "pages.settings.computerUsePanel.screenshot_width",
@@ -3641,6 +3649,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "configKey": "dashboard.milestones_enabled"
+  },
+  {
+    "id": "general.hide-pets-from-screen-capture",
+    "label": "Hide pets from screen capture",
+    "labelKey": "pages.settings.displayPanel.hide_pets_from_screen_capture",
+    "hint": "Keeps Crew Companion and Mochi out of screenshots, recordings and screen sharing. Turn this off if a pet does not appear on your display.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1,
+    "settingId": "general.hide-pets-from-screen-capture"
   },
   {
     "id": "general.keep-running-in-the-background-after-closing-the-window",

@@ -223,6 +223,39 @@ test("on macOS an overlay and a panel are non-activating panels, so they show ov
   assert.ok(panel.calls.some((call) => call[0] === "alwaysOnTop" && call[2] === "floating"));
 });
 
+const protectionCalls = (win) => win.calls.filter((c) => c[0] === "contentProtection").map((c) => c[1]);
+
+test("turning content protection off reaches the open overlay and later ones, not the background page", async (t) => {
+  const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)]);
+  t.after(() => host.stop());
+  const [overlay, panel, background] = fake.created;
+  assert.deepStrictEqual(protectionCalls(overlay), [true], "hidden from screen capture by default");
+  assert.deepStrictEqual(protectionCalls(background), [true]);
+
+  host.setOverlayContentProtection(false);
+  assert.deepStrictEqual(protectionCalls(overlay), [true, false]);
+  assert.deepStrictEqual(protectionCalls(panel), []);
+  assert.deepStrictEqual(protectionCalls(background), [true]);
+
+  fake.ipc[CHANNELS.close](fromWindow(overlay));
+  await host.reconcileOnce();
+  const reopened = fake.created[fake.created.length - 1];
+  assert.notStrictEqual(reopened, overlay);
+  assert.strictEqual(reopened.opts.transparent, true);
+  assert.deepStrictEqual(protectionCalls(reopened), [false]);
+
+  host.setOverlayContentProtection(true);
+  assert.deepStrictEqual(protectionCalls(reopened), [false, true]);
+});
+
+test("an overlay opened while the setting is off is not hidden from screen capture", async (t) => {
+  const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)], { overlayContentProtection: false });
+  t.after(() => host.stop());
+  const [overlay, , background] = fake.created;
+  assert.deepStrictEqual(protectionCalls(overlay), [false]);
+  assert.deepStrictEqual(protectionCalls(background), [true]);
+});
+
 test("off macOS no window gets the macOS-only panel type or level", async (t) => {
   const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)], { platform: "linux" });
   t.after(() => host.stop());

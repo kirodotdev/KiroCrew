@@ -1785,6 +1785,13 @@
       "guidable": false
     },
     {
+      "id": "computer-use.private-desktop",
+      "label": "Private desktop",
+      "tab": "computer-use",
+      "route": "/settings/computer-use?highlight=computer-use.private-desktop",
+      "guidable": false
+    },
+    {
       "id": "computer-use.screenshot-width",
       "label": "Screenshot width",
       "tab": "computer-use",
@@ -2447,6 +2454,14 @@
       "route": "/settings/general?highlight=key%3Adashboard.milestones_enabled",
       "hint": "Show Explore in the top bar and a Try today card on a new chat.",
       "configKey": "dashboard.milestones_enabled",
+      "guidable": true
+    },
+    {
+      "id": "general.hide-pets-from-screen-capture",
+      "label": "Hide pets from screen capture",
+      "tab": "general",
+      "route": "/settings/general?highlight=general.hide-pets-from-screen-capture",
+      "hint": "Keeps Crew Companion and Mochi out of screenshots, recordings and screen sharing. Turn this off if a pet does not appear on your display.",
       "guidable": true
     },
     {

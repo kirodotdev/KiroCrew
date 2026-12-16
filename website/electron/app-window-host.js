@@ -202,6 +202,7 @@ function pointInRegions(regions, x, y) {
  *   gatewayStore?: {get: (key: string) => unknown, set: (key: string, value: unknown) => void},
  *   prefsStore?: {get: (key: string) => unknown, set: (key: string, value: unknown) => void},
  *   userActive?: () => boolean,
+ *   overlayContentProtection?: boolean,
  * }} deps `userActive` is true while one of the shell's windows is focused.
  */
 function createAppWindowHost(deps) {
@@ -221,6 +222,9 @@ function createAppWindowHost(deps) {
   const machinePrefs = createMachinePrefs(deps.prefsStore || memoryStore());
   const gateways = createGatewayResolver({ fetchHost: (p, init) => fetchHost(p, init), fetchImpl, now });
   let stopWatchingReservations = null;
+  // Whether overlays are hidden from screen capture: the desktop app's pet
+  // content-protection setting (pet-content-protection.js), on unless false.
+  let overlayContentProtection = deps.overlayContentProtection !== false;
   const backendOrigin = (() => {
     try {
       return new URL(backendUrl).origin;
@@ -691,8 +695,9 @@ function createAppWindowHost(deps) {
       // flips skipTaskbar. Elsewhere the overlay never takes focus by default.
       if (platform !== "win32") win.setFocusable(false);
       setIgnore(rec, true);
-      // Not in the user's screenshots, recordings or screen shares.
-      win.setContentProtection(true);
+      // Not in the user's screenshots, recordings or screen shares, unless the
+      // user turned that off: some macOS display setups do not draw such a window.
+      win.setContentProtection(overlayContentProtection);
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
       // Above a full-screen app and ordinary always-on-top windows on macOS, where
       // the default "floating" level sits beneath them.
@@ -1609,12 +1614,21 @@ function createAppWindowHost(deps) {
     return settleTick();
   }
 
+  /** Apply the content-protection setting to the open overlays and every later one. */
+  function setOverlayContentProtection(on) {
+    overlayContentProtection = on !== false;
+    for (const rec of records.values()) {
+      if (rec.decl.kind === "overlay" && isLive(rec)) rec.win.setContentProtection(overlayContentProtection);
+    }
+  }
+
   return {
     start,
     stop,
     suspend,
     resume,
     reconcileOnce,
+    setOverlayContentProtection,
     // Exported for tests: they drive the poll and inspect state directly.
     _pollHitRegionsOnce: pollHitRegionsOnce,
     _records: records,

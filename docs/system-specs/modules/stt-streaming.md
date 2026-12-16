@@ -1238,6 +1238,13 @@ carries on. `pttKeyCouldStartMuteChord` reads the chord as the user has it
 bound, so a rebind moves the rule with it. Every other binding still stops on
 the press.
 
+The key opens capture when it goes down, before the press is known to be
+dictation. A capture that fails while its press is still undecided holds back
+its error and its stopped sound (`holdReports` on `useVoiceInput`'s `start`).
+A press that becomes a hold, or a tap that turns dictation on, reports them
+(`VoiceControls.confirm`); a press discarded first (another key joins it, as
+Option+Left Arrow does; a hold-only tap; focus loss) drops them with its capture.
+
 The microphone stays open while muted. Releasing it would mean re-acquiring the
 device on unmute, which is slow and can prompt for permission again.
 

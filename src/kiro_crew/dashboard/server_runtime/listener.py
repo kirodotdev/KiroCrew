@@ -407,14 +407,15 @@ def _holds_every_loopback_family(state: DashboardState) -> bool:
     the gateway has nothing to prove coverage with, and a redirect suppressed
     during boot costs one un-canonicalized document.
 
-    A ``0.0.0.0`` primary never counts. Its ``::1`` is the loopback of its own
-    network namespace, and a container that publishes only its IPv4 port leaves
-    the browser's ``[::1]`` free for anyone, so its redirect stays withheld.
+    A wildcard primary (``0.0.0.0`` or ``::``) never counts. Its second loopback
+    is the loopback of its own network namespace, and a container that publishes
+    only one family's port leaves the browser's other loopback free for anyone,
+    so its redirect stays withheld.
     """
     sidecars = getattr(state, "_listener_sidecars", None) or {}
     if "primary" not in sidecars or "secondary" not in sidecars:
         return False
-    if sidecars["primary"][1] == "0.0.0.0":
+    if sidecars["primary"][1] in ("0.0.0.0", "::"):
         return False
     for attr in ("_listener_guard", "_secondary_listener_guard"):
         guard = getattr(state, attr, None)
@@ -471,10 +472,16 @@ async def _start_secondary_loopback_site(
     and waiting for it would delay boot for a port the gateway does not need.
     One attempt, then degrade.
 
-    The two loopback literals have a counterpart, and so does ``0.0.0.0``: it
-    already serves ``127.0.0.1``, so ``::1`` completes the pair the name reaches.
-    Any other ``KIROCREW_BIND`` (``::``, an interface address) is one listener the
-    operator named, and gets no second socket.
+    The two loopback literals have a counterpart, and so do both wildcards:
+    ``0.0.0.0`` already serves ``127.0.0.1``, so ``::1`` completes the pair the
+    name reaches; ``::`` is bound ``IPV6_V6ONLY`` (:func:`_bind_once`), so it
+    serves ``::1`` but not ``127.0.0.1``, and ``127.0.0.1`` completes that pair.
+    Without it a ``::`` gateway holds no v4 family at all, while the CLI dials
+    ``127.0.0.1`` and reads only v4 credentials, so ``kirocrew token`` either
+    reports the gateway not running or sends a dead generation's leftover
+    ``0.0.0.0`` credential and is refused. Any other ``KIROCREW_BIND`` (an
+    interface address) is one listener the operator named, and gets no second
+    socket.
 
     Returns the address actually bound together with its live site, or ``None``
     when there is no second listener -- which the caller treats as "publish one

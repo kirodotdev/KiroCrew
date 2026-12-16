@@ -21,8 +21,10 @@ import logging
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -600,6 +602,130 @@ def test_the_unfinished_add_lock_is_read_anywhere(tmp_path, monkeypatch, lock, r
     else:
         assert cw.ensure("atlas", ws, str(repo)).path == dest
     assert os.listdir(dest) == ["partial.txt"]
+
+
+#: Why each kept case's tree is kept, as the refusal names it.
+_DEAD_ADD_KEPT = {
+    "young": "may still be running",
+    "behind a link": "it could not be removed",
+    "no pinned walk": "it could not be removed",
+    "index written, cut short": "docs/a.md, which is not HEAD's",
+    "index written, missing": "it lacks README.md, which HEAD has",
+    "edited": "docs/a.md, which is not HEAD's",
+    "new file": "docs/notes.md, which is not HEAD's",
+    "chmod": "docs/a.md, which is not HEAD's",
+    "staged only": "its index stages changes HEAD does not hold",
+    "staged ignored submodule": "its index stages changes HEAD does not hold",
+    "detached commit": "its HEAD is detached",
+    "index write cut short": "index.lock, an index write git did not finish",
+}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and no-follow descriptors")
+@pytest.mark.parametrize(
+    "case",
+    [
+        "dead",
+        "dead, prefix changed",
+        "dead, index written",
+        "no executable bit kept",
+        *_DEAD_ADD_KEPT,
+    ],
+)
+def test_a_killed_adds_partial_tree_is_made_again_once_no_add_can_be_running(
+    repo, tmp_path, monkeypatch, case
+):
+    """A SIGKILL mid-checkout leaves git's ``initializing`` lock on a part-written tree.
+
+    A lock older than any add runs was left by an add that died: the next turn gets a
+    whole worktree at the same place, on the branch it had even after the prefix
+    changed, whether or not the index was written, and on a filesystem that keeps no
+    executable bit a mode is not compared. A younger lock may be an add still at
+    work, so the tree is refused. A link on the path removes nothing, nor does a
+    platform that cannot pin the walk, nor a file cut short or missing once git wrote
+    the index (it does so only after its checkout), nor an ``index.lock`` git began
+    writing that index into, and neither does a file that is neither HEAD's nor the
+    start of it, a mode
+    HEAD does not give it, a change only its index holds (a submodule's own ``ignore``
+    setting aside), or a commit only the tree's own git folder reaches (a build that
+    handed such a tree out let a worker work in it).
+    """
+    from kiro_crew import crewmate_worktree_disposable as disposable
+    from kiro_crew import pinned_fs
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    ws = str(tmp_path / "ws-atlas")
+    dest = cw.ensure("atlas", ws, repo).path
+    _git(repo, "worktree", "lock", "--reason", "initializing", dest)
+    # The checkout stopped part-way: one file not yet made, the one being written cut short.
+    os.remove(os.path.join(dest, "README.md"))
+    Path(dest, "docs", "a.md").write_text("a", encoding="utf-8")
+    locked = os.path.join(_git(dest, "rev-parse", "--absolute-git-dir"), "locked")
+    stamp = time.time() - (0 if case == "young" else 3600)
+    os.utime(locked, (stamp, stamp))
+    if case == "behind a link":
+        os.rename(dest, dest + "-real")
+        os.symlink(dest + "-real", dest)
+    if case == "no pinned walk":
+        monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: False)
+    if case in ("dead, index written", "index written, cut short"):
+        Path(dest, "README.md").write_text("hi\n", encoding="utf-8")
+    if case in ("dead, index written", "index written, missing"):
+        Path(dest, "docs", "a.md").write_text("a\n", encoding="utf-8")
+    if case == "edited":
+        Path(dest, "docs", "a.md").write_text("b", encoding="utf-8")
+    if case == "new file":
+        Path(dest, "docs", "notes.md").write_text("mine\n", encoding="utf-8")
+    if case in ("chmod", "no executable bit kept"):
+        a_md = os.path.join(dest, "docs", "a.md")
+        os.chmod(a_md, os.stat(a_md).st_mode | stat.S_IXUSR)
+    if case == "no executable bit kept":
+        monkeypatch.setattr(disposable, "_exec_bit_kept", lambda _folder: False)
+    if case == "staged only":
+        Path(dest, "docs", "b.md").write_text("mine\n", encoding="utf-8")
+        _git(dest, "add", "docs/b.md")
+        os.remove(os.path.join(dest, "docs", "b.md"))
+    if case == "staged ignored submodule":
+        # The submodule's own setting would hide the staged link from a plain diff.
+        Path(dest, ".gitmodules").write_text(
+            '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n',
+            encoding="utf-8",
+        )
+        gitlink = "160000," + _git(dest, "rev-parse", "HEAD") + ",sub"
+        _git(dest, "update-index", "--add", "--cacheinfo", gitlink)
+    if case == "detached commit":
+        _git(dest, "checkout", "-q", "--detach")
+        _git(dest, "add", "-A")
+        _git(dest, "commit", "-q", "-m", "work")
+    unwritten = ("dead", "dead, prefix changed", "no executable bit kept", "new file", "chmod")
+    if case in unwritten or case == "index write cut short":
+        # As a kill leaves it: the checkout's index never written, its lock left behind.
+        os.remove(os.path.join(os.path.dirname(locked), "index"))
+        Path(os.path.dirname(locked), "index.lock").touch()
+    if case == "index write cut short":
+        Path(os.path.dirname(locked), "index.lock").write_bytes(b"DIRC\x00\x00\x00\x02")
+    if case not in _DEAD_ADD_KEPT:
+        prefix = "other/" if case == "dead, prefix changed" else cw.BRANCH_PREFIX
+        again = cw.ensure("atlas", ws, repo, prefix=prefix)
+        assert (again.path, again.branch) == (dest, "crew/atlas/tasklog")
+        assert _git(dest, "branch", "--show-current") == "crew/atlas/tasklog"
+        assert _git(repo, "branch", "--list", "other/*") == ""
+        assert os.path.isfile(os.path.join(dest, "README.md"))
+        assert Path(dest, "docs", "a.md").read_text(encoding="utf-8") == "a\n"
+        assert wt._lock_reason(repo, dest) is None
+        return
+    with pytest.raises(cw.WorktreeRefused, match="did not finish") as refused:
+        cw.ensure("atlas", ws, repo)
+    assert _DEAD_ADD_KEPT[case] in str(refused.value)
+    kept = dest + "-real" if case == "behind a link" else dest
+    extra = {"staged ignored submodule": ".gitmodules", "index written, cut short": "README.md"}
+    assert sorted(os.listdir(kept)) == sorted(
+        [".git", "docs", *([extra[case]] if case in extra else [])]
+    )
+    assert Path(kept, "docs", "a.md").read_text(encoding="utf-8") == (
+        {"edited": "b", "index written, missing": "a\n"}.get(case, "a")
+    )
+    assert os.path.isfile(os.path.join(kept, "docs", "notes.md")) == (case == "new file")
 
 
 def test_a_finished_worktree_is_still_returned_unchanged(repo, tmp_path):

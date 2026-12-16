@@ -2336,7 +2336,11 @@
       "usage_window_weekly": "Limite semanal",
       "usage_window_monthly": "Limite mensal",
       "usage_window_pack": "Pacote adicional",
-      "usage_window_used": "{{percent}} usado"
+      "usage_window_used": "{{percent}} usado",
+      "user_id": "ID de usuário",
+      "copy_user_id": "Copiar ID de usuário",
+      "user_id_copied": "Copiado",
+      "user_id_copy_failed": "Falha ao copiar"
     },
     "agentDropdownList": {
       "active_in_this_session": "Ativo nesta sessão",
@@ -9609,6 +9613,7 @@
       "random_domain_note": "O conteúdo é servido em um domínio *.cloudfront.net aleatório — não publique nada que você não colocaria na internet aberta.",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "Esta instalação não permite provisionar infraestrutura em uma conta de nuvem, portanto a implantação de artefatos não está disponível. Fale com o administrador se você acha que isso é um erro.",
+      "cloud_deployment_disabled_windows_detail": "Execute o gateway do {{productName}} no WSL (Windows Subsystem for Linux) para implantar artefatos. Os scripts de implantação precisam de um shell bash, que o Windows nativo não tem.",
       "recall_title": "Recolher o site?",
       "recall_button": "Recolher o site",
       "destroy_title": "Destruir o site?",
@@ -12024,6 +12029,7 @@
       "return_to_main_window": "Voltar para a janela principal",
       "return_to_split_view": "Voltar para a visualização dividida",
       "scroll_to_bottom": "Rolar para o final",
+      "next_prompt": "Próximo prompt",
       "send_failed": "Falha no envio",
       "mcp_sign_in_message": "Entrar em {{name}}",
       "send_failed_connection": "Não foi possível enviar — verifique sua conexão e tente novamente.",
@@ -17699,6 +17705,22 @@
         "live_view": "Visão ao vivo da janela do agente",
         "live_view_summary": "Seus colegas nunca a veem."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Área de trabalho privada",
+        "offer_title": "Iniciar uma área de trabalho privada",
+        "offer_what": "Uma tela oculta neste computador onde o agente abre apps.",
+        "offer_risk": "Só esta conta do computador consegue acessá-la. Os apps que o agente abre nela podem usar os arquivos e a rede desta conta até você desativar Área de trabalho privada em Configurações › Uso do computador.",
+        "start_action": "Iniciar área de trabalho privada",
+        "missing_title": "Instale os programas que faltam",
+        "unavailable_title": "A área de trabalho privada não pode rodar aqui",
+        "failed_title": "A área de trabalho privada não está rodando",
+        "stuck_title": "Reinicie o {{productName}}",
+        "status_running": "Rodando.",
+        "row_idle": "Inicia na próxima ação do agente no Computer Use.",
+        "row_computer_use_off": "Inicia quando o Computer Use estiver ativado.",
+        "row_starting": "Iniciando.",
+        "status_not_running": "Ativada, mas não está rodando."
+      },
       "computerUseSetup": {
         "dialog_title": "Configurar o Computer Use",
         "loading": "Lendo o status da configuração…",
@@ -18062,6 +18084,8 @@
         "minimize_to_tray": "Minimizar para a bandeja do sistema",
         "minimize_to_tray_desc": "Ao minimizar, a janela fica oculta na bandeja do sistema em vez da barra de tarefas. Clique no ícone da bandeja para abri-la de novo.",
         "minimize_to_tray_locked": "Ative primeiro \"Mostrar ícone na bandeja do sistema\", pois é pelo ícone que você reabre a janela.",
+        "hide_pets_from_screen_capture": "Ocultar os pets das capturas de tela",
+        "hide_pets_from_screen_capture_desc": "Mantém o Crew Companion e o Mochi fora de capturas de tela, gravações e compartilhamento de tela. Desative se um pet não aparecer na sua tela.",
         "choose_zip_file": "Escolher um arquivo .zip",
         "theme_experience": "Experiência",
         "theme_experience_sounds": "Sons",
@@ -18604,6 +18628,7 @@
           "hint_deny_all_off": "Desativa todas as regras integradas que bloqueiam comandos.",
           "hint_deny_rules": "Muda quais regras de bloqueio de comandos se aplicam.",
           "hint_computer_use_on": "Permite que os agentes controlem a tela, o teclado e o mouse deste computador.",
+          "hint_private_desktop_on": "Permite que os agentes executem apps em uma área de trabalho privada, fora do sandbox.",
           "hint_section": "Esta parte do arquivo contém configurações de segurança.",
           "no_key_changes": "Nenhuma configuração mudou. Só a formatação do arquivo é diferente.",
           "truncated": "Mais chaves mudaram do que as listadas aqui.",

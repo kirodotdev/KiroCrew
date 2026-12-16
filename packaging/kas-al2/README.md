@@ -122,7 +122,7 @@ Nothing below exists until a maintainer creates it; every AWS write needs the ow
 
 | Host | Pin | glibc floor |
 |---|---|---|
-| Linux, glibc below 2.28, Node key the AL2 pin lists below 2.28 | `KAS_PIN_AL2_VERSION` (`<KAS_PIN_VERSION>-al2.2`) | 2.26 |
+| Linux, glibc below 2.28, Node key the AL2 pin lists below 2.28 | `KAS_PIN_AL2_VERSION` (`<KAS_PIN_VERSION>-al2`) | 2.26 |
 | Linux, any other key, or glibc 2.28+ or unreadable | `KAS_PIN_VERSION` | 2.28 |
 | macOS, Windows | `KAS_PIN_VERSION` | none |
 

@@ -37,7 +37,10 @@ _PIN_TEXT = (_REPO / "src" / "kiro_crew" / "acp" / "kas_pin.py").read_text(encod
 _NEW = {
     "version": "0.99.1-node22.30.0",
     "sha256": "a" * 64,
-    "al2_suffix": "-al2",
+    # A revision no real pin carries, so all four lines differ from the real
+    # kas_pin.py whatever AL2 suffix it pins (a pin of plain "-al2" made the
+    # AL2 line an unchanged one).
+    "al2_suffix": "-al2.99",
     "al2_sha256": "b" * 64,
 }
 
@@ -56,7 +59,7 @@ class TestRewrite:
         assert [b for _, b in changed] == [
             'KAS_PIN_VERSION = "0.99.1-node22.30.0"',
             f'KAS_PIN_MANIFEST_SHA256 = "{"a" * 64}"',
-            'KAS_PIN_AL2_VERSION = f"{KAS_PIN_VERSION}-al2"',
+            'KAS_PIN_AL2_VERSION = f"{KAS_PIN_VERSION}-al2.99"',
             f'KAS_PIN_AL2_MANIFEST_SHA256 = "{"b" * 64}"',
         ]
 

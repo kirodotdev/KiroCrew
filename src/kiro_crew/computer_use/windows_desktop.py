@@ -9,7 +9,10 @@ id that cannot be read is treated as no desktop, so the answer fails closed.
 Two readers ask the session fact, so both drivers refuse on the same fact in the same
 words: ``windows_driver.WindowsBackend.session_refusal`` (the dispatch chokepoint asks
 it before any desktop read) and ``desktop_session.detect_windows`` (setup, and the
-downloaded driver's own refusal).
+downloaded driver's own refusal). Outside computer use, the file manager check
+(``platform_compat_trust.desktop_launcher_available``) and ``kirocrew open``
+(``cli_open.open_url``) ask :func:`refusal_reason` too, so a Session 0 gateway offers
+no file manager and ``kirocrew open`` names the missing desktop.
 
 A signed-in session can still be one Windows takes no input for: the screen is locked,
 the session is disconnected, or a sign-in or elevation prompt holds the secure

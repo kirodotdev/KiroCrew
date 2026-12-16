@@ -44,17 +44,28 @@ def _path_denied(target: str, patterns: Sequence[str], cwd: str) -> bool | None:
     resolved through a link. A relative target with no session directory, or a
     resolution that stalls or fails, is unknown. On Windows a local-drive alias
     (``\\?\C:\...``) is also judged as its plain spelling where Win32 opens one file
-    for both (:func:`paths_resolver._fold_same_file_alias`).
+    for both (:func:`paths_resolver._fold_same_file_alias`), and a spelling outside a
+    verbatim ``\\?\`` or ``\??`` prefix also with its names' trailing dots and spaces
+    dropped, as Win32 opens it (:func:`paths_resolver._trim_windows_name_ends`).
     """
     from kiro_crew.security.paths_resolver import (
         PathResolutionStalled,
         _fold_same_file_alias,
         _resolved_forms_bounded,
+        _trim_windows_name_ends,
     )
 
     expanded = os.path.expanduser(target)
     plain = _fold_same_file_alias(expanded)
     if plain != expanded and _path_denied(plain, patterns, cwd) is True:
+        return True
+    normal = os.path.normpath(expanded)  # Win32 resolves ``..`` before it trims
+    trimmed = _trim_windows_name_ends(normal)
+    if (
+        trimmed != normal
+        and not expanded.startswith(("\\\\?\\", "\\??"))
+        and _path_denied(trimmed, patterns, cwd) is True
+    ):
         return True
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):

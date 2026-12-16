@@ -2244,7 +2244,11 @@
       "usage_window_weekly": "每周限额",
       "usage_window_monthly": "每月限额",
       "usage_window_pack": "附加包",
-      "usage_window_used": "已用 {{percent}}"
+      "usage_window_used": "已用 {{percent}}",
+      "user_id": "用户 ID",
+      "copy_user_id": "复制用户 ID",
+      "user_id_copied": "已复制",
+      "user_id_copy_failed": "复制失败"
     },
     "agentDropdownList": {
       "active_in_this_session": "在此会话中使用",
@@ -9241,6 +9245,7 @@
       "random_domain_note": "内容通过随机的 *.cloudfront.net 域名提供——不要发布任何你不愿放到公开互联网上的内容。",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "This installation does not permit provisioning infrastructure in a cloud account, so artifact deployment is unavailable. Contact your administrator if you believe this is a mistake.",
+      "cloud_deployment_disabled_windows_detail": "请在 WSL (Windows Subsystem for Linux) 中运行 {{productName}} 网关以部署产物。部署脚本需要 bash shell，而原生 Windows 没有。",
       "recall_title": "撤回站点？",
       "recall_button": "撤回站点",
       "destroy_title": "销毁站点？",
@@ -11508,6 +11513,7 @@
       "return_to_main_window": "返回主窗口",
       "return_to_split_view": "返回分屏视图",
       "scroll_to_bottom": "滚动到底部",
+      "next_prompt": "下一个提示词",
       "send_failed": "发送失败",
       "mcp_sign_in_message": "登录 {{name}}",
       "send_failed_connection": "发送失败——请检查网络连接后重试。",
@@ -16807,6 +16813,22 @@
         "live_view": "智能体窗口的实时视图",
         "live_view_summary": "队友永远看不到。"
       },
+      "computerUsePrivateDesktop": {
+        "label": "私有桌面",
+        "offer_title": "启动私有桌面",
+        "offer_what": "这台电脑上的一个隐藏屏幕，代理会在其中打开应用。",
+        "offer_risk": "只有这台电脑上的这个账户能访问它。代理在其中打开的应用可以使用这个账户的文件和网络，直到你在设置 › 电脑操作 中关闭“私有桌面”。",
+        "start_action": "启动私有桌面",
+        "missing_title": "安装缺少的程序",
+        "unavailable_title": "私有桌面无法在这里运行",
+        "failed_title": "私有桌面未在运行",
+        "stuck_title": "重启 {{productName}}",
+        "status_running": "正在运行。",
+        "row_idle": "会在代理下一次执行 Computer Use 操作时启动。",
+        "row_computer_use_off": "开启 Computer Use 后启动。",
+        "row_starting": "正在启动。",
+        "status_not_running": "已开启，但未在运行。"
+      },
       "computerUseSetup": {
         "dialog_title": "设置 Computer Use",
         "loading": "正在读取设置状态…",
@@ -17170,6 +17192,8 @@
         "minimize_to_tray": "最小化到托盘",
         "minimize_to_tray_desc": "最小化窗口时，将其隐藏到系统托盘而不是任务栏。点击托盘图标即可重新打开。",
         "minimize_to_tray_locked": "需先打开“显示托盘图标”，因为托盘图标是重新打开窗口的入口。",
+        "hide_pets_from_screen_capture": "在截图和录屏中隐藏宠物",
+        "hide_pets_from_screen_capture_desc": "Crew Companion 和 Mochi 不会出现在截图、录屏和屏幕共享中。如果宠物没有出现在你的屏幕上，请关闭此项。",
         "choose_zip_file": "选择 .zip 文件",
         "theme_experience": "体验",
         "theme_experience_sounds": "音效",
@@ -17684,6 +17708,7 @@
           "hint_deny_all_off": "关闭所有内置的命令拒绝规则。",
           "hint_deny_rules": "改变哪些命令拒绝规则生效。",
           "hint_computer_use_on": "允许智能体控制这台电脑的屏幕、键盘和鼠标。",
+          "hint_private_desktop_on": "允许智能体在私有桌面上运行应用，不受沙箱限制。",
           "hint_section": "文件的这一部分包含安全设置。",
           "no_key_changes": "没有设置被修改，只是文件排版不同。",
           "truncated": "修改的键比这里列出的更多。",

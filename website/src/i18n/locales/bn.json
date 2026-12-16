@@ -2290,7 +2290,11 @@
       "usage_window_weekly": "সাপ্তাহিক সীমা",
       "usage_window_monthly": "মাসিক সীমা",
       "usage_window_pack": "অতিরিক্ত প্যাক",
-      "usage_window_used": "{{percent}} ব্যবহার হয়েছে"
+      "usage_window_used": "{{percent}} ব্যবহার হয়েছে",
+      "user_id": "ইউজার ID",
+      "copy_user_id": "ইউজার ID কপি করো",
+      "user_id_copied": "কপি হয়েছে",
+      "user_id_copy_failed": "কপি করা যায়নি"
     },
     "agentDropdownList": {
       "active_in_this_session": "এই সেশনে সক্রিয়",
@@ -9425,6 +9429,7 @@
       "random_domain_note": "কন্টেন্ট একটি এলোমেলো *.cloudfront.net ডোমেইনে পরিবেশিত হয় — এমন কিছু প্রকাশ করবেন না যা আপনি খোলা ইন্টারনেটে রাখতে চাইবেন না।",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "This installation does not permit provisioning infrastructure in a cloud account, so artifact deployment is unavailable. Contact your administrator if you believe this is a mistake.",
+      "cloud_deployment_disabled_windows_detail": "আর্টিফ্যাক্ট ডিপ্লয় করতে WSL (Windows Subsystem for Linux)-এ {{productName}} গেটওয়ে চালাও। ডিপ্লয় স্ক্রিপ্টের জন্য bash শেল দরকার, যা নেটিভ Windows-এ নেই।",
       "recall_title": "সাইট প্রত্যাহার করবেন?",
       "recall_button": "সাইট প্রত্যাহার করুন",
       "destroy_title": "সাইট ডেস্ট্রয় করবেন?",
@@ -11766,6 +11771,7 @@
       "return_to_main_window": "মূল উইন্ডোতে ফিরিয়ে আনুন",
       "return_to_split_view": "স্প্লিট ভিউতে ফিরে যান",
       "scroll_to_bottom": "একদম নিচে যান",
+      "next_prompt": "পরের প্রম্পট",
       "send_failed": "পাঠানো যায়নি",
       "mcp_sign_in_message": "{{name}}-এ সাইন ইন করো",
       "send_failed_connection": "পাঠানো যায়নি — আপনার সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।",
@@ -17253,6 +17259,22 @@
         "live_view": "এজেন্টের উইন্ডোর লাইভ ভিউ",
         "live_view_summary": "সতীর্থরা এটি কখনো দেখে না।"
       },
+      "computerUsePrivateDesktop": {
+        "label": "ব্যক্তিগত ডেস্কটপ",
+        "offer_title": "একটি ব্যক্তিগত ডেস্কটপ চালু করো",
+        "offer_what": "এই কম্পিউটারে একটি লুকানো স্ক্রিন, যেখানে এজেন্ট অ্যাপ খোলে।",
+        "offer_risk": "শুধু এই কম্পিউটারের এই অ্যাকাউন্ট এতে পৌঁছাতে পারে। এজেন্ট সেখানে যে অ্যাপ খোলে, সেগুলো এই অ্যাকাউন্টের ফাইল আর নেটওয়ার্ক ব্যবহার করতে পারে, যতক্ষণ না তুমি সেটিংস › কম্পিউটার ব্যবহার-এ ব্যক্তিগত ডেস্কটপ বন্ধ করো।",
+        "start_action": "ব্যক্তিগত ডেস্কটপ চালু করো",
+        "missing_title": "যে প্রোগ্রামগুলো নেই সেগুলো ইনস্টল করো",
+        "unavailable_title": "ব্যক্তিগত ডেস্কটপ এখানে চলতে পারে না",
+        "failed_title": "ব্যক্তিগত ডেস্কটপ চলছে না",
+        "stuck_title": "{{productName}} রিস্টার্ট করো",
+        "status_running": "চলছে।",
+        "row_idle": "এজেন্টের পরের Computer Use অ্যাকশনে চালু হবে।",
+        "row_computer_use_off": "Computer Use চালু হলে শুরু হবে।",
+        "row_starting": "চালু হচ্ছে।",
+        "status_not_running": "চালু আছে, কিন্তু চলছে না।"
+      },
       "computerUseSetup": {
         "dialog_title": "Computer Use সেট আপ করো",
         "loading": "সেটআপের অবস্থা পড়া হচ্ছে…",
@@ -17616,6 +17638,8 @@
         "minimize_to_tray": "ট্রেতে মিনিমাইজ করো",
         "minimize_to_tray_desc": "উইন্ডো মিনিমাইজ করলে সেটি টাস্কবারের বদলে সিস্টেম ট্রেতে লুকিয়ে যায়। আবার খুলতে ট্রে আইকনে ক্লিক করো।",
         "minimize_to_tray_locked": "এটি ব্যবহার করতে আগে \"ট্রে আইকন দেখাও\" চালু করো, কারণ ট্রে আইকন দিয়েই উইন্ডো আবার খোলা যায়।",
+        "hide_pets_from_screen_capture": "স্ক্রিন ক্যাপচার থেকে পোষা প্রাণী লুকাও",
+        "hide_pets_from_screen_capture_desc": "Crew Companion আর Mochi-কে স্ক্রিনশট, রেকর্ডিং আর স্ক্রিন শেয়ারিং থেকে বাইরে রাখে। তোমার ডিসপ্লেতে কোনো পোষা প্রাণী না দেখা গেলে এটি বন্ধ করো।",
         "choose_zip_file": ".zip ফাইল বেছে নাও",
         "theme_experience": "অভিজ্ঞতা",
         "theme_experience_sounds": "সাউন্ড",
@@ -18144,6 +18168,7 @@
           "hint_deny_all_off": "প্রতিটি বিল্ট-ইন কমান্ড আটকানোর নিয়ম বন্ধ করে।",
           "hint_deny_rules": "কোন কমান্ড আটকানোর নিয়ম প্রযোজ্য হবে, তা বদলায়।",
           "hint_computer_use_on": "এজেন্টদের এই কম্পিউটারের স্ক্রিন, কিবোর্ড আর মাউস চালাতে দেয়।",
+          "hint_private_desktop_on": "এজেন্টদের একটি ব্যক্তিগত ডেস্কটপে, তাদের স্যান্ডবক্সের বাইরে, অ্যাপ চালাতে দেয়।",
           "hint_section": "ফাইলের এই অংশে নিরাপত্তা সেটিং আছে।",
           "no_key_changes": "কোনো সেটিং বদলায়নি। শুধু ফাইলের বিন্যাস আলাদা।",
           "truncated": "এখানে দেখানোর চেয়ে বেশি কী বদলেছে।",

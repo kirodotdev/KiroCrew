@@ -2772,7 +2772,11 @@
       "usage_window_weekly": "週の上限",
       "usage_window_monthly": "月の上限",
       "usage_window_pack": "追加パック",
-      "usage_window_used": "{{percent}} 使用"
+      "usage_window_used": "{{percent}} 使用",
+      "user_id": "ユーザー ID",
+      "copy_user_id": "ユーザー ID をコピー",
+      "user_id_copied": "コピーしました",
+      "user_id_copy_failed": "コピーできませんでした"
     },
     "artifactChatPanel": {
       "agent_chat": "エージェントチャット",
@@ -9241,6 +9245,7 @@
       "random_domain_note": "コンテンツはランダムな *.cloudfront.net ドメインで配信されます。オープンなインターネットに置きたくないものは公開しないでください。",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "This installation does not permit provisioning infrastructure in a cloud account, so artifact deployment is unavailable. Contact your administrator if you believe this is a mistake.",
+      "cloud_deployment_disabled_windows_detail": "アーティファクトをデプロイするには、WSL (Windows Subsystem for Linux) で {{productName}} のゲートウェイを実行してください。デプロイスクリプトには bash シェルが必要ですが、ネイティブの Windows にはありません。",
       "recall_title": "サイトを撤回しますか？",
       "recall_button": "サイトを撤回",
       "destroy_title": "サイトを完全に削除しますか？",
@@ -11508,6 +11513,7 @@
       "return_to_main_window": "メインウィンドウに戻す",
       "return_to_split_view": "分割表示に戻す",
       "scroll_to_bottom": "一番下へスクロール",
+      "next_prompt": "次のプロンプト",
       "send_failed": "送信に失敗しました",
       "mcp_sign_in_message": "{{name}} にサインイン",
       "send_failed_connection": "送信できませんでした — 接続を確認してから、もう一度お試しください。",
@@ -16807,6 +16813,22 @@
         "live_view": "エージェントのウィンドウのライブビュー",
         "live_view_summary": "チームメンバーには表示されません。"
       },
+      "computerUsePrivateDesktop": {
+        "label": "プライベートデスクトップ",
+        "offer_title": "プライベートデスクトップを開始",
+        "offer_what": "エージェントがアプリを開く、このコンピューター上の非表示の画面です。",
+        "offer_risk": "このコンピューターのこのアカウントだけがアクセスできます。エージェントがそこで開くアプリは、設定 › コンピューター使用 で「プライベートデスクトップ」をオフにするまで、このアカウントのファイルとネットワークを使えます。",
+        "start_action": "プライベートデスクトップを開始",
+        "missing_title": "不足しているプログラムをインストール",
+        "unavailable_title": "ここではプライベートデスクトップを実行できません",
+        "failed_title": "プライベートデスクトップは実行されていません",
+        "stuck_title": "{{productName}} を再起動",
+        "status_running": "実行中。",
+        "row_idle": "エージェントの次のコンピューター使用の操作で開始します。",
+        "row_computer_use_off": "コンピューター使用をオンにすると開始します。",
+        "row_starting": "開始しています。",
+        "status_not_running": "オンですが、実行されていません。"
+      },
       "computerUseSetup": {
         "dialog_title": "コンピューター使用を設定",
         "loading": "設定の状態を読み込んでいます…",
@@ -17170,6 +17192,8 @@
         "minimize_to_tray": "トレイに最小化",
         "minimize_to_tray_desc": "ウィンドウを最小化すると、タスクバーではなくシステムトレイに隠れます。トレイアイコンをクリックすると再び開きます。",
         "minimize_to_tray_locked": "使うには先に「トレイアイコンを表示」をオンにしてください。トレイアイコンがウィンドウを再び開く手段になるためです。",
+        "hide_pets_from_screen_capture": "画面キャプチャでペットを隠す",
+        "hide_pets_from_screen_capture_desc": "Crew Companion と Mochi をスクリーンショット、録画、画面共有に映らないようにします。ディスプレイにペットが表示されない場合はオフにしてください。",
         "choose_zip_file": ".zip ファイルを選択",
         "theme_experience": "エクスペリエンス",
         "theme_experience_sounds": "サウンド",
@@ -17684,6 +17708,7 @@
           "hint_deny_all_off": "組み込みのコマンド拒否ルールをすべてオフにします。",
           "hint_deny_rules": "適用されるコマンド拒否ルールを変更します。",
           "hint_computer_use_on": "エージェントがこのコンピューターの画面、キーボード、マウスを操作できるようにします。",
+          "hint_private_desktop_on": "エージェントがサンドボックスの外で、プライベートデスクトップ上のアプリを実行できるようにします。",
           "hint_section": "ファイルのこの部分にはセキュリティ設定が含まれています。",
           "no_key_changes": "設定は変わっていません。ファイルの書式だけが異なります。",
           "truncated": "ここに表示されている以上のキーが変更されています。",

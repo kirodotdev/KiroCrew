@@ -180,7 +180,7 @@ is **denied** after five minutes.
 | Setting | Default | What it does |
 |---|---|---|
 | `enabled` | `false` | Turns the channel on |
-| `allowed_emails` | `[]` | Webex account emails allowed to chat (empty = nobody) |
+| `allowed_emails` | `[]` | Webex account emails allowed to use this Crew; they run your tools under `agent.approval_mode` (empty = nobody) |
 | `owner_email` | `""` | Your own Webex email, also on `allowed_emails`: the owner (see [Access control](#access-control)) |
 | `allow_group_rooms` | `false` | Answer in group spaces, not just DMs |
 | `allowed_room_ids` | `[]` | Spaces the bot may answer in (empty = none) |

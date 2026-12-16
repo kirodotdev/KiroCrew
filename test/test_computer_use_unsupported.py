@@ -121,7 +121,7 @@ class TestImportSafety:
             macos_ffi.frameworks()
 
     def test_package_contains_no_subprocess_spawn(self):
-        """No spawn node in the package, with FOUR audited exceptions.
+        """No spawn node in the package, with FIVE audited exceptions.
 
         The in-process ImageIO capture replaced the only ``screencapture``
         shell-out, so nothing in the observation/input path shells out — and a
@@ -148,10 +148,22 @@ class TestImportSafety:
         program with every field code removed; the agent supplies only the name that
         selects the entry. ``test_computer_use_launch_linux.py`` pins that argv, and
         it carries the same ``BENIGN_SPAWNS`` entry.
+
+        ``private_desktop.py`` starts the private desktop's X server, buses and apps,
+        each under a process-group supervisor (``supervised_tree.spawn_supervised``).
+        Its argv is built from fixed, root-owned programs, and an app's from the same
+        vetted launch target; ``test_computer_use_private_desktop.py`` pins both, and
+        its ``_spawn_tree`` carries a ``BENIGN_SPAWNS`` entry.
         """
         # ``os.system`` / ``os.popen`` invoke a SHELL and are forbidden everywhere in
         # the package, exceptions included — there is no legitimate use for either.
-        spawn_exempt = {"overlay.py", "launch_windows.py", "launch_macos.py", "launch_linux.py"}
+        spawn_exempt = {
+            "overlay.py",
+            "launch_windows.py",
+            "launch_macos.py",
+            "launch_linux.py",
+            "private_desktop.py",
+        }
         offenders: list[str] = []
         for path in sorted(_PACKAGE_ROOT.glob("*.py")):
             source = path.read_text(encoding="utf-8")

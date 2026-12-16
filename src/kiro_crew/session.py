@@ -569,6 +569,7 @@ class SessionManager:
     _continuable_fallback = _views._continuable_fallback
     _compacting = _views._compacting
     _compact_cooldown_until = _views._compact_cooldown_until
+    _compact_timeout_backoff = _views._compact_timeout_backoff
     _compact_pending_verdict = _views._compact_pending_verdict
     _on_compacted = _views._on_compacted
     _pool_started = _views._pool_started

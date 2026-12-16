@@ -155,7 +155,9 @@ def _weixin(sent):
 def _whatsapp(sent):
     fake = _fake(sent)
     fake._say = fake.record
-    return fake, lambda p: WhatsAppDispatcher._maybe_notice(fake, "jid", "k", p, unprompted=False)
+    return fake, lambda p: WhatsAppDispatcher._maybe_notice(
+        fake, "jid", "k", p, unprompted=False, gen=0
+    )
 
 
 SURFACES = {

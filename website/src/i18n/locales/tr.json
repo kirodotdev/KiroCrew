@@ -5362,7 +5362,11 @@
       "usage_window_weekly": "Haftalık sınır",
       "usage_window_monthly": "Aylık sınır",
       "usage_window_pack": "Ek paket",
-      "usage_window_used": "{{percent}} kullanıldı"
+      "usage_window_used": "{{percent}} kullanıldı",
+      "user_id": "Kullanıcı kimliği",
+      "copy_user_id": "Kullanıcı kimliğini kopyala",
+      "user_id_copied": "Kopyalandı",
+      "user_id_copy_failed": "Kopyalanamadı"
     },
     "kiroCliSignInInTerminal": {
       "copy_sign_in": "Oturum açma komutunu kopyala",
@@ -10066,6 +10070,7 @@
       "bucketownerenforced": "BucketOwnerEnforced",
       "cloud_deployment_disabled": "Bulut dağıtımı devre dışı",
       "cloud_deployment_disabled_detail": "Bu kurulum, bir bulut hesabında altyapı sağlanmasına izin vermediği için yapıt dağıtımı kullanılamıyor. Bunun bir hata olduğunu düşünüyorsanız yöneticinize başvurun.",
+      "cloud_deployment_disabled_windows_detail": "Yapıtları dağıtmak için {{productName}} ağ geçidini WSL (Linux için Windows Alt Sistemi) altında çalıştırın. Dağıtım betikleri, yerel Windows'ta bulunmayan bir bash kabuğuna ihtiyaç duyar.",
       "col_account": "Hesap",
       "col_actions": "İşlemler",
       "col_cost": "Maliyet",
@@ -12559,6 +12564,7 @@
       "run_in_terminal_shell_alive_error": "Komut yeni terminale gönderilmedi, ancak terminalin kabuğu çalışıyor — komutu orada çalıştırabilmeniz için sekme açık bırakıldı.",
       "screenshot_failed_reason": "Ekran görüntüsü alınamadı: {{reason}}",
       "scroll_to_bottom": "En alta kaydır",
+      "next_prompt": "Sonraki istem",
       "send_failed": "Gönderilemedi",
       "send_failed_connection": "Gönderilemedi — bağlantınızı kontrol edip yeniden deneyin.",
       "send_failed_with_error": "Gönderilemedi: {{error}}",
@@ -18776,6 +18782,22 @@
         "live_view": "Ajan penceresinin canlı görünümü",
         "live_view_summary": "Ekip arkadaşlarınız bunu hiçbir zaman görmez."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Özel masaüstü",
+        "offer_title": "Özel bir masaüstü başlatın",
+        "offer_what": "Bu bilgisayarda, ajanın uygulama açtığı gizli bir ekrandır.",
+        "offer_risk": "Ona yalnızca bu bilgisayar hesabı erişebilir. Ajanın orada açtığı uygulamalar, siz Ayarlar › Bilgisayar Kullanımı bölümünden Özel masaüstü'nü kapatana kadar bu hesabın dosyalarını ve ağını kullanabilir.",
+        "start_action": "Özel masaüstünü başlat",
+        "missing_title": "Eksik programları yükleyin",
+        "unavailable_title": "Özel masaüstü burada çalışamaz",
+        "failed_title": "Özel masaüstü çalışmıyor",
+        "stuck_title": "{{productName}} uygulamasını yeniden başlatın",
+        "status_running": "Çalışıyor.",
+        "row_idle": "Ajanın bir sonraki Bilgisayar Kullanımı işleminde başlar.",
+        "row_computer_use_off": "Bilgisayar Kullanımı açıldığında başlar.",
+        "row_starting": "Başlatılıyor.",
+        "status_not_running": "Açık, ancak çalışmıyor."
+      },
       "computerUseSetup": {
         "action_failed": "{{productName}} uygulamasının çalıştığından emin olun, ardından yeniden deneyin.",
         "blocked_title": "Açık kaynaklı sürücüye izin verin",
@@ -19128,6 +19150,8 @@
         "minimize_to_tray": "Sistem tepsisine küçült",
         "minimize_to_tray_desc": "Pencere simge durumuna küçültüldüğünde görev çubuğu yerine sistem tepsisinde gizlenir. Yeniden açmak için tepsi simgesine tıklayın.",
         "minimize_to_tray_locked": "Bunu kullanmak için Tepsi simgesini göster ayarını açın; çünkü pencereyi yeniden tepsi simgesiyle açarsınız.",
+        "hide_pets_from_screen_capture": "Ekran yakalamada evcil hayvanları gizle",
+        "hide_pets_from_screen_capture_desc": "Crew Companion ve Mochi'yi ekran görüntülerinin, kayıtların ve ekran paylaşımının dışında tutar. Ekranınızda bir evcil hayvan görünmüyorsa bunu kapatın.",
         "mode": "Mod",
         "native_window_zoom_tip": "Yerel pencere yakınlaştırması; {{mod}}+ / {{mod}}− ile aynı ayar (%50–%300). Açılışlar arasında hatırlanır.",
         "new_theme": "+ Yeni Tema",
@@ -20265,6 +20289,7 @@
           "hint_agent_env": "Her ajanın başlarken sahip olduğu ortam değişkenlerini değiştirir.",
           "hint_auto_approve": "Hangi araçların size sormadan çalışacağını değiştirir.",
           "hint_computer_use_on": "Ajanların bu bilgisayarın ekranını, klavyesini ve faresini denetlemesine izin verir.",
+          "hint_private_desktop_on": "Ajanların, korumalı alanlarının dışında, özel bir masaüstünde uygulama çalıştırmasına izin verir.",
           "hint_deny_all_off": "Yerleşik tüm komut reddetme kurallarını kapatır.",
           "hint_deny_rules": "Hangi komut reddetme kurallarının geçerli olacağını değiştirir.",
           "hint_sandbox_changed": "Ajanların korumalı alanla ne kadar sıkı sınırlandığını değiştirir.",

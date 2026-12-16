@@ -1025,6 +1025,31 @@ class TestFetchWithCredential:
             )
         assert result.usage["email"] == "user@example.com"
 
+    def test_vault_reading_carries_the_user_id(self):
+        # The id the account panel offers to copy, as the Kiro IDE does.
+        uid = "d-9067925563.04b8f448-3001-708a-1831-96bcd0844c50"
+        body = {**_CREDIT_BODY, "userInfo": {"userId": uid, "email": "user@example.com"}}
+        with patch.object(api, "_post", lambda *a, **k: _resp(200, body)):
+            result = api.fetch_usage_limits_with_credential(
+                "FAKE-tok", "arn:aws:codewhisperer:us-east-1:1:profile/p"
+            )
+        assert result.usage["user_id"] == uid
+
+    @pytest.mark.parametrize(
+        "user_info",
+        [None, {"userId": ""}, {"userId": 42}, {"userId": "a b"}, {"userId": "x" * 129}, "nope"],
+    )
+    def test_unusable_user_id_is_left_out(self, user_info):
+        body = dict(_CREDIT_BODY)
+        if user_info is not None:
+            body["userInfo"] = user_info
+        with patch.object(api, "_post", lambda *a, **k: _resp(200, body)):
+            result = api.fetch_usage_limits_with_credential(
+                "FAKE-tok", "arn:aws:codewhisperer:us-east-1:1:profile/p"
+            )
+        assert result.usage["credits_plan"] == 1000.0
+        assert "user_id" not in result.usage
+
     @pytest.mark.parametrize(
         "user_info",
         [

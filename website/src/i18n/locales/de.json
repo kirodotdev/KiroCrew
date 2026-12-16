@@ -2290,7 +2290,11 @@
       "usage_window_weekly": "Wochenlimit",
       "usage_window_monthly": "Monatslimit",
       "usage_window_pack": "Zusatzpaket",
-      "usage_window_used": "{{percent}} verbraucht"
+      "usage_window_used": "{{percent}} verbraucht",
+      "user_id": "Benutzer-ID",
+      "copy_user_id": "Benutzer-ID kopieren",
+      "user_id_copied": "Kopiert",
+      "user_id_copy_failed": "Kopieren fehlgeschlagen"
     },
     "agentDropdownList": {
       "active_in_this_session": "In dieser Sitzung aktiv",
@@ -9425,6 +9429,7 @@
       "random_domain_note": "Inhalte werden unter einer zufälligen *.cloudfront.net-Domain bereitgestellt – veröffentliche nichts, was du nicht ins offene Internet stellen würdest.",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "This installation does not permit provisioning infrastructure in a cloud account, so artifact deployment is unavailable. Contact your administrator if you believe this is a mistake.",
+      "cloud_deployment_disabled_windows_detail": "Führe das {{productName}}-Gateway unter WSL (Windows Subsystem for Linux) aus, um Artefakte bereitzustellen. Die Bereitstellungsskripte brauchen eine Bash-Shell, die es unter nativem Windows nicht gibt.",
       "recall_title": "Website zurückziehen?",
       "recall_button": "Website zurückziehen",
       "destroy_title": "Website zerstören?",
@@ -11766,6 +11771,7 @@
       "return_to_main_window": "Zum Hauptfenster zurückkehren",
       "return_to_split_view": "Zur geteilten Ansicht zurückkehren",
       "scroll_to_bottom": "Nach unten scrollen",
+      "next_prompt": "Nächster Prompt",
       "send_failed": "Senden fehlgeschlagen",
       "mcp_sign_in_message": "Bei {{name}} anmelden",
       "send_failed_connection": "Senden fehlgeschlagen — prüfe deine Verbindung und versuche es erneut.",
@@ -17253,6 +17259,22 @@
         "live_view": "Live-Ansicht des Agentenfensters",
         "live_view_summary": "Teammitglieder sehen sie nie."
       },
+      "computerUsePrivateDesktop": {
+        "label": "Privater Desktop",
+        "offer_title": "Privaten Desktop starten",
+        "offer_what": "Ein verborgener Bildschirm auf diesem Computer, auf dem der Agent Apps öffnet.",
+        "offer_risk": "Nur dieses Computerkonto kann ihn erreichen. Apps, die der Agent dort öffnet, können die Dateien und das Netzwerk dieses Kontos nutzen, bis du Privater Desktop unter Einstellungen › Computer-Nutzung ausschaltest.",
+        "start_action": "Privaten Desktop starten",
+        "missing_title": "Installiere die fehlenden Programme",
+        "unavailable_title": "Der private Desktop kann hier nicht laufen",
+        "failed_title": "Der private Desktop läuft nicht",
+        "stuck_title": "{{productName}} neu starten",
+        "status_running": "Läuft.",
+        "row_idle": "Startet bei der nächsten Computer-Use-Aktion des Agenten.",
+        "row_computer_use_off": "Startet, sobald Computer Use aktiviert ist.",
+        "row_starting": "Wird gestartet.",
+        "status_not_running": "An, läuft aber nicht."
+      },
       "computerUseSetup": {
         "dialog_title": "Computer Use einrichten",
         "loading": "Einrichtungsstatus wird gelesen…",
@@ -17616,6 +17638,8 @@
         "minimize_to_tray": "In den Infobereich minimieren",
         "minimize_to_tray_desc": "Beim Minimieren verschwindet das Fenster aus der Taskleiste und bleibt nur im Infobereich. Klicke auf das Tray-Symbol, um es wieder zu öffnen.",
         "minimize_to_tray_locked": "Schalte zuerst „Tray-Symbol anzeigen“ ein, denn über das Symbol öffnest du das Fenster wieder.",
+        "hide_pets_from_screen_capture": "Haustiere bei Bildschirmaufnahmen ausblenden",
+        "hide_pets_from_screen_capture_desc": "Hält Crew Companion und Mochi aus Screenshots, Aufnahmen und Bildschirmfreigaben heraus. Schalte das aus, wenn ein Haustier auf deinem Bildschirm nicht erscheint.",
         "choose_zip_file": ".zip-Datei auswählen",
         "theme_experience": "Erlebnis",
         "theme_experience_sounds": "Sounds",
@@ -18144,6 +18168,7 @@
           "hint_deny_all_off": "Schaltet alle integrierten Regeln aus, die Befehle sperren.",
           "hint_deny_rules": "Ändert, welche Regeln zum Sperren von Befehlen gelten.",
           "hint_computer_use_on": "Lässt Agents Bildschirm, Tastatur und Maus dieses Computers steuern.",
+          "hint_private_desktop_on": "Lässt Agents Apps auf einem privaten Desktop außerhalb ihrer Sandbox ausführen.",
           "hint_section": "Dieser Teil der Datei enthält Sicherheitseinstellungen.",
           "no_key_changes": "Keine Einstellung wurde geändert. Nur die Formatierung der Datei ist anders.",
           "truncated": "Es wurden mehr Schlüssel geändert, als hier aufgeführt sind.",

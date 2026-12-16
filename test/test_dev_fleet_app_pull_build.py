@@ -355,8 +355,8 @@ async def test_a_stashed_tree_is_recovered_before_any_step_runs(monkeypatch):
         "run_steps("
     ), "the stashed tree must be reclaimed before any step runs"
     enter = src.split("def __enter__", 1)[1].split("def __exit__", 1)[0]
-    assert "os.rename(self.stash, self.backup)" in enter
-    assert "os.rename(self.backup, self.stash)" not in enter
+    assert "rename_with_retry(self.stash, self.backup)" in enter
+    assert "(self.backup, self.stash)" not in enter
 
 
 @pytest.mark.asyncio
