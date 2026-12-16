@@ -61,8 +61,13 @@ _ASSIGNMENTS = re.compile(
     # ordinary here, including before a quote; only caret escapes outside it.
     # ``set "X=a ""b"" c"`` opens a quote before the name, and cmd toggles
     # quoting at each ``"``, so the same segments read the rest.
-    r"|(?i:set)[ \t]+(?:\"[A-Za-z_][A-Za-z0-9_]*=[^\"\n]*(?:\"|(?=\n|$))"
-    r"|[A-Za-z_][A-Za-z0-9_]*=)(?:\"[^\"\n]*(?:\"|(?=\n|$))|\^(?:\r?\n|[^\n])?|[^\"^&|<>\n])*"
+    # The keyword is ``set`` or ``SET`` only: ``Set X=1 and rerun`` is prose.
+    # An unquoted value also ends at a ``;`` before a space or line end, where
+    # another shell's statement or a sentence goes on (``SET a=b; SELECT``);
+    # cmd's own ``PATH=C:\a;C:\b`` lists put no space there.
+    r"|(?:set|SET)[ \t]+(?:\"[A-Za-z_][A-Za-z0-9_]*=[^\"\n]*(?:\"|(?=\n|$))"
+    r"|[A-Za-z_][A-Za-z0-9_]*=)(?:\"[^\"\n]*(?:\"|(?=\n|$))|\^(?:\r?\n|[^\n])?"
+    r"|;(?=[^ \t\r\n])|[^\"^&|<>;\n])*"
     r"[ \t]*)",
     re.MULTILINE,
 )

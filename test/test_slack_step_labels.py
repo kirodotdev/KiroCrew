@@ -196,6 +196,21 @@ class TestSlackStepLabel:
         assert slack_step_label("set -euo pipefail; make", "") == "set -euo pipefail; make"
         assert slack_step_label("echo $env:PATH", "") == "echo $env:PATH"
 
+    def test_a_cmd_set_value_does_not_run_past_its_statement(self):
+        # Title-case ``Set`` starts a sentence, not a cmd assignment.
+        text = "Set DEBUG=1 and rerun the failing test"
+        assert slack_step_label(text, "") == text
+        # A ``;`` before a space ends the value; a cmd PATH list has none.
+        for raw, want in (
+            ("cd x; set PS4=+; make", "cd x; make"),
+            (
+                'psql -c "BEGIN; SET search_path=app; SELECT * FROM users"',
+                'psql -c "BEGIN; SELECT * FROM users"',
+            ),
+            (r"set PATH=C:\a;C:\b && x", "x"),
+        ):
+            assert slack_step_label(raw, "") == want, raw
+
     def test_a_doubled_leading_slash_is_still_shortened(self):
         # POSIX keeps a leading ``//`` as a root of its own; it is still a
         # filesystem location and is shortened like ``/``.
