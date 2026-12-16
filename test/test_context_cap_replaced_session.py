@@ -87,6 +87,12 @@ class _Sessions:
     def mapped_sid(self, key: str) -> str:
         return self.sid
 
+    def resumable_sid(self, key: str) -> str | None:
+        return self.sid or None
+
+    def conversation_provider(self, key: str) -> str:
+        return "kas"
+
     def first_turn_history_owed_pending(self, key: str) -> bool:
         return False
 

@@ -8,7 +8,9 @@ before the turn claims its session: the KAS conversation ends through
 with a trim note, the session-ledger snapshot and a longer text tail of the transcript.
 No model call is spent, and the transcript gains no row: the person cannot act on a
 trim, so it is not shown, and the damping guard reads ``_CONTEXT_CAP_TRIMS``, not the
-transcript.
+transcript. A chat with no live session (it expired, or a restart lost it) is checked
+from the reading its last turn stored and the time it was taken, since the turn would
+otherwise reload the whole mapped session. Each check logs one line with its decision.
 """
 
 from __future__ import annotations
@@ -97,6 +99,31 @@ _CONTEXT_CAP_TRIMS: dict[str, _CapTrim] = {}
 _CONTEXT_CAP_CHARS_PER_TOKEN: dict[str, float] = {}
 
 
+@dataclass
+class _CapCheck:
+    """What one cap check read, for the one line its decision logs."""
+
+    agent: str = ""
+    #: ``"live"``: the live session's meter and clock. ``"stored"``: with no session
+    #: live, the chat's stored reading and when it was taken. Empty when the check
+    #: stopped before it read either.
+    source: str = ""
+    tokens: int | None = None
+    idle_secs: float | None = None
+    rule: str | None = None
+
+    def detail(self) -> str:
+        """`` (agent A, <source> reading 412K, idle 3600 s, rule B)``, or ``""`` when nothing was read."""
+        parts = [f"agent {self.agent}"] if self.agent else []
+        if self.source:
+            reading = "unknown" if self.tokens is None else f"{self.tokens // 1000}K"
+            idle = "unknown" if self.idle_secs is None else f"{self.idle_secs:.0f} s"
+            parts += [f"{self.source} reading {reading}", f"idle {idle}"]
+        if self.rule:
+            parts.append(f"rule {self.rule}")
+        return f" ({', '.join(parts)})" if parts else ""
+
+
 async def _cap_conductor_context(
     state: DashboardState,
     slot: _ChatSlot,
@@ -104,23 +131,31 @@ async def _cap_conductor_context(
     cfg: KiroCrewConfig | None,
     *,
     is_slash: bool,
+    kiro_agent: str | None = None,
 ) -> str:
     """Trim *slot*'s conductor KAS chat when it is over a mark, before the turn claims it.
 
     Runs at a dashboard turn's start, beside the pending-reset consume. Returns
     ``"trimmed"`` or the hold that stopped the trim (RFC section 3.4); every hold
-    leaves the session as it is, and the next turn start checks again. Never raises:
+    leaves the session as it is, and the next turn start checks again. *kiro_agent* is
+    the agent the turn resolved for the slot, the one its claim starts: with no live
+    session it is what names a Bot's chat. Every decision logs one line. Never raises:
     a failure costs the trim, never the turn.
     """
+    check = _CapCheck()
     try:
-        return await _context_cap_trim(state, slot, session_key, cfg, is_slash=is_slash)
+        result = await _context_cap_trim(
+            state, slot, session_key, cfg, is_slash=is_slash, kiro_agent=kiro_agent, check=check
+        )
     except Exception:
         logger.warning(
-            "Context cap: check failed for slot %s; the turn keeps its session",
+            "Context cap: slot %s: error (the check failed; the turn keeps its session)",
             slot.key,
             exc_info=True,
         )
         return "error"
+    logger.info("Context cap: slot %s: %s%s", slot.key, result, check.detail())
+    return result
 
 
 async def _context_cap_trim(
@@ -130,7 +165,10 @@ async def _context_cap_trim(
     cfg: KiroCrewConfig | None,
     *,
     is_slash: bool,
+    kiro_agent: str | None,
+    check: _CapCheck,
 ) -> str:
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_HARNESS_MANAGED_COMPACTION
     from kiro_crew.autonudge_selfarm import WAKE_RESET_AGENTS
     from kiro_crew.dashboard.handlers.usage import read_effective_agent
     from kiro_crew.dashboard.session_directive_apply import _slot_has_pending_interaction
@@ -142,12 +180,15 @@ async def _context_cap_trim(
         return "cap_off"
     provider = state.sessions.get_provider(session_key)
     agent = str(slot.agent or "")
-    if provider is not None and read_effective_agent(provider) == MATE_CONDUCTOR_AGENT:
-        # A Bot's own chat: its slot names the Bot, its live session the agent it runs
-        # on. The trim is the gateway's, not the model's reset_conversation, which a
-        # Bot's wake cannot call (the decision entries on a Bot's heartbeat reset and
-        # on a Bot's chat getting the conductor context cap, in docs/decisions/).
+    # A Bot's own chat: its slot names the Bot, and the agent it runs on is its live
+    # session's or, with none live, the one this turn resolved and starts. The trim is
+    # the gateway's, not the model's reset_conversation, which a Bot's wake cannot call
+    # (the decision entries on a Bot's heartbeat reset and on a Bot's chat getting the
+    # conductor context cap, in docs/decisions/).
+    runs = read_effective_agent(provider) if provider is not None else str(kiro_agent or "")
+    if runs == MATE_CONDUCTOR_AGENT:
         agent = MATE_CONDUCTOR_AGENT
+    check.agent = agent
     if agent in WAKE_RESET_AGENTS or agent == MATE_CONDUCTOR_AGENT:
         on, line = bool(cfg.session.context_cap), CONTEXT_CAP_IDLE_TOKENS
     elif agent in ("kirocrew-worker", MATE_WORKER_AGENT):
@@ -160,49 +201,45 @@ async def _context_cap_trim(
     if is_slash:
         return "slash_command"
     if provider is None:
-        return "no_session"
-    backend = getattr(provider, "harness_managed_compaction_backend", None)
-    if not (isinstance(backend, str) and backend):
-        return "out_of_scope"
-    tokens = _context_cap_reading(provider)
+        mapped = state.sessions.conversation_provider(session_key)
+        if mapped and mapped not in ACP_BACKENDS_HARNESS_MANAGED_COMPACTION:
+            return "out_of_scope"
+        # It expired or a restart lost it. The claim reloads the KAS session the map
+        # resumes, whole history and all, unless this trims it; with none it starts
+        # fresh. ``resumable_sid`` is the claim's own answer and, for KAS, in memory.
+        if not mapped or not state.sessions.resumable_sid(session_key):
+            return "no_session"
+        check.source = "stored"
+        tokens, idle_secs = await _context_cap_stored_reading(state, slot)
+    else:
+        backend = getattr(provider, "harness_managed_compaction_backend", None)
+        if not (isinstance(backend, str) and backend):
+            return "out_of_scope"
+        check.source = "live"
+        tokens = _context_cap_reading(provider)
+        idle_secs = _context_cap_idle_secs(state, session_key)
+    check.tokens, check.idle_secs = tokens, idle_secs
     if tokens is None:
         return "unknown_reading"
     floor = _context_cap_damping_floor(state, session_key, tokens)
-    rule = _context_cap_rule(tokens, _context_cap_idle_secs(state, session_key), line)
+    rule = check.rule = _context_cap_rule(tokens, idle_secs, line)
     if rule is None:
         return "below_marks"
     if floor is not None and tokens < floor:
-        hold = "damped"
-    elif slot._pending_discard_conversation_key:
+        return "damped"
+    if slot._pending_discard_conversation_key:
         # The queued reset lands at this turn's end and drops more than a trim.
-        hold = "reset_queued"
-    elif _slot_has_pending_interaction(state, slot):
+        return "reset_queued"
+    if _slot_has_pending_interaction(state, slot):
         # The answer would reach a session without the question in its context.
-        hold = "interaction_pending"
-    elif await subagents_attached_async(state, slot, session_key, "context_cap"):
+        return "interaction_pending"
+    if await subagents_attached_async(state, slot, session_key, "context_cap"):
         # The teardown releases the runtime the children run on.
-        hold = "subagents_attached"
-    elif not await _context_cap_discard(state, slot, session_key):
+        return "subagents_attached"
+    if not await _context_cap_discard(state, slot, session_key):
         # Another turn holds the session; the refusal changed nothing.
-        hold = "busy"
-    else:
-        hold = ""
-    if hold:
-        logger.info(
-            "Context cap: slot %s at %dK of context (rule %s) left on its session: %s",
-            slot.key,
-            tokens // 1000,
-            rule,
-            hold,
-        )
-        return hold
+        return "busy"
     _remember_context_cap_trim(session_key)
-    logger.info(
-        "Context cap: slot %s at %dK of context (rule %s) trimmed; this turn starts a new session",
-        slot.key,
-        tokens // 1000,
-        rule,
-    )
     return "trimmed"
 
 
@@ -251,6 +288,33 @@ def _context_cap_idle_secs(state: DashboardState, session_key: str) -> float | N
     if isinstance(last_used, bool) or not isinstance(last_used, (int, float)):
         return None
     return time.monotonic() - last_used
+
+
+async def _context_cap_stored_reading(
+    state: DashboardState, slot: _ChatSlot
+) -> tuple[int | None, float | None]:
+    """With no live session: the chat's stored reading in tokens and the seconds since it.
+
+    ``broadcast_context_usage`` keeps each chat's last reading and the wall-clock time
+    it was taken (``at``) in ``context_snapshots.json``, which outlives the session and
+    the gateway. The reading is the percentage times the window, as the live one is.
+    ``at`` comes after the start of the request it measured, so like ``last_used`` it
+    can only read the cache warmer. Either half is ``None`` when the store lacks it.
+    """
+
+    def _number(value: Any) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value) if math.isfinite(value) else None
+
+    # The file is read once per process, off the loop; every later read is in memory.
+    await asyncio.to_thread(state.ensure_context_snapshots_loaded)
+    snapshot = state.context_snapshot_for(slot.key) or {}
+    pct = _number(snapshot.get("pct"))
+    window = _number(snapshot.get("window_tokens"))
+    at = _number(snapshot.get("at"))
+    tokens = int(pct * window / 100) if pct and pct > 0 and window and window > 0 else None
+    return tokens, (None if at is None else time.time() - at)
 
 
 def _context_cap_damping_floor(state: DashboardState, session_key: str, tokens: int) -> int | None:
