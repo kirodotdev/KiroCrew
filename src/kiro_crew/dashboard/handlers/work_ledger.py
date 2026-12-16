@@ -100,6 +100,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _reaches_a_channel,
         _readmit_caller,
         _refuse_non_internal,
+        _refuse_unattested,
         _worker_binding,
         caller_admission_with_route,
         contained_channel_caller,

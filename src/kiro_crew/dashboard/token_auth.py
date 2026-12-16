@@ -759,7 +759,9 @@ def token_auth_middleware(
                         # Records a TCP caller whose declared key nothing attests.
                         # In the default "log" mode the request goes on exactly as
                         # before; in "enforce" (opt-in) the unattested key is refused.
+                        # Kept on the request: the ledger routes refuse it in either mode.
                         _unattested = await _note_unattested_tcp_session_key(request)
+                        request["unattested_session_key"] = _unattested is True
                         if _unattested and unattested_session_key_mode() == "enforce":
                             _sel = _sel_fn()
                             _sel.log_api_access(

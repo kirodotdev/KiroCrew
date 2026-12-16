@@ -1432,6 +1432,9 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
                 # billed. Absent on the ARN path (it does not ask) and on a
                 # Builder ID whose service refused the e-mail.
                 api_email = api_usage.pop("email", None)
+                # The billed account's user id, held back the same way: shown
+                # only beside a name proven to be that account's.
+                api_uid = api_usage.pop("user_id", None)
                 # Attach the signed-in identity ONLY when it provably belongs to
                 # the account these credits were billed to -- the ADJACENT
                 # identity, so the fields published are the account's current
@@ -1450,8 +1453,13 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
                             if not k.startswith("_")
                         }
                     )
+                    proven = True
                 else:
-                    api_usage.update(_arnless_email_fields(api_arn, api_email, fresh_identity))
+                    tied = _arnless_email_fields(api_arn, api_email, fresh_identity)
+                    api_usage.update(tied)
+                    proven = bool(tied)
+                if proven and api_uid:
+                    api_usage["user_id"] = api_uid
                 _publish_usage(api_usage, user_id=api_user_id)
                 logger.info(
                     "Kiro usage refreshed (api): %s / %s credits",

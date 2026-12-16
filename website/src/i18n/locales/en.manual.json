@@ -1102,7 +1102,11 @@
       "usage_window_weekly": "Weekly limit",
       "usage_window_monthly": "Monthly limit",
       "usage_window_pack": "Add-on pack",
-      "usage_window_used": "{{percent}} used"
+      "usage_window_used": "{{percent}} used",
+      "user_id": "User ID",
+      "copy_user_id": "Copy user ID",
+      "user_id_copied": "Copied",
+      "user_id_copy_failed": "Copy failed"
     },
     "agentImportFlow": {
       "choose_sources": "Choose sources",
