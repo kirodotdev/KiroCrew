@@ -85,15 +85,6 @@ class FlagGrant:
             approved = False
         return {self.row_key: {"approved": approved, "staged": not approved}}
 
-    @staticmethod
-    def waiting_detail(app: str) -> str:
-        """Where the owner approves a :data:`NOT_APPROVED` flag, for the refusal's detail.
-
-        A refusal reaches an agent's tool result or the app's own page, neither of
-        which shows the approval, so it names the page that does.
-        """
-        return f"approve it on /apps/detail/{app}"
-
     def refusal(self, app: str) -> str:
         """Why *app* may not use the flag now, or ``""``. Blocking; fails closed.
 

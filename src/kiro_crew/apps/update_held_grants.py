@@ -9,8 +9,9 @@ entry is approved when the update installs it, with no "Approve new permissions"
 An entry that reaches past that stays held until the owner approves it on the app's
 page: code that runs outside the agent sandbox, the owner's credentials or sign-ins,
 security settings, approvals, the owner's other bots and their memory, every
-Crew API entitlement, and ``harnessRequirements``, which can move a run onto
-another harness and its sign-in. :func:`held_on_update` is that one reading.
+``crewApi`` entry (it reaches the Crew API, which has its own consent), and
+``harnessRequirements``, which can move a run onto another harness and its sign-in.
+:func:`held_on_update` is that one reading.
 
 It is fail-closed: a family not named in :data:`ROUTINE_FAMILIES` is held, so a new
 grant family waits for the owner until someone decides otherwise here.
@@ -63,23 +64,8 @@ ROUTINE_FAMILIES: Final[frozenset[str]] = frozenset(
     }
 )
 
-#: The families whose entries are judged one by one (:func:`held_on_update`).
+#: The family whose entries are judged one by one (:func:`held_on_update`).
 API_FAMILY: Final = "api"
-CREW_API_FAMILY: Final = "crewApi"
-
-#: ``permissions.crewApi`` scopes an update approves at once. ``github:run`` holds the
-#: ``github.run`` entitlement and every ``turns.unattended:<tool>`` entry the
-#: ``turns.unattended`` one, so both stay held, as do ``bots:chat`` and ``bots:read``,
-#: which reach the owner's other bots (``apps.crew_api_grant.INSTALLED_SCOPES``).
-ROUTINE_CREW_API_SCOPES: Final[frozenset[str]] = frozenset(
-    {
-        "responses:write",
-        "conversations:read",
-        "instance:read",
-        "artifacts:read",
-        "artifacts:write",
-    }
-)
 
 #: ``permissions.api`` areas whose entries stay held. An entry is held when it covers
 #: any path of one of these, or one of these covers it, so ``/``, ``/api`` and a
@@ -224,16 +210,12 @@ def held_on_update(family: str, entry: str) -> bool:
     """Whether an update that adds *entry* to *family* holds it for the owner."""
     if family == API_FAMILY:
         return _api_entry_held(entry)
-    if family == CREW_API_FAMILY:
-        return entry not in ROUTINE_CREW_API_SCOPES
     return family not in ROUTINE_FAMILIES
 
 
 __all__ = [
     "API_FAMILY",
-    "CREW_API_FAMILY",
     "HELD_API_PREFIXES",
-    "ROUTINE_CREW_API_SCOPES",
     "ROUTINE_FAMILIES",
     "held_on_update",
 ]

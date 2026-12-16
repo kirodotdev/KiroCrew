@@ -3715,10 +3715,8 @@ the one-time import first, so the import's lock is the only lock needed.
   fails closed: a family not in `ROUTINE_FAMILIES` is held. Held: `pods`, `awsCli`,
   `githubCli`, `pullRequests`, `kiroOperations`, `slack`, `hostData`, `browserSites`,
   `desktopCapabilities`, `workerAutoApprove`, `unattended`, `bots` and
-  `harnessRequirements` (a run may move onto another harness and its sign-in); a `crewApi`
-  entry other than `responses:write`, `conversations:read`, `instance:read`,
-  `artifacts:read` and `artifacts:write` (so `github:run`, every
-  `turns.unattended:<tool>` entitlement entry and the bot scopes); and an `api`
+  `harnessRequirements` (a run may move onto another harness and its sign-in); every
+  `crewApi` entry (it reaches the Crew API, which has its own consent); and an `api`
   entry that covers, or lies inside, one of `HELD_API_PREFIXES` (credentials and
   sign-ins, messaging channels, security settings and gateway config, approvals,
   code outside the sandbox, the owner's bots and memory, the areas of the Crew API

@@ -48,8 +48,8 @@ What stays held reaches past what the app can already do:
 | The owner's credentials and sign-ins | `awsCli`, `githubCli`, `pullRequests`, `kiroOperations`, `slack`, `hostData`, `browserSites` (the owner's browser logins), `desktopCapabilities` (the screen), `harnessRequirements` (a run may move onto another harness and its sign-in), and `api` under the sign-in, secret, connection and messaging-channel areas |
 | Security settings and gateway config | `api` under `/api/security`, `/api/governance`, `/api/hooks`, `/api/config`, `/api/mcp`, `/api/agents`, `/api/apps` and similar |
 | Approvals | `workerAutoApprove`, `unattended`, and `api` under `/api/approvals`, `/api/session-control`, `/api/agent-ask` |
-| The owner's other bots and their memory | `bots`, the `crewApi` scopes `bots:chat` and `bots:read`, and `api` under `/api/memory`, `/api/members`, `/api/lessons`, `/api/knowledge` |
-| Every Crew API entitlement | the `crewApi` entries `github:run` (`github.run`) and `turns.unattended:<tool>` (`turns.unattended`); `api` under `/v1` and under the `/api` areas of the other entitlements (`/api/notifications`, `/api/crons`, `/api/workflows`, `/api/memory`, `/api/knowledge`, `/api/members`) |
+| The owner's other bots and their memory | `bots`, and `api` under `/api/memory`, `/api/members`, `/api/lessons`, `/api/knowledge` |
+| The Crew API and every entitlement | every `crewApi` entry (it reaches the Crew API, which has its own consent), among them the bot scopes `bots:chat` and `bots:read` and the entitlement entries `github:run` (`github.run`) and `turns.unattended:<tool>` (`turns.unattended`); `api` under `/v1` and under the `/api` areas of the other entitlements (`/api/notifications`, `/api/crons`, `/api/workflows`, `/api/memory`, `/api/knowledge`, `/api/members`) |
 
 The full `api` list is `HELD_API_PREFIXES`. An `api` entry is held when it covers, or lies
 inside, one of them, so `/`, `/api` and a wildcard over them are held too. That includes
@@ -60,8 +60,8 @@ Approved by the update: `events`, the chat contribution points (`linkPreview*`,
 `linkOpen*`, `messageActions`, `composerActions`, `selectionActions`), `frameSources`,
 `browser` (the app's own slots), `browserRecipes` and `browserRecipeWatch` (only on sites
 the owner approved), `members` (the app's own bots), `reachableByUserSessions`,
-`workflows`, `agentTools`, the other `crewApi` scopes, and every
-other `api` path.
+`workflows`, `agentTools`, and every other `api` path. No `crewApi` entry is
+approved by the update: each reaches the Crew API, which has its own consent.
 
 The reading fails closed: a family that is not in `ROUTINE_FAMILIES` is held, so a grant
 family added later waits for the owner until someone decides otherwise there.

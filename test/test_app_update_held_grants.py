@@ -200,8 +200,8 @@ def test_every_routine_family_is_a_staged_one():
         ("turns.unattended:fs_read", True),  # entitlement turns.unattended
         ("bots:chat", True),
         ("bots:read", True),
-        ("responses:write", False),
-        ("artifacts:read", False),
+        ("responses:write", True),
+        ("artifacts:read", True),
     ],
 )
 def test_crew_api_entitlements_and_bot_scopes_are_held(entry, held):

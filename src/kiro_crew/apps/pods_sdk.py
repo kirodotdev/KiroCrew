@@ -215,7 +215,7 @@ def _refuse(row: _Row, code: str, detail: str = "") -> AppPodRefused:
 
 def _grant_refused(app_name: str, row: _Row, code: str) -> AppPodRefused:
     """The refusal for a :func:`grant_refusal` *code*; a waiting approval names its page."""
-    detail = flag_grant.FlagGrant.waiting_detail(app_name) if code == NOT_APPROVED else ""
+    detail = f"approve it on /apps/detail/{app_name}" if code == NOT_APPROVED else ""
     return _refuse(row, code, detail)
 
 
