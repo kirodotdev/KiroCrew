@@ -4,7 +4,16 @@ from __future__ import annotations
 
 import shlex
 
+import pytest
+
 from kiro_crew.cloud import login, ssm
+
+
+@pytest.fixture(autouse=True)
+def _no_real_v6_hold(monkeypatch):
+    # These tests name a fixed callback port; a real [::1] bind there could
+    # collide with the host. test_cloud_login_v6_hold.py covers the real hold.
+    monkeypatch.setattr(ssm, "hold_loopback_port", lambda *_a, **_k: None)
 
 
 class _DummyProcess:
