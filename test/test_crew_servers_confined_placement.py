@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from config_live_helpers import cfg_file_fixture  # noqa: F401 -- fixture used by name
 
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.config import integration_sections as sections
@@ -130,6 +131,21 @@ def test_the_sharing_default_is_unchanged_for_the_stub_base(roster, override, en
     base = sections._resolve_stub_base(data)
     assert (MANAGED_STUB_LEADER in base) is bool(stubbed or MANAGED_STUB_LEADER in roster)
     assert (set(MANAGED_STUB_FOLLOWERS) <= set(base)) is bool(stubbed)
+
+
+def test_the_broker_adopts_a_stub_change_with_the_sharing_default(cfg_file):
+    """Main's #54191 adoption with the fabric on: the configured names plus Crew's own."""
+    import asyncio
+    import json
+
+    from test_mcp_broker_torn_config import _orch, _share
+
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg_file.write_text(json.dumps({"mcp_gateway": {"stub_servers": ["alpha-mcp"]}}))
+    orch = _orch(KiroCrewConfig.load())
+    cfg_file.write_text(json.dumps({"mcp_gateway": {"stub_servers": ["alpha-mcp", "beta-mcp"]}}))
+    assert asyncio.run(_share(orch))["stub_servers"] == sorted({"alpha-mcp", "beta-mcp"} | CREW)
 
 
 @pytest.mark.parametrize(("label", "section", "confined", "spec_side"), CASES, ids=IDS)
