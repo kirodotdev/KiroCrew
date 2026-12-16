@@ -832,7 +832,10 @@ mark are [security](security.md), "Grants kept across an exit the user did not
 choose"). The periodic flush, the shutdown save every restart runs
 (`save_all_slots_to_history`) and a write the gateway loop schedules right after any
 slot's mode changes write the open persistent chats holding a mode to the signed
-chats record (`kept_grants.CHATS_RECORD`), each with its session key and whether it is kept: an owner's
+chats record (`kept_grants.CHATS_RECORD`). A mode pick (one chat's, Approve for me's,
+All chats') also writes it before it is answered (`record_acknowledged`, which
+samples again when another change fenced its write out), so a crash right after
+the answer keeps the mode it acknowledged. Each entry holds its session key and whether it is kept: an owner's
 own mode is, a worker's inherited posture (`_posture_inherited`), a Profile-seeded
 crewmate chat (`_member_approval_seeded`) and a card-scoped crew-member trust
 (`_trust_card_scoped`) are not. Nothing is written before this process's boot has

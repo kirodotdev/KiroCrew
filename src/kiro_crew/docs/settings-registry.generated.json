@@ -808,15 +808,6 @@
       "guidable": true
     },
     {
-      "id": "chat.approval-mode-for-new-chats",
-      "label": "Approval Mode for New Chats",
-      "tab": "chat",
-      "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
-      "hint": "Trust also answers your block rules; locked safety rules still refuse, and risky actions like wiping a disk still ask. Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
-      "configKey": "dashboard.default_approval_mode",
-      "guidable": false
-    },
-    {
       "id": "chat.auto-compact-threshold",
       "label": "Auto-Compact Threshold",
       "tab": "chat",

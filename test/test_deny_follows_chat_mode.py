@@ -263,6 +263,12 @@ class TestASpawnedChildFollowsItsRootChatsYolo:
         self._state(monkeypatch, _make_slot(), yolo=True)
         assert self._waivers() == {_CHMOD_777}
 
+    def test_a_live_yolo_leaves_a_rule_at_the_yolo_stop_to_its_card(self, monkeypatch):
+        """A rule whose scope stop is YOLO applies under YOLO too (``deny_scope``)."""
+        self._state(monkeypatch, _make_slot(), yolo=True)
+        monkeypatch.setattr("kiro_crew.security.deny_scope.rule_stop", lambda _key: "yolo")
+        assert self._waivers() == frozenset()
+
     @pytest.mark.parametrize(
         "case",
         [

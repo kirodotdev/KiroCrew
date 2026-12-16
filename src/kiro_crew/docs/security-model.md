@@ -101,13 +101,14 @@ a command pattern, trust read-only commands, or trust everything for the
 session. An MCP tool's card can also always allow that one tool: that grant is
 saved to your config, applies in every chat, and stays until you turn it off
 in **MCP Servers** ([Tool approvals](tool-approvals.md)). A separate ad-hoc
-"auto-approve" (YOLO) escalation turns prompting off in every chat for the
-`agent.yolo_duration` window (6 hours
-by default, or until you stop Kiro Crew). The YOLO card in
-**Settings → Security** turns it on, and its Turn off ends it in every chat while
-each chat keeps its own Normal, Reads or Trust. In a dashboard chat you drive, YOLO
+"auto-approve" (YOLO) escalation turns prompting off for the
+`agent.yolo_duration` window (6 hours by default, or until you stop Kiro Crew).
+The YOLO card at the bottom of **Settings → Security** turns it on, for the whole
+gateway or per chat (each local chat's approval picker then offers a red YOLO
+item, with a timer of its own), and its Turn off ends it while each chat keeps its
+own Normal, Reads, Approve for me or Trust. In a dashboard chat you drive, YOLO
 also passes your unlocked deny rules (the denied-command rules that offer an
-override card, described below); the always-on floors, the credential and
+override card, described below) unless a rule is set to the YOLO stop; the always-on floors, the credential and
 self-protection rules, and the rules a governance policy pins still refuse. A YOLO grant is kept across a restart, an
 update, a crash or a reboot, and so are a chat's trust-everything and
 trust-read-only modes; of the ways Kiro Crew exits, only a stop you choose (`kirocrew stop`, Quit in the
@@ -120,8 +121,8 @@ and it is derived from the **actual command**, not the title the model gave it.
 Approval — or its absence — never routes a deny through on its own. The deny and
 governance checks run first, so neither a trust decision, a YOLO grant nor the
 `auto` default can pass a blocked action. The way past a denied-command rule is
-its override card, described next: your own click answers it, and so do YOLO and
-"Trust all tools" for most rules.
+its override card, described next: your own click answers it, and so does a
+mode above the rule's scope stop (by default only YOLO).
 
 ### Denied-command rules
 
@@ -131,7 +132,7 @@ publishing to a protected branch, and the agent minting its own dashboard token.
 **Every built-in rule ships off.** A rule you turn on in **Settings → Security**
 refuses its shape at the gate whatever the approval mode; until then, a
 prompt-injected agent can run that shape. You can see the full list, turn
-individual rules on and off, turn them all off at once, and add your own
+individual rules on and off, move them all with **Set all rules**, and add your own
 patterns, which apply as soon as you add them, in **Settings → Security**. Three
 things are enforced with nothing turned on: the always-on floors that have no
 toggle (the agent restarting, stopping, updating or uninstalling Kiro Crew, and
@@ -150,21 +151,28 @@ the chat or a gateway restart and never changes your saved rule settings. Your
 own click on the dashboard answers the card. The card also comes up for a call
 one of the chat's sub-agents makes and on the chat's background turns (loop and
 auto-nudge wakes, a sub-agent's completion turn, a work-ledger wake), in the chat
-that started the work. When YOLO reaches the chat, no card is shown: each
-refused call is allowed once, every time, with the same second check and audit
-entry, which names the grant, and a line in the chat says which rule stepped
-aside. Under YOLO that covers the chat's sub-agents and background turns too.
-**Trust all tools** does the same only for the agent's own call on a turn you
-sent; a sub-agent's call or a background turn under Trust still gets the card.
+that started the work.
+
+**Each rule has a scope stop**, set with its slider in **Settings → Security →
+Denied commands** (open the row; the closed row shows the stop as a chip): Off,
+Normal, Approve for me, Trust or YOLO. The rule applies, and its card shows, in
+every mode from Normal up to its stop; Reads counts as Normal. In a mode above
+the stop, no card is shown: each refused call is allowed once, every time, with
+the same second check and audit entry, which names the mode, and a line in the
+chat says which rule stepped aside. A rule you turn on stops at Trust, so by
+default only YOLO skips it; move it to Approve for me to have Trust answer it
+too. **Set all rules** moves every rule that is on and has a stop (a rule you left
+off stays off, unless you pick Off), after telling
+you how many change. Under YOLO a skipped rule covers the chat's sub-agents and
+background turns too. Trust and Approve for me answer only the agent's own call
+on a turn you sent; a sub-agent's call or a background turn under them still
+gets the card. Rules with no card (the always-on floors, the credential and
+self-protection rules, pinned rules) have no stop and keep their switch.
 Nothing is kept for the session, so turning the grant off stops it at
 once. Turning YOLO on while such a card waits on a turn you sent answers it
-with **Allow once**; a card a background turn drew keeps waiting for your click. Only a Trust you turned on yourself counts here: one an app, a cron or a
-teammate turned on, or one restored after a restart, still auto-approves
-ordinary calls but leaves these cards for you until you pick Trust again. A per-command trust rule and the `auto` default never do this. Under
-**Trust all tools** a few rules the maintainer chose still wait for your click: a recursive delete under the root or your home folder (`rm -rf /opt/build`, `rm -rf ~/proj`),
-`mkfs`, `dd` onto a device, any push the protected-branch rules refuse, and a
-reverse shell. A live YOLO answers those too, the same way as every other rule
-with a card. A refusal that never offers a card stays refused under YOLO as well. A chat started by an app, a cron job or a messaging channel gets
+with **Allow once**; a card a background turn drew keeps waiting for your click. Only a Trust you turned on yourself counts here, including your own Trust kept
+across a restart: one an app, a cron or a teammate turned on still auto-approves
+ordinary calls but leaves these cards for you until you pick Trust again. A per-command trust rule and the `auto` default never do this. A refusal that never offers a card stays refused under YOLO as well. A chat started by an app, a cron job or a messaging channel gets
 no card, and neither does a call whose exact command text the harness does not
 hand to Kiro Crew. A cron run's refusal still tells you: you get a notice naming the job,
 the rule and the command, and for a rule with a card you can allow it for that

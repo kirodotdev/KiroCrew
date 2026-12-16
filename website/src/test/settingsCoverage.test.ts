@@ -372,12 +372,16 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     reason: "the YOLO confirmation's Don't show again checkbox -- a one-off acknowledgement of the confirmation, not a persistent setting; the card's duration radiogroup carries the data-setting-label anchor",
   },
   'SecurityPanelDeniedCommands.tsx': {
-    counts: { Toggle: 4, Checkbox: 1, Input: 5 },
+    counts: { Toggle: 3, Checkbox: 1, Input: 5 },
     reason:
-      'disable-all + per-rule + custom-rule Toggles are data-driven table rows ' +
+      'per-rule + custom-rule Toggles are data-driven table rows ' +
       '(manual: security.denied-commands); the Checkbox is a confirm-modal ack; ' +
       'Inputs are the rule search filter, the add-custom-deny form, and the ' +
       'edit-custom-deny dialog\'s pattern + note fields (manual: security.your-custom-denies)',
+  },
+  'SecurityPanelDenyScope.tsx': {
+    counts: { Checkbox: 1 },
+    reason: "a confirm-modal ack (setting a deny rule's stop to Off); the stop itself is a per-rule table row (manual: security.denied-commands)",
   },
   'SecurityPanelSoftConfirm.tsx': {
     counts: { Toggle: 1, Input: 1 },
