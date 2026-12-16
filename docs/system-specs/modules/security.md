@@ -6960,7 +6960,10 @@ are matched on a reading of the command where a backslash before a path-name cha
 is a `/` (`argv_rules_windows.with_path_backslashes_as_slashes`), since the POSIX reader
 would drop it. They hold on every platform, since the text check does not know which
 shell runs the line. The line after `cmd /c` or `/k` is read as a command for every row
-here; its words are re-quoted, so a quoted path or quoted text stays one argument.
+here; its words are re-quoted, so a quoted path or quoted text stays one argument, and
+because re-quoting can lengthen the line these lines are bounded by nesting depth
+(`_CMD_NESTING_LIMIT`), not by length. The `&` of a redirection (`2>&1`) does not
+separate diskpart's fed commands.
 Not read: a PowerShell `-Command` body (#42583) and a program path written with
 unquoted backslashes. An override card names the disk, format, wipe and shadow-copy rows
 `wipe`, the `icacls` and `takeown` rows `permissions`, and the `bcdedit` row with the

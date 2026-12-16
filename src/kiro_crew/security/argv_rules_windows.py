@@ -121,7 +121,7 @@ def diskpart_line_destroys(text: str) -> bool:
                 # Only what feeds diskpart's standard input, before it in the pipeline,
                 # one diskpart command at a time: ``echo help clean`` asks for help, while
                 # ``(echo help & echo clean)`` prints help and then runs ``clean``.
-                for fed_line in re.split(r"[&,;\n]", " ".join(stages[:at])):
+                for fed_line in re.split(r"(?<![<>])&|[,;\n]", " ".join(stages[:at])):
                     # The verb is the command's first word: ``select vdisk file=clean.vhdx``
                     # selects, and ``help clean`` asks for help.
                     if _fed_words(fed_line)[:1] in _DISKPART_VERBS:
@@ -160,7 +160,9 @@ def _split_command_chain(text: str) -> "list[str]":
         ch = text[i]
         depth += (ch == "(") - (ch == ")")
         two = text[i : i + 2]
-        if depth <= 0 and (two in ("&&", "||") or ch in ";\n&"):
+        # The ``&`` of a redirection (``2>&1``, ``<&3``) joins, it does not separate.
+        redirect = ch == "&" and i > 0 and text[i - 1] in "<>"
+        if depth <= 0 and not redirect and (two in ("&&", "||") or ch in ";\n&"):
             pieces.append(text[start:i])
             i += 2 if two in ("&&", "||") else 1
             start = i

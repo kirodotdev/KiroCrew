@@ -254,6 +254,9 @@ _COMPOUND_OPENERS = frozenset({"then", "do", "else", "elif", "{", "(", "!"})
 #: word, since the shared walk can misread a payload inside ``"$( )"``.
 _RUNS_C_VALUE = frozenset({"sh", "bash", "zsh", "dash", "ksh", "su"})
 
+#: How many ``cmd /c`` lines inside one another are read as commands.
+_CMD_NESTING_LIMIT = 4
+
 _SYSTEM_DIRS = ("/usr", "/etc", "/sbin", "/boot", "/lib", "/lib64")
 
 #: A symbolic chmod mode written with a leading ``-`` (``-x``, ``-rwx``, ``-w,u+x``).
@@ -669,14 +672,16 @@ def _without_heredoc_bodies(text: str) -> str:
     return "\n".join(out)
 
 
-def _commands(command: str) -> "list[tuple[str, list[str]]]":
+def _commands(command: str, cmd_depth: int = 0) -> "list[tuple[str, list[str]]]":
     """Every ``(program, args)`` in *command* and in each nested-shell payload in it.
 
     Nested payloads (``bash -c``, ``eval``, heredocs, ``| bash``, ``$( )``) come from
-    the shared walk the git-publish and self-protection floors use.
+    the shared walk the git-publish and self-protection floors use. *cmd_depth* is how
+    many ``cmd /c`` lines *command* sits inside.
     """
     out = []
     values: set[str] = set()
+    cmd_lines: set[str] = set()
     for source, tokens in _shell._shell_payload_walk(command):
         # Two readings of each frame, each only adding commands: the shared reader
         # cuts at every live separator, glued ones included (``ls x& chmod ...``),
@@ -703,12 +708,16 @@ def _commands(command: str) -> "list[tuple[str, list[str]]]":
             elif _strip_win_program_suffix(program.lower()) == "cmd":  # ``cmd /c format D:``
                 # One word is the quoted line itself; several are re-quoted, so a
                 # quoted path or quoted text stays one argument when read again.
+                # Re-quoting can lengthen the line (``'`` becomes ``'"'"'``), so these
+                # lines are bounded by nesting depth, not by length.
                 rest = _cmd_line_args(args) or []
                 line = rest[0] if len(rest) == 1 else shlex.join(rest)
-                if line and len(line) < len(command):
-                    values.add(line)
+                if line and cmd_depth < _CMD_NESTING_LIMIT:
+                    cmd_lines.add(line)
     for value in values:  # each strictly shorter than *command*, so the recursion ends
-        out.extend(_commands(value))
+        out.extend(_commands(value, cmd_depth))
+    for line in cmd_lines:
+        out.extend(_commands(line, cmd_depth + 1))
     return out
 
 

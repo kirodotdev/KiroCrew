@@ -49,6 +49,14 @@ _VSS = "vss" + "admin"
         (f"(echo select disk 1 && echo clean) | {_DP}", "win-diskpart"),
         (f"(echo select disk 1; echo clean) | {_DP}.exe", "win-diskpart"),
         (f"(echo clean && echo exit) | {_DP}", "win-diskpart"),
+        # A redirection's ``&`` separates nothing.
+        (f"echo clean 2>&1 | {_DP}", "win-diskpart"),
+        (f"(echo select disk 1 & echo clean) 2>&1 | {_DP}", "win-diskpart"),
+        # A re-quoted ``cmd /c`` line may be longer than the command; it is still read.
+        ("cmd /c wmic shadowcopy where \"ID='{0123}'\" delete", "win-wmic-shadowcopy-delete"),
+        ("cmd /k wmic shadowcopy where \"ID='{0123}'\" delete", "win-wmic-shadowcopy-delete"),
+        (f"cmd /c {_FMT} D: /fs:NTFS /q /y /v:\"O'Brien's\"", "win-format"),
+        ("cmd /c bcdedit /import \"C:\\O'Brien's\\backup.bcd\"", "win-bcdedit-change"),
         # A quoted label is data, not the dry-run switch.
         (
             "Format-Volume -DriveLetter D -FileSystem NTFS "
