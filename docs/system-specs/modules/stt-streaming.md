@@ -494,9 +494,15 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
   otherwise silent to the client, so the transport announces it with a single
   `preparing` frame (zero byte counts, empty `code`) before starting the load. The
   pre-check (`pending_load()`) is advisory: a model resident when it ran can be
-  evicted before the load, so while `prepare()` runs without a transfer the
-  transport asks again and, when a load is now pending, sends that single
-  `preparing` frame late rather than leaving the wait on the short budget. A
+  evicted before the load, so while `prepare()` runs without a transfer of its own
+  model the transport asks again and, when a load is now pending, sends that single
+  `preparing` frame late rather than leaving the wait on the short budget. The
+  store's shown status follows whichever transfer runs, so another model's (a picker
+  fetch through `POST /api/stt/prepare`) is never relayed as this session's bytes:
+  the session is loading its own model or queued behind that transfer, so each poll
+  sends a `preparing` frame in their place, at the same 2 s cadence. The load that
+  follows the session's own transfer is announced again, so the line leaves the last
+  byte count. A
   session with nothing to report -- neither a download nor a load, because the model
   is already resident -- emits no status frame at all and goes straight to `ready`.
 - `{"type":"partial","text":"..."}`: an in-progress hypothesis that replaces the
