@@ -654,6 +654,7 @@ def test_create_server_pipe_closes_the_handle_when_the_read_mode_flip_fails(
     real_close = _winapi.CloseHandle
     closed: list[int] = []
     failed_handle: int | None = None
+    transport.write_pipe_salt(tmp_path / "gateway.sock")
     address = transport.resolve_address(tmp_path / "gateway.sock")
 
     def _boom(handle: int, *_args: object) -> None:
@@ -688,6 +689,8 @@ def test_windows_address_is_separator_insensitive(tmp_path: Path) -> None:
     """The stub and gatewayd receive --socket as text and may disagree on the
     separator; they must still derive the same pipe name."""
     native = tmp_path / "sub" / "gateway.sock"
+    native.parent.mkdir()
+    transport.write_pipe_salt(native)
     assert transport.resolve_address(native) == transport.resolve_address(
         str(native).replace("\\", "/")
     )
@@ -780,6 +783,7 @@ async def test_windows_pipe_dacl_excludes_everyone(tmp_path: Path) -> None:
 
     sock = tmp_path / "gateway.sock"
     transport.prepare_dir(sock)
+    transport.write_pipe_salt(sock)
     address = transport.resolve_address(sock)
     handle = transport._create_server_pipe(address, first=True)
     try:
