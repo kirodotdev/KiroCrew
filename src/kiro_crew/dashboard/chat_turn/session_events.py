@@ -741,13 +741,21 @@ def _on_harness_notice(turn: _ChatTurn, event) -> bool:
         return False
     if notice.kind == NOTICE_KIND_ADAPTER:
         turn._produced_visible_output = True
-    if len(turn._held_harness_notices) < MAX_HELD_HARNESS_NOTICES:
-        turn._held_harness_notices.append(row)
+    _hold_notice_row(turn, *row)
+    return True
+
+
+def _hold_notice_row(turn: _ChatTurn, content: str, meta: dict[str, Any] | None = None) -> bool:
+    """Append a mid-turn notice row between reply segments, held while one is open
+    (see :func:`_on_harness_notice`). False when the full held rows refused it."""
+    held = len(turn._held_harness_notices) < MAX_HELD_HARNESS_NOTICES
+    if held:
+        turn._held_harness_notices.append((content, meta))
     else:
         turn._held_harness_notices_dropped += 1
     if not _segment_open(turn):
         _release_harness_notices(turn)
-    return True
+    return held
 
 
 def _finish_harness_notices(turn: _ChatTurn) -> None:
