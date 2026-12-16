@@ -309,7 +309,7 @@ async def test_the_picker_set_to_yolo_leaves_a_cloud_step_waiting_whose_other_ho
     state, held, cloud_asks, monkeypatch
 ):
     # Given: a step's cloud command an organization's ask also held when it asked,
-    # an ask that no longer covers it
+    # an ask that is lifted before the picker is set
     on = _second_hold(monkeypatch, "held-phrase")
     router, rt = await _hold_cloud(state, held, "normal")
     on[0] = False
