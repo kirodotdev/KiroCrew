@@ -34,14 +34,23 @@ function trayQuitLabel(appName, stopsGateway) {
 /**
  * The tray context menu template.
  *
+ * `extraItems` are menu items another shell owner adds, placed as their own
+ * group under the Show item. This module names no owner; without them the menu
+ * is exactly the base one.
+ *
  * @param {{appName: string, stopsGateway: boolean, onShow: Function,
- *   onNewConnection: Function, onOpenConfig: Function, onQuit: Function}} o
+ *   onNewConnection: Function, onOpenConfig: Function, onQuit: Function,
+ *   extraItems?: object[]}} o
  * @returns {object[]}
  */
-function trayMenuTemplate({ appName, stopsGateway, onShow, onNewConnection, onOpenConfig, onQuit }) {
+function trayMenuTemplate({ appName, stopsGateway, onShow, onNewConnection, onOpenConfig, onQuit, extraItems }) {
+  const extra = Array.isArray(extraItems) && extraItems.length
+    ? [...extraItems, { type: "separator" }]
+    : [];
   return [
     { label: `Show ${appName}`, click: onShow },
     { type: "separator" },
+    ...extra,
     { label: "New Connection Window…", click: onNewConnection },
     { type: "separator" },
     { label: "Open Config File", click: onOpenConfig },
@@ -151,6 +160,8 @@ function createCloseHideNotice({ store, Notification, platform, log = () => {} }
  * @param {Function} deps.onNewConnection
  * @param {Function} deps.onOpenConfig
  * @param {Function} deps.onQuit
+ * @param {() => object[]} [deps.trayExtraItems] another owner's tray items,
+ *   read on every rebuild; a throw or a non-array adds none
  * @returns {{noticeOnHide: () => boolean, refreshTrayMenu: () => void,
  *   navigation: {navigateReady: () => void, navigationStarted: () => void}}}
  *   `navigation` takes the main dashboard's `navigate-ready` acks (main.js
@@ -159,6 +170,7 @@ function createCloseHideNotice({ store, Notification, platform, log = () => {} }
 function createCloseHideWiring({
   app, Menu, Notification, store, platform, log = () => {}, stopsGatewayOnQuit,
   getMainWindow, getTray, showMainWindow, onShow, onNewConnection, onOpenConfig, onQuit,
+  trayExtraItems = () => [],
 }) {
   const stopsGateway = () => stopsGatewayOnQuit() === true;
   const showNotice = createCloseHideNotice({ store, Notification, platform, log });
@@ -202,8 +214,14 @@ function createCloseHideWiring({
     refreshTrayMenu() {
       const tray = getTray();
       if (!tray) return;
+      let extraItems = [];
+      try {
+        extraItems = trayExtraItems();
+      } catch (e) {
+        log(`tray: extra items failed: ${e && e.message}`);
+      }
       tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate({
-        appName: app.name, stopsGateway: stopsGateway(), onShow, onNewConnection, onOpenConfig, onQuit,
+        appName: app.name, stopsGateway: stopsGateway(), onShow, onNewConnection, onOpenConfig, onQuit, extraItems,
       })));
     },
   };

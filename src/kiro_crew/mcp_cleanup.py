@@ -22,6 +22,7 @@ from collections.abc import Collection, Iterable, Mapping, Sized
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, open_access_control_source
 from kiro_crew.config.paths import kiro_home
 from kiro_crew.mcp_provenance import COPIED_KEY, SOURCE_KEY, WITHHELD_KEY
@@ -704,6 +705,11 @@ def _replace_mcp_json(content: str) -> None:
     this process -- so a file another user owns is refused with ``OSError``
     rather than silently taken over; the caller already treats that as "could
     not clean", the same outcome as an unwritable file.
+
+    On Windows there are no mode bits to carry, and the file holds projected
+    MCP secrets, so the replacement gets an owner-only DACL instead of its
+    folder's inherited one: an owner-only file stays owner-only and a broadly
+    inherited one is narrowed. kiro-cli runs as the same user.
     """
     target = _kiro_mcp_json().resolve()
     src_fd = open_access_control_source(target)
@@ -712,11 +718,13 @@ def _replace_mcp_json(content: str) -> None:
         geteuid = getattr(os, "geteuid", None)  # absent on Windows
         if geteuid is not None and info.st_uid != geteuid():
             raise PermissionError(f"{target} is owned by uid {info.st_uid}; not replacing it")
+        windows = not platform_compat.IS_POSIX
         atomic_write(
             target,
             content,
-            mode=stat.S_IMODE(info.st_mode),
+            mode=None if windows else stat.S_IMODE(info.st_mode),
             preserve_access_control_from=src_fd,
+            restrict_to_owner=windows,
         )
     finally:
         if src_fd is not None:

@@ -1484,7 +1484,11 @@ class TeamsDispatcher:
             owner_mint_extra,
             parse_duration,
         )
-        from kiro_crew.dashboard.urls import dashboard_origin, parse_dashboard_url
+        from kiro_crew.dashboard.urls import (
+            dashboard_origin,
+            login_link_host,
+            parse_dashboard_url,
+        )
 
         identity = self._identity(inbound)
         ttl_secs = min(
@@ -1518,7 +1522,7 @@ class TeamsDispatcher:
                 # No configured dashboard.url: fall back to the local port, which
                 # parse_dashboard_url resolves with the KIROCREW_PORT override.
                 _, port = parse_dashboard_url(self.cfg.dashboard.url)
-                origin = f"http://localhost:{port}"
+                origin = f"http://{login_link_host('localhost', port)}:{port}"
             sel().log_api_access(
                 caller=identity or "unknown",
                 operation="teams.dashboard_token",

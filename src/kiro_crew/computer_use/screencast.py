@@ -44,9 +44,9 @@ import (the package's "importing it is side-effect free" property).
    window holds a password field".
 3. **A withheld ``screenshot`` channel emits nothing** — consulted through
    ``gate.permitted_observation_channels``, the same helper the tool path and the
-   Settings snapshot use. That helper currently permits every channel (the
-   observation ceiling was removed), so this is the seam that keeps the relay
-   honest if one is ever reintroduced, not a live restriction.
+   Settings snapshot use. It withholds the screenshot channel from a desktop agent
+   session while the keystone ``desktop_agent_screenshots`` leaf is not literally
+   ``true``, so no frame of such a session is relayed. Nothing else is narrowed.
 
 Wire constants live in this module rather than in ``types.py`` because they are
 the transport contract of this one relay (exactly as ``BROWSER_FRAME_EVENT`` and

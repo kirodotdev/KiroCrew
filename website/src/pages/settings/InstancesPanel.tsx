@@ -38,7 +38,7 @@ import { removeWarm, setCrewAddForm } from '../../store/instancesSlice'
 
 import { i18nT } from '../../i18n/t'
 import { fmtDuration, fmtUnit } from '../../i18n/format'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { clearConnectBackoff } from '../../lib/connectBackoff'
 import { Trans } from 'react-i18next'
 
@@ -492,11 +492,13 @@ export function InstancesPanel() {
               mounted in this branch. Retry stays as a sibling — it covers a
               momentary drop, the hand-off covers everything else. */}
           <ErrorNotice message={error} askAgent />
-          <div className="mt-2">
-            <Btn onClick={() => reload()}>
-              <RefreshCw className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.retry')}
-            </Btn>
-          </div>
+          <HiddenWhileWaiting message={error}>
+            <div className="mt-2">
+              <Btn onClick={() => reload()}>
+                <RefreshCw className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.retry')}
+              </Btn>
+            </div>
+          </HiddenWhileWaiting>
         </Card>
       ) : (
         <>

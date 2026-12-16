@@ -43,8 +43,9 @@ rather than copying them, so ``register_selectable_backend`` and
 they were imported.
 
 The leaf property is preserved and it is load-bearing. Nothing on the import
-chain this module now sits behind (``agent_sdk/__init__`` ->
-``backend_install`` + ``native_commands`` -> ``agent_sdk.drivers.acp``) imports
+chain this module now sits behind (``agent_sdk/__init__``, whose re-exports load
+on first use, and ``backend_install`` + ``native_commands`` ->
+``agent_sdk.drivers.acp`` once they do) imports
 ``kiro_crew.config``, ``kiro_crew.platform`` or ``kiro_crew.acp`` at module
 scope — the driver defers every ACP import into a function body — so
 ``config.loader`` can still reach the registry from inside

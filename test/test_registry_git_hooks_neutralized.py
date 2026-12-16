@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from apps_registry_helpers import refused_update_git_argvs
+from apps_registry_helpers import CommunicatedProc, refused_update_git_argvs
 from git_maintenance_helpers import GIT_MAINTENANCE_OFF_CONFIG, git_maintenance_off_entries
 
 from kiro_crew import platform_compat
@@ -35,7 +35,7 @@ from kiro_crew.apps.registry_pipeline import checkout, indexes, manifests, subpr
 _HOOKS_VALUE = f"core.hooksPath={os.devnull}"
 
 
-class _FakeProc:
+class _FakeProc(CommunicatedProc):
     """Stands in for the child returned by ``create_subprocess_limited``."""
 
     def __init__(self, returncode: int = 1, output: bytes = b"boom") -> None:

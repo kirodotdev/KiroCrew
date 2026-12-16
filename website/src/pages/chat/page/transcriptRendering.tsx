@@ -9,6 +9,7 @@ import { signedInNow } from '../../developer/kiroSignInState'
 import { KIRO_SIGN_IN_NOTICE_POLL_MS } from '../../../components/KiroSignInNotice'
 import { useOutageFailure } from '../../../hooks/useOutageFailure'
 import { appPathname } from '../../../lib/basePath'
+import { isFramedOrEmbeddedPath } from '../../../lib/framedWindow'
 import { isHiddenInvisibleAssistantRow } from '../../../utils/invisibleText'
 import { type MessageRenderer, mergeRenderers, type MessageRenderContext, resolveRenderer, threadMidOf } from '../../../app-sdk/messageRenderers'
 import { createTranscriptRenderers } from '../transcriptRenderers'
@@ -287,7 +288,7 @@ export function useTranscriptRendering({
   })
   const kasStatusOutage = useOutageFailure(kasStatusFailed, kasStatusErrorAt, () => refetchKasStatus({ cancelRefetch: false }))
   const path = appPathname()
-  const framed = path.startsWith('/popout/') || path.startsWith('/embed/')
+  const framed = isFramedOrEmbeddedPath(path)
   const kiroSignedIn = kasStatus !== undefined && kasStatusError === null && signedInNow(kasStatus)
   // Copy on select is device-only, so it is not in chatConfig (which syncs to
   // other browsers); Settings → Chat writes the same key.

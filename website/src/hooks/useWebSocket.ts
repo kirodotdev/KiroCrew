@@ -3,6 +3,7 @@ import { isRelayCrewWindow } from '../utils/offlineReason'
 import { useEffect, useRef, useCallback } from 'react'
 import { isLookPreviewFrame } from '../utils/lookPreview'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { applyBackgroundTaskMessage, refetchAllBackgroundTasks } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useAppDispatch } from '../store'
 import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
 import { addNotification, ackNotificationByTs, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications } from '../store/notificationsSlice'
@@ -86,6 +87,7 @@ import { emitAppReload, emitChannelEvent, emitComputerUseFrame, emitCronHistory,
 import { createReconnectSnapshotWait, runFirstConnect, runReconnectCatchUp, type ReconnectSnapshotWait } from './websocket/reconnectCatchUp'
 import { browserLiveStore } from './useBrowserLive'
 import { computerUseLiveStore } from './useComputerUseLive'
+import { DESKTOP_AGENT_STATE_FRAME, handleDesktopAgentStateFrame } from './websocket/desktopAgentState'
 import { applySharedCrewFrame, onSharedCrewSocketOpen, setSharedCrewSender } from './sharedCrew/sharedCrewSocket'
 import { batchedUnlessOpen } from '../lib/streamBatch'
 import { ackRead } from '../lib/readOutbox'
@@ -257,6 +259,8 @@ export function useWebSocket() {
       // A refused share is recorded when the gateway starts, which this tab sees
       // as a new connection: the waiting-share count on Customize re-reads it here.
       void queryClient.invalidateQueries({ queryKey: MCP_GATEWAY_STATUS_QUERY_KEY }, { cancelRefetch: false })
+      // Background-task updates missed while the socket was down are not replayed.
+      refetchAllBackgroundTasks(queryClient)
       // The Context tab's usage revisions belong to the previous process too.
       resetContextTraceRefresh()
       // Cache auto-speak preference
@@ -1155,6 +1159,11 @@ export function useWebSocket() {
           }
           case 'heartbeat':
             break
+          case 'background_task_update':
+          case 'background_tasks_reset':
+          case 'background_wake_state':
+            applyBackgroundTaskMessage(queryClient, type, data)
+            break
           case 'context_usage':
             dispatch(sseContextUsage(data as { slot: string; pct?: number; used_tokens?: number; window_tokens?: number; reset?: boolean }))
             break
@@ -1259,6 +1268,10 @@ export function useWebSocket() {
           case 'computer_use_live':
             // The desktop view's live stream state (owner sockets only).
             computerUseLiveStore.applyEvent(data)
+            break
+          case DESKTOP_AGENT_STATE_FRAME:
+            // The desktop agent's run and slot (owner sockets only).
+            handleDesktopAgentStateFrame(queryClient, data)
             break
           case 'browser_live':
             // The live-browser card's state (owner sockets only). The store

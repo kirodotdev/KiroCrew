@@ -31,9 +31,11 @@ from kiro_crew.hooks import (
     TOOL_AUTO_APPROVE,
     TOOL_DENY,
     ToolHookResult,
+    approver_present,
     hook_gate_kwargs,
     hook_tool_input,
     identity_grant_covers_child,
+    reads_unfamiliar_share,
     unattended_turn,
 )
 from kiro_crew.name_grant import log_decline, shell_command_for_event, should_log_decline
@@ -837,8 +839,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         # A monitor wake (the loop's own delivered turn, set only by the
         # dispatch) and an App's Crew API turn that may run a listed tool run
         # with nobody watching: a governance check that cannot be evaluated
-        # refuses the call.
-        with unattended_turn(await gate_fails_closed(turn)):
+        # refuses the call. Every request here can reach the approval card.
+        with unattended_turn(await gate_fails_closed(turn)), approver_present():
             tool_result = await run_in_tool_gate_pool(
                 state.context_builder.hooks.on_tool_call,
                 event.title,
@@ -1612,8 +1614,15 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         # Trust-reads never auto-approves git: git reads
         # ``.git/config`` on every invocation and ``core.fsmonitor``
         # / ``core.hooksPath`` name a program there that no text
-        # classifier sees. A git command falls through to the card.
-        _tr_read_only = is_read_only_bash(cmd) and not command_invokes_git(cmd)
+        # classifier sees. A git command falls through to the card, and
+        # so does a Windows read of a share the gate asks for.
+        _tr_read_only = (
+            is_read_only_bash(cmd)
+            and not command_invokes_git(cmd)
+            and not await asyncio.to_thread(
+                reads_unfamiliar_share, cmd, project_dir=getattr(event, "session_cwd", "") or ""
+            )
+        )
         _tr_shim = (
             await _name_grant_refusal_off_loop(
                 cmd, shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True

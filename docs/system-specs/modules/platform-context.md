@@ -1907,18 +1907,16 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   per returned scope — so a companion re-surfaces its Claude toggle with no core
   edit, and the public build (empty list) shows Kiro only.
   - **`/api/mcp/apply` omitted-field semantics (contract).** A per-server change
-    object carries a presence boolean per scope. The two scope families
-    deliberately differ on an **omitted** key: the core `kiroGlobal` key is
-    `omit → delete` (defaults to `False` — the bundled SPA always sends it
-    explicitly, so an omission means "not present"), while every seam scope
-    `f"{id}Global"` is `omit → preserve` (defaults to the scope's *current*
-    on-disk presence via `_scope_has_entry`). The asymmetry is intentional and
-    load-bearing: the OSS SPA does not know a companion's scope keys, so it omits
-    them, and omit-preserve prevents an unrelated apply from silently deleting a
-    companion-managed server from its provider global (e.g. `~/.claude.json`).
-    A companion frontend that toggles a seam scope MUST send that scope's boolean
-    explicitly to change it. (Equivalent alternative, not chosen: unify all scopes
-    on preserve-on-omit and have every client always send explicit booleans.)
+    object carries a presence boolean per scope. Every scope key, the core
+    `kiroGlobal` and each seam scope `f"{id}Global"`, is `omit → preserve`: an
+    omitted key leaves that file as it is, the entry and its `disabled` flag,
+    and only an explicit `false` removes the server. The
+    OSS SPA does not know a companion's scope keys, so it omits them, and
+    omit-preserve keeps an unrelated apply from silently deleting a
+    companion-managed server from its provider global (e.g. `~/.claude.json`); a
+    direct caller that leaves out `kiroGlobal` likewise keeps the server in
+    `~/.kiro/settings/mcp.json`. A frontend that toggles a scope MUST send that
+    scope's boolean explicitly to change it.
 - `PromptSourceProvider.prompt_source_roots() -> List[Path]` — WIRED: the dashboard
   prompt listing (`handlers/__init__._list_aim_prompts`) walks each returned root
   generically (`rglob('*.sop.md')`) for prompt/SOP markdown. Default
@@ -2157,8 +2155,9 @@ representative rather than exhaustive.
   - `SlackEnterpriseGate.intercept_message(orch, *, channel, sender_id,
     clean_text, thread_ts, msg_ts) -> InterceptDecision` — wired in
     `slack/events.py::_route_message`, and through
-    `slack/message_gate.py::turn_admitted` at five other entry points that start a
-    turn (see "Other entry points" below). Default `PROCESS` (inline, OSS-identical).
+    `slack/message_gate.py::turn_admitted` at the entry points that start a turn
+    listed under "Other entry points" below. Default `PROCESS` (inline,
+    OSS-identical).
     **Ordering is security-critical:** the call site is placed after the
     user-allowlist check and the two activation drops that record nothing
     (`activation=off` without a `!channel` command; an unmentioned message in a
@@ -2217,9 +2216,16 @@ representative rather than exhaustive.
   several..." (`_answer_options`, before the claim and the card edit, so a refused
   card stays answerable), a review-mode revision (before the draft pop, so the draft
   is kept) and the Forward to Agent shortcut (judged on the DM, before the thread
-  post). Each asks after its own sender and channel checks and before its first side
-  effect, so a refused action leaves nothing behind and can be repeated once the
-  edition's step is done. It passes `clean_text=""` and `msg_ts=""` (a gate must not
+  post). A code channel's commands ask it too: `/summarize`, `/wrap-up` and
+  `/create-pr`, and the context bar's Create PR button, which runs `/create-pr`
+  (`code_channels/commands.run_command`, after its origin, archive, PR-capability and
+  policy checks, before the wrap-up is armed and the reply is sent), and so does each
+  commenter's batch of new plan-canvas comments (`code_channels/comments._deliver`,
+  after the live fences, before the route; a refused batch is marked read, as an
+  unauthorized commenter's is, so the minute poll does not ask again). Each asks
+  after its own sender and channel checks and before its first side effect, so a
+  refused action leaves nothing behind and can be repeated once the edition's step
+  is done. It passes `clean_text=""` and `msg_ts=""` (a gate must not
   replay a button answer or a slash command as a chat prompt) and the thread the turn
   runs in, `None` for a new thread, and keeps no dedup key, so a repeated delivery
   asks again. A non-`PROCESS` answer writes

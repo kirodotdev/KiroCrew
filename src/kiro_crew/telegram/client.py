@@ -701,7 +701,8 @@ class TelegramClient:
         self._on_message = on_message
         self._on_callback = on_callback
         self._polling_timeout = polling_timeout
-        self._proxy = proxy or _resolve_proxy()
+        # ``""`` is "connect directly", resolved by the caller off the event loop.
+        self._proxy = _resolve_proxy() if proxy is None else proxy or None
         self._session: aiohttp.ClientSession | None = None
         self._session_lock: asyncio.Lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None

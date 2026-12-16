@@ -11,7 +11,6 @@ different is an issue, so an environment whose release cannot be read stays read
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
@@ -28,7 +27,8 @@ def _venv_with_harness(project: Path, version: str | None, *, metadata: str | No
     python = Path(strands_mod.strands_python(str(project)))
     python.parent.mkdir(parents=True)
     python.write_text("", encoding="utf-8")
-    if sys.platform == "win32":
+    # The probe's own flag, so a test that simulates the other OS builds its layout.
+    if strands_mod.platform_compat.IS_WINDOWS:
         site = project / ".venv" / "Lib" / "site-packages"
     else:
         site = project / ".venv" / "lib" / "python3.12" / "site-packages"
@@ -138,10 +138,10 @@ def test_the_install_command_pins_strands_agents_to_the_lane_lock(tmp_path) -> N
 @pytest.mark.parametrize(
     ("cfg", "too_old"),
     [
-        ("home = /usr/bin\nversion = 3.9.6\n", True),
-        ("home = /usr/bin\nversion_info = 3.9.18.final.0\n", True),
-        ("home = /usr/bin\nversion = 3.10.0\n", False),
-        ("home = /usr/bin\n", False),
+        ("home = {home}\nversion = 3.9.6\n", True),
+        ("home = {home}\nversion_info = 3.9.18.final.0\n", True),
+        ("home = {home}\nversion = 3.10.0\n", False),
+        ("home = {home}\n", False),
     ],
     ids=["3.9", "3.9-version-info", "3.10", "no-version"],
 )
@@ -150,7 +150,11 @@ def test_an_environment_below_python_3_10_is_named_for_recreating(tmp_path, cfg,
     python = Path(strands_mod.strands_python(str(tmp_path)))
     python.parent.mkdir(parents=True)
     python.write_text("", encoding="utf-8")
-    (tmp_path / ".venv" / "pyvenv.cfg").write_text(cfg, encoding="utf-8")
+    # A home that holds python.exe: on Windows a missing base Python is its own issue.
+    home = tmp_path / "base"
+    home.mkdir()
+    (home / "python.exe").write_text("", encoding="utf-8")
+    (tmp_path / ".venv" / "pyvenv.cfg").write_text(cfg.format(home=home), encoding="utf-8")
     issue = strands_mod.strands_python_env_issue(str(tmp_path))
     venv = tmp_path / ".venv"
     if too_old:
@@ -173,3 +177,20 @@ def test_the_backend_card_probe_names_an_environment_below_python_3_10(
     assert component.startswith("Strands Python environment (Python 3.9 at ")
     assert "delete it and create it again with Python 3.10 or newer" in component
     assert command == strands_mod.strands_python_setup_command(str(tmp_path))
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_windows_environment_whose_base_python_is_gone_is_named_for_recreating(
+    tmp_path, monkeypatch, windows
+) -> None:
+    """Windows' venv python.exe only launches the base Python ``home`` names."""
+    monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", windows)
+    _venv_with_harness(tmp_path, PINNED)
+    (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+        f"home = {tmp_path / 'gone'}\nversion = 3.12.1\n", encoding="utf-8"
+    )
+    issue = strands_mod.strands_python_env_issue(str(tmp_path))
+    if windows:
+        assert "was made with a Python that is no longer installed" in issue
+    else:
+        assert issue == ""

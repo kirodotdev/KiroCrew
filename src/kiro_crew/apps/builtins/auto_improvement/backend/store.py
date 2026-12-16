@@ -217,8 +217,15 @@ def write_json_atomic(path: Path, payload: Any) -> None:
 
 
 def read_json(path: Path, default: Any = None) -> Any:
-    """Read JSON, returning ``default`` on a missing or corrupt file."""
-    return read_json_or(path, default, logger=logger, what="auto-improvement record")
+    """Read JSON, returning ``default`` on a missing or corrupt file.
+
+    A dict ``default`` also means "an object is expected": a well-formed file holding
+    a list or scalar reads as ``default``, not as something callers would ``.get()`` on.
+    """
+    data = read_json_or(path, default, logger=logger, what="auto-improvement record")
+    if isinstance(default, dict) and not isinstance(data, dict):
+        return default
+    return data
 
 
 class RecordUnreadable(Exception):

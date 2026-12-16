@@ -132,6 +132,7 @@ from kiro_crew.dashboard import trace_binding
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import START_BACKGROUND_META_KEY  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY as _TURN_ACTOR_META_KEY
+from kiro_crew.dashboard.chat_folders_paths import _share_as_drive  # noqa: F401
 from kiro_crew.dashboard.chat_persistence import save_slot_off_loop  # noqa: F401
 from kiro_crew.dashboard.chat_summary import generate_session_summary
 from kiro_crew.dashboard.chat_title import title_then_refresh
@@ -1086,7 +1087,8 @@ async def _run_chat(
     # an unlink or relink while the turn waits cannot move it off that check.
     _directive_source_channels: tuple[str, ...] = (),
     # Whether the OWNER's own dashboard request dispatched this turn
-    # (`is_owner_dashboard_request`), declared by the dashboard send, regenerate
+    # (`is_host_owner_dashboard_request`; a Shared Crew teammate's is not the
+    # owner's), declared by the dashboard send, regenerate
     # and rewind handlers and by the queue drain. It rides this call rather than
     # the slot, so it ends with the dispatch it belongs to: a dispatch that never
     # starts takes it with it, and one that does not declare starts from False.

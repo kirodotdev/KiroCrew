@@ -104,6 +104,7 @@ def extract_text(
     fileobj: IO[bytes] | None = None,
     *,
     canonical_gate: bool = False,
+    layout: bool = False,
 ) -> str:
     """Extract readable text from a document file.
 
@@ -128,6 +129,9 @@ def extract_text(
     *canonical_gate* lets the screening of a .docx/.pptx *path* answer inline
     (:func:`_refused`), for a caller on a worker thread such as the dashboard's
     content search; a .pdf keeps the bounded screen.
+
+    *layout* returns a .docx's text as a :class:`kiro_crew.doc_blocks.LaidText` when a
+    line break or tab splits it.
     """
     fmt = _admit(path, mimetype, filename, operation="extract_text", canonical_gate=canonical_gate)
     if not fmt:
@@ -135,7 +139,8 @@ def extract_text(
     try:
         if fmt == "docx":
             return _extract_docx(
-                path, max_chars=max_chars, fileobj=fileobj, canonical_gate=canonical_gate
+                path, max_chars=max_chars, fileobj=fileobj, canonical_gate=canonical_gate,
+                layout=layout,
             )
         if fmt == "pptx":
             return _extract_pptx(
@@ -312,6 +317,7 @@ def _extract_docx(
     fileobj: IO[bytes] | None = None,
     *,
     canonical_gate: bool = False,
+    layout: bool = False,
 ) -> str:
     """Extract text from a .docx file: the structured preview's walk, flattened.
 
@@ -325,7 +331,7 @@ def _extract_docx(
     if not _vet_archive_inventory(path, fileobj):
         return ""
     with zipfile.ZipFile(fileobj if fileobj is not None else path, "r") as zf:
-        return docx_text(zf, max_chars)
+        return docx_text(zf, max_chars, layout)
 
 
 # ── PPTX parser (Office Open XML) ──
