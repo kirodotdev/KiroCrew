@@ -112,18 +112,23 @@ async def test_an_ordinary_hard_linked_file_is_still_served(tmp_path, mock_sel, 
     assert "hello" in body
 
 
-def test_identities_name_the_leaf_whatever_its_link_count(tmp_path, signing_key):
-    # An alias unlinked after a reader opened it leaves the leaf at one link, and the
-    # open descriptor must still match.
-    info = os.stat(signing_key)
-    assert sandbox.credential_leaf_identities() == frozenset({(info.st_dev, info.st_ino)})
-
-    os.link(signing_key, tmp_path / "alias")
-
-    assert sandbox.credential_leaf_identities() == frozenset({(info.st_dev, info.st_ino)})
+def _refused(path) -> bool:
+    return sandbox.credential_alias_refused(os.stat(path), str(path))
 
 
-def test_a_symlinked_leaf_contributes_its_referent(tmp_path, only_the_test_home):
+def test_a_single_link_file_at_its_own_path_is_never_compared(tmp_path, monkeypatch):
+    # The common case reads one lstat and lists nothing.
+    def no_list():
+        raise AssertionError("listed the refused files for a single-link file")
+
+    monkeypatch.setattr(sandbox, "_name_check_targets", no_list)
+    plain = tmp_path / "notes.md"
+    plain.write_text("hello")
+
+    assert _refused(plain) is False
+
+
+def test_a_symlinked_leaf_is_judged_by_its_referent(tmp_path, only_the_test_home):
     # A dotfile manager symlinks ``.env``; a hard link to the file it points at is the
     # same credential under a third name.
     home = config_dir()
@@ -133,9 +138,8 @@ def test_a_symlinked_leaf_contributes_its_referent(tmp_path, only_the_test_home)
     referent.write_text("PLACEHOLDER=inert\n")
     os.symlink(referent, home / ".env")
     os.link(referent, tmp_path / "alias")
-    info = os.stat(referent)
 
-    assert (info.st_dev, info.st_ino) in sandbox.credential_leaf_identities()
+    assert _refused(tmp_path / "alias") is True
 
 
 async def _read(path) -> tuple[int, str]:
@@ -206,21 +210,23 @@ _NAMED_FILES = (
 )
 
 
-def test_every_file_the_name_check_refuses_is_in_the_identity_set(only_the_test_home):
-    # Fails when one of these files is missing from the descriptor set, or when the name
-    # check stops refusing it (then this list, not the set, is what needs changing).
+def test_every_file_the_name_check_refuses_is_refused_under_another_name(
+    tmp_path, only_the_test_home
+):
+    # Fails when one of these files is missing from the comparison, or when the name
+    # check stops refusing it (then this list, not the comparison, needs changing).
     from kiro_crew.security import is_sensitive_path
 
-    made = []
-    for root, leaf in _NAMED_FILES:
+    missing = []
+    for index, (root, leaf) in enumerate(_NAMED_FILES):
         path = (config_dir() if root == "crew" else only_the_test_home) / leaf
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("inert")
         assert is_sensitive_path(str(path)), path
-        made.append(path)
-    identities = sandbox.credential_leaf_identities()
-
-    missing = [str(p) for p in made if (p.stat().st_dev, p.stat().st_ino) not in identities]
+        alias = tmp_path / f"alias-{index}"
+        os.link(path, alias)
+        if not _refused(alias):
+            missing.append(str(path))
     assert missing == []
 
 
@@ -303,3 +309,91 @@ async def test_a_hard_linked_project_file_is_served_beside_a_large_refused_direc
 
     assert status == 200, body
     assert "hello" in body
+
+
+def test_a_hard_link_to_a_wsl_windows_profile_leaf_is_refused(
+    tmp_path, monkeypatch, only_the_test_home
+):
+    # The read gate anchors every entry under each WSL Windows profile too.
+    from kiro_crew.security import paths as gate_paths
+
+    profile = tmp_path / "mnt" / "c" / "Users" / "someone"
+    monkeypatch.setattr(gate_paths, "_wsl_windows_profiles", lambda: (str(profile),))
+    alias = _link_out(profile / ".kiro" / "crew" / "token_signing.key", tmp_path)
+
+    assert _refused(alias) is True
+
+
+def test_a_hard_link_under_the_os_home_override_is_refused(
+    tmp_path, monkeypatch, only_the_test_home
+):
+    os_home = tmp_path / "pod-home"
+    os_home.mkdir()
+    monkeypatch.setenv("KIROCREW_OS_HOME", str(os_home))
+    alias = _link_out(os_home / ".npmrc", tmp_path)
+
+    assert _refused(alias) is True
+
+
+def test_a_hard_link_to_a_keystone_publish_temp_is_refused(tmp_path, only_the_test_home):
+    # The temp an atomic write renames over a keystone leaf holds the leaf's bytes.
+    home = config_dir()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "token_signing.key").write_text("inert")
+    alias = _link_out(home / "tmpabc123.tmp", tmp_path)
+
+    assert _refused(alias) is True
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX directory modes that bind the test's own user",
+)
+def test_a_target_that_cannot_be_stat_ed_refuses_a_multi_linked_file(tmp_path, only_the_test_home):
+    # ``~/.kube`` without search permission: its ``config`` cannot be compared.
+    alias = _link_out(only_the_test_home / ".kube" / "config", tmp_path)
+    kube = only_the_test_home / ".kube"
+    info = os.stat(alias)
+    kube.chmod(0o600)
+    try:
+        refused = sandbox.credential_alias_refused(info, str(alias))
+    finally:
+        kube.chmod(0o700)
+
+    assert refused is True
+
+
+def test_an_unreadable_target_list_refuses_a_multi_linked_file(tmp_path, monkeypatch):
+    def broken():
+        raise OSError("listing failed")
+
+    monkeypatch.setattr(sandbox, "_name_check_targets", broken)
+    original = tmp_path / "notes.md"
+    original.write_text("hello")
+    os.link(original, tmp_path / "notes-link.md")
+
+    assert _refused(tmp_path / "notes-link.md") is True
+
+
+def _posix(paths) -> set[str]:
+    return {p.replace("\\", "/").rstrip("/") for p in paths}
+
+
+def test_the_disk_targets_cover_every_target_the_read_gate_matches(
+    tmp_path, monkeypatch, only_the_test_home
+):
+    # Drift guard: an anchor the gate adds that the on-disk list lacks fails here.
+    from kiro_crew.security import paths as gate_paths
+    from kiro_crew.security import paths_targets, read_gate_disk_targets
+    from kiro_crew.security.paths_lists import _SENSITIVE_HOME_DIRS
+
+    profile = tmp_path / "profile"
+    monkeypatch.setattr(gate_paths, "_wsl_windows_profiles", lambda: (str(profile),))
+    monkeypatch.setenv("KIROCREW_OS_HOME", str(tmp_path / "pod-home"))
+    gate = paths_targets._home_dir_targets_uncached(list(_SENSITIVE_HOME_DIRS))
+    disk = read_gate_disk_targets().targets
+    covered = _posix(p.casefold() for p in disk) | _posix(
+        os.path.realpath(p).casefold() for p in disk
+    )
+
+    assert sorted(_posix(gate) - covered) == []

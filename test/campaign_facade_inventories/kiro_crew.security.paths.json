@@ -27,6 +27,7 @@
   "pack_strings",
   "path_contains_sensitive",
   "path_resolve_executor",
+  "read_gate_disk_targets",
   "refusal_diagnostic",
   "sandbox_credential_targets",
   "sensitive_home_dirs",

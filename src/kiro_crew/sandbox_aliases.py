@@ -1107,53 +1107,25 @@ def masked_credential_leaf_aliases() -> list[tuple[str, int, str, bool]]:
     return found
 
 
-def _name_check_targets() -> list[str]:
-    """Every absolute path a dashboard read refuses by name, in on-disk case.
+def _name_check_targets() -> tuple[list[str], list[str]]:
+    """Every path a dashboard read refuses by name, in on-disk case: targets and artifact parents.
 
-    Two lists, neither restated here: the path gate's own targets
-    (:func:`kiro_crew.security.sandbox_credential_targets`, every ``_SENSITIVE_HOME_DIRS``
-    entry under ``$HOME``, the crew homes and each override root), and the leaves the
-    spawn-time refusal judges (:func:`_hardlink_refused_leaves`, app-declared masks
-    included) under :func:`_masked_crew_home_roots`. A file added to either is covered
-    with no second entry. Never raises: an unreadable list contributes nothing.
+    Two sources, neither restated here: the read gate's own
+    (:func:`kiro_crew.security.read_gate_disk_targets`), and the leaves the spawn-time
+    refusal judges (:func:`_hardlink_refused_leaves`, app-declared masks included) under
+    :func:`_masked_crew_home_roots`. Raises when the gate's sources cannot be read, so the
+    caller refuses rather than judge a partial set.
     """
-    from kiro_crew.security import sandbox_credential_targets
+    from kiro_crew.security import read_gate_disk_targets
 
+    gate = read_gate_disk_targets()
     targets = [
         os.path.join(root, leaf)
         for root in _masked_crew_home_roots()
         for leaf in _hardlink_refused_leaves()
     ]
-    try:
-        targets.extend(sandbox_credential_targets())
-    except Exception:
-        logger.debug("could not list the name check's targets", exc_info=True)
-    return targets
-
-
-def credential_leaf_identities() -> frozenset[tuple[int, int]]:
-    """The ``(st_dev, st_ino)`` of every regular file in :func:`_name_check_targets`.
-
-    For a reader in the gateway, which no mask covers: a name check cannot see a hard
-    link, so a reader compares the file it opened with this set. That covers the files
-    sandboxed code may read by design, such as ``.local_secret`` and
-    ``security_policy.json``, and the home credential files such as ``~/.npmrc``. The link
-    count is NOT a filter on either side: an alias unlinked after the reader opened it
-    leaves the descriptor readable and the leaf at one link, and the leaf's identity must
-    still match. The stat follows a symlinked leaf (a dotfile manager's ``.env``) so its
-    referent's identity is the one compared. A directory target is
-    :func:`credential_directory_member`'s. Never raises: a leaf that cannot be stat'ed
-    contributes nothing.
-    """
-    identities: set[tuple[int, int]] = set()
-    for path in _name_check_targets():
-        try:
-            info = os.stat(path)
-        except (OSError, ValueError):
-            continue
-        if stat.S_ISREG(info.st_mode):
-            identities.add((info.st_dev, info.st_ino))
-    return frozenset(identities)
+    targets.extend(gate.targets)
+    return targets, list(gate.artifact_parents)
 
 
 def _may_have_another_name(info: os.stat_result, path: str) -> bool:
@@ -1173,36 +1145,76 @@ def _may_have_another_name(info: os.stat_result, path: str) -> bool:
     return (now.st_dev, now.st_ino) != (info.st_dev, info.st_ino) or now.st_nlink > 1
 
 
-def credential_directory_member(info: os.stat_result, path: str) -> bool:
-    """Whether the regular file opened as *path* (fstat *info*) is in a refused directory.
+def credential_alias_refused(info: os.stat_result, path: str) -> bool:
+    """Whether the regular file opened as *path* (fstat *info*) is a refused file's other name.
 
-    A refused directory (``~/.ssh``, ``~/.aws``, the data home's ``whatsapp`` and ``diag``,
-    an app's declared mask directory) refuses every file under it by name, so a hard link
-    to one of its files from outside is the same file under an ordinary name. Only a file
-    that may have another name (:func:`_may_have_another_name`) can be one, so the common
-    case walks nothing. The walk is complete, holds one entry at a time, and fails
-    closed: a directory it cannot list answers yes, since an unread entry may be the file.
+    A name check cannot see a hard link, so a reader in the gateway, which no mask covers,
+    compares the file it opened with every file the name check refuses
+    (:func:`_name_check_targets`). A file target matches by ``(st_dev, st_ino)``, its stat
+    following a symlinked leaf (a dotfile manager's ``.env``) to the referent. A directory
+    target (``~/.ssh``, ``~/.aws``, an app's mask directory) is walked, and an artifact
+    parent's direct ``.tmp`` / ``.lock`` children are compared.
+
+    Only a file that may have another name (:func:`_may_have_another_name`) can match, so
+    the common case reads one ``lstat``. Past that, every doubt refuses: a source list that
+    cannot be read, a target that exists but cannot be stat'ed, a directory that cannot be
+    listed. Only a target that is not there (``FileNotFoundError``, ``NotADirectoryError``)
+    is skipped. The walk holds one entry at a time and has no file cap.
     """
     if not stat.S_ISREG(info.st_mode) or not _may_have_another_name(info, path):
         return False
     wanted = (info.st_dev, info.st_ino)
+    try:
+        targets, parents = _name_check_targets()
+    except Exception:
+        logger.warning("could not list the refused files; refusing %s", path, exc_info=True)
+        return True
     walked: set[str] = set()
     unread: list[OSError] = []
-    for target in _name_check_targets():
+    for target in targets:
+        try:
+            found = os.stat(target)
+        except (FileNotFoundError, NotADirectoryError, ValueError):
+            continue
+        except OSError:
+            return True
+        if stat.S_ISREG(found.st_mode):
+            if (found.st_dev, found.st_ino) == wanted:
+                return True
+            continue
         real = os.path.realpath(target)
-        if real in walked or not os.path.isdir(real):
+        if not stat.S_ISDIR(found.st_mode) or real in walked:
             continue
         walked.add(real)
         for dirpath, _dirs, names in os.walk(real, onerror=unread.append, followlinks=False):
             for name in names:
-                try:
-                    member = os.lstat(os.path.join(dirpath, name))
-                except FileNotFoundError:
-                    continue  # removed since the listing, so not a name in the directory
-                except (OSError, ValueError):
-                    return True
-                if (member.st_dev, member.st_ino) == wanted:
+                if _same_entry(os.path.join(dirpath, name), wanted):
                     return True
         if unread:
             return True
+    from kiro_crew.security.paths_lists import _KEYSTONE_ARTIFACT_SUFFIXES as suffixes
+
+    for parent in parents:
+        try:
+            names = os.listdir(parent)
+        except (FileNotFoundError, NotADirectoryError, ValueError):
+            continue
+        except OSError:
+            return True
+        for name in names:
+            if name.casefold().endswith(suffixes) and _same_entry(
+                os.path.join(parent, name), wanted
+            ):
+                return True
     return False
+
+
+def _same_entry(entry: str, wanted: tuple[int, int]) -> bool:
+    """Whether *entry* is the file *wanted* names; an entry that cannot be stat'ed is."""
+    try:
+        member = os.lstat(entry)
+    except FileNotFoundError:
+        return False  # removed since the listing, so not a name in the directory
+    except (OSError, ValueError):
+        return True
+    return (member.st_dev, member.st_ino) == wanted

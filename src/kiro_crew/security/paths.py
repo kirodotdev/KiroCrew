@@ -50,7 +50,7 @@ import math
 import os
 import sys as _sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Sequence
+from typing import TYPE_CHECKING, NamedTuple, Sequence
 
 from kiro_crew.edition_install_fence import install_root_write as _install_root_write
 
@@ -894,6 +894,59 @@ def write_protected_home_targets() -> tuple[str, ...]:
     Blocking (resolves the roots); call it off the loop.
     """
     return _anchored_home_targets((), _WRITE_PROTECTED_HOME_PATHS)
+
+
+class ReadGateDiskTargets(NamedTuple):
+    """The read gate's targets in on-disk case, for a reader that compares inodes."""
+
+    #: Refused as themselves and with everything beneath them.
+    targets: tuple[str, ...]
+    #: Directories whose direct ``.tmp`` / ``.lock`` children are refused.
+    artifact_parents: tuple[str, ...]
+
+
+def read_gate_disk_targets() -> ReadGateDiskTargets:
+    """Every path :func:`is_sensitive_path` refuses, spelled as it is on disk.
+
+    The gate compares casefolded spellings, so it cannot be stat'ed; a reader that must
+    recognise a refused file under another name (a hard link) needs the real paths. Built
+    from the gate's own sources, none restated: :data:`_SENSITIVE_HOME_DIRS` and the
+    installed apps' credential-mask rows anchored as :func:`sandbox_credential_targets`
+    anchors them, plus the anchors that function leaves out (each WSL Windows profile and
+    ``KIROCREW_OS_HOME``, as :func:`_home_dir_targets_uncached` adds them), the machine
+    token file, and the keystone artifact parents under the same roots. Blocking (resolves
+    the roots, lists the apps and the WSL profiles); call it off the loop. Raises
+    :class:`PathResolutionStalled` or :class:`OSError` when a source cannot be read, so a
+    caller can refuse rather than judge a partial set.
+    """
+    rows, app_parents = _app_credential_mask_rows(inline=True)
+    leaves = [*_SENSITIVE_HOME_DIRS, *rows]
+    parents = [*_KEYSTONE_ARTIFACT_PARENTS, *app_parents]
+    resolved = _resolve_root_anchors(str(Path.home()))
+    from kiro_crew.security import paths_wsl_profiles  # call time: patched by tests
+
+    extra_roots = list(paths_wsl_profiles._wsl_windows_profiles())
+    if resolved.os_home:
+        extra_roots.append(resolved.os_home)
+
+    def anchored(entries: list[str]) -> tuple[str, ...]:
+        found = set(_anchored_home_targets((), entries))
+        found.update(os.path.join(r, *_leaf_segments(d)) for r in extra_roots for d in entries)
+        return tuple(sorted(found))
+
+    targets = set(anchored(leaves))
+    targets.update(_machine_token_targets_on_disk())
+    return ReadGateDiskTargets(tuple(sorted(targets)), anchored(parents))
+
+
+def _machine_token_targets_on_disk() -> tuple[str, ...]:
+    """:func:`_machine_token_targets` before casefolding: the token path as configured."""
+    from kiro_crew.agent_sdk.kas_machine import fenced_token_path  # call time
+
+    path = fenced_token_path()
+    if not path or not os.path.isabs(path):
+        return ()
+    return (os.path.normpath(path),)
 
 
 # ---------------------------------------------------------------------------
