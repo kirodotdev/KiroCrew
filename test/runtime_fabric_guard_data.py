@@ -790,6 +790,9 @@ SWITCH_COPIES: dict[str, frozenset[str]] = {
 OFF_PINNED: frozenset[tuple[str, str]] = frozenset(
     {
         # L5a, check item S4 (ruled: default-valued plumbing, inert off).
+        # L4: main's send_message body, moved verbatim into _send (its caller's row,
+        # _WorkflowSessionWorker.send_message, reads only the call).
+        ("kiro_crew.workflows.agent_pool", "_WorkflowSessionWorker._send"),
         ("kiro_crew.mcp_gateway.abort", "RuntimeAbortTarget.build"),
         ("kiro_crew.mcp_gateway.abort", "schedule_abort_for"),
         ("kiro_crew.mcp_gateway.abort", "build_abort_frame"),
