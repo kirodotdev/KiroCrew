@@ -500,11 +500,13 @@ def _anchor_targets(
     #
     # Same shape as the crew-prefix arm above: the lexical form is already in the
     # set, and its resolved spelling joins it. Driven from the caller's own
-    # *home_dirs*, so a write-tier leaf never reaches the read gate's set.
-    for d in home_dirs:
-        full_real = resolve_target(_spelled_under(home, d))
-        if full_real is not None:
-            sensitive_targets.add(full_real.casefold())
+    # *home_dirs*, so a write-tier leaf never reaches the read gate's set. Git for
+    # Windows' home (its resolved spelling, the last one) is resolved the same way.
+    for root in (home, *resolved.git_home[-1:]):
+        for d in home_dirs:
+            full_real = resolve_target(_spelled_under(root, d))
+            if full_real is not None:
+                sensitive_targets.add(full_real.casefold())
     # Both kiro-cli leaves follow ``KIRO_HOME`` — kiro-cli's own home override,
     # honoured by ``kiro_agents_dir()`` and by the registry's own resolver. When it
     # is set, the specs the gateway execs live at ``<KIRO_HOME>/agents`` and the

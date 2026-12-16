@@ -5,7 +5,7 @@ takes its home from ``HOME`` when set, then from ``HOMEDRIVE`` plus ``HOMEPATH``
 and only then from ``USERPROFILE``. When Git's choice names another folder, the
 ``.git-credentials``, ``.netrc`` and ``.ssh`` Git reads live there, so
 :func:`paths_targets._resolve_root_anchors` anchors every home leaf under it as
-well (#52167). Off Windows ``Path.home()`` already reads ``HOME``, so there is no
+well. Off Windows ``Path.home()`` already reads ``HOME``, so there is no
 second folder and nothing is added.
 
 This reads the environment only. It does not stat the folder, because the read

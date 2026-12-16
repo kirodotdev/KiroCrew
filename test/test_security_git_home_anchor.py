@@ -74,6 +74,24 @@ def test_a_linked_home_is_covered_under_both_spellings(homes, monkeypatch, tmp_p
     assert _covered(git_home) == [True, True, True]
 
 
+def test_a_linked_leaf_under_git_home_is_refused_at_its_real_path(
+    homes, monkeypatch, tmp_path
+) -> None:
+    """A dotfile-managed ``.ssh`` link under Git's home: the key's real path is refused."""
+    _profile, git_home = homes
+    store = tmp_path / "dotfiles-ssh"
+    store.mkdir()
+    (store / "id_ed25519").write_text("dummy", encoding="utf-8")
+    (git_home / ".ssh" / "id_ed25519").unlink()
+    (git_home / ".ssh").rmdir()
+    try:
+        (git_home / ".ssh").symlink_to(store, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a directory symlink")
+    monkeypatch.setenv("HOME", str(git_home))
+    assert security.is_sensitive_path(str(store / "id_ed25519"))
+
+
 def test_homedrive_homepath_is_a_root_when_home_is_unset(homes, monkeypatch) -> None:
     _profile, git_home = homes
     _set_homedrive(monkeypatch, git_home)
