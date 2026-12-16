@@ -155,6 +155,26 @@ def test_with_nothing_held_a_heavy_claim_is_granted_wherever_it_was(weight, lift
         assert outcomes[0] == outcomes[1], (free, machine, floor)
 
 
+@pytest.mark.parametrize("weight", [25, 32, 48])
+def test_with_nothing_held_a_claim_above_the_heavy_line_is_granted_up_to_the_limit(weight):
+    """A claim the line cannot hold fits an empty budget while it is no heavier than
+    the limit (48 here, a line of 24): the line keeps the burst only beside holders."""
+    budget = _budget(48, 48)
+    limit = budget.limit()
+    assert budget._line(1.5, limit) < weight <= limit
+    assert budget._fits(weight, limit)
+
+    async def run() -> bool:
+        task = asyncio.create_task(budget.acquire("solo", own_engine=_heavy(weight)))
+        await _settle()
+        granted = "solo" in budget._held
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return granted
+
+    assert asyncio.run(run())
+
+
 # -- invariant 3: in_use stays the sum of the held weights ---------------------------
 
 
