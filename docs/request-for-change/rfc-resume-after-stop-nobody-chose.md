@@ -6,7 +6,7 @@ created: 2026-12-15
 last-audited: 2026-12-15
 audited-at: 35e71a790b
 doc-pr: null
-implementation-prs: [53383]
+implementation-prs: [53977]
 tracking-issues: [53098]
 supersedes: []
 superseded-by: []
@@ -14,9 +14,9 @@ superseded-by: []
 
 # RFC: Chats cut by a stop nobody chose resume on the next start
 
-- Status: `in-progress`. A maintainer's approval of this document's pull request is the design sign-off for [#53098](https://github.com/kirodotdev/KiroCrew/issues/53098) (`tier:T3`). The change is built in [#53383](https://github.com/kirodotdev/KiroCrew/pull/53383), which is open; nothing of it is on main. Code read at main `35e71a790b` and at `5293911f371d`, the head of #53383. This document lands on its own because the change moves a default, and the First Principles lane reads that decision off the base branch.
+- Status: `in-progress`. A maintainer's approval of this document's pull request is the design sign-off for [#53098](https://github.com/kirodotdev/KiroCrew/issues/53098) (`tier:T3`). The change is built in [#53977](https://github.com/kirodotdev/KiroCrew/pull/53977), which is open; nothing of it is on main. Code read at main `35e71a790b` and at `5293911f371d`, a commit of #53977. This document lands on its own because the change moves a default, and the First Principles lane reads that decision off the base branch.
 - Tracking issue: [#53098](https://github.com/kirodotdev/KiroCrew/issues/53098)
-- Implementation: [#53383](https://github.com/kirodotdev/KiroCrew/pull/53383)
+- Implementation: [#53977](https://github.com/kirodotdev/KiroCrew/pull/53977)
 - Amends: the rule of [#40021](https://github.com/kirodotdev/KiroCrew/pull/40021), whose row for any stop (`kirocrew stop`, `systemctl stop`/`restart`, Ctrl-C, desktop quit) reads "recorded, never resumed on their own".
 
 ## Problem
@@ -72,7 +72,7 @@ No setting restores today's default. To end turns so that they stay ended, stop 
 
 ## Backward compatibility
 
-The stop record gains two optional fields (`user_stop`, `held`) and the sub-agent record one (`user_stop`). A record without them is decided by the boot's own reading of the mark, and main reads a record that carries them by its `names`, `build` and `boot_seen`. A `git revert` of #53383 restores today's rule.
+The stop record gains two optional fields (`user_stop`, `held`) and the sub-agent record one (`user_stop`). A record without them is decided by the boot's own reading of the mark, and main reads a record that carries them by its `names`, `build` and `boot_seen`. A `git revert` of #53977 restores today's rule.
 
 ## Not decided here
 
