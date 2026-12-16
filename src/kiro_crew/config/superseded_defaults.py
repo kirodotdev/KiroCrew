@@ -697,9 +697,8 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         new_default="enforce",
         changed_in="#48470",
         note=(
-            "off lets lessons from turns no person sent become standing rules; "
-            "it is also the gate's rollback, so keep it with "
-            "`kirocrew config defaults --keep memory.lesson_origin_gate`"
+            "off is the gate's rollback, and with it lessons from turns no person "
+            "sent (another session, an auto-nudge, a cron run) can become standing rules"
         ),
         applies=_written_before_lesson_origin_gate_on,
     ),
