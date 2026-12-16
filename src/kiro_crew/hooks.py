@@ -12,10 +12,11 @@ from __future__ import annotations
 # and ``hooks.sys`` wholesale to simulate Windows and macOS, which works only while the
 # whole call graph reads them from here.
 import asyncio  # noqa: F401 - read by the owners
+import contextlib  # noqa: F401 - read by the owners
 import copy  # noqa: F401 - read by the owners
 import errno  # noqa: F401 - read by the owners
 import fnmatch  # noqa: F401 - read by the owners
-import functools
+import functools  # noqa: F401 - read by the owners
 import hashlib as _hashlib  # noqa: F401 - read by the owners
 import json  # noqa: F401 - read by the owners
 import logging
@@ -27,13 +28,15 @@ import tempfile  # noqa: F401 - read by the owners
 import threading  # noqa: F401 - read by the owners
 import time  # noqa: F401 - read by the owners
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence  # noqa: F401
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from dataclasses import replace as dataclasses_replace  # noqa: F401 - owners read it
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple  # noqa: F401
+from urllib.parse import urlsplit  # noqa: F401 - read by the owners
 
 from kiro_crew import jsonl_util, pinned_fs, platform_compat, security, webhooks  # noqa: F401
 from kiro_crew._facade_compose import compose as _facade_compose
@@ -48,7 +51,10 @@ from kiro_crew.atomic_write import (  # noqa: F401 - read by the pinned_writes o
     _XATTR_UNSUPPORTED_ERRNOS,
     _is_access_control_xattr,
     _should_carry_xattr,
+    read_bytes_with_retry,
+    replace_with_retry_checked,
 )
+from kiro_crew.bounded_read import bounded_read  # noqa: F401 - read by the two read owners
 from kiro_crew.config import paths as _config_paths
 
 # ``_coerce_bool`` reads a hand-edited bool without the ``bool("false")`` trap;
@@ -65,6 +71,7 @@ from kiro_crew.hook_runtime import descriptor_identity as _owner_descriptor_iden
 from kiro_crew.hook_runtime import gate_tiers as _owner_gate_tiers
 from kiro_crew.hook_runtime import governance_gate as _owner_governance_gate
 from kiro_crew.hook_runtime import hook_dispatch as _owner_hook_dispatch
+from kiro_crew.hook_runtime import hook_manager as _owner_hook_manager
 from kiro_crew.hook_runtime import hook_types as _owner_hook_types
 from kiro_crew.hook_runtime import internal_reads as _owner_internal_reads
 from kiro_crew.hook_runtime import pinned_writes as _owner_pinned_writes
@@ -77,9 +84,14 @@ from kiro_crew.hook_runtime import tool_identity as _owner_tool_identity
 from kiro_crew.hook_runtime import windows_paths as _owner_windows_paths
 from kiro_crew.hook_runtime.denied_commands import (  # noqa: F401
     _governance_pinned_command_ids,
+    _last_good_rules,
+    _publish_denied_state,
+    _read_denied_commands_state,
     effective_denied_regexes_from_config,
     hooks_config_from_config_dict,
     load_denied_commands_state,
+    owner_enabled_builtin_ids,
+    record_denied_state_save,
     resolve_denied_notes,
     resolve_effective_denied_regexes,
     splice_denied_commands,
@@ -97,11 +109,20 @@ from kiro_crew.hook_runtime.descriptor_identity import (  # noqa: F401
 # bound here, not only in gate_tiers.
 from kiro_crew.hook_runtime.gate_tiers import (  # noqa: F401
     GateFacts,
+    _command_is_read_only,
+    _command_matches_any,
+    _is_spec_write_call,
     _operator_confirms,
     _rule_exfil,
     _rule_sensitive_bash,
     _rule_sensitive_path,
+    _spec_builtin_names,
+    _spec_command_composed,
+    _spec_command_granted,
+    _spec_read_granted,
+    _spec_write_granted,
     _tier_app_own_server,
+    _tier_batch_guard_grant,
     _tier_deny_rules,
     _tier_governance,
     _tier_mcp_auto_deny,
@@ -109,10 +130,17 @@ from kiro_crew.hook_runtime.gate_tiers import (  # noqa: F401
     _tier_param_paths,
     _tier_read_only,
     _tier_search_target,
+    _tier_spec_builtin_grant,
+    _tier_spec_denies,
+    _tier_spec_shell_allowlist,
+    _tier_spec_unjudged_denies,
+    _tier_spec_write_allowlist,
     _tier_targets,
     _tier_unverifiable_shell,
     _tier_write_protected,
+    _write_target_uncovered,
     gate_tier_problems,
+    grant_spec_builtin,
     shell_rules,
 )
 from kiro_crew.hook_runtime.governance_gate import (  # noqa: F401
@@ -123,12 +151,22 @@ from kiro_crew.hook_runtime.governance_gate import (  # noqa: F401
     _spawn_policy_denial,
 )
 from kiro_crew.hook_runtime.hook_dispatch import (  # noqa: F401
+    _lane_dispatch_is_permitted,
+    _run_one_lane_hook,
+    _session_lane_matcher_context,
+    _status_tag_ids,
+    dispatch_session_lane_changed_bulk,
     fire_tool_hooks,
     get_global_hook_store,
+    hook_tool_input,
     permission_pre_tool_block,
     persisted_hook_store,
     pre_tool_match_names,
     set_global_hook_store,
+)
+from kiro_crew.hook_runtime.hook_manager import (  # noqa: F401
+    HookManager,
+    _fail_closed_on_gate_crash,
 )
 from kiro_crew.hook_runtime.hook_types import (  # noqa: F401
     AutoReplyHook,
@@ -152,6 +190,9 @@ from kiro_crew.hook_runtime.pinned_writes import (  # noqa: F401
 )
 from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
     PathDecline,
+    _identity_gate_path,
+    _note_validated_read_refusal,
+    _own_realpath,
     safe_copy_file_nolink,
     safe_file_identity,
     safe_read_file,
@@ -167,7 +208,10 @@ from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
 from kiro_crew.hook_runtime.script_hooks import (  # noqa: F401
     ScriptHookResult,
     ScriptHookStore,
+    _apply_scope,
+    _hook_path,
     _hook_subprocess_env,
+    _script_hook_enabled_from,
     run_script_hook,
 )
 from kiro_crew.hook_runtime.script_validation import (  # noqa: F401
@@ -188,26 +232,47 @@ from kiro_crew.hook_runtime.stream_caps import (  # noqa: F401
 )
 from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     ToolCall,
+    _allowlist_patterns,
     _app_owns_mcp_server,
     _builtin_app_for_agent,
+    _builtin_paths_proven,
     _context_matches,
+    _cu_read_only_auto_approve,
+    _glob_pattern_leaves_root,
+    _grant_matches,
+    _granted_names,
+    _granted_patterns,
     _has_global_inline_flags,
+    _hook_matcher_alternatives,
+    _hook_tool_matches,
+    _hook_tool_regex_matches,
     _host_builtin_alias,
     _is_declared_builtin_mcp_server,
     _is_deepseek_read_only_builtin,
     _is_first_party_app,
+    _is_first_party_read_only_mcp_tool,
     _is_harness_read_only_builtin,
+    _is_host_file_read_builtin_call,
     _is_host_read_only_builtin,
+    _is_host_search_builtin_call,
     _normalize_tool_name,
     _note_title_only_grant_pattern,
+    _plain_str,
+    _search_root_anchored,
     _tool_matches,
     event_is_spawn_run,
     hook_gate_kwargs,
     identity_grant_covers_child,
+    is_fetch_url_text,
+    mcp_deny_refs,
     mcp_identity_ref,
+    names_subagent_tool,
+    proven_fetch_url,
+    raw_shell_commands,
     set_builtin_app_agents,
     set_builtin_app_mcp_servers,
     set_builtin_app_names,
+    stated_mcp_name,
     title_is_trusted_mcp_identity,
     untruncated_shell_title,
 )
@@ -224,11 +289,13 @@ from kiro_crew.hook_runtime.windows_paths import (  # noqa: F401
 # call it through this module's global, which the seam tests monkeypatch to
 # simulate a host where a descriptor's path cannot be read.
 from kiro_crew.pinned_fs import fd_real_path as _fd_real_path  # noqa: F401
-from kiro_crew.platform import current_context, redact_via_context
-from kiro_crew.platform.governance import (
+from kiro_crew.platform import current_context, redact_via_context  # noqa: F401
+from kiro_crew.platform.governance import (  # noqa: F401  (read by hook_runtime owners)
     CU_CLASS_OBSERVE,
+    _every_operation_names_a_path,
     computer_use_action_classes,
     computer_use_action_from_title,
+    mcp_title_to_ref,
 )
 
 # The bounded, depth-aware target-path walk lives one layer below both this
@@ -236,9 +303,16 @@ from kiro_crew.platform.governance import (
 # are defined). Imported here so ``hooks.TARGET_PATH_KEYS`` / ``hooks.TargetPaths``
 # / ``hooks.target_paths`` (and the work caps) stay importable at their historic
 # names; hooks keeps its HARD-DENY reading of ``TargetPaths.truncated``.
+from kiro_crew.platform.spec_denied_grant import (  # noqa: F401  (read by tool_identity)
+    SpecDeniedGrant,
+    SpecParentLimits,
+    as_parent_limits,
+    as_spec_denied_grant,
+)
 from kiro_crew.platform.tool_names import (  # noqa: F401  (read by hook_runtime owners)
     DEEPSEEK_READ_ONLY_TOOLS,
     KIRO_TOOL_ALIASES,
+    builtin_names,
     deepseek_policy_alias,
     policy_alias_split,
     policy_aliases,
@@ -254,22 +328,37 @@ from kiro_crew.platform.tool_paths import (  # noqa: F401  (re-exported for call
 )
 from kiro_crew.security import (  # noqa: F401 - the path owners read these
     audit_bash_exfiltration,
+    caller_canonicalised,
+    canonical_path_refusal,
+    gate_expands_spelling,
     is_sensitive_bash_command,
+    is_sensitive_canonical_path,
     is_sensitive_path,
     is_sensitive_write_path,
     is_unverifiable_path_refusal,
     sensitive_path_refusal,
     sensitive_write_path_refusal,
 )
+from kiro_crew.security.paths_resolver import bounded_judgment  # noqa: F401
 from kiro_crew.security.readonly_bash import (  # noqa: F401 - the owners read them
     command_invokes_git,
     is_read_only_bash,
 )
-from kiro_crew.sel import sel
+from kiro_crew.sel import sel  # noqa: F401
 from kiro_crew.session_directive import CORE_MCP_SERVER  # noqa: F401
-from kiro_crew.validation import _bounded_pattern_search  # noqa: F401
+from kiro_crew.validation import _MCP_ARGS_MAX_STRING, _bounded_pattern_search  # noqa: F401
 
 logger = logging.getLogger(__name__)
+
+#: Strong references to in-flight ``SessionLaneChanged`` dispatches. Without them
+#: asyncio may collect a task mid-run, which would drop a hook silently rather than
+#: noisily. Lives on the facade because owner functions run on these globals, so a
+#: set defined in the owner would be written to a namespace nothing else reads.
+_lane_dispatch_tasks: set[asyncio.Task] = set()
+
+#: The reasons ``safe_read_file_bytes_nolink`` has already logged a refusal for, so
+#: each is written once per process (``_note_validated_read_refusal``).
+_VALIDATED_READ_REFUSALS_LOGGED: set[str] = set()
 
 
 # ── Hook Results ──
@@ -292,6 +381,8 @@ HOOK_EVENT_PRE_TOOL_USE = "PreToolUse"
 HOOK_EVENT_POST_TOOL_USE = "PostToolUse"
 HOOK_EVENT_STOP = "Stop"
 
+HOOK_EVENT_SESSION_LANE_CHANGED = "SessionLaneChanged"
+
 #: The events the gateway itself fires. ``ScriptHookStore.fire`` has a call site
 #: for each one, and ``steering-and-hooks.md`` documents their exit-code
 #: contract. Membership here is what makes an event a *lifecycle* event.
@@ -301,6 +392,7 @@ HOOK_EVENTS = (
     HOOK_EVENT_PRE_TOOL_USE,
     HOOK_EVENT_POST_TOOL_USE,
     HOOK_EVENT_STOP,
+    HOOK_EVENT_SESSION_LANE_CHANGED,
 )
 
 # Triggers a Kiro Agent session owns that the gateway has no lifecycle call site
@@ -312,7 +404,7 @@ HOOK_EVENTS = (
 #
 # "No event fires them" is not "the command cannot run": the dashboard's Test
 # endpoint runs a STORED hook's command on demand and never consults this tuple
-# (``handlers/hooks.py`` ``api_hook_test`` -> ``run_script_hook``), so Test works on
+# (``handlers/hooks_scripts.py`` ``api_hook_test`` -> ``run_script_hook``), so Test works on
 # one of these exactly as it does on a fired event.
 #
 # They are not equidistant from running, and a reader planning the delivery side
@@ -344,6 +436,11 @@ HOOK_EVENT_FILE_EDITED = "FileEdited"
 HOOK_EVENT_FILE_DELETED = "FileDeleted"
 HOOK_EVENT_USER_TRIGGERED = "UserTriggered"
 
+#: Every event nothing fires today, whatever the reason. The store reads this one
+#: for the activation contract -- a hook created on any of these is stored switched
+#: off -- because an armed-looking row that cannot run is the same defect either
+#: way. The six honour a caller's explicit ``enabled: true``, because a Kiro Agent
+#: can already ask for them, so that consent names a moment that exists.
 HOOK_EVENTS_KAS_ONLY = (
     HOOK_EVENT_PRE_TASK_EXECUTION,
     HOOK_EVENT_POST_TASK_EXECUTION,
@@ -367,8 +464,23 @@ HOOK_EVENTS_AGENT_REQUESTED = (
 #: Every event a hook may be authored against and persisted under. This is the
 #: authoring vocabulary -- the dashboard form's options, the create/update
 #: schemas, and the store's own load and save gates all read this set, so an
-#: event absent from it is refused at authoring time and dropped on reload.
+#: event absent from it is refused at authoring time and not loaded on reload.
+#: Not ERASED, though: ``_load`` keeps such a row in ``_unparsed_hook_entries``
+#: and ``_save`` writes it back, so a row stored under a name that later leaves
+#: this set survives in ``hooks.json`` and runs again if the name returns.
 HOOK_EVENTS_ALL = HOOK_EVENTS + HOOK_EVENTS_KAS_ONLY
+
+
+#: A tag id reaches the matcher grammar only if it matches this. An allowlist rather
+#: than a separator screen: refusing ``:`` and ``;`` alone would still admit
+#: ``fnmatch`` metacharacters, and the grammar is consumed by ``fnmatch`` -- an id of
+#: ``*`` would make the selector written for it match EVERY lane change and run that
+#: tag's hook on sessions it was never registered for. ``.`` is admitted because
+#: ``fnmatch`` treats it as a literal, so a hand-named ``in.review`` still reaches a
+#: matcher. Lower-case only, because ``_context_matches`` folds case and an upper-case
+#: id would otherwise admit two spellings of one token.
+_TOKEN_ALLOWED = re.compile(r"\A[a-z0-9_.-]+\Z")
+
 
 #: Every ``matcher_mode`` a script hook may be authored with; ``glob`` is the
 #: default. ``validate_hook_fields`` refuses any other value at create and update,
@@ -401,6 +513,37 @@ def uncounted_gate():
         _GATE_UNCOUNTED.reset(token)
 
 
+#: Set by :func:`unattended_turn`; read by ``_governance_denial``.
+_UNATTENDED_TURN: ContextVar[bool] = ContextVar("kirocrew_unattended_turn", default=False)
+
+
+@contextmanager
+def unattended_turn(active: bool = True):
+    """Judge the gate calls made inside this block as an UNATTENDED turn's.
+
+    For a turn no person is watching: a cron job, a heartbeat task, a monitor
+    wake. The one thing it changes is what the governance tier does when its own
+    evaluation raises: an unattended call is refused, because nobody is there to
+    notice that policy went unchecked, while an attended call keeps "no
+    governance opinion" so a transient fault never refuses an ordinary user
+    action. Every other tier judges the call exactly as before.
+
+    The marker is a ContextVar, so it reaches the tool-gate pool thread (which
+    runs the call in a copy of the caller's context) and nothing outside this
+    block. Wrap the single gate consultation, not a whole turn, so a task the
+    turn spawns does not inherit it. ``active=False`` is a no-op, for a call site
+    that only sometimes runs unattended.
+    """
+    if not active:
+        yield
+        return
+    token = _UNATTENDED_TURN.set(True)
+    try:
+        yield
+    finally:
+        _UNATTENDED_TURN.reset(token)
+
+
 #: The reason a call is refused when the gate itself raised while judging it.
 #: Says plainly that the refusal is a gate defect, not a rule the call broke and
 #: not a user action -- without it the host surfaces kiro-cli's generic
@@ -420,40 +563,6 @@ GATE_TABLE_UNSOUND_REASON = (
     "call is refused and nothing ran. This is a Kiro Crew bug, not a policy rule and not "
     "a user action."
 )
-
-
-def _fail_closed_on_gate_crash(judge: Any) -> Any:
-    """Turn an exception out of the tool gate into a visible security deny.
-
-    The gate parses untrusted command text, and a parser can raise on input
-    nobody anticipated (a NUL byte once made the inline-payload lexer raise
-    ``SystemError``). An exception that escapes ``HookManager.judge`` (and so
-    ``on_tool_call``) reaches each caller's own handling -- some refuse with a
-    vague reason, some let the turn fail, and on the dashboard the call was
-    reported as aborted by the user. Refusing here, in the one place every
-    surface consults, makes the outcome the same everywhere: fail closed, and
-    say why.
-
-    ``PlatformCompositionError`` still propagates: it means the host itself is
-    mis-composed, which the gate re-raises on purpose so a broken install is
-    loud instead of degrading one call at a time. ``functools.wraps`` keeps the
-    wrapped signature visible to ``inspect``.
-    """
-
-    @functools.wraps(judge)
-    def wrapper(self: Any, *args: Any, **kwargs: Any) -> ToolHookResult:
-        try:
-            result: ToolHookResult = judge(self, *args, **kwargs)
-            return result
-        except Exception as exc:
-            from kiro_crew.platform.context import PlatformCompositionError
-
-            if isinstance(exc, PlatformCompositionError):
-                raise
-            logger.exception("tool gate raised while judging a call; refusing it")
-            return ToolHookResult.deny(GATE_CRASH_REASON.format(error=type(exc).__name__))
-
-    return wrapper
 
 
 # ── Gate table types ──
@@ -495,336 +604,23 @@ class GateTier(NamedTuple):
     rules: tuple[GateRule, ...] = ()
 
 
+#: An extra condition on ``grant_spec_builtin`` (``hook_runtime/gate_tiers.py``):
+#: handed the judgement's facts and the names the call answers to, it may only
+#: NARROW the grant.
+SpecBuiltinAllow = Callable[[GateFacts, tuple[str, ...]], bool]
+
+
 _BUNDLED_AUTO_APPROVE_TOOLS: list[str] = []
+
+_DENIED_STATE_LAST_GOOD: dict[str, str] = {}
+_DENIED_STATE_LOCK = threading.Lock()
+_DENIED_STATE_GEN: dict[str, int] = {}
 
 
 # ── Spawn auto-approve identity: ``event_is_spawn_run`` in hook_runtime/tool_identity.py ──
 
 
-# ── HookManager ──
-
-
-class HookManager:
-    """Process messages and tool calls through config-driven rules."""
-
-    def __init__(self, config: HooksConfig | None = None):
-        self._config = config or HooksConfig()
-        self._config_sub: object | None = None
-
-    def reload(self, config: HooksConfig) -> None:
-        """Hot-reload hooks config."""
-        self._config = config
-
-    def watch_config(self) -> object:
-        """Re-read the ``hooks`` section from config.json on every config write.
-
-        Opt-in rather than automatic, because a DERIVED manager must not follow
-        config: the heartbeat-scoped manager (``_build_heartbeat_hooks``)
-        deliberately drops the user's ``auto_approve_tools`` so
-        the heartbeat allowlist (``_heartbeat_approval``) is the sole approval
-        authority, and re-reading the
-        section would hand that widening straight back. Only the primary
-        interactive manager -- the one the gateway builds from config in the first
-        place -- calls this; the heartbeat manager is re-derived from it each cycle,
-        so it inherits the reload without subscribing.
-
-        The keystone opt-out state is spliced in by
-        :func:`hooks_config_from_config_dict`, so a ``config.json`` write never
-        reverts a Settings>Security change (and vice versa).
-
-        Idempotent: a repeated call on the same manager is a no-op returning the
-        existing subscription, so a caller that cannot easily tell whether a
-        given manager already watches config cannot stack a duplicate applier.
-        """
-        if self._config_sub is not None:
-            return self._config_sub
-        from kiro_crew.config import live
-
-        self._config_sub = live.subscribe(
-            "hooks", callback=self._on_config_change, name="HookManager"
-        )
-        return self._config_sub
-
-    def _on_config_change(self, change: object) -> None:
-        before = self._config
-        after = hooks_config_from_config_dict(getattr(change, "new").hooks)
-        self.reload(after)
-        # A hooks reload can WIDEN what runs without a prompt, and config.json is
-        # writable by an auto-approved agent shell, so an approval-set change is
-        # SEL-audited the way the channel transports audit an allow-list reload:
-        # by COUNT and flag, never by tool name (governance still caps the set).
-        added = len(set(after.auto_approve_tools) - set(before.auto_approve_tools))
-        removed = len(set(before.auto_approve_tools) - set(after.auto_approve_tools))
-        flags = {
-            "sources": (before.auto_approve_sources != after.auto_approve_sources),
-            "subagent_spawn": (
-                before.auto_approve_subagent_spawn != after.auto_approve_subagent_spawn
-            ),
-            "subagent_tools": (
-                before.auto_approve_subagent_tools != after.auto_approve_subagent_tools
-            ),
-        }
-        flipped = sorted(k for k, v in flags.items() if v)
-        # Removing a ``confirm_tools`` pattern widens too: the gate stops asking
-        # for the calls it named.
-        confirm_added = len(set(after.confirm_tools) - set(before.confirm_tools))
-        confirm_removed = len(set(before.confirm_tools) - set(after.confirm_tools))
-        confirm_note = (
-            f" confirm_added={confirm_added} confirm_removed={confirm_removed}"
-            if confirm_added or confirm_removed
-            else ""
-        )
-        if added or removed or flipped or confirm_note:
-            logger.warning(
-                "hooks: auto-approval set changed via config reload (+%d/-%d tool(s), "
-                "flags: %s, confirm: +%d/-%d)",
-                added,
-                removed,
-                ",".join(flipped) or "none",
-                confirm_added,
-                confirm_removed,
-            )
-            sel().log_api_access(
-                caller="config",
-                operation="hook_manager.reconfigure",
-                outcome="auto_approve_changed",
-                source="hooks",
-                resources=(
-                    f"added={added} removed={removed} size={len(after.auto_approve_tools)}"
-                    + (f" flags={','.join(flipped)}" if flipped else "")
-                    + confirm_note
-                ),
-            )
-
-    @property
-    def auto_approve_subagent_spawn(self) -> bool:
-        return self._config.auto_approve_subagent_spawn
-
-    @property
-    def auto_approve_subagent_tools(self) -> bool:
-        return self._config.auto_approve_subagent_tools
-
-    # ── Message hooks ──
-
-    def on_message(self, text: str) -> HookResult:
-        """Run message hooks. Returns first match or passthrough."""
-        lower = text.lower()
-
-        # Auto-replies (first match wins)
-        for ar_hook in self._config.auto_replies:
-            if ar_hook.exact:
-                if lower == ar_hook.pattern.lower():
-                    return HookResult.reply(ar_hook.reply)
-            else:
-                if ar_hook.pattern.lower() in lower:
-                    return HookResult.reply(ar_hook.reply)
-
-        # Transforms (first match wins)
-        for tf_hook in self._config.transforms:
-            if tf_hook.pattern.lower() in lower:
-                modified = text
-                if tf_hook.prefix:
-                    modified = f"{tf_hook.prefix}\n{modified}"
-                if tf_hook.suffix:
-                    modified = f"{modified}\n{tf_hook.suffix}"
-                return HookResult.modify(modified)
-
-        # Context injection (all matching rules)
-        injected: list[str] = []
-        for rule in self._config.context_rules:
-            if any(t.lower() in lower for t in rule.triggers):
-                injected.append(rule.context)
-        if injected:
-            return HookResult.inject_context("\n\n".join(injected))
-
-        return HookResult.passthrough()
-
-    # ── Tool hooks ──
-
-    @_fail_closed_on_gate_crash
-    def judge(
-        self,
-        call: ToolCall,
-        *,
-        session_key: str = "",
-        agent: str = "",
-        app: str = "",
-        classifier_only: bool = False,
-    ) -> ToolHookResult:
-        """Whether *call* is auto-approved, denied, or handled normally.
-
-        Walks :data:`GATE_TIERS` in table order and returns the first verdict a tier
-        hands back, stamped with that tier's name in ``ToolHookResult.tier`` (a
-        per-target tier stamps the rule that refused). No tier decides: ``allow``,
-        which falls through to the surface's own approval path.
-
-        What holds for every call, whatever the table holds:
-
-        * every deny tier runs before every grant tier, and the read-only
-          classifier runs last -- the table's kinds are monotone, which
-          ``gate_tier_problems`` checks when this module loads, so a grant can
-          never re-admit something a deny blocked (an unsound table refuses every
-          call with :data:`GATE_TABLE_UNSOUND_REASON`);
-        * the platform context is read ONCE (:class:`GateFacts`), so a live ceiling
-          refresh cannot split one call's verdict across two policy states;
-        * exactly one ``approval_decisions`` counter is emitted, because every tier
-          returns through ``ToolHookResult``'s counted factories (none under
-          :func:`uncounted_gate`);
-        * nothing here resolves a program name or touches the filesystem beyond the
-          path checks: it is synchronous and called ON the event loop, so the
-          name-grant check runs off-loop in the surfaces;
-        * a tier that raises turns into a visible security deny
-          (``_fail_closed_on_gate_crash``); ``PlatformCompositionError`` propagates.
-
-        ``session_key`` / ``agent`` / ``app`` identify the calling surface so the
-        governance ceiling ∩ active-profile can be resolved and a tool/MCP call
-        denied even when the kiro agent config granted it (the governance headline
-        behavior). They default to ``""``; a caller that supplies identity opts into
-        per-surface governance.
-
-        ``classifier_only`` drops the GRANT tiers -- the app-own-server rule and the
-        operator's ``auto_approve_tools`` globs -- so the only auto-approve left is
-        the read-only classifier's, which carries ``read_only=True`` on the result. A
-        grant vouches for the caller and says nothing about the call's effect;
-        ``ToolApprovalPolicy.READ_ONLY`` (the side chat) has no approver behind it,
-        so a grant honoured there would execute a mutating tool. Every deny tier and
-        governance still run, and a call a grant would have approved is classified
-        on its own merits instead of being refused outright (a grant that shadows a
-        read costs nothing, a grant that shadows a write approves nothing). Default
-        ``False``: a caller with an interactive approver keeps the grants.
-        """
-        if _GATE_TABLE_PROBLEMS:
-            return ToolHookResult.deny(GATE_TABLE_UNSOUND_REASON)
-        facts = GateFacts(
-            self,
-            call,
-            session_key=session_key,
-            agent=agent,
-            app=app,
-            classifier_only=classifier_only,
-        )
-        for tier in GATE_TIERS:
-            verdict = tier.judge(facts, tier)
-            if verdict is not None:
-                if not verdict.tier:
-                    verdict.tier = tier.name
-                return verdict
-        return ToolHookResult.allow()
-
-    @_fail_closed_on_gate_crash
-    def on_tool_call(
-        self,
-        tool_name: str,
-        *,
-        session_key: str = "",
-        agent: str = "",
-        app: str = "",
-        tool_kind: str = "",
-        raw_params: dict | None = None,
-        diff_path: str = "",
-        command: str | None = None,
-        is_shell: bool = False,
-        mcp_server_name: str = "",
-        mcp_tool_name: str = "",
-        mcp_identity_trusted: bool = False,
-        mcp_identity_unreadable: bool = False,
-        kas_builtin_ids: bool = False,
-        harness_builtin_tool: str = "",
-        deepseek_tool_name: str = "",
-        spawn_target: str = "",
-        resolved_agent: str = "",
-        classifier_only: bool = False,
-    ) -> ToolHookResult:
-        """:meth:`judge`, for a caller that holds the call as keywords.
-
-        ``tool_name`` is the call's display title; every other keyword is the
-        :class:`ToolCall` field of the same meaning (``tool_kind`` -> ``kind``,
-        ``mcp_server_name`` -> ``mcp_server``, ``mcp_tool_name`` -> ``mcp_tool``,
-        ``mcp_identity_trusted`` -> ``identity_trusted``, ``mcp_identity_unreadable``
-        -> ``identity_unreadable``) or a surface argument of
-        :meth:`judge`. A dispatcher holding a permission event passes
-        ``**hook_gate_kwargs(event)``, so an enforcement-relevant event field is
-        threaded once. Each field's security meaning is documented on
-        :class:`ToolCall`; what the gate does with them, on :meth:`judge` and in
-        :data:`GATE_TIERS`. Wrapped like :meth:`judge`, so a call that cannot even
-        bind (a stray keyword, a surface argument passed positionally) is refused as
-        a gate crash rather than raised into the caller's own handling.
-        """
-        return self.judge(
-            ToolCall(
-                title=tool_name,
-                kind=tool_kind,
-                raw_params=raw_params,
-                diff_path=diff_path,
-                command=command,
-                is_shell=is_shell,
-                mcp_server=mcp_server_name,
-                mcp_tool=mcp_tool_name,
-                identity_trusted=mcp_identity_trusted,
-                identity_unreadable=mcp_identity_unreadable,
-                kas_builtin_ids=kas_builtin_ids,
-                harness_builtin_tool=harness_builtin_tool,
-                deepseek_tool_name=deepseek_tool_name,
-                spawn_target=spawn_target,
-                resolved_agent=resolved_agent,
-            ),
-            session_key=session_key,
-            agent=agent,
-            app=app,
-            classifier_only=classifier_only,
-        )
-
-    def _effective_denied(self, ctx: object) -> list[str]:
-        """Resolve the effective regex-tier denied set for this call.
-
-        Combines the still-enabled built-in rules (after applying
-        ``disable_all`` / ``disabled_ids``, with governance-pinned rule ids
-        force-re-added) with the user's own enabled ``user_added`` regexes. The
-        result is passed to ``authority.is_denied(..., denied_regexes=)``; the
-        glob-tier ``auto_deny_tools`` still travel through ``extra_patterns``.
-        """
-        return resolve_effective_denied_regexes(self._config, ctx)
-
-    def _denied_notes(self) -> dict[str, str]:
-        """Operator notes for the user patterns in the effective denied set.
-
-        Passed alongside ``denied_regexes`` so a refusal can carry the operator's
-        own remediation line. Empty dict when nothing is annotated, which is the
-        pre-existing behavior (reason = the bare pattern).
-        """
-        return resolve_denied_notes(self._config)
-
-    def operator_denied_regexes(self) -> list[str]:
-        """The operator's own enabled ``user_added`` regexes, and nothing else.
-
-        The part of :meth:`effective_denied_regexes` the operator authored: no
-        shipped built-in and no governance pin. Always a list, never ``None``,
-        because ``security.is_denied`` reads ``None`` as "every built-in". These
-        are the regex-tier patterns the file-search synthesized target meets, and
-        they judge the title kiro-cli sent when ``untruncated_shell_title`` rebuilt
-        it -- in the gate's deny-rules tier and in
-        ``llm_helpers._resolve_permission`` -- where a shipped rule only misreads
-        the cut but an operator's rule may have been written against exactly that
-        text.
-        """
-        return [p.pattern for p in self._config.denied_commands_user_added if p.enabled]
-
-    def effective_denied_regexes(self, *, include_governance_pins: bool = True) -> list[str]:
-        """Public accessor for the effective regex-tier denied set.
-
-        Resolves the platform context itself, so callers outside the tool-call
-        gate (e.g. ``llm_helpers._resolve_permission`` on the cron / Slack /
-        workflow / heartbeat surfaces) can honor the SAME user opt-out +
-        governance-pin state that ``on_tool_call`` enforces, instead of failing
-        closed to all built-ins and re-introducing "disabled but still blocked".
-
-        Pass ``include_governance_pins=False`` only to CLASSIFY a deny that has
-        already been decided by the pinned set — never to decide one. See
-        ``resolve_effective_denied_regexes``.
-        """
-        return resolve_effective_denied_regexes(
-            self._config, current_context(), include_governance_pins=include_governance_pins
-        )
+# ── HookManager: in hook_runtime/hook_manager.py ──
 
 
 # ACP semantic tool kinds treated as read-only for the non-shell auto-approve
@@ -847,6 +643,66 @@ _HOST_READ_ONLY_BUILTIN_TOOLS: frozenset[str] = frozenset(
     {"fs_read", "glob", "grep", "web_fetch", "web_search"}
 )
 
+# kiro-cli's file-search built-ins, which the interactive read-only tier approves
+# on their host-stamped identity (``_is_host_search_builtin_call``). kiro-cli stamps
+# them ``kind="search"``, a kind the tier's allow-list does not take, so without
+# this every grep or glob outside the session's folder asked, while ``fs_read`` of
+# the same file did not. A subset of ``_HOST_READ_ONLY_BUILTIN_TOOLS`` on purpose
+# (``test_host_search_builtins_are_host_read_only``): only file reads, never the
+# network built-ins.
+_HOST_SEARCH_BUILTIN_TOOLS: frozenset[str] = frozenset({"glob", "grep"})
+
+# The operations of kiro-cli's ``code`` built-in that only read: tree-sitter
+# lookups that need no language server. ``code`` as a whole can write
+# (``pattern_rewrite``, ``rename_symbol``, ``format``, ``apply_code_action``) and
+# starts language servers (``initialize_workspace``, and every LSP-backed
+# operation), so it is never a host read-only built-in; one of these operations,
+# named in the call's own arguments, is. kiro-cli stamps ``kind="read"`` on EVERY
+# ``code`` call, a rewrite included (captured live, 2.35.1), so the kind proves
+# nothing about which operation runs. Add only an operation that reads files and
+# runs nothing.
+_CODE_READ_ONLY_OPERATIONS: frozenset[str] = frozenset(
+    {"get_document_symbols", "lookup_symbols", "pattern_search", "search_symbols"}
+)
+
+# Kiro Crew's OWN read-only MCP tools, keyed by the ``(server, tool)`` pair the
+# transport stamped (``_meta.kiro.mcpServerName`` / ``toolName``), so the same
+# tool name on any other server matches nothing. The read-only tier reads this
+# ONLY for a surface that passed ``trust_reads=True`` to ``judge`` (the
+# dashboard's Reads approval mode); under every other mode and on every other
+# surface an MCP call is as unprovable as before. Each entry is one of the core
+# server's tools whose handler (``mcp_tools/``) reads the user's own Kiro Crew
+# data and calls nothing beyond this gateway: ``memory_recall``
+# (``GET /api/memory/recall``), ``search_chat_history`` / ``get_chat_session``
+# (the transcript store), ``skill_search`` (the installed-skill catalog) and
+# ``local_knowledge_search`` (the local knowledge index; its embedder is
+# in-process). "Read-only" here is a claim about the USER'S world, which is
+# what the approval card guards: the only writes on these paths are the
+# gateway's own housekeeping of its derived indexes (a lazy build, a schema
+# migration or a repair of the skill, history, knowledge or notebook index --
+# ``SkillSearchIndex.sync``, ``history_index._ensure_open``, the knowledge
+# store's migrate step, ``_repair_notebook_index``), which the dashboard pages
+# that read the same data run with no card at all; none writes a user file,
+# memory content or anything outside the gateway's data directory, and none
+# spends model tokens. ``autonudge_judge`` keeps NO MCP allowlist for its own
+# reason -- it labels whether a turn changed anything at all, where an index
+# build counts -- and that reason does not transfer here. ``list_sessions`` is
+# deliberately absent: its ``summarize`` argument asks the gateway to spend
+# model tokens, and this set is matched on identity, never on arguments. Closed
+# and first-party: no config, app or edition adds to it.
+# ``test_first_party_read_only_mcp_tools_are_core_reads``
+# (``test/test_hooks_trusted_identity.py``) pins every entry to a tool the core
+# server really serves and to none of its write tools.
+_FIRST_PARTY_READ_ONLY_MCP_TOOLS: frozenset[tuple[str, str]] = frozenset(
+    {
+        (CORE_MCP_SERVER, "memory_recall"),
+        (CORE_MCP_SERVER, "search_chat_history"),
+        (CORE_MCP_SERVER, "get_chat_session"),
+        (CORE_MCP_SERVER, "skill_search"),
+        (CORE_MCP_SERVER, "local_knowledge_search"),
+    }
+)
+
 
 # Semantic kinds known to mutate/execute. DOCUMENTATION ONLY — the gate does not
 # branch on this set, and must not start: `tool_kind` arrives verbatim from the ACP
@@ -863,7 +719,8 @@ _WRITE_TOOL_KINDS: frozenset[str] = frozenset(
 )
 
 
-# Canonical ``<app>:<server>`` names DECLARED in shipped builtin manifests,
+# Canonical ``<app>:<server>`` names DECLARED in shipped builtin manifests (a
+# former builtin's adopted record included, ``apps/builtin_adoption_gate.py``),
 # populated ONCE at gateway boot via ``set_builtin_app_mcp_servers`` (see the
 # dashboard startup). Parallel to ``_BUILTIN_APP_NAMES`` and kept as a plain
 # module global for the same reason — the PreToolUse gate does ZERO filesystem
@@ -896,39 +753,6 @@ _BUILTIN_APP_NAMES: frozenset[str] = frozenset()
 # unrecognised agent yields no app identity and its own-server calls simply
 # prompt, exactly as before this map existed.
 _BUILTIN_APP_AGENTS: dict[str, str] = {}
-
-
-def _cu_read_only_auto_approve(tool_name: str) -> bool:
-    """True when *tool_name* is a computer-use OBSERVATION tool and the feature is on.
-
-    Two independent conditions, both required:
-
-    * the action is classified ``observe`` by the code-owned table in
-      ``platform/governance.py`` (never by a title heuristic, and never by a
-      private copy of the table — the class table is the single source of truth);
-    * the keystone primary enable says the feature is on, so a disabled feature's
-      tools are not silently pre-approved.
-
-    Fail-CLOSED (False on any error): failing to auto-approve merely falls through
-    to interactive approval, which is the safe direction.
-    """
-    action = computer_use_action_from_title(tool_name)
-    if not action:
-        return False
-    if CU_CLASS_OBSERVE not in computer_use_action_classes(action):
-        return False
-    try:
-        # Deferred deliberately: ``enable_state`` imports ``config.loader``, which
-        # hooks.py keeps OFF its module import path (the loader fires the data-home
-        # migration and pulls the whole config stack). Reached only after the
-        # cheap prefix + class tests above, so an ungoverned host with no
-        # computer-use traffic never pays for it.
-        from kiro_crew.computer_use import enable_state
-
-        return enable_state.is_enabled()
-    except Exception:
-        logger.debug("computer-use enable-state probe failed", exc_info=True)
-        return False
 
 
 # Display prefixes that kiro-cli ACP adds to tool titles
@@ -1034,27 +858,25 @@ _TITLE_ONLY_GRANT_NOTED: set[tuple[str, str]] = set()
 _TITLE_ONLY_GRANT_NOTED_CAP = 512
 
 
+#: Completed :func:`_bounded_pattern_search` answers for a regex tool matcher,
+#: keyed by ``(pattern, tool id)``. The answer for a pair never changes, and
+#: AI-DLC's guard matches every tool but the reads, so without this each such call
+#: would start a child. Only a completed match or no-match is kept: a timeout or a
+#: child that could not run may be load, not the pattern, and caching it would keep
+#: the hook off until a restart. An edited hook file brings a new pattern and so a
+#: new key. Least recently used goes first.
+_TOOL_REGEX_CACHE_MAX = 1024
+_tool_regex_cache: OrderedDict[tuple[str, str], bool] = OrderedDict()
+_tool_regex_cache_lock = threading.Lock()
+
+
 _unc_data_home_root_cache: tuple[tuple[object, ...], Path | None] | None = None
 
 
 def _unc_data_home_root() -> Path | None:
     """The data home as a UNC-gate trusted root, memoized per configuration.
 
-    The twin of :func:`_unc_agents_root`, and it exists for the same reason.
-    ``data_home()`` is cheap only on its *default-home* branch: with
-    ``KIROCREW_HOME`` set it calls ``_valid_override_home()`` FIRST, on every
-    call, and that does ``Path(override).expanduser().resolve()`` --
-    filesystem I/O, and on a UNC-shaped override an SMB touch. ``config_dir()``
-    memoizes, but that memo sits BEHIND the predicate, so it never covers this.
-    Measured at this PR's head: three ``protected_ref_spans()`` calls produced
-    three resolves of the override.
-
-    That is the one configuration this gate has to be fast in. A roaming
-    profile is exactly when ``KIROCREW_HOME`` points at a share, so the
-    per-call resolve lands on the host whose latency the gate promises never to
-    depend on -- and :func:`unc_probe_allowed` is reached from
-    ``iter_local_refs``, which ``telegram.renderer._rotate_on_length`` runs
-    INLINE on the event loop against a documented 7-15 us/KB budget.
+    The twin of :func:`_unc_agents_root`.
 
     Resolves through :func:`peek_data_home`, NOT :func:`data_home`: this module
     primes the memo at import time, and ``data_home()`` on a first resolution
@@ -1070,10 +892,11 @@ def _unc_data_home_root() -> Path | None:
     monkeypatched accessor or a reset of the resolution cache all invalidate
     naturally.
 
-    A computation failure memoizes ``None`` (root absent, gate stays total),
-    for the reason :func:`_unc_agents_root` gives: the failure being avoided is
-    a per-call resolve that can block on an SMB timeout, and the degraded state
-    -- UNC attachment paths refused -- is the safe one.
+    A computation failure memoizes ``None``: root absent, so UNC attachment
+    paths are refused and the gate stays total. ``config.paths`` pins only a
+    resolve that returned (``_override_home_pin``), so without this a raising
+    one -- filesystem I/O, an SMB touch on a UNC-shaped override -- would
+    re-run on every gate check, some of them inline on the event loop.
     """
     global _unc_data_home_root_cache
     key: tuple[object, ...] = (
@@ -1244,7 +1067,14 @@ MAX_FILE_BYTES = 50 * 1024 * 1024  # 50 MB safety cap
 
 
 class FileTooLargeError(Exception):
-    """Raised when a file exceeds MAX_FILE_BYTES."""
+    """Raised when a file exceeds MAX_FILE_BYTES or a caller's own byte cap.
+
+    *size* is the measured size in bytes when the raiser knows it, else ``None``.
+    """
+
+    def __init__(self, *args: object, size: int | None = None) -> None:
+        super().__init__(*args)
+        self.size = size
 
 
 # ---------------------------------------------------------------------------
@@ -1277,8 +1107,8 @@ class FileTooLargeError(Exception):
 _INTERNAL_READ_ALLOWLIST: dict[str, str] = {
     # ``kiro_crew.dashboard.handlers.kiro_usage_api`` reads the kiro-cli SSO
     # access token to authenticate a single ``GetUsageLimits`` call to the
-    # hardcoded CodeWhisperer RTS endpoint
-    # (``codewhisperer.us-east-1.amazonaws.com``) that powers the dashboard
+    # hardcoded Kiro control-plane endpoint
+    # (``management.us-east-1.kiro.dev``) that powers the dashboard
     # credit-usage pill -- the same API the Kiro IDE credit meter uses. The
     # token bytes go only to that AWS endpoint over TLS; only the parsed numeric
     # usage dict returns to the process, and it is run through
@@ -1322,6 +1152,12 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # no value is returned. The audit is owed regardless, because the file holds
     # live credential material whatever this reader touches.
     "kiro_cli.idc_identity_probe": ".local/share/kiro-cli/data.sqlite3",
+    # Same store, read by ``kiro_crew.lts_sign_in`` (the shared sign-in
+    # resolver) when Crew's vault holds no sign-in: the token rows and the
+    # ``api.codewhisperer.profile`` row, for the LTS rules fetch and account
+    # lock and for the oss KAS spawn owner. Read-only, never logged; a token is
+    # handed back only once its ``success`` audit is recorded.
+    "lts_sign_in.kiro_cli_store": ".local/share/kiro-cli/data.sqlite3",
     # Same store, read by ``kiro_crew.kiro_prerequisite.identity_fingerprint`` to
     # answer one question on the turn path: does the account signed in NOW differ
     # from the one the running kiro-cli children loaded? Only stable account
@@ -1344,6 +1180,11 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # a conversation export whose access cannot be recorded is dropped from the
     # archive rather than shipped unaudited.
     "aws_control.conversation_export": ".local/share/{kiro-cli,amazon-q}/data.sqlite3",
+    # The same store and the same table-scoped, redacted copy, read by the gateway
+    # itself for an app that holds the ``export.conversations`` grant
+    # (``apps.host_export_conversations``). Audited on every outcome and fail-closed on
+    # success, as above; the copy lands only in that app's own ``exports`` folder.
+    "apps.host_export.conversations": ".local/share/{kiro-cli,amazon-q}/data.sqlite3",
     # Class 2. kiro-cli's MCP OAuth artifact cache under ``~/.aws/sso/cache``.
     # ``kiro_crew.mcp_grant.grant_present`` STATS the paired
     # ``<sha256(mcp_url)>.token.json`` / ``.registration.json`` artifacts to learn
@@ -1397,6 +1238,19 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # as the two entries above (stats only, no bytes returned); see
     # ``api_connections_premint`` for why refusing would be the worse failure.
     "connections_premint.oauth_grant_presence": ".aws/sso/cache/<sha256(mcp_url)>.token.json",
+    # Class 2, the KAS counterpart of the mint entry above. On the KAS backend the
+    # engine's MCP sign-in lands in Crew's dedicated grant vault, not in kiro-cli's
+    # cache, so ``mcp_discovery``'s remote probe also asks
+    # ``kiro_crew.mcp_grant_kas.kas_grant_presence`` whether that vault holds a
+    # ``kiro.mcp.<engine hash>.tokens`` entry for the url. It parses the envelope
+    # for entry NAMES only: the key file is never opened and nothing is decrypted,
+    # so only a boolean leaves the function. The name is a sha256 the caller
+    # derives from the url it already holds, so it cannot ask about another
+    # server's entry by any other route. Audited on every answer, like the probe's
+    # kiro-cli lookup, because "missing" is what renders "Sign-in required";
+    # best-effort for the same reason (no bytes returned). The url is never
+    # logged, only the hash.
+    "mcp_discovery.kas_grant_presence": "<data_home>/kas/mcp-grants/.vault/secrets.enc",
 }
 
 
@@ -1502,6 +1356,10 @@ class ScriptHook:
       ``ScriptHookResult.error``, then stderr, then "exited with code N").
       Every other event stays warn-only (stderr shown to user). There is no
       per-hook advisory/fail-open opt-out.
+    - Exception: an agent spec's own hook (``spec_origin`` set, see
+      :mod:`kiro_crew.agent_sdk.spec_hooks`) follows kiro-cli, which runs it on
+      the kiro-cli backend. Only a delivered exit 2 blocks; a refused, failed,
+      killed or timed-out spec hook warns and the tool runs.
     """
 
     id: str = ""
@@ -1521,9 +1379,38 @@ class ScriptHook:
     last_status: str = ""  # "ok", "error", "timeout", "blocked"
     last_error: str = ""  # human-readable reason for the most recent non-ok status
     run_count: int = 0
+    #: Where the hook fires (:mod:`kiro_crew.hook_scope`): one bot's own
+    #: chat and its tasks (that bot's ``member_id``), chats whose project is under
+    #: one folder (an absolute path), either, or both empty for every chat.
+    scope_bot: str = ""
+    scope_folder: str = ""
+    #: Where an agent spec's own hook came from: ``"user"`` (the user-level agents
+    #: tree, read-only to every sandboxed process), ``"project"`` (a trusted
+    #: checkout's spec), or ``""`` for a Hooks-page hook. Set only in memory by
+    #: :mod:`kiro_crew.agent_sdk.spec_hooks`; never saved, and ``from_dict`` never
+    #: reads it, so a hand-written ``hooks.json`` cannot claim a spec origin.
+    spec_origin: str = ""
+    #: An agent spec hook's ``max_output_size``: the most UTF-8 bytes of its
+    #: stdout ``run_script_hook`` returns, cut after redaction and marked. ``0``
+    #: leaves only the stream cap. In memory only, like ``spec_origin``.
+    max_output_size: int = 0
+    #: An agent spec hook document's own ``name``, when it can also name the hook in
+    #: a policy's ``hooks`` list (``hook_event_governance.hook_stable_name``); ``""``
+    #: otherwise. In memory only, like ``spec_origin``.
+    spec_name: str = ""
+    #: The bundled shell-audit hook in its own spec slot
+    #: (:func:`kiro_crew.shell_audit_record.bundled_audit_hook_ids`), whose record
+    #: the gateway writes itself instead of starting a process. In memory only,
+    #: like ``spec_origin``, so no hook file can claim it.
+    bundled_audit: bool = False
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        data.pop("spec_origin", None)
+        data.pop("max_output_size", None)
+        data.pop("spec_name", None)
+        data.pop("bundled_audit", None)
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "ScriptHook":
@@ -1581,6 +1468,8 @@ class ScriptHook:
                 data.get("id", "?"),
             )
             matcher_mode = "glob"
+        from kiro_crew.hook_scope import loaded_scope
+
         return cls(
             id=data.get("id", str(uuid.uuid4())[:8]),
             name=data.get("name", ""),
@@ -1590,11 +1479,13 @@ class ScriptHook:
             command=data.get("command", ""),
             skills=[str(s) for s in skills if isinstance(s, str)],
             timeout=timeout,
-            enabled=data.get("enabled", True),
+            enabled=_script_hook_enabled_from(data),
             last_run=data.get("last_run", 0.0),
             last_status=data.get("last_status", ""),
             last_error=last_error,
             run_count=data.get("run_count", 0),
+            scope_bot=loaded_scope(data, "scope_bot"),
+            scope_folder=loaded_scope(data, "scope_folder"),
         )
 
 
@@ -1610,6 +1501,8 @@ class ScriptHook:
 # the retained prefix is always enough to decode and truncate for display, yet
 # small enough that a runaway hook cannot exhaust memory.
 _HOOK_STREAM_CAP_BYTES = 64 * 1024
+# How long a timed-out hook's killed tree may take to close its pipes and exit.
+_HOOK_REAP_SECS = 5.0
 # Marker appended to a decoded stream when its raw bytes exceeded the cap, so
 # truncation is visible rather than silent.
 _HOOK_TRUNCATION_MARKER = "\n…[output truncated]"
@@ -1652,6 +1545,7 @@ _facade_compose(
         _owner_windows_paths,
         _owner_hook_types,
         _owner_script_hooks,
+        _owner_hook_manager,
     ),
 )
 
@@ -1665,6 +1559,71 @@ setattr(
         _facade_rebind(vars(ScriptHookStore)["_atomic_mutation"].__wrapped__, globals())
     ),
 )
+
+# ``compose`` rebinds no function a closure holds, so the body each of the gate's two
+# entry points wraps would keep reading its owner's globals. Each is wrapped again here,
+# around its body rebound onto this module's globals, so a patch of
+# ``kiro_crew.hooks.<name>`` reaches ``judge`` and ``on_tool_call`` too.
+for _gate_entry in ("judge", "on_tool_call"):
+    _gate_body = _facade_rebind(vars(HookManager)[_gate_entry].__wrapped__, globals())
+    setattr(HookManager, _gate_entry, _fail_closed_on_gate_crash(_gate_body))
+del _gate_entry, _gate_body
+
+
+def _tier_app_browser_sites(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
+    """An app's OWN dashboard slot calling the ``browser`` tool on its owner-approved sites.
+
+    The conditions live in :func:`kiro_crew.apps.browser_sites.gate_grants`, imported
+    when a call reaches this row, so no module of it is on an MCP listing's path. A grant
+    vouches for the caller, so ``classifier_only`` skips it like the other grant rows.
+    """
+    if facts.classifier_only:
+        return None
+    from kiro_crew.apps import browser_sites  # noqa: PLC0415 - off the listing path
+
+    if not browser_sites.gate_grants(facts):
+        return None
+    return ToolHookResult.auto_approve(identity_grant=True)
+
+
+def _tier_app_own_tools(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
+    """A first-party app's OWN agent calling a tool that same app's manifest declares.
+
+    The conditions live in :func:`kiro_crew.apps.own_agent_tools.gate_grants`, imported
+    when a call reaches this row. A grant vouches for the caller, so ``classifier_only``
+    skips it like the other grant rows.
+    """
+    if facts.classifier_only:
+        return None
+    from kiro_crew.apps import own_agent_tools  # noqa: PLC0415 - off the listing path
+
+    if not own_agent_tools.gate_grants(facts):
+        return None
+    return ToolHookResult.auto_approve(identity_grant=True)
+
+
+def _tier_spec_parent_limits(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
+    """A KAS sub-agent run's call that an agent above it is refused: refuse it too.
+
+    The four limit rows above, run once per ``ToolCall.spec_parent_limits`` record
+    (:func:`kiro_crew.platform.spec_parent_gate.refusal`). Only ever refuses. A call
+    no record refuses and one cannot decide loses the run's own spec grants for the
+    rows below (``spec_parent_gate.withhold_undecided``), so it asks as the parent's does.
+    """
+    if not facts.call.spec_parent_limits:
+        return None
+    from kiro_crew.platform import spec_parent_gate  # noqa: PLC0415 - rare path
+
+    rows = (
+        _tier_spec_shell_allowlist,
+        _tier_spec_write_allowlist,
+        _tier_spec_denies,
+        _tier_spec_unjudged_denies,
+    )
+    verdict = spec_parent_gate.refusal(facts, tier, rows)
+    if verdict is None:
+        spec_parent_gate.withhold_undecided(facts, _spec_builtin_names(facts.call))
+    return verdict
 
 
 # The tool gate, row by row, in the order ``HookManager.judge`` runs it. Built after
@@ -1691,8 +1650,17 @@ GATE_TIERS: tuple[GateTier, ...] = (
     GateTier("mcp-auto-deny", "deny", _tier_mcp_auto_deny),
     GateTier("search-target", "deny", _tier_search_target),
     GateTier("governance", "deny_policy", _tier_governance),
+    GateTier("spec-shell-allowlist", "deny_policy", _tier_spec_shell_allowlist),
+    GateTier("spec-write-allowlist", "deny_policy", _tier_spec_write_allowlist),
+    GateTier("spec-denies", "deny_policy", _tier_spec_denies),
+    GateTier("spec-unjudged-denies", "deny_policy", _tier_spec_unjudged_denies),
+    GateTier("spec-parent-limits", "deny_policy", _tier_spec_parent_limits),
     GateTier("app-own-server", "grant", _tier_app_own_server),
+    GateTier("app-own-tools", "grant", _tier_app_own_tools),
+    GateTier("app-browser-sites", "grant", _tier_app_browser_sites),
     GateTier("operator-grants", "grant", _tier_operator_grants),
+    GateTier("spec-builtin-grant", "grant", _tier_spec_builtin_grant),
+    GateTier("batch-guard-grant", "grant", _tier_batch_guard_grant),
     GateTier("read-only", "classify", _tier_read_only),
 )
 

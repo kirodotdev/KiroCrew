@@ -13,17 +13,18 @@ import shlex
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import push_guard_helpers
 import pytest
+from git_maintenance_helpers import git_maintenance_off_entries
 from installer_test_helpers import run_bounded
 from push_guard_helpers import (
     _INPROCESS_TIMEOUT_S,
     _PG,
     _SUBPROCESS_TIMEOUT_S,
     PUSH_GUARD,
+    WindowsSys,
     _commit_tree,
     _feature,
     _fixture_git_env,
@@ -39,8 +40,10 @@ from push_guard_helpers import (
     _spy_popen,
     _write_message,
 )
+from spawn_test_helpers import process_group_report, unblocked_signals
 
 from kiro_crew import platform_compat
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 # pytest resolves a fixture in the requesting test's module, so each shared
 # fixture this module uses is bound here by name.
@@ -128,7 +131,7 @@ class TestPushGuardSquash:
         _git(clone_dir, "merge", "-q", "--no-ff", "-m", "merge side", "side")
 
         rc, _, stderr = _run_push_guard(clone_dir, ["--require-single-on-base"])
-        assert rc == 40 and "are not exactly origin/main" in stderr, stderr
+        assert rc == 40 and "are not one commit of origin/main" in stderr, stderr
 
     def test_squash_runs_the_history_checks_first(self, repo_pair):
         """No brief ordering can skip the count: --squash refuses what the guard refuses."""
@@ -343,17 +346,21 @@ class TestPushGuardSquash:
         assert not list(git_dir.glob("push_guard-squash-*"))
         assert not list(git_dir.glob("push_guard-message-*"))
 
-    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="hook and gpg stand-ins are sh")
     def test_hooks_and_signing_run_as_for_any_commit(self, repo_pair, tmp_path):
         clone_dir, _ = repo_pair
         hooks = tmp_path / "hooks"
         hooks.mkdir()
-        (hooks / "commit-msg").write_text('#!/bin/sh\nprintf "\\nChange-Id: I123\\n" >> "$1"\n')
+        (hooks / "commit-msg").write_text(
+            '#!/bin/sh\nprintf "\\nChange-Id: I123\\n" >> "$1"\n', newline="\n"
+        )
         gpg = tmp_path / "fake-gpg"
+        # In gpg's own status order: git 2.34 finds SIG_CREATED only after a newline.
         gpg.write_text(
             "#!/bin/sh\ncat >/dev/null\n"
+            "echo '[GNUPG:] BEGIN_SIGNING H8' >&2\n"
             "echo '[GNUPG:] SIG_CREATED D 1 8 00 0 FP' >&2\n"
-            "printf -- '-----BEGIN PGP SIGNATURE-----\\nZmFrZQ==\\n-----END PGP SIGNATURE-----\\n'\n"
+            "printf -- '-----BEGIN PGP SIGNATURE-----\\nZmFrZQ==\\n-----END PGP SIGNATURE-----\\n'\n",
+            newline="\n",
         )
         for script in (hooks / "commit-msg", gpg):
             script.chmod(0o755)
@@ -372,14 +379,13 @@ class TestPushGuardSquash:
         raw = _git(clone_dir, "cat-file", "commit", "HEAD")
         assert "gpgsig" in raw and "Change-Id: I123" in raw
 
-    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="the hook stand-in is sh")
     def test_a_rejecting_commit_msg_hook_refuses_and_moves_nothing(self, repo_pair, tmp_path):
         clone_dir, _ = repo_pair
         head = _feature(clone_dir)
         hooks = tmp_path / "hooks"
         hooks.mkdir()
         hook = hooks / "commit-msg"
-        hook.write_text("#!/bin/sh\necho 'subject must be imperative' >&2\nexit 1\n")
+        hook.write_text("#!/bin/sh\necho 'subject must be imperative' >&2\nexit 1\n", newline="\n")
         hook.chmod(0o755)
         _git(clone_dir, "config", "core.hooksPath", str(hooks))
         _write_message(clone_dir)
@@ -389,7 +395,6 @@ class TestPushGuardSquash:
         assert "subject must be imperative" in stderr
         assert _rev(clone_dir, "HEAD") == head
 
-    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="the hook stand-in is sh")
     def test_hooks_see_the_callers_locale_and_prompt_settings(self, repo_pair, tmp_path):
         """Only the guard's own probes run with LC_ALL=C and no prompts; user code does not."""
         clone_dir, _ = repo_pair
@@ -400,7 +405,8 @@ class TestPushGuardSquash:
         hook = hooks / "commit-msg"
         hook.write_text(
             "#!/bin/sh\n"
-            'echo "$LC_ALL|${GIT_TERMINAL_PROMPT-unset}" > ' + shlex.quote(str(seen)) + "\n"
+            'echo "$LC_ALL|${GIT_TERMINAL_PROMPT-unset}" > ' + shlex.quote(str(seen)) + "\n",
+            newline="\n",
         )
         hook.chmod(0o755)
         _git(clone_dir, "config", "core.hooksPath", str(hooks))
@@ -416,7 +422,6 @@ class TestPushGuardSquash:
         assert proc.returncode == 0, proc.stderr
         assert seen.read_text().strip() == "C.UTF-8|unset"
 
-    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="the hook stand-in is sh")
     def test_caller_config_from_the_environment_applies(self, repo_pair, tmp_path):
         """GIT_CONFIG_COUNT carries the caller's choices (a hooks path here); it is kept."""
         clone_dir, _ = repo_pair
@@ -425,19 +430,19 @@ class TestPushGuardSquash:
         hooks.mkdir()
         hook = hooks / "commit-msg"
         hook.write_text(
-            "#!/bin/sh\n" 'printf "\\nSigned-off-by: Env <env@example.invalid>\\n" >> "$1"\n'
+            "#!/bin/sh\n" 'printf "\\nSigned-off-by: Env <env@example.invalid>\\n" >> "$1"\n',
+            newline="\n",
         )
         hook.chmod(0o755)
         _write_message(clone_dir)
-        rc, _, stderr = _run_push_guard(
-            clone_dir,
-            ["--squash"],
-            env_extra={
-                "GIT_CONFIG_COUNT": "1",
-                "GIT_CONFIG_KEY_0": "core.hooksPath",
-                "GIT_CONFIG_VALUE_0": str(hooks),
-            },
-        )
+        hooks_path = {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.hooksPath",
+            "GIT_CONFIG_VALUE_0": str(hooks),
+        }
+        # The count replaces the suite's entries, so the maintenance ones go after it.
+        hooks_path.update(git_maintenance_off_entries(hooks_path))
+        rc, _, stderr = _run_push_guard(clone_dir, ["--squash"], env_extra=hooks_path)
         assert rc == 0, stderr
         assert "Signed-off-by: Env" in _git(clone_dir, "log", "-1", "--format=%B")
 
@@ -459,9 +464,16 @@ class TestPushGuardSquash:
         # `sleep` that misses it holds the stderr pipe past the wait below.
         waiter = (
             "import os, signal, sys, time; "
-            # Die on Ctrl-C as `sleep` would, but keep an inherited ignore.
-            "signal.getsignal(signal.SIGINT) is signal.default_int_handler "
-            "and signal.signal(signal.SIGINT, signal.SIG_DFL); "
+            # Always install SIG_DFL for SIGINT unconditionally: git sets SIGINT to
+            # SIG_IGN before running hooks so that git itself is not interrupted while
+            # waiting for them.  The hook inherits that SIG_IGN, and Python keeps an
+            # inherited SIG_IGN rather than overriding it with default_int_handler.
+            # A conditional getsignal check therefore never restores SIG_DFL, leaving
+            # SIGINT ignored; the hook survives the killpg and holds the stderr pipe
+            # open past the communicate() timeout.  Installing SIG_DFL here is always
+            # correct for a test hook: the process should die on SIGINT so the group
+            # signal terminates every member deterministically.
+            "signal.signal(signal.SIGINT, signal.SIG_DFL); "
             "open(sys.argv[1] + '.tmp', 'w').close(); "
             "os.replace(sys.argv[1] + '.tmp', sys.argv[1]); "
             # flake-ok: the hook's own 60 s wait keeps it running until the test interrupts it
@@ -476,28 +488,37 @@ class TestPushGuardSquash:
         _git(clone_dir, "config", "core.hooksPath", str(hooks))
         _write_message(clone_dir)
 
-        proc = subprocess.Popen(
-            [sys.executable, PUSH_GUARD, "--base", "main", "--squash"],
-            cwd=clone_dir,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
+        with unblocked_signals():
+            proc = subprocess.Popen(
+                [sys.executable, PUSH_GUARD, "--base", "main", "--squash"],
+                cwd=clone_dir,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
         try:
-            for _ in range(300):
-                if mark.exists() or proc.poll() is not None:
-                    break
-                # flake-ok: 0.1 s poll step of a wait bounded at 300 steps for the hook's mark file
-                time.sleep(0.1)
+            wait_until(
+                lambda: mark.exists() or proc.poll() is not None,
+                describe=lambda: f"hook mark {mark} absent, hook exit {proc.poll()}",
+            )
             assert mark.exists(), "the hook never started"
             # SIGINT to the group is what a terminal's Ctrl-C sends.
             os.killpg(proc.pid, getattr(signal, sig))
-            _, err = proc.communicate(timeout=_SUBPROCESS_TIMEOUT_S)
+            try:
+                _, err = proc.communicate(timeout=_SUBPROCESS_TIMEOUT_S)
+            except subprocess.TimeoutExpired as exc:
+                # Read the group before the SIGKILL below: which member still
+                # runs, and its blocked, ignored and pending signals, say why.
+                raise AssertionError(
+                    f"the guard outlived {sig} by {_SUBPROCESS_TIMEOUT_S} s\n"
+                    + process_group_report(proc.pid)
+                ) from exc
         finally:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGKILL)
-                # flake-ok: reaps the guard this finally block just SIGKILLed; moved verbatim
-                proc.wait()
+                # A guard that outlives its SIGKILL raises TimeoutExpired here
+                # instead of hanging the worker.
+                proc.wait(timeout=default_timeout())
         assert proc.returncode == 40, err
         assert b"interrupted" in err
         assert _rev(clone_dir, "HEAD") == head
@@ -749,7 +770,6 @@ class TestPushGuardCommitByName:
             assert rc == _PG.EXIT_USAGE, (argv, stderr)
 
 
-@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="the hook stand-ins are sh")
 class TestPushGuardSquashMessage:
     """The squash message goes through the hooks and cleanup ``git commit -F`` applies."""
 
@@ -766,9 +786,11 @@ class TestPushGuardSquashMessage:
         assert rc == 40 and "commit-msg hook rejected" in stderr, stderr
         assert _rev(clone_dir, "HEAD") == head
 
-    def test_a_git_without_hook_run_refuses_when_hooks_exist(
+    def test_a_git_without_hook_run_refuses_on_windows_when_hooks_exist(
         self, repo_pair, tmp_path, monkeypatch
     ):
+        """Elsewhere the guard starts the hooks itself (test_push_guard_old_git); a Windows
+        hook is a ``#!`` script only git's own launcher starts."""
         clone_dir, _ = repo_pair
         head = _feature(clone_dir)
         _install_hooks(clone_dir, tmp_path, commit_msg="exit 0\n")
@@ -777,9 +799,9 @@ class TestPushGuardSquashMessage:
             monkeypatch,
             clone_dir,
             extra_args=["--squash"],
-            overrides={"_git_version": lambda: (2, 30)},
+            overrides={"_git_version": lambda: (2, 30), "sys": WindowsSys()},
         )
-        assert rc == 40 and "needs git 2.36" in stderr, stderr
+        assert rc == 40 and "needs git 2.36" in stderr and "on Windows" in stderr, stderr
         assert _rev(clone_dir, "HEAD") == head
 
     def test_an_old_git_squashes_when_the_hooks_path_has_no_message_hook(
@@ -872,7 +894,8 @@ class TestPushGuardSquashMessage:
             '#!/bin/sh\nread answer\n[ "$answer" = yes ] || exit 1\n'
             "for last; do :; done\n"
             "printf -- '-----BEGIN SSH SIGNATURE-----\\nZmFrZQ==\\n"
-            '-----END SSH SIGNATURE-----\\n\' > "$last.sig"\n'
+            '-----END SSH SIGNATURE-----\\n\' > "$last.sig"\n',
+            newline="\n",
         )
         signer.chmod(0o755)
         public_key = tmp_path / "signing-key.pub"
@@ -900,8 +923,9 @@ class TestPushGuardSquashMessage:
         finally:
             if proc.poll() is None:
                 platform_compat.kill_process_tree(proc.pid, platform_compat.SIGKILL)
-                # flake-ok: reaps the guard this finally block just SIGKILLed; moved verbatim
-                proc.wait()
+                # A guard that outlives its SIGKILL raises TimeoutExpired here
+                # instead of hanging the worker.
+                proc.wait(timeout=default_timeout())
         assert proc.returncode == 0, err
         assert "SSH SIGNATURE" in _git(clone_dir, "cat-file", "commit", "HEAD")
 

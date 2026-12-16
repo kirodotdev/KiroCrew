@@ -31,15 +31,20 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from kiro_crew import _facade_mirror, mcp_core, platform_compat
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
+from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.mcp_tools.control_parts.directive import (
+    chat_rename,
     chat_tag,
     nothing_to_do,
     reset_conversation,
+    section_marker,
     set_project,
     suggest_followup,
 )
+from kiro_crew.mcp_tools.control_parts.mcp_wait import mcp_server_wait
 from kiro_crew.mcp_tools.control_parts.monitor import (
     autonudge_stop,
     monitor_inspect,
@@ -53,7 +58,7 @@ from kiro_crew.security import (
     redact_credentials,
     redact_exfiltration_urls,
 )
-from kiro_crew.session_surface import has_dashboard_surface
+from kiro_crew.session_surface import has_dashboard_surface, is_task_review_session_key
 from kiro_crew.validation import (
     ASK_QUESTION_SCHEMA,
     ASK_WAIT_SLICE_SECS,
@@ -79,7 +84,14 @@ def task_run(name: str, args: dict[str, Any]) -> str:
     spec = args["spec"]
     task_name = args.get("name", "")
     _src = "cron" if mcp_core._resolve_session_key().startswith("cron:") else "mcp"
-    d = mcp_core._post("/api/taskrunner", {"spec": spec, "name": task_name, "source": _src})
+    body: dict[str, Any] = {"spec": spec, "name": task_name, "source": _src}
+    if isinstance(args.get("include_memory"), bool):
+        body["include_memory"] = args["include_memory"]
+    else:
+        # Left unset: agent.subagent_memory decides. A run a person starts never
+        # sends this, so it keeps memory as before.
+        body["memory_default"] = True
+    d = mcp_core._post("/api/taskrunner", body)
     if d.get("error"):
         return f"Error: {d['error']}"
 
@@ -100,7 +112,7 @@ def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     Everything that decides HOW to sleep runs here, on the worker; the sleep
     itself is a :class:`_WaitStep` the dispatch loop times, so a thousand
     parked sessions cost no thread (see ``mcp_shared.DeferredTool``). Each step
-    is one keepalive POST, at most once per ``_ping_secs``.
+    is one keepalive POST, at most once per ``ping_secs``.
     """
     args = validate_tool_args(args, WAIT_SCHEMA)
 
@@ -129,17 +141,30 @@ def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     # to the original `{}` touch: the session still cannot be reaped
     # mid-sleep, and the countdown simply never appears.
     identified = bool(mcp_core.require_strict_session_key("the wait keepalive ping")[0])
-    return _WaitStep(seconds=seconds, reason_safe=reason_safe, identified=identified)
+    until_pid = args.get("until_pid")
+    return _WaitStep(
+        seconds=seconds,
+        reason_safe=reason_safe,
+        identified=identified,
+        until_pid=int(until_pid) if until_pid is not None else None,
+    )
 
 
 class _WaitStep(DeferredTool):
     """The parked half of :func:`wait`: one keepalive POST per step."""
 
-    def __init__(self, *, seconds: int, reason_safe: str, identified: bool) -> None:
+    #: The word its heartbeat carries (the keepalive and the MCP progress note).
+    phase = "waiting"
+
+    def __init__(
+        self, *, seconds: int, reason_safe: str, identified: bool, until_pid: int | None = None
+    ) -> None:
         self.seconds = seconds
         self.reason_safe = reason_safe
         self.identified = identified
-        self.deadline = mcp_core.time.monotonic() + seconds
+        self.until_pid = until_pid
+        self.started = mcp_core.time.monotonic()
+        self.deadline = self.started + seconds
         # Identity for THIS sleep. The dashboard's "end wait now" button echoes
         # it back through the keepalive response, so a request left over from
         # an earlier sleep can never terminate the next one in the same
@@ -170,13 +195,31 @@ class _WaitStep(DeferredTool):
             mcp_core.WAIT_PING_SECS if identified else mcp_core.WAIT_STALENESS_PING_SECS
         )
         self.next_ping = mcp_core.time.monotonic()
+        # The watched process is checked on the 5s cadence even when the
+        # keepalive runs at 60s: the check is a local syscall, not a POST.
+        self.next_pid_check = self.next_ping
 
     def due_at(self) -> float:
-        return min(self.next_ping, self.deadline)
+        due = min(self.next_ping, self.deadline)
+        if self.until_pid is not None:
+            due = min(due, self.next_pid_check)
+        return due
+
+    def _watched_process_exited(self) -> bool:
+        pid = self.until_pid
+        if pid is None:
+            return False
+        # A zombie has exited and only waits for its parent to reap it, but
+        # pid_exists still reaches it.
+        return not platform_compat.pid_exists(pid) or platform_compat.pid_is_zombie(pid) is True
 
     def step(self) -> str | None:
         now = mcp_core.time.monotonic()
         remaining = self.deadline - now
+        if self.until_pid is not None and (now >= self.next_pid_check or remaining <= 0):
+            if self._watched_process_exited():
+                return self._finish(ended_early=False, ended_by="", process_exited=True)
+            self.next_pid_check = now + mcp_core.WAIT_PING_SECS
         if remaining <= 0:
             return self._finish(ended_early=False, ended_by="")
         if now < self.next_ping:
@@ -186,6 +229,10 @@ class _WaitStep(DeferredTool):
                 "/api/session-keepalive",
                 (
                     {
+                        # The call this sleep runs under, so the gateway
+                        # restarts that call's own silence timer. An
+                        # unidentified sleep names nothing: its key is a guess.
+                        **heartbeat_fields(self.phase),
                         "wait_id": self.wait_id,
                         "seconds": self.seconds,
                         "remaining": max(0, int(remaining)),
@@ -218,7 +265,9 @@ class _WaitStep(DeferredTool):
             # read from a reply that named this wait, so it cannot describe
             # someone else's sleep.
             return self._finish(
-                ended_early=True, ended_by=str(reply.get("end_wait_by") or "")[:128]
+                ended_early=True,
+                ended_by=str(reply.get("end_wait_by") or "")[:128],
+                queued=reply.get("end_wait_reason") == "queued",
             )
         self.next_ping = now + self.ping_secs
         return None
@@ -259,25 +308,44 @@ class _WaitStep(DeferredTool):
             outcome="success",
         )
 
-    def _finish(self, *, ended_early: bool, ended_by: str) -> str:
-        seconds = self.seconds
-        waited = max(0, int(seconds - max(0.0, self.deadline - mcp_core.time.monotonic())))
+    def _finish(
+        self,
+        *,
+        ended_early: bool,
+        ended_by: str,
+        process_exited: bool = False,
+        queued: bool = False,
+    ) -> str:
+        # Measured on the same monotonic clock as the deadline, so the reply
+        # states the time that really passed, even when a step ran late.
+        waited = max(0.0, mcp_core.time.monotonic() - self.started)
+        elapsed = f"{waited:.1f}s of the requested {self.seconds}s"
         self._retire_card()
         # Deliberately a normal return, NOT ToolCancelled: the loop suppresses
         # the response of a cancelled call, so raising here would leave kiro-cli
-        # waiting on a tool result that never arrives until the 600s stall
-        # watchdog kills the session. Ending a wait early continues the turn.
+        # waiting on a tool result that never arrives until the tool-stall
+        # watchdog (``_TOOL_STALL_TIMEOUT``, 720s) kills the session. Ending a wait early continues the turn.
         if ended_early and ended_by:
             return (
                 f"Wait ended early by session `{ended_by}` (session_end_wait) after "
-                f"{waited}s of {seconds}s. Resuming: {self.reason_safe}"
+                f"{elapsed}. Resuming: {self.reason_safe}"
+            )
+        if ended_early and queued:
+            return (
+                f"Wait ended early after {elapsed}: a message is queued for this session. "
+                "It reaches you only after this turn ends, so end the turn instead of "
+                f"waiting again. Was waiting for: {self.reason_safe}"
             )
         if ended_early:
+            return f"Wait ended early by the user after {elapsed}. Resuming: {self.reason_safe}"
+        if process_exited:
+            return f"Process {self.until_pid} exited after {elapsed}. Resuming: {self.reason_safe}"
+        if self.until_pid is not None:
             return (
-                f"Wait ended early by the user after {waited}s of {seconds}s. "
+                f"Waited {elapsed}; process {self.until_pid} is still running. "
                 f"Resuming: {self.reason_safe}"
             )
-        return f"Waited {seconds}s. Resuming: {self.reason_safe}"
+        return f"Waited {elapsed}. Resuming: {self.reason_safe}"
 
 
 #: Bound on one keepalive POST from a parked ``wait``. Loopback normally
@@ -318,6 +386,8 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
     if execution.member_id is not None:
         hook_id = f"{execution.store.store_id}:{hook_id}"
     session_key = f"hook:{hook_id}"
+    from kiro_crew.user_json import loads_user_json
+
     # Persist hook registration
     hook_file = mcp_core.config_dir() / "hooks.json"
     hook_file.parent.mkdir(parents=True, exist_ok=True)
@@ -331,7 +401,7 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
             hooks = {}
             if hook_file.exists():
                 try:
-                    hooks = json.loads(hook_file.read_text(encoding="utf-8"))
+                    hooks = loads_user_json(hook_file.read_text(encoding="utf-8"))
                 except (ValueError, OSError) as exc:
                     return f"Error: hooks.json is corrupted, fix or delete it: {exc}"
             if not isinstance(hooks, dict):
@@ -360,7 +430,7 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
                     os.fsync(fd)
                 finally:
                     os.close(fd)
-                os.replace(tmp, str(hook_file))
+                replace_with_retry(tmp, str(hook_file))
             except BaseException:
                 os.unlink(tmp)
                 raise
@@ -409,8 +479,10 @@ def ask_question(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     # user's authority. When no card can be shown the tool says so in its result
     # and the agent asks in plain text instead.
     sk, _ = mcp_core.require_strict_session_key("ask_question")
-    # Dashboard-born sessions only: a surfaced channel session is steered by its channel's members, not the owner.
-    if not sk or not sk.startswith("dashboard:") or not has_dashboard_surface(sk):
+    # Sessions the owner steers only: a dashboard-born chat, or a Task Runner result chat, whose
+    # tab the dashboard checks. A surfaced channel session is steered by its channel's members.
+    dashboard_born = bool(sk) and sk.startswith("dashboard:") and has_dashboard_surface(sk)
+    if not (dashboard_born or (sk and is_task_review_session_key(sk))):
         return (
             "ask_question only works from a dashboard chat session with its tab "
             "open. Ask in plain text instead, or end your turn with an "
@@ -468,6 +540,11 @@ def _ask_question_blocking(sk: str, questions: list[dict]) -> "str | DeferredToo
         return _await_ask_outcome(sk, ask_id, confirmed=False)
     if not (isinstance(opened, dict) and opened.get("ask_id") == ask_id):
         code = (opened.get("code") or "") if isinstance(opened, dict) else ""
+        if code == "crew_worker_asks_conductor":
+            # A Crew Mode worker: the gateway's own instruction, not "ask in plain
+            # text", which would put the question in front of the person after all.
+            logger.info("ask_question: a conductor mode worker's question goes to its conductor")
+            return str(opened.get("error") or "Ask your conductor with work_report.")
         if isinstance(opened, dict) and "clients" in opened and not opened.get("clients"):
             why = "no dashboard window is open to show it"
         elif code == "slot_not_found":
@@ -518,6 +595,9 @@ class _AskStep(DeferredTool):
     the step pool is full; the request carries no slice of its own.
     """
 
+    #: The word its heartbeat carries: the call waits on a person.
+    phase = "waiting_for_answer"
+
     def __init__(self, sk: str, ask_id: str, *, confirmed: bool) -> None:
         self.sk = sk
         self.ask_id = ask_id
@@ -535,10 +615,12 @@ class _AskStep(DeferredTool):
 
     def step(self) -> str | None:
         try:
-            # Resets the stall watchdog and the staleness reaper, exactly as the
-            # ``wait`` tool's ping does. Best-effort: a missed ping costs nothing
-            # the next slice does not repair.
-            mcp_core._post("/api/session-keepalive", {}, session_key=self.sk)
+            # Resets the call's silence timer and the staleness reaper, exactly
+            # as the ``wait`` tool's ping does. Best-effort: a missed ping costs
+            # nothing the next slice does not repair.
+            mcp_core._post(
+                "/api/session-keepalive", heartbeat_fields(self.phase), session_key=self.sk
+            )
         except Exception:
             pass
         reply = mcp_core._post(
@@ -609,6 +691,7 @@ def _format_ask_outcome(reply: dict) -> str:
 HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
     "task_run": task_run,
     "wait": wait,
+    "mcp_server_wait": mcp_server_wait,
     "route_crew": route_crew,
     "select_crew": select_crew,
     "register_hook": register_hook,
@@ -623,6 +706,8 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
     "set_project": set_project,
     "reset_conversation": reset_conversation,
     "chat_tag": chat_tag,
+    "chat_rename": chat_rename,
+    "section_marker": section_marker,
     "suggest_followup": suggest_followup,
 }
 
@@ -635,10 +720,12 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
 #
 #   ``control_parts.schemas`` -- every control descriptor and the two config reads that shape one.
 #   ``control_parts.directive`` -- the directive emitter and the tools whose effect is one directive.
+#   ``control_parts.mcp_wait`` -- waiting for one of the session's MCP servers to finish starting.
 #   ``control_parts.monitor`` -- the monitoring-loop tools: arm, inspect, update and stop a loop.
 _OWNERS = (
     "kiro_crew.mcp_tools.control_parts.schemas",
     "kiro_crew.mcp_tools.control_parts.directive",
+    "kiro_crew.mcp_tools.control_parts.mcp_wait",
     "kiro_crew.mcp_tools.control_parts.monitor",
 )
 for _owner in _OWNERS:
@@ -651,29 +738,56 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from kiro_crew.mcp_tools.control_parts.directive import _emit_directive  # noqa: F401
+    from kiro_crew.mcp_tools.control_parts.directive import (  # noqa: F401
+        _REFUSED_TURNS,
+        QUIET_END_AFTER_TEXT_REMINDER,
+        _emit_directive,
+    )
+    from kiro_crew.mcp_tools.control_parts.mcp_wait import (  # noqa: F401
+        _MAX_UNANSWERED,
+        _POLL_SECS,
+        _POLL_TIMEOUT_SECS,
+        _SETTLED_TEXT,
+        _TIMED_OUT_TEXT,
+        _UNKNOWN_LEFT_OUT,
+        _UNKNOWN_NO_REPORTS,
+        _UNKNOWN_TEXT,
+        _UNREADABLE_TEXT,
+        _count,
+        _McpWaitStep,
+        _quoted,
+        _registry_mode,
+    )
     from kiro_crew.mcp_tools.control_parts.monitor import (  # noqa: F401
         _arming_preflight_refusal,
         _compact_monitor_inspection,
+        _finished_watch,
         _monitor_context_refusal,
+        _parsed_also_wake_on,
         _parsed_pull_request_target,
     )
     from kiro_crew.mcp_tools.control_parts.schemas import (  # noqa: F401
         _ARMING_STEER_STRUCTURED_BY_DEFAULT,
         _ARMING_STEER_STRUCTURED_ON_CONDITION,
+        _FOLLOWUP_CARD_BUDGET_CHARS,
+        _MONITOR_MESSAGE_BUDGET_CHARS,
         _WATCH_STEER_STRUCTURED_DEFAULT,
         _WATCH_WORK_LEDGER,
+        _also_wake_on_property,
         _ending_clause,
         _prefers_structured_arming,
         schemas,
     )
 if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still served here
     from kiro_crew import autonudge, session_directive  # noqa: F401
+    from kiro_crew.agent_sdk.mcp_problems import MCP_SERVER_WAIT_SECS  # noqa: F401
     from kiro_crew.autonudge_judge import ending_phrase, screen_phrase  # noqa: F401
+    from kiro_crew.autonudge_judge_phrases import ungated_cost_phrase  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
-    from kiro_crew.mcp_tools._limits import (  # noqa: F401
-        _MONITOR_DEFAULT_MAX_CYCLES,
-        _MONITOR_DEFAULT_MAX_RUNTIME_SECS,
+    from kiro_crew.mcp_tools._limits import _MONITOR_DEFAULT_MAX_CYCLES  # noqa: F401
+    from kiro_crew.monitoring.also_wake import (  # noqa: F401
+        ALSO_WAKE_KIND_REFUSAL,
+        ALSO_WAKE_KINDS,
     )
     from kiro_crew.monitoring.limits import (  # noqa: F401
         DEFAULT_RUNTIME_CEILING_SECS,
@@ -686,6 +800,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         DEFAULT_MONITOR_RUNTIME_SECS,
         DEFAULT_MONITOR_TOKENS,
         MAX_MONITOR_AGENT_TURNS,
+        MAX_MONITOR_ALSO_WAKE_ON,
         MAX_MONITOR_CADENCE_SECS,
         MAX_MONITOR_CHECK_NAMES,
         MAX_MONITOR_PROVIDER_ERRORS,
@@ -700,9 +815,12 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         publicly_armable_objectives,
     )
     from kiro_crew.monitoring.targets import normalize_pull_request_target  # noqa: F401
+    from kiro_crew.session_directive import MAX_DIRECTIVE_CHARS  # noqa: F401
     from kiro_crew.validation import (  # noqa: F401
         AUTONUDGE_STOP_SCHEMA,
+        CHAT_RENAME_SCHEMA,
         CHAT_TAG_SCHEMA,
+        MCP_SERVER_WAIT_SCHEMA,
         MONITOR_INSPECT_SCHEMA,
         MONITOR_START_SCHEMA,
         MONITOR_STOP_SCHEMA,
@@ -710,7 +828,9 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         MONITOR_WATCH_SCHEMA,
         NOTHING_TO_DO_SCHEMA,
         RESET_CONVERSATION_SCHEMA,
+        SECTION_MARKER_SCHEMA,
         SET_PROJECT_SCHEMA,
         SUGGEST_FOLLOWUP_SCHEMA,
         validate_judge_spec,
     )
+    from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING  # noqa: F401

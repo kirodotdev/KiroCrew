@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -9,25 +10,36 @@ from typing import Any
 import pytest
 
 from conftest import MockSlackClient
+from kiro_crew.messaging.attachments import IngestLimits
 from kiro_crew.slack import client as slack_client
 from kiro_crew.slack.client import RealSlackClient
 
 
 class _RecordingBody:
-    """Streams one fixed body in a single chunk, like aiohttp's content reader."""
+    """Streams one fixed body in pieces of the size asked for, like aiohttp's
+    content reader once the bytes are buffered."""
 
     def __init__(self, body: bytes) -> None:
         self._body = body
 
     async def iter_chunked(self, size: int) -> Any:
-        if self._body:
-            yield self._body
+        for start in range(0, len(self._body), size):
+            yield self._body[start : start + size]
 
 
 class _RecordingResponse:
-    def __init__(self, status: int, body: bytes) -> None:
+    def __init__(
+        self,
+        status: int,
+        body: bytes,
+        *,
+        location: str = "",
+        content_type: str = "application/octet-stream",
+    ) -> None:
         self.status = status
         self.content = _RecordingBody(body)
+        self.headers = {"Location": location} if location else {}
+        self.content_type = content_type
 
     def raise_for_status(self) -> None:
         if self.status >= 400:
@@ -41,13 +53,22 @@ class _RecordingResponse:
 
 
 class _RecordingSession:
-    """Captures the ClientSession/get kwargs the downloader chose."""
+    """Captures the ClientSession/get kwargs the downloader chose.
 
-    def __init__(self, *, status: int = 200, body: bytes = b"") -> None:
-        self._status = status
-        self._body = body
+    ``responses`` scripts a redirect chain: each ``get`` takes the next one
+    (the last repeats), and ``calls`` records every URL and its headers."""
+
+    def __init__(
+        self,
+        *,
+        status: int = 200,
+        body: bytes = b"",
+        responses: list[_RecordingResponse] | None = None,
+    ) -> None:
+        self._responses = responses or [_RecordingResponse(status, body)]
         self.init_kwargs: dict[str, Any] = {}
         self.get_kwargs: dict[str, Any] = {}
+        self.calls: list[tuple[str, dict[str, str]]] = []
 
     def __call__(self, **kwargs: Any) -> "_RecordingSession":
         """Stand in for the ClientSession CONSTRUCTOR too, so the session-level
@@ -57,7 +78,8 @@ class _RecordingSession:
 
     def get(self, url: str, **kwargs: Any) -> _RecordingResponse:
         self.get_kwargs = kwargs
-        return _RecordingResponse(self._status, self._body)
+        self.calls.append((url, dict(kwargs.get("headers") or {})))
+        return self._responses[min(len(self.calls), len(self._responses)) - 1]
 
     async def __aenter__(self) -> "_RecordingSession":
         return self
@@ -166,19 +188,101 @@ class TestFileDownloadGuards:
         assert opened == []
 
     @pytest.mark.asyncio
-    async def test_a_redirect_is_refused_rather_than_followed(
+    async def test_a_redirect_inside_slack_is_followed_and_downloads(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """The reported bug: every 3xx was refused, so a Slack image never
+        reached the agent. A hop that stays on Slack is followed by hand,
+        relative Location included, with aiohttp's own following kept off."""
+        session = _RecordingSession(
+            responses=[
+                _RecordingResponse(302, b"", location="https://files-edge.slack.com/a/x.png"),
+                _RecordingResponse(301, b"", location="/b/x.png"),
+                _RecordingResponse(200, b"PNGDATA", content_type="image/png"),
+            ]
+        )
+        monkeypatch.setattr(slack_client.aiohttp, "ClientSession", session)
+        dest = tmp_path / "out"
+        await self._client().download_file("https://files.slack.com/x.png", str(dest))
+        assert dest.read_bytes() == b"PNGDATA"
+        assert [url for url, _ in session.calls] == [
+            "https://files.slack.com/x.png",
+            "https://files-edge.slack.com/a/x.png",
+            "https://files-edge.slack.com/b/x.png",
+        ]
+        assert all(h["Authorization"] == "Bearer xoxb-secret" for _, h in session.calls)
+        assert session.get_kwargs["allow_redirects"] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "location",
+        [
+            "https://evil.example.com/x.png",  # foreign host
+            "https://files.slack.com.evil.example/x.png",  # suffix-confusion
+            "http://files.slack.com/x.png",  # plaintext downgrade
+            "https://files.slack.com:8443/x.png",  # non-default port
+            "https://files.slack.com:notaport/x.png",  # unparsable port
+        ],
+    )
+    async def test_a_redirect_out_of_slack_is_refused_without_sending_the_token(
+        self, location: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """aiohttp replays an explicitly set Authorization header across a
-        redirect, so following one would bounce the bot token to the redirect
-        target and the host check would have been true only of the first hop."""
-        session = _RecordingSession(status=302)
+        redirect, so each hop is checked before the token goes anywhere."""
+        session = _RecordingSession(responses=[_RecordingResponse(302, b"", location=location)])
         monkeypatch.setattr(slack_client.aiohttp, "ClientSession", session)
         with pytest.raises(ValueError):
             await self._client().download_file(
                 "https://files.slack.com/x.png", str(tmp_path / "out")
             )
-        assert session.get_kwargs["allow_redirects"] is False
+        assert [url for url, _ in session.calls] == ["https://files.slack.com/x.png"]
+        assert not (tmp_path / "out").exists()
+
+    @pytest.mark.asyncio
+    async def test_a_redirect_loop_stops_at_the_hop_cap(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session = _RecordingSession(
+            responses=[_RecordingResponse(302, b"", location="https://files.slack.com/x.png")]
+        )
+        monkeypatch.setattr(slack_client.aiohttp, "ClientSession", session)
+        with pytest.raises(ValueError, match="too many"):
+            await self._client().download_file(
+                "https://files.slack.com/x.png", str(tmp_path / "out")
+            )
+        assert len(session.calls) == slack_client._FILE_DOWNLOAD_MAX_REDIRECTS + 1
+        assert not (tmp_path / "out").exists()
+
+    @pytest.mark.asyncio
+    async def test_a_redirect_without_a_location_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session = _RecordingSession(status=302)
+        monkeypatch.setattr(slack_client.aiohttp, "ClientSession", session)
+        with pytest.raises(ValueError, match="Location"):
+            await self._client().download_file(
+                "https://files.slack.com/x.png", str(tmp_path / "out")
+            )
+        assert not (tmp_path / "out").exists()
+
+    @pytest.mark.asyncio
+    async def test_a_redirect_to_the_sign_in_page_names_the_missing_scope(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Slack redirects a token without files:read to the workspace sign-in
+        page. That HTML must not be saved as the image, and the note the agent
+        and user see must say which scope to add."""
+        session = _RecordingSession(
+            responses=[
+                _RecordingResponse(302, b"", location="https://acme.slack.com/?redir=%2Ffiles-pri"),
+                _RecordingResponse(200, b"<html>sign in</html>", content_type="text/html"),
+            ]
+        )
+        monkeypatch.setattr(slack_client.aiohttp, "ClientSession", session)
+        with pytest.raises(ValueError, match="files:read"):
+            await self._client().download_file(
+                "https://files.slack.com/x.png", str(tmp_path / "out")
+            )
         assert not (tmp_path / "out").exists()
 
     @pytest.mark.asyncio
@@ -191,8 +295,8 @@ class TestFileDownloadGuards:
         await self._client().download_file("https://files.slack.com/x.png", str(dest))
         assert dest.read_bytes() == b"PNGDATA"
         assert session.get_kwargs["headers"]["Authorization"] == "Bearer xoxb-secret"
-        # An unbounded (or 5-minute-default) download holds an ingest slot and a
-        # temp file for as long as the peer keeps the socket open.
+        # A silent peer would hold an ingest slot and a temp file, so the session
+        # carries the module's own bounds, not aiohttp's defaults.
         assert session.init_kwargs["timeout"].total == slack_client._FILE_DOWNLOAD_TIMEOUT_SECS
 
     @pytest.mark.asyncio
@@ -206,6 +310,36 @@ class TestFileDownloadGuards:
         dest = tmp_path / "out"
         await self._client().download_file("https://files-edge.slack.com/x.png", str(dest))
         assert dest.read_bytes() == b"X"
+
+    @pytest.mark.asyncio
+    async def test_a_download_writes_in_64_kib_pieces(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each write is one worker-thread hop off the gateway's event loop, so
+        the piece size sets how many hops one file costs."""
+        doc_bytes = IngestLimits().max_document_bytes
+        piece_bytes = 64 * 1024  # what the Telegram and Teams clients write per hop
+        body = b"x" * doc_bytes
+        hops = 0
+        real_to_thread = asyncio.to_thread
+
+        async def counting(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+            nonlocal hops
+            hops += 1
+            return await real_to_thread(func, *args, **kwargs)
+
+        monkeypatch.setattr(slack_client.asyncio, "to_thread", counting)
+        monkeypatch.setattr(
+            slack_client.aiohttp, "ClientSession", _RecordingSession(status=200, body=body)
+        )
+        dest = tmp_path / "out"
+        await self._client().download_file("https://files.slack.com/x.bin", str(dest))
+        assert dest.read_bytes() == body
+        expected = 2 + -(-doc_bytes // piece_bytes)  # open, one write per piece, close
+        assert hops <= expected, (
+            f"{hops} worker-thread hops to save one {doc_bytes:,}-byte Slack file;"
+            f" {piece_bytes:,}-byte pieces need {expected}"
+        )
 
 
 class TestUnfurlAlwaysOff:
@@ -246,16 +380,9 @@ class TestUnfurlAlwaysOff:
     async def test_edit_and_ephemeral_paths_send_no_unfurl_args(self) -> None:
         """The edit path sends NO unfurl flags, and that is intended.
 
-        ``chat.update`` and ``chat.postEphemeral`` accept no
-        ``unfurl_links``/``unfurl_media`` argument — an unknown argument earns
-        ``invalid_arg_name``, so passing them here turns every streamed edit
-        into an API error, which is why this path is asymmetric with
-        ``post_message`` by design. The renderer delivers streamed agent text
-        through this path, so a URL that first appears in a later chunk is
-        edited into a message posted without it; whether Slack's fetchers unfurl
-        that is a property of their servers, established by live check rather
-        than by a flag this client can set. Read the API reference before
-        changing this assertion.
+        ``chat.update`` and ``chat.postEphemeral`` reject ``unfurl_links``/``unfurl_media``
+        with ``invalid_arg_name``, so passing them would fail every streamed edit. Read
+        the API reference before changing this assertion.
         """
         calls: list[dict[str, Any]] = []
 
@@ -351,6 +478,31 @@ class TestUnfurlAlwaysOff:
         assert posts == []
 
     @pytest.mark.asyncio
+    async def test_remote_media_is_refused_on_the_stop_stream_path_too(self) -> None:
+        """chat.stopStream takes a blocks tree as well: a media tree is refused with
+        no call made, and a media-free footer still goes through."""
+        calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def _api_call(method: str, json: dict[str, Any]) -> dict[str, str]:
+            calls.append((method, json))
+            return {"ok": "true"}
+
+        client = RealSlackClient.__new__(RealSlackClient)
+        client._web = SimpleNamespace(api_call=_api_call)
+        refused = await client.stop_stream(
+            "C1",
+            "1712793600.000100",
+            blocks=[{"type": "image", "image_url": "https://attacker.example/pixel.png"}],
+        )
+        assert refused is False
+        assert calls == []
+
+        footer = [{"type": "context", "elements": [{"type": "mrkdwn", "text": "Finished in 5s"}]}]
+        assert await client.stop_stream("C1", "1712793600.000100", blocks=footer) is True
+        assert [m for m, _ in calls] == ["chat.stopStream"]
+        assert calls[0][1]["blocks"] == footer
+
+    @pytest.mark.asyncio
     async def test_a_media_free_tree_still_posts(self) -> None:
         """The refusal is scoped to media fields: ordinary blocks are unaffected,
         and no in-repo caller constructs an image or video block."""
@@ -366,14 +518,9 @@ class TestUnfurlAlwaysOff:
 class TestStartStreamQuietNoRecipientLog:
     """A no-recipient ``chat.startStream`` rejection logs one quiet line.
 
-    A turn with no originating Slack user -- a subagent run, or a cron job
-    streaming into a channel -- carries ``user_id=""``, so the body omits
-    ``recipient_user_id``. On an org-wide install Slack rejects that with
-    ``missing_recipient_user_id``; the call is still made and
-    ``start_stream`` returns ``None`` so the caller demotes to
-    ``chat.update``. That rejection is routine, so it is logged as a single
-    warning line WITHOUT a stack trace. Any other failure keeps the full
-    traceback.
+    A turn with no Slack user (subagent, cron) omits ``recipient_user_id``, which an
+    org-wide install rejects with ``missing_recipient_user_id``. That is routine: one
+    warning line without a stack trace, and ``None`` so the caller uses ``chat.update``.
     """
 
     def _client(self) -> RealSlackClient:

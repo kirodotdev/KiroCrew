@@ -17,10 +17,12 @@ import sys
 from pathlib import Path
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.chat_attachments import (
     MAX_ATTACHMENT_BYTES,
     _encode_destination,
+    _same_dir,
     attachments_dir,
     persist_inline_images,
     purge_staged_attachments,
@@ -28,6 +30,7 @@ from kiro_crew.chat_attachments import (
     same_text_modulo_images,
     stage_attachments_removal,
 )
+from kiro_crew.messaging.outbound_files import md_destination, strip_url_syntax
 
 # A one-pixel PNG: real magic bytes, so nothing here depends on a fake payload.
 PNG_BYTES = bytes.fromhex(
@@ -54,16 +57,6 @@ def _write_png(path, data=PNG_BYTES):
     return path
 
 
-def _dest(path):
-    """A stored path as this module now spells it in a markdown destination.
-
-    Identity on POSIX. On Windows the separators are forward slashes, because
-    the native spelling is not a fixed point of the parser that reads the row
-    back -- see ``_commonmark_unescape`` and the cases at the end of this file.
-    """
-    return str(path).replace(os.sep, "/")
-
-
 def _stored_files(sessions):
     target = attachments_dir(sessions, STEM)
     return sorted(p.name for p in target.iterdir()) if target.exists() else []
@@ -72,7 +65,7 @@ def _stored_files(sessions):
 def test_local_png_is_copied_and_the_path_rewritten(sessions, tmp_path):
     """(1) The reference points at storage; the original file is untouched."""
     source = _write_png(tmp_path / "scratch" / "shot.png")
-    text = f"Here it is:\n\n![a shot]({source})\n"
+    text = f"Here it is:\n\n![a shot]({md_image_dest(source)})\n"
 
     out = persist_inline_images(text, sessions_dir=sessions, stem=STEM)
 
@@ -82,8 +75,8 @@ def test_local_png_is_copied_and_the_path_rewritten(sessions, tmp_path):
     copied = attachments_dir(sessions, STEM) / stored[0]
     assert copied.read_bytes() == PNG_BYTES
     # The persisted text names the copy, not the scratch path.
-    assert _dest(copied) in out
-    assert str(source) not in out
+    assert md_image_dest(copied, angle_wrapped=True) in out
+    assert md_image_dest(source, angle_wrapped=True) not in out
     # Copy, never move: the agent's own file is exactly as it was.
     assert source.read_bytes() == PNG_BYTES
     # Everything around the reference survives verbatim.
@@ -95,13 +88,35 @@ def test_same_image_twice_is_stored_once_and_both_refs_rewritten(sessions, tmp_p
     """(2) Content-addressed: one file on disk, two rewritten references."""
     first = _write_png(tmp_path / "a" / "one.png")
     second = _write_png(tmp_path / "b" / "one.png")
-    text = f"![x]({first}) and ![y]({second})"
+    text = f"![x]({md_image_dest(first)}) and ![y]({md_image_dest(second)})"
 
     out = persist_inline_images(text, sessions_dir=sessions, stem=STEM)
 
     assert len(_stored_files(sessions)) == 1
     copied = attachments_dir(sessions, STEM) / _stored_files(sessions)[0]
-    assert out == f"![x]({_dest(copied)}) and ![y]({_dest(copied)})"
+    assert out == f"![x]({md_image_dest(copied)}) and ![y]({md_image_dest(copied)})"
+
+
+def test_a_long_basename_is_cut_in_its_stem_and_keeps_its_extension(sessions, tmp_path):
+    """A name over the length cap loses stem characters, never its image suffix.
+
+    The shape is a dashboard upload: a 32-hex uuid, ``_``, then a default macOS
+    screenshot name. The copy must still read as a PNG, and the original must
+    still pair with it for the write boundaries' corroboration.
+    """
+    name = "0" * 32 + "_Screenshot_2026-11-06_at_09.18.00.png"
+    source = _write_png(tmp_path / "uploads" / name)
+    text = f"look ![shot]({md_image_dest(source)})"
+
+    out = persist_inline_images(text, sessions_dir=sessions, stem=STEM)
+
+    stored = _stored_files(sessions)
+    assert len(stored) == 1, stored
+    assert stored[0].endswith(".png"), stored[0]
+    copied = attachments_dir(sessions, STEM) / stored[0]
+    assert out == f"look ![shot]({md_image_dest(copied)})"
+    assert persist_inline_images(out, sessions_dir=sessions, stem=STEM) == out
+    assert same_text_modulo_images(text, out, sessions_dir=sessions, stem=STEM)
 
 
 def test_remote_and_data_destinations_are_untouched(sessions):
@@ -119,7 +134,7 @@ def test_remote_and_data_destinations_are_untouched(sessions):
 def test_missing_file_is_left_alone_without_raising(sessions, tmp_path):
     """(4) A reference whose file is already gone keeps its markup."""
     gone = tmp_path / "scratch" / "vanished.png"
-    text = f"![gone]({gone})"
+    text = f"![gone]({md_image_dest(gone)})"
     assert persist_inline_images(text, sessions_dir=sessions, stem=STEM) == text
     assert not attachments_dir(sessions, STEM).exists()
 
@@ -129,7 +144,7 @@ def test_oversize_image_is_skipped(sessions, tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.chat_attachments.MAX_ATTACHMENT_BYTES", 16)
     big = _write_png(tmp_path / "scratch" / "big.png")
     assert len(big.read_bytes()) > 16
-    text = f"![big]({big})"
+    text = f"![big]({md_image_dest(big)})"
     assert persist_inline_images(text, sessions_dir=sessions, stem=STEM) == text
     assert not attachments_dir(sessions, STEM).exists()
 
@@ -148,7 +163,7 @@ def test_symlink_is_not_followed_or_copied(sessions, tmp_path):
     link.parent.mkdir(parents=True, exist_ok=True)
     os.symlink(secret, link)
 
-    text = f"![shot]({link})"
+    text = f"![shot]({md_image_dest(link)})"
     out = persist_inline_images(text, sessions_dir=sessions, stem=STEM)
 
     assert out == text
@@ -158,7 +173,7 @@ def test_symlink_is_not_followed_or_copied(sessions, tmp_path):
 def test_a_destination_already_in_attachments_is_not_recopied(sessions, tmp_path):
     """(7) Idempotent, which is what lets the two write boundaries compose."""
     source = _write_png(tmp_path / "scratch" / "shot.png")
-    once = persist_inline_images(f"![s]({source})", sessions_dir=sessions, stem=STEM)
+    once = persist_inline_images(f"![s]({md_image_dest(source)})", sessions_dir=sessions, stem=STEM)
     stored_after_first = _stored_files(sessions)
     mtimes = {
         name: (attachments_dir(sessions, STEM) / name).stat().st_mtime_ns
@@ -176,7 +191,7 @@ def test_a_destination_already_in_attachments_is_not_recopied(sessions, tmp_path
 def test_staging_moves_the_directory_aside_in_one_step(sessions, tmp_path):
     """(8) Session content dies with the session -- in three all-or-nothing steps."""
     source = _write_png(tmp_path / "scratch" / "shot.png")
-    persist_inline_images(f"![s]({source})", sessions_dir=sessions, stem=STEM)
+    persist_inline_images(f"![s]({md_image_dest(source)})", sessions_dir=sessions, stem=STEM)
     target = attachments_dir(sessions, STEM)
     before = _stored_files(sessions)
 
@@ -201,7 +216,7 @@ def test_a_foreign_entry_rides_along_and_is_purged_after_the_transcript(sessions
     sources = [
         _write_png(tmp_path / "scratch" / f"s{i}.png", PNG_BYTES + bytes([i])) for i in range(3)
     ]
-    text = " ".join(f"![s{i}]({p})" for i, p in enumerate(sources))
+    text = " ".join(f"![s{i}]({md_image_dest(p)})" for i, p in enumerate(sources))
     persist_inline_images(text, sessions_dir=sessions, stem=STEM)
     (attachments_dir(sessions, STEM) / "zzz-unexpected").mkdir()
 
@@ -210,6 +225,38 @@ def test_a_foreign_entry_rides_along_and_is_purged_after_the_transcript(sessions
     assert staged is not None
     assert len(list(staged.iterdir())) == 4  # three images and the foreign dir, all intact
     assert purge_staged_attachments(staged) is True
+
+
+def test_a_folder_held_for_a_moment_is_still_moved_aside(sessions, tmp_path, monkeypatch):
+    """Windows refuses to move a folder while a file in it is open elsewhere (a
+    scanner or indexer). A hold that lets go within the shared retry window must
+    not fail the delete: the move is refused once, then lands."""
+    from kiro_crew import atomic_write, platform_compat
+
+    source = _write_png(tmp_path / "scratch" / "shot.png")
+    persist_inline_images(f"![s]({md_image_dest(source)})", sessions_dir=sessions, stem=STEM)
+    before = _stored_files(sessions)
+    target = str(attachments_dir(sessions, STEM))
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    real_rename = os.rename
+    refused: list[str] = []
+
+    def _held_once(src, dst):
+        if str(src) == target and not refused:
+            refused.append(str(src))
+            raise PermissionError(13, "Access is denied", str(src))
+        real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", _held_once)
+    try:
+        staged = stage_attachments_removal(sessions, STEM)
+    except PermissionError as exc:
+        pytest.fail(f"a hold shorter than the retry window failed the move: {exc}")
+
+    assert refused == [target]
+    assert staged is not None
+    assert sorted(f.name for f in staged.iterdir()) == before
 
 
 def test_a_planted_link_is_refused_before_anything_moves(sessions, tmp_path):
@@ -232,7 +279,7 @@ def test_a_planted_link_is_refused_before_anything_moves(sessions, tmp_path):
 def test_restore_puts_the_directory_back_under_its_served_name(sessions, tmp_path):
     """When the transcript could not be deleted, its references must resolve again."""
     source = _write_png(tmp_path / "scratch" / "shot.png")
-    persist_inline_images(f"![s]({source})", sessions_dir=sessions, stem=STEM)
+    persist_inline_images(f"![s]({md_image_dest(source)})", sessions_dir=sessions, stem=STEM)
     before = _stored_files(sessions)
     staged = stage_attachments_removal(sessions, STEM)
     assert staged is not None
@@ -249,7 +296,7 @@ def test_a_purge_residue_is_reported_not_raised(sessions, tmp_path, monkeypatch)
     import kiro_crew.chat_attachments as mod
 
     source = _write_png(tmp_path / "scratch" / "shot.png")
-    persist_inline_images(f"![s]({source})", sessions_dir=sessions, stem=STEM)
+    persist_inline_images(f"![s]({md_image_dest(source)})", sessions_dir=sessions, stem=STEM)
     staged = stage_attachments_removal(sessions, STEM)
     assert staged is not None
     monkeypatch.setattr(mod.shutil, "rmtree", lambda *_a, **_k: None)
@@ -263,11 +310,32 @@ def test_a_title_repeating_the_path_does_not_hide_the_destination(sessions, tmp_
     `](`, not the last in the markup -- or the title is rewritten and the
     persisted reference keeps naming the scratch file."""
     source = _write_png(tmp_path / "scratch" / "shot.png")
-    out = persist_inline_images(f'![x]({source} "{source}")', sessions_dir=sessions, stem=STEM)
+    out = persist_inline_images(
+        f'![x]({md_image_dest(source)} "{source}")', sessions_dir=sessions, stem=STEM
+    )
     stored = _stored_files(sessions)
     assert len(stored) == 1
     copied = attachments_dir(sessions, STEM) / stored[0]
-    assert out == f'![x]({_dest(copied)} "{source}")'
+    assert out == f'![x]({md_image_dest(copied)} "{source}")'
+
+
+def test_a_reference_inside_another_ones_title_leaves_both_pictures_stored(sessions, tmp_path):
+    """The scan reports the inner reference as well as the outer one. Each
+    destination is rewritten at its own offsets, so the outer picture is kept
+    too and the text around both stays as written."""
+    outer = _write_png(tmp_path / "scratch" / "outer.png")
+    inner = _write_png(tmp_path / "scratch" / "inner.png", OTHER_PNG_BYTES)
+    text = f'see ![a]({md_image_dest(outer)} "next to ![b]({md_image_dest(inner)}) here") done'
+
+    out = persist_inline_images(text, sessions_dir=sessions, stem=STEM)
+
+    target = attachments_dir(sessions, STEM)
+    (outer_copy,) = target.glob("*-outer.png")
+    (inner_copy,) = target.glob("*-inner.png")
+    assert out == (
+        f'see ![a]({md_image_dest(outer_copy)} "next to '
+        f'![b]({md_image_dest(inner_copy)}) here") done'
+    )
 
 
 def test_a_destination_that_cannot_be_stored_still_counts_against_the_cap(
@@ -288,13 +356,13 @@ def test_a_destination_that_cannot_be_stored_still_counts_against_the_cap(
     monkeypatch.setattr(mod, "_store_one", counting)
     missing = [tmp_path / "scratch" / f"gone{i}.png" for i in range(3)]
     good = _write_png(tmp_path / "scratch" / "good.png")
-    text = " ".join(f"![m]({p})" for p in missing) + f" ![g]({good})"
+    text = " ".join(f"![m]({md_image_dest(p)})" for p in missing) + f" ![g]({md_image_dest(good)})"
 
     out = persist_inline_images(text, sessions_dir=sessions, stem=STEM)
 
-    assert looked_at == [str(missing[0]), str(missing[1])]
+    assert looked_at == [p.as_posix() for p in missing[:2]]
     assert _stored_files(sessions) == []
-    assert str(good) in out
+    assert md_image_dest(good, angle_wrapped=True) in out
 
 
 def test_an_escaped_destination_is_rewritten_not_orphaned(sessions, tmp_path):
@@ -303,13 +371,21 @@ def test_an_escaped_destination_is_rewritten_not_orphaned(sessions, tmp_path):
     or the copy lands and the reference keeps naming the scratch file."""
     source = _write_png(tmp_path / "scratch" / "shot(1).png")
     escaped = str(source).replace("(", "\\(").replace(")", "\\)")
+    # Spelled by hand, as an agent escapes it, so not through md_image_dest. No escape
+    # lets a bare destination hold a space, so a temp folder holding one is written in
+    # <...>, where the escapes still read.
+    wrapped = any(char.isspace() for char in escaped)
+    markup = f"![x](<{escaped}>)" if wrapped else f"![x]({escaped})"
 
-    out = persist_inline_images(f"![x]({escaped})", sessions_dir=sessions, stem=STEM)
+    out = persist_inline_images(markup, sessions_dir=sessions, stem=STEM)
 
     stored = _stored_files(sessions)
     assert len(stored) == 1
     copied = attachments_dir(sessions, STEM) / stored[0]
-    assert out == f"![x]({_dest(copied)})"
+    if wrapped:
+        assert out == f"![x](<{md_image_dest(copied, angle_wrapped=True)}>)"
+    else:
+        assert out == f"![x]({md_image_dest(copied)})"
 
 
 def test_a_repeat_after_the_cap_is_still_rewritten(sessions, tmp_path, monkeypatch):
@@ -320,13 +396,18 @@ def test_a_repeat_after_the_cap_is_still_rewritten(sessions, tmp_path, monkeypat
     second = _write_png(tmp_path / "scratch" / "b.png", OTHER_PNG_BYTES)
 
     out = persist_inline_images(
-        f"![a]({first}) ![b]({second}) ![a2]({first})", sessions_dir=sessions, stem=STEM
+        f"![a]({md_image_dest(first)}) ![b]({md_image_dest(second)}) ![a2]({md_image_dest(first)})",
+        sessions_dir=sessions,
+        stem=STEM,
     )
 
     stored = _stored_files(sessions)
     assert len(stored) == 1
     copied = attachments_dir(sessions, STEM) / stored[0]
-    assert out == f"![a]({_dest(copied)}) ![b]({second}) ![a2]({_dest(copied)})"
+    assert (
+        out
+        == f"![a]({md_image_dest(copied)}) ![b]({md_image_dest(second)}) ![a2]({md_image_dest(copied)})"
+    )
 
 
 def test_a_repeated_reference_is_read_once_per_row(sessions, tmp_path, monkeypatch):
@@ -344,13 +425,15 @@ def test_a_repeated_reference_is_read_once_per_row(sessions, tmp_path, monkeypat
 
     monkeypatch.setattr(mod, "safe_read_file_bytes_nolink", counting)
     out = persist_inline_images(
-        " ".join(f"![x{i}]({source})" for i in range(8)), sessions_dir=sessions, stem=STEM
+        " ".join(f"![x{i}]({md_image_dest(source)})" for i in range(8)),
+        sessions_dir=sessions,
+        stem=STEM,
     )
 
     assert reads == [str(source)]
     stored = _stored_files(sessions)
     assert len(stored) == 1
-    assert str(source) not in out
+    assert md_image_dest(source, angle_wrapped=True) not in out
     assert out.count(stored[0]) == 8
 
 
@@ -360,15 +443,21 @@ def test_a_row_stops_after_the_per_message_image_cap(sessions, tmp_path, monkeyp
     sources = [
         _write_png(tmp_path / "scratch" / f"s{i}.png", PNG_BYTES + bytes([i])) for i in range(4)
     ]
-    text = " ".join(f"![s{i}]({p})" for i, p in enumerate(sources))
+    text = " ".join(f"![s{i}]({md_image_dest(p)})" for i, p in enumerate(sources))
 
     out = persist_inline_images(text, sessions_dir=sessions, stem=STEM)
 
     assert len(_stored_files(sessions)) == 2
     # Budget spent in reading order: the first two are preserved, the rest keep
     # their original markup.
-    assert str(sources[0]) not in out and str(sources[1]) not in out
-    assert str(sources[2]) in out and str(sources[3]) in out
+    assert (
+        md_image_dest(sources[0], angle_wrapped=True) not in out
+        and md_image_dest(sources[1], angle_wrapped=True) not in out
+    )
+    assert (
+        md_image_dest(sources[2], angle_wrapped=True) in out
+        and md_image_dest(sources[3], angle_wrapped=True) in out
+    )
 
 
 def test_a_row_stops_after_the_per_message_byte_cap(sessions, tmp_path, monkeypatch):
@@ -376,11 +465,15 @@ def test_a_row_stops_after_the_per_message_byte_cap(sessions, tmp_path, monkeypa
     monkeypatch.setattr("kiro_crew.chat_attachments.MAX_BYTES_PER_MESSAGE", len(PNG_BYTES))
     first = _write_png(tmp_path / "scratch" / "a.png", PNG_BYTES)
     second = _write_png(tmp_path / "scratch" / "b.png", OTHER_PNG_BYTES)
-    out = persist_inline_images(f"![a]({first}) ![b]({second})", sessions_dir=sessions, stem=STEM)
+    out = persist_inline_images(
+        f"![a]({md_image_dest(first)}) ![b]({md_image_dest(second)})",
+        sessions_dir=sessions,
+        stem=STEM,
+    )
 
     assert len(_stored_files(sessions)) == 1
-    assert str(first) not in out
-    assert str(second) in out
+    assert md_image_dest(first, angle_wrapped=True) not in out
+    assert md_image_dest(second, angle_wrapped=True) in out
 
 
 def test_a_repeated_image_is_not_charged_twice_to_the_budget(sessions, tmp_path, monkeypatch):
@@ -389,12 +482,16 @@ def test_a_repeated_image_is_not_charged_twice_to_the_budget(sessions, tmp_path,
     first = _write_png(tmp_path / "a" / "one.png")
     second = _write_png(tmp_path / "b" / "one.png")
 
-    out = persist_inline_images(f"![x]({first}) ![y]({second})", sessions_dir=sessions, stem=STEM)
+    out = persist_inline_images(
+        f"![x]({md_image_dest(first)}) ![y]({md_image_dest(second)})",
+        sessions_dir=sessions,
+        stem=STEM,
+    )
 
     stored = _stored_files(sessions)
     assert len(stored) == 1
     copied = attachments_dir(sessions, STEM) / stored[0]
-    assert out == f"![x]({_dest(copied)}) ![y]({_dest(copied)})"
+    assert out == f"![x]({md_image_dest(copied)}) ![y]({md_image_dest(copied)})"
 
 
 def _prefill(sessions, size):
@@ -414,7 +511,7 @@ def test_a_session_at_its_ceiling_keeps_a_new_image_as_written(
     monkeypatch.setattr(mod, "MAX_ATTACHMENT_BYTES_PER_SESSION", 64)
     _prefill(sessions, 64)
     source = _write_png(tmp_path / "scratch" / "new.png")
-    text = f"![n]({source})"
+    text = f"![n]({md_image_dest(source)})"
 
     with caplog.at_level(logging.WARNING, logger=mod.logger.name):
         first = persist_inline_images(text, sessions_dir=sessions, stem=STEM)
@@ -430,15 +527,15 @@ def test_an_image_already_stored_is_still_rewritten_at_the_ceiling(sessions, tmp
     import kiro_crew.chat_attachments as mod
 
     first = _write_png(tmp_path / "a" / "one.png")
-    persist_inline_images(f"![a]({first})", sessions_dir=sessions, stem=STEM)
+    persist_inline_images(f"![a]({md_image_dest(first)})", sessions_dir=sessions, stem=STEM)
     stored = _stored_files(sessions)
     monkeypatch.setattr(mod, "MAX_ATTACHMENT_BYTES_PER_SESSION", 0)
     again = _write_png(tmp_path / "b" / "one.png")
 
-    out = persist_inline_images(f"![b]({again})", sessions_dir=sessions, stem=STEM)
+    out = persist_inline_images(f"![b]({md_image_dest(again)})", sessions_dir=sessions, stem=STEM)
 
     assert _stored_files(sessions) == stored
-    assert out == f"![b]({_dest(attachments_dir(sessions, STEM) / stored[0])})"
+    assert out == f"![b]({md_image_dest(attachments_dir(sessions, STEM) / stored[0])})"
 
 
 def test_the_session_ceiling_is_a_total_a_copy_must_fit_under(sessions, tmp_path, monkeypatch):
@@ -448,7 +545,7 @@ def test_the_session_ceiling_is_a_total_a_copy_must_fit_under(sessions, tmp_path
 
     _prefill(sessions, 64)
     source = _write_png(tmp_path / "scratch" / "new.png")
-    text = f"![n]({source})"
+    text = f"![n]({md_image_dest(source)})"
 
     monkeypatch.setattr(mod, "MAX_ATTACHMENT_BYTES_PER_SESSION", 64 + len(PNG_BYTES) - 1)
     assert persist_inline_images(text, sessions_dir=sessions, stem=STEM) == text
@@ -456,7 +553,7 @@ def test_the_session_ceiling_is_a_total_a_copy_must_fit_under(sessions, tmp_path
 
     monkeypatch.setattr(mod, "MAX_ATTACHMENT_BYTES_PER_SESSION", 64 + len(PNG_BYTES))
     out = persist_inline_images(text, sessions_dir=sessions, stem=STEM)
-    assert str(source) not in out
+    assert md_image_dest(source, angle_wrapped=True) not in out
     assert len(_stored_files(sessions)) == 2
 
 
@@ -478,7 +575,11 @@ def test_the_session_total_is_read_once_per_row_and_only_for_a_new_copy(
     first = _write_png(tmp_path / "scratch" / "a.png")
     second = _write_png(tmp_path / "scratch" / "b.png", OTHER_PNG_BYTES)
 
-    once = persist_inline_images(f"![a]({first}) ![b]({second})", sessions_dir=sessions, stem=STEM)
+    once = persist_inline_images(
+        f"![a]({md_image_dest(first)}) ![b]({md_image_dest(second)})",
+        sessions_dir=sessions,
+        stem=STEM,
+    )
     assert scans == [attachments_dir(sessions, STEM)]
     assert len(_stored_files(sessions)) == 2
 
@@ -495,10 +596,17 @@ def test_a_rows_own_copies_count_against_the_session_room(sessions, tmp_path, mo
     first = _write_png(tmp_path / "scratch" / "a.png")
     second = _write_png(tmp_path / "scratch" / "b.png", OTHER_PNG_BYTES)
 
-    out = persist_inline_images(f"![a]({first}) ![b]({second})", sessions_dir=sessions, stem=STEM)
+    out = persist_inline_images(
+        f"![a]({md_image_dest(first)}) ![b]({md_image_dest(second)})",
+        sessions_dir=sessions,
+        stem=STEM,
+    )
 
     assert len(_stored_files(sessions)) == 1
-    assert str(first) not in out and str(second) in out
+    assert (
+        md_image_dest(first, angle_wrapped=True) not in out
+        and md_image_dest(second, angle_wrapped=True) in out
+    )
 
 
 def test_only_the_directorys_own_regular_files_count_toward_the_ceiling(
@@ -518,9 +626,9 @@ def test_only_the_directorys_own_regular_files_count_toward_the_ceiling(
         (target / "linked.png").symlink_to(outside)
     source = _write_png(tmp_path / "scratch" / "new.png")
 
-    out = persist_inline_images(f"![n]({source})", sessions_dir=sessions, stem=STEM)
+    out = persist_inline_images(f"![n]({md_image_dest(source)})", sessions_dir=sessions, stem=STEM)
 
-    assert str(source) not in out
+    assert md_image_dest(source, angle_wrapped=True) not in out
 
 
 def test_a_path_needing_markdown_quoting_is_angle_wrapped(tmp_path):
@@ -529,28 +637,28 @@ def test_a_path_needing_markdown_quoting_is_angle_wrapped(tmp_path):
     sessions.mkdir()
     source = _write_png(tmp_path / "scratch" / "shot.png")
 
-    out = persist_inline_images(f"![s]({source})", sessions_dir=sessions, stem=STEM)
+    out = persist_inline_images(f"![s]({md_image_dest(source)})", sessions_dir=sessions, stem=STEM)
 
     stored = next(attachments_dir(sessions, STEM).iterdir())
-    assert out == f"![s](<{_dest(stored)}>)"
+    assert out == f"![s](<{md_image_dest(stored, angle_wrapped=True)}>)"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="'>' is not a legal Windows path character")
 def test_an_escaped_angle_in_a_wrapped_source_path_is_replaced_whole(sessions, tmp_path):
     """The rewrite closes the wrap where the scanner does, so no path tail is left behind."""
     source = _write_png(tmp_path / "scr>atch" / "shot.png")
-    escaped = str(source).replace(">", "\\>")
+    wrapped = f"![s](<{md_image_dest(source, angle_wrapped=True)}>)"
 
-    out = persist_inline_images(f"![s](<{escaped}>)", sessions_dir=sessions, stem=STEM)
+    out = persist_inline_images(wrapped, sessions_dir=sessions, stem=STEM)
 
     stored = next(attachments_dir(sessions, STEM).iterdir())
-    assert out == f"![s](<{_dest(stored)}>)"
+    assert out == f"![s](<{md_image_dest(stored, angle_wrapped=True)}>)"
 
 
 def test_fenced_and_escaped_references_are_left_as_written(sessions, tmp_path):
     """Literal text, not markup -- the shared scanner already knows the difference."""
     source = _write_png(tmp_path / "scratch" / "shot.png")
-    text = f"```\n![s]({source})\n```\n\n\\![s]({source})\n"
+    text = f"```\n![s]({md_image_dest(source)})\n```\n\n\\![s]({md_image_dest(source)})\n"
     assert persist_inline_images(text, sessions_dir=sessions, stem=STEM) == text
     assert not attachments_dir(sessions, STEM).exists()
 
@@ -560,7 +668,7 @@ def test_non_image_extension_is_skipped(sessions, tmp_path):
     doc = tmp_path / "scratch" / "notes.txt"
     doc.parent.mkdir(parents=True, exist_ok=True)
     doc.write_text("not an image", encoding="utf-8")
-    text = f"![n]({doc})"
+    text = f"![n]({md_image_dest(doc)})"
     assert persist_inline_images(text, sessions_dir=sessions, stem=STEM) == text
 
 
@@ -590,7 +698,7 @@ def test_the_read_goes_through_the_house_chokepoint(sessions, tmp_path, monkeypa
     monkeypatch.setattr(mod, "safe_read_file_bytes_nolink", spy)
     source = _write_png(tmp_path / "scratch" / "shot.png")
 
-    persist_inline_images(f"![s]({source})", sessions_dir=sessions, stem=STEM)
+    persist_inline_images(f"![s]({md_image_dest(source)})", sessions_dir=sessions, stem=STEM)
 
     assert calls == [(str(source), MAX_ATTACHMENT_BYTES)]
 
@@ -604,7 +712,7 @@ def test_an_oversize_refusal_from_the_chokepoint_is_not_an_error(sessions, tmp_p
 
     monkeypatch.setattr(mod, "safe_read_file_bytes_nolink", boom)
     source = _write_png(tmp_path / "scratch" / "shot.png")
-    text = f"![s]({source})"
+    text = f"![s]({md_image_dest(source)})"
 
     assert persist_inline_images(text, sessions_dir=sessions, stem=STEM) == text
     assert not attachments_dir(sessions, STEM).exists()
@@ -623,8 +731,8 @@ def test_same_text_modulo_images_pairs_a_preserved_copy_with_its_original(sessio
     """
     stored = attachments_dir(sessions, STEM) / "0123456789abcdef-my_shot_1_.png"
     scratch = tmp_path / "scratch dir" / "my shot(1).png"  # never written
-    left = f"see ![s](<{scratch}>) done"
-    right = f"see ![s]({stored}) done"
+    left = f"see ![s](<{md_image_dest(scratch, angle_wrapped=True)}>) done"
+    right = f"see ![s]({md_image_dest(stored)}) done"
     assert same_text_modulo_images(left, right, sessions_dir=sessions, stem=STEM)
     assert same_text_modulo_images(right, left, sessions_dir=sessions, stem=STEM)
     assert same_text_modulo_images(right, right, sessions_dir=sessions, stem=STEM)
@@ -633,17 +741,9 @@ def test_same_text_modulo_images_pairs_a_preserved_copy_with_its_original(sessio
 def test_same_text_modulo_images_pairs_a_copy_stored_on_a_unc_data_home(monkeypatch, tmp_path):
     r"""The roaming-profile case: the stored copy's own destination is ``//...``.
 
-    A markdown destination cannot carry ``\\fileserver\...`` -- the CommonMark
-    parser reading it drops the backslashes -- so ``_posix_separators`` spells a
-    stored Windows path with forward slashes, and on a roaming profile the data
-    home is itself a share, which makes that spelling ``//fileserver/...``. Read
-    as a protocol-relative URL, the stored side contributes no reference at all:
-    ``stored_seen`` stays false, the two id-matched rows fail to corroborate, and
-    the pair the two write boundaries exist to collapse becomes two history rows.
-
-    Purely lexical throughout (no path here is written), and every spelling is
-    forward-slash with ``peek_data_home`` patched, so the gate answers the same on
-    the Linux CI box as on Windows -- the reason the UNC-gate tests give.
+    ``_posix_separators`` spells a share home as ``//fileserver/...``; read as a
+    protocol-relative URL it gives no reference, and the pair becomes two history rows.
+    Purely lexical with ``peek_data_home`` patched, so it answers the same on Linux.
     """
     from kiro_crew.messaging import outbound_files as module
 
@@ -654,8 +754,8 @@ def test_same_text_modulo_images_pairs_a_copy_stored_on_a_unc_data_home(monkeypa
     unc_sessions = f"{unc_home}/sessions"
     stored = f"{unc_sessions}/{STEM}.attachments/0123456789abcdef-shot.png"
     scratch = tmp_path / "scratch" / "shot.png"  # never written; the agent's own copy
-    left = f"see ![s]({scratch}) done"
-    right = f"see ![s]({stored}) done"
+    left = f"see ![s]({md_image_dest(scratch)}) done"
+    right = f"see ![s]({md_image_dest(stored)}) done"
     assert same_text_modulo_images(left, right, sessions_dir=Path(unc_sessions), stem=STEM)
     assert same_text_modulo_images(right, left, sessions_dir=Path(unc_sessions), stem=STEM)
     # A share this gateway does not write to is still not a local path, so it
@@ -666,22 +766,49 @@ def test_same_text_modulo_images_pairs_a_copy_stored_on_a_unc_data_home(monkeypa
     )
 
 
+def test_same_text_modulo_images_pairs_a_nested_reference_with_its_stored_form(sessions, tmp_path):
+    """A reference inside another's title: every destination is compared by its
+    stored name, the outer one included, so the row pairs with its stored form
+    and with a form whose outer destination was left as written."""
+    target = attachments_dir(sessions, STEM)
+    outer, inner = tmp_path / "scratch" / "outer.png", tmp_path / "scratch" / "inner.png"
+    outer_copy = target / "0123456789abcdef-outer.png"
+    inner_copy = target / "fedcba9876543210-inner.png"
+
+    def row(outer_dest, inner_dest):
+        return f'see ![a]({md_image_dest(outer_dest)} "next to ![b]({md_image_dest(inner_dest)}) here") done'
+
+    written = row(outer, inner)
+    for stored in (row(outer_copy, inner_copy), row(outer, inner_copy)):
+        assert same_text_modulo_images(written, stored, sessions_dir=sessions, stem=STEM)
+        assert same_text_modulo_images(stored, written, sessions_dir=sessions, stem=STEM)
+
+
 def test_same_text_modulo_images_does_not_pair_different_text_or_unstored_paths(sessions, tmp_path):
     stored = attachments_dir(sessions, STEM) / "0123456789abcdef-shot.png"
     scratch = tmp_path / "scratch" / "shot.png"
     other = tmp_path / "elsewhere" / "shot.png"
     # Different prose around the same image: not the same message.
     assert not same_text_modulo_images(
-        f"a ![s]({scratch})", f"b ![s]({stored})", sessions_dir=sessions, stem=STEM
+        f"a ![s]({md_image_dest(scratch)})",
+        f"b ![s]({md_image_dest(stored)})",
+        sessions_dir=sessions,
+        stem=STEM,
     )
     # Two different images, neither preserved here: nothing corroborates.
     assert not same_text_modulo_images(
-        f"a ![s]({scratch})", f"a ![s]({other})", sessions_dir=sessions, stem=STEM
+        f"a ![s]({md_image_dest(scratch)})",
+        f"a ![s]({md_image_dest(other)})",
+        sessions_dir=sessions,
+        stem=STEM,
     )
     # A copy stored under ANOTHER session's directory is not this session's.
     foreign = attachments_dir(sessions, "other-session") / "0123456789abcdef-shot.png"
     assert not same_text_modulo_images(
-        f"a ![s]({scratch})", f"a ![s]({foreign})", sessions_dir=sessions, stem=STEM
+        f"a ![s]({md_image_dest(scratch)})",
+        f"a ![s]({md_image_dest(foreign)})",
+        sessions_dir=sessions,
+        stem=STEM,
     )
     # No images at all and unequal: plainly different.
     assert not same_text_modulo_images("a", "b", sessions_dir=sessions, stem=STEM)
@@ -693,33 +820,39 @@ def test_an_escaped_bracket_in_the_alt_text_does_not_end_it(sessions, tmp_path):
     is still found and rewritten.
     """
     png = _write_png(tmp_path / "scratch" / "shot.png")
-    text = f"![a \\] b]({png})"
+    text = f"![a \\] b]({md_image_dest(png)})"
     out = persist_inline_images(text, sessions_dir=sessions, stem=STEM)
     assert out.startswith("![a \\] b](")
-    assert str(png) not in out
+    assert md_image_dest(png, angle_wrapped=True) not in out
     assert _stored_files(sessions)
 
 
-def test_a_long_run_of_image_openers_is_left_alone_quickly(sessions, tmp_path):
+def test_a_long_run_of_image_openers_is_left_alone_unscanned(sessions, tmp_path, monkeypatch):
     """Bounded on hostile markup: the scanner is quadratic in the number of ``![``
     openers, and this runs under the session lock, so a row past the opener bound
-    is left as written -- in milliseconds, not the tens of seconds the scan costs.
+    is left as written without the reference scan ever running.
     """
-    import time
+    import kiro_crew.chat_attachments as chat_attachments
 
+    scanned: list[int] = []
+    real_scan = chat_attachments.iter_local_refs
+
+    def recording_scan(text):
+        scanned.append(len(text))
+        return real_scan(text)
+
+    monkeypatch.setattr(chat_attachments, "iter_local_refs", recording_scan)
     png = _write_png(tmp_path / "scratch" / "shot.png")
-    text = "![" * 20000 + f"![shot]({png})"
-    started = time.monotonic()
+    text = "![" * 20000 + f"![shot]({md_image_dest(png)})"
     assert persist_inline_images(text, sessions_dir=sessions, stem=STEM) == text
-    assert time.monotonic() - started < 2.0
+    assert scanned == []
     assert not _stored_files(sessions)
     # And the corroboration helper takes the same exit.
     assert not same_text_modulo_images(text, text + " ", sessions_dir=sessions, stem=STEM)
+    assert scanned == []
 
 
-# ---------------------------------------------------------------------------
 # A destination has to survive the parser that reads it back.
-# ---------------------------------------------------------------------------
 
 #: CommonMark's backslash rule, mirrored here so the cases below can state the
 #: property directly: inside a link destination a backslash before ASCII
@@ -742,6 +875,14 @@ def _commonmark_unescape(dest):
         out.append(dest[i])
         i += 1
     return "".join(out)
+
+
+def _read_destination(markup):
+    """The path a CommonMark reader takes from *markup*'s one destination, wrapped or bare."""
+    dest = markup[markup.index("](") + 2 : -1]
+    if dest.startswith("<") and dest.endswith(">"):
+        dest = dest[1:-1]
+    return Path(_commonmark_unescape(dest))
 
 
 @pytest.mark.parametrize(
@@ -778,6 +919,90 @@ def test_a_posix_destination_is_returned_by_identity():
     assert _commonmark_unescape(posix) == posix
 
 
+@pytest.mark.parametrize("angle_wrapped", [False, True], ids=["bare", "wrapped"])
+@pytest.mark.parametrize(
+    ("written", "names"),
+    [
+        (r"\\?\C:\pics\shot.png", "C:/pics/shot.png"),
+        (r"\\?\UNC\nas\team\shot.png", "//?/UNC/nas/team/shot.png"),
+        (r"\\nas\team\shot.png", "//nas/team/shot.png"),
+        (r"C:\pics\shot.png", "C:/pics/shot.png"),
+    ],
+    ids=["extended-drive", "extended-unc", "plain-unc", "plain-drive"],
+)
+def test_an_extended_length_path_reads_back_as_the_file_it_names(written, names, angle_wrapped):
+    r"""The markdown reader gets a path naming the file, never ``\?\`` cut at ``?``.
+
+    A data home spelled ``\\?\D:\crew`` keeps the prefix, so stored copies and
+    screenshots carry it. The reader unescapes the prefix's leading ``\\``, so
+    the backslash spelling of the prefix cannot survive the parse in either form.
+    """
+    encoded = _encode_destination(written, angle_wrapped=angle_wrapped)
+    markup = f"<{encoded}>)" if angle_wrapped else f"{encoded})"
+
+    assert strip_url_syntax(md_destination(markup)) == names
+
+
+def test_a_directory_matches_its_extended_length_spelling():
+    r"""A stored destination is written plain, its data home may be ``\\?\``-prefixed."""
+    assert _same_dir(Path(r"\\?\D:\crew\sessions"), Path(r"D:\crew\sessions"))
+    assert _same_dir(Path(r"\\?\UNC\nas\team"), Path(r"\\nas\team"))
+    assert not _same_dir(Path(r"\\?\D:\crew\sessions"), Path(r"D:\crew\other"))
+
+
+@pytest.mark.parametrize(
+    "data_home",
+    [r"\\?\UNC\nas\team\crew", r"\\nas\team\crew"],
+    ids=["extended-share", "plain-share"],
+)
+def test_a_share_picture_path_passes_the_unc_gate_under_its_data_home(monkeypatch, data_home):
+    """The destination read back from the markup is admitted by the dashboard's UNC gate.
+
+    The gate compares text against the data home in the spelling it was given, so
+    a share picture must read back in a spelling that normalizes to that root.
+    """
+    import ntpath
+    import types
+
+    from kiro_crew import hooks
+
+    monkeypatch.setattr(hooks._config_paths, "peek_data_home", lambda: Path(data_home))
+    monkeypatch.setattr(
+        hooks,
+        "os",
+        types.SimpleNamespace(
+            name="nt",
+            sep="\\",
+            environ=os.environ,
+            path=types.SimpleNamespace(normcase=ntpath.normcase, normpath=ntpath.normpath),
+        ),
+    )
+    stored = data_home + r"\sessions\s1-attachments\shot.png"
+    encoded = _encode_destination(stored, angle_wrapped=False)
+
+    assert hooks.unc_probe_allowed(strip_url_syntax(md_destination(f"{encoded})")))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the extended-length prefix is a Windows spelling")
+def test_a_row_under_an_extended_length_data_home_is_a_fixed_point(tmp_path):
+    """Re-persisting a stored row neither changes its text nor copies the image again."""
+    sessions = Path("\\\\?\\" + str(tmp_path)) / "sessions"
+    sessions.mkdir()
+    source = _write_png(tmp_path / "scratch" / "shot.png")
+
+    once = persist_inline_images(f"![s]({md_image_dest(source)})", sessions_dir=sessions, stem=STEM)
+    twice = persist_inline_images(once, sessions_dir=sessions, stem=STEM)
+
+    assert twice == once
+    assert len(_stored_files(sessions)) == 1
+
+
+def test_an_extended_length_path_with_no_plain_form_is_left_as_written():
+    """A volume GUID path has no drive spelling, so the prefix is not stripped."""
+    volume = r"\\?\Volume{0b1c2d3e-0000-0000-0000-000000000000}\shot.png"
+    assert _encode_destination(volume, angle_wrapped=True) == volume
+
+
 @pytest.mark.skipif(os.name != "nt", reason="a drive-letter path is absolute on Windows only")
 def test_a_persisted_windows_reference_resolves_to_the_file_it_stored(tmp_path):
     """End to end on a real Windows filesystem, with the home shaped as shipped.
@@ -791,13 +1016,13 @@ def test_a_persisted_windows_reference_resolves_to_the_file_it_stored(tmp_path):
     sessions.mkdir(parents=True)
     source = _write_png(tmp_path / "scratch" / "shot.png")
 
-    out = persist_inline_images(f"![s]({source})", sessions_dir=sessions, stem=STEM)
+    out = persist_inline_images(f"![s]({md_image_dest(source)})", sessions_dir=sessions, stem=STEM)
 
     stored = next(attachments_dir(sessions, STEM).iterdir())
     dest = out[out.index("](") + 2 : -1]
     assert "\\" not in dest
     # What the reader resolves is the file that was actually written.
-    assert Path(_commonmark_unescape(dest)) == stored
+    assert _read_destination(out) == stored
 
 
 def test_persisting_an_already_rewritten_row_changes_nothing(sessions, tmp_path):
@@ -808,7 +1033,7 @@ def test_persisting_an_already_rewritten_row_changes_nothing(sessions, tmp_path)
     """
     source = _write_png(tmp_path / "scratch" / "shot.png")
 
-    once = persist_inline_images(f"![s]({source})", sessions_dir=sessions, stem=STEM)
+    once = persist_inline_images(f"![s]({md_image_dest(source)})", sessions_dir=sessions, stem=STEM)
     twice = persist_inline_images(once, sessions_dir=sessions, stem=STEM)
 
     assert twice == once
@@ -819,28 +1044,23 @@ def test_persisting_an_already_rewritten_row_changes_nothing(sessions, tmp_path)
 def test_a_row_holding_the_pre_repair_spelling_is_repaired_in_place(tmp_path):
     """Rows already on disk are reached, because this is where they are rewritten.
 
-    A build that wrote the destination natively left a row whose reader resolves
-    a DIFFERENT path. Such a row names a file that is already stored, so nothing
-    is copied -- but the destination is re-encoded, and the row heals the next
-    time it is persisted.
-
-    The home is shaped as shipped (``~/.kiro/crew``): it is the dot-led segment
-    that makes the native spelling unreadable, so a sessions directory without
-    one could not express the defect at all.
+    A natively spelled destination is re-encoded without copying. The home is shaped as
+    shipped (``~/.kiro/crew``): the dot-led segment is what breaks the native spelling.
     """
     sessions = tmp_path / ".kiro" / "crew" / "sessions"
     sessions.mkdir(parents=True)
     source = _write_png(tmp_path / "scratch" / "shot.png")
-    persist_inline_images(f"![s]({source})", sessions_dir=sessions, stem=STEM)
+    persist_inline_images(f"![s]({md_image_dest(source)})", sessions_dir=sessions, stem=STEM)
     stored = next(attachments_dir(sessions, STEM).iterdir())
 
-    legacy = f"![s]({stored})"  # str(Path) -- exactly what the old encoder emitted
+    # Exactly what the old encoder emitted: str(Path), in <...> when the path needs it.
+    native = str(stored)
+    legacy = f"![s](<{native}>)" if any(c in native for c in " ()") else f"![s]({native})"
     # Guard the guard: the legacy row really is unreadable as written.
-    assert Path(_commonmark_unescape(legacy[legacy.index("](") + 2 : -1])) != stored
+    assert _read_destination(legacy) != stored
 
     out = persist_inline_images(legacy, sessions_dir=sessions, stem=STEM)
 
-    dest = out[out.index("](") + 2 : -1]
-    assert Path(_commonmark_unescape(dest)) == stored
+    assert _read_destination(out) == stored
     # Repair only: no second copy of bytes that were already stored.
     assert len(_stored_files(sessions)) == 1

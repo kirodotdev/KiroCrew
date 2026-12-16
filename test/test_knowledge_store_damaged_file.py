@@ -6,6 +6,7 @@ file SQLite reports as damaged must not raise out of that build.
 
 from __future__ import annotations
 
+import logging
 import types
 from collections.abc import Iterator
 from pathlib import Path
@@ -14,9 +15,15 @@ import pytest
 
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.knowledge.store import KnowledgeStore
+from kiro_crew.platform_compat import IS_WINDOWS
 from kiro_crew.sqlite_quarantine import quarantine_sqlite_file
 
 _GARBAGE = b"this is not a sqlite file " * 400
+# Python's ``open`` does not share delete access, so while the handle lives
+# Windows refuses to rename the file (WinError 32); POSIX renames it anyway.
+_WINDOWS_HOLD = pytest.mark.skipif(
+    not IS_WINDOWS, reason="only Windows refuses to rename a file another handle holds"
+)
 
 
 @pytest.fixture
@@ -212,6 +219,48 @@ def test_a_database_that_will_not_move_leaves_no_placeholder(tmp_path: Path, mon
 
     assert db.read_bytes() == _GARBAGE
     assert _quarantined(db) == []
+
+
+@_WINDOWS_HOLD
+def test_a_held_damaged_library_stays_in_place_and_a_warning_names_it(
+    tmp_path: Path, caplog
+) -> None:
+    db = tmp_path / "knowledge.db"
+    db.write_bytes(_GARBAGE)
+
+    with db.open("rb"), caplog.at_level(logging.WARNING, logger="kiro_crew.knowledge.store"):
+        with pytest.raises(PermissionError):
+            KnowledgeStore.open_recovering(str(db))
+
+    assert db.read_bytes() == _GARBAGE
+    assert _quarantined(db) == []
+    messages = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.knowledge.store"]
+    assert len(messages) == 1, messages
+    assert str(db) in messages[0] and "kept in place" in messages[0]
+
+
+@_WINDOWS_HOLD
+def test_a_short_hold_on_a_damaged_library_clears_inside_the_retry(
+    tmp_path: Path, monkeypatch, stores
+) -> None:
+    import kiro_crew.atomic_write as aw
+
+    db = tmp_path / "knowledge.db"
+    db.write_bytes(_GARBAGE)
+    with db.open("rb") as holder:
+        # The other program lets go during the rename retry's first back-off.
+        monkeypatch.setattr(aw, "time", types.SimpleNamespace(sleep=lambda _s: holder.close()))
+        try:
+            store = KnowledgeStore.open_recovering(str(db))
+        except PermissionError as exc:
+            pytest.fail(f"the short hold was not retried: {exc}")
+        stores.append(store)
+        assert holder.closed
+
+    (kept,) = [p for p in _quarantined(db) if not p.name.endswith(("-wal", "-shm", "-journal"))]
+    assert kept.read_bytes() == _GARBAGE
+    (notice,) = store.warnings
+    assert kept.name in notice
 
 
 def test_a_locked_database_is_not_moved(tmp_path: Path, monkeypatch) -> None:

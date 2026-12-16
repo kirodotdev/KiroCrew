@@ -135,11 +135,11 @@ async def test_reconcile_preserves_disk_window_len(tmp_path, monkeypatch):
         # Simulate the periodic flush having persisted the slot (clears dirty).
         slot._dirty = False
 
-        # Write directly to disk.
+        # Append to the on-disk log behind the slot's back.
         log.append("dashboard:s1", "assistant", "reply1")
         log.append("dashboard:s1", "user", "msg2")
 
-        # Trigger reconciliation via detail.
+        # The detail GET runs the reconcile.
         await client.get("/api/chat/slots/s1")
 
         # _disk_window_len must cover all messages so the next save does not
@@ -154,7 +154,6 @@ async def test_reconcile_with_disk_older_count(tmp_path, monkeypatch):
     state = _make_state(tmp_path)
     log = state.conversation_log
 
-    # Write 6 messages to disk.
     for i in range(6):
         log.append("dashboard:s1", "user" if i % 2 == 0 else "assistant", f"msg{i}")
 

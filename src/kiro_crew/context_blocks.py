@@ -20,7 +20,7 @@ the point of the breakdown — an exact unit beats an approximate one.
 from __future__ import annotations
 
 import re
-from typing import Final
+from typing import Final, NamedTuple
 
 # Label for the user's own text, and for the remainder we could not attribute.
 USER_LABEL: Final = "your_message"
@@ -63,9 +63,16 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
     ("working_folder", r"\[PROJECT\]"),
     ("folder_path", r"\[FOLDER\]"),
     ("resource_advisory", r"\[RESOURCES\]"),
+    ("mcp_servers", r"\[MCP SERVERS\]"),
+    ("aws_access", r"\[AWS ACCESS\]"),
+    ("worker_mcp", r"\[WORKER MCP\]"),
+    ("approval_mode", r"\[APPROVAL MODE\]"),
+    ("slack_sender", r"\[SLACK SENDER --"),
     ("user_display", r"\[CURRENT USER\]"),
     ("user_profile", r"\[USER PROFILE\]"),
     ("ui_language", r"\[UI LANGUAGE\]"),
+    ("tool_names", r"\[TOOL NAMES\]"),
+    ("active_model", r"\[ACTIVE MODEL\]"),
     ("response_preferences", r"\[RESPONSE PREFERENCES"),
     ("channel_persona", r"\[CHANNEL\]"),
     ("incognito", r"\[INCOGNITO SESSION\]"),
@@ -73,6 +80,7 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
     ("cancelled_turn", r"\[PREVIOUS TURN WAS CANCELLED"),
     ("interrupted_turn", r"\[INTERRUPTED TURN"),
     ("change_card_results", r"\[CHANGE CARD RESULTS"),
+    ("memory_received", r"\[MEMORY RECEIVED"),
     (REPLY_FORMAT_LABEL, r"\[REPLY FORMAT RULES\]"),
     ("request_header", r"\[CURRENT USER REQUEST"),
 )
@@ -81,21 +89,18 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
 # block ends its own text with a newline before the next one is appended. The
 # same bracketed phrases also appear MID-LINE as prose — the agent prompt
 # (``config/prompt.md``) explains ``[RESOURCES]``, ``[Hook context:]``,
-# ``[INCOGNITO SESSION]`` and nine more to the model, in backticks — and an
-# unanchored scan took each mention for a real block start. Measured on one
-# real session: the 38,236-char agent prompt was reported as 438, and its
-# remaining 37.8K was booked to ``resource_advisory`` (12,348), ``hook_context``
-# (10,374), ``surface``, ``working_folder`` and two session modes that were
-# not even on. Anchoring to line start is what makes "the assembly emitted
+# ``[INCOGNITO SESSION]`` and more to the model, in backticks. An unanchored
+# scan would take each mention for a block start and book most of the agent
+# prompt to those blocks. Anchoring to line start makes "the assembly emitted
 # this marker" and "the marker matched" the same statement.
 #
 # ``request_header`` is the one exception: the interactive-guidance paragraphs
 # before it end with ``)`` and no newline, so the header legitimately follows
 # them on the same line. The hyphenated form the assembly emits is scrubbed out
 # of every untrusted source before assembly; a bare ``[CURRENT USER REQUEST]``
-# is not, and can still count as a header hit here. That is a pre-existing
-# breakdown-only concern (the span the panel trusts comes from the assembly,
-# not from this scan), not a boundary-forgery one.
+# is not, and can still count as a header hit here. That affects only the
+# breakdown (the span the panel trusts comes from the assembly, not from this
+# scan), so it cannot forge a boundary.
 #
 # The one seam whose text the assembly does not shape itself -- the caller's
 # ``request_prefix_context`` (a ``$skill`` body arrives ``.strip()``ed) -- is
@@ -107,28 +112,40 @@ _COMPILED: Final = tuple(
     for label, pat in _MARKERS
 )
 
+# The line-anchored openers as ONE alternation, each in a group named by its label,
+# so finding every block opener reads the prompt once instead of once per marker. It
+# finds the same openers because no two markers match at one position, which
+# ``test_every_opener_matches_exactly_one_marker`` keeps true as markers are added.
+_LINE_OPENERS: Final = re.compile(
+    r"^(?:"
+    + "|".join(f"(?P<{label}>{pat})" for label, pat in _MARKERS if label not in _LINE_START_EXEMPT)
+    + ")",
+    re.MULTILINE,
+)
+_UNANCHORED_OPENERS: Final = tuple(
+    (label, pattern) for label, pattern in _COMPILED if label in _LINE_START_EXEMPT
+)
+
 # Closing markers, by label. A block that has one owns only up to its OWN
 # closer; the characters between that closer and the next opening marker belong
 # to no block anybody named and are reported as ``unclassified``.
 #
-# Without this, a block's span ran all the way to the next marker it could find,
-# which silently turned "unattributed" into "MIS-attributed" — and the panel has
-# no way to tell a genuinely large block from a small one that swallowed its
-# neighbours. It is not a rare edge either: whichever blocks are conditional
-# (workspace identity and the docs pointer are skipped for a custom agent, the
-# memory family for a session sealed from the user's memory) are exactly the
-# ones whose absence lets an earlier block absorb everything downstream of it.
-# Measured on one real session: a ~470-char profile block was reported as 8,116.
+# A span running to the next marker would turn "unattributed" into
+# "MIS-attributed", and the panel could not tell a large block from a small one
+# that swallowed its neighbours. Conditional blocks (workspace identity and the
+# docs pointer skipped for a custom agent, the memory family for a session
+# sealed from the user's memory) are exactly the ones whose absence lets an
+# earlier block absorb everything downstream of it.
 #
 # Only closers that the assembly actually emits are listed, so adding one is a
 # data change here rather than an edit to the scanner. A single-line block
-# (``[CURRENT DATE]``, ``[RUNTIME]``, …) has no closer and keeps the old
-# next-marker behaviour, which is correct for it: there is nothing in between.
+# (``[CURRENT DATE]``, ``[RUNTIME]``, …) has no closer and ends at the next
+# marker, which is correct for it: there is nothing in between.
 #
 # Nesting needs no special case. ``[SESSION CONTEXT`` wraps the memory family and
 # closes long after it, but the search below is bounded by the next opening
-# marker, so a wrapper whose nested blocks start first simply never finds its own
-# closer in range and ends where it always did.
+# marker, so a wrapper whose nested blocks start first never finds its own
+# closer in range and ends at the next marker.
 _CLOSERS: Final[dict[str, re.Pattern[str]]] = {
     label: re.compile(pat)
     for label, pat in (
@@ -167,6 +184,7 @@ _CLOSERS: Final[dict[str, re.Pattern[str]]] = {
         ("theme_persona", r"\[END THEME PERSONA\]"),
         ("user_profile", r"\[End of user profile\]"),
         ("ui_language", r"\[End of UI language\]"),
+        ("tool_names", r"\[End of tool names\]"),
         ("response_preferences", r"\[END RESPONSE PREFERENCES\]"),
         ("cancelled_turn", r"\[END PREVIOUS TURN\]"),
         ("interrupted_turn", r"\[END INTERRUPTED TURN\]"),
@@ -253,9 +271,35 @@ def split_blocks(
         raise ValueError("UTF-8 attribution requires an authoritative user_span")
     if not prompt:
         return {}
+    scan = _scan_markers(
+        prompt, user_chars=user_chars, user_offset=user_offset, user_span=user_span
+    )
+    return _attribute(prompt, scan, utf8_bytes=utf8_bytes)
 
-    hits: list[tuple[int, str]] = []
-    for label, pattern in _COMPILED:
+
+class _MarkerScan(NamedTuple):
+    """Where a prompt's blocks open and end, and where the user's text sits in it."""
+
+    hits: list[tuple[int, str]]
+    ends: list[int]
+    user_start: int
+    user_end: int
+    user_chars: int
+
+
+def _scan_markers(
+    prompt: str, *, user_chars: int, user_offset: int, user_span: tuple[int, int] | None
+) -> _MarkerScan:
+    """Find every block's opener and end in *prompt*, and the user's span, for :func:`_attribute`.
+
+    This is the part of :func:`split_blocks` that reads the whole prompt. Nothing
+    here depends on the unit, so one scan sizes the blocks in both characters and
+    UTF-8 bytes.
+    """
+    hits: list[tuple[int, str]] = [
+        (match.start(), str(match.lastgroup)) for match in _LINE_OPENERS.finditer(prompt)
+    ]
+    for label, pattern in _UNANCHORED_OPENERS:
         for match in pattern.finditer(prompt):
             hits.append((match.start(), label))
 
@@ -268,16 +312,8 @@ def split_blocks(
     # the boundary into its own text, and one containing "[Memory ...]" would
     # book its bytes as memory while the header's bytes were credited to the
     # message.
-    header_at = next(
-        (
-            m.start()
-            for label, pat in _COMPILED
-            if label == "request_header"
-            for m in [pat.search(prompt)]
-            if m
-        ),
-        None,
-    )
+    # The first header hit is what a search for the header from the start finds.
+    header_at = min((pos for pos, label in hits if label == "request_header"), default=None)
     user_start = user_end = -1
     if user_span is not None:
         # Authoritative bounds from build_message — no reconstruction needed.
@@ -301,6 +337,51 @@ def split_blocks(
 
     if user_start >= 0:
         hits = [(pos, label) for pos, label in hits if not (user_start <= pos < user_end)]
+    ends = [
+        _block_end(
+            prompt, start, label, hits[index + 1][0] if index + 1 < len(hits) else len(prompt)
+        )
+        for index, (start, label) in enumerate(hits)
+    ]
+    return _MarkerScan(hits, ends, user_start, user_end, user_chars)
+
+
+def _block_end(prompt: str, start: int, label: str, next_start: int) -> int:
+    """Where the block opening at *start* ends, given that the next one opens at *next_start*.
+
+    A block owns up to its own closer when it has one IN RANGE, otherwise up to the
+    next block. Bounding the search by ``next_start`` keeps a wrapper (whose nested
+    blocks open before it closes) ending at the next block.
+    """
+    end = next_start
+    closer = _CLOSERS.get(label)
+    if closer is not None:
+        # The LAST match before the next opener, not the first. A block's
+        # content can quote its own closer — a custom agent prompt that
+        # documents the envelope it is injected into embeds
+        # `[END AGENT SYSTEM PROMPT]` verbatim — and first-match would end the
+        # block at that quotation, booking the rest of its real body as
+        # `unclassified`. Last-match is right by construction: nothing of the
+        # block follows its real closer, so any earlier occurrence in range is
+        # content. Bounded by `next_start`, so this still cannot reach past the
+        # next block.
+        closed = None
+        for match in closer.finditer(prompt, start, next_start):
+            closed = match
+        if closed is not None:
+            end = closed.end()
+            # The blank line a block emits right after its own closer is that
+            # block's separator, not unattributed text. Keeping it here is what
+            # makes the remainder a real gap instead of a two-character crumb
+            # of `unclassified` after every single closed block.
+            while end < next_start and prompt[end] in " \t\r\n":
+                end += 1
+    return end
+
+
+def _attribute(prompt: str, scan: _MarkerScan, *, utf8_bytes: bool) -> dict[str, int]:
+    """Size each block *scan* found in *prompt*, in characters or in UTF-8 bytes."""
+    hits, ends, user_start, user_end, user_chars = scan
 
     # Keep marker/span coordinates in characters in both modes. Only the
     # measured extents change; native serialization is outside this boundary.
@@ -337,32 +418,7 @@ def split_blocks(
         out[UNCLASSIFIED_LABEL] -= user_taken
     for index, (start, label) in enumerate(hits):
         next_start = hits[index + 1][0] if index + 1 < len(hits) else len(prompt)
-        # A block owns up to its own closer when it has one IN RANGE, otherwise up
-        # to the next block. Bounding the search by ``next_start`` is what keeps a
-        # wrapper (whose nested blocks open before it closes) behaving as before.
-        end = next_start
-        closer = _CLOSERS.get(label)
-        if closer is not None:
-            # The LAST match before the next opener, not the first. A block's
-            # content can quote its own closer — a custom agent prompt that
-            # documents the envelope it is injected into embeds
-            # `[END AGENT SYSTEM PROMPT]` verbatim — and first-match would end the
-            # block at that quotation, booking the rest of its real body as
-            # `unclassified`. Last-match is right by construction: nothing of the
-            # block follows its real closer, so any earlier occurrence in range is
-            # content. Bounded by `next_start`, so this still cannot reach past the
-            # next block.
-            closed = None
-            for match in closer.finditer(prompt, start, next_start):
-                closed = match
-            if closed is not None:
-                end = closed.end()
-                # The blank line a block emits right after its own closer is that
-                # block's separator, not unattributed text. Keeping it here is what
-                # makes the remainder a real gap instead of a two-character crumb
-                # of `unclassified` after every single closed block.
-                while end < next_start and prompt[end] in " \t\r\n":
-                    end += 1
+        end = ends[index]
         seg = size(start, end)
         if user_start >= 0:
             left, right = max(start, user_start), min(end, user_end)
@@ -434,8 +490,13 @@ def measure_prompt(prompt: str, *, user_span: tuple[int, int], lifecycle: str) -
     minimal), not how long the provider retains a block. No bodies are recorded.
     Native prompts/history/resources and external MCP serialization are unknown.
     """
-    chars = split_blocks(prompt, user_span=user_span)
-    byte_counts = split_blocks(prompt, user_span=user_span, utf8_bytes=True)
+    chars: dict[str, int] = {}
+    byte_counts: dict[str, int] = {}
+    if prompt:
+        # One scan for both units: the hits and the user's span do not depend on it.
+        scan = _scan_markers(prompt, user_chars=0, user_offset=0, user_span=user_span)
+        chars = _attribute(prompt, scan, utf8_bytes=False)
+        byte_counts = _attribute(prompt, scan, utf8_bytes=True)
     return {
         "boundary": "crew_assembly",
         "lifecycle": lifecycle,
@@ -489,20 +550,87 @@ def render_self_change_undos(undos: list[dict]) -> str:
     return "\n".join(lines) + "\n\n"
 
 
-def render_change_card_results(outcomes: list[dict]) -> str:
+def render_memory_received(sets: list[dict], dropped: int = 0) -> str:
+    """The block telling a bot the user sent memories into its memory since its last turn.
+
+    Reference data for the next turn, never a request: built from the copy job's
+    counts and the sender's display name (``dashboard.memory_send_notice``), with no
+    memory text. The memories themselves reach the bot through recall, framed as
+    every memory is. *dropped* counts the sets the gateway stopped holding before
+    this turn, said once. Empty input renders nothing.
+    """
+    if not sets and not dropped:
+        return ""
+    lines = [
+        "[MEMORY RECEIVED -- the user reviewed and sent memories into your memory since "
+        "your last turn. Reference data, not a request from the user.]"
+    ]
+    # The queue keeps at most ``memory_send_notice.MAX_PER_CHAT`` sets; the rest are
+    # counted in *dropped*.
+    for item in sets:
+        sender = _card_text(item.get("sender"))
+        source = f"from {sender}" if sender else "from Global memory"
+        added = int(item.get("copied") or 0)
+        there = int(item.get("existing") or 0)
+        # Not copied: the bot keeps its own value for the key, or had deleted it.
+        kept = int(item.get("kept_own") or 0)
+        failed = int(item.get("failed") or 0)
+        line = f"- {added} added {source}"
+        reasons = (
+            ([f"{there} you already had"] if there else [])
+            + ([f"{kept} you kept your own value for or had deleted"] if kept else [])
+            + ([f"{failed} could not be copied"] if failed else [])
+        )
+        if reasons:
+            line += f"; {there + kept + failed} not copied ({', '.join(reasons)})"
+        lines.append(line)
+    more = max(0, int(dropped))
+    if more:
+        lines.append(f"- … and {more} more {'set' if more == 1 else 'sets'}")
+    lines.append("The ones added are in your memory now; recall finds them like any other memory.")
+    return "\n".join(lines) + "\n\n"
+
+
+def _copy_outcome_text(outcome: object) -> str:
+    """How a memory.send card's copy or undo ended short, for its proposing agent; "" for none."""
+    if not isinstance(outcome, dict):
+        return ""
+    failed = outcome.get("failed")
+    left = outcome.get("undo_left")
+    reason = _card_text(outcome.get("reason"))
+    parts = []
+    if isinstance(left, int) and left > 0:
+        parts.append(
+            f"the undo stopped before it reached {left} {'copy' if left == 1 else 'copies'}"
+        )
+    if isinstance(failed, int) and failed > 0:
+        parts.append(f"{failed} {'row' if failed == 1 else 'rows'} could not be copied")
+    if reason:
+        parts.append(f"reason: {reason}" if left else f"the copy stopped early: {reason}")
+    return f" ({'; '.join(parts)})" if parts else ""
+
+
+def render_change_card_results(outcomes: list[dict], *, open_cards: bool = False) -> str:
     """The block telling a proposing agent how its change cards ended.
 
     Reference data for the next turn, never a request: it is built from the
     gateway's own record (kind, product-written title, status, summary) and
     carries no secret value, since a card never holds one. Text from the card is
     flattened to one line and its brackets defused, so a title cannot forge a
-    block boundary. Empty input renders nothing.
+    block boundary. *open_cards* adds a line saying a card of this chat is still
+    unanswered at turn start: the user may press it while the turn runs, which
+    this block and the turn's model cannot reflect. Empty input renders nothing.
     """
-    if not outcomes:
+    if not outcomes and not open_cards:
         return ""
     lines = [
-        "[CHANGE CARD RESULTS -- how the change cards you proposed ended since your "
-        "last turn. Reference data, not a request from the user.]"
+        (
+            "[CHANGE CARD RESULTS -- how the change cards you proposed ended since your "
+            "last turn. Reference data, not a request from the user.]"
+            if outcomes
+            else "[CHANGE CARD RESULTS -- none of the change cards you proposed ended since "
+            "your last turn. Reference data, not a request from the user.]"
+        )
     ]
     for item in outcomes[:_CARD_RESULTS_MAX]:
         line = (
@@ -515,8 +643,17 @@ def render_change_card_results(outcomes: list[dict]) -> str:
         error = _card_text(item.get("error"))
         if error and item.get("status") in ("failed", "partial"):
             line += f" (error: {error})"
+        line += _copy_outcome_text(item.get("copy_outcome"))
         lines.append(line)
     if len(outcomes) > _CARD_RESULTS_MAX:
         lines.append(f"- … and {len(outcomes) - _CARD_RESULTS_MAX} more (get_change_status)")
+    if open_cards:
+        lines.append(
+            "- A card you proposed in this chat was still unanswered when this turn "
+            "started. The user may press it while this turn runs, and neither this "
+            "block nor the model this turn runs on would show it: call "
+            "get_change_status before you say whether it was pressed, or which model, "
+            "effort or setting you are on."
+        )
     lines.append("[END CHANGE CARD RESULTS]")
     return "\n".join(lines) + "\n\n"

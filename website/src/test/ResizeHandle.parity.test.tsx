@@ -51,6 +51,9 @@ const SURFACES: ReadonlyArray<readonly [name: string, files: readonly string[]]>
   ['ChatSidebar', sidebarFiles()],
   // The roster column draws the grip; the negative half reads every file of the page.
   ['MembersPage', [join(process.cwd(), 'src', 'pages', 'members', 'MembersPageRoster.tsx'), ...membersPagePaths()]],
+  // The Task Runner's run rail mounts the shared grip too, so a restyle of it
+  // reaches that column as well.
+  ['Task Runner run rail', [join(process.cwd(), 'src', 'pages', 'ProjectsPage.tsx')]],
 ]
 
 describe('column resize grip — one component on both pages', () => {

@@ -19,6 +19,8 @@ from unittest.mock import patch
 
 import pytest
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 _LOGGER = "kiro_crew.dashboard.stale_bundle_guard"
 
 
@@ -159,6 +161,10 @@ def test_check_never_raises(tmp_path: Path, caplog):
         raise RuntimeError("backend tree lookup exploded")
 
     _run(mod, path, tmp_path / "none.txt", _boom, caplog)
+    # Noted for diagnosis at DEBUG, never raised as a staleness WARNING.
+    assert [(r.levelno, r.getMessage()) for r in caplog.records if r.name == _LOGGER] == [
+        (logging.DEBUG, "Bundle freshness check failed — ignoring.")
+    ]
 
 
 # ── real git: the identity is the website/ tree, not HEAD ──
@@ -171,6 +177,7 @@ def _git(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 

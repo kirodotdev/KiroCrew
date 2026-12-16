@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setTerminalEnabledFlag } from '../utils/terminalRegistry'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { createRef } from 'react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ChatPaneAgentMenu, ChatPaneModelMenu } from './ChatPanePickerMenus'
 import type { useChatPanePickerActions, useChatPanePickerModels } from './useChatPanePickers'
 import { settingsPath } from './settingsPath'
@@ -45,6 +47,7 @@ function setup(overrides: Partial<Record<string, unknown>> = {}) {
     modelDD,
     modelBtnRect: { left: 12, top: 400 } as DOMRect,
     hiddenModelsQ: { isError: true, refetch: vi.fn() },
+    selectionCapabilitiesQ: { data: undefined },
     attachModelList: vi.fn(),
     modelListEdges: { bottom: false },
     shownModel: 'model-one',
@@ -53,6 +56,7 @@ function setup(overrides: Partial<Record<string, unknown>> = {}) {
     codexPairModels: false,
     defaultEffort: '',
     effortLevelsOverride: undefined,
+    activeSlotRunsHere: true,
     ...overrides,
   } as unknown as Models
   const actions = {
@@ -63,17 +67,19 @@ function setup(overrides: Partial<Record<string, unknown>> = {}) {
     modelDialogIme: { claimKey: vi.fn(() => true), bindComposition: () => ({}) },
   } as unknown as Actions
   const navigate = vi.fn()
+  // The session switches under the effort control write through react-query.
   render(
-    <>
+    <QueryClientProvider client={new QueryClient()}>
       <ChatPaneAgentMenu paneSlot={undefined} models={models} actions={actions} navigate={navigate} />
       <ChatPaneModelMenu slotKey="slot-1" paneSlot={undefined} models={models} actions={actions} navigate={navigate} />
-    </>,
+    </QueryClientProvider>,
   )
   const [agentMenu, modelMenu] = screen.getAllByRole('dialog')
   return { models, actions, navigate, agentDD, modelDD, agentMenu, modelMenu }
 }
 
-afterEach(cleanup)
+// A test that turns the terminal on must not leave it on for the next one.
+afterEach(() => { cleanup(); setTerminalEnabledFlag(false) })
 
 describe('ChatPaneAgentMenu', () => {
   it('filters, picks an agent and closes', () => {
@@ -133,6 +139,76 @@ describe('ChatPaneModelMenu', () => {
     expect(modelDD.setOpen).toHaveBeenCalledWith(false)
     fireEvent.keyDown(within(modelMenu).getByLabelText(i18nT('components.chatPane.type_to_filter')), { key: 'Escape' })
     expect(actions.onModelListKeyDown).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    [{ known: true, fast: false }, true],
+    [{ known: true }, false],
+  ])('draws the Fast mode switch only while the selection-capabilities read carries it (%o)', (data, shown) => {
+    const { modelMenu } = setup({ selectionCapabilitiesQ: { data } })
+    const toggle = within(modelMenu).queryByRole('switch', { name: i18nT('components.fastModeToggle.label') })
+    expect(toggle !== null).toBe(shown)
+    if (toggle) expect(toggle.getAttribute('aria-disabled')).toBeNull()
+  })
+
+  it("draws a Fast mode switch the harness says cannot be turned on disabled, with the harness's reason", () => {
+    const reason = 'not available on this API provider'
+    const { modelMenu } = setup({ selectionCapabilitiesQ: { data: { known: true, fast: false, fast_unavailable: reason } } })
+    const toggle = within(modelMenu).getByRole('switch', { name: i18nT('components.fastModeToggle.label') })
+    expect(toggle.getAttribute('aria-disabled')).toBe('true')
+    expect(document.getElementById(toggle.getAttribute('aria-describedby') ?? '')?.textContent)
+      .toBe(i18nT('components.fastModeToggle.unavailable', { reason }))
+  })
+
+  it.each([
+    [{ known: true, auto_mode: true }, 'true', null, 'components.autoModeToggle.hint'],
+    [{ known: true, auto_mode: false }, 'false', 'true', 'components.autoModeToggle.hint_off'],
+  ] as const)('draws the Auto mode switch on, or off and disabled once turned off (%o)', (data, checked, disabled, hint) => {
+    const { modelMenu } = setup({ selectionCapabilitiesQ: { data } })
+    const toggle = within(modelMenu).getByRole('switch', { name: i18nT('components.autoModeToggle.label') })
+    expect(toggle.getAttribute('aria-checked')).toBe(checked)
+    expect(toggle.getAttribute('aria-disabled')).toBe(disabled)
+    expect(document.getElementById(toggle.getAttribute('aria-describedby') ?? '')?.textContent).toBe(i18nT(hint))
+  })
+
+  it('draws no Auto mode switch while the read carries no auto_mode', () => {
+    const { modelMenu } = setup({ selectionCapabilitiesQ: { data: { known: true } } })
+    expect(within(modelMenu).queryByRole('switch', { name: i18nT('components.autoModeToggle.label') })).toBeNull()
+  })
+
+  it("says kiro-cli's sign-in holds the list back, closes, and asks to run the sign-in", () => {
+    setTerminalEnabledFlag(true)
+    const { modelDD, modelMenu } = setup({ kiroCliSignedOut: true, paneRunsHere: true })
+    expect(within(modelMenu).getByText(i18nT('components.kiroCliSignInInTerminal.models_signed_out'))).toBeInTheDocument()
+    fireEvent.click(within(modelMenu).getByRole('button', { name: i18nT('components.kiroCliSignInInTerminal.sign_in') }))
+    expect(modelDD.setOpen).toHaveBeenCalledWith(false)
+    // The confirm is hosted outside the picker, so it survives the picker closing.
+    expect(screen.getByText('kiro-cli login')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['runs on another machine', false],
+    ['placement is not read yet', undefined],
+  ])('copies the sign-in command for a pane whose chat %s', (_label, paneRunsHere) => {
+    setTerminalEnabledFlag(true)
+    const { modelMenu } = setup({ kiroCliSignedOut: true, paneRunsHere })
+    expect(within(modelMenu).queryByRole('button', { name: i18nT('components.kiroCliSignInInTerminal.sign_in') })).toBeNull()
+    expect(within(modelMenu).getByRole('button', { name: i18nT('components.kiroCliSignInInTerminal.copy_sign_in') })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['remote', false],
+    ['unread', undefined],
+  ])('copies the sign-in command for a local pane when the active chat placement is %s', (_label, activeSlotRunsHere) => {
+    setTerminalEnabledFlag(true)
+    const { modelMenu } = setup({ kiroCliSignedOut: true, paneRunsHere: true, activeSlotRunsHere })
+    expect(within(modelMenu).getByRole('button', { name: i18nT('components.kiroCliSignInInTerminal.copy_sign_in') })).toBeInTheDocument()
+    expect(within(modelMenu).queryByRole('button', { name: i18nT('components.kiroCliSignInInTerminal.sign_in') })).toBeNull()
+  })
+
+  it('draws no sign-in row while the list is not held back', () => {
+    const { modelMenu } = setup()
+    expect(within(modelMenu).queryByTestId('kiro-cli-models-signed-out')).toBeNull()
   })
 
   it('draws nothing while closed', () => {

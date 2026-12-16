@@ -2,7 +2,7 @@
 
 The enforcer-owned registries the governance model never reads from a policy or profile
 document: ``_ORDINAL_SCALES`` (each ordinal's strictness order) and ``_MATCHERS`` (the
-five match strategies, extended only through ``register_matcher``). Beside them, the
+eight match strategies, extended only through ``register_matcher``). Beside them, the
 item normalization the ``path`` matcher applies (``_norm_item``) and the host the
 ``host`` matcher tests (``_url_host``). A new match strategy goes here.
 
@@ -14,7 +14,10 @@ from __future__ import annotations
 
 import fnmatch
 import os
-from typing import Callable, Dict, Tuple
+import re
+from typing import Callable, Dict, Sequence, Tuple
+
+from kiro_crew.platform.guest_paths import GuestPath, guest_norm
 
 # ──────────────────────────────────────────────────────────────────────────
 # Enforcer-owned registries (NEVER sourced from a policy/profile document)
@@ -27,9 +30,13 @@ from typing import Callable, Dict, Tuple
 # Ordinal strictness scales, strictness-ASCENDING (loosest first → strictest
 # last).  ``approval`` and ``sandbox`` are verified against the live enforcers
 # (approval pipeline; ``sandbox_tiers.py`` level dirs off<standard<cc<strict).
+# ``command_chains`` is how a ``commands`` rule reads a shell chain: ``whole`` judges
+# the command as one string, ``each`` also judges every command of the chain
+# (``evaluator.command_chain_refusal``).
 _ORDINAL_SCALES: Dict[str, Tuple[str, ...]] = {
     "approval": ("yolo", "auto", "interactive"),
     "sandbox": ("off", "standard", "cc", "strict"),
+    "command_chains": ("whole", "each"),
 }
 
 
@@ -38,19 +45,129 @@ def _match_identifier(item: str, pattern: str) -> bool:
     return fnmatch.fnmatch(item.strip().casefold(), pattern.strip().casefold())
 
 
+class _Marker(str):
+    """A never-permittable item the evaluator mints, and the reason a refusal of it gives.
+
+    Its text stays the governed item, the one a rule is matched against and an audit
+    names; ``refusal`` is what an allow list's refusal says in its place, so a reader
+    learns why the call could not be checked and what to try.
+    """
+
+    refusal: str
+
+    def __new__(cls, text: str, refusal: str) -> "_Marker":
+        marker = super().__new__(cls, text)
+        marker.refusal = refusal
+        return marker
+
+    def __reduce__(self) -> Tuple[object, ...]:
+        # ``str``'s own reduce passes only the text, which ``__new__`` cannot take.
+        return (type(self), (str(self), self.refusal))
+
+
+class _UnmatchableCommand(_Marker):
+    """A ``commands`` item no pattern matches: a marker the evaluator mints.
+
+    A type of its own, so a real command is always matched on its text, even one
+    that spells the marker's characters.
+    """
+
+
 def _match_command(item: str, pattern: str) -> bool:
     """Case-sensitive fnmatch on a shell command body (deterministic per-OS).
 
     Uses ``fnmatchcase`` (not ``fnmatch``) so the decision does not depend on
     the host's filesystem case-folding — matching ``security``/``admission``.
+    An :class:`_UnmatchableCommand` matches no pattern, ``*`` included.
     """
+    if isinstance(item, _UnmatchableCommand):
+        return False
     return fnmatch.fnmatchcase(item, pattern)
 
 
-def _match_path(item: str, pattern: str) -> bool:
+def _home() -> str:
+    """The ``HOME`` text the hook's shell reads for a leading ``~``: the variable itself.
+
+    Never ``expanduser`` or the passwd entry, which fill in a home the shell may
+    not use (dash leaves ``~`` as written when ``HOME`` is unset or empty).
+    """
+    return os.environ.get("HOME", "")
+
+
+#: The characters ``/bin/sh`` splits words on and never runs.
+SHELL_BLANKS = " \t\n"
+
+
+#: A ``HOME`` whose text can stand in a command unquoted and still name one
+#: absolute path: it starts with ``/``, does not end with ``/``, and holds only
+#: ASCII letters, digits, ``/``, ``.``, ``_`` and ``-``.
+_PLAIN_HOME = re.compile(r"/[A-Za-z0-9/._-]*[A-Za-z0-9._-]")
+
+
+def _expand_home(command: str, home: str) -> str:
+    """*command* with a leading ``~/`` as the home folder, when that names the same file.
+
+    ``/bin/sh`` reads ``~/`` as ``$HOME/``. The written-out command names the same
+    file only when *home* is :data:`_PLAIN_HOME`: unset, empty, relative or
+    ending in ``/`` it may expand otherwise or not at all, and any other
+    character (a blank, a quote, ``&``, ``;``, ``$``) would split the command
+    differently. Any other text is returned as written.
+    """
+    if not command.startswith("~/") or not _PLAIN_HOME.fullmatch(home):
+        return command
+    return home + command[1:]
+
+
+def _match_exact(item: str, pattern: str) -> bool:
+    """The whole item equals the pattern, character for character.
+
+    For a list that names one exact command, such as a script hook's: the item is
+    the string the hook's shell runs, so any added word, separator, newline or
+    substitution makes it a different string, and no side is ever respelled. On
+    POSIX the one rewrite is a leading ``~/`` on either side, read as ``$HOME/``
+    when ``HOME`` is a plain absolute path (:func:`_expand_home`), as ``/bin/sh``
+    reads it.
+    On Windows nothing is rewritten: ``cmd /c`` expands no ``~``, so the entry must
+    be written exactly as the hook's command is. Nothing is a glob here; ``*``,
+    ``?`` and ``[`` match only themselves.
+    """
+    if isinstance(item, _UnmatchableCommand):
+        return False
+    return item == pattern or _same_command(item, pattern, _home(), windows=os.name == "nt")
+
+
+def _same_command(item: str, pattern: str, home: str, *, windows: bool) -> bool:
+    """:func:`_match_exact`'s rule for one system, home folder given."""
+    if windows:
+        return item == pattern
+    return _expand_home(item, home) == _expand_home(pattern, home)
+
+
+def _match_denied_command(item: str, pattern: str) -> bool:
+    """Keep pin-only built-ins executable in a bound profile's deny plane.
+
+    Other patterns still use fnmatch, and allow-mode matching is unchanged.
+    Imports stay local: platform composition imports security during boot.
+    """
+    from kiro_crew.security.argv_rules import argv_rule_hit
+    from kiro_crew.security.denied_rules import _rule_id_for_pattern
+    from kiro_crew.security.denied_rules_catalog import PIN_ONLY_DENIED_RULES
+
+    if isinstance(item, _UnmatchableCommand):
+        return False
+    rule_id = _rule_id_for_pattern(pattern)
+    for rule in PIN_ONLY_DENIED_RULES:
+        if rule.id == rule_id:
+            return argv_rule_hit(item, {rule.pattern}) is not None
+    return _match_command(item, pattern)
+
+
+def _match_path(item: str, pattern: str, *, any_case: bool = False) -> bool:
     """Glob match for filesystem paths, expanding ``~`` / ``$HOME``.
 
-    Case-sensitive (POSIX path semantics).  ``fnmatch``'s ``*`` already crosses
+    Case-sensitive on POSIX. On Windows either separator also matches, and with
+    *any_case* (a deny pattern only, ``_match_denied_path``) so does an ASCII
+    letter's other case (``_match_local_path``).  ``fnmatch``'s ``*`` already crosses
     directory separators, which is the documented (broad) behaviour for a
     deny-oriented read block; callers wanting precise segment semantics should
     prefer narrower patterns.
@@ -91,8 +208,65 @@ def _match_path(item: str, pattern: str) -> bool:
     trust-root / credential dirs, and an operator must not rely on an allow-mode
     prefix to confine writes in a directory that contains untrusted symlinks.
     See ``docs/system-specs/modules/governance.md`` → "Path matcher".
+
+    A REMOTE-WORKSPACE target (:class:`~kiro_crew.platform.guest_paths.GuestPath`,
+    which only ``classify_tool_args`` mints, from arguments the permission-event
+    builder tagged) names a file on the Linux guest, so it is normalized with
+    ``posixpath`` instead (:func:`~kiro_crew.platform.guest_paths.guest_norm`):
+    anchored at the guest workdir, ``..`` and a leading ``//`` collapsed, no
+    ``~``/``$VAR`` expansion with this gateway's values. Chosen per item, so a local
+    call on a Windows gateway is matched exactly as before. One with no anchor
+    matches no pattern; ``classify_tool_args`` pairs it with the never-permittable
+    unverifiable item, which an allow-mode set refuses.
     """
-    return fnmatch.fnmatchcase(_norm_item(item), _expand(pattern))
+    if isinstance(item, GuestPath):
+        norm = guest_norm(item)
+        return norm is not None and fnmatch.fnmatchcase(norm, _expand(pattern))
+    forms = _norm_items(item)
+    expanded = _expand(pattern)
+    return any(_match_local_path(f, expanded, any_case=any_case) for f in forms)
+
+
+def _match_denied_path(item: str, pattern: str) -> bool:
+    """``_match_path`` for a DENY pattern: on Windows a letter also meets its other case.
+
+    Only a deny folds case. A Windows directory can be case sensitive
+    (``fsutil file setCaseSensitiveInfo``, which needs no elevation), and in one
+    ``private`` and ``Private`` are two directories. Folding case in an allow would
+    admit the one the operator did not name; folding it in a deny refuses at most
+    a directory the operator did not name, which fails closed.
+
+    A Windows gateway may also run with no ``HOME``, since Windows keeps the home in
+    ``USERPROFILE``. Then a deny that starts with ``$HOME`` or ``${HOME}`` reads
+    ``USERPROFILE``, the twin :func:`kiro_crew.env.windows_twin_fills` names, so the
+    rule names the home the spec says it does. Only that leading name is respelled,
+    never ``os.environ``, the item or the rest of the pattern (a later ``$HOME`` or a
+    ``$$`` escape reads as written), and a set ``HOME``, even an empty one, still
+    wins. Left unexpanded, such a pattern stays relative and meets no item, so the
+    respelling only refuses. An allow keeps the literal, which refuses.
+    """
+    from kiro_crew.env import windows_twin_fills
+
+    if "HOME" not in os.environ and windows_twin_fills(os.environ).get("HOME"):
+        for lead in ("$HOME", "${HOME}"):
+            rest = pattern[len(lead) :]
+            if pattern.startswith(lead) and rest[:1] in ("", "/", "\\"):
+                pattern = "${USERPROFILE}" + rest
+                break
+    return _match_path(item, pattern, any_case=True)
+
+
+def _path_allowed(item: str, patterns: Sequence[str]) -> bool:
+    """Whether an ALLOW list covers *item*: each spelling (``_norm_items``) meets an entry.
+
+    Elsewhere a path meets a pattern when any spelling does, since a match there
+    refuses or narrows. An allow admits, so it must cover the file the write lands
+    on whichever reading is right; separate entries may cover separate readings.
+    """
+    if isinstance(item, GuestPath):
+        return any(_match_path(item, p) for p in patterns)
+    expanded = [_expand(p) for p in patterns]
+    return all(any(_match_local_path(f, p) for p in expanded) for f in _norm_items(item))
 
 
 def _match_host(item: str, pattern: str) -> bool:
@@ -120,6 +294,114 @@ def _match_mcp(item: str, pattern: str) -> bool:
     return False
 
 
+#: ``scheme://host[:port]`` and nothing else: no path, query, fragment or userinfo.
+_ORIGIN_ITEM_RE = re.compile(r"^[a-z][a-z0-9+.-]*://(\[[0-9a-f:.]+\]|[^/?#@\s\[\]:]+)(:[0-9]+)?$")
+
+
+def _browser_idna(host: str) -> "str | None":
+    """*host* in the ``xn--`` form a browser sends (UTS #46, non-transitional).
+
+    ``None`` when the ``idna`` package is missing or the name does not convert, so
+    a caller refuses it rather than guessing: the standard-library codec is
+    IDNA2003, which maps ``faß.de`` to ``fass.de``, a different domain.
+    """
+    try:
+        import idna
+    except ImportError:
+        return None
+    try:
+        return idna.encode(host, uts46=True, transitional=False).decode("ascii").lower()
+    except (idna.IDNAError, UnicodeError, ValueError):
+        return None
+
+
+def _origin_form(text: str) -> str:
+    """*text* in one canonical origin spelling, so equal origins compare equal.
+
+    Lower-case; no trailing ``/``; no default port; the host's root dot dropped; an
+    IP literal in canonical form (``[2001:0db8::0:1]`` is ``[2001:db8::1]``); a
+    non-ASCII host in IDNA ``xn--`` form, as clients send it. Glob characters in a
+    policy entry are left as they are. Text that is not ``scheme://host[:port]``
+    comes back lower-cased only, and :func:`_match_origin` refuses it.
+    """
+    import ipaddress
+
+    t = text.strip().rstrip("/")
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(\[[^\]]*\]|[^/?#@\s\[\]:]+)(?::([0-9]+))?$", t)
+    if not m:
+        return t.casefold()
+    scheme, host, port = m.group(1).lower(), m.group(2), m.group(3)
+    bracketed = host.startswith("[")
+    raw = host[1:-1] if bracketed else host.rstrip(".")
+    try:
+        ip = ipaddress.ip_address(raw)
+        host = f"[{ip.compressed}]" if ip.version == 6 else ip.compressed
+    except ValueError:
+        if bracketed:
+            host = host.casefold()
+        else:
+            host = raw.lower() if raw.isascii() else _browser_idna(raw)
+            if host is None:
+                # Not convertible the way a browser does: matches nothing.
+                return ""
+    if port is not None:
+        port = str(int(port))
+        if (scheme, port) in (("http", "80"), ("https", "443")):
+            port = None
+    return f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
+
+
+def _browser_origin(text: str) -> str:
+    """*text* as a browser's ``Origin`` header carries it: lower-case, no trailing
+    ``/``, no default port. No IDNA conversion and no IP rewriting."""
+    t = text.strip().rstrip("/").lower()
+    for scheme, port in (("http://", ":80"), ("https://", ":443")):
+        if t.startswith(scheme) and t.endswith(port):
+            return t[: -len(port)]
+    return t
+
+
+#: An LTS ``dashboard_origins`` entry: a literal lower-case ASCII
+#: ``scheme://host[:port]`` with no glob, path, userinfo or written-out default port.
+LTS_ORIGIN_ENTRY_RE = re.compile(
+    r"^https?://(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)"
+    r"(:[1-9][0-9]{0,4})?$"
+)
+
+
+def _match_origin(item: str, pattern: str) -> bool:
+    """Case-insensitive fnmatch for ``scheme://host[:port]`` origins, brackets literal.
+
+    Item and entry are both put in browser form first (:func:`_origin_form`), so
+    ``https://evil.example.com/`` and ``https://evil.example.com:443`` name the same
+    origin. An IPv6 origin carries ``[...]``, which fnmatch would read as a character
+    class, so ``[`` and ``]`` match only themselves; ``*`` and ``?`` stay wildcards.
+    An item that is not exactly ``scheme://host[:port]`` matches nothing: a ``*``
+    must not let a path, query or userinfo stand in for the host.
+    """
+    from kiro_crew import edition
+
+    if edition.is_lts():
+        # Exact set membership on the browser form. Entries were checked literal at
+        # load (``parsing``), so no glob, IDNA or IP rewriting is applied here.
+        return _browser_origin(item) == pattern
+    it = _origin_form(item)
+    if not _ORIGIN_ITEM_RE.match(it):
+        return False
+    literal = "".join({"[": "[[]", "]": "[]]"}.get(ch, ch) for ch in _origin_form(pattern))
+    return fnmatch.fnmatchcase(it, literal)
+
+
+def _match_ip(item: str, pattern: str) -> bool:
+    """An IP literal compared in canonical form (``0:0::0`` is ``::``); else a glob."""
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address(item.strip()) == ipaddress.ip_address(pattern.strip())
+    except ValueError:
+        return _match_identifier(item, pattern)
+
+
 # Match-strategy registry.  A ScopedRuleset names its matcher; permits() looks
 # it up here.  Adding a domain = (optionally) one new entry, not evaluator code.
 _MATCHERS: Dict[str, Callable[[str, str], bool]] = {
@@ -128,9 +410,19 @@ _MATCHERS: Dict[str, Callable[[str, str], bool]] = {
     "path": _match_path,
     "host": _match_host,
     "mcp": _match_mcp,
+    "origin": _match_origin,
+    "ip": _match_ip,
+    "exact": _match_exact,
 }
 
 _DEFAULT_MATCHER = "identifier"
+
+# The strategy a DENY pattern is matched with, where it differs from ``_MATCHERS``.
+# A deny may match more widely than an allow, since a wider deny only fails closed.
+_DENY_MATCHERS: Dict[str, Callable[[str, str], bool]] = {
+    "command": _match_denied_command,
+    "path": _match_denied_path,
+}
 
 
 def _expand(path_str: str) -> str:
@@ -138,18 +430,40 @@ def _expand(path_str: str) -> str:
     return os.path.expanduser(os.path.expandvars(path_str))
 
 
+def _norm_items(path_str: str) -> list[str]:
+    """:func:`_norm_item` of *path_str*, plus the spelling the tool writes if it differs.
+
+    On Windows this host expands ``%VAR%`` and the tool does not
+    (``paths_resolver._expanded_spellings``), so a ``%VAR%\\..\\x`` item names two files. A deny
+    that meets either refuses and an allow must meet both
+    (``_path_allowed``), so the rule judges the
+    file the write lands on whichever reading is right.
+    """
+    from kiro_crew.security.paths_resolver import _expanded_spellings
+
+    forms = [_norm_item(path_str)]
+    forms += [_norm_expanded(s) for s in _expanded_spellings(path_str) if s != _expand(path_str)]
+    return forms
+
+
 def _norm_item(path_str: str) -> str:
     """Expand, absolutize, then lexically collapse ``.``/``..`` in a queried item.
 
     Applied to the queried ITEM only (never a pattern — see ``_match_path``).
-    Three steps, all purely lexical (no filesystem ``resolve()``, no I/O):
+    Four steps, all purely lexical (no filesystem ``resolve()``, no I/O):
 
     1. ``_expand`` — ``~`` / ``$VAR`` substitution.
-    2. ``os.path.abspath`` — anchor a relative path (e.g. ``../../etc/passwd`` or
+    2. on Windows, fold a namespace or default-stream alias of a local path to its
+       plain spelling (``_fold_windows_alias``, the keystone's own fold):
+       ``\\\\?\\C:\\x``, ``\\\\.\\C:\\x``, ``//?/C:/x``, ``\\??\\C:\\x`` and
+       ``C:\\x::$DATA`` all open ``C:\\x``, so each would otherwise dodge a deny
+       naming ``C:\\x`` and satisfy no allow that names it. UNC, volume GUID and
+       named-stream spellings stay as written. Identity off Windows.
+    3. ``os.path.abspath`` — anchor a relative path (e.g. ``../../etc/passwd`` or
        ``etc/passwd``) to the host CWD so it cannot dodge an absolute DENY glob by
        failing to match; ``abspath`` also runs ``normpath``, collapsing ``..``.
        An already-absolute path is unchanged except for the collapse.
-    3. collapse a leading ``//`` to ``/`` — POSIX (4.13) leaves a path beginning
+    4. collapse a leading ``//`` to ``/`` — POSIX (4.13) leaves a path beginning
        with exactly two slashes implementation-defined, and ``normpath`` PRESERVES
        it (``normpath('//etc/passwd') == '//etc/passwd'``).  An item supplied as
        ``//etc/passwd`` would then not match a ``/etc/**`` deny even though the OS
@@ -162,10 +476,104 @@ def _norm_item(path_str: str) -> str:
     best-effort anchor; the resolved ``is_sensitive_path`` keystone remains the
     authoritative block for the trust-root / credential dirs.
     """
-    p = os.path.abspath(_expand(path_str))
+    return _norm_expanded(_expand(path_str))
+
+
+def _norm_expanded(path_str: str) -> str:
+    """Steps 2-4 of :func:`_norm_item`, for a spelling already expanded."""
+    from kiro_crew.security.paths_resolver import _fold_windows_alias
+
+    p = os.path.abspath(_fold_windows_alias(path_str))
     if p.startswith("//") and not p.startswith("///"):
         p = p[1:]
     return p
+
+
+# Whether a local path is a Windows one. A module constant rather than an inline
+# ``os.name`` test so a POSIX run can read a path the way a Windows gateway does.
+_WINDOWS_PATHS = os.name == "nt"
+
+
+def _match_local_path(item: str, pattern: str, *, any_case: bool = False) -> bool:
+    """Whether a normalized local item meets an expanded pattern on this gateway.
+
+    POSIX compares the two as written. On Windows ``abspath`` writes an item with
+    ``\\`` while an operator writes a pattern with ``/``, the form the spec
+    documents (``~/.ssh/**`` expands to ``C:\\Users\\u/.ssh/**``, both separators in
+    one string), and a directory usually opens a name whatever its case. So on
+    Windows a separator the pattern writes outside a bracket expression also meets
+    the other separator (``_windows_glob``), and with *any_case* an ASCII letter
+    also meets its other case. Only a deny asks for that (``_match_denied_path``):
+    a directory may be case sensitive, and there an allow that folded case would
+    admit a sibling the operator did not name.
+
+    Nothing else changes, which is what keeps every rule's character sets intact.
+    The item is matched exactly as written, and a bracket expression, ``?`` and
+    ``*`` read it as they do on POSIX. Rewriting the pattern instead changes what
+    a bracket expression covers: lower-casing turns ``[A-z]`` into ``[a-z]``,
+    dropping ``_``, and ``/`` for ``\\`` turns ``[\\-z]`` into ``[/-z]``, adding the
+    digits. The Windows readings are an OR beside the as-written comparison, so no
+    deny loses a path that comparison covers. A negated class (``[!a-z]``) stays
+    exactly as case sensitive as the as-written match.
+
+    Only ASCII letters fold (``re.ASCII``). Unicode simple case folding pairs
+    letters NTFS keeps apart (``I`` and ``İ``, ``k`` and the Kelvin sign ``K``,
+    ``s`` and ``ſ``), so a full fold would make a deny refuse a name no spelling
+    of it opens. A non-ASCII letter in another case therefore matches only as
+    written.
+    """
+    if fnmatch.fnmatchcase(item, pattern):
+        return True
+    if not _WINDOWS_PATHS:
+        return False
+    either_separator = _windows_glob(_upper_drive(pattern))
+    if re.match(either_separator, _upper_drive(item)):
+        return True
+    return any_case and re.match(either_separator, item, re.IGNORECASE | re.ASCII) is not None
+
+
+def _upper_drive(path: str) -> str:
+    """*path* with a leading drive letter (``c:``) in upper case.
+
+    A drive letter names a volume, never a directory entry, so no directory's case
+    sensitivity applies to it. Only a literal letter followed by ``:`` is
+    touched, so no bracket expression is rewritten.
+    """
+    if len(path) >= 2 and path[1] == ":" and "a" <= path[0] <= "z":
+        return path[0].upper() + path[1:]
+    return path
+
+
+def _windows_glob(pattern: str) -> str:
+    """``fnmatch.translate(pattern)`` with each separator outside a class as ``[\\\\/]``.
+
+    A bracket expression is copied verbatim. It is found with ``fnmatch``'s own
+    scan, so the two agree on where one starts and ends: ``[`` opens it, a
+    leading ``!`` and then a leading ``]`` belong to it, the next ``]`` closes it,
+    and a ``[`` with no closing ``]`` is a literal. Each separator outside one is
+    swapped for a code point the pattern does not contain, which ``translate``
+    emits as itself, and that code point is then swapped for the class.
+    """
+    mark = next(chr(c) for c in range(0xE000, 0xF900) if chr(c) not in pattern)
+    out: list[str] = []
+    i, n = 0, len(pattern)
+    while i < n:
+        c = pattern[i]
+        if c == "[":
+            j = i + 1
+            if j < n and pattern[j] == "!":
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j < n:
+                out.append(pattern[i : j + 1])
+                i = j + 1
+                continue
+        out.append(mark if c in "\\/" else c)
+        i += 1
+    return fnmatch.translate("".join(out)).replace(mark, r"[\\/]")
 
 
 # Schemes that actually open a network connection to a host. A URL on any other
@@ -253,3 +661,117 @@ def register_matcher(name: str, fn: Callable[[str, str], bool]) -> None:
     if existing is not None and existing is not fn:
         raise ValueError(f"matcher {name!r} is already registered")
     _MATCHERS[name] = fn
+
+
+def url_policy_hosts(url: object) -> Tuple[str, ...]:
+    """Every host a client could connect to for *url*, for a ``host``-matcher list item.
+
+    A policy that names hosts is only as strong as the host it is asked about, and
+    the HTTP clients in use read one URL differently: ``urllib`` percent-decodes the
+    authority, ``requests``/``urllib3`` and ``aiohttp``/``yarl`` treat a backslash
+    as the start of the path and IDNA-encode a non-ASCII name, and ``yarl`` reads
+    an ideographic full stop as a dot. Rather than chase spellings, each client's
+    own parser is asked (when installed), plus the standard library's plain and
+    percent-decoded readings. A caller permits the request only when EVERY reading
+    returned here is permitted.
+
+    Each reading is lower-cased and loses any IPv6 zone and terminal DNS root
+    dot, so entries are written without the dot. An IP literal is asked in canonical form only
+    (dotted IPv4, compressed IPv6), so an IP entry names a host in that form. A
+    non-ASCII reading is not asked, because no client sends it as written; the
+    clients that encode it supply the ``xn--`` form they do send. Every other
+    ASCII reading is asked as read, even one with characters a DNS name does not
+    use, so a deny glob still sees it. A URL with no ASCII reading is asked as ``""``, which
+    matches no entry: an allow list refuses it and a deny list does not. So, as
+    for ``network.egress``, an allow list is the hard bound, entries name ASCII
+    (``xn--``) hosts, and a deny list refuses the spellings it can name.
+    """
+    from urllib.parse import unquote, urlsplit
+
+    text = str(url or "").strip()
+    raw: list = []
+
+    def _add(read: "Callable[[], object]") -> None:
+        try:
+            host = read()
+        except Exception:
+            return
+        if isinstance(host, str) and host:
+            raw.append(host.strip("[]"))
+
+    _add(lambda: urlsplit(text).hostname)
+    # The host part only: decoding the userinfo too would cut the authority at an
+    # encoded ``@`` or ``/`` in a password and invent a host from it.
+    _add(lambda: urlsplit("//" + unquote(urlsplit(text).netloc.rpartition("@")[2])).hostname)
+    # What ``urllib``/``http.client`` connect to for a non-ASCII name: Python's own
+    # ``idna`` codec, which maps ``ß`` to ``ss`` where ``urllib3``/``yarl`` keep it.
+    for read in list(raw):  # the two standard-library readings so far
+        if not read.isascii():
+
+            def _python_idna(host: str = read) -> str:
+                return host.encode("idna").decode("ascii")
+
+            _add(_python_idna)
+    _add(lambda: urlsplit(text.replace("\\", "/")).hostname)
+    try:
+        from urllib3.util import parse_url
+    except ImportError:
+        pass
+    else:
+        _add(lambda: parse_url(text).host)
+    try:
+        import yarl
+    except ImportError:
+        pass
+    else:
+        _add(lambda: yarl.URL(text).raw_host)
+
+    hosts: list = []
+
+    def _keep(host: str) -> None:
+        if host not in hosts:
+            hosts.append(host)
+
+    for host in raw:
+        spelled = host.lower()
+        # An IPv6 zone (``fe80::1%eth0``) names an interface, not another host.
+        if ":" in spelled and "%" in spelled:
+            spelled = spelled.split("%", 1)[0]
+        bare = spelled.rstrip(".")
+        ip = _canonical_ip(bare)
+        if ip:
+            # An IP literal is asked in canonical form only, whatever spelling the
+            # resolver accepts (``167772165``, ``0x0a000005``, ``::ffff:10.0.0.5``).
+            _keep(ip)
+            continue
+        if not bare.isascii():
+            # Not ASCII: no client sends it as written. The clients that
+            # IDNA-encode it contribute their own reading.
+            continue
+        # Any other ASCII reading is asked as read, even an odd one
+        # (``clip+one.blocked.example``): a resolver may still answer for it, so
+        # a deny glob must see it, and an allow list refuses it.
+        _keep(bare)
+    if not hosts:
+        # No reading is a host a client would send: ``""``, which an allow list
+        # refuses.
+        hosts.append("")
+    return tuple(hosts)
+
+
+def _canonical_ip(host: str) -> str:
+    """The canonical text of *host* when it is an IP literal in any form, else ``""``."""
+    import ipaddress
+
+    from kiro_crew.security import canonicalize_ip
+
+    try:
+        return str(ipaddress.ip_address(canonicalize_ip(host)))
+    except ValueError:
+        return ""
+
+
+#: The characters a host reading can hold: a URL host's own characters (RFC 3986
+#: unreserved, sub-delims and ``%``), lower-cased, plus an IP literal's colons.
+#: ``url_policy_hosts`` asks every ASCII reading, so a list entry is held to these.
+_PLAIN_HOST_RE = re.compile(r"[a-z0-9._~!$&'()*+,;=%:-]+")

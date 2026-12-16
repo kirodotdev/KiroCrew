@@ -14,23 +14,28 @@ calls here.
 from __future__ import annotations
 
 import filecmp
+import functools
 import os
 from pathlib import Path
 
 from kiro_crew import pinned_fs
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.skill_usage import SKILL_USAGE_FILENAME, merge_ledger_file
 from kiro_crew.snapshot_archive import _safe_name
 from kiro_crew.snapshot_components import (
     _CONFIG_SETTINGS_DOCUMENTS,
     _LOCKED_DOCUMENT_TREES,
+    _MERGE_NEVER_INSTALLS_FILES,
     _REPLACE_ONLY_COMPONENTS,
     _WHOLE_TREE_COMPONENTS,
     COMPONENTS,
     CORE_FILES,
+    CRONS_HOME_FILE,
     ComponentRefused,
     UnsafeComponentRoot,
     _facade,
     _want,
+    component_trees,
     safe_tree_root,
 )
 from kiro_crew.snapshot_merge import (
@@ -46,55 +51,27 @@ from kiro_crew.snapshot_merge import (
     _report_unmerged_databases,
     _serialise_with_notification_writes,
 )
-from kiro_crew.snapshot_restore import _install_locked_document, _lock_down_restored
+from kiro_crew.snapshot_restore import (
+    _endorse_restored,
+    _install_locked_document,
+    _lock_down_restored,
+)
 
 
 def _copy_notifications(src_path: Path, dst_path: Path) -> None:
     """Install the snapshot's notification records, ordered against the live writer.
 
-    Refuses outright where ``O_NOFOLLOW`` does not exist -- see below. The refusal is
-    made HERE, before the executor is acquired and before anything is opened, because
-    it is a question about the platform rather than about this source.
+    The body runs on the dashboard's notification worker when one exists, so a row the
+    gateway delivers mid-restore cannot be ordered ahead of the archive's and dropped by
+    the reader's positional cap (see :func:`_serialise_with_notification_writes`). A
+    restore briefly blocks notification writes; a lost notification is silent.
 
-    The whole body runs on the dashboard's notification worker when one exists, so a
-    row the gateway delivers during the restore cannot be ordered ahead of the
-    archive's and dropped by the reader's positional cap. See
-    :func:`_serialise_with_notification_writes` for why ``O_APPEND`` alone was not
-    enough, and note the cost: a restore briefly blocks notification writes. A
-    restore is rare and user-initiated; a lost notification is silent and permanent.
-
-    WHY A MISSING ``O_NOFOLLOW`` REFUSES INSTEAD OF FALLING BACK. The predecessor
-    checked ``pinned_fs.is_reparse_point(src_path)`` by NAME and then opened the same
-    NAME. Against an adversary that is not a floor, it is a check-to-open window: the
-    threat model this function is written for -- stated in ``_install_notifications``
-    and demonstrated by the revision review blocked -- is a concurrent agent replacing
-    the extracted file, and such an agent chooses the timing. The descriptor check does
-    not save it either: ``fstat`` asserts ``S_ISREG``, and a reparse point resolving to
-    a regular ``.env`` passes ``S_ISREG``. So on a platform with no ``O_NOFOLLOW`` there
-    is no sequence of by-name checks that makes this safe, and the honest move is to not
-    do it.
-
-    The alternative -- a ctypes ``CreateFileW`` with ``FILE_FLAG_OPEN_REPARSE_POINT`` --
-    is declined elsewhere in this repo: ``kiro_crew/eval/bench/safepath.py`` records that
-    it "is not worth considering here: it would buy the same property exclusive creation
-    already has, at the price of security code that cannot be exercised on the machine
-    this harness is developed on", and ``skill_trust.py`` records that Python "does not expose
-    an equivalent handle-relative, no-reparse walk on Windows". Both decline the capable
-    route, which means this repo has already chosen less capability on that platform over
-    a hand-rolled walk. Refusing extends those two decisions; falling back contradicts
-    them.
-
-    The cost is not symmetric, which is what makes the trade easy. Refusing loses
-    notification HISTORY on one platform for one operation -- the records remain in the
-    snapshot and nothing is destroyed. Falling back can put attacker-chosen bytes, a
-    credentials file among them, into a location the agent then reads. Snapshot restore
-    validates what it installs so that it never installs unvalidated bytes: a remaining
-    path that installs attacker-chosen bytes is that same defect, closed everywhere
-    except where it is hardest.
-
-    The refusal is LOUD and the callers report the skip. A silent skip would be the same
-    class of bug as installing unvalidated bytes, so the message names the platform, the missing
-    primitive, and what was not imported.
+    Refuses LOUDLY, before anything is opened, where ``O_NOFOLLOW`` does not exist. A
+    by-name reparse-point check then a by-name open is a window a concurrent agent can
+    time, and ``fstat``'s ``S_ISREG`` passes a reparse point to a regular ``.env``. The
+    repo already declines a ctypes ``CreateFileW`` walk (``eval/bench/safepath.py``,
+    ``skill_trust.py``). Refusing only loses notification history, which stays in the
+    snapshot; falling back could install attacker-chosen bytes.
     """
     if not getattr(os, "O_NOFOLLOW", 0):
         raise NotificationCopyUnsupported(
@@ -113,18 +90,11 @@ def _do_merge(
     snap: Path, mc: Path, components: list[str] | None, *, allow_unpinned: bool = False
 ) -> None:
     facade = _facade()
-    # BOTH restore modes refuse an unsafe destination tree root up front, and merge needs
-    # it for the same reason replace does: a merge that silently omits a tree is still a
-    # merge that claims to have imported it. Skipping the tree and returning 0 is the worst
-    # available outcome -- the operator is told the import succeeded while the notes they
-    # were importing are not there.
-    # REPLACE ONLY, from the shape of the data: an artifact is a DIRECTORY whose files
-    # describe each other, and a slug comes from the artifact's NAME, so a per-file
-    # no-overwrite merge either tops one artifact up out of another's generation or needs a
-    # rule for when two artifacts are the same artifact. Replace needs neither.
-    #
-    # Refused when that is all the operator asked for, skipped with a notice otherwise: a
-    # run that imports nothing and reports success is the failure this component removes.
+    # BOTH restore modes refuse an unsafe destination tree root up front: a merge that
+    # silently skips a tree would report an import that did not happen.
+    # REPLACE ONLY components: an artifact is a directory whose files describe each other,
+    # so a per-file no-overwrite merge would mix generations. Refused when that is all the
+    # operator asked for, skipped with a notice otherwise.
     replace_only = [c for c in _REPLACE_ONLY_COMPONENTS if _want(components, c)]
     if replace_only and components is not None and not set(components) - set(replace_only):
         raise ComponentRefused(
@@ -140,11 +110,11 @@ def _do_merge(
     ]
     facade._refuse_unsafe_destination_roots(mc, merged_components)
     # Asked once, at entry, BEFORE any mutation. The core-file copies below run before
-    # any tree call, so gating inside the tree helpers meant a merge on a platform that
-    # cannot pin wrote memory.db, crons.json and the security files first and only then
-    # met the refusal -- either redirecting those writes through a planted link, or
-    # aborting with the restore already half applied. Review caught it; it is the same
-    # gate-placement defect as the snapshot side, one path over.
+    # any tree call, so gating inside the tree helpers would let a merge on a platform that
+    # cannot pin write memory.db, crons.json and the security files first and only then
+    # meet the refusal -- either redirecting those writes through a planted link, or
+    # aborting with the restore already half applied. The snapshot side gates the same
+    # way, at entry.
     facade._staging_is_pinned(allow_unpinned=allow_unpinned, what="merge restore")
     print("🔀 Merge mode — importing...")
 
@@ -166,7 +136,8 @@ def _do_merge(
                 print(f"  ↩️  {_core_file_not_installed(mc / 'memory.db')}")
                 memory_ok = False
         else:
-            _merge_memory(snap / "memory.db", mc / "memory.db")
+            # A refused merge imported nothing, so it must not print the success tick.
+            memory_ok = _merge_memory(snap / "memory.db", mc / "memory.db")
         if memory_ok:
             print("  ✅ memory")
 
@@ -178,19 +149,10 @@ def _do_merge(
             sd = snap / tree
             if sd.is_dir():
                 dd = mc / tree
-                # RE-CHECKED here, not only in the pre-flight at the top of this function.
-                # The pre-flight clears the same set moments earlier, so a root that fails
-                # now failed AFTER it -- something moved under us mid-run. Replace already
-                # refuses that; merge did not, and the gap was reachable: with `workspace`
-                # swapped for an external link straight after the pre-flight, this loop's
-                # `mkdir(parents=True)` created the tree THROUGH the link and the copy wrote
-                # the operator's memory files into an attacker-chosen directory outside the
-                # data home -- four of them, with the run printing "Merge complete."
-                #
-                # The per-file screens cannot see it: each final component is a fresh regular
-                # file, and a by-name open does not check its ancestors. Refusing on the root
-                # is what closes it. Merge is additive, so a component already merged stays
-                # merged -- nothing is destroyed by stopping here, unlike carrying on.
+                # RE-CHECKED after the pre-flight: `workspace` swapped for a link mid-run
+                # would make `mkdir(parents=True)` and the copy write outside the data home,
+                # and per-file screens do not check ancestors. Merge is additive, so
+                # stopping here destroys nothing.
                 if safe_tree_root(dd, what="destination root", home=mc) is None:
                     raise UnsafeComponentRoot(
                         f"memory:{tree} stopped resolving inside the data home after the "
@@ -212,9 +174,10 @@ def _do_merge(
                 _copy_tree_no_overwrite(sd, dd, allow_unpinned=allow_unpinned)
 
     if _want(components, "crons"):
-        sc, dc = snap / "crons.json", mc / "crons.json"
+        sc, dc = snap / CRONS_HOME_FILE, mc / CRONS_HOME_FILE
         crons_ok = True
         if sc.is_file():
+            dc.parent.mkdir(exist_ok=True)  # the store's own directory, on a fresh home
             if dc.is_file():
                 crons_ok = _merge_crons(sc, dc)
             elif _install_core_file_if_absent(sc, dc):
@@ -248,7 +211,11 @@ def _do_merge(
                 continue
             if d.is_file() and filecmp.cmp(s, d, shallow=False):
                 continue  # the same bytes: nothing of the bundle's was left behind
-            if f == "config.local.json" and not d.is_file():
+            if f in COMPONENTS["config"].host_local:
+                # This host's own runtime state, never installed, even when missing here.
+                # Not a setting, so not reported as one kept (the old silent skip).
+                continue
+            if f in _MERGE_NEVER_INSTALLS_FILES and not d.is_file():
                 # Never installed by a merge: the overlay outranks config.json at load, so
                 # a bundle's copy dropped in raw would set every key it names -- sandbox,
                 # approval, channel tokens -- past the receiving install's own config.json
@@ -270,6 +237,8 @@ def _do_merge(
                     str(s), str(d), skip_existing=True, on_skip=facade._report_skip
                 ):
                     _lock_down_restored(d, "config")
+                    # The owner's restore takes effect, not held as pending.
+                    _endorse_restored(d, functools.partial(Path.read_bytes, s))
                     print(f"  {f}: restored (was missing)")
                 continue
             if f not in _CONFIG_SETTINGS_DOCUMENTS:
@@ -322,6 +291,29 @@ def _do_merge(
         if notifications_ok:
             print("  ✅ notifications")
 
+    if _want(components, "dashboard"):
+        # Installed only where this install has none: these are this install's own
+        # folders and tags, which a merge never overwrites.
+        dashboard_ok = True
+        for f in CORE_FILES["dashboard"]:
+            s, d = snap / f, mc / f
+            if not s.is_file():
+                continue
+            if d.is_file() and filecmp.cmp(s, d, shallow=False):
+                continue
+            if not os.path.lexists(d) and _install_core_file_if_absent(s, d):
+                print(f"  {f}: restored (was missing)")
+            elif os.path.lexists(d) and d.is_file() and not d.is_symlink():
+                print(
+                    f"  ↩  {f}: kept the existing file. To take the bundle's instead, "
+                    "re-run with --mode replace --components dashboard."
+                )
+            else:
+                dashboard_ok = False
+                print(f"  ↩  {_core_file_not_installed(d)}")
+        if dashboard_ok:
+            print("  ✅ dashboard")
+
     if _want(components, "security"):
         for f in CORE_FILES["security"]:
             s, d = snap / f, mc / f
@@ -330,8 +322,23 @@ def _do_merge(
                     print(f"  {f}: restored (was missing)")
         print("  ✅ security")
 
+    merged: bool | None = True  # False: skill-usage.json was left as it was, so no tick
+    if _want(components, "skills") and (snap / SKILL_USAGE_FILENAME).is_file():
+        # Merged per skill, not copied where absent; a bundle without one leaves the live file.
+        d = mc / SKILL_USAGE_FILENAME
+        name = _safe_name(d.name)
+        if os.path.lexists(d) and (d.is_symlink() or not d.is_file()):
+            merged = False
+            print(f"  ↩️  {name}: not restored; the existing entry is not a regular file.")
+        elif (merged := merge_ledger_file(d, snap / SKILL_USAGE_FILENAME)) is None:
+            print(f"  ↩️  {name}: not merged; the bundle's copy holds no readable use.")
+        elif not merged:
+            print(f"  ⚠️  {name}: not merged; could not lock, read or write this home's copy.")
+
     for comp in _WHOLE_TREE_COMPONENTS:
-        if not _want(components, comp):
+        # A component with no trees this run (`named-workspaces` in a bundle without it)
+        # has nothing to merge and reports nothing.
+        if not _want(components, comp) or not component_trees(comp):
             continue
         if comp in _REPLACE_ONLY_COMPONENTS:
             # Named, not passed over in silence, and BEFORE the tick below so a component
@@ -341,7 +348,7 @@ def _do_merge(
                 "the tree whole and keeps the previous one in the pre-restore backup."
             )
             continue
-        for dirname in COMPONENTS[comp].trees:
+        for dirname in component_trees(comp):
             sd = snap / dirname
             if dirname in _LOCKED_DOCUMENT_TREES:
                 if (snap / _LOCKED_DOCUMENT_TREES[dirname]).is_file():
@@ -351,6 +358,6 @@ def _do_merge(
                 dd = mc / dirname
                 dd.mkdir(parents=True, exist_ok=True)
                 _copy_tree_no_overwrite(sd, dd, allow_unpinned=allow_unpinned)
-        print(f"  ✅ {comp}")
+        print(f"  {'⚠️ ' if comp == 'skills' and merged is False else '✅'} {comp}")
 
     print("✅ Merge complete.")

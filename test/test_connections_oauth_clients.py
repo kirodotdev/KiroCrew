@@ -97,7 +97,19 @@ def test_managed_secret_names_cover_every_shipped_preregistered_provider():
     names = managed_client_secret_names()
     assert names["CONNECTIONS_GITHUB_CLIENT_SECRET"] == "github"
     assert names["CONNECTIONS_ASANA_CLIENT_SECRET"] == "asana"
-    assert set(names.values()) == {"github", "asana"}
+    # Google Drive is the hyphenated case: the vault name upper-cases the slug.
+    assert names["CONNECTIONS_GOOGLE_DRIVE_CLIENT_SECRET"] == "google-drive"
+    assert set(names.values()) == {
+        "github",
+        "asana",
+        "gmail",
+        "google-drive",
+        "google-calendar",
+        "google-sheets",
+        "google-docs",
+        "google-slides",
+        "slack",
+    }
 
 
 # ── validators ──
@@ -753,6 +765,28 @@ def test_rebuild_strips_a_cleared_client_only_from_a_managed_entry(monkeypatch):
     assert out == {"url": GITHUB_MCP_URL, "oauth": {"issuer": "https://i"}}
 
 
+@pytest.mark.parametrize("crew_owns", [True, False])
+def test_rebuild_keeps_the_client_out_of_the_spec_under_crew_custody(monkeypatch, crew_owns):
+    # Flag on + KAS: Crew signs in from the vault and KAS drops the block, so the
+    # plaintext copy has no reader. Flag off: kiro-cli needs it, as before.
+    from kiro_crew import agent
+    from kiro_crew.connections import crew_oauth
+
+    monkeypatch.setattr(crew_oauth, "enabled", lambda: crew_owns)
+    monkeypatch.setattr(crew_oauth, "_chat_backend_bridged", lambda: True)
+    monkeypatch.setattr(
+        "kiro_crew.connections.oauth_clients.resolve_oauth_client", lambda *a, **k: _resolved()
+    )
+    monkeypatch.setattr(agent, "_load_json", lambda *_a, **_k: {})
+    monkeypatch.setattr("kiro_crew.secrets.SecretVault", lambda *_a, **_k: object())
+    out = agent._apply_operator_oauth_client("github", {"url": GITHUB_MCP_URL}, managed=True)
+    keys = set(out.get("oauth", {}))
+    if crew_owns:
+        assert not keys & {"clientId", "clientSecret", "redirectUri"}
+    else:
+        assert {"clientId", "clientSecret", "redirectUri"} <= keys
+
+
 def test_rebuild_binds_the_client_at_write_time_not_at_the_server_pass(tmp_path, monkeypatch):
     """A rotation that lands between the server pass and the spec write wins.
 
@@ -952,3 +986,21 @@ def test_scrub_refuses_to_call_an_unreadable_scope_clean(tmp_path, monkeypatch):
 
     with pytest.raises(json.JSONDecodeError):
         mcp_handlers._scrub_preregistered_oauth_copies("github")
+
+
+def test_an_agent_child_starts_without_any_preregistered_client_secret():
+    """Each pre-registered provider's secret variable is dropped from an agent
+    child's environment and its public client id is kept; a cron script that only
+    names the variable is not refused for it."""
+    from kiro_crew.connections.registry import get_preregistered_providers
+    from kiro_crew.mcp_cron_shell_scan import _CRON_SECRET_NAME_RE
+    from kiro_crew.sandbox import _AGENT_DENIED_ENV_KEYS, scrub_agent_subprocess_env
+
+    names = {client_secret_env_name(str(p["slug"])) for p in get_preregistered_providers()}
+    assert {k for k in _AGENT_DENIED_ENV_KEYS if k.startswith("KIROCREW_CONNECTIONS_")} == names
+
+    child = scrub_agent_subprocess_env({**dict.fromkeys(names, "s"), ENV_ID: "public-id"})
+
+    assert not names & child.keys()
+    assert child[ENV_ID] == "public-id"
+    assert not any(_CRON_SECRET_NAME_RE.search(name) for name in names)

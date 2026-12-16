@@ -16,6 +16,7 @@ import os
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -27,8 +28,10 @@ from terminal_handler_helpers import (  # noqa: F401 -- the autouse fixture regi
 )
 
 from kiro_crew import platform_compat
-from kiro_crew.dashboard.handlers import terminal
+from kiro_crew.config.schema import SCHEMA_REGISTRY
+from kiro_crew.dashboard.handlers import terminal, terminal_lifecycle
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 
@@ -267,6 +270,20 @@ class TestResolveShell:
         assert shell.endswith("powershell.exe")
         assert rejected == "C:\\typo.exe"
 
+    def test_shell_hints_name_the_windows_default(self, monkeypatch):
+        # Windows ignores $SHELL, so both hints for an empty value name what it starts.
+        monkeypatch.setattr(terminal.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setenv("SHELL", "C:\\Git\\bin\\bash.exe")
+        self._pin_which(monkeypatch, {})
+        assert terminal._resolve_shell({}) == ("powershell.exe", None)
+        schema_help = next(e.help for e in SCHEMA_REGISTRY if e.path == "dashboard.terminal.shell")
+        catalog = Path(__file__).resolve().parents[1] / "website/src/i18n/locales/en.manual.json"
+        manual = json.loads(catalog.read_text(encoding="utf-8"))
+        ui_hint = manual["pages"]["settings"]["displayPanel"]["terminal_shell_hint"]
+        for hint in (schema_help, ui_hint):
+            assert "$SHELL on macOS and Linux" in hint
+            assert "Windows PowerShell on Windows" in hint
+
 
 # ── _get_config ──
 
@@ -314,10 +331,10 @@ class TestGetConfig:
         ],
     )
     def test_a_malformed_parent_never_raises(self, document, tmp_path, monkeypatch):
-        # A chained `.get` on a non-dict raises AttributeError, which is NOT in
-        # this function's caught set — so before the type checks a single
-        # hand-edited typo was an HTTP 500 on every terminal route, including the
-        # per-keystroke completion one. The read fails closed to the default.
+        # A chained `.get` on a non-dict raises AttributeError, which this
+        # function does not catch, so one hand-edited typo would be an HTTP 500
+        # on every terminal route, keystroke completion included. The read
+        # fails closed to the default.
         cfg_file = tmp_path / "config.json"
         cfg_file.write_text(document)
         monkeypatch.setattr(terminal, "config_path", lambda: cfg_file)
@@ -328,9 +345,9 @@ class TestGetConfig:
         self, value, tmp_path, monkeypatch,
     ):
         # `"terminal": false` reads like "off" but is not the documented shape
-        # (`terminal.enabled`), and returning it verbatim made `_is_enabled` do
-        # `False.get("enabled")` — a 500 rather than a disabled panel. A malformed
-        # value degrades to the default, as an absent key does.
+        # (`terminal.enabled`); passed through, `_is_enabled` would call
+        # `False.get("enabled")` and answer 500 instead of a disabled panel. A
+        # malformed value degrades to the default, as an absent key does.
         cfg_file = tmp_path / "config.json"
         cfg_file.write_text('{"dashboard": {"terminal": ' + value + "}}")
         monkeypatch.setattr(terminal, "config_path", lambda: cfg_file)
@@ -347,6 +364,57 @@ class TestGetConfig:
         terminal._enabled_cache[0] = True
         terminal._enabled_cache[1] = 0.0
         assert terminal._is_enabled(_make_request()) is True
+
+    def test_is_enabled_keeps_off_while_the_overlay_is_held(self, tmp_path, monkeypatch):
+        # On Windows a program holding config.local.json open makes the read fail; the
+        # switch it sets to off must not read as the default "on", nor be cached so.
+        from windows_sim import read_text_sharing_violation
+
+        local = tmp_path / "config.local.json"
+        local.write_text(json.dumps({"dashboard": {"terminal": {"enabled": False}}}))
+        monkeypatch.setattr(terminal, "config_path", lambda: tmp_path / "config.json")
+        monkeypatch.setattr(terminal, "config_local_path", lambda: local)
+        terminal._enabled_cache[1] = float("-inf")
+        assert terminal._is_enabled(_make_request()) is False
+        terminal._enabled_cache[1] = float("-inf")
+        with read_text_sharing_violation(match=local.name, times=10) as reads:
+            assert terminal._is_enabled(_make_request()) is False
+        assert reads["n"] >= 1, "the injected sharing violation never fired"
+        assert terminal._enabled_cache[1] == float("-inf")
+
+    def test_is_enabled_keeps_a_readable_off_while_the_other_file_is_held(
+        self, tmp_path, monkeypatch
+    ):
+        # A held config.json must not replace the "off" config.local.json still reads as.
+        from windows_sim import read_text_sharing_violation
+
+        main = tmp_path / "config.json"
+        main.write_text("{}")
+        local = tmp_path / "config.local.json"
+        local.write_text(json.dumps({"dashboard": {"terminal": {"enabled": False}}}))
+        monkeypatch.setattr(terminal, "config_path", lambda: main)
+        monkeypatch.setattr(terminal, "config_local_path", lambda: local)
+        assert terminal._enabled_cache[0] is True
+        terminal._enabled_cache[1] = float("-inf")
+        with read_text_sharing_violation(match=main.name, times=10) as reads:
+            assert terminal._is_enabled(_make_request()) is False
+        assert reads["n"] >= 2, "the held config.json was not read twice"
+        assert terminal._enabled_cache[1] == float("-inf")
+
+    @pytest.mark.asyncio
+    async def test_a_switch_off_holds_while_the_overlay_is_held(self, tmp_path, monkeypatch):
+        # Switched off, then held by another program before the next read: the held
+        # read keeps the answer the switch-off applied, not the "on" cached before it.
+        from windows_sim import read_text_sharing_violation
+
+        local = tmp_path / "config.local.json"
+        local.write_text(json.dumps({"dashboard": {"terminal": {"enabled": False}}}))
+        monkeypatch.setattr(terminal, "config_path", lambda: tmp_path / "config.json")
+        monkeypatch.setattr(terminal, "config_local_path", lambda: local)
+        assert terminal._enabled_cache[0] is True
+        await terminal.apply_terminal_enabled({}, {"enabled": False})
+        with read_text_sharing_violation(match=local.name, times=10):
+            assert terminal._is_enabled(_make_request()) is False
 
     def test_returns_empty_when_no_terminal_key(self, tmp_path, monkeypatch):
         cfg_file = tmp_path / "config.json"
@@ -376,7 +444,7 @@ class TestResolveCwd:
             terminal, "_resolve_shell_with_fence_shells",
             lambda _: ("/bin/sh", None, {}),
         )
-        monkeypatch.setattr(terminal.web, "WebSocketResponse", lambda **_: ws)
+        monkeypatch.setattr(terminal.ws_heartbeat, "LagTolerantWebSocketResponse", lambda **_: ws)
         # Fail before allocating a POSIX PTY or preparing either spawn's env.
         pty = MagicMock()
         pty.openpty.side_effect = AssertionError("unexpected PTY allocation")
@@ -640,22 +708,46 @@ class TestResolveCwd:
 # ── _kill_session ──
 
 
+@contextlib.contextmanager
+def _teardown_close(side_effect=None):
+    """Mock ``os.close`` as the terminal handler modules see it, and nowhere else.
+
+    Patching ``os.close`` itself records every close in the process while the
+    patch is active, so another thread's close could become the last call. The
+    patch goes through the ``terminal`` facade, which mirrors ``os`` into
+    ``terminal_lifecycle``, the module whose ``_close_terminal_fd`` closes the fd.
+    """
+    mock_close = MagicMock(side_effect=side_effect)
+
+    class _Os:
+        close = mock_close
+
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+    proxy = _Os()
+    with patch.object(terminal, "os", proxy):
+        assert terminal_lifecycle.os is proxy
+        yield mock_close
+
+
 class TestKillSession:
     @pytest.mark.asyncio
     async def test_cancels_reader_task(self):
-        task = AsyncMock()
-        task.cancel = MagicMock()
+        # flake-ok: a never-set Event parks the stand-in reader until teardown cancels it
+        task = asyncio.ensure_future(asyncio.Event().wait())
         sess = _make_session()
         sess.reader_task = task
         with patch("os.close"), patch("kiro_crew.dashboard.handlers.terminal.platform_compat.kill_process_tree"):
             await terminal._kill_session(sess)
-        task.cancel.assert_called_once()
+        assert task.cancelled()
+        assert sess.master_fd == -1  # wokeignore:rule=master
 
     @pytest.mark.asyncio
     async def test_closes_master_fd(self):
         sess = _make_session()
         sess.master_fd = 42
-        with patch("os.close") as mock_close, patch("kiro_crew.dashboard.handlers.terminal.platform_compat.kill_process_tree"):
+        with _teardown_close() as mock_close, patch("kiro_crew.dashboard.handlers.terminal.platform_compat.kill_process_tree"):
             await terminal._kill_session(sess)
         mock_close.assert_called_with(42)
         assert sess.master_fd == -1
@@ -664,7 +756,7 @@ class TestKillSession:
     async def test_skips_close_when_fd_negative(self):
         sess = _make_session()
         sess.master_fd = -1
-        with patch("os.close") as mock_close, patch("kiro_crew.dashboard.handlers.terminal.platform_compat.kill_process_tree"):
+        with _teardown_close() as mock_close, patch("kiro_crew.dashboard.handlers.terminal.platform_compat.kill_process_tree"):
             await terminal._kill_session(sess)
         mock_close.assert_not_called()
 
@@ -678,6 +770,7 @@ class TestKillSession:
                 patch("kiro_crew.dashboard.handlers.terminal.platform_compat.kill_process_tree") as mock_kill:
             await terminal._kill_session(sess)
         mock_kill.assert_any_call(UNALLOCATABLE_PID, platform_compat.SIGTERM)
+        assert sess.master_fd == -1  # wokeignore:rule=master
 
     @pytest.mark.asyncio
     async def test_the_process_tree_is_hung_up_and_ended_before_the_pty_is_closed(self):
@@ -699,7 +792,7 @@ class TestKillSession:
             order.append(f"kill:{sig}")
             return True
 
-        with patch("os.close", side_effect=lambda fd: order.append("close")), patch(
+        with _teardown_close(side_effect=lambda fd: order.append("close")), patch(
             "kiro_crew.dashboard.handlers.terminal.platform_compat.kill_process_tree",
             side_effect=_kill,
         ):
@@ -716,6 +809,8 @@ class TestKillSession:
                 patch("kiro_crew.dashboard.handlers.terminal.platform_compat.kill_process_tree") as mock_kill:
             await terminal._kill_session(sess)
         mock_kill.assert_not_called()
+        # An exited child still leaves a PTY descriptor to close.
+        assert sess.master_fd == -1  # wokeignore:rule=master
 
     @pytest.mark.asyncio
     async def test_handles_process_lookup_error_on_sigterm(self):
@@ -724,7 +819,9 @@ class TestKillSession:
                 patch("kiro_crew.dashboard.handlers.terminal.platform_compat.kill_process_tree",
                       side_effect=ProcessLookupError):
             await terminal._kill_session(sess)
-        # Should not raise
+        # A child that vanished between the liveness check and the signal must not
+        # stop the rest of teardown.
+        assert sess.master_fd == -1  # wokeignore:rule=master
 
     @pytest.mark.asyncio
     async def test_sigkill_on_timeout(self):
@@ -756,7 +853,7 @@ class TestKillSession:
         async def _kill(pid, sig):
             order.append(("kill", sig))
 
-        with patch("os.close", side_effect=lambda fd: order.append(("close", fd))), patch(
+        with _teardown_close(side_effect=lambda fd: order.append(("close", fd))), patch(
             "kiro_crew.dashboard.handlers.terminal.platform_compat.kill_process_tree_async",
             AsyncMock(side_effect=_kill),
         ):
@@ -887,7 +984,7 @@ class TestKillSession:
         sess.proc.wait = _wait
         monkeypatch.setattr(terminal.platform_compat, "REAP_TIMEOUT_SECS", 0.05)
 
-        with patch("os.close") as mock_close, patch(
+        with _teardown_close() as mock_close, patch(
             "kiro_crew.dashboard.handlers.terminal.platform_compat.kill_process_tree_async",
             AsyncMock(),
         ):
@@ -905,7 +1002,7 @@ class TestKillSession:
     async def test_handles_os_error_on_close(self):
         sess = _make_session()
         sess.master_fd = 42
-        with patch("os.close", side_effect=OSError), patch("kiro_crew.dashboard.handlers.terminal.platform_compat.kill_process_tree"):
+        with _teardown_close(side_effect=OSError), patch("kiro_crew.dashboard.handlers.terminal.platform_compat.kill_process_tree"):
             await terminal._kill_session(sess)
         assert sess.master_fd == -1
 
@@ -923,7 +1020,7 @@ class TestKillSession:
 
         sess = _make_session()
         sess.master_fd = 42
-        with patch("os.close", side_effect=_record_close), patch(
+        with _teardown_close(side_effect=_record_close), patch(
             "kiro_crew.dashboard.handlers.terminal.platform_compat.kill_process_tree"
         ):
             await terminal._kill_session(sess)
@@ -1041,7 +1138,22 @@ class TestApiTerminalCreate:
         ), patch.object(terminal, "_sel") as mock_sel:
             mock_sel.return_value.log_api_access = MagicMock()
             resp = await terminal.api_terminal_create(req)
-        assert resp.status == 429
+        assert resp.status == 409
+
+    @pytest.mark.asyncio
+    async def test_at_the_cap_a_detached_shell_leaves_room(self):
+        # The WebSocket open that follows ends the detached shell to make room,
+        # so the create goes through and leaves that shell to the open.
+        detached = _make_session(session_id="detached", disconnect=-1e9)
+        registry = {"connected": _make_session(session_id="connected"), "detached": detached}
+        req = _make_request(registry=registry)
+        with patch.object(
+            terminal, "_get_config", return_value={"enabled": True, "max_sessions": 2}
+        ), patch.object(terminal, "_sel") as mock_sel:
+            mock_sel.return_value.log_api_access = MagicMock()
+            resp = await terminal.api_terminal_create(req)
+        assert resp.status == 200
+        assert registry["detached"] is detached and set(registry) == {"connected", "detached"}
 
     @pytest.mark.asyncio
     async def test_respects_custom_max_sessions(self):
@@ -1052,7 +1164,7 @@ class TestApiTerminalCreate:
         ), patch.object(terminal, "_sel") as mock_sel:
             mock_sel.return_value.log_api_access = MagicMock()
             resp = await terminal.api_terminal_create(req)
-        assert resp.status == 429
+        assert resp.status == 409
 
     @pytest.mark.asyncio
     async def test_uses_configured_shell(self, monkeypatch):
@@ -1110,8 +1222,8 @@ class TestApiTerminalCreateWindowsFailFast:
 
     @pytest.mark.asyncio
     async def test_windows_returns_session_id(self, monkeypatch):
-        # Windows now spawns a ConPTY-backed shell, so create SUCCEEDS (returns
-        # a session_id) instead of the old 501 "unsupported" refusal.
+        # Windows spawns a ConPTY-backed shell, so create succeeds and returns
+        # a session_id.
         registry: dict = {}
         req = _make_request(registry=registry)
         monkeypatch.setattr(terminal.platform_compat, "IS_WINDOWS", True)
@@ -1137,26 +1249,6 @@ class TestApiTerminalCreateWindowsFailFast:
         # Guard against regressing the POSIX happy path.
         req = _make_request()
         monkeypatch.setattr(terminal.platform_compat, "IS_WINDOWS", False)
-        with patch.object(terminal, "_get_config", return_value={"enabled": True}), \
-             patch.object(terminal, "_sel") as mock_sel:
-            mock_sel.return_value.log_api_access = MagicMock()
-            resp = await terminal.api_terminal_create(req)
-        assert resp.status == 200
-        body = json.loads(resp.body)
-        assert "session_id" in body
-
-
-@pytest.mark.skipif(
-    not platform_compat.IS_WINDOWS,
-    reason="Real-host Windows-only assertion; the monkeypatched suite above "
-           "covers the same code path on Linux CI.",
-)
-class TestApiTerminalCreateWindowsUnmocked:
-    """Windows-only unmocked coverage: create succeeds (ConPTY-backed)."""
-
-    @pytest.mark.asyncio
-    async def test_real_windows_returns_session_id(self):
-        req = _make_request()
         with patch.object(terminal, "_get_config", return_value={"enabled": True}), \
              patch.object(terminal, "_sel") as mock_sel:
             mock_sel.return_value.log_api_access = MagicMock()
@@ -1233,7 +1325,7 @@ class TestApiTerminalRedact:
     async def test_redacts_credentials_in_contiguous_text(self):
         # The exact evasion the endpoint exists for: a secret that per-chunk
         # scanning would have split. The contiguous scan must catch it.
-        secret = "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        secret = f"aws_secret_access_key = {SAMPLE_AWS_SECRET}"
         req = self._req({"text": f"config dump:\n{secret}\ndone"})
         with patch.object(terminal, "_is_enabled", return_value=True), \
              patch.object(terminal, "_sel") as mock_sel:

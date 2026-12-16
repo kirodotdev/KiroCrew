@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import logging
 import threading
 import weakref
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from kiro_crew import platform_compat as pc
+from kiro_crew.testing.wait import await_until
 
 
 @pytest.fixture(autouse=True)
@@ -160,6 +162,57 @@ def test_a_tree_slower_than_one_pass_is_named_pending_and_the_sweep_still_reaps_
     assert sorted(kernel.closed) == [1000, 2000]
     assert pc._PENDING_WINDOWS_TREE_CLEANUPS == {}
     assert pc._WINDOWS_TREE_ADMISSIONS == set(), "a reaped tree kept its admission"
+
+
+def test_a_retired_tree_writes_one_line_with_its_counts_and_earlier_failure(
+    kernel, monkeypatch, tmp_path, caplog
+):
+    """A drain that finishes says what it did, at WARNING after a failed pass.
+
+    The first pass runs out of its deadline, so the sweep completes the tree:
+    one WARNING carrying only the root pid, the counts and two booleans. A tree
+    whose first pass completes writes the same line at DEBUG with
+    ``earlier_failed_pass=False``. Exact equality shows nothing else is in it.
+    """
+    from kiro_crew import session_pid
+
+    monkeypatch.setattr(session_pid, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        pc, "terminate_process_handle", lambda handle: kernel.killed.append(handle) or True
+    )
+    caplog.set_level(logging.DEBUG, logger="kiro_crew.platform_compat")
+
+    with pytest.raises(pc.WindowsTreeDrainPending):
+        pc.terminate_windows_process_tree_owned(1000)
+    for handle in (1000, 2000):
+        pid, created, _ = kernel.identities[handle]
+        kernel.identities[handle] = (pid, created, created + 100)
+    caplog.clear()
+
+    assert pc.retry_pending_windows_process_trees() == (100,)
+    assert [
+        (r.levelno, r.getMessage()) for r in caplog.records if r.name == "kiro_crew.platform_compat"
+    ] == [
+        (
+            logging.WARNING,
+            "windows tree retired: root=100 members_scanned=2 members_signalled=2 "
+            "job_ended=False earlier_failed_pass=True",
+        )
+    ]
+
+    kernel.identities[3000] = (300, 30, None)
+    monkeypatch.setattr(pc, "terminate_process_handle", kernel.terminate)
+    caplog.clear()
+    assert pc.terminate_windows_process_tree_owned(3000) is True
+    assert [
+        (r.levelno, r.getMessage()) for r in caplog.records if r.name == "kiro_crew.platform_compat"
+    ] == [
+        (
+            logging.DEBUG,
+            "windows tree retired: root=300 members_scanned=1 members_signalled=1 "
+            "job_ended=False earlier_failed_pass=False",
+        )
+    ]
 
 
 def test_scan_error_preserves_failure_and_retains_owned_descendant_handles(kernel, monkeypatch):
@@ -410,12 +463,16 @@ async def test_async_cleanup_keeps_the_pin_until_repeated_cancellation_settles(m
         assert closed == []
         release.set()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
+            await await_until(task, what="the cancelled cleanup finishing its wait")
         assert closed == [1234]
         process.wait.assert_awaited_once()
     finally:
         release.set()
-        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 5)
+        await await_until(
+            asyncio.gather(task, return_exceptions=True),
+            what="the cleanup task settling in teardown",
+            timeout=5,
+        )
 
 
 @pytest.mark.asyncio
@@ -453,3 +510,18 @@ async def test_client_retry_cannot_discard_an_incompletely_drained_windows_tree(
         await client.ensure_ready()
     assert client._process is original
     spawn.assert_not_awaited()
+
+
+def test_a_reset_left_by_a_pending_drain_keeps_its_cleanup_receipt(monkeypatch, tmp_path):
+    """The reset returns before recording survivors, so the pending cleanup state
+    itself is kept as the receipt a Bot-chat close retry waits on."""
+    from kiro_crew.acp.client import AcpClient
+
+    client = AcpClient(work_dir=tmp_path)
+    receipt = pc._PendingWindowsTreeCleanup()
+    client._process = SimpleNamespace(returncode=None, _windows_cleanup_state=receipt)
+    client._pid = 123
+    monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    client._reset_state()
+    assert client._windows_cleanup_receipt is receipt
+    assert client._unreaped_pids == ()

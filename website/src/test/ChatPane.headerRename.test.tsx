@@ -37,7 +37,7 @@ vi.mock('../hooks/useVoiceInput', () => ({ useVoiceInput: () => ({ recording: fa
 vi.mock('../hooks/useBranding', () => ({ useBranding: () => ({ botName: 'Test', avatar: '' }) }))
 vi.mock('../hooks/useAgents', () => ({ useAgents: () => ({ agents: [{ name: 'default' }], defaultAgent: 'default' }) }))
 vi.mock('../components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <span>{content}</span> }))
-vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {} }) }))
+vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {} }), emitSlotFocused: vi.fn(), endSplitPaneFocus: vi.fn() }))
 
 Object.defineProperty(window, 'matchMedia', {
   writable: true,
@@ -45,7 +45,9 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatPane from '../components/ChatPane'
+import SessionGridView from '../components/SessionGridView'
 import { api } from '../api/client'
+import { sseSlotTitle, sseSlots } from '../store/dashboardSlice'
 
 const SLOT = 'pane-1'
 const TITLE = 'Alpha session'
@@ -64,7 +66,7 @@ function makeStore() {
   })
 }
 
-function renderPane() {
+function renderPane(pane: { onSessionOpen?: (key: string) => void; onSplitRight?: () => void } = {}, onCollapse?: (key: string, anchorTs?: string, anchorMid?: string, gesture?: boolean) => void) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const store = makeStore()
   const utils = render(
@@ -72,7 +74,7 @@ function renderPane() {
       <QueryClientProvider client={qc}>
         <ThemeProvider>
           <MemoryRouter>
-            <ChatPane slotKey={SLOT} onRemove={() => {}} />
+            {onCollapse ? <SessionGridView seedSlot={SLOT} onClose={() => {}} onCollapse={onCollapse} /> : <ChatPane slotKey={SLOT} onRemove={() => {}} {...pane} />}
           </MemoryRouter>
         </ThemeProvider>
       </QueryClientProvider>
@@ -97,6 +99,21 @@ describe('ChatPane header — rename and regenerate controls (#9727)', () => {
     expect(screen.getByRole('button', { name: REGEN })).toBeTruthy()
     // The bar itself is the hover target that reveals the Pen and Sparkles.
     expect(screen.getByRole('button', { name: RENAME }).closest('.group\\/header')).not.toBeNull()
+  })
+
+  it('names an untitled pane "Untitled session", never its key, and opens the editor empty (#20871)', async () => {
+    const { store } = renderPane()
+    // The slot has no title of its own: its title is its key.
+    act(() => { store.dispatch(sseSlotTitle({ key: SLOT, title: SLOT })) })
+    const trigger = await screen.findByRole('button', { name: 'Untitled session (rename session)' })
+    expect(trigger.textContent).toContain('Untitled session')
+    expect(trigger.textContent).not.toContain(SLOT)
+    // Rename still targets the key, and starts from an empty draft, so neither
+    // the key nor the label is saved as a name.
+    fireEvent.click(trigger)
+    const input = document.querySelector('[data-pane-title-row] input') as HTMLInputElement | null
+    expect(input).not.toBeNull()
+    expect(input!.value).toBe('')
   })
 
   it('click -> inline editor; Enter renames the pane slot through renameSlot and the store', async () => {
@@ -142,7 +159,7 @@ describe('ChatPane header — rename and regenerate controls (#9727)', () => {
     act(() => { fireEvent.change(input, { target: { value: 'Never lands' } }) })
     act(() => { fireEvent.blur(input) })
     const notice = await screen.findByTestId('chat-pane-title-error')
-    expect(notice.textContent).toContain("Couldn't rename the session")
+    expect(notice.textContent).toContain("Couldn't rename the session to “Never lands”")
     await waitFor(() => expect(storeTitle(store)).toBe(TITLE))
     expect(await screen.findByRole('button', { name: RENAME })).toBeTruthy()
   })
@@ -159,7 +176,7 @@ describe('ChatPane header — rename and regenerate controls (#9727)', () => {
     act(() => { fireEvent.blur(input) })
     expect(storeTitle(store)).toBe('Refused offline')
     const notice = await screen.findByTestId('chat-pane-title-error')
-    expect(notice.textContent).toContain("Couldn't rename the session")
+    expect(notice.textContent).toContain("Couldn't rename the session to “Refused offline”")
     expect(notice.textContent).toContain('gateway down')
     await waitFor(() => expect(storeTitle(store)).toBe(TITLE))
     expect(await screen.findByRole('button', { name: RENAME })).toBeTruthy()
@@ -193,4 +210,116 @@ describe('ChatPane header — rename and regenerate controls (#9727)', () => {
     expect(await screen.findByText('Generated title')).toBeTruthy()
     expect(screen.queryByTestId('chat-pane-title-error')).toBeNull()
   })
+})
+
+describe('ChatPane header — split-right control', () => {
+  it('names the split chord the keyboard has in its hover text', async () => {
+    renderPane({ onSplitRight: () => {} })
+    expect((await screen.findByRole('button', { name: 'Split right' })).getAttribute('title')).toBe('Split right (Ctrl+D)')
+  })
+})
+
+describe('ChatPane header — fork-of tag (#23084)', () => {
+  const PARENT = 'chat-parent-1'
+  it.each([
+    ['an untitled parent (title equals the key)', PARENT, 'Untitled session', `Forked from Untitled session · ${PARENT}`],
+    ['a titled parent', 'Parent notes', 'Parent notes', 'Forked from Parent notes'],
+  ])('names %s by its label; the hover keeps an untitled key', async (_case, parentTitle, shown, hover) => {
+    const { store } = renderPane()
+    act(() => {
+      store.dispatch(sseSlots([
+        { key: SLOT, title: TITLE, messages: 0, running: false, forked_from: `dashboard:${PARENT}` },
+        { key: PARENT, title: parentTitle, messages: 2, running: false },
+      ] as never))
+    })
+    const tag = await screen.findByText((_t, el) => el?.tagName === 'SPAN' && (el.textContent ?? '').startsWith('↳'))
+    expect(tag.textContent).toBe(`↳ ${shown}`)
+    expect(tag.getAttribute('title')).toBe(hover)
+  })
+
+  it('keeps the key of a parent missing from the slot list', async () => {
+    // A closed parent's title is unknown, so the tag must not call it untitled.
+    const { store } = renderPane()
+    act(() => {
+      store.dispatch(sseSlots([
+        { key: SLOT, title: TITLE, messages: 0, running: false, forked_from: `dashboard:${PARENT}` },
+      ] as never))
+    })
+    const tag = await screen.findByText((_t, el) => el?.tagName === 'SPAN' && (el.textContent ?? '').startsWith('↳'))
+    expect(tag.textContent).toBe(`↳ ${PARENT}`)
+    expect(tag.getAttribute('title')).toBe(`Forked from ${PARENT}`)
+  })
+
+  it('opens the parent from the tag when the host can switch sessions', async () => {
+    const onSessionOpen = vi.fn()
+    const { store } = renderPane({ onSessionOpen })
+    act(() => {
+      store.dispatch(sseSlots([
+        { key: SLOT, title: TITLE, messages: 0, running: false, forked_from: `dashboard:${PARENT}` },
+        { key: PARENT, title: 'Parent chat', messages: 2, running: false },
+      ] as never))
+    })
+    const tag = await screen.findByTestId('chat-pane-fork-parent')
+    expect(tag.tagName).toBe('BUTTON')
+    // Its own group behind a divider, apart from the title control's two buttons.
+    expect(tag.parentElement).toBe(screen.getByTestId('chat-pane-fork-parent-group'))
+    fireEvent.click(tag)
+    expect(onSessionOpen).toHaveBeenCalledWith(PARENT)
+  })
+
+  it('opens a channel-bound parent, matched by its linked session key', async () => {
+    const onSessionOpen = vi.fn()
+    const { store } = renderPane({ onSessionOpen })
+    act(() => {
+      store.dispatch(sseSlots([
+        { key: SLOT, title: TITLE, messages: 0, running: false, forked_from: 'slack:123' },
+        { key: 'slack_123', title: 'Slack thread', messages: 2, running: false, linked_session_key: 'slack:123' },
+      ] as never))
+    })
+    const tag = await screen.findByTestId('chat-pane-fork-parent')
+    expect(tag.textContent).toBe('↳ Slack thread')
+    fireEvent.click(tag)
+    expect(onSessionOpen).toHaveBeenCalledWith('slack_123')
+  })
+
+  it('keeps a plain tag for a parent the host cannot open', async () => {
+    const { store } = renderPane({ onSessionOpen: vi.fn() })
+    act(() => {
+      store.dispatch(sseSlots([
+        { key: SLOT, title: TITLE, messages: 0, running: false, forked_from: `dashboard:${PARENT}` },
+      ] as never))
+    })
+    const tag = await screen.findByText((_t, el) => el?.tagName === 'SPAN' && (el.textContent ?? '').startsWith('↳'))
+    expect(tag.textContent).toBe(`↳ ${PARENT}`)
+    expect(screen.queryByTestId('chat-pane-fork-parent')).toBeNull()
+    expect(screen.queryByTestId('chat-pane-fork-parent-group')).toBeNull()
+  })
+
+  it('keeps a plain tag for a crewmate DM parent the Chat page cannot show', async () => {
+    const { store } = renderPane({ onSessionOpen: vi.fn() })
+    act(() => {
+      store.dispatch(sseSlots([
+        { key: SLOT, title: TITLE, messages: 0, running: false, mode: '', forked_from: 'dashboard:member-ada' },
+        { key: 'member-ada', title: 'Ada', messages: 2, running: false, mode: 'member', surface: 'member' },
+      ] as never))
+    })
+    const tag = await screen.findByText((_t, el) => el?.tagName === 'SPAN' && (el.textContent ?? '').startsWith('↳'))
+    expect(tag.textContent).toBe('↳ Ada')
+    expect(screen.queryByTestId('chat-pane-fork-parent')).toBeNull()
+  })
+})
+
+it('opens a split pane fork parent through the grid open path', async () => {
+  localStorage.removeItem('mc-split-layouts')
+  const onCollapse = vi.fn()
+  const { store } = renderPane({}, onCollapse)
+  act(() => {
+    store.dispatch(sseSlots([
+      { key: SLOT, title: TITLE, messages: 0, running: false, forked_from: 'dashboard:parent' },
+      { key: 'parent', title: 'Parent notes', messages: 2, running: false },
+    ]))
+  })
+  const tag = await screen.findByText('↳ Parent notes')
+  fireEvent.click(tag)
+  expect(onCollapse).toHaveBeenCalledWith('parent', undefined, undefined, true)
 })

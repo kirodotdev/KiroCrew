@@ -10,10 +10,13 @@ import pytest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.messaging import TurnDriver
+from kiro_crew.messaging.approval import INPUT_HIDDEN
+from kiro_crew.teams.approvals import TeamsApprovalDecider
 from kiro_crew.teams.client import TeamsSendError
 from kiro_crew.teams.commands import HELP_TEXT, parse_command
 from kiro_crew.teams.renderer import TeamsRenderer, _strip_options
 from kiro_crew.teams.transport import TEAMS_CAPABILITIES
+from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 
 
 class _FakeClient:
@@ -142,7 +145,7 @@ class TestRenderer:
             ]
         )
         await TurnDriver(provider, _renderer(client), approval_mode="auto").run("hi")
-        assert client.sent == ["✅ Context compacted."]
+        assert client.sent == ["Context compacted."]
         assert "OBJECTIVE" not in "".join(client.sent)
         assert "user guidance" not in "".join(client.sent)
 
@@ -169,6 +172,68 @@ class TestRenderer:
         await r.on_text_chunk("partial")
         await r.close()
         assert client.sent == ["partial"]
+
+
+class TestApprovalCardArguments:
+    """The approval card shows the request's own arguments, as the tool gets them.
+
+    In a monospace ``TextRun``, which renders no markdown, between the purpose and
+    the auto-approve note. An input that cannot be shown exactly becomes the
+    notice, and a request with no input gets the card it always had.
+    """
+
+    @staticmethod
+    async def _body(tool_input: str) -> list[dict]:
+        client = _FakeClient()
+        decider = TeamsApprovalDecider(session_key="teams:s1")
+        r = TeamsRenderer(
+            client,
+            "conv-1",
+            "https://smba.trafficmanager.net/",
+            TEAMS_CAPABILITIES,
+            decider=decider,
+        )
+        try:
+            await r.on_prompt_choice(
+                [{"label": "yes"}],
+                "rq",
+                tool_title="email_send",
+                tool_purpose="Send the report",
+                tool_input=tool_input,
+            )
+        finally:
+            decider.discard_reservations()
+        (card,) = client.cards
+        return card["content"]["body"]
+
+    @pytest.mark.asyncio
+    async def test_the_arguments_are_shown_as_written(self) -> None:
+        args = '{"to": "ops@example.com",\n  "body": "**see**  [a](https://x.example/a)"}'
+        body = await self._body(args)
+        assert [b.get("text") for b in body][:2] == ["Run `email_send`?", "Send the report"]
+        assert body[2] == {
+            "type": "RichTextBlock",
+            "inlines": [{"type": "TextRun", "text": args, "fontType": "Monospace"}],
+        }
+        assert body[3]["text"].startswith("Auto-approve:")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "args",
+        ["rm \u202e-rf x", f"echo {SAMPLE_SLACK_BOT_TOKEN[:4]}**{SAMPLE_SLACK_BOT_TOKEN[4:]}**"],
+        ids=["bidi-override", "split-token"],
+    )
+    async def test_an_input_that_cannot_be_shown_exactly_is_hidden(self, args: str) -> None:
+        body = await self._body(args)
+        assert body[2] == {"type": "TextBlock", "text": INPUT_HIDDEN, "wrap": True}
+        assert all(b["type"] == "TextBlock" for b in body)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("args", ["", " \n\t"])
+    async def test_no_input_leaves_the_card_unchanged(self, args: str) -> None:
+        body = await self._body(args)
+        assert [b["type"] for b in body] == ["TextBlock"] * 3
+        assert [b["text"] for b in body][:2] == ["Run `email_send`?", "Send the report"]
 
 
 class _EditingClient:
@@ -213,6 +278,73 @@ class TestProgressiveOutput:
         assert (
             client.updates[-1][1] == "the answer"
         ), "the answer must EDIT the progress bubble, not leave '🔧 …' stranded above it"
+
+    @pytest.mark.asyncio
+    async def test_a_chips_only_answer_settles_the_progress_message(self) -> None:
+        class _CardClient(_EditingClient):
+            def __init__(self) -> None:
+                super().__init__()
+                self.cards: list[dict] = []
+
+            async def send_card(self, conversation_id, card, service_url) -> str:
+                self.cards.append(card)
+                return f"card-{len(self.cards)}"
+
+        client = _CardClient()
+        r = TeamsRenderer(client, "conv-1", "https://smba.trafficmanager.net/", TEAMS_CAPABILITIES)
+        await r.on_turn_start()
+        await r.on_tool_call("t1", "fs_read")
+        await r.on_text_chunk("[OPTIONS: yes | no]")
+        await r.on_done()
+
+        assert client.sent == ["🔧 fs_read…"]
+        assert len(client.cards) == 1, "the chips still go out as their own card"
+        assert client.updates == [
+            ("mid-1", "✅ Done")
+        ], "with no text to take it over, the '🔧 …' bubble must still be settled"
+
+    @pytest.mark.asyncio
+    async def test_an_answer_after_an_approval_card_lands_below_the_card(self) -> None:
+        log: list[tuple[str, str]] = []
+
+        class _OrderedClient(_EditingClient):
+            async def send_message(self, conversation_id: str, content: str, service_url: str):
+                log.append(("post", content))
+                return await super().send_message(conversation_id, content, service_url)
+
+            async def update_message(self, conversation_id, activity_id, content, service_url):
+                log.append(("edit " + activity_id, content))
+                return await super().update_message(
+                    conversation_id, activity_id, content, service_url
+                )
+
+            async def send_card(self, conversation_id, card, service_url) -> str:
+                log.append(("post", "card"))
+                return "card-1"
+
+        decider = TeamsApprovalDecider(session_key="teams:s1")
+        r = TeamsRenderer(
+            _OrderedClient(),
+            "conv-1",
+            "https://smba.trafficmanager.net/",
+            TEAMS_CAPABILITIES,
+            decider=decider,
+        )
+        try:
+            await r.on_turn_start()
+            await r.on_tool_call("t1", "execute_bash")
+            await r.on_prompt_choice([], "7", tool_title="execute_bash")
+            await r.on_text_chunk("Here is the result.")
+            await r.on_done()
+        finally:
+            decider.discard_reservations()
+
+        assert log == [
+            ("post", "🔧 execute_bash…"),
+            ("post", "card"),
+            ("edit mid-1", "✅ Done"),
+            ("post", "Here is the result."),
+        ], "the answer must arrive below the card, not inside the bubble above it"
 
     @pytest.mark.asyncio
     async def test_a_turn_with_no_tools_posts_exactly_one_message(self) -> None:
@@ -296,11 +428,13 @@ class TestDisplayRedaction:
         """Teams renders markup away, reassembling a key the raw scan saw as broken."""
         client = _EditingClient()
         r = TeamsRenderer(client, "conv-1", "https://smba.trafficmanager.net/", TEAMS_CAPABILITIES)
-        await r.on_text_chunk("key AKIA**IOSFODNN7EXAMPLE** here")
+        # A Slack bot token: no ``_`` in it, which the display form drops as markup.
+        secret = SAMPLE_SLACK_BOT_TOKEN
+        await r.on_text_chunk(f"key {secret[:13]}**{secret[13:]}** here")
         await r.on_done()
 
         delivered = client.sent[0]
-        assert "AKIAIOSFODNN7EXAMPLE" not in delivered.replace("*", "")
+        assert secret not in delivered.replace("*", "")
 
 
 class TestRedactionNotice:

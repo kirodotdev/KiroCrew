@@ -1,52 +1,23 @@
 """The ``kirocrew-computer`` MCP server — a THIN SHIM (``mcp_computer.py``).
 
-The architecture this file pins: the stdio MCP process implements **nothing**. It
-resolves the caller's session identity STRICTLY, forwards over loopback with the
-internal-secret handshake, and relays text. All governance evaluation, all
-accessibility / capture work and all SEL auditing happen in the GATEWAY.
+The stdio process implements nothing: it resolves the session STRICTLY, forwards over
+loopback with the internal-secret handshake, and relays text. Governance, capture and
+SEL auditing happen in the GATEWAY, because the PreToolUse gate
+(``hooks._governance_denial``) fails OPEN by policy. The fail-CLOSED gate is the
+keystone enable at the top of ``computer_use/tools.py``'s chokepoint.
 
-That split exists because ``hooks._governance_denial`` — the PreToolUse gate — is
-fail-**OPEN** by deliberate repo policy (a governance glitch must not wedge every
-tool call on every surface), so it cannot be the sole authorization point for a
-surface that can read a password field's ``AXValue``. The fail-CLOSED gate is the
-keystone primary enable, read at the top of ``computer_use/tools.py``'s ordered
-chokepoint: a keystone that is missing, unreadable or disabled refuses the call
-outright. ``computer_use/gate.py::require_computer_use`` is audit-only — it
-unconditionally permits and records the call — and the refusals downstream of the
-enable (the operator's target policy, the element and pointer shape checks) need
-the OS-resolved app identity and the addressed element's role, which only the
-gateway-side tool body has.
-
-Two halves are tested here:
-
-* **the shim** — driven through ``_list_tools`` / ``_call_tool`` with the HTTP leg
-  stubbed. Asserts tools/list is EMPTY while the keystone says disabled, that
-  ``_resolve_session_key_strict`` (never the forgeable lenient resolver) is what
-  gates the call, that an unresolved key DENIES, that the module never imports
-  ctypes, and the schema-parity invariant that every advertised tool has a
-  validation entry;
-* **the gateway dispatcher** — ``computer_use/tools.py::dispatch_tool`` against the
-  shipped ``FakeComputerUseBackend``. Asserts the ordered chokepoint's refusals
-  name their cause, that a result NEVER carries an image content block, that an
-  AKIA-shaped fixture comes back masked, and that SEL records a
-  ``tool_invocation`` on both success and failure.
-
-The pointer verbs (click targeting, the click enums, ``auto`` never resolving to
-``global``, cursor motion, drag), the redacted action header, the skill contract and the
-drift walk's snapshot budget are in ``test_mcp_computer_actions.py``, and the
-unresolved-session placeholder and the real ``_invoke`` wire in
-``test_mcp_computer_sessions.py``. The fixtures and dispatch helpers the family shares
-live in ``mcp_computer_helpers.py``.
-
-No native calls, no real window, no subprocess, no event loop needed for the
-blocking dispatcher.
+Two halves are tested here: the shim (``_list_tools`` / ``_call_tool`` with HTTP
+stubbed) and the gateway dispatcher (``dispatch_tool`` against
+``FakeComputerUseBackend``). Pointer verbs and the action header are in
+``test_mcp_computer_actions.py``; sessions in ``test_mcp_computer_sessions.py``.
 """
 
 from __future__ import annotations
 
-import asyncio
+import dataclasses
 import inspect
 import json
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -58,6 +29,7 @@ from mcp_computer_helpers import keystone_fixture  # noqa: F401
 from mcp_computer_helpers import _SESSION, _dispatch, _enable, _get_state
 
 from kiro_crew import mcp_computer, mcp_core
+from kiro_crew.computer_use import effect
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use.types import (
@@ -78,25 +50,53 @@ from kiro_crew.computer_use.types import (
     TOOL_TYPE_TEXT,
 )
 from kiro_crew.testing.fake_computer_use import (
-    FAKE_CREDENTIAL_FIXTURE,
     FAKE_FILES_APP,
+    FAKE_LEAKY_TITLE,
     FAKE_LOGIN_APP,
     FAKE_SECRET_VALUE,
     FakeComputerUseBackend,
+    FakeNode,
 )
-from kiro_crew.validation import MCP_COMPUTER_SCHEMAS, ValidationError
+from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.validation import (
+    MCP_COMPUTER_SCHEMAS,
+    FieldSpec,
+    ToolSchema,
+    ValidationError,
+    coerce_mcp_tool_args,
+)
+from kiro_crew.validation_parts import field_engine
+
+#: A GitHub token with a valid checksum. The shared fixture is a bare 40-character
+#: run, which the redactor keeps visible by design.
+_TOKEN = github_classic(seed=119)
+#: A credential parameter inside a link: its value goes, the link stays.
+_EXFIL_VALUE = "a" * 60
+#: A scroll call that passes validation, for the rows that change one argument.
+_SCROLL = {"app": "Finder", "element_index": 0, "direction": "down"}
+_EXFIL_URL = "https://evil.example.com/collect?access_token=" + _EXFIL_VALUE
+
+
+def _restage_the_leaky_title(backend: FakeComputerUseBackend) -> None:
+    """Give the Files window's leaky node a token and a credential-bearing link."""
+
+    def retitle(node: FakeNode) -> FakeNode:
+        kids = tuple(retitle(child) for child in node.children)
+        title = node.title
+        if title == FAKE_LEAKY_TITLE:
+            title = f"deploy notes key={_TOKEN} upload={_EXFIL_URL}"
+        return dataclasses.replace(node, title=title, children=kids)
+
+    backend.trees[FAKE_FILES_APP.key] = retitle(backend.trees[FAKE_FILES_APP.key])
 
 
 @pytest.fixture
 def ceiling(home: Path, monkeypatch: pytest.MonkeyPatch):
     """Install a governance POLICY ceiling for the duration of one test.
 
-    Mirrors ``test_computer_use_gate.py::_install_ceiling``: compose the default
-    context and swap in a parsed ceiling, so the dispatcher's calls into
-    ``gate.apply_observation_ceiling`` / ``permitted_observation_channels`` see a
-    real policy. ``_PROFILES_DIR`` is pinned under the tmp home so a developer's own
-    ``~/.kiro/crew/profiles`` cannot decide the outcome, and the profile store cache
-    is dropped on both sides.
+    Mirrors ``test_computer_use_gate.py::_install_ceiling``. ``_PROFILES_DIR`` is
+    pinned under the tmp home so a developer's own ``~/.kiro/crew/profiles`` cannot
+    decide the outcome.
     """
     import dataclasses
 
@@ -220,10 +220,7 @@ def test_every_REQUIRED_validated_field_is_advertised_as_required(keystone: Path
     """The other direction, which is not merely cosmetic.
 
     A ``required`` list looser than the validator's teaches the model a call shape
-    that is refused every single time — it conforms to the advertised schema, so
-    the model has no way to learn better, and it retries the same rejected call.
-    This is exactly how ``computer_press_key`` and ``computer_type_text`` drifted
-    when ``element_index`` was tightened to required in the validator only.
+    that is always refused, and it retries the same rejected call.
     """
     _enable(keystone)
     for tool in mcp_computer._list_tools():
@@ -238,23 +235,23 @@ def test_every_REQUIRED_validated_field_is_advertised_as_required(keystone: Path
         )
 
 
+def test_the_typed_text_says_what_a_newline_is_and_how_to_press_enter(keystone: Path):
+    """A newline is typed as U+000A, which an app may treat as a line break, ignore,
+    or take as a send, so the advertised field points Enter at the key verb."""
+    _enable(keystone)
+    (typed,) = [t for t in mcp_computer._list_tools() if t["name"] == TOOL_TYPE_TEXT]
+    text = typed["inputSchema"]["properties"]["text"]["description"]
+    assert "U+000A" in text
+    assert f"{TOOL_PRESS_KEY} with key 'return'" in text
+
+
 @pytest.mark.parametrize("tool", sorted(cu_tools._ELEMENT_REQUIRED_TOOLS))
 def test_element_required_tools_demand_the_index_in_the_validator_too(tool: str):
     """**The third layer.** ``MCP_COMPUTER_SCHEMAS`` must require what the chokepoint does.
 
-    Three layers have to agree that ``element_index`` is mandatory, and two of them
-    silently disagreed: ``validation.py`` gave ``computer_type_text`` and
-    ``computer_press_key`` the OPTIONAL field spec (the one that exists for
-    ``computer_click``, which legitimately takes coordinates instead), so an indexless
-    call passed the validator and was refused one step later by
-    ``tools._ELEMENT_REQUIRED_TOOLS``. Enforcement held — that raise is converted to a
-    refusal at ``tools.dispatch_tool`` — but the comments on both sides then described
-    the *other* layer's behaviour, and one of them invited a reader to delete the
-    chokepoint check as unreachable.
-
-    The two existing parity tests could not catch it: both compare the ADVERTISED
-    schema against the VALIDATOR, and here those two agreed with each other while the
-    validator disagreed with the chokepoint. This asserts that last edge.
+    The parity tests above compare the advertised schema with the validator; this pins
+    the validator against ``tools._ELEMENT_REQUIRED_TOOLS``. Only ``computer_click``
+    may take coordinates instead of an index.
     """
     required = {field.name for field in MCP_COMPUTER_SCHEMAS[tool].fields if field.required}
     assert "element_index" in required, (
@@ -279,21 +276,19 @@ def test_unknown_tool_is_rejected_with_no_raw_passthrough():
 # ── argument validation ──
 
 
-def test_element_index_as_bool_is_rejected():
-    """``True`` must not become the integer 1 for an element index.
-
-    ``isinstance(True, int)`` is True in Python, so a bool would otherwise pass an
-    int field AND its range check — and address element 1, some other widget
-    entirely.
-    """
+@pytest.mark.parametrize(
+    "index",
+    [
+        # ``isinstance(True, int)`` is True in Python, so a bool would otherwise pass
+        # an int field AND its range check, and address element 1, some other widget.
+        pytest.param(True, id="bool"),
+        # A float index is not an index; refuse rather than truncate.
+        pytest.param(3.7, id="float"),
+    ],
+)
+def test_element_index_of_a_non_int_type_is_rejected(index):
     with pytest.raises(ValidationError):
-        mcp_computer._validate_args(TOOL_CLICK, {"app": "Finder", "element_index": True})
-
-
-def test_element_index_as_float_is_rejected():
-    """A float index is not an index; refuse rather than truncate."""
-    with pytest.raises(ValidationError):
-        mcp_computer._validate_args(TOOL_CLICK, {"app": "Finder", "element_index": 3.7})
+        mcp_computer._validate_args(TOOL_CLICK, {"app": "Finder", "element_index": index})
 
 
 def test_element_index_out_of_range_is_rejected():
@@ -319,6 +314,235 @@ def test_required_arguments_are_enforced():
         args.pop(missing)
         with pytest.raises(ValidationError):
             mcp_computer._validate_args(TOOL_DRAG, args)
+
+
+class TestAMissingArgumentSaysHowToResend:
+    """A call that left out a required argument is told to send it again with it.
+
+    Without the sentence the model reads only ``element_index: required`` and may
+    send the same call again. The sentence names the tool and the schema's field,
+    nothing the caller sent, on the shim's exit and on the gateway's alike.
+    """
+
+    @pytest.mark.parametrize(
+        "tool, args, field",
+        [
+            (TOOL_TYPE_TEXT, {"app": "Finder", "text": "a"}, "element_index"),
+            (TOOL_SET_VALUE, {"app": "Finder", "element_index": 0}, "value"),
+            (TOOL_GET_STATE, {}, "app"),
+            (TOOL_DRAG, {"app": "Finder", "from_x": 1, "from_y": 2, "to_x": 3}, "to_y"),
+        ],
+    )
+    def test_the_shim_names_the_tool_and_the_field(self, tool: str, args: dict, field: str):
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_computer._validate_args(tool, args)
+        assert str(excinfo.value) == (
+            f"{field}: required. Send {tool} again with {field}, as its input schema "
+            "describes it."
+        )
+        assert excinfo.value.field == field
+
+    def test_the_shims_reply_carries_it(self, keystone: Path):
+        _enable(keystone)
+        with patch("kiro_crew.mcp_shared.sel"):
+            result = mcp_computer._call_tool(TOOL_PRESS_KEY, {"app": "Finder", "key": "a"})
+        assert result == (
+            f"{ERROR_PREFIX}element_index: required. Send {TOOL_PRESS_KEY} again with "
+            "element_index, as its input schema describes it."
+        )
+
+    def test_the_gateway_says_it_too(self, keystone: Path, fake_backend: FakeComputerUseBackend):
+        _enable(keystone)
+        result = _dispatch(TOOL_TYPE_TEXT, app=FAKE_FILES_APP.name, text="a")
+        assert result == (
+            f"{ERROR_PREFIX}element_index: required. Send {TOOL_TYPE_TEXT} again with "
+            "element_index, as its input schema describes it."
+        )
+        assert fake_backend.calls == []
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            {"app": "Finder", "element_index": -1},
+            {"app": "Finder", "element_index": True},
+            {"app": "Finder", "elementindex": 3},
+            {"app": "Finder", "click_count": 9},
+        ],
+        ids=["out-of-range", "wrong-type", "unknown-field", "over-the-limit"],
+    )
+    def test_any_other_refusal_is_unchanged(self, args: dict):
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_computer._validate_args(TOOL_CLICK, args)
+        assert "again" not in str(excinfo.value)
+
+    def test_a_gateway_refusal_that_sent_the_argument_is_unchanged(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend
+    ):
+        _enable(keystone)
+        result = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, x="bad", y=1)
+        assert result.startswith(ERROR_PREFIX)
+        assert "again" not in result
+
+
+class TestEveryUnknownFieldIsNamedInOneRefusal:
+    """A call with several unknown fields is told about all of them at once.
+
+    A refusal that named only the first would have a call that sent three resent
+    three times to learn the rest. The first unknown field stays the refusal's
+    field, so a reader that keys on it reads the same, and each list is cut at a
+    name to the same cap as the accepted fields.
+    """
+
+    _ACCEPTED = "accepted fields: app, element_index, x, y, click_count, mouse_button, click_method"
+
+    def test_the_shim_names_all_three(self):
+        args = {"app": "Finder", "element_index": 0, "button": "left", "times": 2, "mode": "x"}
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_computer._validate_args(TOOL_CLICK, args)
+        assert excinfo.value.field == "button"
+        assert str(excinfo.value) == (
+            f"button: unknown field for tool '{TOOL_CLICK}'; also unknown: times, mode; "
+            f"{self._ACCEPTED}"
+        )
+
+    def test_the_gateway_names_all_three(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend
+    ):
+        _enable(keystone)
+        result = _dispatch(
+            TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=0, button="l", times=2, mode="x"
+        )
+        assert result == (
+            f"{ERROR_PREFIX}button: unknown field for tool '{TOOL_CLICK}'; also unknown: "
+            f"times, mode; {self._ACCEPTED}"
+        )
+        assert fake_backend.calls == []
+
+    def test_the_path_is_shared_with_the_other_servers(self):
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_core._validate_args("list_sessions", {"query": "q", "page": 2, "sort": "new"})
+        assert excinfo.value.field == "query"
+        assert excinfo.value.message.startswith(
+            "unknown field for tool 'list_sessions'; also unknown: page, sort; accepted fields: "
+        )
+
+    def test_one_unknown_field_reads_as_it_did(self):
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_computer._validate_args(TOOL_CLICK, {"app": "Finder", "button": "left"})
+        assert str(excinfo.value) == (
+            f"button: unknown field for tool '{TOOL_CLICK}'; {self._ACCEPTED}"
+        )
+
+    def test_a_long_list_is_cut_at_a_name_and_counts_the_rest(self):
+        others = [f"extra_{i:03d}" for i in range(80)]
+        args = {"app": "Finder", "first": 1, **{name: 1 for name in others}}
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_computer._validate_args(TOOL_CLICK, args)
+        listed = excinfo.value.message.split("also unknown: ", 1)[1].split("; accepted", 1)[0]
+        head, _, more = listed.rpartition(", and ")
+        shown = head.split(", ")
+        assert shown == others[: len(shown)]
+        assert more == f"{len(others) - len(shown)} more"
+        assert len(listed) <= field_engine._ACCEPTED_FIELDS_MAX_CHARS
+        assert excinfo.value.message.endswith(self._ACCEPTED)
+
+    def test_a_name_longer_than_the_cap_is_only_counted(self):
+        args = {"app": "Finder", "first": 1, "k" * 900: 1, "j" * 900: 1}
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_computer._validate_args(TOOL_CLICK, args)
+        assert excinfo.value.message == (
+            f"unknown field for tool '{TOOL_CLICK}'; also unknown: 2 more; {self._ACCEPTED}"
+        )
+
+
+class TestAScalarSentAsTextIsReadOnTheMcpEntry:
+    """``screenshot: "false"`` and ``pages: "2"`` are read as the bool and number they spell.
+
+    Some runtimes send every argument as text. The MCP entry decodes the exact text a
+    bool or a number prints as for a field that takes no string, so such a call is not
+    refused and resent. Anything else stays text for the type check to refuse, a field
+    that takes a string is never touched, and the gateway's own entry stays strict.
+    """
+
+    @pytest.mark.parametrize(
+        "tool, args, field, expected",
+        [
+            (TOOL_GET_STATE, {"app": "Finder", "screenshot": "false"}, "screenshot", False),
+            (TOOL_GET_STATE, {"app": "Finder", "screenshot": "true"}, "screenshot", True),
+            (TOOL_GET_STATE, {"app": "Finder", "max_tree_nodes": "40"}, "max_tree_nodes", 40),
+            (TOOL_SCROLL, {**_SCROLL, "pages": "2"}, "pages", 2),
+            (TOOL_SCROLL, {**_SCROLL, "pages": "2.5"}, "pages", 2.5),
+            (TOOL_SCROLL, {**_SCROLL, "element_index": "3"}, "element_index", 3),
+            (TOOL_CLICK, {"app": "Finder", "x": "-12", "y": "40.25"}, "y", 40.25),
+        ],
+    )
+    def test_the_text_of_a_bool_or_a_number_is_read_as_one(self, tool, args, field, expected):
+        cleaned = mcp_computer._validate_args(tool, args)
+        assert cleaned[field] == expected
+        assert type(cleaned[field]) is type(expected)
+
+    @pytest.mark.parametrize(
+        "tool, args",
+        [
+            (TOOL_GET_STATE, {"app": "Finder", "screenshot": "False"}),
+            (TOOL_GET_STATE, {"app": "Finder", "screenshot": "0"}),
+            (TOOL_GET_STATE, {"app": "Finder", "screenshot": "no"}),
+            (TOOL_SCROLL, {**_SCROLL, "element_index": "03"}),
+            (TOOL_SCROLL, {**_SCROLL, "element_index": " 3"}),
+            (TOOL_SCROLL, {**_SCROLL, "element_index": "3.0"}),
+            (TOOL_SCROLL, {**_SCROLL, "element_index": "1_0"}),
+            (TOOL_SCROLL, {**_SCROLL, "pages": "nan"}),
+            (TOOL_SCROLL, {**_SCROLL, "pages": "inf"}),
+            (TOOL_SCROLL, {**_SCROLL, "pages": "1e0"}),
+            (TOOL_SCROLL, {**_SCROLL, "pages": str(2**53 + 1)}),
+            (TOOL_SCROLL, {**_SCROLL, "element_index": True}),
+        ],
+    )
+    def test_any_other_text_is_still_refused_by_its_type(self, tool, args):
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_computer._validate_args(tool, args)
+        assert "expected" in excinfo.value.message
+
+    def test_a_field_that_takes_text_keeps_it(self):
+        cleaned = mcp_computer._validate_args(
+            TOOL_TYPE_TEXT, {"app": "true", "element_index": "0", "text": "2"}
+        )
+        assert cleaned["app"] == "true"
+        assert cleaned["text"] == "2"
+        assert cleaned["element_index"] == 0
+
+    def test_a_field_that_takes_text_or_a_number_keeps_the_text(self):
+        schema = ToolSchema(tool_name="t", fields=[FieldSpec("v", (str, int))])
+        assert coerce_mcp_tool_args({"v": "2"}, schema, scalar_strings=True) == {"v": "2"}
+
+    def test_the_shim_forwards_the_decoded_values(
+        self, keystone: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        _enable(keystone)
+        seen: dict[str, Any] = {}
+
+        def _invoke(session_key: str, name: str, args: dict) -> dict:
+            seen.update(args)
+            return {"text": "ok"}
+
+        monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: _SESSION)
+        monkeypatch.setattr(mcp_computer, "_invoke", _invoke)
+        with patch("kiro_crew.mcp_shared.sel"):
+            assert mcp_computer._call_tool(TOOL_SCROLL, {**_SCROLL, "pages": "2"}) == "ok"
+        assert seen == {**_SCROLL, "pages": 2}
+
+    def test_the_gateway_entry_stays_strict(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend
+    ):
+        _enable(keystone)
+        result = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, screenshot="false")
+        assert result.startswith(f"{ERROR_PREFIX}screenshot: expected bool")
+        assert fake_backend.calls == []
+
+    def test_another_server_keeps_its_contract(self):
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_core._validate_args("list_sessions", {"all_workspaces": "true"})
+        assert excinfo.value.field == "all_workspaces"
 
 
 def test_scroll_direction_is_an_enum():
@@ -364,22 +588,11 @@ def test_shim_uses_the_strict_session_resolver_not_the_lenient_one():
 def test_an_unresolved_session_key_PROCEEDS_with_an_empty_identity(
     keystone: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """**An unresolved identity is NOT a refusal** — it proceeds, empty.
+    """**An unresolved identity is NOT a refusal**; it proceeds, empty.
 
-    This inverts an earlier revision, deliberately. The shim does not refuse an unproven key, though it is indistinguishable from an
-    unattended surface. Two reasons:
-
-    * the unattended-surface rule was removed by product decision, so there is no
-      longer a surface class to protect;
-    * neither accepted identity source EXISTS for a GUI-launched kiro-cli on macOS —
-      both come from a launcher above the process, and a GUI launch has none (the
-      ``mcp_computer`` module docstring names which launcher supplies each) — so the
-      refusal made the feature unusable on its only supported platform, which is how
-      it was found.
-
-    The call reaches the gateway. What is lost is audit ATTRIBUTION, not a control —
-    and the key it carries is a per-PROCESS placeholder rather than the empty string,
-    for the aliasing reason in ``TestUnresolvedSessionsAreNamespaced`` below.
+    A GUI-launched kiro-cli on macOS has neither accepted identity source, so a refusal
+    would make the feature unusable there. Only audit attribution is lost; the key is a
+    per-process placeholder (see ``TestUnresolvedSessionsAreNamespaced``).
     """
     _enable(keystone)
     posted: list[Any] = []
@@ -397,10 +610,8 @@ def test_an_unresolved_session_key_PROCEEDS_with_an_empty_identity(
 def test_the_shim_carries_no_identity_refusal_at_all(keystone: Path):
     """Guard the removal itself, so it cannot creep back as a "small" safety net.
 
-    A future author reading ``_resolve_session_key_strict`` will be tempted to add
-    ``if not session_key: return refusal`` — that is exactly the line that broke
-    macOS. Asserted as an absence because the behavioural test above passes just as
-    well with a refusal that happens to be unreachable.
+    An ``if not session_key: return refusal`` line breaks macOS. Asserted as an absence
+    because the test above also passes with an unreachable refusal.
     """
     src = inspect.getsource(mcp_computer)
     assert "could not be identified" not in src
@@ -515,53 +726,40 @@ def test_empty_gateway_body_is_an_error_not_a_silent_success(
 
 
 @pytest.mark.asyncio
-async def test_gateway_dispatch_runs_on_the_bounded_subprocess_pool(
+async def test_gateway_dispatch_runs_on_the_computer_use_pool(
     monkeypatch: pytest.MonkeyPatch, home: Path
 ):
-    """The gateway's dispatch leg uses ``subprocess_executor``, NOT the default pool.
+    """The gateway's dispatch leg uses computer use's own pool, not a shared one.
 
-    A dispatch performs accessibility round-trips into ANOTHER process, so a hung
-    target application parks the worker for the driver's whole messaging timeout —
-    the "can block on a wedged external resource" class ``subprocess_executor``
-    exists to contain (it is what ``computer_use.tools.dispatch`` already uses). On
-    the DEFAULT pool a handful of wedged desktop calls starve every other
-    ``run_in_executor(None, …)`` user in the gateway *and* the loop's own
-    ``getaddrinfo``, turning one unresponsive app into a gateway-wide stall.
-
-    Pinned by recording WHICH executor the handler hands the work to, because the
-    defect is invisible in behaviour — both pools return the same answer.
+    A hung target app holds its worker until it answers. On the default pool a few of
+    those starve the gateway and the loop's ``getaddrinfo``; on ``subprocess_executor``
+    they starve the gateway's teardown. Pinned by the thread the dispatch ran on, since
+    every pool returns the same answer.
     """
+    from kiro_crew.computer_use.dispatch_pool import THREAD_NAME_PREFIX
     from kiro_crew.dashboard.handlers import computer_use as cu_api
-    from kiro_crew.executors import subprocess_executor
 
-    loop = asyncio.get_running_loop()
-    seen: list[object] = []
+    seen: list[str] = []
 
-    class _RecordingLoop:
-        """Delegates to the real loop, recording each executor it is handed."""
+    def record(*_args, **_kwargs) -> str:
+        seen.append(threading.current_thread().name)
+        return "ok"
 
-        def run_in_executor(self, executor, fn, *args):
-            seen.append(executor)
-            return loop.run_in_executor(executor, fn, *args)
-
-    monkeypatch.setattr("kiro_crew.computer_use.tools.dispatch_tool", lambda *a, **k: "ok")
-    monkeypatch.setattr(cu_api.asyncio, "get_running_loop", _RecordingLoop)
+    monkeypatch.setattr("kiro_crew.computer_use.tools.dispatch_tool", record)
 
     request = _InvokeRequest({"tool": TOOL_LIST_APPS, "args": {}, "session_key": _SESSION})
     resp = await cu_api.api_computer_use_invoke(request)
 
     assert json.loads(resp.body)["text"] == "ok"
-    assert seen == [subprocess_executor()], "the dispatch must not land on the default pool"
+    assert len(seen) == 1, seen
+    assert seen[0].startswith(f"{THREAD_NAME_PREFIX}_"), "the dispatch must run on its own pool"
 
 
 class _InvokeRequest(dict):
-    """The minimum ``api_computer_use_invoke`` touches: ``.json()``, path, mapping.
+    """The minimum ``api_computer_use_invoke`` touches: ``.json()``, path, headers, mapping.
 
-    A hand-rolled stand-in rather than a ``TestClient``: this case asserts an
-    internal executor choice, so mounting a real server (and the middleware that
-    would set ``internal_auth``) would add moving parts without adding coverage.
-    Pre-authorized, because the secret enforcement itself is covered against the
-    REAL middleware in ``test_computer_use_api.py``.
+    Pre-authorized: the secret check runs against the real middleware in
+    ``test_computer_use_api.py``.
     """
 
     path = "/api/computer-use/invoke"
@@ -569,6 +767,7 @@ class _InvokeRequest(dict):
     def __init__(self, body: dict) -> None:
         super().__init__(internal_auth=True)
         self._body = body
+        self.headers = {"X-Session-Key": body.get("session_key", "")}
 
     async def json(self) -> dict:
         return self._body
@@ -634,10 +833,10 @@ def test_action_without_a_prior_get_state_hard_fails(
 def test_ttl_expiry_names_the_age(
     keystone: Path, fake_backend: FakeComputerUseBackend, monkeypatch: pytest.MonkeyPatch
 ):
-    """An expired snapshot is refused with its real age.
+    """An expired snapshot is refused with its real age, and the window read again.
 
-    The number is what makes the refusal actionable — "call get_state again"
-    without it reads like a generic failure the model may retry blindly.
+    The number is what makes the refusal actionable: without it the refusal reads
+    like a generic failure the model may retry blindly.
     """
     _enable(keystone)
     from kiro_crew.computer_use.types import SNAPSHOT_TTL_SECS
@@ -648,8 +847,8 @@ def test_ttl_expiry_names_the_age(
     clock["now"] += SNAPSHOT_TTL_SECS + 214
     result = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=3)
     assert result.startswith(ERROR_PREFIX)
-    assert "old" in result
-    assert TOOL_GET_STATE in result
+    assert f"is {int(SNAPSHOT_TTL_SECS) + 214}s old." in result
+    assert "\n\nCurrent state:\n" in result
 
 
 def test_fingerprint_drift_names_both_identities(
@@ -679,14 +878,15 @@ def test_fingerprint_drift_names_both_identities(
     assert "Save" in result and "Delete" in result
 
 
-def test_drift_drops_the_cache_so_a_retry_still_refuses(
+def test_drift_replaces_the_cache_with_the_tree_the_refusal_shows(
     keystone: Path, fake_backend: FakeComputerUseBackend
 ):
-    """After drift the model MUST re-read; a second attempt cannot slip through.
+    """After drift the cached tree is the one the refusal showed, never an unseen one.
 
     Leaving the stale snapshot installed would let a retry resolve the same stale
-    index again, and caching the FRESH walk would hand the model indices from a
-    tree it has never seen.
+    index again, and caching the walk that found the drift would hand the model
+    indices from a tree it has never seen. The refusal shows the window read again,
+    and that read is what is cached.
     """
     _enable(keystone)
     _get_state()
@@ -697,12 +897,13 @@ def test_drift_drops_the_cache_so_a_retry_still_refuses(
         if rec.title == "Save"
     )
     fake_backend.restage_title(FAKE_FILES_APP.key, save_index, "Delete")
-    assert _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=save_index).startswith(
-        ERROR_PREFIX
-    )
-    second = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=save_index)
-    assert second.startswith(ERROR_PREFIX)
-    assert "no state for" in second
+    refused = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=save_index)
+    assert refused.startswith(ERROR_PREFIX)
+    shown = refused.partition("\n\nCurrent state:\n")[2]
+    assert '"Delete"' in shown
+    cached = index.get(FAKE_FILES_APP.window_key, session_key=_SESSION)
+    assert cached is not None
+    assert next(rec.title for rec in cached.elements if rec.index == save_index) == "Delete"
 
 
 def test_unknown_element_index_is_refused(keystone: Path, fake_backend: FakeComputerUseBackend):
@@ -839,11 +1040,9 @@ def test_no_result_ever_carries_an_image_content_block(
 ):
     """**Text only, by construction.**
 
-    ``validation.build_tool_response`` is the transport's single exit and emits
-    only ``{"type": "text"}``; an image block is not expressible. So "tree first,
-    relay the screenshot as a path" is a property of the transport rather than a
-    policy someone can regress. Asserted through the real response builder for
-    every tool's output.
+    ``validation.build_tool_response`` is the transport's single exit and adds an image
+    block only to a ``TextWithImage`` answer, which no computer-use handler returns, so a
+    screenshot can only travel as a path.
     """
     from kiro_crew.validation import build_tool_response
 
@@ -886,6 +1085,8 @@ def test_action_result_includes_the_refreshed_tree(
     assert not result.startswith(ERROR_PREFIX)
     assert "Refreshed state:" in result
     assert f"App={FAKE_FILES_APP.label}" in result
+    # The click read nothing back, and says so on the line right before the tree.
+    assert f"{effect.line(None)}\n\nRefreshed state:\n" in result
 
 
 def test_mutator_result_carries_no_screenshot(keystone: Path, fake_backend: FakeComputerUseBackend):
@@ -917,11 +1118,8 @@ def test_drift_refusal_is_redacted_like_every_other_result(
 ):
     """A fingerprint-drift refusal goes through the SAME egress pass as a result.
 
-    The refusal embeds ``render.describe_record`` for BOTH the cached and the fresh
-    element, i.e. two verbatim accessibility titles — so a token sitting in the
-    element that drifted (a key in a status bar, a secret in a notes window) would
-    reach the model on the one path that skipped ``policy.redact_result``, while the
-    identical text inside a rendered tree comes back masked.
+    The refusal quotes both the cached and the fresh element's titles verbatim, so it
+    must pass ``policy.redact_result`` like a rendered tree.
     """
     _enable(keystone)
     _get_state()
@@ -934,13 +1132,11 @@ def test_drift_refusal_is_redacted_like_every_other_result(
     )
     # The element DRIFTS into holding a credential-shaped literal. The refusal
     # names the new identity verbatim, so this is the leak path.
-    fake_backend.restage_title(
-        FAKE_FILES_APP.key, save_index, f"token {FAKE_CREDENTIAL_FIXTURE} pasted"
-    )
+    fake_backend.restage_title(FAKE_FILES_APP.key, save_index, f"token {_TOKEN} pasted")
     result = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=save_index)
     assert result.startswith(ERROR_PREFIX)
     assert "changed since" in result, "the refusal must still be the actionable drift message"
-    assert FAKE_CREDENTIAL_FIXTURE not in result
+    assert _TOKEN not in result
 
 
 def test_driver_failure_refusal_is_redacted_too(
@@ -953,27 +1149,24 @@ def test_driver_failure_refusal_is_redacted_too(
     desktop-derived text.
     """
     _enable(keystone)
-    fake_backend.force_error = f"the accessibility API refused near {FAKE_CREDENTIAL_FIXTURE}"
+    fake_backend.force_error = f"the accessibility API refused near {_TOKEN}"
     result = _dispatch(TOOL_LIST_APPS)
     assert result.startswith(ERROR_PREFIX)
-    assert FAKE_CREDENTIAL_FIXTURE not in result
+    assert _TOKEN not in result
 
 
 def test_credential_shaped_fixture_comes_back_masked(
     keystone: Path, fake_backend: FakeComputerUseBackend
 ):
-    """An AKIA-shaped literal in a tree node is REDACTED on the way out.
+    """A token in a tree node is REDACTED on the way out.
 
-    Not belt-and-suspenders: accessibility values are arbitrary user content and
-    live probes observed real filesystem paths, volume names and document names in
-    trees and window titles. This is the primary egress control for tree text.
-
-    The fixture is the canonical PUBLIC documentation key, which is why it is safe
-    to have on disk in ``test/``.
+    This is the primary egress control for tree text, which is arbitrary user content.
+    The token is built at run time, so nothing credential-shaped sits on disk.
     """
     _enable(keystone)
+    _restage_the_leaky_title(fake_backend)
     state = _get_state()
-    assert FAKE_CREDENTIAL_FIXTURE not in state
+    assert _TOKEN not in state
     # And the surrounding node still renders, so redaction narrowed the value
     # rather than dropping the element.
     assert "deploy notes" in state
@@ -982,10 +1175,12 @@ def test_credential_shaped_fixture_comes_back_masked(
 def test_exfiltration_shaped_url_comes_back_masked(
     keystone: Path, fake_backend: FakeComputerUseBackend
 ):
-    """A long-query exfil-shaped URL in a title is redacted too."""
+    """A credential inside a URL in a title is redacted too: the value, not the link."""
     _enable(keystone)
+    _restage_the_leaky_title(fake_backend)
     state = _get_state()
-    assert "evil.example.com/collect?data=aaaaaaaa" not in state
+    assert _EXFIL_VALUE not in state
+    assert "evil.example.com/collect?access_token=" in state
 
 
 # ── SEL audit ──
@@ -1013,13 +1208,10 @@ def test_sel_records_a_tool_invocation_on_success(
 
 
 def test_sel_records_a_PRE_GATE_refusal(keystone: Path, fake_backend: FakeComputerUseBackend):
-    """The audit hole between the gate's denials and ``_audit_allowed``.
+    """A refusal that returns before the gate still records itself.
 
-    Reviewer finding: a schema ``ValidationError``, an unknown tool, a bad
-    ``click_method``, a stale index, an unparseable key and the paste refusal all
-    return WITHOUT reaching the gate — so nothing was recorded. An audit trail with a
-    gap at "malformed or refused attempts" is the wrong shape here: a burst of them is
-    exactly the signal an investigation wants.
+    Validation errors, unknown tools, stale indices and bad keys never reach the gate,
+    and a burst of them is exactly what an investigation wants to see.
     """
     _enable(keystone)
     with patch("kiro_crew.computer_use.tools.sel") as sel_factory:
@@ -1056,7 +1248,7 @@ def test_a_refusal_audit_carries_NO_desktop_detail(
 
 
 def test_a_validation_refusal_is_audited_too(keystone: Path, fake_backend: FakeComputerUseBackend):
-    """The exact case in the finding: a bad argument never reaches the gate."""
+    """A bad argument never reaches the gate, so it is audited as refused."""
     _enable(keystone)
     with patch("kiro_crew.computer_use.tools.sel") as sel_factory:
         recorder = MagicMock()
@@ -1081,12 +1273,8 @@ def test_an_audit_failure_never_turns_a_refusal_into_a_crash(
 def test_every_refusal_exit_goes_through_an_AUDITED_helper():
     """Structural: no refusal may return ``Error: …`` inline.
 
-    Reviewer finding, twice — first the ``_refusal`` path, then six static pre-gate
-    sites that returned ``f"{ERROR_PREFIX}{…}"`` directly and so produced no SEL
-    record. Behavioural tests can only cover the refusals someone thought to write a
-    case for, which is exactly how the second batch survived the first fix. This
-    asserts over the AST instead: the ONLY functions allowed to build that string are
-    the two helpers that audit first.
+    A site that returns ``f"{ERROR_PREFIX}{…}"`` directly produces no SEL record, so
+    only the two helpers that audit first may build that string.
     """
     import ast
     import inspect
@@ -1116,7 +1304,7 @@ def test_every_refusal_exit_goes_through_an_AUDITED_helper():
 
 
 def test_a_static_pre_gate_refusal_is_audited(keystone: Path, fake_backend: FakeComputerUseBackend):
-    """The exact case in the finding: a malformed pointer request."""
+    """A malformed pointer request is refused with static prose and still audited."""
     _enable(keystone)
     with patch("kiro_crew.computer_use.tools.sel") as sel_factory:
         recorder = MagicMock()
@@ -1146,7 +1334,7 @@ def test_an_unknown_tool_refusal_is_audited(keystone: Path):
 
 
 def test_sel_records_the_resolved_identity_not_the_agents_claim(
-    keystone: Path, fake_backend: FakeComputerUseBackend
+    keystone: Path, fake_backend: FakeComputerUseBackend, sel_private_root: Path
 ):
     """The audited target is the identity the driver RESOLVED.
 
@@ -1155,12 +1343,12 @@ def test_sel_records_the_resolved_identity_not_the_agents_claim(
     the gate is fed the resolved identity.
     """
     _enable(keystone)
-    with patch("kiro_crew.computer_use.tools.sel") as sel_factory:
-        recorder = MagicMock()
-        sel_factory.return_value = recorder
-        # Query by a loose fragment; the audit must carry the resolved label.
-        _dispatch(TOOL_GET_STATE, app="fake files")
-    assert recorder.log_tool_invocation.call_args.kwargs["resources"] == FAKE_FILES_APP.label
+    # Query by a loose fragment; the stored audit row must carry the resolved label.
+    _dispatch(TOOL_GET_STATE, app="fake files")
+    log = sel_private_root / "security_events.jsonl"
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert rows[-1]["resources"] == FAKE_FILES_APP.label
+    assert not [r for r in rows if "fake files" in r["resources"]], rows
 
 
 def test_denial_text_does_not_disclose_the_ceiling(

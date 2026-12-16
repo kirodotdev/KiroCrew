@@ -1,0 +1,2 @@
++15
+The user's ~/.kiro/hooks directory on the file-tool write tier (paths_lists) and in the KIRO_HOME-anchored kiro-cli leaves, plus its name in paths' type-checking import list, so an agent's file tools cannot delete or edit a hook registration that gates it.

@@ -44,24 +44,35 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Literal, NamedTuple
+from urllib.parse import urlsplit
 
 from aiohttp import web
 
 from kiro_crew.config import KiroCrewConfig
-from kiro_crew.config.loader import ConfigReadError, config_path, update_config_locked
+from kiro_crew.config.loader import (
+    ConfigReadError,
+    PendingEditBlocksSave,
+    config_local_path,
+    config_path,
+    read_merged_config_files,
+    update_config_locked,
+)
 from kiro_crew.dashboard import tailnet, tailnet_serve
 from kiro_crew.dashboard.boot_id import current_boot_id
 from kiro_crew.dashboard.handlers._shared import _caller_bounds, _is_restricted_session
 from kiro_crew.dashboard.handlers.agents import _get_config_lock
 from kiro_crew.dashboard.handlers.mobile_connect import mint_denied_reason
-from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 from kiro_crew.dashboard.token_auth import (
     LINK_WINDOW_SECS,
     MAX_SESSION_TTL_SECS,
     generate_token,
 )
 from kiro_crew.qr import render_qr_data_uri
+from kiro_crew.shared_crew.preview import preview_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -94,11 +105,13 @@ MAX_QR_TTL_SECS = 12 * 3600
 MOBILE_QR_BOX_SIZE = 4
 
 Step = Literal[
+    "policy_off",
     "pinned",
     "untrusted_cli",
     "install",
     "start_daemon",
     "sign_in",
+    "approve_device",
     "enable_magicdns",
     "enable_https",
     "trust_off",
@@ -111,18 +124,23 @@ Step = Literal[
 
 def _derive_step(
     *,
+    policy_off: bool = False,
     pinned: bool,
     probe: tailnet.DaemonProbe,
     trusted: bool,
     startup_host: str,
     published: bool | None,
     port_free: bool | None,
+    https_port: int = 443,
+    startup_https_port: int = 443,
 ) -> Step:
     """The one next action, derived HERE and nowhere else.
 
     Ordered by what blocks what, so the operator is never sent to a switch that
     cannot help yet. Each branch is a different remedy:
 
+    0. ``policy_off`` — an LTS build whose policy does not turn tailnet
+       access on (``tailnet.policy_off``). Dead end, ahead of every daemon step.
     1. ``pinned`` — an administrator's ceiling forbids tailnet access. Dead end;
        nothing below is actionable, and offering a toggle would be a lie.
     2. ``install`` / ``start_daemon`` / ``sign_in`` / ``enable_magicdns`` — the
@@ -134,7 +152,9 @@ def _derive_step(
        ``untrusted_cli`` is the one of these where Tailscale IS installed, at a
        path the planted-binary check refuses (a user-owned Homebrew prefix):
        downloading it again changes nothing, and ``dashboard.url`` is the
-       remedy that works.
+       remedy that works. ``approve_device`` is signed in but waiting for an
+       admin to approve this device (``BackendState "NeedsMachineAuth"``), so
+       it comes before ``sign_in``: another sign-in cannot help.
     3. ``enable_https`` — the name exists but the tailnet has not granted
        certificate provisioning for it. This is a tailnet-wide administrator
        consent and cannot safely be performed by a gateway process.
@@ -143,12 +163,13 @@ def _derive_step(
        answers 403. Config first.
     5. ``restart_gateway`` — configured and resolvable NOW, but the running
        server does not trust this exact name (it may have booted before tailscaled
-       or the node name may have changed). The fixed request boundary is rebuilt
+       or the node name may have changed), or its origin carries a different
+       ``https_port`` than the one configured now. The fixed request boundary is rebuilt
        only by the formal gateway restart path.
     6. ``occupied`` — serve holds this port/mount for something that is not this
        dashboard, or its state could not be determined. Publishing would REPLACE
-       it, so this refuses and the card renders the manual command
-       (``kirocrew tailnet up``) for the operator to run deliberately. Decided
+       it, so this refuses and the card renders the manual ``tailscale serve``
+       publish (``serve_command``) for the operator to run deliberately. Decided
        on ``port_free``, not on ``published`` alone: a stranger's handler at the
        mount reads ``published=False`` exactly as a free port does, and offering
        the publish button for it walked the operator into ``publish()``'s own
@@ -157,6 +178,8 @@ def _derive_step(
     7. ``publish`` — everything is in place; one action left.
     8. ``ready`` — published and trusted.
     """
+    if policy_off:
+        return "policy_off"
     if pinned:
         return "pinned"
     if not probe.installed:
@@ -172,6 +195,8 @@ def _derive_step(
     # always returns ``name=""`` for the Stopped state.
     if probe.stopped:
         return "start_daemon"
+    if probe.needs_approval:
+        return "approve_device"
     if not probe.logged_in:
         return "sign_in"
     if not probe.name:
@@ -185,7 +210,7 @@ def _derive_step(
         return "enable_https"
     if not trusted:
         return "trust_off"
-    if startup_host != probe.name:
+    if startup_host != probe.name or startup_https_port != https_port:
         return "restart_gateway"
     if published is True:
         return "ready"
@@ -206,7 +231,8 @@ def _dashboard_port(request: web.Request) -> int:
     ``tailscale serve`` whatever else holds it — the hazard ``kirocrew tailnet
     up`` refuses over, and the reason it prefers evidence to configuration.
     """
-    port = request.app.get("port")
+    # served_port is the bound port; port is the requested one, 0 under --port auto.
+    port = request.app.get("served_port") or request.app.get("port")
     try:
         return int(port or 0)
     except (TypeError, ValueError):
@@ -260,10 +286,10 @@ async def api_tailnet_mobile_status(request: web.Request) -> web.Response:
     # whether the dashboard is currently published, and how many devices share
     # the tailnet — network facts about the operator's machine. Nothing consumes
     # it but the owner's own card, so refusing a non-owner costs nothing and
-    # closes the disclosure that survived making the FRONTEND owner-only. The
-    # renderer no longer needs an `is_owner` field: a refused read yields no
-    # data, and the card already renders nothing without data.
-    if request.get("app") != "" or not is_owner_dashboard_request(request):
+    # closes the disclosure an owner-only FRONTEND alone leaves open. The
+    # renderer needs no `is_owner` field: a refused read yields no data, and
+    # the card already renders nothing without data.
+    if request.get("app") != "" or not is_host_owner_dashboard_request(request):
         # A DENIED read is audited even though a successful one is not. The
         # docstring for `_audit` says reads are skipped because a polled question
         # would bury the decisions in noise — and that still holds for the 200
@@ -295,7 +321,9 @@ async def api_tailnet_mobile_status(request: web.Request) -> web.Response:
             # mint one last boot-bound QR before exiting.
             "boot_id": current_boot_id(),
             "step": live.step,
-            "origin": f"https://{probe.name}" if probe.name else "",
+            "origin": (
+                tailnet.tailnet_https_origin(probe.name, live.https_port) if probe.name else ""
+            ),
             # The OTHER devices on this tailnet. Carried because publishing and
             # the QR both succeed on a tailnet of one, and the scan then fails in
             # the phone's browser with nothing on this machine to blame.
@@ -310,11 +338,20 @@ async def api_tailnet_mobile_status(request: web.Request) -> web.Response:
             # line; ``detail`` already says why in a sentence the card's body
             # copy repeats, so the card renders only the path.
             "refused_cli": probe.refused_cli,
-            # The publish the gateway cannot run for a refused binary, spelled
-            # for the operator to run by hand. Built here because only the
-            # server knows the port it actually listens on.
+            # The publish the gateway cannot or will not run here, spelled for
+            # the operator to run by hand. Built server-side because only this
+            # process knows the port it actually listens on. Two steps need it:
+            # ``untrusted_cli`` (the gateway refuses the planted binary) and
+            # ``occupied`` (serve already holds this mount for something else, so
+            # publishing would REPLACE it — the gateway refuses to, and the
+            # operator runs the publish deliberately if the existing mapping is
+            # safe to overwrite). ``kirocrew tailnet up`` was shown on
+            # ``occupied`` before and could not resolve it: it runs the very
+            # publish path that just refused.
             "serve_command": (
-                tailnet_serve.manual_publish_command(port) if probe.refused_cli and port else ""
+                tailnet_serve.manual_publish_command(port, https_port=live.https_port)
+                if port and (probe.refused_cli or live.step == "occupied")
+                else ""
             ),
             "download_url": TAILSCALE_DOWNLOAD_URL,
         }
@@ -334,6 +371,8 @@ class _LiveState(NamedTuple):
     #: The name the RUNNING server resolved at startup. Empty means the origin is
     #: not trusted by this process yet, however resolvable the name is right now.
     startup_host: str
+    #: The configured ``dashboard.tailscale.https_port``, which every serve read uses.
+    https_port: int
 
 
 async def _live_state(request: web.Request, port: int) -> _LiveState:
@@ -360,11 +399,19 @@ async def _live_state(request: web.Request, port: int) -> _LiveState:
         logger.debug("tailnet mobile: config unreadable", exc_info=True)
         trusted = False
         keep_awake = True
+    https_port = await asyncio.to_thread(tailnet_serve.configured_https_port)
 
     try:
+        # A pure read, like the pin probe below (no SEL row per refresh).
+        policy_off = await asyncio.to_thread(tailnet.policy_off)
+    except Exception:
+        logger.debug("tailnet mobile: policy probe unavailable", exc_info=True)
+        policy_off = True
+    try:
         # No audit_tool: a polled read must not append an HMAC-chained SEL row
-        # per refresh (see tailnet.is_governance_pinned_off).
-        pinned = await asyncio.to_thread(tailnet.is_governance_pinned_off)
+        # per refresh (see tailnet.is_governance_pinned_off). Not asked when the
+        # enterprise policy already leaves tailnet off.
+        pinned = policy_off or await asyncio.to_thread(tailnet.is_governance_pinned_off)
     except Exception:
         # Fail CLOSED, matching the callee's own contract: an unknown ceiling is
         # treated as pinned, so the QR mint refuses rather than issuing an owner
@@ -382,13 +429,16 @@ async def _live_state(request: web.Request, port: int) -> _LiveState:
         # Both are subprocess round trips; neither may run on the event loop.
         probe = await asyncio.to_thread(tailnet.probe_daemon)
         if probe.name and port:
-            state = await asyncio.to_thread(tailnet_serve.serve_state, port)
+            state = await asyncio.to_thread(tailnet_serve.serve_state, port, https_port=https_port)
             published = state.published
             port_free = state.port_free
             serve_detail = state.detail
 
     startup_host = tailnet.running_tailnet_origin(request.app)[0]
     step = _derive_step(
+        https_port=https_port,
+        startup_https_port=tailnet.running_tailnet_https_port(request.app),
+        policy_off=policy_off,
         pinned=pinned,
         probe=probe,
         trusted=trusted,
@@ -405,6 +455,7 @@ async def _live_state(request: web.Request, port: int) -> _LiveState:
         keep_awake=keep_awake,
         pinned=pinned,
         startup_host=startup_host,
+        https_port=https_port,
     )
 
 
@@ -421,6 +472,10 @@ async def _live_state(request: web.Request, port: int) -> _LiveState:
 #: differ in which errand fixes them, which is the CARD's business, and the API
 #: contract only needs to say why no code was made.
 _QR_REFUSALS: dict[Step, tuple[str, str]] = {
+    "policy_off": (
+        "policy_off",
+        "Tailnet is off by policy, so no sign-in link can be issued for this machine.",
+    ),
     "pinned": (
         "governance_pinned",
         "An administrator's security policy pins tailnet access off, so no "
@@ -454,6 +509,7 @@ _QR_REFUSALS.update(
         "untrusted_cli": _QR_REFUSALS["install"],
         "start_daemon": _QR_REFUSALS["install"],
         "sign_in": _QR_REFUSALS["install"],
+        "approve_device": _QR_REFUSALS["install"],
         "enable_magicdns": _QR_REFUSALS["install"],
         "enable_https": (
             "https_not_enabled",
@@ -487,12 +543,14 @@ def _guard(request: web.Request) -> web.Response | None:
     "local-app")``, i.e. an OWNER-subject credential, and ``local-app`` is itself
     in ``_LOCAL_DASHBOARD_OWNER_SUBJECTS``. Without this gate any allowed
     messaging user could trade their own scoped session for an owner one — a
-    privilege escalation, not merely an over-broad surface. ``core.py``'s
+    privilege escalation, not merely an over-broad surface. ``core_local_token.py``'s
     identical mint is gated by loopback + a local-secret HMAC; this endpoint is
     reachable over the tailnet, so it needs the owner claim instead.
-    ``is_owner_dashboard_request`` is reused rather than re-derived: a second copy
-    of an authorization predicate is how one path comes to be guarded and its
-    sibling not.
+    ``is_host_owner_dashboard_request`` is reused rather than re-derived: a second
+    copy of an authorization predicate is how one path comes to be guarded and its
+    sibling not. It is the machine owner alone, not the owner gate a Shared Crew
+    teammate passes: publishing the Crew to a phone is managing who may reach it,
+    and the QR hands back a credential in the owner's own name.
 
     **Not a restricted session.** An incognito/temporary slot must not publish or
     mint either.
@@ -516,7 +574,7 @@ def _guard(request: web.Request) -> web.Response | None:
             },
             status=403,
         )
-    if not is_owner_dashboard_request(request):
+    if not is_host_owner_dashboard_request(request):
         return web.json_response(
             {"error": "tailnet mobile access is owner-only", "code": "owner_only"},
             status=403,
@@ -619,6 +677,81 @@ def _effective_mobile_setup(cfg: KiroCrewConfig, login: str) -> tuple[bool, list
     return persistent, conflicts
 
 
+#: Every field :func:`_effective_mobile_setup` can name: the only keys the clear
+#: route removes, so no request reaches any other ``config.local.json`` key.
+_OVERLAY_SETUP_FIELDS = frozenset(
+    {
+        "dashboard.tailscale.enabled",
+        "dashboard.tailscale.trust_identity",
+        "dashboard.tailscale.allowed_logins",
+        "dashboard.qr_session_persist_across_restart",
+    }
+)
+
+
+def _holder(doc: object, field: str) -> dict | None:
+    """The object in *doc* that sets the dotted *field*'s last key, or ``None``."""
+    *parents, leaf = field.split(".")
+    node = doc
+    for part in parents:
+        node = node.get(part) if isinstance(node, dict) else None
+    return node if isinstance(node, dict) and leaf in node else None
+
+
+def _overlay_overrides(conflicts: list[str]) -> list[dict[str, object]]:
+    """The *conflicts* ``config.local.json`` itself sets (blocking I/O).
+
+    Each row carries the overlay's value and the ``config.json`` value that
+    applies once the overlay entry is gone, so the owner sees both before
+    confirming the removal. A conflict the overlay does not set, or that
+    ``config.json`` does not set either, is left out: removing the overlay key
+    cannot fix it.
+    """
+    local = read_merged_config_files(config_local_path())
+    base = read_merged_config_files(config_path())
+    rows: list[dict[str, object]] = []
+    for field in conflicts:
+        leaf = field.rsplit(".", 1)[-1]
+        holder, applies = _holder(local, field), _holder(base, field)
+        if holder is not None and applies is not None:
+            rows.append({"field": field, "local": holder[leaf], "applies": applies[leaf]})
+    return rows
+
+
+async def _write_locked(
+    request: web.Request,
+    operation: str,
+    path: Path,
+    mutate: Callable[[dict], dict | None],
+    *,
+    stamp_meta: bool = True,
+) -> web.Response | None:
+    """One locked read-modify-write of *path*: the error response, or ``None``."""
+    try:
+        async with _get_config_lock():
+            await asyncio.to_thread(
+                update_config_locked, path, mutate=mutate, stamp_meta=stamp_meta
+            )
+    except ConfigReadError:
+        await _audit_async(request, operation, "error", "config-read-failed")
+        return web.json_response(
+            {"error": "failed to read config file", "code": "config_read_failed"}, status=500
+        )
+    except PendingEditBlocksSave:
+        # A ValueError, so ahead of the arm below; the dashboard chain answers it 409.
+        await _audit_async(request, operation, "error", "file-pending-review")
+        raise
+    except ValueError as exc:
+        await _audit_async(request, operation, "error", "config-invalid")
+        return web.json_response({"error": str(exc), "code": "config_invalid"}, status=500)
+    except OSError:
+        await _audit_async(request, operation, "error", "config-write-failed")
+        return web.json_response(
+            {"error": "failed to write config file", "code": "config_write_failed"}, status=500
+        )
+    return None
+
+
 def _running_tailnet_trust_ready(request: web.Request, login: str) -> bool:
     """Whether this process can enforce a persistent phone session right now.
 
@@ -648,6 +781,12 @@ async def api_tailnet_mobile_configure(request: web.Request) -> web.Response:
     if refusal is not None:
         await _audit_async(request, "tailnet.mobile.configure", "denied", "restricted-session")
         return refusal
+
+    if await asyncio.to_thread(tailnet.policy_off, audit_tool="tailnet_mobile_configure"):
+        await _audit_async(request, "tailnet.mobile.configure", "denied", "policy-off")
+        return web.json_response(
+            {"error": tailnet.POLICY_OFF_DETAIL, "code": "policy_off"}, status=403
+        )
 
     pinned = await asyncio.to_thread(
         tailnet.is_governance_pinned_off, audit_tool="tailnet_mobile_configure"
@@ -687,22 +826,9 @@ async def api_tailnet_mobile_configure(request: web.Request) -> web.Response:
         )
         return data if changed else None
 
-    try:
-        async with _get_config_lock():
-            await asyncio.to_thread(update_config_locked, config_path(), mutate=_mutate)
-    except ConfigReadError:
-        await _audit_async(request, "tailnet.mobile.configure", "error", "config-read-failed")
-        return web.json_response(
-            {"error": "failed to read config file", "code": "config_read_failed"}, status=500
-        )
-    except ValueError as exc:
-        await _audit_async(request, "tailnet.mobile.configure", "error", "config-invalid")
-        return web.json_response({"error": str(exc), "code": "config_invalid"}, status=500)
-    except OSError:
-        await _audit_async(request, "tailnet.mobile.configure", "error", "config-write-failed")
-        return web.json_response(
-            {"error": "failed to write config file", "code": "config_write_failed"}, status=500
-        )
+    refusal = await _write_locked(request, "tailnet.mobile.configure", config_path(), _mutate)
+    if refusal is not None:
+        return refusal
 
     effective = await asyncio.to_thread(KiroCrewConfig.load)
     persistent, conflicts = _effective_mobile_setup(effective, probe.login)
@@ -714,6 +840,7 @@ async def api_tailnet_mobile_configure(request: web.Request) -> web.Response:
             "denied",
             "config-local-override",
         )
+        overrides = await asyncio.to_thread(_overlay_overrides, conflicts)
         return web.json_response(
             {
                 "error": (
@@ -723,6 +850,7 @@ async def api_tailnet_mobile_configure(request: web.Request) -> web.Response:
                 ),
                 "code": "config_overlay_conflict",
                 "fields": conflicts,
+                "overrides": overrides,
             },
             status=409,
         )
@@ -745,6 +873,57 @@ async def api_tailnet_mobile_configure(request: web.Request) -> web.Response:
     # ``persistent`` remain server-side inputs to restart/audit decisions; a
     # successful 2xx response already carries the success bit.
     return web.json_response({"restart_required": bool(result.get("restart_required"))})
+
+
+async def api_tailnet_mobile_clear_overrides(request: web.Request) -> web.Response:
+    """POST /api/tailnet/mobile/clear-overrides — the card's Fix this action.
+
+    Runs after the owner confirmed the ``overrides`` a ``config_overlay_conflict``
+    answer listed. It deletes exactly the requested keys from
+    ``config.local.json`` and takes only fields in :data:`_OVERLAY_SETUP_FIELDS`,
+    so no other overlay key can change. The card retries setup next, and that
+    retry is the re-check.
+    """
+    refusal = _guard(request)
+    if refusal is not None:
+        await _audit_async(
+            request, "tailnet.mobile.clear_overrides", "denied", "restricted-session"
+        )
+        return refusal
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    fields = body.get("fields") if isinstance(body, dict) else None
+    if not (
+        isinstance(fields, list)
+        and fields
+        and all(isinstance(field, str) and field in _OVERLAY_SETUP_FIELDS for field in fields)
+    ):
+        return web.json_response(
+            {"error": "fields must name phone-access settings", "code": "invalid_fields"},
+            status=400,
+        )
+    requested: list[str] = fields
+    removed: list[str] = []
+
+    def _drop(data: dict) -> dict | None:
+        for field in requested:
+            holder = _holder(data, field)
+            if holder is not None:
+                del holder[field.rsplit(".", 1)[-1]]
+                removed.append(field)
+        return data if removed else None
+
+    refusal = await _write_locked(
+        request, "tailnet.mobile.clear_overrides", config_local_path(), _drop, stamp_meta=False
+    )
+    if refusal is not None:
+        return refusal
+    await _audit_async(
+        request, "tailnet.mobile.clear_overrides", "success", ",".join(removed) or "none"
+    )
+    return web.json_response({"removed": removed})
 
 
 async def api_tailnet_mobile_publish(request: web.Request) -> web.Response:
@@ -774,8 +953,9 @@ async def api_tailnet_mobile_publish(request: web.Request) -> web.Response:
             },
             status=409,
         )
+    https_port = await asyncio.to_thread(tailnet_serve.configured_https_port)
     result = await asyncio.to_thread(
-        tailnet_serve.publish, port, audit_tool="tailnet_mobile_publish"
+        tailnet_serve.publish, port, https_port=https_port, audit_tool="tailnet_mobile_publish"
     )
     await _audit_async(
         request,
@@ -812,7 +992,8 @@ async def api_tailnet_mobile_unpublish(request: web.Request) -> web.Response:
         await _audit_async(request, "tailnet.mobile.unpublish", "denied", "restricted-session")
         return refusal
     port = _dashboard_port(request)
-    result = await asyncio.to_thread(tailnet_serve.unpublish, port)
+    https_port = await asyncio.to_thread(tailnet_serve.configured_https_port)
+    result = await asyncio.to_thread(tailnet_serve.unpublish, port, https_port=https_port)
     await _audit_async(
         request,
         "tailnet.mobile.unpublish",
@@ -855,7 +1036,8 @@ async def api_tailnet_mobile_qr(request: web.Request) -> web.Response:
     forbids. On top of the machine state, the CALLER's own session bounds are
     enforced via ``_shared._caller_bounds`` (the same helper the mobile-link
     mint uses): the minted token never out-scopes the session authorizing it,
-    and a caller with no lifetime left to lend is refused.
+    and a caller with no lifetime left to lend is refused. So is a caller pinned
+    to one device, whose code could sign in only that device.
     """
     refusal = _guard(request)
     if refusal is not None:
@@ -875,7 +1057,7 @@ async def api_tailnet_mobile_qr(request: web.Request) -> web.Response:
         return web.json_response({"error": denied, "code": "governance_denied"}, status=403)
 
     port = _dashboard_port(request)
-    # Unconditional, unlike an earlier revision that nested this in `if port:`.
+    # Unconditional, deliberately not nested in `if port:`.
     # Both server entrypoints set ``app["port"]``, so an unresolved port is not a
     # reachable state today — but this handler's contract is that it refuses
     # unless the dashboard is actually published, and a gate that silently
@@ -917,7 +1099,8 @@ async def api_tailnet_mobile_qr(request: web.Request) -> web.Response:
             {"error": f"{sentence} {detail}".strip() if detail else sentence, "code": code},
             status=409,
         )
-    host = live.probe.name
+    # The QR URL's authority: the tailnet name, with the HTTPS port when it is not 443.
+    host = urlsplit(tailnet.tailnet_https_origin(live.probe.name, live.https_port)).netloc
 
     # The QR session lifetime is fixed at the endpoint default. A caller-supplied
     # ``ttl`` was accepted here once, but no caller ever sent one — both the card
@@ -1033,6 +1216,24 @@ async def api_tailnet_mobile_qr(request: web.Request) -> web.Response:
             "to use the persistent shape."
         )
         _persist = False
+    # The kernel proof runs only under the Shared Crew preview
+    # (``tailnet.resolve_forwarded_peer``), so only there can it strand a session.
+    if _persist and _identity_trusted and preview_enabled():
+        from kiro_crew.dashboard.tailnet_proxy_proof import proof_support
+
+        _proof_gap = await asyncio.to_thread(proof_support)
+        if _proof_gap:
+            # A ``require_peer`` session rotates only once the daemon-verified
+            # peer is proven, and this host cannot prove the proxy is
+            # ``tailscaled``. Minting one would hand out a link that can never
+            # be redeemed, so the phone gets the boot-bound shape instead.
+            logger.warning(
+                "dashboard.qr_session_persist_across_restart is on but this host "
+                "cannot prove a tailscale serve connection comes from tailscaled "
+                "(%s), so the phone session stays bound to this gateway process.",
+                _proof_gap,
+            )
+            _persist = False
     if _persist and not _identity_trusted:
         logger.warning(
             "dashboard.qr_session_persist_across_restart is on but tailnet "
@@ -1088,6 +1289,24 @@ async def api_tailnet_mobile_qr(request: web.Request) -> web.Response:
                     "link can be issued. Sign in again, then scan."
                 ),
                 "code": "caller_session_expired",
+            },
+            status=403,
+        )
+    # The child carries this pin. Only a login-scoped one can be redeemed by another
+    # device (``peer_pin_key_for_claim``), so any other pin would mint a dead code.
+    caller_pin = carried.get("peer_key", "")
+    if caller_pin and not caller_pin.startswith("ts:login:"):
+        await _audit_async(request, "tailnet.mobile.qr", "denied", "caller-device-bound")
+        return web.json_response(
+            {
+                "error": (
+                    "This session is tied to this device, so a code made here could "
+                    "only sign in this same device. To sign in another device, open "
+                    "Phone access on the computer the dashboard runs on, through its "
+                    "local address rather than its tailnet name, and scan the code "
+                    "it shows there."
+                ),
+                "code": "caller_device_bound",
             },
             status=403,
         )

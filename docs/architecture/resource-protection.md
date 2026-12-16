@@ -17,7 +17,7 @@ anything that survived a gateway crash. No single mechanism is a single point of
 | Reset timeout in `_run` finally | `subagent_parts/run_surface.py` | Subagent cleanup | 30s (`_RESET_TIMEOUT`) | No | SIGKILL fallback plus SEL audit if `reset()` hangs |
 | Turn limit | `subagent_parts/run_limits.py` | Subagent tool calls | 1000 turns (`_TURN_LIMIT`, configurable) | No | Stops execution, returns partial output |
 | Stall surfacing | `subagent_parts/run_limits.py` | Running subagents | 120s with no stream activity by default (`_STALL_IDLE_SECS`), tunable via `agent.subagent_stall_idle_secs` (`0` keeps the default) | Yes | Surfaces the subagent as "stalled" in the UI, and stops it holding the parent's queued user messages (`chat_turn.queue_drain.subagents_hold_user_messages`); never terminates it |
-| `asyncio.wait_for` on `_execute` | `cron_service/service/run_execution.py` (`_execute_with_timeout`) | Cron jobs | Per-job `timeout_secs` (default 30 min from `_JOB_TIMEOUT_SECS`, valid range 1..86400s) | No | Raises `TimeoutError`, logs error, marks job failed |
+| `_wait_awake` on `_execute` | `cron_service/service/run_execution.py` (`_execute_with_timeout`) | Cron jobs | Per-job `timeout_secs` (default 30 min from `_JOB_TIMEOUT_SECS`, valid range 1..86400s), counted in awake time (`platform_compat.awake_now()`), so a host sleep does not use it up | No | Raises `TimeoutError`, logs error, marks job failed |
 | Periodic reaper loop | `cron_service/service/run_teardown.py` (the constants in `cron.py`) | Cron jobs | 60s sweep (`_REAPER_INTERVAL`), kills at the same per-job deadline; reset bounded by `_REAPER_RESET_TIMEOUT` (30s) | Yes, runs independently of job execution | `_force_reap`: reset, SIGKILL fallback, mark failed, SEL audit |
 | Task runner watchdog | `taskrunner_parts/run_steps.py` | Task runner steps | 60 min warn / 2 hr kill (`STALL_TIMEOUT` / `STALL_CANCEL_TIMEOUT` in `task_models.py`) | Yes, 30s heartbeat loop (`_HEARTBEAT_INTERVAL`) | Notifies on stall, resets the stuck session after 2 hr |
 | Global task timeout | `taskrunner_parts/run_steps.py` | Entire task run | User-configurable (`--timeout`) | Checked in the watchdog loop | Stops the task run, marks failed |
@@ -28,16 +28,17 @@ anything that survived a gateway crash. No single mechanism is a single point of
 | Cooperative-cancel grace | `acp/client_turn_control.py`, `acp/client_lifecycle.py`, `acp/client_timeouts.py` | Per cancel | `max(_CANCEL_GRACE_SECS, caller budget)`, floor 10s | No | Read loop abandons the turn as unresponsive once the grace elapses |
 | Process group kill | `acp/client_lifecycle.py` | Process cleanup | Immediate | No | `killpg(SIGTERM)`, `killpg(SIGKILL)`, then `_kill_escaped_children` for descendants that changed PGID |
 | Per-process resource limits | `security/helpers.py` (`apply_resource_limits`, re-exported by the `security` package), delivered **after `exec`** by `_spawn_exec_shim.py` via `sandbox_rlimit.py` (`create_subprocess_limited` / `spawn_shim_argv`) | Every agent-influenced spawn (see the profile list below) | Kernel-enforced `RLIMIT_NOFILE=1024` default-on; `RLIMIT_NPROC` / `RLIMIT_CPU` / `RLIMIT_AS` opt-in (default off) | Yes, the kernel enforces at fork/alloc/open time, no sweep needed | Kernel refuses `open()` past the FD cap (EMFILE); on opt-in NPROC/CPU/AS: EAGAIN, SIGXCPU, ENOMEM |
-| Windows Job object (fork bomb + memory) | `platform_compat_winproc.py` (`apply_job_limits`) via `sandbox_slice.py` (`apply_windows_resource_ceiling`) | The ACP agent spawn tree on Windows (`AcpClient._spawn` and `AcpRuntime._spawn`), where `cgroup_scope_argv` is a no-op | `ActiveProcessLimit` plus `JobMemoryLimit`, read from the SAME `resource_limits` config as the cgroup path, so the per-spawn `max_processes` and `max_memory_mb` keys govern both platforms. The aggregate slice, CPU and rlimit keys (`cpu_weight`, `max_cpu_percent`, `max_cpu_seconds`, `max_open_files`, `max_total_memory_mb`, `max_total_processes`) are not enforced on Windows; a value set for any of them logs one warning naming it. The memory limit is the true `MemoryMax` equivalent, and its default is derived from `GlobalMemoryStatusEx` because the POSIX `os.sysconf` probe does not exist on Windows and the flat fallback it fell back to could equal or exceed physical RAM on a small host, leaving the ceiling unable to engage. The process limit is NOT a one-for-one `TasksMax` mapping: `TasksMax` counts tasks (threads) while `ActiveProcessLimit` counts processes, so the same budget binds more loosely here, though it still bounds a fork bomb | Yes, the kernel refuses the spawn or allocation | Fork bomb bounded: past the process limit the member's `CreateProcess` fails with `ERROR_NOT_ENOUGH_QUOTA` (1816); past the memory limit allocations fail. `KILL_ON_JOB_CLOSE` is deliberately NOT set (it would make a gateway exit kill running agents, a lifecycle change rather than a ceiling); omitting it also means the handle need not be held, since a job stays alive while processes are assigned, so limits persist after `CloseHandle` with no handle registry. Applied while the child is still suspended (`CREATE_SUSPENDED`), then resumed via `resume_process_main_thread`, because job membership covers a member's FUTURE descendants only. Fails soft: any Win32 error logs a SECURITY warning and returns `False`, never failing the spawn |
-| cgroup v2 scope (fork bomb + memory) | `sandbox_slice.py` (`cgroup_scope_argv`) | Every agent-influenced spawn tree (each ACP harness process tree gets a scope; subagent sessions sharing that runtime stay in its tree, while a dedicated subagent process gets its own; each cron, app-backend, hook, git or tool spawn also gets its own) | `pids.max=8192` (`TasksMax`) plus `memory.max=65% of host RAM` (`MemoryMax`, `MemorySwapMax=0`) per transient `systemd-run --user --scope` under `kirocrew-agents.slice`, default-on where cgroup v2 delegation exists | Yes, the kernel enforces at `fork()`/alloc time; OOM-kills the scope on a memory breach, `fork()` fails EAGAIN past `pids.max` — **per scope**: the aggregate across concurrent scopes is bounded by the slice row below | Fork bomb bounded to `pids.max`; memory balloon OOM-killed at `memory.max`. Unavailable (no delegation, macOS): no-op plus one loud SECURITY warning, `RLIMIT_NOFILE` still applies |
-| cgroup v2 slice (aggregate across concurrent spawns) | `sandbox_slice.py` (`ensure_agents_slice_limits`), applied at gateway startup | ALL concurrent agent scopes together (they are siblings under `kirocrew-agents.slice`) | `memory.max=80% of host RAM` (`MemoryMax`, `MemorySwapMax=0`) plus `pids.max=32768` (`TasksMax`) on the slice, via `systemctl --user set-property --runtime`; overridable via `resource_limits.max_total_memory_mb` / `max_total_processes` | Yes — cgroup v2 bounds a descendant by the **minimum** effective limit of itself and all ancestors, so N scopes at 65% each can no longer jointly exceed the slice ceiling | Kernel OOM-kills some scope inside the slice on an aggregate breach; the resource-pressure sampler logs new kills with victim scopes, slice `memory.current`, and whether the slice ceiling (vs a scope's own) engaged. Same availability gate and single SECURITY warning as the scope row |
-| macOS memory (none) | None: `sandbox_slice.py` (`cgroup_scope_argv`) is a no-op off Linux, and the `session_host` rlimit profile sets only `RLIMIT_NOFILE` | The ACP agent spawn tree on macOS | **No ceiling.** `resource_limits.max_memory_mb` set or unset, nothing bounds the agent tree's resident memory: macOS has no cgroup or Job-object equivalent, `RLIMIT_AS` is never applied to the session host, and macOS accepts `RLIMIT_AS` without enforcing it anyway. The orphan MCP reaper below bounds leaked processes, not memory. Recorded in [`docs/decisions/2026-10-09-macos-has-no-agent-tree-memory-ceiling.md`](../decisions/2026-10-09-macos-has-no-agent-tree-memory-ceiling.md) | No | A runaway tree grows until the macOS kernel (jetsam) kills processes or the host stalls. What stands in front of that: the xdist `-n auto` cap (`resource_limits.xdist_auto_cap`) and the extractor's own RSS watchdog, each for its own child only. `session.watchdog_rss_max_mb` recycles an IDLE session over its limit and never a session mid-turn, so it is not a ceiling. Operators who need one run the gateway in a Linux VM or container, where the cgroup rows apply |
-| Aggregate agent-slice soft ceiling (throttle) | `sandbox_slice.py` (`_ensure_agent_slice_memory_high`) | The SUM of all concurrent agent scopes (`kirocrew-agents.slice` as one subtree); never the gateway, which runs outside the slice | `memory.high=75% of host RAM` on the slice (`systemctl --user set-property --runtime`); deliberately NOT config-driven — the slice is UID-global and shared by every gateway instance (live, dev, pods), so no single instance may lift the others' ceiling; default-on where cgroup v2 delegation exists | Yes, the kernel throttles-and-reclaims the whole subtree past `memory.high` | Concurrent agent trees that together cross 75% get throttled BEFORE the slice's hard 80% `MemoryMax` (row above) OOM-kills a scope; the reconcile worker also watches the slice's `memory.events` `high` counter and logs once per climbing episode so "agents mysteriously slow" is diagnosable as ceiling throttling. Two consumers read the slice as well: the cgroup-clamped memory probe behind `resource_status` / `admission_check` / `compute_max_subagents` takes the slice's headroom (`min(memory.high, memory.max)` minus the working set, which is `memory.current` less inactive page cache) as one of its ceilings, so posture reaches `critical` once agent memory the kernel cannot drop fills the ceiling, even though host `MemAvailable` is still large, and a critical posture still defers cron's `every`/`at` firings (a cron-expression job is never deferred) and the TaskRunner and workflow rows, which read `admission_check` (the rows through `cached_admission_check`) -- spawns do not read posture at all: only the per-spawn `agent.spawn_min_memory_gb` floor holds one, it reads the same clamped figure and must remain AFTER a start's price, and a start that does not fit waits in the queue (in memory when it has no durable row) instead of being refused on capacity -- the one refusal is a durable start whose wait the task store cannot record, which answers the store's error (`task_store_unavailable`); a slice held at `memory.high` only by cold file cache is not refused, because reclaiming that cache is cheap; and `AcpRuntime` reads `sandbox.agents_slice_throttling()` (`memory.current >= memory.high`, or the `high` counter climbing between probes) when its `initialize` handshake (cold-start budget `_INITIALIZE_TIMEOUT`, throttled or not) runs out — a deadline that lands with the process still alive under throttle raises `AcpRuntimeOverloaded` rather than reporting a killed process; that error carries `transient = False`, so the retry layers that read the verdict structurally do not respawn a fresh cold start into the same throttle, and the message names the remedy (free agent memory). Unavailable or `systemctl` fails: no-op plus one loud SECURITY warning, the slice and per-scope `MemoryMax` still apply |
+| Windows Job object (fork bomb + memory) | `platform_compat_winproc.py` (`apply_job_limits`) via `sandbox_slice.py` (`apply_windows_resource_ceiling`) | The ACP agent spawn tree on Windows (`AcpClient._spawn` and `AcpRuntime._spawn`), where `cgroup_scope_argv` is a no-op | `ActiveProcessLimit` plus `JobMemoryLimit`, read from the SAME `resource_limits` config as the cgroup path, so the per-spawn `max_processes` and `max_memory_mb` keys govern both platforms. The aggregate slice, CPU and rlimit keys (`cpu_weight`, `max_address_space_mb`, `max_cpu_percent`, `max_cpu_seconds`, `max_open_files`, `max_total_memory_mb`, `max_total_processes`, `max_user_processes`, `scope_memory_high_pct`, `slice_reclaim_trigger_pct`) are not enforced on Windows; a value set for any of them logs one warning naming it. The memory limit is the true `MemoryMax` equivalent, and its default is derived from `GlobalMemoryStatusEx` because the POSIX `os.sysconf` probe does not exist on Windows and the flat fallback it fell back to could equal or exceed physical RAM on a small host, leaving the ceiling unable to engage. The process limit is NOT a one-for-one `TasksMax` mapping: `TasksMax` counts tasks (threads) while `ActiveProcessLimit` counts processes, so the same budget binds more loosely here, though it still bounds a fork bomb | Yes, the kernel refuses the spawn or allocation | Fork bomb bounded: past the process limit the member's `CreateProcess` fails with `ERROR_NOT_ENOUGH_QUOTA` (1816); past the memory limit allocations fail. `KILL_ON_JOB_CLOSE` is deliberately NOT set (it would make a gateway exit kill running agents, a lifecycle change rather than a ceiling); omitting it also means the limits do not depend on a held handle, since a job stays alive while processes are assigned. The handle is kept only by an admitted Windows cleanup tree, whose teardown ends the job after its exact-handle drain ([platform-compat](../system-specs/common/platform-compat.md#windows-session-tree-teardown)); a gateway exit just closes it. Applied while the child is still suspended (`CREATE_SUSPENDED`), then resumed via `resume_process_main_thread`, because job membership covers a member's FUTURE descendants only. Fails soft: any Win32 error logs a SECURITY warning and returns `False`, never failing the spawn |
+| cgroup v2 scope (fork bomb + memory) | `sandbox_slice.py` (`cgroup_scope_argv`) | Every agent-influenced spawn tree (each ACP harness process tree gets a scope; subagent sessions sharing that runtime stay in its tree, while a dedicated subagent process gets its own; each cron, app-backend, hook, git or tool spawn also gets its own) | `pids.max=8192` (`TasksMax`) plus `memory.max=65% of host RAM` (`MemoryMax`, `MemorySwapMax=0`) and `memory.high=90% of that MemoryMax` (`MemoryHigh`, `resource_limits.scope_memory_high_pct`, `0` = off) per transient `systemd-run --user --scope` under `kirocrew-agents.slice`, default-on where cgroup v2 delegation exists | Yes, the kernel enforces at `fork()`/alloc time; OOM-kills one process in the scope on a memory breach (`OOMPolicy=continue`, where systemd takes it on a scope, keeps the rest running), `fork()` fails EAGAIN past `pids.max` — **per scope**: the aggregate across concurrent scopes is bounded by the slice row below | Fork bomb bounded to `pids.max`; memory balloon OOM-killed at `memory.max`. Unavailable (no delegation, macOS): no-op plus one loud SECURITY warning, `RLIMIT_NOFILE` still applies |
+| cgroup v2 slice (aggregate across concurrent spawns) | `sandbox_slice.py` (`ensure_agents_slice_limits`), applied at gateway startup | ALL concurrent agent scopes together (they are siblings under `kirocrew-agents.slice`) | `memory.max=80% of host RAM` (`MemoryMax`, `MemorySwapMax=0`) plus a host-sized `pids.max` (`TasksMax`, at least 32768 unless the host's own task ceiling is lower) on the slice, via `systemctl --user set-property --runtime`; overridable via `resource_limits.max_total_memory_mb` / `max_total_processes`. A pod (`KIROCREW_POD`) writes these on its own per-instance child slice instead, and on the parent fills only a property systemd shows as `infinity`, so it never replaces a value the host's gateway set | Yes — cgroup v2 bounds a descendant by the **minimum** effective limit of itself and all ancestors, so N scopes at 65% each can no longer jointly exceed the slice ceiling | Kernel OOM-kills a process in some scope inside the slice on an aggregate breach; the resource-pressure sampler logs new kills with victim scopes, slice `memory.current`, and whether the slice ceiling (vs a scope's own) engaged. Same availability gate and single SECURITY warning as the scope row |
+| macOS memory (none) | None: `sandbox_slice.py` (`cgroup_scope_argv`) is a no-op off Linux, and the `session_host` rlimit profile sets only `RLIMIT_NOFILE` | The ACP agent spawn tree on macOS | **No ceiling.** `resource_limits.max_memory_mb` set or unset, nothing bounds the agent tree's resident memory: macOS has no cgroup or Job-object equivalent, `RLIMIT_AS` is never applied to the session host, and macOS accepts `RLIMIT_AS` without enforcing it anyway. The orphan MCP reaper below bounds leaked processes, not memory. Recorded in [`docs/decisions/2026-10-09-macos-has-no-agent-tree-memory-ceiling.md`](../decisions/2026-10-09-macos-has-no-agent-tree-memory-ceiling.md) | No | A runaway tree grows until the macOS kernel (jetsam) kills processes or the host stalls. What stands in front of that: the xdist `-n auto` cap (`resource_limits.xdist_auto_cap`) and the extractor's own RSS watchdog, each for its own child only. `session.watchdog_rss_max_mb` recycles an IDLE session that grew past its limit, holds one it finds already over the limit at that session's own size, and never stops a session mid-turn, so it is not a ceiling. Operators who need one run the gateway in a Linux VM or container, where the cgroup rows apply |
+| Host memory guard | `session_memory_guard.py`, triggered from `notifications/resource_pressure.py` (`guard_trigger`) | Tool trees under live session runtimes: never a runtime, pool spare, companion, in-flight launch, managed harness, MCP root or the gateway | Posture `critical` (`agent.resource_critical_gb`, default 2 GB), or `tight` with `/proc/pressure/memory` `full avg10` >= 10, or, while the memory cgroup is out of view, `tight` or `ample` with the topmost visible cgroup stalled 10% or more of the time since the last sample (`trigger=psi-cgroup`: the growth of its `memory.pressure` `full` `total=`; that cgroup is a child cgroup whose `cgroup.controllers` has no `memory`, on a kernel not booted with the controller off, so the free figure is the host's and a container's limit above it goes unread; `out_of_view_memory_stall_us`); sampled every 5 s while tight or critical and while the memory cgroup is out of view; no reading taken at a hand-off or while its pass still runs is the next share's baseline, so one stall stops one tree; or `fall`: a one-second `MemAvailable` watch (`notifications/memory_fall_watch.py`) saw free memory fall 0.5 GB/s or more over 5 s and, at that rate, reach critical within 30 s, at any posture; `agent.resource_critical_gb = 0` turns every arm off | The pass rides the notifier on the event-loop heartbeat; only the `fall` watch is its own daemon thread, which reads one file a second and asks the notifier to sample | Linux with pidfd support stops ONE tree per pass, the largest test-runner tree else the largest shell-rooted tree of at least 512 MB, SIGTERM then SIGKILL after 5 s (`terminate_pids_pinned`), with a 60 s per-session cool-down; on `fall` it stops the tree that grew the most in 1 s (at least 256 MB), any tier, and nothing if none grew; one log line, one notice in the owning chat (in its Slack or other channel conversation when it has no dashboard tab), and a `question` report on a bound worker's item; a kernel OOM kill of a tree member a pass saw, named by `/dev/kmsg` where readable, gets the same three (`session_memory_guard_oom.py`); a `/proc/vmstat` `oom_kill` rise alone is only logged. macOS, and a Linux host that refuses `pidfd_open` (a kernel before 5.3, or a seccomp filter), name the tree and stop nothing; Windows logs once. In a container whose memory limit is at or under `resource_critical_gb`, posture reads critical all the time, so the guard stops each agent test or shell tree of 512 MB or more on every 5 s sample; lower `resource_critical_gb` there, or set it to 0 to turn the guard off. RFC: [`rfc-host-memory-guard.md`](../request-for-change/rfc-host-memory-guard.md) |
+| Aggregate agent-slice soft ceiling (throttle) | `sandbox_slice.py` (`_ensure_agent_slice_memory_high`) | The SUM of all concurrent agent scopes (`kirocrew-agents.slice` as one subtree); never the gateway, which runs outside the slice | `memory.high=75% of host RAM` on the slice (`systemctl --user set-property --runtime`); deliberately NOT config-driven — the slice is UID-global and shared by every gateway instance (live, dev, pods), so no single instance may lift the others' ceiling; default-on where cgroup v2 delegation exists | Yes, the kernel throttles-and-reclaims the whole subtree past `memory.high` | Concurrent agent trees that together cross 75% get throttled BEFORE the slice's hard 80% `MemoryMax` (row above) OOM-kills a process; the reconcile worker also watches the slice's `memory.events` `high` counter and logs once per climbing episode so "agents mysteriously slow" is diagnosable as ceiling throttling. Two consumers read the slice as well: the cgroup-clamped memory probe behind `resource_status` / `admission_check` / `compute_max_subagents` takes the slice's headroom (`min(memory.high, memory.max)` minus the working set, which is `memory.current` less clean page cache, active and inactive) as one of its ceilings, so posture reaches `critical` once agent memory the kernel cannot drop fills the ceiling, even though host `MemAvailable` is still large, and a critical posture still defers cron's `every`/`at` firings (a cron-expression job is never deferred) and the TaskRunner and workflow rows, which read `admission_check` (the rows through `cached_admission_check`), and skips the background helper turns (`run_bg_oneliner` at `BACKGROUND` priority bar the `nudge.wake` judge, and `background_turn`) -- spawns do not read posture at all: only the per-spawn `agent.spawn_min_memory_gb` floor holds one, it reads the same clamped figure and must remain AFTER a start's price, and a start that does not fit waits in the queue (in memory when it has no durable row) instead of being refused on capacity -- the one refusal is a durable start whose wait the task store cannot record, which answers the store's error (`task_store_unavailable`); a slice held at `memory.high` only by clean file cache is not refused, because reclaiming that cache is cheap; and `AcpRuntime` reads `sandbox.agents_slice_throttling()` (`memory.current >= memory.high`, or the `high` counter climbing between probes) when its `initialize` handshake (cold-start budget `_INITIALIZE_TIMEOUT`, throttled or not) runs out — a deadline that lands with the process still alive under throttle raises `AcpRuntimeOverloaded` rather than reporting a killed process; that error carries `transient = False`, so the retry layers that read the verdict structurally do not respawn a fresh cold start into the same throttle, and the message names the remedy (free agent memory). Unavailable or `systemctl` fails: no-op plus one loud SECURITY warning, the slice and per-scope `MemoryMax` still apply |
 | Bounded restart shutdown | `dashboard/handlers/sessions_parts/restart.py` | Dashboard Apply & Restart | 10s (`_SHUTDOWN_TIMEOUT_SECS`) | No | `asyncio.wait_for` on `provider.shutdown()`; `_sync_kill_provider` fallback on timeout |
-| Subagent injection outer cap | `subagent_parts/run_surface.py` `_run()` | Per-subagent completion | 1200s (`_ON_DONE_TIMEOUT`) | No | Covers semaphore wait plus injection; on timeout kills the stuck kiro-cli via `sessions.reset()` and queues a failure event for the parent to drain |
+| Subagent injection outer cap | `subagent_parts/run_surface.py` `_run()` | Per-subagent completion | 1200s (`_ON_DONE_TIMEOUT`) | No | Covers semaphore wait plus injection; on timeout kills the stuck kiro-cli via `sessions.reset()`, unless the parent's own turn holds the session, and queues a failure event for the parent to drain |
 | Subagent injection inner cap | `slack/gateway_runtime/subagent_injection.py` | Per `stream_and_collect` | 900s (`INJECTION_TIMEOUT`, from `_DEFAULT_INJECTION_TIMEOUT`; override with `KIROCREW_INJECTION_TIMEOUT`, clamped down to `_ON_DONE_TIMEOUT`) | No | `_inject_with_retry` up to 3 attempts with backoff, bounded by the outer 1200s cap |
 | Prompt-busy recovery | `llm_helpers_parts/turn_stream.py` | Per `stream_and_collect` | 2 retries plus backoff | No | Cancels the orphaned prompt; kills the provider on exhaustion |
-| Message queue | `session_parts/claims.py` plus `slack/events.py` | Per Slack thread | Unbounded FIFO | No | Queues when busy; `message_deleted` cancels; `!stop` clears |
+| Message queue | `session_parts/claims.py` plus `slack/events.py`, `slack/events_queue.py`, `slack/events_inbound.py` and `slack/midturn.py` | Per Slack thread | Unbounded FIFO | No | Steers a message into the running turn by default (`messaging.queue_mode: steer`); queues it with `!queue`, `queue_mode: queue`, or when the steer does not land; `message_deleted` cancels; `!stop` clears |
 | Orphaned dashboard reaping | `session_parts/sweeps.py` | Dashboard sessions | Immediate | Yes | `set_active_dashboard_slots()` reaps sessions whose slot is gone |
 | Empty dir cleanup | `session.py` | `sessions/` subdirs | Startup | No | Removes empty dirs left by timed-out subagents |
 | `cleanup_orphaned_sessions` | `session_pid.py` | All kiro-cli PIDs | Startup and shutdown only | No | Reads `kiro_session_pids.txt`, validates that each PID still names the process the entry recorded (start token, so a recycled PID is spared), kills descendants bottom-up, truncates the file. Also removes stale `session_pid_*.txt` files for dead processes, and calls `_cleanup_orphaned_mcp_servers()` internally |
@@ -69,16 +70,24 @@ its persisted `timeout_secs` supplies a per-wake deadline.
 `sandbox._rlimit_spec()` renders them as the `RLIMIT_NAME:value` policy string that
 `_spawn_exec_shim.py` applies **after `exec`**, in the single-threaded child.
 `sandbox.create_subprocess_limited()` is the accessor every agent-influenced ASYNC spawn
-uses: it prepends the shim via `spawn_shim_argv()` and passes `preexec_fn=None`.
+uses: it prepends the shim via `spawn_shim_argv()` and passes `preexec_fn=None`. The
+shim's interpreter is `supervised_tree.supervisor_interpreter()`: on Linux
+`/proc/self/exe`, the program the gateway runs, never a virtual environment's
+`bin/python` or a standard library its `pyvenv.cfg` names, both writable to the
+sandbox; `sys.executable` where there is no `/proc`
+([security](../system-specs/modules/security.md), "On Linux the interpreters a
+sandboxed spawn starts outside the sandbox").
 
-Five profiles:
+Seven profiles:
 
 | Profile | Used by | Effect |
 |---------|---------|--------|
 | `tool` (default) | Every ordinary agent-influenced spawn | The full rlimit ceiling plus `oom_score_adj=1000` |
 | `extractor` | The PDF text-extraction child (`pdf_extract.py` -> `python -m kiro_crew.pdf_extract_child`), fed untrusted document bytes on stdin by file-grep and knowledge ingest | A FIXED ceiling independent of `resource_limits`: `RLIMIT_AS` 1 GiB, `RLIMIT_CPU` 60 s, `RLIMIT_NOFILE` 1024, plus the OOM bias. `pdfplumber` allocates a page's whole character list before any caller can measure it, so the memory bound has to be on by default and one process down; a pure-CPython child measures ~270 MB virtual on a one-page document, which is why a virtual cap is safe here where `tool` leaves it opt-in. On Windows (no rlimits) `pdf_extract.py` spawns the child `CREATE_SUSPENDED`, attaches a Job object with `JobMemoryLimit` at the same byte count and `ActiveProcessLimit` of `1 + python_launcher_hops()` (a venv's `python.exe` redirector spawns the base interpreter as its child, which a limit of exactly one would refuse) via `platform_compat.apply_job_limits`, kills by tree (`kill_process_tree`, then `proc.kill()`) so the interpreter under a redirector is not orphaned, and FAILS CLOSED -- kills the unrun child and reports `unbounded` -- when the job cannot be attached. macOS accepts `RLIMIT_AS` without enforcing it, so the child additionally polices its own peak RSS (sampled every 20 ms) against the same 1 GiB and ends itself with the `memory` report: the ceiling there, a second layer on Linux. The sample is the CHILD's own high-water mark: `getrusage` `ru_maxrss` on macOS, but `/proc/self/status` `VmHWM` on Linux, because there `execve` folds the pre-exec image's peak into `ru_maxrss` and a child of a gateway already past 1 GiB would read its parent's peak on the first tick and lose every document unparsed |
-| `session_host` | The trusted ACP session-host spawns (the launch tail `acp/launch.py`, for both `acp/client.py` and `acp/runtime.py`) | RAISES NOFILE to the inherited hard limit and does nothing else. A session host multiplexes many MCP pipe pairs, and the 1024 cap caused EMFILE crashes. No OOM bias: a trusted session host must not be the preferred kill target |
-| `build` | The dev-fleet build spawns (`apps/builtins/dev_fleet/runtime.py`) | Vite and npm need thousands of descriptors; keeps the OOM bias |
+| `session_host` | The trusted ACP session-host spawns (the launch tail `acp/launch.py`, for both `acp/client.py` and `acp/runtime.py`, when its scope carries `CPUWeight`) | RAISES NOFILE to the inherited hard limit and does nothing else. A session host multiplexes many MCP pipe pairs, and the 1024 cap caused EMFILE crashes. No OOM bias: a trusted session host must not be the preferred kill target while its cgroup scope bounds it |
+| `unbounded_session_host` | The same launch tail, when `cgroup_scope_argv` could not wrap the spawn (no cgroup v2 delegation, or no trusted `systemd-run`) | `session_host`'s NOFILE headroom plus the OOM bias. With no `memory.max` over the tree, the host OOM killer is the only memory ceiling, and an unbiased tree ties the gateway at `oom_score_adj` 0, where the gateway's size makes it the victim and every session dies. Biased, the kernel takes the largest process in some agent tree, including commands the harness runs itself, which no `tool` spawn covers. Also nice 10 (`_PROFILE_NICE`, `--nice=`): with no `CPUWeight` over the tree, the runtimes and the builds they start would otherwise compete with the gateway at nice 0 and can starve its event loop |
+| `unweighted_session_host` | The same launch tail, when the scope wraps the spawn without `CPUWeight` (the cpu controller is not delegated) | `session_host`'s NOFILE headroom and no OOM bias, since the scope's `memory.max` bounds the tree. Nice 10, as for `unbounded_session_host`: with no `CPUWeight` the tree would otherwise compete with the gateway at nice 0 |
+| `build` | The backend of an app whose host grants ask for `build_rlimit` (`apps/backend.py`; Dev Fleet's, through its pin row's frozen `hostGrants`), and every build it spawns | Vite and npm need thousands of descriptors; keeps the OOM bias |
 | `none` | The user's own interactive terminal | No rlimits and no OOM bias, so the shim is skipped entirely unless the spawn also asks for a controlling terminal (`ctty_fd=`), which the terminal does |
 
 Async, shim-routed spawns cover MCP server probes (`mcp_discovery_probe.py`), the app
@@ -118,9 +127,11 @@ multi-GB, roughly-118-thread gateway, and runs Python bytecode in the child befo
 wedge before ever reaching `exec`, and a wedged child takes more than itself down:
 
 - `subprocess.Popen._execute_child` blocks in an unbounded `os.read(errpipe_read, ...)`
-  waiting for the child to exec or die. For `asyncio.create_subprocess_exec` that read runs
-  on the event loop thread with no `await` point, so no `asyncio.wait_for` can interrupt it
-  and the whole gateway stops.
+  waiting for the child to exec or die. For `asyncio.create_subprocess_exec` on a stock loop
+  that read runs on the event loop thread with no `await` point, so no `asyncio.wait_for` can
+  interrupt it and the whole gateway stops. The gateway loop builds each child on a worker
+  thread instead ([platform-compat](../system-specs/common/platform-compat.md#posix-gateway-spawns-build-their-child-off-the-event-loop)),
+  but the `fork()` itself still holds the GIL, and a wedged child holds that worker.
 - `_posixsubprocess`'s `child_exec()` runs `_close_open_fds()` *after* `preexec_fn`, so the
   wedged child still holds a duplicate of every inherited fd, `gateway.lock` and the
   dashboard's listening socket included, which then outlive the gateway.
@@ -158,8 +169,11 @@ loop waiting for it.
   login or desktop UID routinely holds thousands of threads (roughly 3600 measured on one
   dev host), so any fixed cap tight enough to bound a fork bomb already sits below the
   host's baseline and would make **every** spawn fail to fork (EAGAIN), strictly worse than
-  the DoS gap. Safe to enable only when the gateway runs as its own dedicated UID. cgroup
-  v2 `pids.max` (per-cgroup, not per-UID) is the correct fork-bomb ceiling. Darwin nuance:
+  the DoS gap. Safe to enable only when the gateway runs as its own dedicated UID, through
+  its own key, `max_user_processes`. `max_processes` is the scope's task budget only and
+  never sets it, because a budget sized for one spawn tree would be below the UID's
+  baseline. cgroup v2 `pids.max` (per-cgroup, not per-UID) is the correct fork-bomb
+  ceiling. Darwin nuance:
   the kernel silently clamps a non-root `RLIMIT_NPROC` to `kern.maxprocperuid`, which can
   sit below the inherited hard cap (`kern.maxproc`); the clamp is strictly tighter, so
   enforcement is unaffected, and `test_config_overrides_applied` folds the sysctl into its
@@ -171,15 +185,25 @@ loop waiting for it.
   short-lived.
 - **`RLIMIT_AS = 0` (disabled).** It caps **virtual** address space, not resident memory,
   and Node/V8 (kiro-cli, every npm MCP server) reserves huge virtual mappings far exceeding
-  real use (roughly 2 GB VSZ measured for 4 idle worker threads, 3.4 GB for 8), so even a
-  generous 4 GB cap `SIGKILL`s normal MCP-heavy sessions with spurious ENOMEM. cgroup v2
-  `memory.max` is the correct RSS ceiling; `RLIMIT_AS` is left as an opt-in escape hatch for
-  non-Node fleets.
+  real use (roughly 2 GB VSZ measured for 4 idle worker threads, 3.4 GB for 8, and
+  `fetch()` cannot allocate its Wasm parser under 5 GB), so even a generous 4 GB cap
+  `SIGKILL`s normal MCP-heavy sessions with spurious ENOMEM. A GraalVM native image
+  reserves its heap range at startup and fails to create its isolate under such a cap (one
+  CLI was measured failing at 16 GB and starting at 64 GB). cgroup v2 `memory.max` is the
+  correct RSS ceiling; `RLIMIT_AS` is left as an opt-in escape hatch for non-Node fleets,
+  set through its own key, `max_address_space_mb`. `max_memory_mb` is the resident cap
+  only and never sets it, because every script and command cron spawns on the `tool`
+  profile, so a resident budget that also set `RLIMIT_AS` would stop those binaries from
+  starting in every cron child. `kirocrew config set` warns when the key is given a
+  positive value.
 
 **Config.** Operators override the defaults with a `resource_limits` object in the config
-JSON: `max_processes`, `max_open_files`, `max_cpu_seconds`, `max_memory_mb` (per-scope),
-plus `max_total_memory_mb` and `max_total_processes` (aggregate, on the slice), each a
-positive int to set and `0` to leave inherited. A requested limit is always clamped **down**
+JSON: `max_user_processes`, `max_open_files`, `max_cpu_seconds`, `max_address_space_mb`,
+`max_processes` and `max_memory_mb` (per-scope), plus `max_total_memory_mb` and
+`max_total_processes`
+(aggregate, on the slice), each a positive int to set; `0` leaves an rlimit inherited and gives
+a scope or slice key its default. A
+requested limit is always clamped **down**
 to the inherited hard limit, so the helper only tightens, never raises. On non-POSIX
 platforms (no `resource` module) it is a no-op; on a platform lacking a specific rlimit
 (macOS has no `RLIMIT_NPROC`) that limit degrades gracefully.
@@ -212,7 +236,25 @@ and soft enforcement boundary. Each scope has:
   OS and the gateway; the aggregate across concurrent scopes is bounded separately by the
   slice ceiling below. It is a
   true RSS cap, not virtual, so it does not trip on Node/V8's large virtual mappings; the
-  kernel OOM-kills the scope on breach.
+  kernel OOM-kills one process in the scope on breach. The scope also carries
+  `OOMPolicy=continue` once `probe_scope_oom_policy` has started one empty scope with it:
+  the manager's default, `stop`, would otherwise stop the rest of the scope, which is the
+  runtime and every session it serves. Upstream systemd takes the property on a scope from
+  version 253; an older `systemd-run` refuses it as an unknown assignment and would fail
+  the spawn, so until the probe answers yes the property is left out. The gateway asks at
+  startup in the background, and a spawn that finds no answer yet asks again at most once a
+  minute.
+- **`MemoryHigh`** = `memory.high`, default **90% of that scope's own `MemoryMax`**
+  (`_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT`, resolved by `_scope_memory_high_mb`; override via
+  `resource_limits.scope_memory_high_pct`, accepted 1-100, `0` emits no `MemoryHigh` and
+  leaves the scope at `memory.high=max` as before; anything else uses the default), the
+  **per-runtime isolation** ceiling. The kernel charges page cache to the cgroup that read the
+  file, so without it one runtime's file-heavy work (build trees, repo checkouts) filled the
+  shared slice `memory.high` below and every runtime was throttled together. With it,
+  a runtime past its own `memory.high` reclaims its own cache and is throttled alone first. 90%
+  keeps an anon-heavy single tree (a JVM build) reaching its hard `MemoryMax` at nearly the
+  same point as before on a small host. The value is floored at 1 MB and never exceeds
+  `MemoryMax`. Not enforced on Windows or macOS.
 - **`CPUWeight`**, default **50** from `_CGROUP_DEFAULT_CPU_WEIGHT` (systemd's own default is
   100; override via `resource_limits.cpu_weight`), the **CPU fair-share** control, emitted
   only when the `cpu` controller is delegated. It is a proportional share, never a hard
@@ -224,8 +266,12 @@ and soft enforcement boundary. Each scope has:
 The spawn shim additionally writes `oom_score_adj=1000` on the child it execs (inherited by
 its descendants), biasing the kernel OOM killer toward tool subprocesses so a
 memory-ballooning command is killed *before* `memory.max` takes out the entire agent scope.
-It is requested explicitly (`--oom-bias`) by the `tool`, `build` and `extractor` profiles
-only (`_PROFILE_OOM_BIAS`).
+It is requested explicitly (`--oom-bias`) by the `tool`, `build`, `extractor` and
+`unbounded_session_host` profiles only (`_PROFILE_OOM_BIAS`).
+
+For `unbounded_session_host` and `unweighted_session_host` only, the shim also raises the
+child's nice value by 10 (`--nice=10`, `_PROFILE_NICE`), inherited the same way, so the
+gateway keeps CPU under contention when no scope `CPUWeight` covers the agent tree.
 
 ### Scope unit names
 
@@ -238,12 +284,26 @@ runtime's pid at initialization, so an operator reading a kill can join the scop
 back to the runtime it held, and from that pid to the sessions it served — those
 are logged against the same pid as they are created.
 
-Every other wrap keeps the default anonymous name: `AcpClient._spawn`, cron,
-app-backend, hook, git and tool spawns. For `AcpClient._spawn` that is deliberate
-here — its spawn instance exists only in memory and is never written to the
-child's environment, so a name alone would not outlive the kill it is meant to
-explain. Giving that path a durable token is harness-parity work, not part of this
-naming pass.
+Every other wrap keeps the default anonymous name: cron, app-backend, hook, git and
+tool spawns. `AcpClient._spawn` names its scope too, as
+`kirocrew-cl-<process instance>.scope` (`_CLIENT_SCOPE_UNIT_PREFIX`), because its
+scope admission wait must find the unit in `/proc/<pid>/cgroup`. The prefix is its
+own, so the readers of `kirocrew-rt-*` runtime scopes skip it. The token is not
+written to the child's environment, so no reader can match a process to the scope
+through its environment. The client's `scope_admission` log record names the unit
+beside the pid.
+
+### Failed scopes are collected
+
+Every wrap passes `--collect` (`CollectMode=inactive-or-failed`). `systemd-run --scope`
+registers its own pid and waits for the user manager to attach it before it execs the
+command. If that pid is gone before the manager attaches it (a caller timed out and
+killed the waiting wrapper), the scope fails with `Result=resources` ("No PIDs left to
+attach"); a kernel OOM kill fails it too. Without `--collect` the manager keeps each
+failed unit loaded until someone runs `reset-failed`, so a slow manager whose callers
+keep timing out accumulates failed units on every call. With it, the unit record is
+freed once the scope ends. No limit changes. `test/test_scope_collect_policy.py` pins
+the flag and has an opt-in check against a real user manager.
 
 ### The aggregate slice ceiling (`memory.high` on `kirocrew-agents.slice`)
 
@@ -268,22 +328,96 @@ set-property --runtime kirocrew-agents.slice MemoryHigh=<N>M`, run by the unpriv
 manager that owns the slice. `--runtime` keeps the drop-in under `$XDG_RUNTIME_DIR` (it
 vanishes with the login session), so no persistent unit files accumulate and a stale ceiling
 never outlives the login session. Reconciliation before each scope wrap is a no-op string
-compare in steady state. It shares the scope
+compare in steady state; after a re-login (a new enforcement epoch from the probe) the first
+spawn applies the ceiling to the new user manager. It shares the scope
 wrapper's availability gate (`_probe_cgroup_scope`: Linux, cgroup v2, `memory` controller
 delegated, systemd user session); where that gate fails, or `systemctl` itself fails, the
-ceiling degrades to a no-op with **one loud SECURITY warning** and agent spawns proceed
-uncontained at the slice level — per-scope `MemoryMax` still applies.
+ceiling degrades to a no-op with **one loud SECURITY warning** per login session and agent
+spawns proceed uncontained at the slice level — per-scope `MemoryMax` still applies.
 
 Throttling past `memory.high` is otherwise **silent**: agents just slow down, nothing kills,
 and nothing alerts (per-scope `MemoryMax` never fired). To keep "agents mysteriously slow"
 diagnosable as ceiling throttling rather than a hang, each reconcile also reads the slice
-cgroup's `memory.events` and logs **one warning per climbing episode** of its `high` counter
-(the kernel's count of subtree throttle-and-reclaim passes for the ceiling): the first
+cgroup's `memory.events.local` and logs **one warning per climbing episode** of its `high`
+counter (the kernel's count of throttle-and-reclaim passes for the slice's OWN ceiling; the
+hierarchical `memory.events` also counts each scope's own `MemoryHigh` breaches, so it is never
+read; a kernel without the `.local` file gives no counter signal): the first
 observed increase logs, further increases stay silent until the counter is seen stable, and
 a counter that went *down* is a recreated slice cgroup and only re-baselines. The read is a
 plain file read of the systemd user manager's cgroup subtree, shares the reconciler's
 per-spawn cadence and kill switch, and degrades to a silent no-op wherever the file does not
 exist (macOS/Windows, no cgroup v2, slice not materialized).
+
+**Page cache counts against the ceiling, so the gateway reclaims it first.** The kernel
+charges page cache to the cgroup that read the file, so file-heavy agent work (build trees,
+checkouts, logs) fills `memory.high` with clean cache. `memory.current` then sits at the
+ceiling and the kernel throttles the whole subtree, even when almost none of it is process
+memory (one host measured 1030 GiB of file cache against 27 GiB of anon).
+`sandbox.reclaim_agents_slice_page_cache()` runs on every tick of the resource-pressure
+sampler (`notifications/resource_pressure.py`, already on a worker thread) and writes the
+slice's `memory.reclaim` when all of these hold:
+
+- `memory.high` is finite, and `memory.current` is at least the trigger percent of it
+  (`resource_limits.slice_reclaim_trigger_pct`: unset is `95`, `0` turns the feature off,
+  `50..99` is used as written, anything else is `95`);
+- reclaimable file cache is at least half of `memory.current`, where reclaimable is
+  `file - shmem - file_dirty - file_writeback` from `memory.stat` (in cgroup v2 `file`
+  includes `shmem`, and dirty pages need writeback first);
+- a reclaim cannot push agent memory to swap: the slice's `memory.swap.max` reads `0`
+  (`ensure_agents_slice_limits` sets `MemorySwapMax=0`) or the host has no swap
+  (`SwapTotal` is `0`). Otherwise it is skipped, logged once at INFO.
+
+It asks for enough to bring `memory.current` to 85% of `memory.high` (or ten points under
+a lower trigger), capped at the reclaimable cache, in 1 GiB writes so one write cannot hold
+the thread for minutes, and stops early once usage reaches the target, after 10 s, or when
+the kernel answers `EAGAIN` (it reclaimed less than asked; logged at debug). The writes run
+in their own daemon thread, so the sampler's 2 s probe budget is never spent on them, and
+at most one episode starts per 60 s. Each episode logs one INFO line with
+`memory.current`, `file` and `anon` before and after. A kernel without `memory.reclaim`
+(before 5.19), or a write refused with any other error (`EACCES`, `EPERM`, `EINVAL`,
+`ENOENT`), turns the feature off for the process with one log line (INFO for the missing
+file, which is normal on an older kernel; WARNING for a refused write); nothing raises and no
+spawn depends on it. Without cgroup v2, off Linux, or with the slice not materialized it
+does nothing. A gateway inside a pod (`KIROCREW_POD` set) never reclaims: the slice it
+sees is the user's live one. The slice is UID-global, so every non-pod gateway under the
+user may reclaim it, each on its own 60 s limit; `0` turns off reclaim only for the gateway
+whose config sets it, and a reclaim only drops clean cache and never moves the ceiling
+itself. The floor also fails the test during whose run a refused write happened, since the
+reclaim thread swallows the refusal. The test suite's host-service floor
+(`test/conftest_floor_services.py`) refuses any `memory.reclaim` write under
+`/sys/fs/cgroup`.
+
+**The advisories name the ceiling their figure measured.** The posture's figure is the
+tightest of host `MemAvailable`, a container limit and this slice's headroom, so agents can
+read `critical` while the host still holds the quarter of RAM the ceiling keeps back, and the
+dashboard's memory gauge, which reads host `MemAvailable`, shows plenty free. On a pressured
+probe `resource_status_agent_ceiling.read_agent_ceiling()` checks whether the slice is the tighter reading
+(below host `MemAvailable` and below any container headroom it measured, leaving out a level
+whose usage cannot be read, as the figure does) and, when it is, records the
+slice's ceiling, the host figure and the slice's `shmem` on `ResourceStatus.agent_ceiling`.
+The bell notes (`notifications/resource_pressure.py`) then say "Agent memory critically low"
+or "Agent memory tight" with the host figure beside the agents' headroom, the recovery note
+keeps the episode's wording, and the `[RESOURCES]` line, the `resource_status` tool,
+`admission_check`'s refusal reason (what a deferred cron firing reports) and the posture
+reading a watching conductor's work-ledger wake carries (`combined_posture`, and the memory
+text of a step of decline) name the ceiling the same way. A host-bound reading keeps the
+"Host memory" wording, and the conductor wake keeps "memory N GB free". Shared memory
+is named once it holds a tenth of the ceiling (`_SLICE_SHMEM_NOTABLE_RATIO`): it is usually
+files in a tmpfs (`/dev/shm`, a tmpfs `/tmp`), charged to the slice until they are deleted,
+and no reclaim can drop it. The ample path reads nothing extra, and nothing gates on the
+attribution: posture, admission and the spawn floor read the same figure as before.
+In a container whose memory limit is at or under the raw `agent.resource_critical_gb`, the
+posture's figure never rises above that threshold, so at start-up the gateway logs one warning
+naming that limit and the settings to lower
+(`resource_status_container_limit.start_container_limit_notice`).
+
+The tight and critical bell notes also carry one **Reduce memory use** button while a
+sharing switch is off (`notifications/memory_sharing_hint.py`); the page it opens names
+the switch, and the body gains no line, since the banner card shows only two. MCP sharing (`mcp_gateway.enabled`) is offered first and opens
+`/mcp?view=sharing`; once it is on, ACP runtime sharing (the `chat_runtime_sharing`
+Feature Preview) opens Settings > Developer > Feature Previews, except in a build that
+locks Feature Previews. With both on, or the config unreadable, the notes carry no
+button. The recovery note never does.
 
 The kernel enforces both ceilings at `fork()` and allocation time, so there is no reaper
 race. `--scope` execs into the target rather than forking a wrapper, so the gateway's PID
@@ -299,7 +433,18 @@ with no single cgroup ever breaching its own limit — and `compute_max_subagent
 exactly that concurrency (up to 32 subagents by default). cgroup v2 bounds a descendant by
 the **minimum** effective limit of itself and all its ancestors, so the parent slice every
 scope already nests under is the natural aggregate boundary.
-`sandbox.ensure_agents_slice_limits()` puts a ceiling on it at gateway startup:
+`sandbox.ensure_agents_slice_limits()` puts a ceiling on it at gateway startup, or on the
+first agent spawn of a login session that started after the gateway did. A pod
+(`KIROCREW_POD`) is the exception: it boots from an empty home, so its defaults would replace
+the ceiling the host's gateway set for every gateway's agents. It writes the same properties
+on its own per-instance child (`kirocrew-agents-<token>.slice`), which the parent still
+bounds, and the sampler's self-heal reads that child. Where systemd shows the parent's
+`MemoryMax` or `TasksMax` as `infinity`, the pod also sets each such property on the parent,
+so a host that runs only pods keeps an aggregate hard cap; a value already set is never
+replaced. A pod can start in a new login session before the host gateway sees its own ceiling
+gone, so the sampler's self-heal re-applies a gateway's ceiling once per new enforcement epoch
+(a new login session), whatever the slice then reads. Each write logs the slice's previous `pids.max` and `memory.max`, at WARNING when
+it lowers either:
 
 - **`MemoryMax`** plus **`MemorySwapMax=0`** on `kirocrew-agents.slice`, default **80% of
   physical RAM** (`_CGROUP_TOTAL_MEMORY_FRACTION`; 12288 MB fallback when RAM cannot be
@@ -309,8 +454,11 @@ scope already nests under is the natural aggregate boundary.
   agent work saturates the ceiling. The two memory knobs are deliberately independent:
   per-scope answers "how big may one tree get", aggregate answers "how much may all trees
   claim together".
-- **`TasksMax`** on the slice, default **32768** (`_CGROUP_DEFAULT_MAX_TOTAL_TASKS`, four
-  fully-loaded scopes' worth; override via `resource_limits.max_total_processes`). `pids.max`
+- **`TasksMax`** on the slice, default sized from the host
+  (`host_task_sizing.size_slice_tasks`: 512 tasks per runtime the slice's memory can hold
+  plus one 8192-task scope, capped at half the tightest user or kernel task ceiling, never
+  below 32768 unless that ceiling is lower; `_CGROUP_DEFAULT_MAX_TOTAL_TASKS` = 32768 when
+  the host cannot be read; override via `resource_limits.max_total_processes`). `pids.max`
   has the same sibling-composition problem (32 scopes × 8192 = 262144 tasks), so the slice
   carries it too.
 
@@ -325,9 +473,22 @@ A slice-level breach OOM-kills *some* scope inside the slice, and the kernel pic
 victim — not necessarily the spawn that grew. To keep that diagnosable,
 `sandbox.check_agents_slice_pressure()` (polled from the resource-pressure sampler's worker
 thread) logs new `oom_kill` events with the victim scopes (each scope's own
-`memory.events.local`), the slice's `memory.current` versus `memory.max`, and whether the
-slice's own ceiling engaged (`memory.events.local max` on the slice) — the discriminator
-between an aggregate breach and a single scope hitting its own per-tree limit.
+`memory.events.local`), the slice's `memory.current` versus `memory.max`, and which limit
+fired. The slice's own `memory.events.local max` means the aggregate ceiling engaged. Failing
+that, a new hierarchical `oom` event means a scope hit its own per-tree limit, and the message
+names this gateway's configured per-scope `MemoryMax` (a scope keeps the value it started
+with, so this is configuration, not the victim's enforced limit). A new `oom_kill` with no
+`oom` event means no limit inside the slice was reached: the kernel counts `oom_kill` for any
+OOM killer, and an `oom` event raised above the slice does not reach it, so this is the
+host-wide OOM killer or a limit on an enclosing slice, and the kernel log says which. A
+victim scope already gone is pointed at the kernel log, which still names the killed process.
+The worker only adds a report to those waiting for the loop, never replaces them, so a kill
+found by a probe that outlived its timeout still reaches the bell on the next tick. At most
+`MAX_PENDING_OOM_REPORTS` reports wait; older ones are counted, and the count opens the next
+note. The loop pushes them as notes that each fit the bus body limit, and a report leaves the
+stash only once its note was pushed. The same tick's pressure check runs however that push
+ends, so a push that fails keeps its reports for the next tick without costing the tick its
+critical alert.
 
 A **task** breach has no comparable kernel event to observe: past `pids.max` the kernel
 fails `fork()` with `EAGAIN` in whichever scope asks next, logs nothing, and every agent
@@ -358,6 +519,37 @@ gateway version does not serve. An absent ceiling and an unreadable one stay dis
 a read that fails — a slice released between the directory check and the read — reports `-1`
 and prints "ceiling unreadable", so a teardown is never published as an absent limit.
 
+Temp-directory headroom is the third figure the pull tool reports, and like the task figure
+it is reported, never gated. `resource_status.temp_headroom_lines()` measures `/tmp`, the
+first existing `TMPDIR`/`TEMP`/`TMP` directory, and the calling process's
+`tempfile.gettempdir()`. A host without `os.statvfs` (native Windows) measures free space
+through `shutil.disk_usage` and reports no inode limit. An agent's `$TMPDIR` is its own scratch dir, so `/tmp` is listed
+explicitly, and the configured directory is read from the environment because
+`gettempdir()` skips one that is full. The tool keeps a second root only when it sits on a different device,
+and flags a root below 10% free space, below 10% free inodes, or under 1,000 free inodes.
+These are the doctor's Runtime tmpfs thresholds. A low root adds a guidance line that sends
+test homes and caches to `$KIROCREW_SCRATCH`, but only when that directory sits on a device
+none of the low roots share and is not low itself, since it is usually the same directory
+as `$TMPDIR`. Inodes are the usual limit on a tmpfs `/tmp`,
+because every fake HOME a test run creates there rebuilds its own bytecode, uv and npm
+caches. So the conductor wake's step of decline on disk (`_read_disk_posture`) measures what
+is short: the worst free space while any root is low on space or none is low, else the worst
+free inode percent of the roots low on inodes, and its text then says "inodes free".
+`posture` stays memory-only: a full `/tmp` fails writes with `ENOSPC`, which an
+admission gate holding back spawns would not fix. The doctor's Runtime tmpfs row adds `/tmp`
+and the same configured temp directory to the sandbox's mount-source roots when the chooser
+did not list them.
+When a root is low, it counts the top-level directories there that hold `.cache/kirocrew`,
+which marks a leftover test home. The scan is bounded to 4,096 entries and deletes nothing.
+Every root that is a tmpfs, low or not, also gets an advisory line counting the top-level
+directories that look like a git checkout or worktree (they hold `.git`, a directory or a
+file) or a Python virtual environment (they hold `pyvenv.cfg`). An agent's temp variables
+point at its scratch directory on disk, but a command that names `/tmp` directly still writes
+there, and on a tmpfs that holds RAM until someone removes it. So on most Linux hosts the
+same bounded top-level scan runs on every doctor run. It counts rather than sizes, skips a
+top-level entry that is a link, does not look below the top level, and stays out of the
+doctor's issue list. Nothing stops the write itself.
+
 ### Availability and fallback
 
 The scope requires Linux with cgroup v2 delegation (the `pids` and `memory` controllers
@@ -370,11 +562,15 @@ the gateway under an externally-configured cgroup or container limit.
 The user session half of that gate belongs to the user's login, not to the gateway process.
 On a host without lingering, logind stops the per-user manager and removes `/run/user/<uid>`
 and `user-<uid>.slice` when the last login session ends, while `XDG_RUNTIME_DIR` stays set in
-the gateway's environment. So `_probe_cgroup_scope` requires a bus socket that accepts a
-non-blocking `connect()` (a stale socket file, or a seccomp/LSM policy refusing the connect,
-is unavailable), and its cached answer is keyed on a stat-only fingerprint of the runtime
-directory, the bus sockets and the user slice, re-checked at every spawn, with a 60-second TTL
-behind it for a manager that died without removing its socket. A gateway that started inside
+the gateway's environment. So `_probe_cgroup_scope` requires the user manager's own socket,
+`systemd/private` in `XDG_RUNTIME_DIR` or beside a session bus socket named `bus`, to accept a
+non-blocking `connect()`; one beside that `bus` counts only when the bus answers too, since it is
+`systemd-run`'s only way there. A session bus that answers with no manager behind it (a gateway under
+its own `dbus-run-session` bus after the manager stopped) is unavailable, and so is a stale
+socket file or a seccomp/LSM policy refusing the connect. Its cached answer is keyed on a
+stat-only fingerprint of the runtime directory, those sockets and the user slice,
+re-checked at every spawn, with a 60-second TTL behind it for a manager that died without
+removing its socket. A gateway that started inside
 an SSH session therefore stops prepending `systemd-run` once the manager is gone, instead of
 failing every spawn with `Failed to connect to bus`, and takes the same no-scope path a
 gateway started after the logout takes; it bounds spawns again once the manager returns. Each
@@ -475,11 +671,15 @@ locator forward.
 
 > **Two compositions of one Mach struct, on purpose.** `subagent._macos_vm_reclaimable_pages`
 > and `platform_compat.host_available_mib` both read `host_statistics64`, and they sum its
-> page counters differently. The budget's version is tighter — it does not re-add
-> `speculative_count` (which `free_count` already contains) and it bounds `inactive_count`
-> by `external_page_count`. The sub-agent version is knowingly looser and stays that way,
-> because tightening it moves the spawn memory floor's macOS reading (and the TaskRunner's
-> memory-sized auto value), numbers that are documented and that operators tune against. Do not "unify" them; only the Mach call itself is shared.
+> page counters differently. The sub-agent version is the kernel's own available figure
+> (free + active + inactive: everything not wired and not compressed, what
+> `memory_pressure` reports). The spawn floor, the memory posture, the TaskRunner's
+> memory-sized auto value and the auto cap's disabled-floor fallback all read it, because
+> macOS compresses or swaps idle app pages on demand and its pressure level is the real
+> shortage signal. The budget's version is tighter (free + purgeable +
+> `min(inactive, external_page_count)`) and stays that way for the test-worker budget,
+> where a run must not push the host into swap. Do not "unify" those; only the Mach call
+> itself is shared.
 
 pytest-xdist resolves `-n auto` to the CPU count and never looks at memory, so on a
 many-core host a full-suite run inside an agent turn spawns one worker per core at roughly
@@ -490,7 +690,7 @@ slice's aggregate ceiling OOM-kills rather than throttles). xdist honors the
 environment variable when resolving `auto`, so the launch tail both agent spawn
 boundaries share (`acp/launch.py`, for `acp/client.py` and `acp/runtime.py`) seeds it via
 `resource_status.inject_xdist_auto_cap()`:
-`min(cpus, floor(available_gb * 0.5 / per_worker_gb))`, floored at 1, where `per_worker_gb` is the assumed steady-state footprint of one worker (3 GB on Linux and Windows, 16 GB on macOS; `_DEFAULT_XDIST_PER_WORKER_GB` / `_MACOS_XDIST_PER_WORKER_GB`, constants rather than config keys) and `cpus` is the process CPU allowance (`cpu_affinity.affinity_cpu_count()`, or 1 when unknown), computed from the same
+`min(cpus, floor(available_gb * 0.5 / per_worker_gb))`, floored at 1, where `per_worker_gb` is the assumed steady-state footprint of one worker (5 GB on Linux and Windows, 16 GB on macOS; `_DEFAULT_XDIST_PER_WORKER_GB` / `_MACOS_XDIST_PER_WORKER_GB`, constants rather than config keys) and `cpus` is the process CPU allowance (`cpu_affinity.affinity_cpu_count()`, or 1 when unknown), computed from the same
 cgroup-clamped memory probe the advisory `resource_status` tool uses. Half of the
 *currently available* memory, so two sessions sizing themselves at the same instant cannot
 jointly commit more than what was free. This shapes **only** `auto`/`logical` resolution:
@@ -530,8 +730,12 @@ itself and the injection works as described above.
    *counts* (subagent count, turn budget, pool size), not memory or CPU. The slice's
    runtime property is dropped when the user manager restarts (logout/reboot); the
    resource-pressure sampler detects the vanished ceiling on its next tick and
-   re-applies it, so the unprotected window is at most one sample interval — but only
-   on hosts where the gateway applied it in the first place.
+   re-applies it, so the unprotected window is at most one sample interval. A gateway
+   that started while the user was logged out never applied it, so the sampler has
+   nothing to restore; the first agent spawn after the login applies it instead (once
+   per login session). `MemoryHigh` follows the login session the same way: the first
+   spawn after a re-login re-applies it, and a failed apply disarms it only until the
+   next login session.
 
 4. **The xdist auto-cap is snapshotted at session spawn, not at test-run time.** Agent
    sessions are long-lived: a session spawned while memory was ample carries its generous
@@ -562,7 +766,7 @@ itself and the injection works as described above.
   reset, for different reasons.
 
 - **Idle expiry and `_cleanup_orphaned_mcp_servers` run on the same loop.** `_cleanup_loop`
-  in `session_parts/sweeps.py` runs every ~5 min (timeout/6, minimum 60s) and performs both idle session
+  in `session_parts/sweeps.py` runs every ~5 min (timeout/6, between 60s and 300s) and performs both idle session
   expiry and orphaned MCP server cleanup in the same iteration.
 
 - **The ACP read timeout is what enables cooperative cancellation.** The 20s `_READ_TIMEOUT`
@@ -588,10 +792,7 @@ itself and the injection works as described above.
   respawns under a new PID), so any pool built on it (`workflows/agent_pool.py`) is
   protected by construction; the knowledge `LLMPool` worker (`AcpWorker`,
   `knowledge/llm_pool.py`) registers inline because it does not ride that engine; and
-  `AcpRuntime` (`acp/runtime.py`) registers at spawn, which covers the code-review-sage
-  `ReviewPool` (`apps/builtins/code_review_sage/sage_lib/review_pool.py`), whose
-  `_BatchRuntimeHolder` multiplexes every concurrent review onto ONE batch-scoped
-  `AcpRuntime` rather than a pool of subprocesses.
+  `AcpRuntime` (`acp/runtime_spawn_launch.py`) registers at spawn.
 
 - **Browser-triggerable filesystem work runs on an isolated pool.** Dashboard list
   endpoints (`GET /api/skills`, `/api/agents/installed`, `/api/prompts`, plus the themes,
@@ -602,3 +803,31 @@ itself and the injection works as described above.
   `PUT`/`DELETE /api/prompts/{name}`) use the same pool for the same reason: directory
   resolution, the link check, and the write itself all touch the filesystem, and on a
   network-mounted home that is a multi-second stall the event loop must not take.
+  Quick dashboard reads stay off `subprocess_executor` too, because process-tree walks can
+  hold all of its workers past their callers' timeouts: the folder routes' archived-session
+  scan, the folder suggestion's directory match and sample titles, the artifact folder
+  list, and the terminal's cwd and title probes and selection redaction all run on
+  `discovery_executor` (`test/test_dashboard_reads_off_subprocess_pool.py`).
+  The top bar's `GET /api/system` poll is off both pools, on its own one-worker
+  `mc-sysmetrics` pool (`executors.system_metrics_executor`): a busy host can hold every
+  worker of either one for longer than a proxy in front of the dashboard waits, and the
+  route's lock already runs one collection at a time (`test/test_system_metrics_pool.py`).
+  The artifact routes' store calls (`artifacts_parts/route_plumbing._run_off_loop`, which
+  runs their reads, writes and listings, and its folder-reference resolver) run on their
+  own four-worker `mc-artifacts` pool (`artifact_store_pool.artifact_store_executor`), and
+  the peer checks internal calls over the dashboard or agent Unix socket take (the
+  dashboard socket's tenancy walk and session-token check in `token_auth_callers`, for a
+  call that declares `X-Session-Key`; the agent socket's capability and session-token
+  checks in `agent_ipc`) run on the four-worker `mc-peerid` pool
+  (`internal_caller_pool.peer_identity_executor`): queued on `subprocess_executor`, an
+  `/api/session-keepalive` ping or an `/api/artifacts/{slug}` read would wait behind spawns
+  and teardowns for minutes (`test/test_dashboard_reads_off_subprocess_pool.py`,
+  `test/test_dashboard_peer_auth.py`).
+  The Subagents panel's reconnect replay (the crew-log fold, or the run-folder scan with
+  the log off) stays off both the default executor and `discovery_executor`, on its own
+  two-worker `mc-replay` pool (`subagent_replay_scope.replay_executor`): every tab starts
+  one on each connect, so a reconnect burst would otherwise hold the workers every
+  `asyncio.to_thread` caller or every chat turn needs (`test/test_subagent_replay_scope.py`).
+  An app's `ctx.pods` calls (`apps.pods_sdk`) run their exchange on the four-worker
+  `mc-pods` pool, so a long lock wait never holds the gateway's shared pool
+  (`test/test_app_pods_sdk.py`).

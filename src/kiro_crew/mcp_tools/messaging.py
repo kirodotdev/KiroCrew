@@ -18,57 +18,27 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import file_delivery_consent, mcp_core
-from kiro_crew.constants import CHANNEL_OWNER_DM_NAMESPACES
+from kiro_crew import mcp_core
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes
-from kiro_crew.platform import binary_content_is_flagged
+from kiro_crew.mcp_tools.catalog.messaging import (  # noqa: F401
+    _CHANNEL_SESSIONS,
+    _SESSION_TARGETS,
+    schemas,
+)
 from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.platform import wide_content_is_flagged
-from kiro_crew.security import BINARY_MIME_ALLOWLIST, redact_credentials, redact_exfiltration_urls
+from kiro_crew.security import (
+    BINARY_MIME_ALLOWLIST,
+    redact_credentials,
+    redact_exfiltration_urls,
+    refuses,
+)
 from kiro_crew.validation import _SLACK_TS_RE, CHANNEL_ID_RE, CHANNEL_MAX_LEN
-
-#: ``session`` values that name a chat channel rather than a delivery mode. Each
-#: one delivers a DM to that channel's own configured owner: the gateway resolves
-#: the destination from the transport's configured-target allowlist, so the
-#: agent cannot address anyone the user has not configured for that channel.
-#:
-#: DERIVED from the channel roster, not hand-listed, for the reason
-#: ``SEND_MESSAGE_SCHEMA`` already gives about ``channel_type``: a second copy of
-#: the roster goes stale when a transport is added. This one had. It read
-#: ``("discord",)`` while the gateway leg it feeds
-#: (``dashboard/handlers/messaging.py::_deliver_channel_dm``) was already
-#: channel-neutral — it looks the transport up by name and takes the destination
-#: from that transport's own ``configured_targets()`` — so the eight other
-#: registered channels were refused HERE, by a validator, on their way to a leg
-#: that could serve them.
-#:
-#: Widening the accepted set does not widen the reachable AUDIENCE. Whether a
-#: given channel can actually take a proactive DM is answered per send by
-#: ``_owner_dm_target``, which returns a target only when the transport
-#: advertises exactly ONE available direct target: a channel that needs prior
-#: inbound state (Teams, WeCom) or cannot DM proactively at all (Feishu) marks
-#: its targets unavailable and still degrades to the dashboard notification, and
-#: an ambiguous allow-list is refused rather than guessed at. That gate is at the
-#: side-effect boundary and reads live config, which is where it has to be — a
-#: static tuple here cannot answer a runtime question.
-#:
-#: The two exclusions live with the roster in ``constants.CHANNEL_SEND_NAMESPACES``,
-#: which the gateway's accepted ``channel_type`` set and the validator's pattern
-#: also read, so the subtraction is not respelled per reader. This leg reads the
-#: narrower ``CHANNEL_OWNER_DM_NAMESPACES``, because inferring an OWNER needs the
-#: transport to tell configured recipients from peers learned off inbound traffic
-#: and not every one does -- the reason is recorded at that definition.
-_CHANNEL_SESSIONS: tuple[str, ...] = CHANNEL_OWNER_DM_NAMESPACES
-
-#: Every accepted ``session`` value. The advertised enum is built from this, so
-#: the contract the model is shown and the validation a call is held to cannot
-#: drift apart.
-_SESSION_TARGETS: tuple[str, ...] = ("origin", "slack", *_CHANNEL_SESSIONS)
 
 #: Options that exist only in Slack's protocol: a Block Kit layout, a Slack
 #: channel/user id, a Slack thread timestamp and its broadcast flag, and Slack's
@@ -85,389 +55,6 @@ _SLACK_ONLY_FIELDS: tuple[str, ...] = (
     "unfurl_links",
     "unfurl_media",
 )
-
-
-def schemas() -> list[dict[str, Any]]:
-    """Descriptors for the messaging tools."""
-    return [
-        {
-            "name": "send_message",
-            "description": (
-                "Send a message to the user. By default delivers a dashboard "
-                "notification only. Use this whenever you decide someone should "
-                "be notified — most commonly in silent cron jobs, but applicable "
-                "any time proactive notification is needed."
-                "\n\nsession param (optional):"
-                "\n  omitted   — dashboard notification only (default)."
-                '\n  "slack"   — Slack DM + dashboard notification.'
-                '\n  a channel name ("discord", "telegram", "webex", "teams",'
-                ' "whatsapp", "imessage", "feishu") — a DM to'
-                " that channel's own configured owner + dashboard notification."
-                " Only a destination the user already allow-listed for that channel"
-                " is reachable, and only when exactly one is configured: an"
-                " ambiguous allow-list, a channel that is not connected, and a"
-                " channel that cannot DM proactively all fall back to the"
-                " dashboard notification and say so rather than reporting success."
-                ' Not "wecom" or "weixin": each advertises peers learned from'
-                " inbound traffic beside configured ones, so an owner cannot be told"
-                " apart from whoever messaged the bot. Reach those with channel_type,"
-                " which addresses a conversation instead of inferring a recipient."
-                '\n  "origin"  — inject into the dashboard session that spawned'
-                " this cron. Falls through to notification-only if origin is"
-                " unreachable (tab closed, history deleted, or cron has no origin)."
-                "\n\nSlack only: set 'channel' to target a tracked channel, or "
-                "'user' to DM an allowed user, at most one, not both, and either "
-                "one always sends to Slack. channel, user, blocks, thread_ts, "
-                "reply_broadcast and unfurl_links/unfurl_media are Slack protocol "
-                "options: combining any of them with a channel session is REFUSED, "
-                "not silently ignored."
-                "\n\nOn a non-Slack messaging channel (Telegram, Discord, Teams, "
-                "Webex, WeCom, Weixin, WhatsApp, iMessage, Feishu) set 'channel_type' to "
-                "that channel's name to post into the conversation you are already "
-                "talking in. Use it in preference to a channel session whenever you "
-                "are talking on that channel — it reaches the conversation at hand, "
-                "where a channel session reaches the channel's configured owner "
-                "wherever the call came from. The Slack-only options above are "
-                "rejected alongside it."
-                "\n\nTo reach a NON-Slack channel (Webex, Telegram, Discord, …) at"
-                " a specific destination, pass channel_type plus target_id, where"
-                " target_id is one of the opaque ids that channel exposes as a"
-                " configured destination. The channel's own allow-list is"
-                " re-checked when the message is sent, so an id that is no longer"
-                " configured is refused. This pair addresses the destination"
-                " directly, so combining it with session or any Slack option"
-                " (channel, user, blocks, thread_ts, reply_broadcast, unfurl_*) is"
-                " REFUSED, not silently ignored."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "text": {
-                        "type": "string",
-                        "description": "Message text. Also used as fallback when blocks are provided.",
-                    },
-                    "title": {
-                        "type": "string",
-                        "description": "Optional title for the notification",
-                    },
-                    "blocks": {
-                        "type": "array",
-                        "description": (
-                            "Optional Slack Block Kit blocks array. When provided, "
-                            "the message is sent as rich Block Kit with text as "
-                            "fallback. Agent-supplied blocks cannot contain image "
-                            "or video blocks, or image_url, thumbnail_url, or "
-                            "video_url fields; those server-fetched media forms are "
-                            "refused."
-                        ),
-                        "items": {"type": "object"},
-                        "maxItems": 50,
-                    },
-                    "channel": {
-                        "type": "string",
-                        "description": "Slack-only. Target channel ID (e.g. C0123ABC456). Must be a tracked channel. Omit to send to owner DM.",
-                    },
-                    "user": {
-                        "type": "string",
-                        "description": "Slack-only. Target user ID (e.g. U0123ABC456) to DM. Must be an allowed user. Omit to send to owner DM.",
-                    },
-                    "channel_type": {
-                        "type": "string",
-                        "description": (
-                            "Deliver into the non-Slack messaging conversation this "
-                            "session belongs to, named by its transport: "
-                            '"telegram", "discord", "teams", "webex", "wecom", '
-                            '"weixin", "whatsapp", "imessage" or "feishu". Use it when the '
-                            "[RUNTIME] marker says you are talking over one of "
-                            "those channels and you want a proactive message "
-                            "(a silent cron's report, a finished background task) "
-                            "to reach the user THERE rather than only in the "
-                            'dashboard bell. Not for Slack — use session="slack". '
-                            "Cannot be combined with 'channel', 'user' or "
-                            "'thread_ts', which are Slack-only routing fields. "
-                            "Pass target_id alongside it to name an EXPLICIT "
-                            "destination on that transport instead of this "
-                            "session's own conversation."
-                        ),
-                    },
-                    "target_id": {
-                        "type": "string",
-                        "description": (
-                            "Opaque configured-destination id on channel_type "
-                            "(e.g. 'user:someone@example.com'), as that channel "
-                            "advertises it. Requires channel_type. Omit it to reach "
-                            "the conversation this session already belongs to. The "
-                            "channel's own allow-list is re-checked at send time, so "
-                            "an id that is no longer configured is refused."
-                        ),
-                    },
-                    "unfurl_links": {
-                        "type": "boolean",
-                        "description": (
-                            "Deprecated. Link previews are always off on bot "
-                            "posts (a preview is a zero-click fetch of the "
-                            "URL). false is accepted; true is refused."
-                        ),
-                    },
-                    "unfurl_media": {
-                        "type": "boolean",
-                        "description": (
-                            "Deprecated. Media previews are always off on bot "
-                            "posts. false is accepted; true is refused."
-                        ),
-                    },
-                    "thread_ts": {
-                        "type": "string",
-                        "description": (
-                            "Optional Slack thread timestamp (e.g. '1712793600.123456'). "
-                            "When provided, the message is posted as a threaded reply under "
-                            "that parent message. Works with 'channel' (thread in channel) "
-                            "or 'user' (thread in DM)."
-                        ),
-                    },
-                    "reply_broadcast": {
-                        "type": "boolean",
-                        "description": (
-                            "When true and 'thread_ts' is set, also broadcast the threaded reply "
-                            "to the channel's main message list. Requires 'thread_ts' — passing "
-                            "reply_broadcast=true without thread_ts returns 400. Defaults to false."
-                        ),
-                    },
-                    "include_session_link": {
-                        "type": "boolean",
-                        "description": (
-                            "When true and the message is delivered to Slack, append an "
-                            '"Open session" button that deep-links to THIS session\'s '
-                            "dashboard chat (a cron links to its origin session). The link "
-                            "is built server-side from the verified caller identity, so it "
-                            "always points at the calling session — you never assemble it. "
-                            "The button's embedded sign-in credential expires ~5 minutes "
-                            "after send: a later tap still opens the session for a browser "
-                            "holding a dashboard session cookie, and otherwise lands on "
-                            "the sign-in page — so do not present the button as a durable "
-                            "link. Silently omitted (message still delivered) for non-Slack "
-                            "delivery, a caller with no resolvable session, or when no "
-                            "dashboard origin/tunnel is available. Defaults to false."
-                        ),
-                    },
-                    "session": {
-                        "type": "string",
-                        "enum": list(_SESSION_TARGETS),
-                        "description": (
-                            "Delivery routing. Omit for notification bell only (default). "
-                            '"slack" adds Slack DM delivery. A channel name (e.g. '
-                            '"discord", "webex", "telegram") sends a DM on that channel '
-                            "to its configured owner instead; it takes none of the "
-                            "Slack-only options above, and falls back to the "
-                            "notification (saying so) when that channel is not "
-                            "connected or no single configured recipient can be "
-                            'resolved. "origin" injects into the dashboard session '
-                            "that spawned this cron (falls back to notification if "
-                            "unreachable)."
-                        ),
-                    },
-                },
-                "required": ["text"],
-            },
-        },
-        {
-            "name": "send_notification",
-            "description": (
-                "Publish a notification to the Kiro Crew notification center "
-                "(bell feed) through the system.agent channel. Unlike "
-                "send_message, this is a pure notification: "
-                "it never sends chat messages or DMs. "
-                "Supports priority tiers, a dashboard-internal "
-                "deep link, and group stacking. Use for structured, glanceable "
-                "signals (job done, threshold crossed); use send_message for "
-                "conversational delivery."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "title": {
-                        "type": "string",
-                        "description": "Notification title (required, <= 500 chars).",
-                    },
-                    "body": {
-                        "type": "string",
-                        "description": "Body text (markdown, <= 20000 chars).",
-                    },
-                    "priority": {
-                        "type": "string",
-                        "enum": ["critical", "default", "passive"],
-                        "description": (
-                            "critical = badge+sound+banner, default = badge, with "
-                            "sound and banner per the channel's settings, "
-                            "passive = feed-only. Omit for the channel default."
-                        ),
-                    },
-                    "url": {
-                        "type": "string",
-                        "description": (
-                            "Dashboard-internal deep link (path starting with '/', "
-                            "e.g. '/schedule'). External URLs are rejected."
-                        ),
-                    },
-                    "group_key": {
-                        "type": "string",
-                        "description": (
-                            "Notes sharing a group_key collapse into one stack in "
-                            "the feed. Use for repeated signals of the same kind."
-                        ),
-                    },
-                    "actions": {
-                        "type": "array",
-                        "maxItems": 4,
-                        "description": (
-                            "Inline action buttons (max 4). Each item: "
-                            '{"id": str (<=64), "label": str (<=40), "url"?: '
-                            "dashboard-internal path (<=500)}. Rendered on the "
-                            "notification card; url-less actions are legal but "
-                            "render nothing."
-                        ),
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "id": {"type": "string"},
-                                "label": {"type": "string"},
-                                "url": {"type": "string"},
-                            },
-                            "required": ["id", "label"],
-                        },
-                    },
-                },
-                "required": ["title"],
-            },
-        },
-        {
-            "name": "delete_message",
-            "description": (
-                "Delete a message previously sent by this bot. Only works on "
-                "messages authored by the Kiro Crew bot itself (Slack API constraint). "
-                "Use to clean up transient notifications after the user acknowledges them."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "channel": {
-                        "type": "string",
-                        "description": "Channel ID where the message was posted.",
-                    },
-                    "ts": {
-                        "type": "string",
-                        "description": "Timestamp of the message to delete (from send_message response).",
-                    },
-                },
-                "required": ["channel", "ts"],
-            },
-        },
-        {
-            "name": "update_message",
-            "description": (
-                "Edit a message previously sent by this bot, in place. Only works "
-                "on messages authored by the Kiro Crew bot itself (Slack API "
-                "constraint). Use for a rolling status message — progress, a live "
-                "checklist, a result that supersedes an earlier one — instead of "
-                "posting a follow-up that buries the original. Either text or "
-                "blocks is required, and what you pass REPLACES the message: an "
-                "edit carrying only blocks drops the old text, and one carrying "
-                "only text drops the old blocks."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "channel": {
-                        "type": "string",
-                        "description": "Channel ID where the message was posted.",
-                    },
-                    "ts": {
-                        "type": "string",
-                        "description": "Timestamp of the message to edit (from send_message response).",
-                    },
-                    "text": {
-                        "type": "string",
-                        "description": (
-                            "Replacement message text. Required unless blocks is "
-                            "given; pass it alongside blocks as the notification "
-                            "fallback."
-                        ),
-                    },
-                    "blocks": {
-                        "type": "array",
-                        "maxItems": 50,
-                        "items": {"type": "object"},
-                        "description": "Replacement Block Kit blocks (max 50).",
-                    },
-                },
-                "required": ["channel", "ts"],
-            },
-        },
-        {
-            "name": "read_slack_profile",
-            "description": (
-                "Read a Slack user's profile. Returns display name, title, "
-                "status, timezone, and other profile fields. Rate limited to "
-                "5 lookups per minute."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "user": {
-                        "type": "string",
-                        "description": "Slack user ID (e.g. U0123ABC456).",
-                    },
-                },
-                "required": ["user"],
-            },
-        },
-        {
-            "name": "file_send",
-            "description": (
-                "Send a file to the user. Copies the file to the outbox and "
-                "notifies the dashboard with a download link. When this "
-                "session is linked to a Telegram, Discord or WeCom "
-                "conversation the file is also delivered there natively; "
-                "otherwise it uploads to "
-                "Slack when the caller's Slack identity permits it. Use "
-                "when you've generated a report, export or artifact the "
-                "user should receive. Any text file is accepted, but a "
-                "binary file only when it is audio, video, an image or a "
-                "PDF: other binary formats (zip, tar, Office "
-                "documents) are refused, so give the user their path "
-                "instead. Native channel delivery is "
-                "not guaranteed: the result reports skips and failures, and "
-                "a Slack-linked session reports a successful Slack upload. "
-                "If neither delivers, the file remains available from the "
-                "dashboard. To put an IMAGE inline in a "
-                "messaging conversation, reference it in your reply as "
-                "![alt](/abs/path) from the session's working directory or "
-                "the browser tool's own output directory "
-                "($PLAYWRIGHT_MCP_OUTPUT_DIR, where playwright-cli screenshots "
-                "land) — the channel renderer uploads it as a native picture, "
-                "which this tool's outbox copy is not eligible for."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Absolute path to the file to send"},
-                    "description": {
-                        "type": "string",
-                        "description": "Brief description of what the file is",
-                    },
-                    "channel": {
-                        "type": "string",
-                        "description": (
-                            "Optional Slack channel ID (e.g. C0123ABC456) to upload "
-                            "the file to. Must be a tracked channel the bot is a "
-                            "member of. Omit to send to the owner's DM."
-                        ),
-                    },
-                },
-                "required": ["path"],
-            },
-        },
-    ]
 
 
 def send_message(name: str, args: dict[str, Any]) -> str:
@@ -512,6 +99,8 @@ def send_message(name: str, args: dict[str, Any]) -> str:
     # destination on it. The gateway rejects it without one.
     if args.get("target_id"):
         payload["target_id"] = args["target_id"]
+    if args.get("format"):
+        payload["format"] = args["format"]
     if args.get("channel"):
         payload["channel"] = args["channel"]
     if args.get("user"):
@@ -653,19 +242,33 @@ def send_message(name: str, args: dict[str, Any]) -> str:
     else:
         resp = mcp_core._post("/api/send-message", payload)
     if not resp.get("ok"):
-        if resp.get("code") == "channel_delivery_failed":
+        if resp.get("code") in ("channel_delivery_failed", "channel_not_permitted"):
             # "Error:" prefix: call_tool_with_logging classifies only
             # "Error:"-prefixed returns as failures, and a channel send that
-            # reached nobody must land in the audit trail as one — "Failed:"
-            # would be recorded as a completed call.
+            # reached nobody -- a fault or a permission refusal -- must land in
+            # the audit trail as one; "Failed:" would be recorded as a completed
+            # call.
             return f"Error: {resp.get('error') or resp}"
+        # ``transport_error`` marks a failure after the request may have reached
+        # the gateway, most often this client's read timeout while the route is
+        # still delivering. "Failed:" reads as undelivered, so the model sends the
+        # same message again and the person gets it twice. A refused connection
+        # never sets the flag, because nothing was sent.
+        if resp.get("transport_error"):
+            return (
+                f"Error: {resp.get('error') or resp}. The outcome is unknown: the "
+                "gateway may still deliver this message after this call stopped "
+                "waiting. Do not send it again; look at the destination first."
+            )
         return f"Failed: {resp}"
     # The channel-addressed leg posts ONLY to the named target and publishes no
     # dashboard notification, and its target may be a room rather than a DM, so it
     # cannot borrow the DM-leg's "DM + notification" string below (that leg always
     # notifies first and only ever targets the owner's DM). Report what actually
-    # happened, keyed off the pair this call sent.
-    if payload.get("channel_type"):
+    # happened, keyed off the pair this call sent. ``channel_type`` alone is the
+    # session's own conversation (or, beside ``session="origin"``, the fallback
+    # behind the origin chat): the route's ``delivered_to`` below names that one.
+    if payload.get("channel_type") and payload.get("target_id"):
         parts = resp.get("parts", 1)
         suffix = "" if parts == 1 else f" ({parts} parts)"
         return f"Message sent to {payload['channel_type']} target {payload.get('target_id', '')}{suffix}."
@@ -694,17 +297,19 @@ def send_message(name: str, args: dict[str, Any]) -> str:
     # which defaults to Slack) so the caller can detect the miss and retry
     # instead of reading a success string for a notification-only send.
     if session == "slack":
-        return "⚠️ Slack unavailable — delivered as dashboard notification only (NOT in Slack)."
+        return (
+            "Warning: Slack unavailable — delivered as dashboard notification only (NOT in Slack)."
+        )
     if session in _CHANNEL_SESSIONS:
         return (
-            f"⚠️ {session} unavailable (not connected, or no configured DM target) — "
+            f"Warning: {session} unavailable (not connected, or no configured DM target) — "
             f"delivered as dashboard notification only (NOT in {session})."
         )
     if session:
         return "Session injection unavailable — delivered as notification."
     if is_cron:
         return (
-            "⚠️ Cron send reached the dashboard notification only — NOT posted to Slack "
+            "Warning: Cron send reached the dashboard notification only — NOT posted to Slack "
             "(owner DM unavailable: no Slack client or owner_id). Verify Slack delivery."
         )
     return "Notification delivered."
@@ -734,7 +339,7 @@ def send_notification(name: str, args: dict[str, Any]) -> str:
     if _gov_note:
         return f"Error: {_gov_note}"
     payload = {"title": args["title"]}
-    for key in ("body", "priority", "url", "group_key", "actions"):
+    for key in ("body", "priority", "url", "group_key", "key", "actions"):
         if args.get(key):
             payload[key] = args[key]
     resp = mcp_core._post("/api/notifications/agent", payload)
@@ -752,10 +357,36 @@ def send_notification(name: str, args: dict[str, Any]) -> str:
     )
 
 
+def dismiss_notification(name: str, args: dict[str, Any]) -> str:
+    caller_session, _strict_err = mcp_core.require_strict_session_key(
+        "Error: cannot verify caller identity for dismiss_notification "
+        "(no gateway-injected session key or HMAC-verified pid). "
+        "Refusing to remove a notification without a trusted governance identity."
+    )
+    if not caller_session:
+        return _strict_err
+    # The same boundaries as send_notification: a channel agent may not reach the
+    # notification center, and a configured messaging denial holds fail-closed.
+    _chan_deny = mcp_core._deny_channel_agent_messaging(caller_session, "dismiss_notification")
+    if _chan_deny:
+        return _chan_deny
+    _gov_note = mcp_core._vet_messaging_governance(
+        caller_session, tool_name="dismiss_notification", fail_closed=True
+    )
+    if _gov_note:
+        return f"Error: {_gov_note}"
+    resp = mcp_core._post("/api/notifications/agent/dismiss", {"key": args["key"]})
+    if not resp.get("ok"):
+        return f"Error: {resp}"
+    if not resp.get("dismissed"):
+        return f"No notification holds the key {args['key']!r}; nothing to dismiss."
+    return f"Notification {args['key']!r} dismissed from the notification center."
+
+
 def delete_message(name: str, args: dict[str, Any]) -> str:
     channel = args.get("channel", "")
     msg_ts = args.get("ts", "")
-    if len(channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.match(channel):
+    if len(channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.fullmatch(channel):
         mcp_core.sel().log_tool_invocation(
             session_key=mcp_core._resolve_session_key(),
             source="mcp",
@@ -763,7 +394,7 @@ def delete_message(name: str, args: dict[str, Any]) -> str:
             outcome="error",
         )
         return "Error: invalid channel ID format."
-    if not _SLACK_TS_RE.match(msg_ts):
+    if not _SLACK_TS_RE.fullmatch(msg_ts):
         mcp_core.sel().log_tool_invocation(
             session_key=mcp_core._resolve_session_key(),
             source="mcp",
@@ -816,10 +447,10 @@ def update_message(name: str, args: dict[str, Any]) -> str:
             outcome=outcome,
         )
 
-    if not CHANNEL_ID_RE.match(channel):
+    if not CHANNEL_ID_RE.fullmatch(channel):
         _audit("error")
         return "Error: invalid channel ID format."
-    if not _SLACK_TS_RE.match(msg_ts):
+    if not _SLACK_TS_RE.fullmatch(msg_ts):
         _audit("error")
         return "Error: invalid message timestamp format."
     if not text and not blocks:
@@ -889,6 +520,46 @@ def read_slack_profile(name: str, args: dict[str, Any]) -> str:
     return json.dumps(profile, indent=2)
 
 
+def read_slack_history(name: str, args: dict[str, Any]) -> str:
+    # Strict identity and channel-agent containment, as update_message holds
+    # them: kirocrew-core is auto-approved, so channel.py's permission guard never
+    # sees this call, and a channel agent could relay one channel's messages into
+    # its own thread.
+    caller, strict_err = mcp_core.require_strict_session_key(
+        "Error: cannot verify caller identity for a read_slack_history call "
+        "(no gateway-injected session key or HMAC-verified pid). "
+        "Refusing to read channel messages for a caller that cannot be identified."
+    )
+    if not caller:
+        return strict_err
+    chan_deny = mcp_core._deny_channel_agent_messaging(caller, "read_slack_history")
+    if chan_deny:
+        return chan_deny
+
+    def _audit(outcome: str) -> None:
+        mcp_core.sel().log_tool_invocation(
+            session_key=caller, source="mcp", tool_name="read_slack_history", outcome=outcome
+        )
+
+    # The caller's own ``channels`` scope: the gateway route checks the host's,
+    # so a session or app narrowed off Slack would otherwise still read it.
+    gov_chan = mcp_core._vet_channel_governance(caller, "slack", tool_name="read_slack_history")
+    if gov_chan:
+        _audit("denied")
+        return f"Error: {gov_chan}"
+    resp = mcp_core._post("/api/slack-history", args, session_key=caller)
+    if resp.get("error"):
+        _audit("error")
+        return f"Error: {resp['error']}"
+    _audit("success")
+    messages = resp.get("messages", [])
+    # Defence-in-depth, as read_slack_profile: redact again before the LLM.
+    for m in messages:
+        text, _ = redact_exfiltration_urls(str(m.get("text") or ""))
+        m["text"], _ = redact_credentials(text)
+    return json.dumps(messages, indent=2)
+
+
 def _describe_channel_skip(reason: str) -> str:
     """Render a channel-leg skip *reason* as an actionable warning clause.
 
@@ -906,11 +577,11 @@ def _describe_channel_skip(reason: str) -> str:
 
     ``channel_upload_unsupported`` gets no remedy either, for the neighbouring
     reason: it fires for any channel with no document verb wired, and that set
-    spans both capabilities. Discord would honour an inline reference
-    (``files_outbound=True``) but WeCom, Weixin, iMessage and Feishu declare
-    ``files_outbound=False``, so their renderers leave the reference in the text
-    as literal markup. The reason string cannot tell those cases apart, and
-    naming a route that silently does nothing on half of them is worse than
+    spans both capabilities. Teams, Webex and WhatsApp would honour an
+    inline reference (``files_outbound=True``) but iMessage declares
+    ``files_outbound=False``, so its renderer leaves the reference in the text as
+    literal markup. The reason string cannot tell those cases apart, and
+    naming a route that silently does nothing on some of them is worse than
     naming none — the channel type is already in the reason for a caller that
     wants to look further.
 
@@ -956,9 +627,46 @@ def _describe_slack_skip(reason: str) -> str:
     return f" (Slack upload skipped: {reason}; the file is available in the dashboard)"
 
 
+def _caption_not_sent(refusal: str) -> str:
+    """The suffix for a file delivered without its too-long preamble.
+
+    *refusal* is the endpoint's ``too_long_for_channel`` error, which names the
+    leg, the cap and its unit. The note goes through ``send_message``, never a
+    second ``file_send``: that would add another outbox copy and dashboard card.
+    """
+    return f" (description not sent: {refusal}; send the note with send_message)"
+
+
+def _upload_reply_lost(leg: str, error: object) -> str:
+    """The clause for an upload leg whose reply was lost (``transport_error``).
+
+    The gateway keeps uploading after this client stops waiting, so the file may
+    still arrive. "upload failed" reads as undelivered and the agent sends the
+    file again, so the person gets it twice. Worded as ``send_message`` words its
+    own lost reply.
+    """
+    return (
+        f" ({leg} upload outcome unknown: {error}. The gateway may still deliver this "
+        "file after this call stopped waiting. Do not send it again; look at the "
+        "destination first.)"
+    )
+
+
 def file_send(name: str, args: dict[str, Any]) -> str:
     src = Path(args.get("path", ""))
+    # The preamble. Redacted on the way in, exactly like the legacy description, so
+    # a report's note cannot carry a credential or an exfiltration URL to any
+    # audience. ONE field, every leg: the Slack leg posts it as the file's
+    # ``initial_comment`` and the native-channel leg as its ``send_document``
+    # caption — both read ``description`` by the same name, so they cannot drift.
+    # This is the first of two redactions: each endpoint re-applies its own
+    # display-form floor (redact_for_display) on top of this literal one, so the
+    # legs stay defence-in-depth rather than relying on a single scrub.
     desc = redact(args.get("description", ""))
+    # The result string is a one-line summary, not the preamble itself: cap what
+    # the caller sees so a long preamble does not balloon the tool result. The
+    # legs still receive the full ``desc`` above.
+    echo_desc = desc if len(desc) <= 120 else desc[:117] + "..."
     try:
         raw = safe_read_file_bytes(str(src))
     except FileTooLargeError as e:
@@ -980,7 +688,7 @@ def file_send(name: str, args: dict[str, Any]) -> str:
         )
         return f"Error: file not found or access denied: {src}"
     clean_name = src.name
-    if redact(clean_name) != clean_name:
+    if refuses(clean_name, redact):
         mcp_core.sel().log_tool_invocation(
             session_key="mcp_core",
             source="mcp",
@@ -988,23 +696,12 @@ def file_send(name: str, args: dict[str, Any]) -> str:
             outcome="denied",
             error=f"sensitive_filename: {redact(clean_name)}",
         )
-        file_delivery_consent.audit_refusal(
-            file_delivery_consent.CLASS_OWNER_DASHBOARD,
-            leg="file_send",
-            name=redact(clean_name),
-            reason="flagged name",
-        )
         return "Error: filename contains sensitive content. Rename the file first."
-    # Content is scanned whichever way it decodes: UTF-8 text through ``redact``,
-    # non-UTF-8 bytes through the shared ``binary_content_is_flagged``. Binary
-    # must also carry an allow-listed MIME type (deny-by-default), and that check
-    # runs first so bytes of a type this path refuses outright are never scanned.
-    # ``wide_content_is_flagged`` runs on BOTH branches: NUL-interleaved ASCII is
-    # valid UTF-8, so a wide-encoded credential decodes cleanly and its characters
-    # arrive NUL-separated, which the contiguous-ASCII detectors do not match.
-    flagged = False
+    # The owner's own outbox and dashboard get the bytes as-is: no content scan
+    # here. Binary still needs an allow-listed MIME type. The Slack and channel
+    # upload legs scan on their own in ``_gate_upload_file``.
     try:
-        text = raw.decode("utf-8")
+        raw.decode("utf-8")
     except UnicodeDecodeError:
         guessed = mimetypes.guess_type(clean_name)[0] or ""
         if guessed not in BINARY_MIME_ALLOWLIST:
@@ -1016,47 +713,6 @@ def file_send(name: str, args: dict[str, Any]) -> str:
                 error=f"binary_mime_not_allowed: {guessed}",
             )
             return f"Error: binary file type not allowed: {guessed or 'unknown'}. Allowed: audio, video, image, PDF."
-        flagged = binary_content_is_flagged(raw)
-    else:
-        flagged = redact(text) != text or wide_content_is_flagged(raw)
-    # A positive here is almost always CORRECT -- the reported case (a VPN device
-    # private key) matches the PEM branch, the highest-confidence detector in the
-    # catalogue -- so the remedy is not a looser scan but an owner who can say
-    # "that is mine". The grant covers ONLY this machine's outbox and the owner's
-    # own authenticated dashboard; the Slack and channel upload legs route through
-    # ``_gate_upload_file``, which does not read the consent store and refuses them
-    # regardless (see file_delivery_consent for why that is structural).
-    delivered_under_consent = False
-    if flagged:
-        if not file_delivery_consent.is_granted(file_delivery_consent.CLASS_OWNER_DASHBOARD):
-            mcp_core.sel().log_tool_invocation(
-                session_key="mcp_core",
-                source="mcp",
-                tool_name="file_send",
-                outcome="denied",
-                error="sensitive_content_detected",
-            )
-            # The error string below reaches the AGENT. This entry is what reaches
-            # the OWNER, so it carries the name: the panel it points them at asks
-            # them to allow delivery, and an owner who cannot see which of their
-            # files was stopped has nothing to base that on.
-            file_delivery_consent.audit_refusal(
-                file_delivery_consent.CLASS_OWNER_DASHBOARD,
-                leg="file_send",
-                name=clean_name,
-                reason="flagged content",
-            )
-            return (
-                "Error: file content contains sensitive data; send aborted. The owner "
-                "can allow delivery to this machine's outbox and their own dashboard "
-                "in Settings > Security > Flagged-file delivery (owner-gated; no agent "
-                "can write it). That panel ARMS the request via POST "
-                "/api/file-delivery/consent?destination_class=owner_dashboard; the grant "
-                "is then RECORDED only by running `kirocrew file-delivery approve` on the "
-                "host, so arming alone leaves delivery blocked. The Slack and channel "
-                "upload legs can never be granted."
-            )
-        delivered_under_consent = True
     dest = mcp_core.outbox_dir() / clean_name
     try:
         with dest.open("xb") as f:
@@ -1067,26 +723,6 @@ def file_send(name: str, args: dict[str, Any]) -> str:
             / f"{Path(clean_name).stem}_{uuid.uuid4().hex}{Path(clean_name).suffix}"
         )
         dest.write_bytes(raw)
-    if delivered_under_consent:
-        # Emitted once the bytes are on disk. A full outbox or a read-only
-        # workspace is an ordinary operational condition, and only
-        # ``FileExistsError`` is recovered above, so any other write error
-        # propagates from here; a record written before the copy would claim a
-        # consented delivery that never happened and there is no retraction
-        # entry to correct it. Over-reporting a release of flagged content is the
-        # direction an incident review cannot afford.
-        mcp_core.sel().log_tool_invocation(
-            session_key="mcp_core",
-            source="mcp",
-            tool_name="file_send",
-            outcome="completed",
-            error="sensitive_content_delivered_with_consent",
-        )
-        file_delivery_consent.audit_decision(
-            file_delivery_consent.CLASS_OWNER_DASHBOARD,
-            outcome="delivered",
-            detail=f"file_send: {clean_name}",
-        )
     mcp_core.sel().log_tool_invocation(
         session_key="mcp_core",
         source="mcp",
@@ -1106,26 +742,12 @@ def file_send(name: str, args: dict[str, Any]) -> str:
     )
     if d.get("error"):
         return f"Error: {d['error']}"
-    # Under an owner grant the third-party legs are not attempted AT ALL. The
-    # shared ``_gate_upload_file`` would refuse them anyway -- it does not read the
-    # consent store, which is what makes that refusal structural rather than a
-    # check someone could invert -- but handing flagged bytes to a handler that
-    # will refuse them is a needless hop for content the owner scoped to their own
-    # dashboard. Returning here keeps the grant's blast radius to exactly the
-    # destination class it names, and belt-and-braces means neither layer is load
-    # bearing alone.
-    if delivered_under_consent:
-        msg = f"File sent: {dest.name} ({desc})" if desc else f"File sent: {dest.name}"
-        return (
-            f"{msg} (delivered to the dashboard under the owner's file-delivery "
-            "consent; Slack and channel upload skipped)"
-        )
-    # Native channel delivery first: when the caller's session is linked to a
-    # non-Slack conversation with a document-capable transport (a Telegram
-    # chat today), the file belongs THERE — the user who asked for it is
-    # reading that surface, and the dashboard card is the fallback, not the
-    # delivery. The endpoint resolves the destination exclusively from the
-    # caller's session map entry (this tool cannot name a conversation) and
+    # Native channel delivery first: when the caller's session is linked to, or
+    # reads in, a non-Slack conversation with a document-capable transport,
+    # the file belongs THERE — the user who asked for it is reading that
+    # surface, and the dashboard card is the fallback, not the delivery. The
+    # endpoint resolves the destination only from what the gateway holds for
+    # the caller (this tool cannot name a conversation) and
     # answers ``delivered: false`` for every "no destination here" case — in
     # which case the Slack leg below runs exactly as it always has.
     #
@@ -1141,6 +763,7 @@ def file_send(name: str, args: dict[str, Any]) -> str:
     # the named Slack channel.
     channel_warning = ""
     channel_skip_reason = ""
+    msg = f"File sent: {dest.name} ({echo_desc})" if echo_desc else f"File sent: {dest.name}"
     # Resolve-half of the shared strict gate only: file_send degrades (skips
     # the native channel leg) rather than refusing when identity is absent.
     strict_key, _ = mcp_core.require_strict_session_key("file_send native delivery")
@@ -1150,11 +773,29 @@ def file_send(name: str, args: dict[str, Any]) -> str:
             {"file_path": str(dest), "filename": dest.name, "description": desc},
             session_key=strict_key,
         )
+        caption_note = ""
+        if channel_resp.get("code") == "too_long_for_channel":
+            # The linked chat is where the reader is, so the file still goes there,
+            # once more without the caption: the outbox copy and the dashboard card
+            # already exist, so a resend from the agent would duplicate both.
+            # Falling through to Slack would deliver where the reader is not looking.
+            caption_note = _caption_not_sent(str(channel_resp["error"]))
+            channel_resp = mcp_core._post(
+                "/api/channel/upload-file",
+                {"file_path": str(dest), "filename": dest.name, "description": ""},
+                session_key=strict_key,
+            )
+            if channel_resp.get("transport_error"):
+                return msg + _upload_reply_lost("channel", channel_resp["error"]) + caption_note
+            if not channel_resp.get("delivered"):
+                failed = channel_resp.get("error") or channel_resp.get("skipped") or "not delivered"
+                return f"Error: {failed}"
         if channel_resp.get("delivered"):
             via = channel_resp.get("channel_type") or "channel"
-            msg = f"File sent: {dest.name} ({desc})" if desc else f"File sent: {dest.name}"
-            return f"{msg} (delivered to {via})"
-        if channel_resp.get("error"):
+            return f"{msg} (delivered to {via}){caption_note}"
+        if channel_resp.get("transport_error"):
+            channel_warning = _upload_reply_lost("channel", channel_resp["error"])
+        elif channel_resp.get("error"):
             channel_warning = f" (channel upload failed: {channel_resp['error']})"
         elif channel_resp.get("skipped"):
             # A SKIP is the endpoint's "no destination here" answer, and it
@@ -1200,16 +841,28 @@ def file_send(name: str, args: dict[str, Any]) -> str:
             "the dashboard.)"
         )
     else:
-        slack_resp = mcp_core._post(
-            "/api/slack/upload-file",
-            {
-                "file_path": str(dest),
-                "filename": dest.name,
-                "thread_ts": thread_ts,
-                "channel": args.get("channel", ""),
-            },
-        )
-        if slack_resp.get("error"):
+        slack_body = {
+            "file_path": str(dest),
+            "filename": dest.name,
+            "thread_ts": thread_ts,
+            "channel": args.get("channel", ""),
+            "description": desc,
+            # Where the outbox copy came from. Only the caller's own code channel
+            # reads it: there the file must come from the session's work dir, and
+            # the endpoint checks this path and its bytes itself.
+            # Anchored, not normalized: collapsing ``..`` lexically would name a
+            # different file than the one read when a component is a link.
+            "source_path": str(Path(os.path.expanduser(src)).absolute()),
+        }
+        slack_resp = mcp_core._post("/api/slack/upload-file", slack_body)
+        slack_caption_note = ""
+        if slack_resp.get("code") == "too_long_for_channel":
+            # Same rule as the linked chat above: deliver once, without the caption.
+            slack_caption_note = _caption_not_sent(str(slack_resp["error"]))
+            slack_resp = mcp_core._post("/api/slack/upload-file", {**slack_body, "description": ""})
+        if slack_resp.get("transport_error"):
+            slack_warning = _upload_reply_lost("Slack", slack_resp["error"]) + slack_caption_note
+        elif slack_resp.get("error"):
             slack_warning = f" (Slack upload failed: {slack_resp['error']})"
         elif slack_resp.get("skipped"):
             # Same three-state response as the channel leg above, same rule: a
@@ -1219,16 +872,17 @@ def file_send(name: str, args: dict[str, Any]) -> str:
             # ok-without-skipped means the endpoint actually delivered, for
             # every resolved identity (owner DM, session-map thread, tracked
             # channel) — not just Slack-linked threads.
-            slack_warning = " (delivered to Slack)"
-    msg = f"File sent: {dest.name} ({desc})" if desc else f"File sent: {dest.name}"
+            slack_warning = " (delivered to Slack)" + slack_caption_note
     return msg + channel_warning + slack_warning
 
 
 HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {
     "send_message": send_message,
     "send_notification": send_notification,
+    "dismiss_notification": dismiss_notification,
     "delete_message": delete_message,
     "update_message": update_message,
     "read_slack_profile": read_slack_profile,
+    "read_slack_history": read_slack_history,
     "file_send": file_send,
 }

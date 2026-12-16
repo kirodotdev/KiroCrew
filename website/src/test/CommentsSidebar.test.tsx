@@ -120,3 +120,39 @@ describe('CommentsSidebar batch-submit markers', () => {
     expect(screen.queryByTestId('comment-pending-submit')).toBeNull()
   })
 })
+
+describe('CommentsSidebar resolved toggle', () => {
+  it('says whether resolved threads are showing and hides its icon from the name', () => {
+    const open = mk({ id: 'o', thread_id: 'o', body: 'still open' })
+    const done = mk({ id: 'd', thread_id: 'd', body: 'settled thread', status: 'resolved' })
+    render(<CommentsSidebar comments={[open, done]} {...base()} />)
+    const toggle = screen.getByRole('button', { name: 'Show 1 resolved' })
+
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    for (const svg of toggle.querySelectorAll('svg')) expect(svg).toHaveAttribute('aria-hidden', 'true')
+    fireEvent.click(toggle)
+    expect(screen.getByRole('button', { name: 'Hide 1 resolved' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('settled thread')).toBeInTheDocument()
+  })
+})
+
+describe('CommentsSidebar comments an app wrote', () => {
+  it('names the author as from an app, never the stored author, and shows the text as plain text', () => {
+    const body = '<img src=x onerror="alert(1)"> **bold** <mcwidget>x</mcwidget>'
+    const { container } = render(
+      <CommentsSidebar comments={[mk({ id: 'p', thread_id: 'p', author: 'app', body, from_app: true })]} {...base()} />,
+    )
+    expect(screen.getByText('From an app')).toBeInTheDocument()
+    expect(screen.queryByText('app')).toBeNull()
+    expect(screen.getByText(body)).toBeInTheDocument()
+    expect(container.querySelector('img')).toBeNull()
+    expect(container.querySelector('strong')).toBeNull()
+    expect(container.querySelector('iframe')).toBeNull()
+  })
+
+  it('leaves a person\'s comment under their own name', () => {
+    render(<CommentsSidebar comments={[mk()]} {...base()} />)
+    expect(screen.getByText('alex')).toBeInTheDocument()
+    expect(screen.queryByText('From an app')).toBeNull()
+  })
+})

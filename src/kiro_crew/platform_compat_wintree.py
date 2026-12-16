@@ -15,8 +15,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ctypes.util
+import functools
 import importlib
 import logging
+import struct
 import subprocess
 import threading
 import time
@@ -194,6 +196,8 @@ class _PendingWindowsTreeCleanup:
         "manual_required",
         "raw_root_pin",
         "retire_app_tracking",
+        "job",
+        "earlier_failed_pass",
     )
 
     def __init__(
@@ -211,6 +215,12 @@ class _PendingWindowsTreeCleanup:
         # its transport. Keeps the original pin on duplicate/identity failure.
         self.raw_root_pin: int | None = None
         self.retire_app_tracking = False
+        # The root's Job object, kept by ``apply_job_limits``. Every descendant
+        # is in it, so ending it reaches members the parent-PID walk cannot.
+        self.job: int | None = None
+        # Set by every drain pass that starts, so a pass that finds it set knows
+        # an earlier pass on this tree ended without retiring it.
+        self.earlier_failed_pass = False
 
 
 _PENDING_WINDOWS_TREE_CLEANUPS: dict[tuple[int, int], _PendingWindowsTreeCleanup] = {}
@@ -260,6 +270,124 @@ def release_windows_tree_reservation(state: _PendingWindowsTreeCleanup) -> None:
             return
         _WINDOWS_TREE_ADMISSIONS.discard(state)
         state.retired = True
+
+
+def adopt_windows_tree_job(pid: int, job: int) -> bool:
+    """Keep *job* with the live admitted tree whose root *pid* is pinned by handle.
+
+    The pin keeps the pid from being reused, so the number names this root.
+    Returns ``False`` when no such tree exists; the caller then closes *job*.
+    """
+    with _PENDING_WINDOWS_TREE_CLEANUPS_LOCK:
+        for state in _WINDOWS_TREE_ADMISSIONS:
+            if state.root_pid == pid and pid in state.handles and not state.retired:
+                if state.job is not None:
+                    return False
+                state.job = job
+                return True
+    return False
+
+
+setattr(  # noqa: B010 -- binds a name below this layer without adding one here
+    importlib.import_module("kiro_crew.platform_compat_winproc"),
+    "_adopt_job",
+    adopt_windows_tree_job,
+)
+
+
+#: ``JOBOBJECTINFOCLASS.JobObjectBasicProcessIdList``.
+_JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
+#: ``ERROR_MORE_DATA``: the pid list outgrew the buffer.
+_ERROR_MORE_DATA = 234
+#: The pids a first read of a job's member list makes room for.
+_JOB_MEMBER_READ_CAPACITY = 64
+
+
+def _query_job_member_pids(job: int, capacity: int) -> tuple[int, list[int]] | None:
+    """``(NumberOfAssignedProcesses, the listed pids)`` of *job*, or None on a failure.
+
+    ``JOBOBJECT_BASIC_PROCESS_ID_LIST`` is two DWORD counts then ``ULONG_PTR``
+    pids, read off a raw buffer: its pid array has no fixed length. A buffer too
+    small for every member still fills the counts (``ERROR_MORE_DATA``).
+    """
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+    pid_size = ctypes.sizeof(ctypes.c_size_t)
+    header = 2 * ctypes.sizeof(wintypes.DWORD)
+    buffer = ctypes.create_string_buffer(header + capacity * pid_size)
+    ok = kernel32.QueryInformationJobObject(
+        wintypes.HANDLE(job),
+        _JOB_OBJECT_BASIC_PROCESS_ID_LIST,
+        buffer,
+        len(buffer),
+        None,
+    )
+    if not ok and _windows_last_error() != _ERROR_MORE_DATA:
+        return None
+    assigned, listed = struct.unpack_from("=II", buffer, 0)
+    listed = min(listed, capacity)
+    return assigned, list(
+        struct.unpack_from(f"={listed}{'Q' if pid_size == 8 else 'I'}", buffer, header)
+    )
+
+
+def windows_tree_job_member_pids(root_pid: int) -> list[int] | None:
+    """The live members of the Job object the admitted tree pinned at *root_pid* keeps.
+
+    Every process the root starts joins its job and stays in it after its parent
+    exits, where the parent-PID walk cannot reach it. None when no admitted,
+    unretired tree pins *root_pid*, when that tree keeps no job (its ceiling was
+    not applied), when the list read is incomplete, or on any Win32 failure.
+
+    The registry lock is held across the lookup AND the query: retirement swaps
+    the job out under that lock and closes it after, so a handle copied out of
+    the lock could be closed and reused by then. ``state.lock`` is never taken
+    (its order is ``state.lock`` before the registry lock).
+    """
+    if not IS_WINDOWS or type(root_pid) is not int or root_pid <= 1:
+        return None
+    with _PENDING_WINDOWS_TREE_CLEANUPS_LOCK:
+        job = next(
+            (
+                state.job
+                for state in _WINDOWS_TREE_ADMISSIONS
+                if state.root_pid == root_pid and root_pid in state.handles and not state.retired
+            ),
+            None,
+        )
+        if job is None:
+            return None
+        try:
+            read = _query_job_member_pids(job, _JOB_MEMBER_READ_CAPACITY)
+            if read is not None and read[0] > len(read[1]):
+                # The buffer held fewer pids than the job has: one retry, sized to it.
+                read = _query_job_member_pids(job, read[0] + _JOB_MEMBER_READ_CAPACITY)
+        except Exception:
+            logger.debug("Job member read failed for root pid %d", root_pid, exc_info=True)
+            return None
+    if read is None or read[0] != len(read[1]):
+        return None
+    return read[1]
+
+
+def _terminate_windows_tree_job(job: int) -> None:
+    """End every process left in a drained tree's job; raise ``OSError`` if refused.
+
+    A member whose parent exited first is out of the parent-PID walk's reach
+    but still in the job. The caller keeps the handle until the tree retires.
+    """
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateJobObject.restype = wintypes.BOOL
+    if not kernel32.TerminateJobObject(wintypes.HANDLE(job), 1):
+        raise OSError(_windows_last_error(), "TerminateJobObject failed")
 
 
 def _manual_windows_tree(state: _PendingWindowsTreeCleanup) -> None:
@@ -467,11 +595,17 @@ def _advance_owned_windows_tree(
     try:
         if state.retired:
             return True, False
+        earlier_failed_pass = state.earlier_failed_pass
+        state.earlier_failed_pass = True
         try:
             result = _drain_windows_process_tree(state)
         except _WindowsTreeOverflow:
             _manual_windows_tree(state)
             raise
+        if result and state.job is not None:
+            # Before retirement, so a refused terminate keeps the job and every
+            # pin for the sweep's next pass instead of dropping the survivors.
+            _terminate_windows_tree_job(state.job)
         if result:
             try:
                 # circular import: session_pid imports kiro_crew.platform_compat, and
@@ -494,8 +628,24 @@ def _advance_owned_windows_tree(
                     exc_info=True,
                 )
                 return False, False
-            state.retired = True
+            with _PENDING_WINDOWS_TREE_CLEANUPS_LOCK:
+                state.retired = True
+                job, state.job = state.job, None
+            if job is not None:
+                close_process_handle(job)
             completed_here = True
+            # Counts only, never a path or command line. WARNING after a pass that
+            # ended without retiring the tree, so its close shows by default.
+            logger.log(
+                logging.WARNING if earlier_failed_pass else logging.DEBUG,
+                "windows tree retired: root=%d members_scanned=%d members_signalled=%d "
+                "job_ended=%s earlier_failed_pass=%s",
+                state.root_pid,
+                len(state.handles),
+                len(state.signalled),
+                job is not None,
+                earlier_failed_pass,
+            )
             handles_to_close = tuple(state.handles.values())
             # The state remains locked and charged until all pins close.
             for handle in handles_to_close:
@@ -704,16 +854,22 @@ async def _create_windows_subprocess_owned(
     The interpreter's functions, globals, event loop and Popen stay untouched.
     Capture happens at CreateProcess return, BEFORE _close_pipe_fds, Handle
     publication, thread-handle close, proactor registration or pipe connection.
+    The Popen (and so CreateProcess) is built on a worker thread, and the stock
+    transport ``_start`` binds it to the calling loop: see
+    ``platform_compat_offloop_spawn``.
     """
+    # Imported here, not at module scope: ``platform_compat`` forwards every
+    # module-level name of this owner, and the helper is not part of that surface.
+    from kiro_crew.platform_compat_offloop_spawn import make_subprocess_transport_off_loop
+
     # Private Windows APIs have no Linux typeshed declarations. Runtime identity
     # checks below refuse a different transport implementation before creation.
     windows_events: Any = importlib.import_module("asyncio.windows_events")
     windows_utils: Any = importlib.import_module("asyncio.windows_utils")
     loop = asyncio.get_running_loop()
-    make_transport = getattr(getattr(loop, "_make_subprocess_transport"), "__func__", None)
     subprocess_exec = getattr(loop.subprocess_exec, "__func__", None)
     if (
-        make_transport is not windows_events.ProactorEventLoop._make_subprocess_transport
+        not isinstance(loop, windows_events.ProactorEventLoop)
         or subprocess_exec is not asyncio.BaseEventLoop.subprocess_exec
     ):
         raise RuntimeError(
@@ -723,11 +879,10 @@ async def _create_windows_subprocess_owned(
         )
     execute_child = getattr(subprocess.Popen, "_execute_child")
     start_transport = windows_events._WindowsSubprocessTransport._start
-    if (
-        not {"_winapi", "CreateProcess", "Handle"}.issubset(execute_child.__code__.co_names)
-        or not {"windows_utils", "Popen"}.issubset(start_transport.__code__.co_names)
-        or "_WindowsSubprocessTransport" not in make_transport.__code__.co_names
-    ):
+    if not {"_winapi", "CreateProcess", "Handle"}.issubset(execute_child.__code__.co_names) or not {
+        "windows_utils",
+        "Popen",
+    }.issubset(start_transport.__code__.co_names):
         # Same reasoning as the quarantine refusal: an operator meeting this sees a
         # failed session start and no context, and the remedy is not guessable from
         # the shape names. The interpreter is the whole cause, so it is the remedy.
@@ -795,20 +950,18 @@ async def _create_windows_subprocess_owned(
             getattr(subprocess.Popen, "_execute_child"), _winapi=CreationAPI(), Handle=shared_handle
         )
 
-    class OwnedTransport(windows_events._WindowsSubprocessTransport):
-        _start = clone(
-            windows_events._WindowsSubprocessTransport._start,
-            windows_utils=types.SimpleNamespace(Popen=OwnedPopen),
-        )
-
     class SpawnLoop:
         def __getattr__(self, name: str) -> Any:
             return getattr(loop, name)
 
+        # CreateProcess (and so the capture above) runs on a worker thread; the
+        # returned Popen is bound to THIS loop by the stock transport ``_start``.
         _make_subprocess_transport = staticmethod(
-            types.MethodType(
-                clone(make_transport, _WindowsSubprocessTransport=OwnedTransport),
+            functools.partial(
+                make_subprocess_transport_off_loop,
                 loop,
+                popen_factory=OwnedPopen,
+                transport_cls=windows_events._WindowsSubprocessTransport,
             )
         )
 

@@ -103,15 +103,48 @@ jobs:
     #     tests to run 45,943 of them, where `--file-shards 3 --file-shard 2`
     #     spends 29.8 s collecting only the 46,744 it owns. Every shard was paying
     #     that import twice over for tests it then threw away.
-    timeout-minutes: 40
+    #
+    # MEASURED AGAIN at 4 shards, once the suite had grown into them: on run
+    # 39459787319 shards 2, 3 and 4 took 29, 32 and 33 minutes of job wall and
+    # shard 1 was cancelled at 40:00; on run 39451202841 shards 1, 3 and 4 took
+    # 27, 30 and 31 and shard 2 was cancelled at 40:00. A passing shard at 33 of
+    # 40 is 1.2x headroom, and the cancelled ones show the file-hash assignment
+    # can land a heavier mix on any one shard. So 5 shards: the same suite
+    # spread one way further is about 26 minutes a shard at the 33-minute shape,
+    # 1.5x inside the cap, for one more runner's sub-minute fixed overhead.
+    # MEASURED at 5 shards: a nightly took 34, 31, 30, 30 and 28 minutes of job
+    # wall, and on a slow runner day a shard at that shape crosses 40:00 and is
+    # cancelled. So 6 shards: about 25 minutes a shard, 1.6x inside the cap.
+    # MEASURED at 6 shards, once the suite had grown into them: the pytest step
+    # across all six shards summed to 8,690 s on run 40517628878 (217,756
+    # tests) and 9,902 s on run 41783325047 (240,552 tests), so the suite gained
+    # about 10% in tests and 14% in time over eight days. On run 41783325047 the
+    # shards took 32, 35, 27, 26, 26 and 27 minutes of job wall, and the
+    # heaviest file-hash shard's pytest step is 1.2x the mean. The same shard
+    # ran 18 and 31 minutes on two runs a few hours apart at nearly the same
+    # commit, so runner speed alone moves a shard by 1.7x, and on run
+    # 41920614742 shard 2 was cancelled at 40:00 with its progress line at 96%.
+    # So 8 shards: the 9,902 s spread eight ways is about 21 minutes of pytest a
+    # shard, about 26 for the heaviest mix and about 31 on a slow-runner day,
+    # still inside the cap.
+    # The 8 shards run 4 at a time (test_workflow_matrix_max_parallel.py holds
+    # every matrix job to that shared-pool rule), so they run in two waves, 4
+    # then 4. Any count from 5 to 8 is two waves, so the extra shards join the
+    # second wave rather than opening a third: each JOB drops to about 21-26
+    # minutes inside the cap, which is the invariant, for about the same total
+    # lane wall time. Eight is also the last count that stays two waves; past
+    # it the next lever is the slow tests themselves, not a ninth shard.
+    # The cap is 60: on a slow or capacity-limited macOS arm64 runner a shard
+    # with no failing test can stall for minutes and still be running at 40.
+    timeout-minutes: 60
     strategy:
       max-parallel: 4
       # Full failure picture across shards, same as backend-test.
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4]
+        group: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
-      SHARD_COUNT: 4
+      SHARD_COUNT: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,7 +171,7 @@ jobs:
           enable-cache: false
 
       - name: Install dependencies
-        run: uv pip install --system -e ".[voice,desktop]" --group dev
+        run: uv pip install --system -e ".[voice,desktop,otlp]" --group dev
 
       # The macOS peer-identity check is admission-gating: gatewayd refuses any
       # connection that is not MATCH, so this canary -- a real transport.serve /
@@ -172,6 +205,22 @@ jobs:
             exit 1
           }
 
+      # hide_kiro_home's real-child test is the macOS evidence for this keyword: the
+      # seatbelt backend, five layouts. As with the canary above, `-q` names no test
+      # and a case that never ran exits 0, so it runs by node id here, and the step
+      # fails unless pytest's summary line is exactly "5 passed" (warnings allowed).
+      - name: Assert the hide_kiro_home real-child cases pass on macOS
+        run: |
+          set -o pipefail
+          echo "::remove-matcher owner=python::"
+          pytest -v -n0 --no-cov --color=no --timeout=300 \
+            "test/test_app_backend_sdk_hide_kiro_home.py::test_a_real_child_reads_the_ceilings_and_leaves_the_machine_unchanged" \
+            | tee hkh-real-child.log
+          grep -qE '^=+ 5 passed(, [0-9]+ warnings?)? in [0-9.]+s' hkh-real-child.log || {
+            echo "::error::the hide_kiro_home real-child test did not pass all 5 cases on macOS"
+            exit 1
+          }
+
       - name: Terminal handler suite (verbose, so a darwin PTY hang names its test)
         # test/macos-collect-ignore.txt keeps these files (test_terminal_handler.py
         # and its topic parts) out of the shards and this step runs them instead:
@@ -185,7 +234,8 @@ jobs:
         run: |
           set -o pipefail
           echo "::remove-matcher owner=python::"
-          pytest -v -n0 --no-cov --timeout=90 -o faulthandler_timeout=75 \
+          python -m pytest -v -n0 --no-cov --timeout=90 \
+            -p scripts.ci_faulthandler_budget --faulthandler-grace=15 \
             -p no:cacheprovider test/test_terminal_handler.py \
             test/test_terminal_handler_session_routes.py \
             test/test_terminal_handler_completion.py \
@@ -230,7 +280,8 @@ jobs:
         # 36228922099): 21-27 minutes a shard against 32-39 the same day at one.
         # The plugin is right for a developer laptop it does not know; this
         # runner is a fixed shape the lane can state outright, and an explicit
-        # count skips the budget (it hooks pytest_xdist_auto_num_workers only).
+        # count skips the memory budget (that hooks pytest_xdist_auto_num_workers
+        # only; an explicit count still claims the shared host slots).
         # 2 rather than 3: each worker imports its shard's files and holds them,
         # and the 16 GiB/worker figure the plugin carries for macOS (#10061) was
         # measured on a 36 GiB laptop, not here. Swap pressure or a jetsam kill
@@ -242,14 +293,26 @@ jobs:
         # Residual darwin gaps are node ids in test/macos-expected-failures.txt,
         # applied by the rootdir conftest through the same matcher as the
         # Windows list.
-        # PYTHONUNBUFFERED plus faulthandler_timeout: the first full run of shard
+        # PYTHONUNBUFFERED plus the faulthandler dump: the first full run of shard
         # 3 on macos-15 hit the 40-minute cap having printed NOTHING after the
         # pytest command line, and the runner then reaped nine orphan bash and two
         # Python processes. A hang that leaves no output is a lost run, not a
-        # failed test (testing-conventions.md, class 6). faulthandler fires at
-        # 150 s, while the test is still stuck, and dumps every thread's traceback
-        # to stderr naming the frame; the per-test --timeout then fails it by
-        # name at 180.
+        # failed test (testing-conventions.md, class 6). The per-test --timeout
+        # fails a test by name at 180 s (or its own mark); one still stuck 30 s
+        # later, where SIGALRM cannot reach it, gets every thread's traceback
+        # dumped to stderr naming the frame (scripts/ci_faulthandler_budget.py).
+        # Never a fixed faulthandler_timeout: a dump of a thread still running
+        # Python can segfault the worker, so it must not fire inside a budget.
+        #
+        # --file-shard-pins reads the LINUX pin file. Path-hash alone left shard 2
+        # the slowest on 10 of 10 nightlies from 12-03 to 12-09 (41-53 minutes
+        # against 18-45 for the rest) and cancelled at the 60-minute cap on run
+        # 48257135015. The Linux weights replayed on the hash split predict this
+        # lane's shard shape (shard 2 1.39x the mean, measured 1.40x; shard 3
+        # 0.80x, measured 0.79x), while the Windows pins replayed on them leave
+        # 1.23x, so Linux is the measured proxy until this lane uploads its own
+        # per-file timings. The pins move which shard owns a file, never whether
+        # it is collected, so test/macos-collect-ignore.txt still applies.
         env:
           PYTHONUNBUFFERED: "1"
         run: |
@@ -268,8 +331,9 @@ jobs:
           # exactly as it does in backend-test and backend-test-windows.
           python -m pytest -p scripts.ci_file_shards -q -n 2 --timeout=180 \
             --no-cov --max-worker-restart=0 \
-            -o faulthandler_timeout=150 \
+            -p scripts.ci_faulthandler_budget --faulthandler-grace=30 \
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
+            --file-shard-pins scripts/ci_file_shard_pins.txt \
             2>&1 | tee "shard-macos-${{ matrix.group }}.log"
 
       # The log carries pytest's own `FAILED <nodeid> - <msg>` summary lines, so a
@@ -277,7 +341,7 @@ jobs:
       # mac runner.
       #
       # `if: always()` and not `failure()`: a shard that times out at the
-      # 40-minute cap is `cancelled`, which is exactly the outcome whose node ids
+      # 60-minute cap is `cancelled`, which is exactly the outcome whose node ids
       # a human most needs, and `failure()` would drop it. `tee` has already
       # written whatever ran before the cap.
       - name: Upload the shard's pytest log

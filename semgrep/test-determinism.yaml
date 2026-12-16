@@ -62,6 +62,7 @@ rules:
         - test/**
         - src/kiro_crew/apps/builtins/**/tests/**
         - src/kiro_crew/apps/builtins/**/*_tests/**
+        - src/kiro_crew/crew_image/**/*_tests/**
         - conftest.py
     message: >
       A fixed sleep in a test body is a bet on how fast the host is: it passes on
@@ -82,6 +83,7 @@ rules:
         - test/**
         - src/kiro_crew/apps/builtins/**/tests/**
         - src/kiro_crew/apps/builtins/**/*_tests/**
+        - src/kiro_crew/crew_image/**/*_tests/**
         - conftest.py
     message: >
       monkeypatch.undo() reverts EVERY patch on the shared instance, including
@@ -103,12 +105,41 @@ rules:
         - test/**
         - src/kiro_crew/apps/builtins/**/tests/**
         - src/kiro_crew/apps/builtins/**/*_tests/**
+        - src/kiro_crew/crew_image/**/*_tests/**
         - conftest.py
     message: >
       importlib.reload rebinds a shared module's globals in place, so code that
       imported a name earlier keeps the old object and later tests see a module
       graph that no longer agrees with itself. Load a private copy with
       importlib.util.spec_from_file_location under a unique name instead (D11).
+    severity: ERROR
+    languages: [python]
+    metadata:
+      category: correctness
+      subcategory: test-determinism
+
+  - id: kirocrew.test-sys-modules-patch-dict
+    # `$P` is `patch`, `mock.patch` or any alias of it. `monkeypatch.setitem(
+    # sys.modules, name, mod)` and `patched_sys_modules({...})` restore key by
+    # key and stay unmatched.
+    pattern-either:
+      - pattern: $P.dict(sys.modules, ...)
+      - pattern: $P.dict("sys.modules", ...)
+      - pattern: sys.modules.clear()
+    paths:
+      include:
+        - test/**
+        - src/kiro_crew/apps/builtins/**/tests/**
+        - src/kiro_crew/apps/builtins/**/*_tests/**
+        - src/kiro_crew/crew_image/**/*_tests/**
+        - conftest.py
+    message: >
+      patch.dict on sys.modules restores with clear() then update(), so the
+      module table is empty for an instant. A thread that imports in that
+      instant registers a second copy of a package, and every later string
+      patch on that worker fails at setup. Fake the entries with
+      patched_sys_modules({...}) from kiro_crew.testing.module_table, or with
+      monkeypatch.setitem(sys.modules, name, mod) (D11).
     severity: ERROR
     languages: [python]
     metadata:
@@ -135,6 +166,7 @@ rules:
         - test/**
         - src/kiro_crew/apps/builtins/**/tests/**
         - src/kiro_crew/apps/builtins/**/*_tests/**
+        - src/kiro_crew/crew_image/**/*_tests/**
         - conftest.py
     message: >
       Patching the stdlib time module replaces the clock for the whole worker:
@@ -163,6 +195,7 @@ rules:
         - test/**
         - src/kiro_crew/apps/builtins/**/tests/**
         - src/kiro_crew/apps/builtins/**/*_tests/**
+        - src/kiro_crew/crew_image/**/*_tests/**
         - conftest.py
     message: >
       A naive local-time read depends on the host's zone and on when the test
@@ -190,6 +223,7 @@ rules:
         - test/**
         - src/kiro_crew/apps/builtins/**/tests/**
         - src/kiro_crew/apps/builtins/**/*_tests/**
+        - src/kiro_crew/crew_image/**/*_tests/**
         - conftest.py
     message: >
       An unseeded draw makes the input different on every run, so a red cannot
@@ -201,6 +235,60 @@ rules:
     metadata:
       category: correctness
       subcategory: test-determinism
+
+  - id: kirocrew.test-shared-tmp-dir
+    pattern-either:
+      # mkdtemp in any spelling: `tempfile.mkdtemp`, an imported `mkdtemp`
+      # (semgrep resolves the import) and a module-attribute chain such as
+      # `np.tempfile.mkdtemp`. A directory under tmp_path is pytest-owned.
+      - patterns:
+          - pattern-either:
+              - pattern: tempfile.mkdtemp(...)
+              - pattern: $M.tempfile.mkdtemp(...)
+          - pattern-not: $F(..., dir=tmp_path, ...)
+          - pattern-not: $F(..., dir=str(tmp_path), ...)
+      # TemporaryDirectory held past one block: assigned, stored on self,
+      # returned, passed on, `.name` read or entered by hand. The shapes that
+      # hold it are listed rather than `with` excluded, because a
+      # pattern-not-inside on a `with` also exempts every line in its body.
+      # A `with` header and an ExitStack's enter_context stay allowed: both
+      # remove the directory when the block ends.
+      - patterns:
+          - pattern-either:
+              - pattern: tempfile.TemporaryDirectory(...)
+              - pattern: $M.tempfile.TemporaryDirectory(...)
+          - pattern-not-inside: $STACK.enter_context(...)
+          - pattern-either:
+              - pattern-inside: $X = ...
+              - pattern-inside: "$X: $T = ..."
+              - pattern-inside: return ...
+              - pattern-inside: yield ...
+              - pattern-inside: $CALL.$ATTR
+              - patterns:
+                  - pattern-inside: $F(..., $ARG, ...)
+                  - focus-metavariable: $ARG
+    paths:
+      include:
+        - test/**
+        - src/kiro_crew/apps/builtins/**/tests/**
+        - src/kiro_crew/apps/builtins/**/*_tests/**
+        - src/kiro_crew/crew_image/**/*_tests/**
+        - conftest.py
+    message: >
+      This makes a directory in the shared temp dir that pytest does not own,
+      and nothing removes it if the test fails first: setUp failing skips
+      tearDown, and a thread or child process still running after the cleanup
+      (or a store that mkdirs its root on READ, as the Issue Radar store does)
+      re-creates it. The run's temp-residue guard then fails a later test.
+      Use tmp_path or tmp_path_factory.mktemp(); in a unittest class, an
+      autouse fixture method that sets self.root = tmp_path / "...". `with
+      tempfile.TemporaryDirectory() as d:` stays allowed
+      (testing-conventions.md § Rules).
+    severity: ERROR
+    languages: [python]
+    metadata:
+      category: correctness
+      subcategory: test-isolation
 
   - id: kirocrew.test-autouse-shared-monkeypatch
     patterns:
@@ -221,6 +309,7 @@ rules:
         - test/**
         - src/kiro_crew/apps/builtins/**/tests/**
         - src/kiro_crew/apps/builtins/**/*_tests/**
+        - src/kiro_crew/crew_image/**/*_tests/**
         - conftest.py
     message: >
       An autouse fixture that patches through the shared monkeypatch is lifted

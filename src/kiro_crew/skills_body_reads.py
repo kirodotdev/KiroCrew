@@ -14,20 +14,26 @@ Instance fields read: ``_dir``, ``_extra_paths``.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import functools
 import hashlib
 import logging
 import re
 import time
 from pathlib import Path
-from typing import NamedTuple
+from typing import Iterator, NamedTuple
 
 from kiro_crew import hooks as hooks_module
 from kiro_crew import skill_trust
+from kiro_crew.bounded_read import bounded_read
+from kiro_crew.feature_days import record_feature
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
+from kiro_crew.metrics.feature_usage import SKILL_LAZY_LOAD_COUNT, skill_label
 from kiro_crew.metrics.provider import get_recorder
 from kiro_crew.sel import sel
 from kiro_crew.skills_discovery import _installed_package_bytes_match, _within_any
+from kiro_crew.user_json import strip_utf8_bom
 
 #: The facade's logger, so a filter or a capture on ``kiro_crew.skills`` sees these records.
 logger = logging.getLogger("kiro_crew.skills")
@@ -61,6 +67,25 @@ PINNED_SKILL_BODIES_CAP = 99_000
 # path's ``PINNED_SKILL_BODIES_CAP`` above is the same number; if this capacity
 # is ever revisited, the two move together.
 SKILL_READ_CAPACITY = 99_000
+# The same bound for a session on KAS. KAS saves any tool result of 30,000
+# characters or more to a file and shows the model only its first and last 500,
+# so a read sized to the ceiling above reaches a KAS model as a file path. Bytes
+# bound characters (a character is at least one UTF-8 byte), and 1,000 are left
+# under 30,000 for anything wrapped around the tool's own response.
+KAS_SKILL_READ_CAPACITY = 29_000
+
+
+def kas_read_capacity(key: str, capacity: int) -> int:
+    """The body bytes a KAS session's read of *key* may carry: *capacity* or less.
+
+    *capacity* stays the ceiling, so a caller that asked for a smaller page gets
+    that page. The KAS bound comes off ``KAS_SKILL_READ_CAPACITY`` less the
+    skill_search response framing, which repeats the key: measured at 637
+    characters for a 14-character key and 1,009 for a 200-character one, so
+    1,000 plus 3 per key character covers it.
+    """
+    return max(1, min(capacity, KAS_SKILL_READ_CAPACITY - 1_000 - 3 * len(key)))
+
 
 # Why an exact-key read delivered no body. Three values because the caller acts
 # differently on each: a key outside the scope is a lookup to correct, an
@@ -81,6 +106,9 @@ class SkillBodyPage(NamedTuple):
     total_lines: int
     total_bytes: int
     next_offset: int | None
+    # The skill's frontmatter description, read from the WHOLE body so a page
+    # past the frontmatter still carries it: the same value a search row shows.
+    description: str = ""
 
 
 class SkillReadRefusal(NamedTuple):
@@ -108,6 +136,7 @@ class _ExactRead(NamedTuple):
     refusal: str
     confined: bool
     incomplete: bool = False
+    description: str = ""
 
 
 def _page_skill_body(
@@ -200,11 +229,6 @@ _SHELL_READ_VERBS = frozenset({"cat", "bat", "head", "tail", "less", "more", "vi
 #: the same reason ``grep`` is above.
 _CONTENT_READ_TOOLS = frozenset({"fs_read", "read", "read_file", "readFile"})
 
-#: Splits a shell command into independently-invoked segments, so the verb that
-#: applies to a given path is the one that precedes it in ITS segment — without
-#: this, ``cat a.txt && rm x/SKILL.md`` would read as a ``cat`` of the skill.
-_SHELL_SEGMENT_RE = re.compile(r"(?:\|\||&&|[;|&\n]|\$\(|`)")
-
 
 def _decode_skill_text(raw: bytes, *, strict: bool = True) -> str:
     """Decode SKILL.md bytes with ``read_text``'s newline handling.
@@ -229,9 +253,21 @@ def _decode_skill_text(raw: bytes, *, strict: bool = True) -> str:
     (``update_auto_skill`` carries version metadata across a rewrite). Callers
     that only render text pass ``strict=False``.
     """
-    text = raw.decode("utf-8-sig") if strict else raw.decode("utf-8-sig", errors="replace")
+    return _normalize_skill_text(
+        raw.decode("utf-8") if strict else raw.decode("utf-8", errors="replace")
+    )
+
+
+def _normalize_skill_text(text: str) -> str:
+    """The SKILL.md text every reader sees: one leading BOM dropped, newlines folded.
+
+    The single definition :func:`_decode_skill_text` applies to bytes, for a
+    reader that already holds decoded text (``read_auto_skill_body`` reads
+    through ``safe_read_file``). Dropping exactly one leading U+FEFF is what the
+    ``utf-8-sig`` codec does.
+    """
     # Universal newlines, matching TEXT-mode reads: CRLF and lone CR both fold.
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    return strip_utf8_bom(text).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _trusted_project_key(self, project_dir: str | Path | None) -> str:
@@ -301,6 +337,12 @@ def _audit_project_skill_enforcement(
     if marker in self._audited_projects:
         return
     try:
+        if allowed:
+            reason = "project skills admitted for a granted directory"
+        elif not skill_trust.project_skill_traversal_supported():
+            reason = "project skills withheld: this platform lacks no-follow directory traversal"
+        else:
+            reason = "project skills withheld: no grant, or the feature is off"
         sel().log_governance_decision(
             session_key="",
             tool_name="skills",
@@ -308,15 +350,7 @@ def _audit_project_skill_enforcement(
             item=key or str(project_dir),
             outcome="allowed" if allowed else "denied",
             rule="project_skills_trust_enforced",
-            reason=(
-                "project skills admitted for a granted directory"
-                if allowed
-                else (
-                    "project skills withheld: this platform lacks no-follow " "directory traversal"
-                    if not skill_trust.project_skill_traversal_supported()
-                    else "project skills withheld: no grant, or the feature is off"
-                )
-            ),
+            reason=reason,
             critical=False,
         )
         self._audited_projects.add(marker)
@@ -377,7 +411,19 @@ def _read_enumerated_skill_bytes(
         #
         # A direct read also keeps the failure policy intact for free: an
         # unreadable file raises OSError here, which writers must hear.
-        return path.read_bytes()
+        if max_bytes is None:
+            return path.read_bytes()
+        # A bounded caller gets the cap on the read itself: a size taken
+        # earlier (a stat) says nothing about the file this open reaches, so
+        # at most one byte past the cap is ever read.
+        with path.open("rb") as handle:
+            bounded = bounded_read(handle, max_bytes + 1)
+        if len(bounded) > max_bytes:
+            if refusal_reasons is not None:
+                refusal_reasons.append("size_cap")
+            logger.warning("Skipping oversized skill file: %s", path)
+            return None
+        return bounded
     try:
         confined_max = (
             hooks_module.MAX_FILE_BYTES
@@ -453,10 +499,10 @@ def _cached_frontmatter(
     # and clobber a version snapshot. A reader that would rather show a row
     # than fail catches this at ITS call site instead.
     # Routed through the choke point rather than reading the path directly:
-    # this is the site the reviewer found, and a bare read_text here has no
-    # containment, no O_NOFOLLOW, no regular-file check and no size cap --
-    # so an out-of-project `description` reached the injected skills index
-    # verbatim and attacker-set `triggers`/`always` decided what auto-loaded.
+    # a bare read_text here has no containment, no O_NOFOLLOW, no regular-file
+    # check and no size cap -- so an out-of-project `description` would reach
+    # the injected skills index verbatim and attacker-set `triggers`/`always`
+    # would decide what auto-loads.
     raw = self._read_enumerated_skill_bytes(path, within, canonical_root=canonical_root)
     if raw is None:
         if for_write:
@@ -530,9 +576,8 @@ def load_skill(
         )
         if content is None:
             return None
-        self._emit_lazy_load_metric(_t0, hit=True)
+        self._emit_lazy_load_metric(_t0, hit=True, skill=name)
         return content
-    # Check extra paths
     for extra in self._extra_paths:
         skill_file = extra / name / "SKILL.md"
         if skill_file.exists():
@@ -547,7 +592,7 @@ def load_skill(
             )
             if content is None:
                 return None
-            self._emit_lazy_load_metric(_t0, hit=True)
+            self._emit_lazy_load_metric(_t0, hit=True, skill=name)
             return content
     # A trusted project's own skills, last — same order as _iter_uncached.
     project_key = self._trusted_project_key(project_dir)
@@ -601,9 +646,9 @@ def load_skill(
             content = _decode_skill_text(raw, strict=False)
             if _html_skill_refused(self._parse_frontmatter_text(content), skill_file):
                 break
-            self._emit_lazy_load_metric(_t0, hit=True)
+            self._emit_lazy_load_metric(_t0, hit=True, skill=name)
             return content
-    self._emit_lazy_load_metric(_t0, hit=False)
+    self._emit_lazy_load_metric(_t0, hit=False, skill=name)
     return None
 
 
@@ -665,8 +710,33 @@ def _read_global_skill_text(
     return None if _html_skill_refused(self._parse_frontmatter_text(text), path) else text
 
 
-def _emit_lazy_load_metric(t0: float, *, hit: bool) -> None:
-    """Best-effort OTEL emit for on-demand skill body loads."""
+#: ``False`` while a body is read for something other than a load: ``skill_search``
+#: reads bodies only to match its query terms, and delivers none of them.
+_READ_IS_LOAD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "skill_read_is_load", default=True
+)
+
+
+@contextlib.contextmanager
+def reads_are_not_loads() -> Iterator[None]:
+    """Read skill bodies inside this block without counting them as loads."""
+    token = _READ_IS_LOAD.set(False)
+    try:
+        yield
+    finally:
+        _READ_IS_LOAD.reset(token)
+
+
+def _emit_lazy_load_metric(t0: float, *, hit: bool, skill: str | None = None) -> None:
+    """Best-effort OTEL emit for on-demand skill body loads.
+
+    The counter also carries ``skill``: the skill's id when Kiro Crew ships it,
+    ``custom`` for any other name (``metrics.feature_usage.skill_label``). The
+    duration histogram keeps ``hit`` alone. Nothing is emitted inside
+    :func:`reads_are_not_loads`.
+    """
+    if not _READ_IS_LOAD.get():
+        return
     try:
         elapsed_ms = (time.monotonic() - t0) * 1000.0
         attrs: dict[str, str | int | bool | float] = {"hit": hit}
@@ -676,7 +746,10 @@ def _emit_lazy_load_metric(t0: float, *, hit: bool) -> None:
             unit="ms",
             attrs=attrs,
         )
-        get_recorder().counter("kirocrew.skill.lazy_load.count", attrs=attrs)
+        label = skill_label(skill)
+        get_recorder().counter(SKILL_LAZY_LOAD_COUNT, attrs={**attrs, "skill": label})
+        if hit and label == "custom":
+            record_feature("skill_custom")
     except Exception:  # never let telemetry break skill loading
         pass
 
@@ -739,7 +812,10 @@ def read_scoped_skill_page(
         if read.confined and read.refusal == SKILL_READ_OVER_CAPACITY:
             return SkillReadRefusal(read.refusal, PROJECT_SKILL_BODY_CAP, confined=True)
         return SkillReadRefusal(read.refusal, bound, incomplete=read.incomplete)
-    return _page_skill_body(read.content, offset=offset, limit=limit, capacity=capacity)
+    page = _page_skill_body(read.content, offset=offset, limit=limit, capacity=capacity)
+    if isinstance(page, SkillBodyPage):
+        page = page._replace(description=read.description)
+    return page
 
 
 def _read_exact_key(
@@ -792,4 +868,6 @@ def _read_exact_key(
     meta = self._parse_frontmatter_text(content)
     if meta.get("repo_scope") and not self._repo_scope_satisfied(meta["repo_scope"], project_dir):
         return _ExactRead(None, SKILL_READ_OUTSIDE_SCOPE, confined)
-    return _ExactRead(content, "", confined)
+    # The description a search row shows for this key: the frontmatter value,
+    # else the key (``skill_runtime.listing`` builds its rows the same way).
+    return _ExactRead(content, "", confined, description=meta.get("description", key))

@@ -1,15 +1,8 @@
 """``memory.recall``: what it keeps, what it sends, and everything it refuses.
 
-The point narrows a list, so most properties here are about the two directions it
-must never move in: it may not admit a memory the search did not rank, and every
-failure must leave the similarity top-k exactly as it is. The positive claims are
-that a keep/drop answer is applied live, that the record names both arms, and that
-each snippet is redacted BEFORE it is clipped.
-
-``decide`` is patched at the module the point calls it through, so these drive the
-point's own logic rather than the gate's -- the gate has its own suite. The tests
-that need the REAL gate (the point name being admitted, the scrub over a snippet)
-say so and use it.
+It may never admit an unranked memory, and every failure leaves the similarity top-k
+as is. Snippets are redacted BEFORE clipping. ``decide`` is patched where the point
+calls it; tests needing the REAL gate say so.
 """
 
 from __future__ import annotations
@@ -22,7 +15,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from kiro_crew.decisions import consent, gate
+from kiro_crew.config.sections import DECISION_PROVIDER_ENDPOINT_DEFAULT
+from kiro_crew.decisions import consent, gate, local_models
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions import outcomes as _outcomes
 from kiro_crew.decisions.points import memory_recall as mr
@@ -276,21 +270,56 @@ class TestRefusals:
         spy.assert_not_awaited()
 
     def test_an_expired_budget_keeps_the_baseline(self, home, bg_loop, enabled, monkeypatch):
+        """A decision still running when the wait runs out is cancelled, not applied.
+
+        The budget clock starts only once ``decide`` is known to be running, so a
+        slow-to-schedule loop cannot turn this into the start-deadline refusal (a
+        different path with its own test) and leave ``decide`` never called.
+        """
         started = threading.Event()
+        cancelled = threading.Event()
 
         async def _slow(*_a, **_k):
             started.set()
-            await asyncio.sleep(5)
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
             return _answers(("keep", 0.9))
 
+        real_keep_decision = mr.keep_decision
+        real_schedule = asyncio.run_coroutine_threadsafe
+
+        def _without_start_deadline(*args, **kwargs):
+            kwargs["deadline"] = None
+            return real_keep_decision(*args, **kwargs)
+
+        def _schedule_then_await_start(coro, loop):
+            # No assert here: kept_memories swallows anything raised inside it.
+            future = real_schedule(coro, loop)
+            started.wait(10)
+            return future
+
+        class _AsyncioForThePointOnly:
+            """The real ``asyncio`` with one function swapped, seen by the point alone."""
+
+            run_coroutine_threadsafe = staticmethod(_schedule_then_await_start)
+
+            def __getattr__(self, name):
+                return getattr(asyncio, name)
+
         monkeypatch.setattr(mr.core, "decide", _slow)
+        monkeypatch.setattr(mr, "keep_decision", _without_start_deadline)
+        monkeypatch.setattr(mr, "asyncio", _AsyncioForThePointOnly())
         monkeypatch.setattr(mr, "MIN_WAIT_SECS", 0.05)
         monkeypatch.setattr(mr, "MAX_WAIT_SECS", 0.05)
         assert (
             mr.kept_memories([_episode("a")], "hi", session_key="s", loop=bg_loop, owner_turn=True)
             is None
         )
-        assert started.wait(10)
+        assert started.is_set(), "decide never started on the background loop"
+        assert cancelled.wait(10), "the expired decision was not cancelled"
 
     def test_a_scheduling_failure_closes_the_coroutine(self, home, bg_loop, enabled, monkeypatch):
         """A coroutine that never got scheduled is closed here.
@@ -333,10 +362,9 @@ class TestEgress:
 
     def test_a_failing_redactor_drops_the_snippet_rather_than_sending_it(self, monkeypatch):
         """A scan that did not complete cannot clear text for the wire."""
-        import kiro_crew.security as security
-
         monkeypatch.setattr(
-            security, "redact_credentials", lambda _t: (_ for _ in ()).throw(RuntimeError("x"))
+            "kiro_crew.security.pass_compose.compose",
+            lambda _t: (_ for _ in ()).throw(RuntimeError("x")),
         )
         assert mr.scrubbed("anything at all", mr.MAX_SNIPPET_CHARS) == ""
 
@@ -379,6 +407,24 @@ class TestEgress:
         rows = mr.screen_candidates([_episode(f"k{i}") for i in range(mr.MAX_CANDIDATES + 40)])
         assert len(rows) == mr.MAX_CANDIDATES
 
+    @pytest.mark.parametrize(
+        ("endpoint", "offered"),
+        [
+            (local_models.endpoint_for(8102), 2),
+            (DECISION_PROVIDER_ENDPOINT_DEFAULT, mr.MAX_CANDIDATES),
+        ],
+        ids=["on-this-machine", "hosted"],
+    )
+    def test_an_endpoint_on_this_machine_is_offered_the_two_best_memories(
+        self, monkeypatch, endpoint, offered
+    ):
+        """A local server reads every memory once per question, so a full menu outlasts
+        the wait there. The cut keeps the head of the ranked rows, as the hosted cap
+        does; a hosted endpoint keeps the whole menu."""
+        monkeypatch.setattr(gate, "configured_endpoint", lambda config=None: endpoint)
+        rows = mr.screen_candidates([_episode(f"k{i}") for i in range(mr.MAX_CANDIDATES + 5)])
+        assert [row["key"] for row in rows] == [f"k{i}" for i in range(offered)]
+
     def test_a_row_without_a_usable_key_is_not_offered(self):
         """An over-long or missing id cannot map an answer back, so it is dropped."""
         rows = mr.screen_candidates(
@@ -398,15 +444,8 @@ class TestEgress:
     def test_an_unoffered_row_stays_in_the_block(self, home, bg_loop, enabled, monkeypatch):
         """A row the screen dropped was never offered, so nobody may drop it.
 
-        The earlier version of this assertion pinned the opposite and was WRONG: it
-        filtered the injected set down to the offered rows, so a candidate past the
-        cap vanished from the prompt because it was absent from the answer -- which is
-        indistinguishable from "Jev said no" in a plain filter and is not what
-        happened. Only an offered row may be removed, and then only by an answer
-        naming it.
-
-        The id-less row here is the screen's own refusal case: it cannot be named on
-        the wire, so it is not offered, so it survives untouched.
+        Only an offered row may be removed, and only by an answer naming it. The id-less
+        row cannot be named on the wire, so it is not offered and survives.
         """
         rows = [_episode(""), _episode("a")]
         kept = _kept(rows, loop=bg_loop, monkeypatch=monkeypatch, answers=_answers(("keep", 0.9)))
@@ -448,6 +487,32 @@ class TestEgress:
         assert outcome["baseline_keys"] == ["a", "b", "x" * (mr.MAX_KEY_CHARS + 1)]
         assert outcome["jev_keys"] == ["a", "x" * (mr.MAX_KEY_CHARS + 1)]
         assert outcome["candidates"] == 2, "the MENU size, which is what was asked"
+
+    @pytest.mark.parametrize(
+        ("endpoint", "recalled", "offered"),
+        [
+            (local_models.endpoint_for(8102), 8, mr.LOCAL_MAX_CANDIDATES),
+            (DECISION_PROVIDER_ENDPOINT_DEFAULT, mr.MAX_CANDIDATES + 5, mr.MAX_CANDIDATES),
+        ],
+        ids=["on-this-machine", "hosted"],
+    )
+    def test_the_record_names_the_rows_jev_was_never_asked_about(
+        self, home, bg_loop, enabled, monkeypatch, endpoint, recalled, offered
+    ):
+        """They are in `jev_keys` because nobody may drop them, not because Jev kept them.
+
+        Without a list of its own the receipt reads every one of them as Jev's choice:
+        asked about 2 of 8 and keeping 1, it said Jev kept 7.
+        """
+        monkeypatch.setattr(gate, "configured_endpoint", lambda config=None: endpoint)
+        rows = [_episode(f"k{i}") for i in range(recalled)]
+        answers = _answers(("keep", 0.9), *[("drop", 0.9)] * (offered - 1))
+        _kept(rows, loop=bg_loop, monkeypatch=monkeypatch, answers=answers)
+        outcome = _rows(home)[-1]
+        unasked = [f"k{i}" for i in range(offered, recalled)]
+        assert outcome.get("unasked_keys") == unasked
+        assert outcome["jev_keys"] == ["k0", *unasked]
+        assert outcome["candidates"] == offered
 
     def test_an_id_less_row_is_named_in_neither_list(self, home, bg_loop, enabled, monkeypatch):
         """Naming it as ``""`` would cost the whole receipt.
@@ -634,16 +699,8 @@ class TestTheRecord:
     async def test_a_surface_gone_by_the_call_sends_nothing(self):
         """The guard sits AT the egress, so the last word belongs to the last moment.
 
-        `core.decide` is where snippets of the owner's own remembered notes leave the
-        machine. Every earlier read of the surface question -- the route's, before the
-        search is dispatched, and `kept_memories`', before the menu is built -- happens
-        while the answer can still change: the owner closes the tab, the slot leaves the
-        published set, and a request already assembled would still go out.
-
-        So this drives `keep_decision` directly with a predicate that is false by the
-        time it is read, and asserts the call never happens. Nothing is stubbed about
-        the decision itself -- `core.decide` is left real and would raise if reached,
-        which is the point: a guard that let it through could not pass this quietly.
+        `core.decide` is where note snippets leave the machine, and surface reads made
+        before it can go stale. `core.decide` is left real and would raise if reached.
         """
         sent: list[Any] = []
 
@@ -690,10 +747,9 @@ class TestTheRecord:
     def test_the_funnel_is_the_only_writer(self):
         """The accounting holds because there is one way in, not because callers agree.
 
-        Three call sites leaked a receipt for a recall nobody received, each time
-        because the guard sat beside the call rather than inside it. A second reachable
-        writer would put that mistake back within reach, so the old public names are
-        gone and the one that remains cannot be called without the finished response.
+        A guard beside the call rather than inside it leaks a receipt for a recall nobody
+        received. The one writer cannot be called without the finished response, and the
+        names below must not exist.
         """
         import inspect
 
@@ -880,11 +936,8 @@ class TestTheKeepHook:
 class TestTheHookAndTheStoreAgreeOnIdentity:
     """The one coupling between the point and the store that fails SILENTLY.
 
-    The store decides membership with ``id()``, so the point must hand back the
-    same row objects it was given. A copy looks to the store like a row its own
-    search never ranked, which is the store's correct fallback -- so every decision
-    would be discarded and the block would stay at the similarity top-k with no
-    error anywhere. Pinned from both sides.
+    The store checks membership with ``id()``, so the point must return the same row
+    objects; a copy would discard every decision with no error. Pinned from both sides.
     """
 
     def test_the_kept_rows_are_the_same_objects_the_caller_passed(
@@ -952,13 +1005,8 @@ class TestApplyIsLoadBearing:
 class TestTheWaitFitsInsideTheRoute:
     """The hook's ceiling has to sit under the deadline the whole request runs on.
 
-    The point is reached through ``GET /api/memory/recall``, which is wrapped in
-    ``memory_recall_deadline`` and answers ``504 memory_recall_timeout`` when
-    ``executors.RECALL_TIMEOUT_SECS`` expires. The seam's promise is that a refusal costs
-    an observation and never the recall, so a wait that can outlast the request breaks it
-    the one way that costs the caller something: the tool answers with an error instead of
-    the memories the search had already found. This is a RELATIONSHIP between two
-    constants in different modules, which is exactly the kind nothing else checks.
+    A wait past ``executors.RECALL_TIMEOUT_SECS`` turns found memories into
+    ``504 memory_recall_timeout``. A relationship between constants in two modules.
     """
 
     def test_the_ceiling_is_under_the_route_deadline(self):

@@ -12,6 +12,7 @@
  * works out; the model site is linked once, from step 1, which says the file page
  * lists the SHA-256; and step 3 shows a real file name.
  */
+import { Profiler } from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -20,6 +21,7 @@ import { store } from '../store'
 import { initI18n, i18next } from '../i18n'
 import SttSettings from '../pages/settings/SttSettings'
 import { api } from '../api/client'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -46,7 +48,7 @@ type Row = { name: string; size_bytes: number; present: boolean; error?: string 
 /** Mount with a served `stt` config, which is what a reload restores from. */
 function mount(
   config: Record<string, unknown> = {},
-  opts: { pairWithheld?: boolean; models?: Row[] } = {},
+  opts: { pairWithheld?: boolean; models?: Row[]; onCommit?: () => void } = {},
 ) {
   const served: Record<string, unknown> = {
     enabled: true,
@@ -82,7 +84,11 @@ function mount(
   return render(
     <Provider store={store}>
       <QueryClientProvider client={qc}>
-        <SttSettings />
+        {/* `onRender` runs in the commit phase, after the DOM is written and before
+            passive effects, so a probe there sees exactly what one commit shows. */}
+        <Profiler id="stt" onRender={() => opts.onCommit?.()}>
+          <SttSettings />
+        </Profiler>
       </QueryClientProvider>
     </Provider>,
   )
@@ -129,6 +135,23 @@ describe('SttSettings custom-model pair explanation', () => {
     await waitFor(() => expect(explanation()).not.toBeNull())
   })
 
+  it('the half-pair explanation is on screen in the first commit that shows the model select', async () => {
+    // What the served config implies (rows open, half pair explained) is derived
+    // in the render that first has it, not latched by a later effect: a commit
+    // showing the select without the explanation is a frame a user can see and
+    // a test can land on.
+    const commits: { select: boolean; explained: boolean }[] = []
+    mount({ custom_model_path: FILE, custom_model_sha256: '' }, {
+      onCommit: () => commits.push({
+        select: screen.queryByRole('combobox', { name: /model/i }) !== null,
+        explained: explanation() !== null,
+      }),
+    })
+    await waitFor(() => expect(explanation()).not.toBeNull())
+    const first = commits.find(c => c.select)
+    expect(first).toEqual({ select: true, explained: true })
+  })
+
   it('says nothing once the pair is complete and custom is in force', async () => {
     mount({ model: 'custom', custom_model_path: FILE, custom_model_sha256: SHA })
     await waitFor(() => expect(modelSelect()).toBeTruthy())
@@ -148,6 +171,7 @@ describe('SttSettings custom-model pair explanation', () => {
 
     await pickModel(/^base/i)
     expect(explanation()).toBeNull()
+    await waitForMenuFocusRestore()
   })
 
   it('stays silent for a caller the pair was withheld from, whose rows read empty', async () => {
@@ -192,17 +216,18 @@ describe('SttSettings custom-model pair explanation', () => {
 })
 
 describe('SttSettings custom-model SHA-256 row', () => {
-  it('says where the SHA-256 comes from before what it is for', async () => {
+  it('says where the SHA-256 comes from first, in the row tip', async () => {
     mount({ model: 'custom', custom_model_path: FILE, custom_model_sha256: SHA })
-    const desc = await screen.findByText(i18next.t('pages.settings.sttSettings.custom_model_sha256_desc'))
-    const firstSentence = (desc.textContent ?? '').split(/(?<=\.)\s/)[0]
+    const hint = i18next.t('pages.settings.sttSettings.custom_model_sha256_hint')
+    expect(await screen.findByTitle(hint)).toBeTruthy()
+    const firstSentence = hint.split(/(?<=\.)\s/)[0]
     expect(firstSentence).toMatch(/download page/i)
   })
 
-  it('gives the refusal reassurance once, in the hint, not again in the description', async () => {
+  it('gives the refusal reassurance once, in the tip, with no line under the row', async () => {
     mount({ model: 'custom', custom_model_path: FILE, custom_model_sha256: SHA })
-    const desc = await screen.findByText(i18next.t('pages.settings.sttSettings.custom_model_sha256_desc'))
-    expect(desc.textContent).not.toMatch(/refused/i)
+    await waitFor(() => expect(modelSelect()).toBeTruthy())
+    expect(screen.queryByText(/refused/i)).toBeNull()
     expect(i18next.t('pages.settings.sttSettings.custom_model_sha256_hint')).toMatch(/refused/i)
   })
 

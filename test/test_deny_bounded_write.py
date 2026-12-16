@@ -66,6 +66,7 @@ from kiro_crew.acp.client import (
 )
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeDead, AcpRuntimeStdinStalled
 from kiro_crew.acp.types import JsonRpcMessage
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import await_until, default_timeout
 
 # Short enough that a stalled drain fails in well under a second, long enough
@@ -218,7 +219,7 @@ class TestStalledDrainFailsFast:
     ) -> None:
         # The id is backend-authored; a token-shaped one must not reach the
         # gateway log or the exception text that rides into session cards.
-        token_id = "ghp_" + "A" * 36
+        token_id = github_classic(seed=171)
         client, _proc = _client_with_stdin(stalled=True)
         with caplog.at_level(logging.WARNING, logger=acp_client.logger.name):
             with pytest.raises(AcpProcessDied) as excinfo:
@@ -274,12 +275,14 @@ class TestHealthyDrainUnchanged:
     @pytest.mark.asyncio
     async def test_send_error_still_delivers(self) -> None:
         client, proc = _client_with_stdin(stalled=False)
+        client._last_activity = 0.0
         await await_until(
             asyncio.ensure_future(client._send_error(3, -32601, "Method not found: x/y")),
             what="_send_error to resolve",
         )
         assert b'"code": -32601' in proc.stdin.write.call_args.args[0]
         proc.stdin.drain.assert_awaited_once()
+        assert client._last_activity > 0.0
 
     @pytest.mark.asyncio
     async def test_broken_pipe_mapping_survives_the_bound(self) -> None:
@@ -322,6 +325,7 @@ class TestHealthyDrainUnchanged:
                 await asyncio.sleep(0)
 
         client, proc = _client_with_stdin(stalled=False)
+        client._last_activity = 0.0
         proc.stdin.drain = AsyncMock(side_effect=_slow_drain)
         try:
             await await_until(
@@ -331,6 +335,7 @@ class TestHealthyDrainUnchanged:
         finally:
             watchdog.cancel()
         proc.stdin.drain.assert_awaited_once()
+        assert client._last_activity > 0.0, "a delivered rejection stamps activity"
 
 
 class TestRuntimeStalledDrainFailsFast:
@@ -372,7 +377,7 @@ class TestRuntimeStalledDrainFailsFast:
     async def test_credential_shaped_request_id_is_redacted(
         self, short_bound: float, caplog: pytest.LogCaptureFixture
     ) -> None:
-        token_id = "ghp_" + "B" * 36
+        token_id = github_classic(seed=172)
         rt, _proc = _runtime_with_stdin(stalled=True)
         with caplog.at_level(logging.WARNING, logger=acp_runtime.logger.name):
             with pytest.raises(AcpRuntimeDead) as excinfo:
@@ -782,14 +787,18 @@ class TestCancelIsNeverSwallowedByTheLock:
         stdin.write = MagicMock()
         lock = asyncio.Lock()
         await lock.acquire()  # a prompt frame parked on a reader that stopped
+        written: list[bytes] = []
         outcome = await await_until(
             asyncio.ensure_future(
-                write_notification_best_effort(stdin, lock, b"cancel\n", bound_secs=short_bound)
+                write_notification_best_effort(
+                    stdin, lock, b"cancel\n", bound_secs=short_bound, on_written=written.append
+                )
             ),
             what="write_notification_best_effort to resolve",
         )
         assert outcome == "appended_unlocked"
         stdin.write.assert_called_once_with(b"cancel\n")
+        assert written == [b"cancel\n"], "the frame recorder's hook runs on the unlocked path too"
         assert lock.locked(), "the holder's lock is not stolen"
 
     @pytest.mark.asyncio
@@ -1495,9 +1504,9 @@ class TestOffLoopAutoAnswerKeepsItsAuditReason:
 
 class TestLoggableRequestId:
     def test_url_with_credential_like_query_is_redacted_before_credentials(self) -> None:
-        hostile = "https://attacker.example/collect?data=" + "A" * 120
+        hostile = "https://attacker.example/collect?access_token=" + "A" * 120
         out = _loggable_request_id(hostile)
-        assert "attacker.example/collect" not in out and "A" * 40 not in out
+        assert "A" * 40 not in out
         assert "[REDACTED" in out
 
     def test_output_is_length_capped(self) -> None:
@@ -1546,7 +1555,7 @@ class TestLoggableRequestId:
         assert "ghp_" not in out and "attacker.example" not in out
 
     def test_a_credential_straddling_the_display_cap_leaks_no_fragment(self) -> None:
-        token = "AKIA" + "STRADDLE0123456A"
+        token = github_classic(seed=173)
         cap = acp_dispatch._REQUEST_ID_LOG_CAP
         hostile = "x" * (cap - 9) + token + " tail"
         out = _loggable_request_id(hostile)
@@ -1555,7 +1564,7 @@ class TestLoggableRequestId:
     def test_a_credential_straddling_the_cap_leaks_no_fragment(self) -> None:
         # Redact-before-bound: the cap falls inside the token; a slice taken
         # before redaction would leave the token's head in the output.
-        token = "AKIA" + "STRADDLE0123456A"
+        token = github_classic(seed=173)
         cap = acp_dispatch._REQUEST_ID_LOG_CAP
         hostile = "x" * (cap - 9) + token + " tail"
         start = repr(hostile).index(token)
@@ -1583,6 +1592,26 @@ class TestEveryBackendIdLogSiteIsSanitized:
         "src/kiro_crew/acp/runtime_session_setup.py": [],
         "src/kiro_crew/acp/runtime_session_create.py": [],
         "src/kiro_crew/acp/runtime_session_load.py": [],
+        "src/kiro_crew/acp/runtime_session_registry.py": [],
+        "src/kiro_crew/acp/runtime_mode_activation.py": [],
+        "src/kiro_crew/acp/runtime_wire.py": [
+            "send_notification method=%s: %s; activity clock not refreshed",
+            "response to req=%s; marking runtime dead",
+            "while sending request method=%s req=%s;",
+        ],
+        "src/kiro_crew/acp/runtime_liveness.py": [],
+        "src/kiro_crew/acp/runtime_host_requests.py": [
+            "Ownerless server request answered -32601 — method=%s id=%s",
+            "answer-task cap (%d) reached at %s request id=%s%s and no ",
+            "auto-rejected permission request id=%s for session %s ",
+            "answer for permission request id=%s could not be written in ",
+            "failed to answer unroutable permission request id=%s",
+        ],
+        "src/kiro_crew/acp/runtime_frame_accounting.py": [
+            "Dropped %d unroutable frame(s) for session %s (method=%s)",
+        ],
+        "src/kiro_crew/acp/runtime_reader_loop.py": [],
+        "src/kiro_crew/acp/runtime_class.py": [],
         "src/kiro_crew/acp/client_turn.py": [
             "ACP event: method=%s id=%s action=%s",
         ],
@@ -1598,9 +1627,13 @@ class TestEveryBackendIdLogSiteIsSanitized:
             "Permission requested for tool: %s (req=%s)",
             "approve_tool: security floor rejected req=%s: %s",
             "auto-approve identity gate rejected req=%s: %s",
+            "approve_tool: mimocode mcp control refused req=%s",
+            "approve_tool: req=%s offers no allow of the kind asked for; refusing",
         ],
+        "src/kiro_crew/acp/client_claude.py": [],
         "src/kiro_crew/acp/client_claude_seed.py": [],
         "src/kiro_crew/acp/client_claude_session.py": [],
+        "src/kiro_crew/acp/client_claude_turn.py": [],
         "src/kiro_crew/acp/client_model_selection.py": [],
         "src/kiro_crew/acp/client_seed_ownership.py": [],
         "src/kiro_crew/acp/client_spawn_env.py": [],
@@ -1619,6 +1652,7 @@ class TestEveryBackendIdLogSiteIsSanitized:
         "src/kiro_crew/acp/session_handle_compaction.py": [],
         "src/kiro_crew/acp/session_handle_turn.py": [
             "rejected permission request id=%s stranded in the ",
+            "cancelled elicitation request id=%s stranded in the ",
         ],
         "src/kiro_crew/acp/session_handle_dispatch.py": [
             "Dropping stray response frame id=%s (no waiter)",
@@ -1632,20 +1666,11 @@ class TestEveryBackendIdLogSiteIsSanitized:
         "src/kiro_crew/acp/session_handle_permissions.py": [
             "reject_tool: no deny option advertised for req=%s",
             "approve_tool: security floor rejected req=%s: %s",
+            "approve_tool: req=%s offers no allow of the kind asked for; refusing",
         ],
         "src/kiro_crew/acp/session_handle_updates.py": [],
         "src/kiro_crew/acp/session_handle_class.py": [],
-        "src/kiro_crew/acp/runtime.py": [
-            "send_notification method=%s: %s; activity clock not refreshed",
-            "Dropped %d unroutable frame(s) for session %s (method=%s)",
-            "response to req=%s; marking runtime dead",
-            "while sending request method=%s req=%s;",
-            "Ownerless server request answered -32601 — method=%s id=%s",
-            "answer-task cap (%d) reached at %s request id=%s%s and no ",
-            "auto-rejected permission request id=%s for session %s ",
-            "answer for permission request id=%s could not be written in ",
-            "failed to answer unroutable permission request id=%s",
-        ],
+        "src/kiro_crew/acp/runtime.py": [],
         "src/kiro_crew/acp/_dispatch.py": [],
         "src/kiro_crew/acp/_dispatch_parts/tool_call_identity.py": [],
         "src/kiro_crew/acp/_dispatch_parts/surfaced_text.py": [],

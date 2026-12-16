@@ -15,8 +15,9 @@
  *      marker N's path (send only). Absolute, so the reference survives a
  *      cwd/project mismatch and history replay; after the file pass, which is
  *      disjoint because a file token never ends in `/`;
- *   3. session references: a link per reference, appended to both texts (send
- *      only) -- deliberately a POINTER, never the referenced transcript, which
+ *   3. session references: a link per reference, appended to both texts (on
+ *      the text-only channel too, where the wire is the one text) --
+ *      deliberately a POINTER, never the referenced transcript, which
  *      would spend a large share of this session's context window in one turn
  *      and can trip autocompact. The agent follows the link through a read
  *      path that is bounded, redacted and incognito-refusing server-side. The
@@ -34,7 +35,10 @@
  *      exactly what was sent. Last, so it stays the very first thing in the
  *      text: the bubble strips the block only from position 0
  *      (`stripQuoteBlock`), and a knowledge block in front of it would leave
- *      the card AND the raw block on screen.
+ *      the card AND the raw block on screen;
+ *   7. the dictation note ends both texts (`dictationNote`, both modes), after
+ *      the session links, so it is the last thing the agent reads. The host
+ *      decides it from the composer's dictation provenance and the setting.
  *
  * The order is the contract. Folder and paste passes run before anything is
  * prepended, and pasted content expands after the file and folder passes, so
@@ -44,8 +48,10 @@
  * folder serialization (a marker with no `meta.dirs` to replay against would
  * truncate a spaced path, while the raw `@rel/` token stays correct under
  * replay -- serialize there only if that transport ever carries attachment
- * metadata), no session links or knowledge, and the bubble IS the wire text,
- * since nothing travels beside it to re-collapse a paste.
+ * metadata), no knowledge, and the bubble IS the wire text, since nothing
+ * travels beside it to re-collapse a paste. Session links DO ride the steer:
+ * a link is plain text, so it needs no metadata, and a steer refusal hands
+ * the whole wire text back, link included, so nothing is lost.
  *
  * Pure: no store, no side effect. The paste side-table write the bubble needs
  * on history load is returned as `storedPaste` for the host to perform.
@@ -54,7 +60,9 @@ import { prepareSendPayload, serializeDirTokens } from '../../utils/fileTokens'
 import { appendSessionRefLinks, type SessionRef } from '../../utils/sessionRefs'
 import { expandAll, pruneBlocks, type PasteBlock } from '../../utils/pasteTokens'
 import { expandKnowledgeBlock, type KnowledgeBlock } from '../../pages/chat/useKnowledgeFetch'
+import { knowledgeEnvelopeMark, type KnowledgeEnvelopeMark } from '../../utils/knowledgeEnvelope'
 import { prependQuote, type MessageQuote } from './messageQuote'
+import { isCommandText, withDictationNote } from './dictationProvenance'
 
 export type OutgoingTurnMode = 'send' | 'steer'
 
@@ -66,13 +74,21 @@ export interface OutgoingTurnInput {
   files?: readonly string[]
   /** The blocks behind the text's `[ Paste #N ]` tokens. */
   pastes?: readonly PasteBlock[]
-  /** Staged session references (send only). */
+  /** Staged session references, appended as links in either mode. */
   sessionRefs?: readonly SessionRef[]
   /** A picked knowledge block (send only). */
   knowledge?: KnowledgeBlock | null
   quote?: MessageQuote | null
   /** Project root `@rel/` folder tokens resolve against (send only). */
   project?: string
+  /** Send only: leave `@rel/` folder tokens as typed and carry no
+   *  `meta.dirs`. For a surface with no project root to resolve them against
+   *  (the app-sdk `ChatEmbed`), where a marker would name a path nothing
+   *  travels with; every other part of the send shape is unchanged. */
+  keepFolderTokens?: boolean
+  /** End both texts with the dictation note (`dictationProvenance`): the text
+   *  holds dictated words and `stt.dictation_note` is on. Both modes. */
+  dictationNote?: boolean
 }
 
 /** The knowledge card's record on `meta.knowledge`. */
@@ -81,6 +97,9 @@ export interface KnowledgeMeta {
   tokens: number
   titles: string[]
   content: Array<{ title: string; text: string }>
+  /** The injected block's length and hash, so a bubble served back as wire
+   *  text can remove exactly that block (`stripKnowledgeEnvelope`). */
+  envelope: KnowledgeEnvelopeMark
 }
 
 /** The fields this module contributes to the message's `meta`, in wire order. */
@@ -133,6 +152,7 @@ export function knowledgeMeta(block: KnowledgeBlock): KnowledgeMeta {
     tokens: block.totalTokens,
     titles: block.items.map(i => i.title),
     content: block.items.map(i => ({ title: i.title, text: i.content.slice(0, 2000) })),
+    envelope: knowledgeEnvelopeMark(expandKnowledgeBlock(block)),
   }
 }
 
@@ -147,8 +167,8 @@ export function buildOutgoingTurn(input: OutgoingTurnInput, mode: OutgoingTurnMo
   const send = mode === 'send'
   const quote = input.quote ?? null
   const { txt, displayTxt, filePaths } = prepareSendPayload(input.text.trim(), [...(input.files ?? [])])
-  const { llm: typedWire, dirPaths } = send ? serializeDirTokens(txt, input.project || '') : { llm: txt, dirPaths: [] }
-  const refs = send ? [...(input.sessionRefs ?? [])] : []
+  const { llm: typedWire, dirPaths } = send && !input.keepFolderTokens ? serializeDirTokens(txt, input.project || '') : { llm: txt, dirPaths: [] }
+  const refs = [...(input.sessionRefs ?? [])]
   const linked = appendSessionRefLinks(typedWire, refs)
   // On a send the bubble text is what the user sees, so it decides which
   // tokens are live; on the text-only channel the wire is the only text.
@@ -158,7 +178,20 @@ export function buildOutgoingTurn(input: OutgoingTurnInput, mode: OutgoingTurnMo
   const knowledge = send ? input.knowledge ?? null : null
   if (knowledge) wire = expandKnowledgeBlock(knowledge) + '\n' + wire
   if (quote) wire = prependQuote(wire, quote)
-  const bubble = !send ? wire : quote ? prependQuote(display, quote) : display
+  // `typedOnly` is judged before the note goes on: the note is re-derived from
+  // provenance on a re-send, so a stash restoring the typed text loses nothing.
+  const typedOnly = wire === (quote ? prependQuote(typedWire, quote) : typedWire)
+  // Last, so the note is the very end of what the agent reads, after appended
+  // session links; the bubble carries it too, so the optimistic row matches the
+  // row the gateway persists.
+  // Never on a command: the gateway reads a wire that starts with `/` as a
+  // command and its arguments, so a trailing line would become part of them.
+  // Judged on the finished wire, after the quote and knowledge blocks, which
+  // are what decide whether the gateway sees a command at all.
+  const note = !!input.dictationNote && !isCommandText(wire)
+  if (note) wire = withDictationNote(wire)
+  const bareBubble = !send ? wire : quote ? prependQuote(display, quote) : display
+  const bubble = note && send ? withDictationNote(bareBubble) : bareBubble
   const meta: OutgoingTurnMeta = {}
   if (filePaths.length) meta.files = filePaths
   if (dirPaths.length) meta.dirs = dirPaths
@@ -172,6 +205,6 @@ export function buildOutgoingTurn(input: OutgoingTurnInput, mode: OutgoingTurnMo
     pastes,
     inlined: txt,
     ...(send && pastes.length ? { storedPaste: { expanded: wire, display: bubble, pastes, files: filePaths } } : {}),
-    typedOnly: wire === (quote ? prependQuote(typedWire, quote) : typedWire),
+    typedOnly,
   }
 }

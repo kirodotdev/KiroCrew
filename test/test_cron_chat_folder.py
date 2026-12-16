@@ -1,49 +1,31 @@
 """``chat_folder_id``: filing a scheduled job's RUNS into a chat folder.
 
-A recurring job's output lands loose — in dashboard notifications, in a Slack
-DM, or appended onto one long-lived tab nobody can find. ``chat_folder_id``
-names a folder in the chat sidebar's own tree and a PERSISTENT job's single
-``cron-{id}`` tab is filed there; its run stamps and markers already make that
-tab the job's timeline. A stateless job has no job-wide tab to file, so the
-store refuses the pair at save time.
+A persistent job's single ``cron-{id}`` tab is filed into the named sidebar folder, and a
+``new_chat_per_run`` job's newly minted run tab is too; any other stateless job has no
+tab, so the store refuses the pair. ``folder_id`` (the Schedule-page
+row group) is a different field. Filing adds to delivery and never replaces it; a
+deleted folder only costs the placement; a rename needs nothing since the id is stored.
 
-What these tests hold, and why each one can fail:
-
-* **The field is its own field.** ``folder_id`` already exists on ``CronJob`` and
-  means something else entirely (it groups the job's ROW on the Schedule page).
-  The two must never be read off each other, so the persistence and REST tests
-  assert one moves without the other.
-* **Filing SUPPLEMENTS delivery.** The feature must not become a fourth delivery
-  mode that replaces notification/Slack/origin delivery, so the delivery-shape
-  tests assert the result row is written and the caller's return value is
-  unchanged whether or not a folder is configured.
-* **A deleted folder costs the placement and nothing else.** A folder can be
-  deleted while a job still names it. The run must still deliver, its session
-  must land unfiled, and the skip must be recorded once.
-* **A rename is a no-op.** The job stores the folder's id, so there is nothing to
-  do — pinned so a future "resolve by name" shortcut cannot be added silently.
-* **Back-compat.** A job with no ``chat_folder_id`` behaves exactly as it did:
-  the mock state's ``_folders`` is empty in those tests, which would surface any
-  accidental unconditional folder lookup as an exception rather than a pass.
-
-The state fake mirrors ``test_cron_first_run_tab.py``'s, including the reason its
-``get_slot``/``has_slot`` are REAL functions over one dict: on a bare
-``MagicMock`` both auto-return truthy mocks, which would satisfy every
-short-circuit under test and make the assertions unable to fail.
+``get_slot``/``has_slot`` on the state fake are real functions: on a bare ``MagicMock``
+they return truthy mocks and the assertions could not fail.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from dashboard_owner_helpers import as_owner
 
 from kiro_crew.cron import CronJob, CronService
+from kiro_crew.cron_service import fields
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.cron_inject import (
     chat_folder_exists,
@@ -53,9 +35,11 @@ from kiro_crew.dashboard.cron_inject import (
 )
 from kiro_crew.dashboard.handlers.cron import api_cron_update, api_crons, api_crons_create
 from kiro_crew.session_surface import set_dashboard_surfaced
+from kiro_crew.testing.wait import await_until
 
 FOLDER = "f00dcafe"
 OTHER_FOLDER = "beadfeed"
+_NEEDS_A_TAB = re.escape(fields._CHAT_FOLDER_NEEDS_PERSISTENT)
 
 
 @pytest.fixture(autouse=True)
@@ -133,14 +117,10 @@ def _deliver(state, job, text, **kw):
 
 
 def _inject(state, job, text, **kw):
-    """Run the injection ON A LOOP, as every production caller does, and let the
-    folder placement land.
+    """Run the injection on a loop, as production does, and let the placement land.
 
-    The folder is decided at the mint, inside ``_bind_cron_slot``, and the
-    placement -- assignment, write and broadcast -- is scheduled as a task, so a
-    bare call with no running loop is not a shape production ever takes. The write
-    itself is answered ``True`` here; the tests about the write's own verdict patch
-    it themselves.
+    ``_bind_cron_slot`` schedules the placement as a task. The write answers ``True``;
+    tests about its verdict patch it themselves.
     """
     import kiro_crew.dashboard.chat_persistence as persistence
 
@@ -162,9 +142,7 @@ def _inject(state, job, text, **kw):
     return asyncio.run(_go())
 
 
-# ---------------------------------------------------------------------------
 # 1. Persistence: the field survives a save/load round trip on its own
-# ---------------------------------------------------------------------------
 
 
 class TestPersistence:
@@ -181,13 +159,14 @@ class TestPersistence:
         svc = CronService(base_dir=tmp_path)
         svc.add_job("brief", "Write it.", every_secs=3600, chat_folder_id=FOLDER)
 
-        record = json.loads((tmp_path / "crons.json").read_text())["jobs"][0]
+        record = json.loads((tmp_path / _CRONS_FILE).read_text())["jobs"][0]
         assert record["chat_folder_id"] == FOLDER
         assert record["folder_id"] == ""
 
     def test_an_absent_key_reads_as_not_filed(self, tmp_path) -> None:
         """A store written before the field existed keeps working."""
-        (tmp_path / "crons.json").write_text(
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(
             json.dumps(
                 {
                     "jobs": [
@@ -298,16 +277,16 @@ class TestPersistence:
         sink: dict[str, str] = {}
         svc.update_job(job.id, chat_folder_id=OTHER_FOLDER, chat_folder_transition_out=sink)
 
-        record = json.loads((tmp_path / "crons.json").read_text())["jobs"][0]
+        record = json.loads((tmp_path / _CRONS_FILE).read_text())["jobs"][0]
         assert "chat_folder_was" not in record
         assert "chat_folder_transition_out" not in record
 
     def test_the_store_refuses_a_folder_on_a_stateless_job(self, tmp_path) -> None:
-        """A stateless job has no job-wide tab to file, so the pair is a setting
-        with no observable effect; refusing it at save time is where a person is
-        present to be told."""
+        """A stateless job that does not start each run in a new chat has no tab to
+        file, so the pair is a setting with no observable effect; refusing it at save
+        time is where a person is present to be told."""
         svc = CronService(base_dir=tmp_path)
-        with pytest.raises(ValueError, match="persistent session"):
+        with pytest.raises(ValueError, match=_NEEDS_A_TAB):
             svc.add_job(
                 "brief",
                 "Write it.",
@@ -316,15 +295,118 @@ class TestPersistence:
                 chat_folder_id=FOLDER,
             )
         job = svc.add_job("brief", "Write it.", every_secs=3600, persistent_session=False)
-        with pytest.raises(ValueError, match="persistent session"):
+        with pytest.raises(ValueError, match=_NEEDS_A_TAB):
             svc.update_job(job.id, chat_folder_id=FOLDER)
         assert job.chat_folder_id == ""
 
+    def test_the_refusal_names_the_way_to_a_tab(self) -> None:
+        """Shown verbatim under the form's Save button: it must not claim only a
+        persistent job can be filed, and it names every next step."""
+        message = fields._CHAT_FOLDER_NEEDS_PERSISTENT
+        assert "new chat" in message and "new_chat_per_run on" in message
+        assert "Clear the chat folder" in message and "keep the session" in message
+
+    def test_a_new_chat_per_run_job_is_created_with_its_folder(self, tmp_path) -> None:
+        """Each run mints its own tab, and a minted tab is filed in the job's folder."""
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job(
+            "brief",
+            "Write it.",
+            cron_expr="0 9 * * *",
+            persistent_session=False,
+            new_chat_per_run=True,
+            chat_folder_id=FOLDER,
+        )
+        reloaded = CronService(base_dir=tmp_path).get_job(job.id)
+        assert reloaded is not None
+        assert (reloaded.new_chat_per_run, reloaded.chat_folder_id) == (True, FOLDER)
+
+    def test_an_update_files_a_per_run_job_but_not_one_it_leaves_plain_stateless(
+        self, tmp_path
+    ) -> None:
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job("brief", "Write it.", cron_expr="0 9 * * *", persistent_session=False)
+        with pytest.raises(ValueError, match=_NEEDS_A_TAB):
+            svc.update_job(job.id, chat_folder_id=FOLDER)
+        sink: dict[str, str] = {}
+        svc.update_job(
+            job.id, new_chat_per_run=True, chat_folder_id=FOLDER, chat_folder_transition_out=sink
+        )
+        assert (job.new_chat_per_run, job.chat_folder_id) == (True, FOLDER)
+        assert sink == {"chat_folder_was": ""}
+        # Naming the folder while turning the switch off leaves no tab to file.
+        with pytest.raises(ValueError, match=_NEEDS_A_TAB):
+            svc.update_job(job.id, new_chat_per_run=False, chat_folder_id=OTHER_FOLDER)
+        assert (job.new_chat_per_run, job.chat_folder_id) == (True, FOLDER)
+
+    def test_un_persisting_into_a_new_chat_per_run_keeps_a_named_folder(self, tmp_path) -> None:
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job("brief", "Write it.", cron_expr="0 9 * * *", chat_folder_id=FOLDER)
+        svc.update_job(
+            job.id, persistent_session=False, new_chat_per_run=True, chat_folder_id=OTHER_FOLDER
+        )
+        stored = CronService(base_dir=tmp_path).get_job(job.id)
+        assert stored is not None
+        assert (stored.persistent_session, stored.new_chat_per_run) == (False, True)
+        assert stored.chat_folder_id == OTHER_FOLDER
+
+    def test_un_persisting_into_a_new_chat_per_run_without_a_folder_still_clears(
+        self, tmp_path
+    ) -> None:
+        """Turning persistence off clears the folder exactly as before, even when
+        the same update turns a new chat per run on: only naming the folder keeps one."""
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job("brief", "Write it.", cron_expr="0 9 * * *", chat_folder_id=FOLDER)
+        sink: dict[str, str] = {}
+        left = svc.update_job(
+            job.id, persistent_session=False, new_chat_per_run=True, chat_folder_transition_out=sink
+        )
+        assert left is not None
+        assert (left.new_chat_per_run, left.chat_folder_id) == (True, "")
+        assert sink == {"chat_folder_was": FOLDER}
+
+    def test_turning_a_new_chat_per_run_off_clears_the_folder_and_reports_it(
+        self, tmp_path
+    ) -> None:
+        """The job is left with no tab to file, so the folder goes, reported the way an
+        un-persist reports it; a caller that does not name the folder is never stuck."""
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job(
+            "brief",
+            "Write it.",
+            cron_expr="0 9 * * *",
+            persistent_session=False,
+            new_chat_per_run=True,
+            chat_folder_id=FOLDER,
+        )
+        sink: dict[str, str] = {}
+        left = svc.update_job(job.id, new_chat_per_run=False, chat_folder_transition_out=sink)
+        assert left is not None
+        assert (left.new_chat_per_run, left.chat_folder_id) == (False, "")
+        assert sink == {"chat_folder_was": FOLDER}
+
+    def test_restating_stateless_on_a_filed_per_run_job_keeps_its_folder(self, tmp_path) -> None:
+        """Only a change that takes the job's tab away clears the folder."""
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job(
+            "brief",
+            "Write it.",
+            cron_expr="0 9 * * *",
+            persistent_session=False,
+            new_chat_per_run=True,
+            chat_folder_id=FOLDER,
+        )
+        sink: dict[str, str] = {}
+        svc.update_job(
+            job.id, persistent_session=False, new_chat_per_run=True, chat_folder_transition_out=sink
+        )
+        assert job.chat_folder_id == FOLDER and sink == {}
+
     def test_filing_and_un_persisting_in_one_update_is_refused(self, tmp_path) -> None:
-        """The request itself names a folder for a job it leaves stateless."""
+        """The request itself names a folder for a job it leaves plain stateless."""
         svc = CronService(base_dir=tmp_path)
         job = svc.add_job("brief", "Write it.", every_secs=3600)
-        with pytest.raises(ValueError, match="persistent session"):
+        with pytest.raises(ValueError, match=_NEEDS_A_TAB):
             svc.update_job(job.id, persistent_session=False, chat_folder_id=FOLDER)
         assert job.persistent_session is True and job.chat_folder_id == ""
 
@@ -380,9 +462,7 @@ class TestPersistence:
             svc.add_job("brief", "Write it.", every_secs=3600, chat_folder_id="x" * 5000)
 
 
-# ---------------------------------------------------------------------------
 # 2. Folder existence
-# ---------------------------------------------------------------------------
 
 
 class TestFolderExistence:
@@ -396,19 +476,14 @@ class TestFolderExistence:
         assert chat_folder_exists(_make_state(), "") is False
 
 
-# ---------------------------------------------------------------------------
 # 3. Filing: the job-wide tab at its mint, and the deleted folder
-# ---------------------------------------------------------------------------
 
 
 class TestFilingAtTheMint:
     """A tab is filed by the call that MINTS it, and by nothing later.
 
-    "Unfiled" is deliberately not the test. A reader who drags the job-wide tab
-    out to the root leaves ``slot.folder_id == ""`` -- indistinguishable from a
-    tab that was never filed -- so a rule that filed unfiled tabs would drag
-    theirs back on every delivery. A freshly minted tab has no placement history,
-    so filing it cannot undo anyone's.
+    A tab dragged to the root also reads ``slot.folder_id == ""``, so filing every
+    unfiled tab would drag it back on each delivery.
     """
 
     def test_the_job_wide_tab_is_filed_when_it_is_minted(self) -> None:
@@ -544,9 +619,7 @@ class TestDeletedFolder:
         assert any("the brief" in m["content"] for m in slot.messages)
 
 
-# ---------------------------------------------------------------------------
 # 4. Supplements, never replaces
-# ---------------------------------------------------------------------------
 
 
 class TestTheFilingIsSynchronous:
@@ -649,26 +722,6 @@ class TestTheFilingIsSynchronous:
         assert saved == ["cron-job42"]
         # The done callback discards it, so the set does not grow per run.
         assert state._background_tasks == set()
-
-    @pytest.mark.asyncio
-    async def test_the_placement_is_broadcast_only_after_it_is_on_disk(self, monkeypatch) -> None:
-        """Telling an open sidebar the tab is filed before the metadata line lands
-        advertises a placement a failed write would erase, with nothing saying so."""
-        import kiro_crew.dashboard.chat_persistence as persistence
-
-        release = asyncio.Event()
-
-        async def _save(state, slot, *a, **kw):
-            await release.wait()
-            return True
-
-        monkeypatch.setattr(persistence, "save_slot_off_loop", _save)
-        state = _make_state()
-        inject_cron_result_to_dashboard(state, _job(chat_folder_id=FOLDER), "the brief", history=[])
-        assert state.push_slots_update.call_count == 1  # the injection's own push
-        release.set()
-        await asyncio.gather(*list(state._background_tasks))
-        assert state.push_slots_update.call_count == 2
 
     @pytest.mark.asyncio
     async def test_a_failed_write_retracts_the_placement(self, monkeypatch) -> None:
@@ -982,7 +1035,11 @@ class TestMovingTheTabAtTheSave:
 
     @pytest.mark.asyncio
     async def test_a_job_with_no_tab_at_all_is_a_no_op(self) -> None:
-        await move_cron_job_tab(_make_state(), _job(), FOLDER, "")
+        state = _make_state()
+        await move_cron_job_tab(state, _job(), FOLDER, "")
+        # No tab is conjured up for the job, and the sidebar is not told anything moved.
+        assert state._slots == {}
+        state.push_slots_update.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_refused_write_restores_the_prior_folder(self, monkeypatch) -> None:
@@ -996,6 +1053,24 @@ class TestMovingTheTabAtTheSave:
         await move_cron_job_tab(state, _job(chat_folder_id=OTHER_FOLDER), FOLDER, OTHER_FOLDER)
         assert slot.folder_id == FOLDER
         state.push_slots_update.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_write_does_not_restore_a_folder_deleted_in_the_window(
+        self, monkeypatch
+    ) -> None:
+        import kiro_crew.dashboard.chat_persistence as persistence
+
+        state = _make_state(folders=(FOLDER, OTHER_FOLDER))
+        slot = await self._filed_tab(state, _job(chat_folder_id=FOLDER))
+
+        async def _prior_folder_deleted_then_refused(*_a, **_kw):
+            state._folders[:] = [f for f in state._folders if f["id"] != FOLDER]
+            return False
+
+        monkeypatch.setattr(persistence, "save_slot_off_loop", _prior_folder_deleted_then_refused)
+
+        await move_cron_job_tab(state, _job(chat_folder_id=OTHER_FOLDER), FOLDER, OTHER_FOLDER)
+        assert slot.folder_id == ""
 
     @pytest.mark.asyncio
     async def test_a_raising_write_restores_the_prior_folder(self, monkeypatch) -> None:
@@ -1021,7 +1096,7 @@ class TestMovingTheTabAtTheSave:
 
         async def _save(state, slot, *a, **kw):
             started.set()
-            await asyncio.wait_for(release.wait(), timeout=5)
+            await await_until(release, what="the test releases the held save")
             raise OSError("disk full")
 
         monkeypatch.setattr(persistence, "save_slot_off_loop", _save)
@@ -1030,13 +1105,13 @@ class TestMovingTheTabAtTheSave:
         state.push_slots_update.reset_mock()
         move = asyncio.create_task(move_cron_job_tab(state, _job(), FOLDER, ""))
         try:
-            await asyncio.wait_for(started.wait(), timeout=5)
+            await await_until(started, what="the held save starts")
             assert slot.folder_id == ""
             state.push_slots_update.assert_not_called()
             slot.folder_id = OTHER_FOLDER
         finally:
             release.set()
-            await asyncio.wait_for(move, timeout=5)
+            await await_until(move, what="the move finishes")
         assert slot.folder_id == OTHER_FOLDER
         state.push_slots_update.assert_called_once_with()
 
@@ -1094,14 +1169,12 @@ class TestMovingTheTabAtTheSave:
                 await asyncio.sleep(0)
             save.assert_not_awaited()
             assert slot.folder_id == FOLDER
-        await asyncio.wait_for(move, timeout=5)
+        await await_until(move, what="the move finishes once the lock is released")
         save.assert_awaited_once()
         assert slot.folder_id == OTHER_FOLDER
 
 
-# ---------------------------------------------------------------------------
 # 5. The REST surface
-# ---------------------------------------------------------------------------
 
 
 def _app(handler, route: str, *, folders=(FOLDER,), **store) -> web.Application:
@@ -1131,7 +1204,7 @@ def _app(handler, route: str, *, folders=(FOLDER,), **store) -> web.Application:
         push_slots_update=MagicMock(),
     )
     app.router.add_route("*", route, handler)
-    return app
+    return as_owner(app)
 
 
 _BODY = {"name": "brief", "message": "Write it.", "every": 3600}
@@ -1158,7 +1231,7 @@ class TestRestCreate:
                 "/api/crons", json={**_BODY, "persistent_session": False, "chat_folder_id": FOLDER}
             )
             assert resp.status == 400
-            assert "persistent session" in (await resp.json())["error"]
+            assert (await resp.json())["error"] == fields._CHAT_FOLDER_NEEDS_PERSISTENT
 
     async def test_an_absent_field_creates_an_unfiled_job(self) -> None:
         add = AsyncMock(return_value=_job())
@@ -1213,15 +1286,16 @@ class TestRestCreate:
             assert resp.status == 200
         assert add.await_args.kwargs["chat_folder_id"] == ""
 
-    async def test_the_schedule_folder_is_unaffected(self) -> None:
-        add = AsyncMock(return_value=_job())
-        app = _app(api_crons_create, "/api/crons", add_job_async=add)
+    async def test_the_schedule_folder_is_unaffected(self, tmp_path) -> None:
+        svc = CronService(base_dir=tmp_path)
+        app = _app(api_crons_create, "/api/crons", add_job_async=svc.add_job_async)
         async with TestClient(TestServer(app)) as client:
-            await client.post(
+            resp = await client.post(
                 "/api/crons", json={**_BODY, "chat_folder_id": FOLDER, "folder_id": "sched9"}
             )
-        assert add.await_args.kwargs["folder_id"] == "sched9"
-        assert add.await_args.kwargs["chat_folder_id"] == FOLDER
+            assert resp.status == 200
+        (stored,) = CronService(base_dir=tmp_path).list_jobs()
+        assert (stored.folder_id, stored.chat_folder_id) == ("sched9", FOLDER)
 
 
 @pytest.mark.asyncio
@@ -1311,10 +1385,24 @@ class TestRestUpdate:
             assert resp.status == 200
         assert calls == [("job42", FOLDER, "")]
 
+    async def test_turning_a_new_chat_per_run_off_undoes_the_placement(self, monkeypatch) -> None:
+        """The store clears a per-run job's folder when the switch goes off, so that
+        request gets a sink too and the job's tab moves the way an un-persist moves it."""
+        calls = self._capture_unfile(monkeypatch)
+        app = _app(
+            api_cron_update,
+            "/api/crons/{job_id}",
+            update_job_async=self._update_reporting(FOLDER, _job(persistent_session=False)),
+        )
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.patch("/api/crons/job42", json={"new_chat_per_run": False})
+            assert resp.status == 200
+        assert calls == [("job42", FOLDER, "")]
+
     async def test_the_handler_makes_no_extra_read_of_its_own(self, monkeypatch) -> None:
         """The store reports the transition, so a second query would only re-open the
         race the sink exists to close."""
-        self._capture_unfile(monkeypatch)
+        calls = self._capture_unfile(monkeypatch)
         get_job = AsyncMock(return_value=_job(chat_folder_id=FOLDER))
         app = _app(
             api_cron_update,
@@ -1323,8 +1411,11 @@ class TestRestUpdate:
             get_job_async=get_job,
         )
         async with TestClient(TestServer(app)) as client:
-            await client.patch("/api/crons/job42", json={"chat_folder_id": ""})
+            resp = await client.patch("/api/crons/job42", json={"chat_folder_id": ""})
+            assert resp.status == 200
         get_job.assert_not_awaited()
+        # The move still runs, on the prior folder the store reported.
+        assert calls == [("job42", FOLDER, "")]
 
     async def test_the_handler_passes_a_sink_of_its_own(self, monkeypatch) -> None:
         """One sink per request is the property that makes concurrent folder edits
@@ -1413,13 +1504,22 @@ class TestRestUpdate:
             await client.patch("/api/crons/job42", json={"name": "renamed"})
         assert calls == []
 
-    async def test_an_untouched_field_is_not_sent_to_the_store(self) -> None:
+    async def test_an_untouched_field_is_not_sent_to_the_store(self, tmp_path) -> None:
         """Editing any other setting must not rewrite the placement."""
-        update = AsyncMock(return_value=_job(chat_folder_id=FOLDER))
-        app = _app(api_cron_update, "/api/crons/{job_id}", update_job_async=update)
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job(name="brief", message="Write it.", every_secs=3600)
+        await svc.update_job_async(job.id, chat_folder_id=FOLDER)
+        app = _app(
+            api_cron_update,
+            "/api/crons/{job_id}",
+            update_job_async=svc.update_job_async,
+            get_job_async=svc.get_job_async,
+        )
         async with TestClient(TestServer(app)) as client:
-            await client.patch("/api/crons/job42", json={"silent": True})
-        assert "chat_folder_id" not in update.await_args.kwargs
+            resp = await client.patch(f"/api/crons/{job.id}", json={"silent": True})
+            assert resp.status == 200
+        stored = CronService(base_dir=tmp_path).get_job(job.id)
+        assert (stored.silent, stored.chat_folder_id) == (True, FOLDER)
 
 
 @pytest.mark.asyncio

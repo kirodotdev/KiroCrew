@@ -50,7 +50,7 @@ vi.mock('../pages/chat/AssistantMessage', () => ({
 vi.mock('../pages/chat/SubagentCompletionCard', () => ({
   default: () => <div data-testid="subagent" />,
 }))
-vi.mock('../pages/chat/subagentCompletion', () => ({
+vi.mock('../lib/subagentCompletion', () => ({
   isSubagentCompletionMessage: (m: ChatMessage) => !!m.meta?.zzqSubagent,
 }))
 vi.mock('../pages/chat/McpOAuthBanner', () => ({
@@ -250,6 +250,19 @@ describe('messageRenderers — the assistant footer rule', () => {
 
   it('shows it on the last reply of an idle session', () => {
     renderRow(assistant, { messages: [assistant], running: false })
+    expect(screen.getByTestId('assistant').getAttribute('data-footer')).toBe('true')
+  })
+
+  it('shows it once an auto-nudge cycle opens the next turn', () => {
+    const messages = [assistant, msg({ role: 'nudge', content: 'zzq-cycle' }), msg({ role: 'assistant', content: 'zzq-cycle-reply' })]
+    renderRow(assistant, { messages, running: true })
+    expect(screen.getByTestId('assistant').getAttribute('data-footer')).toBe('true')
+  })
+
+  it('keeps it on a reply carrying turn stats whatever follows', () => {
+    const stamped = msg({ role: 'assistant', content: 'zzq-partial', meta: { turn_stats: { elapsed_ms: 900 } } })
+    const messages = [stamped, msg({ role: 'error', content: 'zzq-retrying' }), msg({ role: 'assistant', content: 'zzq-recovered' })]
+    renderRow(stamped, { messages, running: true })
     expect(screen.getByTestId('assistant').getAttribute('data-footer')).toBe('true')
   })
 
@@ -537,6 +550,21 @@ describe('ToolCallPill', () => {
     const open = screen.getByRole('button', { name: /file\.ts/ })
     await userEvent.click(open)
     expect(onFileOpen).toHaveBeenCalledWith('src/zzq/deep/file.ts')
+  })
+
+  it.each([
+    ['C:\\Users\\u\\repo\\src\\a.ts', 'a.ts'],
+    ['src/zzq/deep/file.ts', 'file.ts'],
+  ])('names the file affordance for %s as %s and keeps the full path on it (#27792)', async (path, name) => {
+    render(<ToolCallPill
+      message={msg({ role: 'tool', content: '🔧 Read file', meta: { input_preview: JSON.stringify({ path }) } })}
+      running={false}
+      onFileOpen={onFileOpen}
+    />)
+    const open = screen.getByText(name).closest('button')!
+    expect(open.getAttribute('title')).toContain(path)
+    await userEvent.click(open)
+    expect(onFileOpen).toHaveBeenCalledWith(path)
   })
 
   it('offers no file affordance without a handler to receive it', () => {

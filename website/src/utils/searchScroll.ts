@@ -1,4 +1,5 @@
 import { getCurrentSearchRange } from './domHighlight'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Threshold (ms) below which consecutive search-nav steps are treated as
  * "rapid stepping" and snap instantly instead of smooth-scrolling. */
@@ -134,6 +135,12 @@ export function claimScrollOwnership(supersede: () => void): () => void {
     if (activeScrollOwner === supersede) activeScrollOwner = null
   }
 }
+
+/** Test seam: no poll owns the scroller, as at load. */
+export function __resetSearchScrollForTests(): void {
+  activeScrollOwner = null
+}
+registerModuleStateReset(__resetSearchScrollForTests)
 
 /**
  * Frame-driven poll that runs `step()` until the monitored `measure()` value
@@ -293,6 +300,7 @@ export function attachUserScrollIntent(
   onUser: (dir?: ScrollIntentDirection, px?: number) => void,
 ): () => void {
   if (!target) return () => {}
+  const onNode = typeof Node !== 'undefined' && target instanceof Node
   const onKey = (e: Event) => {
     const key = (e as KeyboardEvent).key
     // A bare modifier press is not scroll intent; an unknown key is not either.
@@ -300,12 +308,38 @@ export function attachUserScrollIntent(
     onUser(scrollKeyDirection(key))
   }
   const onWheel = (e: Event) => {
+    const we = e as WheelEvent
+    // A sideways-first wheel may belong to a page's trackpad swipe
+    // (hooks/useTrackpadSwipe), whose listener sits on an ANCESTOR, so it runs
+    // after this one. Judge it once the event has bubbled to the window: a
+    // wheel the page cancelled scrolls nothing, so it is not the reader's input.
+    // Counted, its drift (a few px of deltaY over a whole swipe) held or
+    // released the bottom pin while the panel's slide reflowed the transcript,
+    // and the chat ended short of its last message.
+    if (Math.abs(we.deltaX) > Math.abs(we.deltaY) && typeof window !== 'undefined') {
+      // Listening on the window itself (not a DOM node): the wheel has already
+      // bubbled past every ancestor, so judge it now. A listener added to the
+      // window during this dispatch would only see the NEXT wheel, and reject
+      // it as not its own, so the reader's scroll was never reported.
+      if (!onNode) {
+        if (!we.defaultPrevented) reportWheel(we)
+        return
+      }
+      const after = (late: Event) => {
+        if (late !== e) return
+        if (!we.defaultPrevented) reportWheel(we)
+      }
+      window.addEventListener('wheel', after, { once: true, passive: true })
+      return
+    }
+    reportWheel(we)
+  }
+  const reportWheel = (we: WheelEvent) => {
     // The wheel delta is the input's own direction, available BEFORE any scroll
     // event: negative deltaY scrolls up. A zero/absent delta stays directionless.
     // Its magnitude is the input's own travel too -- how far the reader ASKED
     // to move, before the engine clamps the answer at the scroller's maximum
     // -- but only in pixel mode; a line or page delta has no pixel size here.
-    const we = e as WheelEvent
     const dy = we.deltaY
     if (!(dy < 0 || dy > 0)) {
       onUser(undefined)
@@ -434,12 +468,30 @@ export function pointerOnScrollbar(target: EventTarget, e: { clientX?: number })
 
 export function scrollCurrentMatchIntoView(
   root?: Element | null,
-  opts: { maxMs?: number; now?: () => number; raf?: (cb: () => void) => number } = {},
+  opts: {
+    maxMs?: number
+    now?: () => number
+    raf?: (cb: () => void) => number
+    /** Called once, when this request is done moving the reader: the poll
+     *  settled on the match or reached its backstop, the reader scrolled, or a
+     *  newer scroll took over. Not called when the caller cancels first (its
+     *  row unmounted, or its effect ran again): the request has not finished,
+     *  and the row's next one finishes the move. The row of a far jump is one,
+     *  swapped out and back in by the virtualizer right after the first scroll. */
+    onSpent?: () => void
+  } = {},
 ): () => void {
-  const { maxMs = CONVERGE_MAX_MS, now = defaultNow, raf = defaultRaf } = opts
+  const { maxMs = CONVERGE_MAX_MS, now = defaultNow, raf = defaultRaf, onSpent } = opts
   const target: EventTarget | undefined =
     typeof window !== 'undefined' ? window : undefined
   let match: Range | null = null
+  let spent = false
+  const spend = () => {
+    if (spent) return
+    spent = true
+    onSpent?.()
+  }
+  let cancelledByCaller = false
   // Hoisted so `cleanup` (referenced by pollRowSettled's onEnd) can name it.
   function onUser() { stop() }
   let detachUser: () => void = () => {}
@@ -464,10 +516,12 @@ export function scrollCurrentMatchIntoView(
     raf,
     now,
     maxMs,
-    onEnd: cleanup,
+    // Every end but the caller's own cancel spends the request: the settle,
+    // the backstop, the reader's scroll (onUser) and a newer poll taking over.
+    onEnd: () => { cleanup(); if (!cancelledByCaller) spend() },
   })
   detachUser = attachUserScrollIntent(target, onUser)
-  return () => { stop(); cleanup() }
+  return () => { cancelledByCaller = true; stop(); cleanup() }
 }
 
 /**

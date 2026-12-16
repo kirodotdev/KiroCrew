@@ -56,16 +56,12 @@ const IDLE_DOWNLOAD = { step: 'idle', model: '', downloaded_bytes: 0, total_byte
 const VOICE_CONFIG_FIXTURE = {
   enabled: false,
   autoSpeak: false,
-  provider: 'piper',
+  provider: 'system',
   voice: 'Ruth',
   engine: 'generative',
   rate: '100%',
   aws_profile: '',
   region: 'us-east-1',
-  piper_binary: '',
-  piper_model: '~/piper/en_US-lessac-medium.onnx',
-  piper_model_config: '',
-  piper_length_scale: 1.0,
 }
 
 const STT_CONFIG = {
@@ -129,10 +125,9 @@ async function openVoiceSettings({ config = {}, status = {} } = {}) {
     return false
   }
 
-  await stubDashboardApi(page, { extra })
   // Pin the locale: without it the SPA negotiates one from the environment and the
   // shot comes out in whatever language the runner happens to prefer.
-  await page.addInitScript(() => localStorage.setItem('mc-lang', 'en'))
+  await stubDashboardApi(page, { extra, localStorageEntries: { 'mc-lang': 'en' } })
   await page.goto(`${base}/settings?tab=voice`, { waitUntil: 'domcontentloaded' })
   // Anchored on the panel's own control rather than a timeout: the card renders
   // only once both queries have answered.

@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         _VENDOR_PREFLIGHT_MAX_AGE_SECS,
         _WORKER_ASSET_MARKER,
         _WORKER_CACHE_CONTROL,
+        _app_frame_src_extra,
         _cookie_port_from_host,
         frame_ancestors_value,
         token_embed_parent_port,
@@ -99,8 +100,21 @@ def _extra_frame_ancestors(
     Empty (default ``'self'`` + ``X-Frame-Options`` posture) for any request
     without such a token. See docs/system-specs/modules/security.md.
     """
-    if request is None:
+    port = _embed_parent_port(request, app)
+    if port is None:
         return []
+    return parent_port_frame_ancestors(port)
+
+
+def _embed_parent_port(
+    request: "web.Request | None", app: "web.Application | None" = None
+) -> int | None:
+    """The validated ``embed_parent_port`` claim of the request's signed token, or ``None``.
+
+    The reader behind :func:`_extra_frame_ancestors`; see there for the order.
+    """
+    if request is None:
+        return None
     # Prefer the claim the auth middleware validated and stashed on the request:
     # it is set BEFORE the link→session exchange revokes the link nonce, so the
     # first ``?token=`` framed document (whose header the browser enforces) still
@@ -129,7 +143,16 @@ def _extra_frame_ancestors(
             cookie_port = _cookie_port_from_host(request, port_fallback)
             token = request.cookies.get(f"mc_token_{cookie_port}", "")
         port = token_embed_parent_port(token)
-    if port is None:
+    return port
+
+
+def parent_port_frame_ancestors(port: int) -> list[str]:
+    """The loopback origins of an embedding parent dashboard on ``port``.
+
+    Also used by a document whose request carries no dashboard credential (the
+    app frame), which recovers the port from its own signed URL instead.
+    """
+    if not 1 <= port <= 65535:
         return []
     # A CSP host-source admits only letters, digits and hyphens in the host, so a
     # bracketed IPv6 literal cannot be expressed: `http://[::1]:<port>` is refused by
@@ -197,10 +220,19 @@ def _apply_security_headers(
 
     state = app.get("state")
     instances_mgr = getattr(state, "instances_manager", None) if state else None
-    # Loopback preview origins are always framable (Web Preview panel); the
-    # *.localhost tunnel wildcard is added only when instances mode is active.
-    frame_src_extra = _LOOPBACK_FRAME_SRC + (
-        _INSTANCES_FRAME_SRC_EXTRA if instances_mgr is not None else ""
+    # Loopback preview origins are always framable (Web Preview panel), and so are
+    # app web origins (apps/app_web_origin.py), which are also connectable for an
+    # app's no-cors reachability probe on its frame; the *.localhost tunnel
+    # wildcard is added only when instances mode is active.
+    from kiro_crew.apps.app_web_origin import APP_WEB_ORIGIN_CSP_SOURCE
+
+    frame_src_extra = (
+        _LOOPBACK_FRAME_SRC
+        + APP_WEB_ORIGIN_CSP_SOURCE
+        + (_INSTANCES_FRAME_SRC_EXTRA if instances_mgr is not None else "")
+        # Origins enabled, trusted apps declare in ui.frameSources: a cached
+        # string, republished on app lifecycle changes (apps/frame_sources.py).
+        + _app_frame_src_extra()
     )
     # frame-ancestors: ``'self'`` plus the EXACT parent origin carried in the
     # request token's embed_parent_port claim (see _extra_frame_ancestors) — never
@@ -213,14 +245,39 @@ def _apply_security_headers(
     # exactly how an inexpressible entry (a bracketed IPv6 literal) reached a
     # header before and made engines drop the whole directive.
     frame_ancestors = frame_ancestors_value(extra_ancestors)
+    from kiro_crew.dashboard.token_auth_paths import is_pane_relay_bypass
+
+    # A pane-relay response (``/instance-pane/``, ``/instance-doc/``) sets its own
+    # policy and leaves ``frame-ancestors`` out on purpose: a frame nested in the
+    # relayed pane has the opaque pane as an ancestor, which ``'self'`` can never
+    # match, and the opaque sandbox plus the path capability are what protect it.
+    # Only a response whose handler already set a policy qualifies, so anything
+    # else under those prefixes keeps the default framing rule.
+    relay_owns_framing = (
+        request is not None
+        and is_pane_relay_bypass(request)
+        and "Content-Security-Policy" in resp.headers
+    )
     resp.headers.setdefault(
         "Content-Security-Policy",
         _BASE_CSP.format(
-            connect_src_extra=_LOOPBACK_FRAME_SRC,
+            connect_src_extra=_LOOPBACK_FRAME_SRC + APP_WEB_ORIGIN_CSP_SOURCE,
             frame_src_extra=frame_src_extra,
             frame_ancestors=frame_ancestors,
         ),
     )
+    # A handler that sets its own policy (a sandboxed PDF, a theme overlay) keeps
+    # it, but a policy without ``frame-ancestors`` would leave X-Frame-Options as
+    # the response's only framing rule, and DENY would then refuse the dashboard's
+    # own frames of it. A second policy carrying only the directive fixes that for
+    # every such handler at once: policies are enforced together, so the handler's
+    # own directives still apply, and a browser that sees an enforced
+    # ``frame-ancestors`` ignores X-Frame-Options.
+    if not relay_owns_framing and not any(
+        "frame-ancestors" in policy.lower()
+        for policy in resp.headers.getall("Content-Security-Policy", ())
+    ):
+        resp.headers.add("Content-Security-Policy", f"frame-ancestors {frame_ancestors}")
     resp.headers.setdefault("Permissions-Policy", _PERMISSIONS_POLICY)
     # CORS approval for the vendored runtime files fetched by null-origin
     # sandboxed iframes; pairs with the /vendor OPTIONS preflight handler.
@@ -229,20 +286,23 @@ def _apply_security_headers(
         resp.headers.setdefault("Access-Control-Allow-Origin", _VENDOR_CORS_HEADER_VALUE)
     # Defense-in-depth browser headers (CWE-1021/693/200/319). All via setdefault
     # so a handler can override. The clickjacking control is CSP ``frame-ancestors``
-    # above. X-Frame-Options is origin-exact (SAMEORIGIN) and cannot express the
-    # allowlist, so we keep it as the legacy backstop ONLY in the default posture
-    # (no extra ancestor trusted); when an operator has configured a cross-port
-    # embed origin we omit it, otherwise SAMEORIGIN would contradict the CSP and
-    # refuse the embed. Browsers honor frame-ancestors over X-Frame-Options when
-    # both are present. nosniff blocks MIME-confusion; Referrer-Policy avoids
-    # leaking the (token-bearing) dashboard URL cross-origin. HSTS is inert over
-    # the default loopback HTTP bind but protects HTTPS tunnel/desktop access, so
-    # it is set unconditionally (browsers ignore it on plain HTTP).
-    if not extra_ancestors:
-        resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    # above, which every response leaving here carries. X-Frame-Options is the
+    # legacy backstop for a browser without ``frame-ancestors``: DENY, because a
+    # browser that does support the directive ignores X-Frame-Options whenever an
+    # enforced ``frame-ancestors`` is present (CSP3, "Relation to X-Frame-Options"),
+    # so the dashboard's own same-origin frames are governed by ``'self'`` and DENY
+    # refuses only where nothing better is understood. It is set ONLY in the default
+    # posture (no extra ancestor trusted); when a cross-port embed origin is trusted
+    # it is omitted, as a header that cannot express the allowlist. nosniff blocks
+    # MIME-confusion; Referrer-Policy avoids leaking the (token-bearing) dashboard
+    # URL cross-origin. HSTS (18 months) is inert over the default loopback HTTP
+    # bind but protects HTTPS tunnel/desktop access, so it is set unconditionally
+    # (browsers ignore it on plain HTTP).
+    if not extra_ancestors and not relay_owns_framing:
+        resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    resp.headers.setdefault("Strict-Transport-Security", "max-age=47304000; includeSubDomains")
 
 
 async def _finalize_asset_cache_control(request: web.Request, response: web.StreamResponse) -> None:

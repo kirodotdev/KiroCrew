@@ -18,6 +18,7 @@ import React from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, waitFor, fireEvent, cleanup } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import App from '../App'
 import SidePanelLayout, { useSidePanelLeaveGuard } from '../components/SidePanelLayout'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
@@ -132,7 +133,7 @@ const renderDashboard = (store = createTestStore({
 const typeDraft = (value: string) =>
   fireEvent.change(screen.getByLabelText('draft'), { target: { value } })
 const draftValue = () => (screen.getByLabelText('draft') as HTMLInputElement).value
-const paneReady = () => waitFor(() => expect(screen.getByLabelText('draft')).toBeInTheDocument())
+const paneReady = () => waitFor(() => expect(screen.getByLabelText('draft')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
 const openBell = () => fireEvent.click(screen.getByRole('button', { name: /^Notifications$/ }))
 
 describe('notification panel navigation leave guard', () => {
@@ -160,7 +161,7 @@ describe('notification panel navigation leave guard', () => {
     typeDraft('half-written prompt')
     openBell()
     fireEvent.click(await screen.findByRole('button', { name: /^Open inbox$/ }))
-    await waitFor(() => expect(screen.getByTestId('inbox-page')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('inbox-page')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
   })
 
   it('does not ask when the page has nothing at stake', async () => {
@@ -170,7 +171,7 @@ describe('notification panel navigation leave guard', () => {
     openBell()
     fireEvent.click(await screen.findByRole('button', { name: /^Open inbox$/ }))
     expect(confirmSpy).not.toHaveBeenCalled()
-    await waitFor(() => expect(screen.getByTestId('inbox-page')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('inbox-page')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
   })
 
   it("keeps the page on screen when the detail panel's own jump is declined", async () => {
@@ -196,7 +197,7 @@ describe('notification panel navigation leave guard', () => {
     openBell()
     fireEvent.click(await screen.findByText('Backup finished'))
     fireEvent.click(await screen.findByRole('button', { name: /^Open$/ }))
-    await waitFor(() => expect(screen.getByTestId('schedule-page')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('schedule-page')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
   })
   it('asks the gateway to mark an opened note read ONCE, even when the ack is refused', async () => {
     // A refused ack flips the row back to unread (`ackNotification.rejected`).

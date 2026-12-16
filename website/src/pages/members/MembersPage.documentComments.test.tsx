@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
+import { screen, fireEvent, waitFor, act, within, renderHook } from '@testing-library/react'
 import { createConnectedTestStore, renderWithProviders } from '../../test/helpers'
 import { __resetPanelTabs } from '../../hooks/usePanelTabs'
+import { useTranscriptAnnouncement } from '../../hooks/useTranscriptAnnouncement'
 import { formatCommentsMessage, type InlineComment } from '../../components/CommentOverlay'
 
 /* A markdown document open in the crewmate page's side panel takes inline
@@ -22,9 +23,10 @@ const COMMENT = 'Say how long the query is kept.'
 vi.mock('../../api/client', () => ({
   api: {
     members: vi.fn(),
+    // The owner check behind Import from file (`useViewerIsNotOwner`): the owner.
+    viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
     teams: { list: vi.fn(() => Promise.resolve({ teams: [] })) },
     crewBoard: vi.fn(() => Promise.reject(Object.assign(new Error('no_ledger'), { status: 404 }))),
-    memberRecap: vi.fn(() => Promise.reject(new Error('no recap in this test'))),
     memberThread: vi.fn(),
     memberActivity: vi.fn(() => Promise.resolve({ slug: '', member: '', capped: false, entries: [] })),
     memberBriefing: vi.fn(() => Promise.resolve({ slug: '', member: '', supported: true, text: '', updated_ts: null, redacted: false, truncated: false })),
@@ -32,6 +34,8 @@ vi.mock('../../api/client', () => ({
     autonudgeList: vi.fn(() => Promise.resolve({ enabled: true, loops: [] })),
     fileDiff: vi.fn(() => Promise.resolve({ diff: '', original: '', status: 'clean' })),
     artifacts: vi.fn(() => Promise.resolve({ artifacts: [] })),
+    // The side panel reads the slot's session environment; this file is about comments.
+    chatSlotEnvironment: vi.fn(() => Promise.resolve({ profile: null, profiles: [] })),
     // The dashboard wire under `sendTurn`: every send from the page lands here.
     sendChat: vi.fn(),
   },
@@ -45,8 +49,10 @@ vi.mock('../../components/DiffPanel', () => ({ default: () => null }))
 vi.mock('../../components/ArtifactPanel', () => ({ default: () => null }))
 vi.mock('../../components/WebPreviewPanel', () => ({ default: () => null }))
 vi.mock('../../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../../components/CliPanel', () => ({
+vi.mock('../../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -54,7 +60,6 @@ vi.mock('../../utils/terminalRegistry', () => ({
   useTerminalEnabled: () => true,
   useTerminalTitle: () => 'Terminal',
 }))
-vi.mock('../../hooks/useDevMode', () => ({ useDevMode: () => false }))
 
 vi.mock('../../components/ChatPane', () => ({
   default: ({ slotKey, onFileOpen }: { slotKey: string; onFileOpen?: (path: string) => void }) => (
@@ -67,6 +72,9 @@ vi.mock('../../components/ChatPane', () => ({
 
 import { api } from '../../api/client'
 import MembersPage from './MembersPage'
+// Loaded up front: the page draws its side panel through LazySidePanel, and a
+// chunk already in the module graph resolves at once.
+import '../chat/SidePanel'
 
 const sendChat = api.sendChat as ReturnType<typeof vi.fn>
 const accepted = () => ({ ok: true, json: async () => ({ ok: true }) })
@@ -153,7 +161,7 @@ describe('MembersPage side panel: inline comments on a document', () => {
     expect(screen.getByLabelText('Add comment')).toBeInTheDocument()
   })
 
-  it('Submit All sends the batch into this crewmate\'s chat as the panel wrote it, then clears it', async () => {
+  it('Submit All sends the batch into this mate\'s chat as the panel wrote it, then clears it', async () => {
     sendChat.mockResolvedValue(accepted())
     await openDocument()
     await addComment()
@@ -183,6 +191,17 @@ describe('MembersPage side panel: inline comments on a document', () => {
     })
     // The error banner must NOT appear on a successful send.
     expect(screen.queryByTestId('member-panel-action-error')).toBeNull()
+  })
+
+  it('Submit All speaks the batch in this mate\'s thread, as a composer send is', async () => {
+    sendChat.mockResolvedValue(accepted())
+    const thread = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'member-oncall', undefined, 0, { speaker: 'You', own: true }, true))
+    await openDocument()
+    await addComment()
+    await act(async () => { fireEvent.click(screen.getByText(/Submit All/)) })
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(thread.result.current.announcement).toMatch(/^You: /)
+    expect(thread.result.current.announcement).toContain(COMMENT)
   })
 
   it('success info shows plural count for 2 comments (dispatched/queued only, not unknown)', async () => {
@@ -325,7 +344,7 @@ describe('MembersPage side panel: inline comments on a document', () => {
     fireEvent.click(within(screen.getByTestId('member-roster')).getByText('oncall'))
     await waitFor(() => expect(api.memberThread).toHaveBeenCalledTimes(2))
     // Unconfirmed: the slot-bound views are off the strip.
-    await waitFor(() => expect(screen.queryByRole('tab', { name: 'Files' })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('tab', { name: 'Workspace' })).toBeNull())
 
     // A person cannot press Submit here (its tab is withheld), so this reaches
     // the handler directly. Its slot check is the backstop: nothing is sent.
@@ -338,11 +357,11 @@ describe('MembersPage side panel: inline comments on a document', () => {
 
     // After re-confirmation the slot-bound views come back with the batch intact.
     await act(async () => { confirm({ slot_key: 'member-oncall', slug: 'oncall', member: 'oncall', created: false }) })
-    await screen.findByRole('tab', { name: 'Files' })
+    await screen.findByRole('tab', { name: 'Workspace' })
     expect(storedComments()).toHaveLength(1)
   })
 
-  it('a batch typed on one crewmate\'s document is only ever sent to that crewmate', async () => {
+  it('a batch typed on one mate\'s document is only ever sent to that mate', async () => {
     sendChat.mockResolvedValue(accepted())
     ;(api.members as ReturnType<typeof vi.fn>).mockResolvedValue({
       members: [row(), row({ name: 'fixer', slug: 'fixer' })],
@@ -428,7 +447,7 @@ describe('MembersPage side panel: inline comments on a document', () => {
     expect(screen.getByTestId('member-side-panel')).toBeInTheDocument()
   })
 
-  it('uses Your crewmate as fallback when crewmateLabel is empty', async () => {
+  it('uses Your mate as fallback when crewmateLabel is empty', async () => {
     // When the member has no display name, commentsRefusedCopy falls back to
     // the localized "Your crewmate" string, not an empty string.
     const { commentsRefusedCopy } = await import('../../chat-core/transport/receiptCopy')

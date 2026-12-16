@@ -29,6 +29,7 @@ from kiro_crew.dashboard.slowloris import (
     build_hardened_runner,
     reject_compressed_body_middleware,
 )
+from kiro_crew.testing.wait import finished
 
 
 async def _make_app() -> web.Application:
@@ -57,7 +58,7 @@ async def test_slow_header_read_is_force_closed() -> None:
         writer.write(b"GET / HTTP/1.1\r\n")
         await writer.drain()
         # The guard force-closes the connection; the peer read then sees EOF.
-        data = await asyncio.wait_for(reader.read(), timeout=3.0)
+        data = await finished(reader.read(), "EOF from the guard's force-close")
         assert data == b""
         writer.close()
     finally:
@@ -134,11 +135,8 @@ def test_start_paths_use_hardened_runner() -> None:
 class _RacedClosedSocket:
     """Socket stub that fails setsockopt like a raced-closed fd.
 
-    Mirrors the macOS failure where the peer closes between ``accept()`` and
-    ``connection_made``: every ``setsockopt`` raises ``EINVAL``. aiohttp's
-    ``tcp_nodelay`` (base-protocol path) suppresses its own OSError, but
-    ``tcp_keepalive`` (request-handler path) does not — that unguarded call is
-    the one this regression pins.
+    On macOS a peer closing between ``accept()`` and ``connection_made`` makes
+    ``setsockopt`` raise ``EINVAL``; aiohttp's ``tcp_keepalive`` does not suppress it.
     """
 
     family = socket.AF_INET

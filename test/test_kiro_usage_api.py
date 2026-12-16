@@ -1,4 +1,4 @@
-"""Tests for kiro_crew.dashboard.handlers.kiro_usage_api — the direct RTS
+"""Tests for kiro_crew.dashboard.handlers.kiro_usage_api — the direct
 GetUsageLimits client that surfaces real Kiro credit usage/overage.
 """
 from __future__ import annotations
@@ -6,36 +6,17 @@ from __future__ import annotations
 import json
 import sqlite3
 import ssl
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
+from kiro_usage_api_helpers import _cand, _resp
 
 import kiro_crew.dashboard.handlers.kiro_usage_api as api
-
-
-def _resp(status: int, body: object) -> MagicMock:
-    r = MagicMock()
-    r.status_code = status
-    if isinstance(body, Exception):
-        r.json.side_effect = body
-    else:
-        r.json.return_value = body
-    return r
-
-
-def _cand(value: str, *, own: bool = True, hours: float = 1.0):
-    """Build a credential candidate for tests.
-
-    ``own`` defaults to True (kiro-cli's own auth store) so ARN-anchored tests stay
-    focused on the ARN check rather than incidentally tripping the provenance one.
-    Pass ``own=False`` for the JSON SSO caches / another product's store.
-    """
-    expiry = datetime.now(timezone.utc) + timedelta(hours=hours)
-    return api._Candidate(value, expiry, own)
 
 
 class TestBounded:
@@ -145,6 +126,42 @@ class TestMapResponse:
         ]}
         assert "bonus_limit" not in api._map_response(data)
 
+    def test_extracts_bonuses_nested_in_the_credit_pool(self):
+        # The shape GetUsageLimits returns: grants nested under the CREDIT entry.
+        expires = time.time() + 49.5 * 86400
+        data = {"usageBreakdownList": [{
+            "resourceType": "CREDIT", "currentUsage": 0, "usageLimit": 50,
+            "bonuses": [
+                {"bonusCode": "kiroween-2026-abc", "displayName": "kiroween-2026",
+                 "currentUsage": 103.9, "usageLimit": 4000.0, "status": "ACTIVE",
+                 "expiresAt": expires},
+                {"displayName": "spent last year", "currentUsage": 10.0,
+                 "usageLimit": 10.0, "status": "EXPIRED", "expiresAt": expires},
+                {"displayName": "no expiry given", "currentUsage": 1.0, "usageLimit": 5.0},
+                "not a grant",
+            ],
+        }]}
+        out = api._map_response(data)
+        assert out["credits_plan"] == 50.0
+        assert out["bonus_credits"] == [
+            {"name": "kiroween-2026", "used": 103.9, "total": 4000.0, "days_left": 49},
+            {"name": "no expiry given", "used": 1.0, "total": 5.0},
+        ]
+        assert (out["bonus_label"], out["bonus_used"], out["bonus_limit"]) == (
+            "kiroween-2026", 103.9, 4000.0,
+        )
+
+    def test_skips_nested_bonuses_without_a_usable_name_or_limit(self):
+        data = {"usageBreakdownList": [{
+            "resourceType": "CREDIT", "currentUsage": 0, "usageLimit": 50,
+            "bonuses": [
+                {"bonusCode": "code-only", "currentUsage": 1.0, "usageLimit": 5.0},
+                {"displayName": "zero limit", "currentUsage": 0.0, "usageLimit": 0.0},
+                {"displayName": "bad\x1bname", "currentUsage": 1.0, "usageLimit": 5.0},
+            ],
+        }]}
+        assert "bonus_credits" not in api._map_response(data)
+
     def test_warns_on_two_credit_typed_pools(self, caplog):
         # The exact payload nobody has captured: TWO entries typed literally
         # "CREDIT". The picker takes the first by list order; detection must fire
@@ -216,6 +233,92 @@ class TestMapResponse:
         data = self._credit()
         data["subscriptionInfo"] = {"subscriptionTitle": "X" * 500}
         assert api._map_response(data)["plan"] == "X" * 100
+
+
+class TestPlanWithoutLimit:
+    """A used amount and no credit limit anywhere: no reading, and the fact is reported."""
+
+    @pytest.mark.parametrize(
+        "pools",
+        [
+            # Two CREDIT pools, neither with a limit (an organization-managed plan).
+            [{"resourceType": "CREDIT", "currentUsage": 15.45, "usageLimit": 0},
+             {"resourceType": "CREDIT", "currentUsage": 2}],
+            # No limit field at all; the precision used amount alone.
+            [{"resourceType": "CREDIT", "currentUsageWithPrecision": 3.5}],
+            # A legacy untyped plan pool with a null limit.
+            [{"currentUsage": 3, "usageLimit": None, "usageLimitWithPrecision": None}],
+            # A zero sent as a string reads as zero, as it does for a reading.
+            [{"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": "0"}],
+        ],
+    )
+    def test_reported_when_no_pool_has_a_limit(self, pools):
+        data = {"usageBreakdownList": pools}
+        assert api._map_response(data) is None
+        assert api._plan_without_limit(data) is True
+
+    @pytest.mark.parametrize(
+        "pools",
+        [
+            # A limit-less CREDIT pool listed ahead of one that has a limit.
+            [{"resourceType": "CREDIT", "currentUsage": 5},
+             {"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": 50}],
+            # No used amount: a malformed answer, not a limit-less plan.
+            [{"resourceType": "CREDIT", "usageLimit": 0}],
+            [{"resourceType": "CREDIT"}],
+            # A limit this module cannot read is not proof there is none.
+            [{"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": api._MAX_CREDITS + 1}],
+            [{"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": "n/a"}],
+            [{"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": float("inf")}],
+            [{"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": "-1"}],
+            [{"resourceType": "CREDIT", "currentUsage": 3, "usageLimit": True}],
+            # A zero precision limit beside a positive legacy one.
+            [{"resourceType": "CREDIT", "currentUsage": 3,
+              "usageLimitWithPrecision": 0, "usageLimit": 100}],
+            # A limit anywhere else in the answer: a grant nested in the plan pool,
+            # a trial pool, another quota.
+            [{"resourceType": "CREDIT", "currentUsage": 3,
+              "bonuses": [{"displayName": "Welcome", "currentUsage": 1, "usageLimit": 500}]}],
+            [{"resourceType": "CREDIT", "currentUsage": 3,
+              "bonuses": [{"status": "EXPIRED", "currentUsage": 1, "usageLimit": 500}]}],
+            [{"resourceType": "CREDIT", "currentUsage": 3,
+              "freeTrialInfo": {"usageLimitWithPrecision": 50, "currentUsage": 0}}],
+            [{"resourceType": "CREDIT", "currentUsage": 3},
+             {"resourceType": "FREE_TRIAL", "currentUsage": 0, "usageLimit": 50}],
+            [{"resourceType": "CREDIT", "currentUsage": 3},
+             {"resourceType": "TOKEN", "currentUsage": 9, "usageLimit": 1000}],
+            # A typed non-CREDIT quota is never the plan.
+            [{"resourceType": "TOKEN", "currentUsage": 3}],
+            [],
+        ],
+    )
+    def test_not_reported_otherwise(self, pools):
+        assert api._plan_without_limit({"usageBreakdownList": pools}) is False
+
+    def test_a_limit_outside_the_breakdown_list_keeps_the_generic_message(self):
+        pools = [{"resourceType": "CREDIT", "currentUsage": 3}]
+        data = {"usageBreakdownList": pools, "overageConfiguration": {"usageLimit": 100}}
+        assert api._plan_without_limit(data) is False
+
+    def test_a_readable_plan_is_unchanged(self):
+        data = {"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 5, "usageLimit": 100},
+            {"resourceType": "CREDIT", "currentUsage": 1},
+        ]}
+        out = api._map_response(data)
+        assert (out["credits_used"], out["credits_plan"]) == (5.0, 100.0)
+        assert api._plan_without_limit(data) is False
+
+    def test_two_pool_warning_records_each_pool_shape_only(self, caplog):
+        data = {"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 1545, "usageLimit": 0},
+            {"resourceType": "CREDIT", "usageLimit": 777},
+        ]}
+        with caplog.at_level("WARNING", logger=api.logger.name):
+            api._map_response(data)
+        msg = next(r.getMessage() for r in caplog.records if "CREDIT-typed pools" in r.getMessage())
+        assert "no limit [True, False], used amount [True, False]" in msg
+        assert "1545" not in msg and "777" not in msg
 
 
 class TestParseIso:
@@ -441,6 +544,55 @@ class TestLoadBearerToken:
              patch.object(api, "_OTHER_SQLITE_DBS", ()):
             assert api._load_bearer_token() == "idp-tok"
 
+    @staticmethod
+    def _make_store(path: Path, token: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(path))
+        con.execute("CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT)")
+        future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        con.execute(
+            "INSERT INTO auth_kv VALUES (?, ?)",
+            ("kirocli:odic:token", json.dumps({"access_token": token, "expires_at": future})),
+        )
+        con.commit()
+        con.close()
+
+    def test_store_under_a_hash_folder_is_opened_read_only_without_stray_file(self, tmp_path):
+        # An unquoted '#' starts a URI fragment: SQLite drops everything from it
+        # on (including ?mode=ro), opens the truncated path read-write and creates
+        # an empty file beside the real folder.
+        db = tmp_path / "has#hash" / "kiro-cli" / "data.sqlite3"
+        self._make_store(db, "hash-tok")
+        before = sorted(p.name for p in tmp_path.iterdir())
+        with patch("kiro_crew.hooks.emit_internal_read_audit", return_value=True) as audit:
+            got = api._token_from_sqlite(db, datetime.now(timezone.utc))
+        assert got is not None and got.token == "hash-tok"
+        audit.assert_any_call(api._SQLITE_AUDIT_READ_ID, "success")
+        assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+    def test_percent_escape_in_path_never_reads_the_decoded_sibling(self, tmp_path):
+        # An unquoted '%41' is decoded to 'A', so the read lands on the sibling
+        # folder 'hasApct' instead of the file that exists() just checked.
+        own = tmp_path / "has%41pct" / "kiro-cli" / "data.sqlite3"
+        other = tmp_path / "hasApct" / "kiro-cli" / "data.sqlite3"
+        self._make_store(own, "own-tok")
+        self._make_store(other, "other-tok")
+        with patch("kiro_crew.hooks.emit_internal_read_audit", return_value=True):
+            got = api._token_from_sqlite(own, datetime.now(timezone.utc))
+        assert got is not None and got.token == "own-tok"
+
+    def test_percent_escape_path_with_no_store_does_not_fall_to_the_sibling(self, tmp_path):
+        # The checked file has no token; the decoded sibling does. Must stay None.
+        own = tmp_path / "has%41pct" / "kiro-cli" / "data.sqlite3"
+        own.parent.mkdir(parents=True)
+        con = sqlite3.connect(str(own))
+        con.execute("CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT)")
+        con.commit()
+        con.close()
+        self._make_store(tmp_path / "hasApct" / "kiro-cli" / "data.sqlite3", "other-tok")
+        with patch("kiro_crew.hooks.emit_internal_read_audit", return_value=True):
+            assert api._token_from_sqlite(own, datetime.now(timezone.utc)) is None
+
 
 class TestWindowsCliStore:
     """kiro-cli on Windows keeps the same auth store under
@@ -552,31 +704,47 @@ class TestWindowsCliStore:
         assert out["credits_used"] == 3.0
 
 
-class TestRtsEndpoint:
-    """Regional RTS host is a hardcoded table keyed by the whoami ARN."""
+class TestUsageEndpoint:
+    """Regional control-plane host is a hardcoded table keyed by the whoami ARN."""
 
-    def test_us_east_1_arn_keeps_codewhisperer_host(self):
+    def test_us_east_1_arn_uses_us_control_plane(self):
         arn = "arn:aws:codewhisperer:us-east-1:123:profile/A"
         assert api._region_from_arn(arn) == "us-east-1"
-        assert api._rts_endpoint(arn) == "https://codewhisperer.us-east-1.amazonaws.com"
+        assert api._usage_endpoint(arn) == "https://management.us-east-1.kiro.dev/"
 
-    def test_eu_central_1_arn_uses_q_host(self):
-        # eu-central-1 is a different hostname, not codewhisperer.eu-central-1.
+    def test_eu_central_1_arn_uses_frankfurt_control_plane(self):
         arn = "arn:aws:codewhisperer:eu-central-1:123:profile/A"
         assert api._region_from_arn(arn) == "eu-central-1"
-        assert api._rts_endpoint(arn) == "https://q.eu-central-1.amazonaws.com"
+        assert api._usage_endpoint(arn) == "https://management.eu-central-1.kiro.dev/"
+
+    def test_eu_west_1_arn_is_served_from_frankfurt(self):
+        # eu-west-1 has no control-plane host of its own, as in kiro-cli.
+        arn = "arn:aws:codewhisperer:eu-west-1:123:profile/A"
+        assert api._usage_endpoint(arn) == "https://management.eu-central-1.kiro.dev/"
+
+    def test_table_equals_the_sign_in_control_plane_table(self):
+        # A copy, not an import (importing kiro_crew.auth at dashboard boot is
+        # refused), so equality is what keeps the two from drifting apart.
+        from kiro_crew.auth.login import control_plane
+
+        assert api._USAGE_ENDPOINTS == control_plane._CPS_ENDPOINTS
+
+    def test_builder_id_profile_equals_the_sign_in_constant(self):
+        from kiro_crew.auth import provider
+
+        assert api._BUILDER_ID_PROFILE_ARN == provider.BUILDER_ID_PROFILE_ARN
 
     def test_unknown_or_missing_arn_falls_back_to_us_east_1(self):
-        assert api._rts_endpoint(None) == api._RTS_ENDPOINT
-        assert api._rts_endpoint("") == api._RTS_ENDPOINT
-        assert api._rts_endpoint("not-an-arn") == api._RTS_ENDPOINT
-        assert api._rts_endpoint("arn:aws:codewhisperer:ap-south-1:1:profile/X") == (
-            api._RTS_ENDPOINT
+        assert api._usage_endpoint(None) == api._USAGE_ENDPOINT
+        assert api._usage_endpoint("") == api._USAGE_ENDPOINT
+        assert api._usage_endpoint("not-an-arn") == api._USAGE_ENDPOINT
+        assert api._usage_endpoint("arn:aws:codewhisperer:ap-south-1:1:profile/X") == (
+            api._USAGE_ENDPOINT
         )
 
     def test_default_constant_is_the_us_east_1_literal(self):
-        assert api._RTS_ENDPOINT == api._RTS_ENDPOINTS["us-east-1"]
-        assert api._RTS_ENDPOINT == "https://codewhisperer.us-east-1.amazonaws.com"
+        assert api._USAGE_ENDPOINT == api._USAGE_ENDPOINTS["us-east-1"]
+        assert api._USAGE_ENDPOINT == "https://management.us-east-1.kiro.dev/"
 
 
 class TestPostSecurityControls:
@@ -603,7 +771,7 @@ class TestPostSecurityControls:
         with patch("urllib.request.OpenerDirector.open", fake_open):
             api._post("tok-xyz", api._TARGET_GET_USAGE, {"origin": "AI_EDITOR"})
         req = captured["req"]
-        assert req.get_full_url() == api._RTS_ENDPOINT             # hardcoded endpoint
+        assert req.get_full_url() == api._USAGE_ENDPOINT             # hardcoded endpoint
         assert req.get_method() == "POST"
         assert req.data == json.dumps({"origin": "AI_EDITOR"}).encode()
         # urllib stores header keys capitalized (first letter only).
@@ -631,7 +799,7 @@ class TestPostSecurityControls:
             captured["req"] = req
             return _FakeResp()
 
-        eu = api._RTS_ENDPOINTS["eu-central-1"]
+        eu = api._USAGE_ENDPOINTS["eu-central-1"]
         with patch("urllib.request.OpenerDirector.open", fake_open):
             api._post("tok", api._TARGET_LIST_PROFILES, {}, endpoint=eu)
         assert captured["req"].get_full_url() == eu
@@ -650,7 +818,7 @@ class TestPostSecurityControls:
     def test_http_error_is_returned_as_response_not_raised(self):
         # A 403 must come back as a _Resp (status_code=403), not raise — so the
         # caller can branch on status and fail over to the next token.
-        err = urllib.error.HTTPError(api._RTS_ENDPOINT, 403, "Forbidden", {}, None)
+        err = urllib.error.HTTPError(api._USAGE_ENDPOINT, 403, "Forbidden", {}, None)
         with patch("urllib.request.OpenerDirector.open", side_effect=err):
             r = api._post("tok", api._TARGET_GET_USAGE, {})
         assert r.status_code == 403
@@ -717,7 +885,7 @@ class TestFetchUsageLimits:
     def test_eu_arn_posts_both_calls_to_q_eu_central_1(self):
         # ListAvailableProfiles is region-scoped: hitting us-east-1 for an
         # eu-central-1 IdC profile returns no ARN and the pill hides. Both
-        # RTS calls must use the EU host from the whoami ARN.
+        # Usage calls must use the EU host from the whoami ARN.
         usage_body = {"usageBreakdownList": [
             {"resourceType": "CREDIT", "currentUsage": 5.0, "usageLimit": 100.0}]}
         arn = "arn:aws:codewhisperer:eu-central-1:123:profile/A"
@@ -733,9 +901,9 @@ class TestFetchUsageLimits:
              patch.object(api, "_post", side_effect=fake_post):
             out = api.fetch_usage_limits(expected_arn=arn).usage
         assert out is not None
-        eu = api._RTS_ENDPOINTS["eu-central-1"]
+        eu = api._USAGE_ENDPOINTS["eu-central-1"]
         assert seen == [eu, eu]
-        assert eu == "https://q.eu-central-1.amazonaws.com"
+        assert eu == "https://management.eu-central-1.kiro.dev/"
 
     def test_no_account_when_profile_has_no_name(self):
         # An org profile with an ARN but no profileName must not set ``account``
@@ -850,6 +1018,8 @@ class TestAuthStateClassification:
              patch.object(api, "_candidate_tokens", return_value=[]), \
              patch.object(api.logger, "warning") as warn:
             api.fetch_usage_limits(expected_arn=self.ARN)
+            # The once-per-process latch is armed, so this branch spent the WARN.
+            assert api._API_DEGRADED_WARNED is True
         assert warn.call_count == 1
 
     def test_unauthorized_on_get_usage_reports_rejected(self):
@@ -861,6 +1031,62 @@ class TestAuthStateClassification:
             out = api.fetch_usage_limits(expected_arn=self.ARN)
         assert out.usage is None
         assert out.auth_state == api.AUTH_REJECTED
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "example.controlplane#AccessDeniedException",
+            "example.controlplane#UnauthorizedException",
+            "UnauthorizedException",
+        ],
+    )
+    def test_control_plane_400_refusing_the_token_reports_rejected(self, kind):
+        # The control plane answers a dead token with 400 AccessDeniedException
+        # "Invalid token" where the CodeWhisperer runtime host answers 401.
+        with patch.object(api, "_candidate_tokens", return_value=[_cand("tok")]), \
+             patch.object(api, "_list_profile_arn", return_value=self.ARN), \
+             patch.object(api, "_post",
+                          return_value=_resp(400, {"__type": kind, "message": "Invalid token"})):
+            out = api.fetch_usage_limits(expected_arn=self.ARN)
+        assert out.usage is None
+        assert out.auth_state == api.AUTH_REJECTED
+
+    def test_arnless_400_refusing_the_token_is_not_retried_without_the_email(self):
+        # The ARN-less read asks for the e-mail and retries a plain 400 without
+        # it; a 400 that refused the token must not be sent a second time.
+        posted: list[dict] = []
+
+        def fake_post(token, target, payload, **_kwargs):
+            if target == api._TARGET_GET_USAGE:
+                posted.append(payload)
+            return _resp(400, {
+                "__type": "example.controlplane#AccessDeniedException",
+                "message": "Invalid token",
+            })
+
+        with patch.object(api, "_candidate_tokens", return_value=[_cand("tok", own=True)]), \
+             patch.object(api, "_post", side_effect=fake_post):
+            out = api.fetch_usage_limits(expected_arn=None)
+        assert out.auth_state == api.AUTH_REJECTED
+        assert len(posted) == 1
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"__type": "example.controlplane#ValidationException",
+             "message": "Invalid profileArn."},
+            {},
+            ValueError("not json"),
+        ],
+    )
+    def test_other_400_is_not_reported_as_rejected(self, body):
+        # A malformed request or an unreadable body says nothing about the sign-in.
+        with patch.object(api, "_candidate_tokens", return_value=[_cand("tok")]), \
+             patch.object(api, "_list_profile_arn", return_value=self.ARN), \
+             patch.object(api, "_post", return_value=_resp(400, body)):
+            out = api.fetch_usage_limits(expected_arn=self.ARN)
+        assert out.usage is None
+        assert out.auth_state == api.AUTH_OTHER
 
     def test_forbidden_is_not_reported_as_rejected(self):
         # 403 is authenticated-but-not-permitted -- an entitlement problem. Reading
@@ -893,6 +1119,24 @@ class TestAuthStateClassification:
             out = api.fetch_usage_limits(expected_arn=self.ARN)
         assert out.usage is None
         assert out.auth_state == api.AUTH_OTHER
+        assert out.plan_without_limit is False
+
+    def test_a_used_amount_with_no_limit_is_reported(self, caplog):
+        body = {"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 15.45, "usageLimit": 0},
+            {"resourceType": "CREDIT", "currentUsage": 2},
+        ]}
+        with patch.object(api, "_candidate_tokens", return_value=[_cand("tok")]), \
+             patch.object(api, "_list_profile_arn", return_value=self.ARN), \
+             patch.object(api, "_post", return_value=_resp(200, body)), \
+             patch.object(api, "_API_DEGRADED_WARNED", False), \
+             caplog.at_level("WARNING", logger=api.logger.name):
+            out = api.fetch_usage_limits(expected_arn=self.ARN)
+        # The API-health warning names the shape, so a diagnostics bundle shows it.
+        assert any("credits used and no credit limit" in r.getMessage() for r in caplog.records)
+        assert out.usage is None
+        assert out.auth_state == api.AUTH_OTHER
+        assert out.plan_without_limit is True
 
     def test_token_acquisition_error_is_not_reported_as_no_credential(self):
         # The enumeration did not finish, so "there is no live credential" was
@@ -996,6 +1240,94 @@ class TestListProfileArnCache:
             assert api._list_profile_arn("t2") is None
         with patch.object(api, "_post", return_value=_resp(200, {"profiles": [None]})):
             assert api._list_profile_arn("t3") is None
+
+    def test_profile_on_a_later_page_is_found(self):
+        # The listing is paged: an empty or non-matching first page with a
+        # nextToken must not read as "no profile".
+        pages = [
+            _resp(200, {"profiles": [], "nextToken": "p2"}),
+            _resp(200, {"profiles": [{"arn": "arn:other"}], "nextToken": "p3"}),
+            _resp(200, {"profiles": [{"arn": "arn:want", "profileName": "Team"}]}),
+        ]
+        with patch.object(api, "_post", side_effect=pages) as mp:
+            assert api._list_profile_arn("tok", expected_arn="arn:want") == "arn:want"
+        assert [c.args[2] for c in mp.call_args_list] == [
+            {}, {"nextToken": "p2"}, {"nextToken": "p3"},
+        ]
+        assert api._account_name("tok", "arn:want") == "Team"
+
+    def test_deadline_stops_pagination_without_caching(self, manual_clock, monkeypatch):
+        manual_clock.install(monkeypatch, api)
+
+        def fake_post(token, target, payload, **_kwargs):
+            manual_clock.advance(api._TOTAL_DEADLINE_SECS + 1)
+            return _resp(200, {"profiles": [], "nextToken": f"p{mp.call_count}"})
+
+        with patch.object(api, "_post", side_effect=fake_post) as mp:
+            out = api._list_profile_arn(
+                "tok",
+                deadline=manual_clock.monotonic(),  # flake-ok: injected instant, not a wait duration
+            )
+            assert out is None
+        assert mp.call_count == 1
+        assert api._PROFILE_ARN_CACHE == {}
+        assert api._PROFILE_NAME_CACHE == {}
+
+    def test_fetch_deadline_stops_pagination(self, manual_clock, monkeypatch):
+        manual_clock.install(monkeypatch, api)
+
+        def fake_post(token, target, payload, **_kwargs):
+            manual_clock.advance(api._TOTAL_DEADLINE_SECS + 1)
+            return _resp(200, {"profiles": [], "nextToken": f"p{mp.call_count}"})
+
+        with (
+            patch.object(api, "_candidate_tokens", return_value=[_cand("tok")]),
+            patch.object(api, "_post", side_effect=fake_post) as mp,
+        ):
+            out = api.fetch_usage_limits(expected_arn="arn:want")
+        assert out.usage is None
+        assert out.auth_state == api.AUTH_OTHER
+        assert mp.call_count == 1
+        assert api._PROFILE_ARN_CACHE == {}
+        assert api._PROFILE_NAME_CACHE == {}
+
+    @pytest.mark.parametrize("profile_arn", [None, "arn:want"])
+    def test_vault_deadline_stops_pagination(self, profile_arn, manual_clock, monkeypatch):
+        manual_clock.install(monkeypatch, api)
+        usage_body = {
+            "usageBreakdownList": [
+                {"resourceType": "CREDIT", "currentUsage": 5.0, "usageLimit": 100.0}
+            ]
+        }
+
+        def fake_post(token, target, payload, **_kwargs):
+            if target == api._TARGET_LIST_PROFILES:
+                manual_clock.advance(api._TOTAL_DEADLINE_SECS + 1)
+                return _resp(200, {"profiles": [], "nextToken": f"p{mp.call_count}"})
+            return _resp(200, usage_body)
+
+        with patch.object(api, "_post", side_effect=fake_post) as mp:
+            out = api.fetch_usage_limits_with_credential("tok", profile_arn)
+        assert out.usage is not None
+        assert [c.args[1] for c in mp.call_args_list] == [
+            api._TARGET_LIST_PROFILES,
+            api._TARGET_GET_USAGE,
+        ]
+        assert api._PROFILE_ARN_CACHE == {}
+        assert api._PROFILE_NAME_CACHE == {}
+
+    def test_repeated_page_token_stops_without_caching(self):
+        page = _resp(200, {"profiles": [], "nextToken": "same"})
+        with patch.object(api, "_post", return_value=page) as mp:
+            assert api._list_profile_arn("tok") is None
+        assert mp.call_count == 2
+        assert api._PROFILE_ARN_CACHE == {}
+
+    def test_page_cap_bounds_the_listing(self):
+        pages = (_resp(200, {"profiles": [], "nextToken": f"p{i}"}) for i in range(100))
+        with patch.object(api, "_post", side_effect=pages) as mp:
+            assert api._list_profile_arn("tok") is None
+        assert mp.call_count == api._LIST_PROFILES_MAX_PAGES
 
 
 class TestExpectedArnAnchor:
@@ -1122,6 +1454,72 @@ class TestExpectedArnAnchor:
         assert out is not None
         assert out["credits_used"] == 3.0
 
+    def test_arnless_path_asks_for_the_billed_email_and_returns_it(self):
+        # The ARN-less path requests the billed account's e-mail (isEmailRequired)
+        # so the caller can tie a shown identity to the credential that answered.
+        # The billed e-mail rides back as `email`.
+        usage = {"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 3.0, "usageLimit": 50.0}]}
+        seen_email_flag: list[object] = []
+
+        def fake_post(token, target, payload, **_kwargs):
+            if target == api._TARGET_LIST_PROFILES:
+                return _resp(200, {"profiles": []})
+            seen_email_flag.append(payload.get("isEmailRequired"))
+            return _resp(200, {**usage, "userInfo": {"email": "solo@b.com"}})
+
+        with patch.object(api, "_candidate_tokens",
+                          return_value=[_cand("builder", own=True)]), \
+             patch.object(api, "_post", side_effect=fake_post):
+            out = api.fetch_usage_limits(expected_arn=None).usage
+        assert out is not None
+        assert seen_email_flag == [True], "the ARN-less GetUsageLimits must ask for the email"
+        assert out["email"] == "solo@b.com"
+
+    def test_arnless_read_sends_the_builder_id_profile(self):
+        # The control plane answers a read with no profileArn with 400 "Invalid
+        # profileArn.", so a credential that lists no profile sends kiro-cli's
+        # fixed Builder ID profile. The reading still reports no profile, so the
+        # identity check downstream stays on its ARN-less proof.
+        usage = {"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 3.0, "usageLimit": 50.0}]}
+        sent: list[dict] = []
+
+        def fake_post(token, target, payload, **_kwargs):
+            if target == api._TARGET_LIST_PROFILES:
+                return _resp(200, {"profiles": []})
+            sent.append(payload)
+            return _resp(200, usage)
+
+        with patch.object(api, "_candidate_tokens",
+                          return_value=[_cand("builder", own=True)]), \
+             patch.object(api, "_post", side_effect=fake_post):
+            out = api.fetch_usage_limits(expected_arn=None).usage
+        assert out is not None
+        assert [p.get("profileArn") for p in sent] == [api._BUILDER_ID_PROFILE_ARN]
+        assert out["_profile_arn"] is None
+
+    def test_arn_path_does_not_ask_for_the_email(self):
+        # Regression guard: the ARN path's proof is the ARN match, so it must NOT
+        # request the email -- byte-for-byte the pre-change request. A userInfo in
+        # the body is ignored because isEmailRequired was never set.
+        usage = {"tok": {"usageBreakdownList": [
+            {"resourceType": "CREDIT", "currentUsage": 1.0, "usageLimit": 10.0}]}}
+        seen_email_flag: list[object] = []
+
+        def fake_post(token, target, payload, **_kwargs):
+            if target == api._TARGET_LIST_PROFILES:
+                return _resp(200, {"profiles": [{"arn": self.ARN_A}]})
+            seen_email_flag.append(payload.get("isEmailRequired"))
+            return _resp(200, usage[token])
+
+        with patch.object(api, "_candidate_tokens", return_value=[_cand("tok")]), \
+             patch.object(api, "_post", side_effect=fake_post):
+            out = api.fetch_usage_limits(expected_arn=self.ARN_A).usage
+        assert out is not None
+        assert seen_email_flag == [None], "the ARN path must not set isEmailRequired"
+        assert "email" not in out
+
     def test_cli_store_credential_wins_over_a_foreign_arnless_one(self):
         # Ordering puts the foreign credential first; provenance must reach past it
         # rather than taking the first thing that is merely readable.
@@ -1199,378 +1597,3 @@ class TestExpectedArnAnchor:
                           return_value=[_cand("tok", own=False)]), \
              patch.object(api, "_post", side_effect=self._fake_post({}, usage)):
             assert api.fetch_usage_limits(expected_arn="").usage is None
-
-
-class TestCandidateOrdering:
-    """Candidates rank kiro-cli's own store first, then by expiry (freshest
-    first), never by path order."""
-
-    def test_freshest_expiry_ranks_first(self, tmp_path):
-        # A stale-but-unexpired JSON credential sits in the highest-priority PATH
-        # slot; the SQLite store holds a newer one. Deciding on path order here
-        # would let a signed-out profile win.
-        now = datetime.now(timezone.utc)
-        soon = (now + timedelta(minutes=20)).isoformat()
-        later = (now + timedelta(hours=8)).isoformat()
-        stale = json.dumps({"accessToken": "older-json", "expiresAt": soon}).encode()
-
-        db = tmp_path / "data.sqlite3"
-        con = sqlite3.connect(str(db))
-        con.execute("CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT)")
-        con.execute(
-            "INSERT INTO auth_kv VALUES (?, ?)",
-            ("kirocli:odic:token",
-             json.dumps({"access_token": "newer-sqlite", "expires_at": later})),
-        )
-        con.commit()
-        con.close()
-
-        def fake_read(read_id):
-            return stale if read_id.endswith("cli") else None
-
-        with patch("kiro_crew.hooks.safe_read_file_internal", side_effect=fake_read), \
-             patch("kiro_crew.hooks.emit_internal_read_audit", return_value=True), \
-             patch.object(api, "_CLI_SQLITE_DBS", (db,)), \
-             patch.object(api, "_OTHER_SQLITE_DBS", ()):
-            cands = api._candidate_tokens()
-        assert [c.token for c in cands] == ["newer-sqlite", "older-json"]
-        # Provenance rides along: the sqlite one is kiro-cli's own store,
-        # the JSON SSO cache is not.
-        assert [c.from_cli_store for c in cands] == [True, False]
-
-    def test_equal_expiry_keeps_path_precedence(self):
-        # Stable sort: with nothing to choose between them, the original source
-        # order stands rather than an arbitrary one.
-        same = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-
-        def fake_read(read_id):
-            name = "cli-tok" if read_id.endswith("cli") else "ide-tok"
-            return json.dumps({"accessToken": name, "expiresAt": same}).encode()
-
-        with patch("kiro_crew.hooks.safe_read_file_internal", side_effect=fake_read), \
-             patch.object(api, "_CLI_SQLITE_DBS", ()), \
-             patch.object(api, "_OTHER_SQLITE_DBS", ()):
-            assert [c.token for c in api._candidate_tokens()] == ["cli-tok", "ide-tok"]
-
-    def test_duplicate_token_keeps_latest_expiry_and_appears_once(self):
-        # The same token in two stores must be tried once, ranked by its best
-        # known expiry.
-        now = datetime.now(timezone.utc)
-        early = (now + timedelta(minutes=5)).isoformat()
-        late = (now + timedelta(hours=9)).isoformat()
-
-        def fake_read(read_id):
-            exp = early if read_id.endswith("cli") else late
-            return json.dumps({"accessToken": "same", "expiresAt": exp}).encode()
-
-        with patch("kiro_crew.hooks.safe_read_file_internal", side_effect=fake_read), \
-             patch.object(api, "_CLI_SQLITE_DBS", ()), \
-             patch.object(api, "_OTHER_SQLITE_DBS", ()):
-            cands = api._candidate_tokens()
-        assert [c.token for c in cands] == ["same"]
-
-    def test_shared_profile_prefers_cli_store_over_fresher_sso_cache(self):
-        # Two accounts in one IdC org share a profile ARN. The signed-in one's token
-        # sits in kiro-cli's own store; the other account's leftover sits in a JSON
-        # SSO cache and was refreshed LATER. Both clear the ARN proof, so the first
-        # candidate wins: ranking by expiry alone served the other account's balance.
-        # The readers are stubbed; the store paths stay where they are.
-        now = datetime.now(timezone.utc)
-        soon = now + timedelta(minutes=20)
-        later = now + timedelta(hours=8)
-        own_db = api._CLI_SQLITE_DBS[0]
-
-        def fake_json(read_id, _now):
-            return ("other-account", later) if read_id == api._JSON_TOKEN_READ_IDS[0] else None
-
-        def fake_sqlite(db, _now):
-            return ("signed-in", soon) if db == own_db else None
-
-        shared_arn = "arn:aws:codewhisperer:us-east-1:1:profile/SHARED"
-        usage = {
-            "other-account": {"usageBreakdownList": [
-                {"resourceType": "CREDIT", "currentUsage": 10276.0, "usageLimit": 10000.0}]},
-            "signed-in": {"usageBreakdownList": [
-                {"resourceType": "CREDIT", "currentUsage": 214.0, "usageLimit": 10000.0}]},
-        }
-
-        def fake_post(token, target, payload, **_kwargs):
-            if target == api._TARGET_LIST_PROFILES:
-                return _resp(200, {"profiles": [{"arn": shared_arn}]})
-            return _resp(200, usage[token])
-
-        api._PROFILE_ARN_CACHE.clear()
-        api._PROFILE_NAME_CACHE.clear()
-        try:
-            with patch.object(api, "_token_from_json", side_effect=fake_json), \
-                 patch.object(api, "_token_from_sqlite", side_effect=fake_sqlite), \
-                 patch.object(api, "_post", side_effect=fake_post):
-                cands = api._candidate_tokens()
-                out = api.fetch_usage_limits(expected_arn=shared_arn).usage
-        finally:
-            api._PROFILE_ARN_CACHE.clear()
-            api._PROFILE_NAME_CACHE.clear()
-        assert [c.token for c in cands] == ["signed-in", "other-account"]
-        assert out is not None
-        assert out["credits_used"] == 214.0, "served the other account's balance"
-
-    def test_expiry_breaks_ties_within_the_same_provenance(self):
-        now = datetime.now(timezone.utc)
-        first, second = api._JSON_TOKEN_READ_IDS[0], api._JSON_TOKEN_READ_IDS[1]
-        found = {first: ("stale-tok", now + timedelta(minutes=20)),
-                 second: ("fresh-tok", now + timedelta(hours=8))}
-
-        with patch.object(api, "_token_from_json",
-                          side_effect=lambda read_id, _now: found.get(read_id)), \
-             patch.object(api, "_token_from_sqlite", return_value=None):
-            assert [c.token for c in api._candidate_tokens()] == ["fresh-tok", "stale-tok"]
-
-    def test_expired_candidates_excluded(self):
-        past = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-        blob = json.dumps({"accessToken": "old", "expiresAt": past}).encode()
-        with patch("kiro_crew.hooks.safe_read_file_internal", return_value=blob), \
-             patch.object(api, "_CLI_SQLITE_DBS", ()), \
-             patch.object(api, "_OTHER_SQLITE_DBS", ()):
-            assert api._candidate_tokens() == []
-
-
-class TestProfileCacheCap:
-    @pytest.fixture(autouse=True)
-    def _clear_arn_cache(self):
-        api._PROFILE_ARN_CACHE.clear()
-        api._PROFILE_NAME_CACHE.clear()
-        yield
-        api._PROFILE_ARN_CACHE.clear()
-        api._PROFILE_NAME_CACHE.clear()
-
-    def test_cache_is_bounded(self):
-        # Keyed by token digest and never expiring, so each profile switch adds
-        # an entry — the cap keeps a long-lived gateway from accumulating them.
-        for i in range(api._PROFILE_CACHE_MAX + 10):
-            with patch.object(api, "_post",
-                              return_value=_resp(200, {"profiles": [{"arn": f"arn:{i}"}]})):
-                api._list_profile_arn(f"token-{i}")
-        assert len(api._PROFILE_ARN_CACHE) <= api._PROFILE_CACHE_MAX
-        assert len(api._PROFILE_NAME_CACHE) <= api._PROFILE_CACHE_MAX
-
-    def test_both_caches_evict_together(self):
-        # A display name must never outlive the ARN it belongs to, or it could be
-        # shown next to a different account's credits.
-        for i in range(api._PROFILE_CACHE_MAX + 5):
-            with patch.object(api, "_post", return_value=_resp(200, {"profiles": [
-                    {"arn": f"arn:{i}", "profileName": f"Org {i}"}]})):
-                api._list_profile_arn(f"token-{i}")
-        assert set(api._PROFILE_ARN_CACHE) == set(api._PROFILE_NAME_CACHE)
-
-
-class TestSafeReadFileInternalSymlink:
-    """hooks.safe_read_file_internal must bind the read to the real allowlisted
-    file (O_NOFOLLOW + fstat), never a symlink-redirected target."""
-
-    def test_reads_regular_allowlisted_file(self, tmp_path, monkeypatch):
-        from kiro_crew import hooks
-        f = tmp_path / "tok.json"
-        f.write_bytes(b'{"accessToken":"x"}')
-        # An absolute allowlist value replaces the Path.home() prefix on join.
-        monkeypatch.setitem(hooks._INTERNAL_READ_ALLOWLIST, "test.reg", str(f))
-        monkeypatch.setattr(hooks, "is_sensitive_path", lambda p: True)
-        monkeypatch.setattr(hooks, "_emit_internal_read_audit", lambda *a, **k: True)
-        assert hooks.safe_read_file_internal("test.reg") == b'{"accessToken":"x"}'
-
-    def test_rejects_symlinked_allowlisted_path(self, tmp_path, monkeypatch):
-        from kiro_crew import hooks
-        real = tmp_path / "real.json"
-        real.write_bytes(b'{"accessToken":"x"}')
-        link = tmp_path / "link.json"
-        link.symlink_to(real)
-        monkeypatch.setitem(hooks._INTERNAL_READ_ALLOWLIST, "test.symlink", str(link))
-        monkeypatch.setattr(hooks, "is_sensitive_path", lambda p: True)
-        monkeypatch.setattr(hooks, "_emit_internal_read_audit", lambda *a, **k: True)
-        # O_NOFOLLOW makes the open fail on the symlink -> None, never the target.
-        assert hooks.safe_read_file_internal("test.symlink") is None
-
-    def test_rejects_read_id_not_in_allowlist(self, monkeypatch):
-        """An unregistered read_id fails closed (CWE-1188): PermissionError with
-        'not in allowlist' AND a 'not_allowlisted' SEL audit, never a read."""
-        from kiro_crew import hooks
-        audited = []
-        monkeypatch.setattr(
-            hooks,
-            "_emit_internal_read_audit",
-            lambda read_id, outcome: audited.append((read_id, outcome)) or True,
-        )
-        with pytest.raises(PermissionError, match="not in allowlist"):
-            hooks.safe_read_file_internal("rogue.unregistered.id")
-        assert ("rogue.unregistered.id", "not_allowlisted") in audited
-
-    def test_rejects_allowlisted_but_non_sensitive_path(self, tmp_path, monkeypatch):
-        """A registered read_id whose resolved path is NOT sensitive fails closed
-        (CWE-1188): the carve-out is only valid for a sensitive path, so drift is
-        refused with 'non-sensitive path' + a 'not_sensitive' SEL audit. Mirrors
-        the happy-path registration (setitem on _INTERNAL_READ_ALLOWLIST) but
-        stubs is_sensitive_path to False so the defense-in-depth check trips."""
-        from kiro_crew import hooks
-        f = tmp_path / "tok.json"
-        f.write_bytes(b'{"accessToken":"x"}')
-        monkeypatch.setitem(hooks._INTERNAL_READ_ALLOWLIST, "test.nonsensitive", str(f))
-        monkeypatch.setattr(hooks, "is_sensitive_path", lambda p: False)
-        audited = []
-        monkeypatch.setattr(
-            hooks,
-            "_emit_internal_read_audit",
-            lambda read_id, outcome: audited.append((read_id, outcome)) or True,
-        )
-        with pytest.raises(PermissionError, match="non-sensitive path"):
-            hooks.safe_read_file_internal("test.nonsensitive")
-        assert ("test.nonsensitive", "not_sensitive") in audited
-
-
-class TestTokenStoreSensitivePath:
-    """The kiro-cli/amazon-q SQLite token stores are classified sensitive so
-    agent file tools cannot read them through the shared gate."""
-
-    def test_sqlite_token_stores_are_sensitive(self):
-        from pathlib import Path
-
-        from kiro_crew.security import is_sensitive_path
-        home = Path.home()
-        for base in (".local/share", "Library/Application Support",
-                     "AppData/Local", "AppData/Roaming"):
-            for app in ("kiro-cli", "amazon-q"):
-                # The DB and its WAL/SHM/journal sidecars must all be sensitive.
-                assert is_sensitive_path(str(home / base / app / "data.sqlite3"))
-                assert is_sensitive_path(str(home / base / app / "data.sqlite3-wal"))
-
-
-class TestExpectedArnSelection:
-    """The profile probe answers a question ("is the signed-in profile in this
-    token's list?"), never a position ("what is first?").
-
-    The failure mode being locked out: taking the FIRST entry carrying an
-    ARN means that, for a token entitled to two or more profiles, whether the
-    credit pill works depends on the order the upstream API happens to
-    return — the signed-in profile can be present in the list and never asked
-    about. A one-answer-per-token memo then makes that wrong selection sticky
-    for the process lifetime.
-    """
-
-    @pytest.fixture(autouse=True)
-    def _clear_arn_cache(self):
-        api._PROFILE_ARN_CACHE.clear()
-        api._PROFILE_NAME_CACHE.clear()
-        yield
-        api._PROFILE_ARN_CACHE.clear()
-        api._PROFILE_NAME_CACHE.clear()
-
-    ARN_A = "arn:aws:codewhisperer:us-east-1:1:profile/A"
-    ARN_B = "arn:aws:codewhisperer:us-east-1:2:profile/B"
-    USAGE = {"usageBreakdownList": [
-        {"resourceType": "CREDIT", "currentUsage": 1200.0, "usageLimit": 10000.0}]}
-
-    def _post_two_profiles(self, token, target, payload, **_kwargs):
-        # The signed-in profile (A) is SECOND — exactly the reporter's shape.
-        if target == api._TARGET_LIST_PROFILES:
-            return _resp(200, {"profiles": [
-                {"arn": self.ARN_B, "profileName": "Other Org"},
-                {"arn": self.ARN_A, "profileName": "My Org"}]})
-        return _resp(200, self.USAGE)
-
-    def test_expected_arn_second_in_list_is_matched(self):
-        # THE bug: a signed-in profile that is present but not first must still
-        # be found, and the pill must show real usage instead of degrading.
-        with patch.object(api, "_candidate_tokens", return_value=[_cand("tok")]), \
-             patch.object(api, "_post", side_effect=self._post_two_profiles):
-            out = api.fetch_usage_limits(expected_arn=self.ARN_A).usage
-        assert out is not None, "credential declined although the signed-in profile is listed"
-        assert out["_profile_arn"] == self.ARN_A
-        assert out["credits_used"] == 1200.0
-
-    def test_matched_profile_name_rides_along(self):
-        # The ``account`` label must be the MATCHED profile's name, not the
-        # first entry's — a wrong label attributes the credits to another org.
-        with patch.object(api, "_candidate_tokens", return_value=[_cand("tok")]), \
-             patch.object(api, "_post", side_effect=self._post_two_profiles):
-            out = api.fetch_usage_limits(expected_arn=self.ARN_A).usage
-        assert out is not None
-        assert out.get("account") == "My Org"
-
-    def test_expected_arn_absent_declines_the_credential(self):
-        # A multi-profile list WITHOUT the expected ARN proves nothing: the
-        # credential must be declined without spending a GetUsageLimits call —
-        # presence is the proof, and mere listing of OTHER profiles is not.
-        seen: list[str] = []
-
-        def recording(token, target, payload, **_kwargs):
-            seen.append(target)
-            if target == api._TARGET_LIST_PROFILES:
-                return _resp(200, {"profiles": [
-                    {"arn": self.ARN_B}, {"arn": "arn:other"}]})
-            return _resp(200, self.USAGE)
-
-        with patch.object(api, "_candidate_tokens", return_value=[_cand("tok")]), \
-             patch.object(api, "_post", side_effect=recording):
-            assert api.fetch_usage_limits(expected_arn=self.ARN_A).usage is None
-        assert api._TARGET_GET_USAGE not in seen
-
-    def test_single_profile_path_unchanged(self):
-        def fake_post(token, target, payload, **_kwargs):
-            if target == api._TARGET_LIST_PROFILES:
-                return _resp(200, {"profiles": [{"arn": self.ARN_A}]})
-            return _resp(200, self.USAGE)
-
-        with patch.object(api, "_candidate_tokens", return_value=[_cand("tok")]), \
-             patch.object(api, "_post", side_effect=fake_post):
-            out = api.fetch_usage_limits(expected_arn=self.ARN_A).usage
-        assert out is not None
-        assert out["_profile_arn"] == self.ARN_A
-
-    def test_no_expected_arn_keeps_first_with_arn(self):
-        # Source-anchored mode asks no question, so the first entry carrying an
-        # ARN is still the answer (the provenance check is the proof there).
-        with patch.object(api, "_post", side_effect=self._post_two_profiles):
-            assert api._list_profile_arn("tok") == self.ARN_B
-
-    def test_warm_cache_does_not_cross_expectations(self):
-        # Two probes with the same token and different expected ARNs must not
-        # return each other's answer: one memoized ARN per token digest made
-        # the wrong first selection sticky for the process lifetime.
-        with patch.object(api, "_candidate_tokens", return_value=[_cand("tok")]), \
-             patch.object(api, "_post", side_effect=self._post_two_profiles):
-            first = api.fetch_usage_limits(expected_arn=self.ARN_B).usage
-            second = api.fetch_usage_limits(expected_arn=self.ARN_A).usage
-        assert first is not None
-        assert first["_profile_arn"] == self.ARN_B
-        assert second is not None, "warm cache served the other expectation's answer"
-        assert second["_profile_arn"] == self.ARN_A
-
-    def test_name_cache_keyed_with_the_arn_it_belongs_to(self):
-        # The co-cached display name must follow the same composite key, so an
-        # account label can never be served for a different expectation.
-        with patch.object(api, "_post", side_effect=self._post_two_profiles):
-            assert api._list_profile_arn("tok", expected_arn=self.ARN_A) == self.ARN_A
-            assert api._list_profile_arn("tok", expected_arn=self.ARN_B) == self.ARN_B
-        assert api._account_name("tok", self.ARN_A) == "My Org"
-        assert api._account_name("tok", self.ARN_B) == "Other Org"
-
-    def test_anchored_miss_is_not_cached(self):
-        # An absent expected ARN may be post-login propagation lag; the next
-        # refresh must re-probe rather than serve a pinned miss.
-        with patch.object(api, "_post",
-                          return_value=_resp(200, {"profiles": [{"arn": self.ARN_B}]})):
-            assert api._list_profile_arn("tok", expected_arn=self.ARN_A) is None
-        with patch.object(api, "_post", side_effect=self._post_two_profiles) as mp:
-            assert api._list_profile_arn("tok", expected_arn=self.ARN_A) == self.ARN_A
-        assert mp.call_count == 1
-
-    def test_anchored_match_is_memoized(self):
-        # The composite key still saves the round-trip on the SAME question.
-        with patch.object(api, "_post", side_effect=self._post_two_profiles) as mp:
-            assert api._list_profile_arn("tok", expected_arn=self.ARN_A) == self.ARN_A
-            assert api._list_profile_arn("tok", expected_arn=self.ARN_A) == self.ARN_A
-        assert mp.call_count == 1
-
-    def test_empty_anchor_behaves_as_no_anchor_in_probe(self):
-        # A falsy anchor means "no question asked" — first-with-ARN, matching
-        # fetch_usage_limits' own truthiness convention for expected_arn.
-        with patch.object(api, "_post", side_effect=self._post_two_profiles):
-            assert api._list_profile_arn("tok", expected_arn="") == self.ARN_B

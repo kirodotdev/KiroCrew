@@ -8,10 +8,18 @@
           "kiro": {
             "customAgents": [
               {
+                "id": "pinned-agent",
                 "name": "pinned-agent",
                 "prompt": "pinned"
               }
-            ]
+            ],
+            "modeId": "pinned-agent",
+            "settings": {
+              "memory": {
+                "mode": "disabled",
+                "reflection": false
+              }
+            }
           }
         },
         "cwd": "/pinned/work/dir",
@@ -19,20 +27,22 @@
           {
             "_meta": {
               "kiro": {
-                "versionNegotiation": "legacy"
-              }
-            },
-            "command": "pinned-core",
-            "name": "kirocrew-core"
-          },
-          {
-            "_meta": {
-              "kiro": {
+                "timeout": 120000,
                 "versionNegotiation": "legacy"
               }
             },
             "command": "pinned-cron",
             "name": "kirocrew-cron"
+          },
+          {
+            "_meta": {
+              "kiro": {
+                "timeout": 120000,
+                "versionNegotiation": "legacy"
+              }
+            },
+            "command": "pinned-core",
+            "name": "kirocrew-core"
           }
         ]
       }
@@ -58,10 +68,17 @@
           "kiro": {
             "customAgents": [
               {
+                "id": "pinned-agent",
                 "name": "pinned-agent",
                 "prompt": "pinned"
               }
-            ]
+            ],
+            "settings": {
+              "memory": {
+                "mode": "disabled",
+                "reflection": false
+              }
+            }
           }
         },
         "cwd": "/pinned/work/dir",
@@ -69,21 +86,7 @@
           {
             "_meta": {
               "kiro": {
-                "versionNegotiation": "legacy"
-              }
-            },
-            "command": "pinned-core",
-            "env": [
-              {
-                "name": "KIROCREW_STUB_SESSION_TOKEN",
-                "value": "pinned-session-token"
-              }
-            ],
-            "name": "kirocrew-core"
-          },
-          {
-            "_meta": {
-              "kiro": {
+                "timeout": 120000,
                 "versionNegotiation": "legacy"
               }
             },
@@ -95,6 +98,22 @@
               }
             ],
             "name": "kirocrew-cron"
+          },
+          {
+            "_meta": {
+              "kiro": {
+                "timeout": 120000,
+                "versionNegotiation": "legacy"
+              }
+            },
+            "command": "pinned-core",
+            "env": [
+              {
+                "name": "KIROCREW_STUB_SESSION_TOKEN",
+                "value": "pinned-session-token"
+              }
+            ],
+            "name": "kirocrew-core"
           }
         ],
         "sessionId": "pinned-resume-sid"

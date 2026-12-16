@@ -1,0 +1,14 @@
+date,customer,country,category,kind,amount
+2026-03-02,Acme Corp,US,standard,invoice,"$1,250.00"
+2026-03-03,Bookworm,US,books,invoice,$89.99
+2026-03-05,Corner Deli,US,food,invoice,$42.15
+2026-03-06,Acme Corp,US,standard,invoice,$10.05
+2026-03-09,Kaufhaus Nord,DE,standard,invoice,"1.234,56 €"
+2026-03-10,Buchladen Süd,DE,books,invoice,"11,50 €"
+2026-03-11,Kaufhaus Nord,DE,standard,invoice,"€ 99,99"
+2026-03-12,Bäckerei Ost,DE,food,invoice,"0,99€"
+2026-03-16,Kaufhaus Nord,DE,standard,credit,"99,99 €"
+2026-03-18,Acme Corp,US,standard,credit,$20.00
+2026-03-20,Buchladen Süd,DE,books,invoice,"12,5 €"
+2026-03-24,Kaufhaus Nord,DE,magazines,invoice,"1.000,00 €"
+2026-03-27,Corner Deli,US,food,invoice,$3.50

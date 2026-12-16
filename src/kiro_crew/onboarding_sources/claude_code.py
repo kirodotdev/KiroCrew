@@ -3,7 +3,8 @@
 Reads ``settings.json`` / ``settings.local.json`` and the sibling
 ``~/.claude.json`` for workspaces, MCP servers and settings, then each declared
 workspace's own ``.claude/`` configs, skills and ``CLAUDE.md``. ``CLAUDE.md``
-and ``rules/*.md`` are instructions; ``memory/`` and the per-project memory
+(also a workspace's ``.claude/CLAUDE.md``) and ``rules/*.md`` (also a workspace's
+``.claude/rules/*.md``) are instructions; ``memory/`` and the per-project memory
 dirs under ``projects/`` are memories. Workspaces come from explicit
 configuration only -- session transcripts are never read.
 """
@@ -26,6 +27,28 @@ from kiro_crew.onboarding_plan import (
     _workspace_item,
 )
 from kiro_crew.onboarding_scan import _named_descendant_dirs, _parse_configs, _Scan, _walk_files
+
+
+def _without_matching_type(config: dict[str, Any]) -> dict[str, Any]:
+    """*config* with each ``mcpServers`` entry's ``type`` dropped where it restates the shape.
+
+    ``claude mcp add`` writes ``"type": "stdio"`` beside ``command`` and
+    ``"type": "http"`` beside ``url``; Kiro Crew reads the same from the shape.
+    Any other ``type``, or one that contradicts the shape, is kept, so
+    ``_sanitize_mcp_spec`` still refuses it.
+    """
+    servers = config.get("mcpServers")
+    if not isinstance(servers, dict):
+        return config
+    rebuilt: dict[str, Any] = {}
+    for name, spec in servers.items():
+        if isinstance(spec, dict) and (
+            (spec.get("type") == "stdio" and "command" in spec and "url" not in spec)
+            or (spec.get("type") == "http" and "url" in spec and "command" not in spec)
+        ):
+            spec = {key: value for key, value in spec.items() if key != "type"}
+        rebuilt[name] = spec
+    return {**config, "mcpServers": rebuilt}
 
 
 def _scan_claude(scan: _Scan) -> None:
@@ -61,7 +84,7 @@ def _scan_claude(scan: _Scan) -> None:
     for config in configs:
         for configured_workspace in _collect_project_paths(config):
             _workspace_item(scan, configured_workspace)
-    _add_mcp_configs(scan, configs)
+    _add_mcp_configs(scan, [_without_matching_type(config) for config in configs])
     skill_roots = [root / "skills"]
     skill_roots.extend(Path(workspace) / ".claude" / "skills" for workspace in workspaces)
     _add_skills(scan, skill_roots)
@@ -85,9 +108,18 @@ def _scan_claude(scan: _Scan) -> None:
             suffixes=(".md", ".markdown"),
         )
     ]
-    instruction_paths += [
-        (Path(workspace) / "CLAUDE.md", Path(workspace)) for workspace in sorted(workspaces)
-    ]
+    for workspace in sorted(workspaces):
+        base = Path(workspace)
+        instruction_paths += [(base / "CLAUDE.md", base), (base / ".claude" / "CLAUDE.md", base)]
+        instruction_paths += [
+            (path, base)
+            for path in _walk_files(
+                base / ".claude" / "rules",
+                scan,
+                "instructions",
+                suffixes=(".md", ".markdown"),
+            )
+        ]
     _add_instruction_files(scan, instruction_paths)
     settings: dict[str, Any] = {}
     for config in configs:

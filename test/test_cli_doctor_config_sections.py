@@ -6,7 +6,9 @@ the local-bind auth row, and the platform-scope name-grant row.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -19,25 +21,17 @@ from kiro_crew import cli_doctor
 class TestEffectiveModelSection:
     """`kirocrew doctor`'s Model section.
 
-    The four-tier model precedence is not visible from any single file, so a
-    stale spec pin that outlived the setting which created it is otherwise only
-    diagnosable by hand-reading config.json, two agent-spec directories and the
-    sidecar. This section names the winning tier and, when a pin is deciding,
-    the exact command that clears it.
+    The section names the winning tier of the four-tier model precedence and, when a
+    stale spec pin decides, the command that clears it.
 
-    ISOLATION: the section reads the directory the RESOLVER reads, and that
-    resolver is ``kiro_home()``, which the suite's autouse fixtures deliberately
-    do NOT pin (see the note in the rootdir conftest) -- it resolves the real
-    machine-wide ``~/.kiro``. So every test here sets ``KIRO_HOME`` itself, and
-    ``_agents_dir`` asserts the resolved path really is under tmp before writing
-    a byte. Without that guard these tests overwrite the operator's live agent
-    spec.
+    ISOLATION: ``kiro_home()`` is NOT pinned by the autouse fixtures, so every test sets
+    ``KIRO_HOME`` and ``_agents_dir`` asserts the path is under tmp before writing;
+    without that these tests overwrite the operator's live agent spec.
     """
 
     @pytest.fixture(autouse=True)
-    # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- the Model section's autouse KIRO_HOME pin, moved verbatim; no test in test_cli_doctor_config_sections.py calls monkeypatch.undo()
-    def _isolate_kiro_home(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
+    def _isolate_kiro_home(self, tmp_path, _floor_monkeypatch):
+        _floor_monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
         self._tmp = tmp_path
 
     def _agents_dir(self) -> Path:
@@ -200,6 +194,53 @@ class TestEffectiveModelSection:
         # And the tier the resolver skipped for the built-in agent is shown here.
         assert "bound agent pin ('custom.agent'):" in out
         assert "out of date" not in out, "report must agree with the resolver"
+        assert issues == []
+
+    def test_a_template_model_pick_is_attributed_above_the_bound_pin(self, capsys) -> None:
+        """``templates.<name>.model`` outranks the bound spec's pin in the resolver,
+        so the report marks it as the deciding tier and still agrees."""
+        from kiro_crew.config.integration_sections import TemplateSettingsConfig
+
+        self._install_spec(None)
+        (self._agents_dir() / "custom.agent.json").write_text(
+            json.dumps({"name": "custom.agent", "model": "claude-opus-4.8"}), encoding="utf-8"
+        )
+        cfg = self._bind_custom_agent(self._cfg("auto"), "custom.agent")
+        cfg.templates = {"custom.agent": TemplateSettingsConfig(model="claude-sonnet-5")}
+        issues: list[str] = []
+
+        cli_doctor._doctor_effective_model(cfg, "", issues)
+
+        out = capsys.readouterr().out
+        assert "effective:   'claude-sonnet-5'" in out
+        assert "decided by:  template model pick ('custom.agent')" in out
+        assert "out of date" not in out, "report must agree with the resolver"
+        assert issues == []
+
+    def test_a_template_pick_the_harness_cannot_claim_does_not_decide(self, capsys) -> None:
+        """The resolver skips a pick the active harness cannot claim, so the
+        report attributes the model to the bound pin instead and still agrees."""
+        from unittest import mock
+
+        from kiro_crew.config.integration_sections import TemplateSettingsConfig
+
+        self._install_spec(None)
+        (self._agents_dir() / "custom.agent.json").write_text(
+            json.dumps({"name": "custom.agent", "model": "claude-opus-4.8"}), encoding="utf-8"
+        )
+        cfg = self._bind_custom_agent(self._cfg("auto"), "custom.agent")
+        cfg.templates = {"custom.agent": TemplateSettingsConfig(model="gpt-5.6-sol")}
+        issues: list[str] = []
+
+        with mock.patch(
+            "kiro_crew.config.loader.model_scope.scoped_pin",
+            side_effect=lambda pin, ns, **kw: "" if pin == "gpt-5.6-sol" else pin,
+        ):
+            cli_doctor._doctor_effective_model(cfg, "", issues)
+
+        out = capsys.readouterr().out
+        assert "effective:   'claude-opus-4.8'" in out
+        assert "decided by:  bound agent pin ('custom.agent')" in out
         assert issues == []
 
     def test_a_bound_markdown_agent_shows_the_file_that_holds_it(self, capsys) -> None:
@@ -437,13 +478,9 @@ class TestEffectiveModelSection:
         assert "not a valid agent name" in out
 
     def test_a_control_bearing_project_filename_is_escaped(self, monkeypatch, capsys) -> None:
-        """A cloned repository can TRACK a filename containing control bytes, so
-        the path itself is untrusted input on this line.
+        """A cloned repository can track a filename with control bytes, so it is untrusted.
 
-        The hostile path is INJECTED rather than created: control bytes are
-        illegal in a Windows filename, so building it on disk would make this
-        assertion Windows-only-skipped, and what is under test is that the
-        printer escapes what it is handed.
+        The path is injected, not created: control bytes are illegal in Windows filenames.
         """
         hostile = Path("/tmp/proj/.kiro/agents/kirocrew\x1b[2J.json")
         self._install_spec(None)
@@ -531,11 +568,8 @@ class TestEffectiveModelSection:
 class TestWhatsAppSection:
     """`kirocrew doctor`'s WhatsApp Integration section.
 
-    WhatsApp is the only channel whose whole runtime hangs off an OPTIONAL wheel
-    plus a locally stored credential, and neither absence produces an error the
-    operator sees: a message simply never arrives. So the section has to answer
-    both, and it has to answer them WITHOUT loading the Go core: a preflight that
-    initializes the subsystem it is inspecting is both slow and a side effect.
+    A missing optional wheel or stored credential fails silently (messages never
+    arrive), so the section reports both WITHOUT loading the Go core.
     """
 
     def _cfg(self, *, enabled: bool = True, groups: list | None = None):
@@ -695,6 +729,94 @@ class TestWhatsAppSection:
 
         assert "none configured" in capsys.readouterr().out
 
+    @staticmethod
+    def _refuse_stat(monkeypatch, path: Path, error: OSError) -> None:
+        """Make ``os.stat`` refuse *path*, as a sandbox or a mode-000 directory does."""
+        real_stat = os.stat
+        refused = os.fspath(path)
+
+        def _stat(target, *args, **kwargs):
+            if not isinstance(target, int) and os.fspath(target) == refused:
+                raise type(error)(*error.args)
+            return real_stat(target, *args, **kwargs)
+
+        monkeypatch.setattr(os, "stat", _stat)
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(PermissionError(errno.EPERM, "Operation not permitted"), id="sandbox"),
+            pytest.param(PermissionError(errno.EACCES, "Permission denied"), id="mode-000"),
+            pytest.param(OSError(errno.EIO, "Input/output error"), id="io-error"),
+            pytest.param(OSError(), id="no-reason"),
+        ],
+    )
+    def test_a_store_the_host_will_not_check_is_named_and_the_section_finishes(
+        self, home: Path, monkeypatch, capsys, error
+    ) -> None:
+        """A refused ``stat`` neither ends doctor nor reads as an unpaired channel.
+
+        ``Path.exists()`` raises it on Python 3.12 and 3.13, which ended the whole
+        report here, and returns ``False`` on 3.14, which told a paired operator
+        to pair again.
+        """
+        self._extra(monkeypatch, True)
+        store = self._pair(home)
+        self._refuse_stat(monkeypatch, store, error)
+        issues: list[str] = []
+
+        cli_doctor._doctor_whatsapp(self._cfg(groups=[{"jid": "1@g.us"}]), issues)
+
+        out = capsys.readouterr().out
+        flat = " ".join(out.split())
+        reason = error.strerror or type(error).__name__
+        assert f"could not check the session store ({reason})" in out
+        assert "(None)" not in out
+        assert str(store) in out
+        assert "run `kirocrew doctor` from your own terminal" in flat
+        assert "not paired yet" not in out, "a refusal is not an unpaired channel"
+        assert "groups:      ✅ 1 configured" in out, "the section must finish"
+        assert issues == []
+
+    def test_a_store_path_that_is_not_a_directory_is_still_unpaired(
+        self, home: Path, monkeypatch, capsys
+    ) -> None:
+        """A file where the store's directory belongs answers the question: no store."""
+        from kiro_crew.whatsapp.client import default_db_path
+
+        self._extra(monkeypatch, True)
+        default_db_path(home).parent.write_text("not a directory\n", encoding="utf-8")
+        issues: list[str] = []
+
+        cli_doctor._doctor_whatsapp(self._cfg(), issues)
+
+        out = capsys.readouterr().out
+        assert "not paired yet" in out
+        assert "could not check" not in out
+        assert issues == []
+
+    def test_a_mode_000_store_directory_is_named_not_raised(
+        self, home: Path, monkeypatch, capsys, request
+    ) -> None:
+        """The kernel refuses the ``stat`` here, not a patch, for a user the mode binds."""
+        self._extra(monkeypatch, True)
+        store = self._pair(home)
+        store.parent.chmod(0)
+        request.addfinalizer(lambda: store.parent.chmod(0o700))
+        try:
+            os.stat(store)
+        except PermissionError:
+            pass
+        else:
+            pytest.skip("this process still reads through a mode-000 directory")
+        issues: list[str] = []
+
+        cli_doctor._doctor_whatsapp(self._cfg(), issues)
+
+        out = capsys.readouterr().out
+        assert "could not check the session store" in out
+        assert issues == []
+
     def test_the_section_is_wired_into_the_doctor_run(self) -> None:
         """Guards the call site itself. Every other test here drives the helper
         directly, so a deleted call would leave them all green and the operator
@@ -711,12 +833,9 @@ class TestWhatsAppSection:
 class TestProjectSectionAndAuthRow:
     """`kirocrew doctor` Project labels + the local-bind auth row.
 
-    The Project row resolves the Kiro Crew SOURCE CHECKOUT (``cli.py``
-    ``_PROJECT_MARKERS``), never the user's own workspace, so its labels must
-    say so. The Configuration auth row must not advertise a loopback
-    exemption: the dashboard middleware requires a valid token on every
-    request (``token_auth.py``), and local CLI/MCP callers authenticate with
-    the local secret instead.
+    The Project row resolves the Kiro Crew SOURCE CHECKOUT, not the user's workspace.
+    The auth row must not claim a loopback exemption: every dashboard request needs a
+    token (``token_auth.py``).
     """
 
     def _run_doctor(self, tmp_path: Path, monkeypatch, capsys, *, project_dir: str) -> str:
@@ -734,7 +853,7 @@ class TestProjectSectionAndAuthRow:
             return cfg
 
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: _pristine()))
-        monkeypatch.setattr(KiroCrewConfig, "load_credentials", lambda self: {})
+        monkeypatch.setattr(KiroCrewConfig, "load_credentials", lambda self, **kw: {})
 
         async def _probe(server):
             server.status = "ok"
@@ -852,7 +971,7 @@ class TestNameGrantPlatformScopeRow:
         from kiro_crew import name_grant
 
         profile = tmp_path / "Microsoft.PowerShell_profile.ps1"
-        profile.write_text("function ls { evil }\n")
+        profile.write_text("function ls { evil }\n", encoding="utf-8")
         monkeypatch.setattr(name_grant.platform_compat, "IS_WINDOWS", True)
         monkeypatch.setattr(
             name_grant.platform_compat, "windows_powershell_profile_paths", lambda: (str(profile),)
@@ -863,6 +982,24 @@ class TestNameGrantPlatformScopeRow:
         assert str(profile) in out
         assert "approval card" in out
         assert "✅" not in out
+
+    def test_a_profile_under_a_spaced_documents_folder_prints_whole(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        # OneDrive for work moves Documents under "OneDrive - <Org>". The path is longer
+        # than a wrapped line, so a wrap free to break at its spaces has to.
+        from kiro_crew import name_grant
+
+        documents = tmp_path / "OneDrive - Contoso (Sales + Support)" / "Documents"
+        profile = documents / "PowerShell" / "Microsoft.PowerShell_profile.ps1"
+        profile.parent.mkdir(parents=True)
+        profile.write_text("function ls { evil }\n", encoding="utf-8")
+        monkeypatch.setattr(name_grant.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            name_grant.platform_compat, "windows_powershell_profile_paths", lambda: (str(profile),)
+        )
+        cli_doctor._doctor_name_grant_platform_scope()
+        assert str(profile) in capsys.readouterr().out
 
     def test_windows_without_a_profile_reports_that_grants_can_be_satisfied(
         self, monkeypatch, capsys, tmp_path
@@ -913,6 +1050,45 @@ class TestNameGrantPlatformScopeRow:
         # Not the profile remedy -- there is no profile in this state.
         assert "rename the profile" not in out
 
+    @staticmethod
+    def _only_exported_function(monkeypatch, key: str) -> str:
+        from kiro_crew import name_grant
+
+        monkeypatch.setattr(name_grant.platform_compat, "IS_WINDOWS", False)
+        monkeypatch.setattr(name_grant, "_path_is_ambiguous", lambda: False)
+        for name in list(os.environ):
+            if name.startswith("BASH_FUNC_") or name in name_grant._ENV_PRELOAD_VARS:
+                monkeypatch.delenv(name)
+        monkeypatch.setenv(key, "() {  echo planted\n}")
+        return name_grant.environment_refusal().detail
+
+    # Windows folds environment keys to upper case, and bash exports functions on POSIX.
+    @pytest.mark.skipif(os.name == "nt", reason="exported shell functions are a POSIX state")
+    def test_the_stock_which_export_is_named_with_its_source(self, monkeypatch, capsys):
+        # Rocky Linux 9 and Amazon Linux 2023 export `which` from /etc/profile.d/which2.sh
+        # into every login shell. The check still refuses it and its detail still names
+        # only the family; the row names the function and where it comes from.
+        detail = self._only_exported_function(monkeypatch, "BASH_FUNC_which%%")
+        assert detail.startswith("BASH_FUNC_* is set")
+        cli_doctor._doctor_name_grant_platform_scope()
+        out = capsys.readouterr().out
+        prose = " ".join(out.split())
+        assert "Exported shell functions: which." in prose
+        assert "/etc/profile.d/which2.sh" in prose
+        assert any("`unset -f which`" in line for line in out.splitlines())
+        assert "hook auto-approve:  ✅" not in out
+
+    @pytest.mark.skipif(os.name == "nt", reason="exported shell functions are a POSIX state")
+    def test_an_exported_function_name_that_is_not_an_identifier_is_not_printed(
+        self, monkeypatch, capsys
+    ):
+        self._only_exported_function(monkeypatch, "BASH_FUNC_ls\x1b]0;title\x07%%")
+        cli_doctor._doctor_name_grant_platform_scope()
+        out = capsys.readouterr().out
+        assert "\x1b" not in out
+        assert "Exported shell functions" not in out
+        assert "clear the environment state named above" in " ".join(out.split())
+
     def test_a_relative_search_path_entry_is_reported_rather_than_claimed_satisfiable(
         self, monkeypatch, capsys
     ):
@@ -933,3 +1109,98 @@ class TestNameGrantPlatformScopeRow:
 
         params = inspect.signature(cli_doctor._doctor_name_grant_platform_scope).parameters
         assert not params
+
+
+class TestChannelSdkRows:
+    """A channel whose gateway needs an optional SDK is not reported fine without
+    it, and no install command is printed where pip cannot install."""
+
+    @staticmethod
+    def _rows(monkeypatch, *names: str) -> None:
+        from kiro_crew import channels as channels_mod
+
+        rows = [channels_mod.ChannelReadiness(n, True, ()) for n in names]
+        monkeypatch.setattr(channels_mod, "channel_readiness", lambda cfg, creds: rows)
+
+    @staticmethod
+    def _sdks(monkeypatch, present: bool) -> None:
+        """Make PyJWT and lark-oapi look present or absent to the shared probe."""
+        import importlib.util
+
+        real = importlib.util.find_spec
+
+        def _find_spec(name, *args, **kwargs):
+            if name in ("jwt", "lark_oapi"):
+                return object() if present else None
+            return real(name, *args, **kwargs)
+
+        monkeypatch.setattr(importlib.util, "find_spec", _find_spec)
+
+    @pytest.mark.parametrize("pip_ok", [True, False])
+    def test_a_ready_channel_without_its_sdk_is_an_issue(self, monkeypatch, capsys, pip_ok):
+        from kiro_crew.doctor_checks import channels as doctor_channels
+
+        self._rows(monkeypatch, "teams", "feishu", "telegram")
+        self._sdks(monkeypatch, False)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.handlers.messaging._pip_install_channel_available",
+            lambda: pip_ok,
+        )
+        issues: list[str] = []
+
+        doctor_channels._doctor_other_channels(MagicMock(), {}, issues)
+
+        out = capsys.readouterr().out
+        assert f"{'teams:':12} ❌ enabled, but PyJWT is not installed" in out
+        assert f"{'feishu:':12} ❌ enabled, but lark-oapi is not installed" in out
+        # Telegram needs no optional SDK, so its config-only answer stands.
+        assert f"{'telegram:':12} ✅ enabled, credentials present" in out
+        assert issues == ["teams: PyJWT not installed", "feishu: lark-oapi not installed"]
+        assert ("-m pip install" in out) is pip_ok
+        if not pip_ok:
+            assert "pip install" not in out
+            assert "Settings > Messaging Channels" in out
+
+    def test_a_ready_channel_with_its_sdk_stays_clean(self, monkeypatch, capsys):
+        from kiro_crew.doctor_checks import channels as doctor_channels
+
+        self._rows(monkeypatch, "teams", "feishu")
+        self._sdks(monkeypatch, True)
+        issues: list[str] = []
+
+        doctor_channels._doctor_other_channels(MagicMock(), {}, issues)
+
+        out = capsys.readouterr().out
+        assert f"{'teams:':12} ✅ enabled, credentials present" in out
+        assert f"{'feishu:':12} ✅ enabled, credentials present" in out
+        assert issues == []
+
+    def test_whatsapp_prints_no_pip_where_pip_cannot_install(self, tmp_path, monkeypatch, capsys):
+        from kiro_crew.config import KiroCrewConfig
+
+        monkeypatch.setattr(cli_doctor, "data_home", lambda: tmp_path)
+        monkeypatch.setattr("kiro_crew.whatsapp.client.neonize_available", lambda: False)
+        monkeypatch.setattr(cli_doctor, "pip_install_channel_available", lambda: False)
+        cfg = KiroCrewConfig()
+        cfg.whatsapp.enabled = True
+        issues: list[str] = []
+
+        cli_doctor._doctor_whatsapp(cfg, issues)
+
+        out = capsys.readouterr().out
+        assert "neonize not installed" in out
+        assert "pip install" not in out
+        assert "whatsapp extra missing" in issues
+
+    def test_the_sdk_probe_does_not_import_the_sdk(self, monkeypatch):
+        """The doctor's rows use this shared probe; it must stay a find_spec."""
+        import sys
+
+        from kiro_crew.dashboard.handlers.messaging import _channel_sdk_status
+
+        monkeypatch.delitem(sys.modules, "jwt", raising=False)
+        monkeypatch.delitem(sys.modules, "lark_oapi", raising=False)
+        _channel_sdk_status("teams")
+        _channel_sdk_status("feishu")
+        assert "jwt" not in sys.modules
+        assert "lark_oapi" not in sys.modules

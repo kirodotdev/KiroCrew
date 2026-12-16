@@ -10,12 +10,12 @@
  * chrome — a hidden header over a 42px reserved row looks identical in a
  * screenshot and reclaims nothing.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, fireEvent, act } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { readIndexCss } from './indexCssSource'
 import { FOCUS_INSET, focusModeEnabled, setFocusModeEnabled, __resetFocusMode } from '../hooks/useFocusMode'
-import { OVERLAY_Z_MAX, THEME_DECOR_SLOT_ID, TOPBAR_FOCUS_Z, TOPBAR_Z, useThemeDecorSlot } from '../lib/themeDecorLayer'
+import { OVERLAY_Z_MAX, THEME_DECOR_BEHIND_SLOT_ID, THEME_DECOR_SLOT_ID, TOPBAR_FOCUS_Z, TOPBAR_Z, useThemeDecorBehindSlot, useThemeDecorSlot } from '../lib/themeDecorLayer'
 
 vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => false) }))
 import { isEmbeddedPane } from '../lib/embedded'
@@ -51,13 +51,15 @@ vi.mock('../api/client', () => ({
   },
 }))
 
+// `extra` lists the media features a case adds to the dark scheme.
+const mediaMatching = (extra: readonly string[]) => (query: string) => ({
+  matches: query === '(prefers-color-scheme: dark)' || extra.includes(query),
+  addEventListener: vi.fn(),
+  removeEventListener: vi.fn(),
+})
 Object.defineProperty(window, 'matchMedia', {
   writable: true,
-  value: vi.fn().mockImplementation((query: string) => ({
-    matches: query === '(prefers-color-scheme: dark)',
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  })),
+  value: vi.fn().mockImplementation(mediaMatching([])),
 })
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as never
 
@@ -115,6 +117,8 @@ describe('focus mode — shell layout', () => {
   beforeEach(() => {
     __resetFocusMode()
     localStorage.clear()
+    // These tests read the expanded rail; the rail starts collapsed.
+    localStorage.setItem('mc-nav', '0')
     setWindowWidth(1400)
   })
 
@@ -170,6 +174,23 @@ describe('focus mode — shell layout', () => {
     await act(async () => { fireEvent.click(toggle) })
     expect(header.style.zIndex).toBe(String(TOPBAR_FOCUS_Z))
     expect(Number(header.style.zIndex)).toBeGreaterThan(Number(slot.style.zIndex))
+  })
+
+  it('mounts the behind-content slot inside the shell, under the content and click-through', async () => {
+    let seen: HTMLElement | null = null
+    function SlotProbe() { seen = useThemeDecorBehindSlot(); return null }
+    renderWithProviders(<><SlotProbe /><App /></>, { route: '/chat' })
+    await screen.findByTestId('focus-mode-toggle')
+
+    const shell = screen.getByTestId('dashboard-shell')
+    const behind = screen.getByTestId('theme-decor-slot-behind')
+    expect(behind.id).toBe(THEME_DECOR_BEHIND_SLOT_ID)
+    expect(shell.contains(behind)).toBe(true)
+    expect(seen).toBe(behind)
+    // -1 inside the shell's own stacking context: over the shell background, under the content.
+    expect(behind.style.zIndex).toBe('-1')
+    expect(behind.className).toContain('pointer-events-none')
+    expect(behind.className).toContain('fixed')
   })
 
   it('collapses both chrome tracks and mounts the peek strips when on', async () => {
@@ -765,7 +786,7 @@ describe('focus mode — shell layout', () => {
     // aria-expanded-only signal would pin the header permanently and focus mode
     // would look broken on load — so the query also requires aria-haspopup, and
     // this is the case that proves it.
-    const dot = await screen.findByLabelText(/Gateway (connected|offline)/)
+    const dot = await screen.findByLabelText(/Gateway (connected|offline)|Connecting to the gateway/)
     expect(dot.getAttribute('aria-expanded')).toBe('true')
     expect(dot.hasAttribute('aria-haspopup')).toBe(false)
     expect((document.querySelector('header.topbar') as HTMLElement).style.transform).toBe('translateY(-100%)')
@@ -882,5 +903,43 @@ describe('focus mode — shell layout', () => {
       vi.mocked(isEmbeddedPane).mockReturnValue(false)
       Object.defineProperty(window, 'parent', { value: window, configurable: true })
     }
+  })
+})
+
+// A tablet in landscape: no hover and a coarse pointer, but wide enough for the
+// desktop form. The peek strips answer hover only (a tap's replayed mouseenter
+// opens nothing, see useTouchReplay), so focus mode there would hide the top bar
+// and the rail with no touch route back. It stays off, as on the phone form.
+describe('focus mode — a touch-only screen at desktop width', () => {
+  beforeEach(() => {
+    __resetFocusMode()
+    localStorage.clear()
+    setWindowWidth(1024)
+    vi.mocked(window.matchMedia).mockImplementation(mediaMatching(['(pointer: coarse)', '(hover: none)']))
+  })
+  afterEach(() => { vi.mocked(window.matchMedia).mockImplementation(mediaMatching([])) })
+
+  it('does not offer the focus-mode toggle', async () => {
+    renderWithProviders(<App />, { route: '/chat' })
+    await screen.findByTestId('chat-page')
+    // Still the desktop top bar, so the toggle's absence is the gate and not the phone form.
+    expect(document.querySelector('header.topbar:not(.topbar-phone)')).toBeTruthy()
+    expect(screen.queryByTestId('focus-mode-toggle')).toBeNull()
+  })
+
+  it('keeps the chrome docked when focus mode is turned on anyway', async () => {
+    renderWithProviders(<App />, { route: '/chat' })
+    await screen.findByTestId('chat-page')
+    // The chord, or a remote pane relaying its own toggle, still sets the shared value.
+    await act(async () => { setFocusModeEnabled(true) })
+
+    const shell = screen.getByTestId('dashboard-shell')
+    expect(shell.style.gridTemplateRows).toBe('')
+    expect(screen.queryByTestId('focus-peek-top')).toBeNull()
+    expect(screen.queryByTestId('focus-peek-rail')).toBeNull()
+    const header = document.querySelector('header.topbar') as HTMLElement
+    expect(header.style.transform).toBe('')
+    expect(header.hasAttribute('inert')).toBe(false)
+    expect(document.body.classList.contains('mc-focus-mode')).toBe(false)
   })
 })

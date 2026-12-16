@@ -9,14 +9,30 @@ import os
 import re
 import sys
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 from kiro_crew.acp._dispatch import is_shell_kind
 from kiro_crew.acp.client import AcpError, AcpTimeoutError
+from kiro_crew.agent_sdk.drivers.acp import is_tool_interrupted_marker
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    AcpRuntimeError,
+    RefusalHopText,
+    continue_timed_out_calls,
+    is_sandbox_init_failure,
+)
+from kiro_crew.agent_sdk.host_auth import for_terminal
+from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
+from kiro_crew.cli_chat_result import BACKEND, SANDBOX, TIMEOUT, ChatResult, ChatTurnFailed
+from kiro_crew.cli_chat_run_session import CLI_SESSION_KEY as _CLI_SESSION_KEY
+from kiro_crew.cli_chat_run_session import bind_run_session, release_run_session, run_session_key
+from kiro_crew.cli_chat_runs import ChatRun, note_turn, start_run
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.loader import (
     CONTEXT_WARN_MARGIN_PCT,
+    DEFAULT_MODEL,
     ConfigReadError,
+    _session_work_dir,
     build_provider_factory,
     config_path,
     crew_autocompact_pct,
@@ -32,41 +48,53 @@ from kiro_crew.constants import (
     DENY_CAUSE_HOOK_ERROR,
     DENY_CAUSE_POLICY,
 )
+from kiro_crew.deny_notice import steer_notice_into_refused_turn
 from kiro_crew.hooks import (
     TOOL_DENY,
     HookManager,
     hooks_config_from_config_dict,
     mcp_identity_ref,
+    names_subagent_tool,
     target_paths,
 )
-from kiro_crew.llm_helpers import _steer_host_deny, unfinished_turn_error
-from kiro_crew.memory_stores import UnknownMemoryStore
-from kiro_crew.messaging.commands import compact_unsupported_backend
+from kiro_crew.llm_helpers import (
+    _steer_host_deny,
+    provider_model_pin_refused,
+    unfinished_turn_error,
+)
+from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, UnknownMemoryStore
+from kiro_crew.messaging.alternation_echo import drop_echo
+from kiro_crew.messaging.commands import compact_unsupported_backend, start_compaction
+from kiro_crew.messaging.driver_quoted_markers import QuotedDirectiveFilter
 from kiro_crew.permission_floor import (
     OUTCOME_PENDING_APPROVAL,
     OUTCOME_REJECTED_TRANSPORT_FLOOR,
 )
+from kiro_crew.platform.context import redact_via_context
 from kiro_crew.providers.base import (
+    EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
+    EVENT_MODEL_FALLBACK,
     EVENT_PERMISSION_REQUEST,
+    EVENT_SUBAGENT_ACTIVITY,
     EVENT_TEXT_CHUNK,
+    EVENT_TOOL_CALL,
+    EVENT_TOOL_RESULT,
     LLMEvent,
     LLMProvider,
 )
-from kiro_crew.sandbox import SandboxCeilingUnsealable
+from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.shell_audit_log import rotate_shell_audit_log
 from kiro_crew.start_priority import StartPriority
-from kiro_crew.terminal_safe import safe_terminal_line
+from kiro_crew.terminal_safe import _is_invisible, safe_terminal_line, streamed_terminal_text
+
+if TYPE_CHECKING:
+    from kiro_crew.cli_chat_context import CliSessionContext
+    from kiro_crew.messaging.tool_hooks import ChannelTurnHooks
 
 logger = logging.getLogger(__name__)
-
-#: Session key this surface presents everywhere it is identified: to the
-#: provider factory, to the PreToolUse gate, and to the SEL audit log. It is the
-#: value ``sel._infer_source`` and ``validation`` already recognise as the CLI,
-#: so the three must not drift apart.
-_CLI_SESSION_KEY = "cli_chat"
 
 #: The ACP runtime's canonical identity when no agent is configured.  The
 #: provider normalizes an empty agent to this name; the governance gate must see
@@ -74,21 +102,63 @@ _CLI_SESSION_KEY = "cli_chat"
 #: because the CLI relied on the provider's default.
 _DEFAULT_KIRO_AGENT = "kirocrew"
 
+#: Said on stderr when a refusal hop takes the refused model's text out of the reply,
+#: which the terminal already shows, and when no model answered after it.
+REFUSAL_HOP_NOTE = (
+    "↪ The model refused; the text above is not part of the answer. Asking another model."
+)
+REFUSAL_KEPT_NOTE = "↪ No other model answered; the text above is the reply."
+
+
+def _restream(result: ChatResult, text: str) -> QuotedDirectiveFilter:
+    """Set ``--json``'s collected text to *text*; the filter left as if it had streamed it."""
+    quoted = QuotedDirectiveFilter()
+    result.parts[:] = [quoted.feed(text)]
+    return quoted
+
+
 #: The audit ``source`` ``_CLI_SESSION_KEY`` maps to. Passed explicitly so a
 #: record is attributed to the CLI even if the key ever gains a suffix.
 _CLI_SEL_SOURCE = "cli"
 
-#: The only answer that approves a tool call, and the key advertised for
-#: refusing one. Matched exactly -- see :func:`_prompt_allows`.
-_ALLOW_KEY = "a"
-_DENY_KEY = "d"
+#: The answer that approves a tool call, the key advertised for refusing one,
+#: and the key that refuses it WITH a typed reply to the agent. Matched exactly
+#: -- see :func:`_prompt_answer`. ``y`` / ``n`` are Kiro CLI's own
+#: tool-permission keys (``crates/chat-cli/src/cli/chat/mod.rs``), so muscle
+#: memory from ``kiro-cli chat`` carries over instead of a habitual ``y`` being
+#: read as a denial.
+_ALLOW_KEY = "y"
+_DENY_KEY = "n"
+_OTHER_KEY = "o"
+#: An unadvertised alias for allow, so a user who learned ``a`` from this
+#: prompt is not suddenly refused. Temporary: it is removed one release after
+#: the ``y`` / ``n`` keys ship (tracked in the CLI spec). ``d`` needs no entry
+#: because every unrecognised answer already denies.
+_LEGACY_ALLOW_KEYS = frozenset({"a"})
+#: Kiro CLI's "trust this tool for the session". Not honoured here: this CLI
+#: has no persistent approval (see :func:`_answer_permission`), so ``t`` denies
+#: like any other unrecognised answer, but says why instead of looking like a
+#: misread allow.
+_TRUST_KEY = "t"
+_TRUST_UNSUPPORTED_NOTICE = (
+    "   Denied: trusting a tool for the session is not available in kirocrew chat. "
+    f"Answer {_ALLOW_KEY} to allow each call once."
+)
 
 #: Audit codes. Stable and machine-readable, mirroring the dashboard's own
 #: ``error="hook_deny"``: an audit record must not restate the path or command a
 #: gate reason names.
 _HOOK_DENY_CODE = "hook_deny"
+#: The running agent spec's own PreToolUse hooks refused the call (see
+#: :func:`_spec_hook_refusal`).
+_SPEC_HOOK_CODE = "spec_hook"
 _NONINTERACTIVE_CODE = "noninteractive"
 _USER_DENY_CODE = "user_denied"
+#: The person refused the call by typing a reply for the agent instead (``o``).
+#: Still a human refusal -- the tool does not run -- but distinct from a bare
+#: ``user_denied`` so an audit reader can tell the two apart. The reply text
+#: itself is never audited: it is the person's message, not a decision.
+_USER_REPLY_CODE = "user_replied"
 #: An ``execute``-kind request the trusted shell cache never confirmed, so no
 #: command could be recovered to gate on. Distinct from ``hook_deny``: the gate
 #: did not reject it, we refused to ASK about it.
@@ -168,12 +238,25 @@ def _for_audit(text: str) -> str:
 _TERMINAL_CONTROLS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
+def _hidden_as_markers(text: str) -> str:
+    """Show each format or default-ignorable character as a ``[U+XXXX]`` marker.
+
+    A bidi control reorders the text drawn around it and a zero-width character
+    draws as nothing, so either makes the line read other than what it holds.
+    """
+    if text.isascii():
+        return text
+    marks = {ord(ch): f"[U+{ord(ch):04X}]" for ch in set(text) if _is_invisible(ch)}
+    return text.translate(marks) if marks else text
+
+
 #: Emitted immediately before the permission prompt. Ordered, and every part is
 #: load-bearing:
 #:
 #: 1. ``CAN`` (``\x18``) ABORTS any OSC/DCS/APC/PM string the previous output
-#:    left OPEN. Ordinary streamed model output is printed raw, so a turn can end
-#:    mid-sequence -- and while a string is open the terminal consumes everything
+#:    left OPEN. Streamed model text reaches the terminal without its control
+#:    codes (``streamed_terminal_text``), and this reset does not rely on that:
+#:    while a string is open the terminal consumes everything
 #:    that follows as its payload, which would swallow the rest of this reset AND
 #:    the prompt itself. Resetting modes first would therefore reset nothing.
 #:    Aborting is required rather than merely closing: a String Terminator
@@ -185,8 +268,7 @@ _TERMINAL_CONTROLS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 #: 2. SGR reset undoes concealed, inverted or colour-matched text.
 #: 3. Show-cursor undoes a hidden cursor.
 #:
-#: This stays scoped to the authorization boundary rather than becoming a
-#: rendering policy for all streamed output: it makes the question visible
+#: This stays scoped to the authorization boundary: it makes the question visible
 #: without changing how anything else is displayed.
 _PROMPT_TERMINAL_RESET = "\x18\x1b[0m\x1b[?25h"
 
@@ -220,16 +302,19 @@ def _for_consent(text: str, *, stream: object | None = None) -> str:
     Each control or lone surrogate becomes a space, then whitespace collapses,
     so the result is always a single line: a prompt is a question, and a title
     that spans lines can push it off screen just as an escape sequence can redraw
-    it. The final text is round-tripped through the destination stream's codec
-    with ``backslashreplace``. That preserves ordinary Unicode on UTF-8 terminals
+    it. Each format or default-ignorable character, such as a bidi override or a
+    zero-width space, becomes a visible ``[U+XXXX]`` marker after redaction, so
+    none of them can reorder or hide part of the line unseen. The final text is
+    round-tripped through the destination stream's codec with
+    ``backslashreplace``. That preserves ordinary Unicode on UTF-8 terminals
     and renders unrepresentable characters as inert ASCII escapes on cp1252 and
     other legacy Windows codepages, even when the stream itself is strict.
 
-    This is the authorization surface only. Ordinary streamed model output is
-    printed raw by ``_send_and_print`` and is unchanged here -- that is a
-    surface-wide rendering question, not part of answering a permission request.
+    This is the authorization surface only. ``_send_and_print`` prints streamed
+    model output through ``streamed_terminal_text``, which keeps its lines and colour.
     """
-    rendered = " ".join(_TERMINAL_CONTROLS_RE.sub(" ", _redacted(text)).split())
+    shown = _hidden_as_markers(_TERMINAL_CONTROLS_RE.sub(" ", _redacted(text)))
+    rendered = " ".join(shown.split())
     destination = stream if stream is not None else sys.stdout
     try:
         encoding_value = getattr(destination, "encoding", None)
@@ -271,9 +356,12 @@ class _ToolGate:
     hooks: HookManager
     session_key: str = _CLI_SESSION_KEY
     agent: str = ""
+    #: The kiro agent the session runs, whose spec's hooks apply: a crew member's
+    #: bound agent, while ``agent`` stays the member for governance.
+    kiro_agent: str = ""
 
 
-def _build_tool_gate(agent: str = "") -> _ToolGate:
+def _build_tool_gate(agent: str = "", kiro_agent: str = "") -> _ToolGate:
     """Load the security gate for this CLI process.
 
     Opt-out state comes from the keystone ``denied_commands.json`` rather than
@@ -283,52 +371,84 @@ def _build_tool_gate(agent: str = "") -> _ToolGate:
     return _ToolGate(
         hooks=HookManager(hooks_config_from_config_dict(KiroCrewConfig.load().hooks)),
         agent=agent,
+        kiro_agent=kiro_agent,
     )
 
 
-def _resolve_cli_agent(cfg: KiroCrewConfig, name: str) -> tuple[str, str | None, str]:
-    """Map ``--agent``'s name to ``(kiro_agent, crew_agent, member_model)``.
+def _resolve_cli_agent(cfg: KiroCrewConfig, name: str) -> tuple[str, str | None, str, str]:
+    """Map ``--agent``'s name to ``(kiro_agent, crew_agent, member_model, memory_store)``.
 
     ``--agent`` takes a crew member or a kiro agent. A ``config.agents`` key is a
     member, checked first as the dashboard and the cron path do: it starts its
-    bound kiro agent under its own crew identity, with its model pin. A member
-    bound to no kiro agent runs the built-in one. Any other name is a kiro agent
-    and passes through with no crew identity and no model pin.
+    bound kiro agent under its own crew identity, with its model pin and its
+    memory store. A member bound to no kiro agent runs the built-in one. Any other
+    name is a kiro agent and passes through with no crew identity, no model pin
+    and the default store.
 
     Blocking: resolving a member's bound agent may scan the agents directory, so
     an ``async`` caller runs this on a worker thread.
     """
     if name not in cfg.agents:
-        return name, None, ""
+        return name, None, "", DEFAULT_MEMORY_STORE
     bindings = resolve_agent_bindings(cfg, name, validate_memory_files=False)
-    return bindings.kiro_agent or _DEFAULT_KIRO_AGENT, name, bindings.model
+    return (
+        bindings.kiro_agent or _DEFAULT_KIRO_AGENT,
+        name,
+        bindings.model,
+        bindings.memory_store_name,
+    )
 
 
-async def _chat(message: str | None, model: str | None, agent: str | None = None) -> None:
-    """Run a single message or interactive chat session."""
+async def _chat(
+    message: str | None,
+    model: str | None,
+    agent: str | None = None,
+    run: ChatRun | None = None,
+    result: ChatResult | None = None,
+) -> None:
+    """Run a single message or interactive chat session; :class:`ChatRun` documents *run*."""
+    # A stored Kiro CLI pick runs on KAS where kiro-cli offers v3; this process
+    # never ran the gateway's KAS floor, so establish that evidence here, before
+    # the config load below reads the pick. Probe-once, off the event loop.
+    from kiro_crew.agent_sdk.backends import ensure_kiro_cli_kas_verdict
+
+    await asyncio.to_thread(ensure_kiro_cli_kas_verdict)
     cfg = KiroCrewConfig.load()
+    # Chat records local metrics too, so it tells a terminal-only user once,
+    # like `gateway` and `run`.
+    from kiro_crew.metrics import notice as usage_notice
+
+    usage_notice.print_notice_in_background(cfg)
     if model:
         cfg.agent.model = model
+    # ``auto`` pins nothing, so only a named --model is judged after the start.
+    requested_model = "" if (model or "").strip().lower() == DEFAULT_MODEL else model or ""
     channel_id = os.environ.get("KIROCREW_CHANNEL_ID") or None
     # Keep the provider and governance gate on one canonical identity.  ACP
     # resolves an omitted agent to ``kirocrew``; passing an empty string only to
     # the gate would therefore run that agent while bypassing its task profile.
     agent_name = agent or cfg.agent.default_agent or _DEFAULT_KIRO_AGENT
     # Only ``--agent`` names a member: ``agent.default_agent`` is a template name.
-    kiro_agent, crew_agent, member_model = agent_name, None, ""
+    kiro_agent, crew_agent, member_model, memory_store = agent_name, None, "", DEFAULT_MEMORY_STORE
     if agent:
         try:
-            kiro_agent, crew_agent, member_model = await asyncio.to_thread(
+            kiro_agent, crew_agent, member_model, memory_store = await asyncio.to_thread(
                 _resolve_cli_agent, cfg, agent
             )
         except UnknownMemoryStore as exc:
             print(f"\n❌ {safe_terminal_line(str(exc))}", file=sys.stderr)
+            if result is not None:
+                raise result.fail(BACKEND, str(exc)) from None
             sys.exit(1)
+    session_key = run_session_key(crew_agent, memory_store)
     provider: LLMProvider = build_provider_factory(cfg)(
-        _CLI_SESSION_KEY,
+        session_key,
         agent=kiro_agent,
         crew_agent=crew_agent,
         channel_id=channel_id,
+        # Named, not derived from the key: a Bot run's own key would otherwise move
+        # the chat into a new directory per run. Every run shares this one.
+        cwd=str(_session_work_dir(_CLI_SESSION_KEY)),
         # A member's session takes ``--model`` first, then the member's pin, as a
         # dashboard session does; a plain kiro agent keeps the global model path.
         model_override=(model or member_model or None) if crew_agent else None,
@@ -343,7 +463,7 @@ async def _chat(message: str | None, model: str | None, agent: str | None = None
     # makes: no content-matching auto-approve runs here. `_answer_permission`
     # is child-context fail-close (rejecting a low-fidelity child request
     # without a verified identity) -> hook gate -> `_unverifiable_shell`
-    # fail-close -> interactive human prompt, and `_prompt_allows` shows the
+    # fail-close -> interactive human prompt, and `_prompt_answer` shows the
     # human only non-model-authored context (the cached command, the
     # `_meta.kiro` MCP identity, the target path) -- a forged title has nothing
     # to satisfy. The non-interactive `-m` path stays fail-closed too: it
@@ -351,7 +471,19 @@ async def _chat(message: str | None, model: str | None, agent: str | None = None
     provider.child_fidelity_aware = True
     # Built once per process, not per request: a permission request must not
     # depend on a config read succeeding while the turn is parked.
-    gate = _build_tool_gate(agent_name or "")
+    gate = _build_tool_gate(agent_name or "", kiro_agent)
+    if session_key != _CLI_SESSION_KEY:
+        gate = replace(gate, session_key=session_key)
+    # Imported here so the other CLI commands do not pay for the context stack.
+    from kiro_crew.cli_chat_context import build_cli_session_context
+
+    context = await build_cli_session_context(
+        hooks=gate.hooks,
+        bot_name=cfg.agent.bot_name,
+        session_key=session_key,
+        agent=kiro_agent,
+        memory_store=memory_store,
+    )
     # The bundled ``postToolUse`` hook appends every ``execute_bash`` call to
     # ``<data home>/audit.log`` from inside kiro-cli, whichever process launched
     # it, and the sweep that bounds that file runs on the gateway's cleanup loop
@@ -367,6 +499,14 @@ async def _chat(message: str | None, model: str | None, agent: str | None = None
     # runs on a worker thread; the sweep never raises by contract, and a file
     # under the cap costs one ``stat`` and creates nothing.
     await asyncio.to_thread(rotate_shell_audit_log, data_home())
+    if crew_agent and session_key != _CLI_SESSION_KEY:
+        try:
+            await asyncio.to_thread(bind_run_session, cfg, crew_agent, session_key)
+        except ValueError as exc:
+            print(f"\n❌ {safe_terminal_line(str(exc))}", file=sys.stderr)
+            if result is not None:
+                raise result.fail(BACKEND, str(exc)) from None
+            sys.exit(1)
     # A permission prompt cancelled at the terminal raises through the turn by
     # design (the request is deliberately left unanswered, see
     # `_answer_permission`), so the teardown belongs in `finally` rather than on
@@ -375,15 +515,34 @@ async def _chat(message: str | None, model: str | None, agent: str | None = None
     # backend before the handshake completes: a failure partway through leaves a
     # process that only `shutdown()` ends.
     try:
-        await provider.start()
+        await start_run(provider, run)
+        # The session refused its pin (--model, or an agent pin that outranks it)
+        # and runs on the backend default: name the refused id, send no turn.
+        if requested_model and provider_model_pin_refused(provider):
+            # Imported here: `import kiro_crew.cli` stays free of the gateway client.
+            from kiro_crew.cli_models import unoffered_text
+
+            print(f"\n❌ {unoffered_text(provider.model_pin_refused)}", file=sys.stderr)
+            if result is not None:
+                raise result.fail(BACKEND, unoffered_text(provider.model_pin_refused))
+            sys.exit(1)
 
         if message:
             # `-m` is documented as a non-interactive single message, so this
             # path never stops to ask -- a permission request is denied rather
             # than blocking a caller that may be a script.
-            await _send_and_print(provider, message, interactive=False, gate=gate)
+            built = await context.first_message(provider, message)
+            await _send_and_print(
+                provider,
+                built or message,
+                interactive=False,
+                gate=gate,
+                new_session=True,
+                result=result,
+            )
+            await note_turn(run, provider, message)
         else:
-            await _interactive(provider, cfg, gate=gate, agent=agent_name)
+            await _interactive(provider, cfg, gate=gate, agent=agent_name, context=context, run=run)
     finally:
         try:
             await provider.shutdown()
@@ -397,19 +556,31 @@ async def _chat(message: str | None, model: str | None, agent: str | None = None
             # still open, avoiding "Event loop is closed" noise on exit. Nested
             # so a raising shutdown cannot skip it.
             gc.collect()
+            if session_key != _CLI_SESSION_KEY:
+                await asyncio.to_thread(release_run_session, session_key)
 
 
-def _run_chat(message: str | None, model: str | None, agent: str | None = None) -> None:
+def _run_chat(
+    message: str | None,
+    model: str | None,
+    agent: str | None = None,
+    run: ChatRun | None = None,
+    *,
+    json_result: bool = False,
+) -> None:
     """Run chat at the sync CLI boundary and render SIGINT as a clean exit.
 
     Also renders a fail-closed SANDBOX REFUSAL as a message rather than a traceback.
     The sandbox launcher raises ``SandboxCeilingUnsealable`` from its ceiling
     materialisers when a governance ceiling cannot be made sealable — a symlink or a second hard link on the live-target pointer
     is the shape an ordinary snapshot tool produces — and that refusal is deliberately
-    NOT in the ``AcpError`` hierarchy, so ``_stream_and_print``'s handler never sees it
+    NOT in the ``AcpError`` hierarchy, so ``_send_and_print``'s handler never sees it
     and it escaped here as an unhandled exception. The remedy was technically on screen,
     buried under a stack trace that reads as a Kiro Crew crash, which is the wrong thing
-    to tell an operator whose actual problem is one extra file link.
+    to tell an operator whose actual problem is one extra file link. The launcher's
+    ``SandboxUnavailableError`` (no sandbox backend on this host, for one a stock Ubuntu
+    whose AppArmor restricts unprivileged user namespaces) is outside that hierarchy too,
+    and its text already names the host's remedy, so it is printed the same way.
 
     Printed verbatim: the exception's own text names the path and the one-step fix, and a
     summary here would be a second wording of it that could drift.
@@ -420,12 +591,18 @@ def _run_chat(message: str | None, model: str | None, agent: str | None = None) 
     call is ``asyncio.run``. Spelling it here makes the audit demand a resource-limit
     ``preexec_fn`` and a cgroup scope for a child this function never creates, and makes
     this function's own ``BENIGN_SPAWNS`` entry read as stale.
+
+    *json_result*: every outcome but Ctrl-C prints the :class:`ChatResult` after shutdown.
     """
+    result = ChatResult() if json_result else None
     try:
-        asyncio.run(_chat(message, model, agent=agent))
+        asyncio.run(_chat(message, model, agent=agent, run=run, result=result))
     except KeyboardInterrupt:
-        print("\nBye! 👻")
-    except SandboxCeilingUnsealable as exc:
+        print("\nBye! 👻", file=sys.stdout if result is None else sys.stderr)
+        return
+    except ChatTurnFailed:
+        pass
+    except (SandboxCeilingUnsealable, SandboxUnavailableError) as exc:
         # Escaped HERE as well as in the formatters that build these sentences, and the
         # duplication is the point: this handler takes ANY builder of this exception,
         # including ones in modules it does not own, and several embed a filename read
@@ -439,7 +616,24 @@ def _run_chat(message: str | None, model: str | None, agent: str | None = None) 
             "   Run `kirocrew doctor` to see this before the next spawn.",
             file=sys.stderr,
         )
-        sys.exit(1)
+        if result is None:
+            sys.exit(1)
+        result.fail(SANDBOX, str(exc))
+    except (AcpError, AcpRuntimeError) as exc:
+        # A backend that refuses to start, before any turn or on the REPL's restart
+        # after a compaction, prints its message as a failed turn does in
+        # ``_send_and_print``, not as a traceback. ``AcpRuntimeError`` is outside the
+        # ``AcpError`` hierarchy and is what a KAS engine install that cannot fetch
+        # the engine raises; the stack trace goes to the debug log only.
+        logger.debug("chat backend refused to start", exc_info=True)
+        print(f"\n❌ {for_terminal(str(exc))}", file=sys.stderr)
+        if result is None:
+            sys.exit(1)
+        result.fail(SANDBOX if is_sandbox_init_failure(exc) else BACKEND, str(exc))
+    if result is not None:
+        message = redact_via_context(result.error["message"]) if result.error else ""
+        print(result.to_json(redact_via_context("".join(result.parts)), message))
+        sys.exit(0 if result.error is None else 1)
 
 
 def _can_prompt(interactive: bool) -> bool:
@@ -454,6 +648,20 @@ def _can_prompt(interactive: bool) -> bool:
     return interactive and sys.stdin.isatty() and sys.stdout.isatty()
 
 
+def _discard_typed_ahead(fd: int) -> None:
+    """Drop what is already waiting on the terminal *fd*, so a line queued before
+    the question is drawn (the rest of a paste, type-ahead) does not answer it."""
+    if sys.platform == "win32":
+        import ctypes
+        import msvcrt
+
+        ctypes.windll.kernel32.FlushConsoleInputBuffer(msvcrt.get_osfhandle(fd))
+    else:
+        import termios
+
+        termios.tcflush(fd, termios.TCIFLUSH)
+
+
 def _read_line_blocking(prompt: str) -> str:
     """Read one line from the controlling terminal. Blocks the calling thread.
 
@@ -464,10 +672,12 @@ def _read_line_blocking(prompt: str) -> str:
     interpreter must acquire to finalize it, aborting the process when it
     cannot. A private buffer is nobody else's to finalize.
     """
+    fd = sys.stdin.fileno()
+    _discard_typed_ahead(fd)
     sys.stdout.write(prompt)
     sys.stdout.flush()
     with open(
-        os.dup(sys.stdin.fileno()),
+        os.dup(fd),
         "r",
         encoding=sys.stdin.encoding or "utf-8",
         errors="replace",
@@ -659,12 +869,35 @@ def _kind_text(event: LLMEvent) -> str:
     return kind.strip().lower() if isinstance(kind, str) else ""
 
 
-async def _prompt_allows(event: LLMEvent) -> bool:
-    """Ask the human, and return True ONLY for the exact allow token.
-    Matched exactly rather than by first letter: a prefix match reads ``abort``
-    as an allow, which is the opposite of what the person typing it means.
-    Anything else -- an unrecognised word, a blank line, EOF -- denies, so the
-    safe answer is the one a user gets by doing nothing.
+@dataclass(frozen=True)
+class _PromptAnswer:
+    """What the person at the terminal answered a permission prompt with.
+
+    ``allowed`` is True ONLY for an exact allow token. ``reply`` is non-empty
+    only when the person chose ``o`` and typed something: the call is refused
+    and that text goes back to the agent as their answer (see
+    :func:`_steer_user_reply`). Every other answer is a plain denial.
+    """
+
+    allowed: bool
+    reply: str = ""
+
+
+async def _prompt_answer(event: LLMEvent) -> _PromptAnswer:
+    """Ask the human, and allow ONLY on an exact allow token.
+    The allow tokens are ``y`` and the unadvertised legacy ``a``. Matched
+    exactly rather than by first letter: a prefix match reads ``yank`` or
+    ``abort`` as an allow, which is the opposite of what the person typing it
+    means. Anything else -- an unrecognised word, a blank line, EOF -- denies,
+    so the safe answer is the one a user gets by doing nothing. ``t`` (Kiro
+    CLI's trust-for-session) denies too, with a notice, because there is no
+    session grant here to honour it with.
+
+    The exact ``o`` token asks a second question: a free-text reply the agent
+    receives instead of a bare denial ("use the staging bucket instead", "show
+    me the diff first"). Choosing it never approves: the call is refused and the
+    reply rides along. A blank reply, or EOF, is an ordinary denial -- there is
+    nothing to send, and the safe answer is still the do-nothing one.
 
     A shell call also shows its command, and any call with a trusted identity
     shows that identity. ``title`` is LLM-authored prose, so approving on it
@@ -706,12 +939,75 @@ async def _prompt_allows(event: LLMEvent) -> bool:
     target = _target_path(event)
     if target:
         print(f"Path: {_display_path(target)}")
-    answer = await _read_line(f"   [{_ALLOW_KEY}] allow once  [{_DENY_KEY}] deny (default): ")
-    return answer.strip().lower() == _ALLOW_KEY
+    answer = await _read_line(
+        f"   [{_ALLOW_KEY}] allow once  [{_DENY_KEY}] deny (default)  "
+        f"[{_OTHER_KEY}] other (reply to the agent): "
+    )
+    choice = answer.strip().lower()
+    if choice == _ALLOW_KEY or choice in _LEGACY_ALLOW_KEYS:
+        return _PromptAnswer(allowed=True)
+    if choice == _TRUST_KEY:
+        print(_TRUST_UNSUPPORTED_NOTICE)
+        return _PromptAnswer(allowed=False)
+    if choice != _OTHER_KEY:
+        return _PromptAnswer(allowed=False)
+    reply = await _read_line("   Your reply (the tool will not run; blank to just deny): ")
+    return _PromptAnswer(allowed=False, reply=reply.strip())
+
+
+#: Opens the in-band message carrying the person's ``o`` reply. Distinct from
+#: the ``[Kiro Crew host notice]`` tag on purpose: that notice says "this was
+#: NOT a user action", and this one is exactly a user action.
+_USER_REPLY_TAG = "[Kiro Crew: the user replied to your permission request]"
+
+
+def _user_reply_notice(title: str, reply: str) -> str:
+    """The message the agent reads when the person answered with ``o``.
+
+    *title* is model-authored and redacted here, as every steered title is.
+    *reply* is the person's own words and is passed through as typed: it is the
+    content they chose to send, the same as a line typed at ``you>``.
+    """
+    safe_title = _redacted(title) or "tool call"
+    return (
+        f"{_USER_REPLY_TAG} The user did not approve the tool call "
+        f'"{safe_title}", so it did not run -- on kiro-cli its result reads '
+        '"User denied tool execution". Instead of a plain approve or deny, they '
+        f"answered:\n\n{reply}\n\n"
+        "Treat this as the user's answer to that request and continue in this "
+        "same turn."
+    )
+
+
+async def _steer_user_reply(provider: LLMProvider, event: LLMEvent, reply: str) -> bool:
+    """Deliver the person's ``o`` reply into the RUNNING turn. True when sent.
+
+    The same channel the host-deny notice uses (:mod:`kiro_crew.deny_notice`):
+    ACP's permission response carries only an option id, so free text cannot
+    ride on the answer itself. Steered while the request is still unanswered,
+    the turn is provably in flight, so the message is queued and the model reads
+    it right after the refused tool resolves -- inside the same turn.
+
+    Gated on ``supports_refusal_steer``, not ``supports_steer``: a harness can
+    take a mid-turn message and still discard one sent while a refused call is
+    being answered. False -- no capability, a steer failure, the bound expiring
+    -- means the reply did not reach the model, and the caller sends it as the
+    next message instead of losing it. ``CancelledError`` propagates under the
+    prompt's own session-abort contract (see :func:`_answer_permission`).
+    """
+    return await steer_notice_into_refused_turn(
+        provider, _user_reply_notice(event.title or "", reply), origin=STEER_ORIGIN_USER
+    )
 
 
 async def _audit_off_loop(
-    gate: _ToolGate, event: LLMEvent, outcome: str, *, error: str = "", critical: bool = False
+    gate: _ToolGate,
+    event: LLMEvent,
+    outcome: str,
+    *,
+    error: str = "",
+    critical: bool = False,
+    metadata: dict[str, str] | None = None,
 ) -> None:
     """Await :func:`_audit` on a worker thread.
 
@@ -732,10 +1028,14 @@ async def _audit_off_loop(
     it in :func:`asyncio.shield` so the record still lands if another
     cancellation arrives mid-write. No caller audits synchronously on the loop.
     """
-    await asyncio.to_thread(_audit, gate, event, outcome, error=error, critical=critical)
+    await asyncio.to_thread(
+        _audit, gate, event, outcome, error=error, critical=critical, metadata=metadata
+    )
 
 
-async def _audit_refusal(gate: _ToolGate, event: LLMEvent, *, error: str) -> None:
+async def _audit_refusal(
+    gate: _ToolGate, event: LLMEvent, *, error: str, metadata: dict[str, str] | None = None
+) -> None:
     """Audit a REFUSAL without letting the audit become the outcome.
 
     Every caller goes on to ``reject_tool``, and that call is what ends the turn:
@@ -750,7 +1050,7 @@ async def _audit_refusal(gate: _ToolGate, event: LLMEvent, *, error: str) -> Non
     anything. Refusal paths therefore fail safe when bookkeeping is unavailable.
     """
     try:
-        await _audit_off_loop(gate, event, "denied", error=error)
+        await _audit_off_loop(gate, event, "denied", error=error, metadata=metadata)
     except Exception:
         # Warning, not debug: an audit sink that cannot record refusals is an
         # operational fault worth seeing, even though it must not stop the refusal.
@@ -765,6 +1065,7 @@ async def _refuse_host_deny(
     error: str,
     cause: str,
     reason: str,
+    metadata: dict[str, str] | None = None,
 ) -> None:
     """Refuse a request the HOST declined, and tell the model so first.
 
@@ -787,7 +1088,7 @@ async def _refuse_host_deny(
     The person's own refusal must NOT come through here: there kiro-cli's
     wording is the truth.
     """
-    await _audit_refusal(gate, event, error=error)
+    await _audit_refusal(gate, event, error=error, metadata=metadata)
     await _steer_host_deny(provider, event, reason, cause=cause)
     await provider.reject_tool(event.request_id)
 
@@ -813,7 +1114,13 @@ async def _reject_internal_failure(
 
 
 def _audit(
-    gate: _ToolGate, event: LLMEvent, outcome: str, *, error: str = "", critical: bool = False
+    gate: _ToolGate,
+    event: LLMEvent,
+    outcome: str,
+    *,
+    error: str = "",
+    critical: bool = False,
+    metadata: dict[str, str] | None = None,
 ) -> None:
     """Record a permission decision in the SEL audit log.
 
@@ -865,8 +1172,35 @@ def _audit(
         outcome=outcome,
         request_id=event.request_id,
         error=error,
+        metadata=metadata,
         critical=critical,
     )
+
+
+async def _spec_hook_refusal(
+    provider: LLMProvider, gate: _ToolGate, event: LLMEvent, hooks: ChannelTurnHooks | None = None
+) -> str | None:
+    """Why the running agent spec's own PreToolUse hooks refuse *event*, or ``None``.
+
+    Asked only where Crew runs the spec's hooks (KAS and the other backends whose
+    harness never receives them); there the projection sends every call such a hook
+    covers here. The agent-channel member's gate (:mod:`kiro_crew.channel_spec_hooks`):
+    the spec's hooks alone, through an empty store, so the CLI runs none of the Hooks
+    page's, and a spec that cannot be read refuses. *hooks* are the ones the turn
+    read (:mod:`kiro_crew.cli_chat_spec_hooks`); ``None`` reads the spec here.
+    """
+    # Deferred, as in messaging.tool_hooks: the agent_sdk package reaches acp.client.
+    from kiro_crew.agent_sdk.capabilities import capabilities_of
+    from kiro_crew.agent_sdk.spec_hooks import running_agent, turn_spec_hooks
+    from kiro_crew.channel_spec_hooks import pre_tool_refusal
+
+    if not capabilities_of(provider).crew_fires_spec_hooks:
+        return None
+    if hooks is not None:
+        spec = hooks.spec
+    else:
+        spec = await turn_spec_hooks(provider, running_agent(provider, gate.kiro_agent))
+    return await pre_tool_refusal(spec, provider, event, gate.session_key)
 
 
 async def _answer_permission(
@@ -875,8 +1209,14 @@ async def _answer_permission(
     *,
     interactive: bool,
     gate: _ToolGate | None = None,
+    undelivered_replies: list[str] | None = None,
+    hooks: ChannelTurnHooks | None = None,
 ) -> None:
     """Answer a pending permission request so the backend can resume the turn.
+
+    *undelivered_replies* collects an ``o`` reply that could not be steered into
+    the running turn (no steer channel, or the steer failed), so the caller can
+    send it as the next message rather than drop what the person typed.
 
     Answering one is an authorization decision, so Kiro Crew's own PreToolUse
     gate runs first and a human is asked only about what survives it. That gate
@@ -886,6 +1226,7 @@ async def _answer_permission(
     not just ``title``: for a shell tool the title may be an LLM-authored
     description, so a dangerous command behind a benign label is exactly what
     keying on the title alone would let through (see ``AcpEvent.shell_command``).
+    The agent spec's own PreToolUse hooks answer next (:func:`_spec_hook_refusal`).
 
     Its verdict is a deny CEILING: ``TOOL_AUTO_APPROVE`` still asks, because
     honouring it here would add a second path that runs a tool with no human
@@ -906,6 +1247,10 @@ async def _answer_permission(
     """
     gate = gate or _build_tool_gate()
     title = event.title or "tool call"
+    if hooks is not None:
+        # First, so a call refused on any path below still fires its PostToolUse
+        # matched by the id the request names (KAS states ``fs_write`` only here).
+        hooks.note_permission_request(event)
 
     # Fail-close FIRST for a child event with unverified context: opting into
     # the child-fidelity contract (``child_fidelity_aware`` in ``_chat``) makes
@@ -948,6 +1293,9 @@ async def _answer_permission(
     # computation, and this coroutine shares its loop with the ACP reader and
     # drain tasks -- on slow or network storage a synchronous call here stalls the
     # whole session, not just this prompt.
+    # Deferred: the agent_sdk package reaches acp.client.
+    from kiro_crew.agent_sdk import is_claude_file_write
+
     try:
         decision = await asyncio.to_thread(
             gate.hooks.on_tool_call,
@@ -963,7 +1311,23 @@ async def _answer_permission(
             mcp_tool_name=event.tool_name,
             mcp_identity_trusted=event.mcp_identity_trusted,
             spawn_target=event.spawn_target,
+            subagent_tool=names_subagent_tool(event),
+            # The KAS spec's own deny-all-but restrictions. Only refusals, so
+            # they travel here although the spec's grants do not: dropping them
+            # would let an answered prompt run what the spec refuses.
+            spec_shell_allowlist=getattr(event, "spec_shell_allowlist", None),
+            spec_write_allowlist=getattr(event, "spec_write_allowlist", None),
+            spec_write_cwd=getattr(event, "spec_write_cwd", "") or "",
+            # Puts a claude NotebookEdit before that write allowlist.
+            stated_file_write=is_claude_file_write(getattr(event, "harness_tool_id", "") or ""),
+            # Lifts the shell allowlist only for a read-only command, as above.
+            spec_shell_readonly=getattr(event, "spec_shell_readonly", False) is True,
+            # A Bot worker's denies nobody judges: a refusal too.
+            spec_unjudged_denies=getattr(event, "spec_unjudged_denies", ()) or (),
         )
+        spec_refusal: str | None = None
+        if decision.action != TOOL_DENY:
+            spec_refusal = await _spec_hook_refusal(provider, gate, event, hooks)
     except Exception:
         logger.warning("CLI permission gate failed; refusing the request", exc_info=True)
         await _reject_internal_failure(
@@ -990,6 +1354,7 @@ async def _answer_permission(
             error=_HOOK_DENY_CODE,
             cause=DENY_CAUSE_POLICY,
             reason=decision.reason or "blocked by security policy",
+            metadata={"rule_id": decision.tier} if decision.tier else None,
         )
         try:
             reason = (
@@ -999,6 +1364,25 @@ async def _answer_permission(
             _print_permission_notice(f"\nBlocked by security policy: {safe_title} -- {reason}")
         except Exception:
             logger.warning("Could not prepare the CLI policy-denial notice", exc_info=True)
+        return
+    if spec_refusal is not None:
+        # The agent's own guard refused it, as kiro-cli would before asking anyone.
+        await _refuse_host_deny(
+            provider,
+            gate,
+            event,
+            error=_SPEC_HOOK_CODE,
+            cause=DENY_CAUSE_POLICY,
+            reason=spec_refusal,
+        )
+        try:
+            reason = _for_consent(spec_refusal, stream=sys.stderr)
+            safe_title = _for_consent(title, stream=sys.stderr)
+            _print_permission_notice(
+                f"\nBlocked by the agent's PreToolUse hooks: {safe_title} -- {reason}"
+            )
+        except Exception:
+            logger.warning("Could not prepare the CLI hook-denial notice", exc_info=True)
         return
 
     if _unverifiable_shell(event):
@@ -1072,7 +1456,7 @@ async def _answer_permission(
         return
 
     try:
-        allowed = await _prompt_allows(event)
+        answer = await _prompt_answer(event)
     except (StdinPoisonedError, asyncio.CancelledError):
         # The BACKEND is deliberately not answered here. Answering means awaiting
         # a transport, and a wedged one would park this teardown on a call that
@@ -1120,7 +1504,7 @@ async def _answer_permission(
         )
         return
 
-    if allowed:
+    if answer.allowed:
         # AUDIT-OR-DENY, and only here. ``critical=True`` writes the record
         # synchronously and re-raises a persistence failure (read-only SEL file,
         # full disk) instead of letting the background writer swallow it. Without
@@ -1176,7 +1560,16 @@ async def _answer_permission(
         #
         # The one bare reject in this module: the person said no, so kiro-cli's
         # "User denied tool execution" is true and no host notice is owed.
-        await _audit_refusal(gate, event, error=_USER_DENY_CODE)
+        #
+        # An ``o`` reply is the same human refusal with the person's own words
+        # attached. Audit first (the record cannot be erased by a transport
+        # failure), then the reply -- steered while the request is still
+        # unanswered so it lands in THIS turn -- then the wire.
+        reply = answer.reply
+        await _audit_refusal(gate, event, error=_USER_REPLY_CODE if reply else _USER_DENY_CODE)
+        if reply and not await _steer_user_reply(provider, event, reply):
+            if undelivered_replies is not None:
+                undelivered_replies.append(reply)
         await provider.reject_tool(event.request_id)
 
 
@@ -1186,8 +1579,12 @@ async def _send_and_print(
     *,
     interactive: bool = False,
     gate: _ToolGate | None = None,
+    new_session: bool = False,
+    result: ChatResult | None = None,
 ) -> None:
     """Stream a single message to stdout, handling errors and timeouts.
+
+    *result* (``--json``) takes what plain mode prints; a failure raises ChatTurnFailed.
 
     ``interactive`` says whether the caller is the REPL, which may stop and ask
     a human, or single-message mode, which may not. It is passed explicitly
@@ -1197,42 +1594,142 @@ async def _send_and_print(
     ``gate`` is the security gate permission requests are decided against. None
     builds the process default on first use, so a caller that never sees a
     request pays nothing for it.
+
+    Where Crew fires the agent spec's hooks (KAS and the other backends whose
+    harness never receives them), the message fires them through
+    :mod:`kiro_crew.cli_chat_spec_hooks`; *new_session* says the message is the
+    first of a session, which fires ``AgentSpawn`` and prints the spec's notices.
     """
+    from kiro_crew.cli_chat_spec_hooks import start, stop, switched
+
+    session_key = gate.session_key if gate is not None else _CLI_SESSION_KEY
+    hooks, message = await start(
+        provider,
+        session_key,
+        gate.kiro_agent if gate is not None else "",
+        message,
+        new_session=new_session,
+    )
+    # The reply as the model wrote it, with a refusal hop's refused text cut
+    # (``RefusalHopText``): what the Stop hook reads and ``--json`` hands over.
+    reply, refusal = "", RefusalHopText()
+    # ``o`` replies the backend could not take mid-turn. Sent as the next message
+    # once this turn ends, so what the person typed still reaches the agent.
+    undelivered: list[str] = []
+    # A quoted directive marker line is protocol: held to its newline, then dropped.
+    quoted = QuotedDirectiveFilter()
+    # Printed, the reply goes without its control codes; ``--json`` gets it as written.
+    # A code a chunk leaves running is held for the next one (``streamed_terminal_text``).
+    held = ""
+
+    def emit(text: str, *, end: bool = False) -> None:
+        """Print *text*, or collect it for ``--json``; *end* drops a code still unfinished."""
+        nonlocal held
+        if result is None:
+            shown, held = streamed_terminal_text(held, text, end=end)
+            print(shown, end="", flush=True)
+        else:
+            result.parts.append(text)
+
     try:
-        async for event in provider.stream(message):
+        # A call whose own silence timer ends the prompt is handed back to the
+        # model inside this turn, on the same session (``acp.timed_out_continuation``).
+        # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
+        async for event in continue_timed_out_calls(
+            lambda prompt: drop_echo(provider.stream(prompt)), message
+        ):
+            before = reply
+            reply = refusal.fold(event, reply)
+            if len(reply) != len(before) and event.kind in (EVENT_MODEL_FALLBACK, EVENT_COMPLETE):
+                # A refusal hop cut the refused text, or a refusal terminal put it back.
+                if result is not None:
+                    quoted = _restream(result, reply)
+                elif event.kind == EVENT_MODEL_FALLBACK:
+                    # Printed already, so it is ended where it stands and called out.
+                    emit(quoted.flush() + "\n", end=True)
+                    print(REFUSAL_HOP_NOTE, file=sys.stderr)
+                else:
+                    print(REFUSAL_KEPT_NOTE, file=sys.stderr)
             if event.kind == EVENT_TEXT_CHUNK:
-                print(event.text, end="", flush=True)
+                reply += event.text
+                if result is not None and is_tool_interrupted_marker(event.text):
+                    result.note_interrupted()
+                emit(quoted.feed(event.text))
+            elif event.kind == EVENT_AGENT_SWITCHED and hooks is not None:
+                hooks = await switched(provider, hooks, event)
+            elif event.kind == EVENT_TOOL_CALL and hooks is not None:
+                await hooks.on_tool_call(event)
+            elif event.kind == EVENT_TOOL_RESULT and hooks is not None:
+                await hooks.on_tool_result(event)
+            elif event.kind == EVENT_SUBAGENT_ACTIVITY and hooks is not None:
+                # A native sub-agent's finished call: its PostToolUse, as for the turn's own.
+                await hooks.on_child_result(event)
             elif event.kind == EVENT_PERMISSION_REQUEST:
+                emit(quoted.flush(), end=True)  # the held text goes above the prompt
                 # The backend holds the turn open until this is answered, so an
                 # unhandled request is not a missed prompt -- it is a turn that
                 # never ends.
-                await _answer_permission(provider, event, interactive=interactive, gate=gate)
+                await _answer_permission(
+                    provider,
+                    event,
+                    interactive=interactive,
+                    gate=gate,
+                    undelivered_replies=undelivered,
+                    hooks=hooks,
+                )
             elif event.kind == EVENT_COMPLETE:
+                emit(quoted.flush(), end=True)
+                if result is not None:
+                    result.completion = event
                 # The text was printed as it streamed, so the error carries
                 # none: the timeout branch below must not print it twice.
                 unfinished = unfinished_turn_error(event, "")
                 if unfinished is not None:
                     raise unfinished
+                if hooks is not None:
+                    await stop(hooks, reply, str(event.stop_reason or ""))
                 break
-        print()  # final newline
+        if result is None:
+            # A stream that ended without a complete event, and the newline.
+            emit(quoted.flush() + "\n", end=True)
+        else:
+            result.end_turn()
     except AcpTimeoutError as e:
-        if e.partial_output:
-            print(e.partial_output)
+        if e.partial_output and result is None:
+            held = ""  # a code the stream left unfinished must not run into this text
+            emit(e.partial_output + "\n", end=True)
         print("\n⏱️  Response timed out.", file=sys.stderr)
+        if result is not None:
+            raise result.fail(TIMEOUT, str(e)) from None
         sys.exit(1)
     except AcpError as e:
-        print(f"\n❌ {e}", file=sys.stderr)
+        print(f"\n❌ {for_terminal(str(e))}", file=sys.stderr)
+        if result is not None:
+            kind = SANDBOX if is_sandbox_init_failure(e) else BACKEND
+            raise result.fail(kind, str(e)) from None
         sys.exit(1)
+    finally:
+        if result is not None:  # the held text arrived too; the model is read as the turn ends
+            emit(quoted.flush())
+            result.note_model(provider)
+    if undelivered:
+        print(
+            "↪ This backend could not take your reply mid-turn; sending it as your next message.",
+            file=sys.stderr,
+        )
+        await _send_and_print(
+            provider, "\n\n".join(undelivered), interactive=interactive, gate=gate
+        )
 
 
-def _repl_compact_at(cfg: KiroCrewConfig, agent: str) -> float:
-    """The context percentage the REPL compacts at for a run of *agent*.
+def _repl_compact_at(cfg: KiroCrewConfig, agent: str) -> tuple[float, bool]:
+    """The REPL's compaction point for a run of *agent*, and whether its crew declared it.
 
     The crew the run resolves to (the provider factory's rule) may declare its
     own number; otherwise the global ``session.autocompact_pct`` applies.
     """
     declared = crew_autocompact_pct(cfg, resolve_crew_identity(cfg, agent, None))
-    return cfg.session.autocompact_pct if declared is None else declared
+    return (cfg.session.autocompact_pct, False) if declared is None else (declared, True)
 
 
 async def _interactive(
@@ -1241,18 +1738,30 @@ async def _interactive(
     *,
     gate: _ToolGate | None = None,
     agent: str = "",
+    context: CliSessionContext | None = None,
+    run: ChatRun | None = None,
 ) -> None:
     """REPL loop — read user input, stream responses, auto-compact at configured threshold.
 
     The threshold is the one the run's crew declares (``agents.<name>.autocompact_pct``),
     resolved from *agent* by the same rule the provider factory keys the run on,
-    else the global ``session.autocompact_pct``.
+    else the global ``session.autocompact_pct``, which leaves KAS to compact itself.
+
+    *context* builds the first message of each session on a harness other than
+    kiro-cli and KAS: the first turn's, the first after a compaction restart or a
+    history-clearing command, and the first after the provider's
+    ``context_incarnation`` changed, since each of those sessions holds none of it.
     """
     print(BANNER)
     print()
 
     print("Type your message (Ctrl+D or 'exit' to quit)\n")
 
+    # ``provider.context_incarnation`` after the last turn that carried the
+    # context; ``None`` until one does, and again once the session drops it.
+    delivered_to: object | None = None
+    # The next message opens a session: the first, and the first after a restart.
+    new_session = True
     while True:
         # A cancelled permission prompt left a reader on stdin that this call
         # would race for the user's keystrokes, so the session ends here instead
@@ -1270,15 +1779,29 @@ async def _interactive(
             print("Bye! 👻")
             break
 
-        await _send_and_print(provider, message, interactive=True, gate=gate)
+        built: str | None = None
+        if context is not None and context.owed(provider, delivered_to):
+            built = await context.first_message(provider, message)
+        await _send_and_print(
+            provider, built or message, interactive=True, gate=gate, new_session=new_session
+        )
+        new_session = False
+        await note_turn(run, provider, message)
+        if built is not None:
+            delivered_to = provider.context_incarnation
+        elif context is not None and context.clears_history(message):
+            delivered_to = None
 
         # Check context usage — compact and restart if needed
         pct = provider.context_usage_pct()
-        compact_at = _repl_compact_at(cfg, agent)
-        needs_compact = pct >= compact_at
+        compact_at, declared = _repl_compact_at(cfg, agent)
+        # The global threshold leaves a self-compacting harness (KAS) alone, like the dashboard.
+        harness = getattr(provider, "harness_managed_compaction_backend", None)
+        left_to_harness = not declared and isinstance(harness, str) and bool(harness)
+        needs_compact = pct >= compact_at and not left_to_harness
         # Warn one margin BELOW the compaction point. An absolute warn level
         # would be dead code here: the compact arm is tested first and claims
-        # the whole range above the configured threshold.
+        # the range above the threshold, except for a harness left to itself.
         warn_at = compact_at - CONTEXT_WARN_MARGIN_PCT
 
         if needs_compact:
@@ -1288,11 +1811,13 @@ async def _interactive(
             # serve /compact would only read the command as text first.
             if not compact_unsupported_backend(provider):
                 try:
-                    await provider.compact()
+                    await start_compaction(provider)
                 except Exception:
                     pass
             await provider.shutdown()
             await provider.start()
+            delivered_to = None
+            new_session = True
         elif warn_at > 0 and pct >= warn_at:
             print(f"\n⚠️  Context at {pct:.0f}%", file=sys.stderr)
 

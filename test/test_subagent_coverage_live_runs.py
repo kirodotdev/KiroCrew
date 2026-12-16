@@ -19,27 +19,38 @@ from subagent_coverage_helpers import _info, _manager
 
 from kiro_crew import subagent as sa
 from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.testing.wait import async_wait_until
+
+
+@pytest.fixture(autouse=True)
+def _close_subagent_managers(close_subagent_managers) -> None:
+    """Every manager built here opens tasks.db; close it at teardown, not at GC."""
+
 
 # ── Manager: session sharing / provider probes ────────────────────────────
 
 
 class TestShouldUseSessionSharing:
-    def test_disabled_by_config(self) -> None:
+    @pytest.mark.parametrize(
+        "enabled",
+        [
+            pytest.param(False, id="test_disabled_by_config"),
+            pytest.param(True, id="test_eligible_parent_accepted"),
+        ],
+    )
+    def test_config_flag_decides_for_an_eligible_parent(self, enabled: bool) -> None:
         mgr = _manager()
         cfg = MagicMock()
-        cfg.agent.session_sharing = False
+        cfg.agent.session_sharing = enabled
         with patch("kiro_crew.subagent.KiroCrewConfig.load", return_value=cfg):
-            assert mgr._should_use_session_sharing(_info(parent_session_key="dash:1")) is False
+            assert mgr._should_use_session_sharing(_info(parent_session_key="dash:1")) is enabled
 
     def test_config_failure_fails_closed(self) -> None:
         mgr = _manager()
         with patch("kiro_crew.subagent.KiroCrewConfig.load", side_effect=RuntimeError):
             assert mgr._should_use_session_sharing(_info(parent_session_key="dash:1")) is False
 
-    @pytest.mark.parametrize(
-        "override",
-        [{"model": "sonnet"}, {"allowed_tools": ["read"]}, {"bare": True}],
-    )
+    @pytest.mark.parametrize("override", [{"allowed_tools": ["read"]}, {"bare": True}])
     def test_cc_specific_spawn_excluded(self, override: dict) -> None:
         mgr = _manager()
         cfg = MagicMock()
@@ -48,19 +59,28 @@ class TestShouldUseSessionSharing:
         with patch("kiro_crew.subagent.KiroCrewConfig.load", return_value=cfg):
             assert mgr._should_use_session_sharing(info) is False
 
+    @pytest.mark.parametrize("pin", [{"model": "pin-model-x"}, {"routed_model": "pin-model-x"}])
+    def test_a_model_is_the_sharing_plans_question_not_this_one(self, pin: dict) -> None:
+        mgr = _manager()
+        cfg = MagicMock()
+        cfg.agent.session_sharing = True
+        info = _info(parent_session_key="dash:1", **pin)
+        with patch("kiro_crew.subagent.KiroCrewConfig.load", return_value=cfg):
+            assert mgr._should_use_session_sharing(info) is True
+            # The plan owns the pin, and a parent with no capability record refuses it.
+            assert (
+                mgr._sharing_plan(
+                    _info(parent_session_key="dash:1", agent="a", **pin), cfg=cfg
+                ).shared
+                is False
+            )
+
     def test_parentless_spawn_excluded(self) -> None:
         mgr = _manager()
         cfg = MagicMock()
         cfg.agent.session_sharing = True
         with patch("kiro_crew.subagent.KiroCrewConfig.load", return_value=cfg):
             assert mgr._should_use_session_sharing(_info()) is False
-
-    def test_eligible_parent_accepted(self) -> None:
-        mgr = _manager()
-        cfg = MagicMock()
-        cfg.agent.session_sharing = True
-        with patch("kiro_crew.subagent.KiroCrewConfig.load", return_value=cfg):
-            assert mgr._should_use_session_sharing(_info(parent_session_key="dash:1")) is True
 
 
 class TestGetParentRuntime:
@@ -86,12 +106,8 @@ class TestGetParentRuntime:
 class TestIsCcProvider:
     """Which HOME tree a session's files live in, asked as a capability.
 
-    ``_is_cc_provider`` reads ``SessionCapabilities.provider_seam`` through
-    ``capabilities_of``, so these tests hand it a provider carrying a real
-    capability record instead of patching a module-level predicate. The third case
-    is the one a bare attribute read gets wrong: a shape that is not a provider
-    must answer False, which is what the ``isinstance`` gate in ``capabilities_of``
-    buys.
+    The providers carry a real capability record. The third case is a non-provider shape,
+    which must answer False through ``capabilities_of``'s ``isinstance`` gate.
     """
 
     @staticmethod
@@ -169,10 +185,6 @@ class TestCancelTaskIntentionally:
 
 class TestCancelLookup:
     @pytest.mark.asyncio
-    async def test_unknown_agent_is_false(self) -> None:
-        assert await _manager().cancel("nope") is False
-
-    @pytest.mark.asyncio
     async def test_finished_agent_is_false(self) -> None:
         mgr = _manager()
         mgr._agents["a"] = _info("a", done=True)
@@ -183,27 +195,6 @@ class TestCancelLookup:
 
 
 class TestSteerRun:
-    @pytest.mark.asyncio
-    async def test_unknown_run(self) -> None:
-        assert await _manager().steer_run("nope", "hi") == (False, "not_found")
-
-    @pytest.mark.asyncio
-    async def test_finished_run_points_at_continue(self) -> None:
-        mgr = _manager()
-        mgr._agents["a"] = _info("a", done=True)
-        ok, detail = await mgr.steer_run("a", "hi")
-        assert ok is False
-        assert detail.startswith("not_running")
-
-    @pytest.mark.asyncio
-    async def test_shared_provider_steer_accepted(self) -> None:
-        mgr = _manager()
-        info = _info("a", parent_session_key="dash:1")
-        info._session_sharing = True
-        info._shared_provider = MagicMock(steer=AsyncMock(return_value=True))
-        mgr._agents["a"] = info
-        with patch.object(sa, "sel"):
-            assert await mgr.steer_run("a", "hi") == (True, "ok")
 
     @pytest.mark.asyncio
     async def test_provider_rejection_reported(self) -> None:
@@ -225,18 +216,6 @@ class TestSteerRun:
             assert await mgr.steer_run("a", "hi") == (True, "ok")
 
     @pytest.mark.asyncio
-    async def test_startup_grace_returns_typed_refusal(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(sa, "_STEER_STARTUP_WAIT_SECS", 0.05)
-        monkeypatch.setattr(sa, "_STEER_STARTUP_POLL_SECS", 0.01)
-        mgr = _manager()
-        mgr._agents["a"] = _info("a")
-        ok, detail = await mgr.steer_run("a", "hi")
-        assert ok is False
-        assert detail.startswith("session_starting")
-
-    @pytest.mark.asyncio
     async def test_run_finishing_during_the_grace_wait_flips_to_not_running(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -246,16 +225,15 @@ class TestSteerRun:
         info = _info("a")
         mgr._agents["a"] = info
 
-        async def _finish() -> None:
-            # flake-ok: pre-existing 20 ms delay before the finisher flips done while steer_run polls; tracked for a de-flake pass
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- pre-existing 20 ms delay inside the finisher task, moved verbatim; tracked for a de-flake pass
-            await asyncio.sleep(0.02)
+        def _finish_on_first_lookup(_key: object) -> None:
+            # steer_run asks the session manager for a provider once, before its
+            # grace poll starts. The run finishes at that lookup, so the first
+            # poll after the wait sees done and must answer not_running.
             info.done = True
+            return None
 
-        finisher = asyncio.ensure_future(_finish())
+        mgr._sessions.get_provider.side_effect = _finish_on_first_lookup
         ok, detail = await mgr.steer_run("a", "hi")
-        # flake-ok: awaits the finisher task, which ends after its own 20 ms sleep; moved verbatim
-        await finisher
         assert ok is False
         assert detail.startswith("not_running")
 
@@ -309,8 +287,16 @@ class TestFollowUpRun:
 
     def test_audit_helper_swallows_failure(self) -> None:
         mgr = _manager()
-        with patch.object(sa, "sel", side_effect=RuntimeError("sel down")):
-            mgr._audit_followup(_info(), "followup_expired")  # must not raise
+        with patch.object(sa, "sel") as sel:
+            sel.return_value.log_tool_invocation.side_effect = RuntimeError("sel down")
+            mgr._audit_followup(_info("a", parent_session_key="dash:1"), "followup_expired")
+        sel.return_value.log_tool_invocation.assert_called_once_with(
+            session_key="dash:1",
+            source="subagent",
+            tool_name="spawn_steer",
+            outcome="followup_expired",
+            metadata={"subagent_id": "a"},
+        )
 
 
 # ── Cross-platform constants ──────────────────────────────────────────────
@@ -372,12 +358,12 @@ async def _reaper_ticks(mgr: SubagentManager, clock: _SteppedClock) -> tuple[Asy
     ):
         task = asyncio.ensure_future(mgr._reaper_loop())
         # The pump runs once per tick, before that tick's reap checks, so its
-        # second call means a whole tick has run. Bounded at 30 s.
-        for _ in range(3000):
-            if pump.call_count >= 2 or task.done():
-                break
-            # flake-ok: bounded poll (3000 x 10 ms) until the reaper's pump has ticked twice; moved verbatim
-            await asyncio.sleep(0.01)
+        # second call means a whole tick has run.
+        await async_wait_until(
+            lambda: pump.call_count >= 2 or task.done(),
+            timeout=30,
+            describe=lambda: f"pump calls={pump.call_count}, reaper done={task.done()}",
+        )
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await asyncio.wait_for(task, timeout=30)

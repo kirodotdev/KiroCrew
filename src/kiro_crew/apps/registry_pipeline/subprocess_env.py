@@ -9,11 +9,20 @@ command text is untrusted. Each allowlist carries the reason for its names.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import logging
 import os
 import sys
+from tempfile import mkdtemp
 
 from kiro_crew import platform_compat
+from kiro_crew.agent_sdk.drivers.acp import resolve_ssh_auth_sock
+from kiro_crew.apps.registry_pipeline import _FACADE
+from kiro_crew.mcp_gateway.agent_socket import agent_socket_refusal
 from kiro_crew.sandbox import scrub_env
+
+logger = logging.getLogger(_FACADE)
 
 # Minimal environment for install/uninstall scripts.
 # Only pass through variables needed for git, build tools, and shell operation.
@@ -41,13 +50,22 @@ _SAFE_ENV_KEYS = frozenset(
         "LC_CTYPE",
         "TERM",
         "TMPDIR",
-        # Windows equivalents of the above. `ProgramFiles` is spelled both ways
-        # because Windows env lookups are case-insensitive while `os.environ` on
-        # other platforms is not, and this set is matched literally.
+        # Windows equivalents of the above. `ProgramData` and `ProgramFiles` are
+        # spelled both ways because Windows env lookups are case-insensitive while
+        # `os.environ` on other platforms is not, and this set is matched literally.
+        # `ProgramData` is a path, not a credential: Win32-OpenSSH resolves its
+        # system config under `%ProgramData%\ssh` and exits 255 with no output when
+        # the variable is unset, so every ssh:// clone needs it. With `HOME` unset,
+        # Git for Windows takes its home (global config, `~/.ssh`) from `HOMEDRIVE`
+        # plus `HOMEPATH` before `USERPROFILE`, so an owner clone needs both.
         "APPDATA",
         "COMSPEC",
+        "HOMEDRIVE",
+        "HOMEPATH",
         "LOCALAPPDATA",
         "PATHEXT",
+        "ProgramData",
+        "PROGRAMDATA",
         "ProgramFiles",
         "PROGRAMFILES",
         "SystemRoot",
@@ -77,6 +95,230 @@ _SAFE_ENV_KEYS = frozenset(
         "GIT_SSH_COMMAND",
     }
 )
+
+
+#: Proxy and CA-bundle variables git (libcurl / its TLS backend) reads for a
+# network fetch. Deliberately NOT in ``_SAFE_ENV_KEYS``: a proxy URL can carry
+# ``user:password@``, so app install scripts, builds and backends never receive
+# them. Only the trusted ``git`` network spawn gets them, through
+# :func:`_git_network_env`, so an owner behind a corporate proxy can still reach the
+# remote. Index-originated clones run with ``GIT_CONFIG_GLOBAL=/dev/null``, so the
+# environment is the only proxy setting they can see. Both spellings are listed
+# because libcurl reads the lower-case ``http_proxy`` only (the upper-case one is
+# ignored to defeat httpoxy) while the other names are read in either case.
+# ``GIT_SSL_NO_VERIFY`` is deliberately absent: it turns verification off.
+_GIT_NETWORK_ENV_KEYS = frozenset(
+    {
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "CURL_CA_BUNDLE",
+        "GIT_SSL_CAINFO",
+        "GIT_SSL_CAPATH",
+    }
+)
+
+
+_GIT_PROXY_ENV_KEYS = frozenset(
+    {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"}
+)
+
+
+def _uses_http_proxy(git_url: str) -> bool:
+    """Whether git reaches *git_url* through the HTTP proxy variables at all.
+
+    Only git's HTTP(S) transport reads them. An SSH or ``git://`` remote, or a
+    local path, never does, so its spawns get neither the variables nor the split
+    path they would otherwise force (which would also drop its SSH agent socket).
+    """
+    return git_url.lower().startswith(("http://", "https://"))
+
+
+def _proxy_env_has_credentials(git_url: str) -> bool:
+    """Whether a fetch of *git_url* would carry a proxy ``user[:password]@``.
+
+    A git command that also checks out (``clone``, ``pull``) can run a filter
+    driver the repository selects, and that child inherits the command's
+    environment. So when the proxy URL holds a credential, callers take the same
+    split path as an embedded-URL credential: only the bare ``git fetch`` gets
+    :func:`_git_network_env`, and the checkout runs without it.
+    """
+    if not _uses_http_proxy(git_url):
+        return False
+    for key, value in os.environ.items():
+        if not platform_compat.env_key_allowed(key, _GIT_PROXY_ENV_KEYS):
+            continue
+        # Any `@` after the scheme counts. A password with an unencoded `/` puts
+        # its `@` past the first `/`, and isolating a password-free proxy by
+        # mistake costs only a replaced checkout.
+        if "@" in (value.partition("://")[2] if "://" in value else value):
+            return True
+    return False
+
+
+def _git_network_env(env: dict[str, str], git_url: str) -> dict[str, str]:
+    """Return a copy of *env* plus the operator's proxy and CA-bundle variables.
+
+    For the git network spawn of *git_url* alone (clone, fetch, pull); see
+    :data:`_GIT_NETWORK_ENV_KEYS` for why no other child gets them. A non-HTTP(S)
+    remote gets *env* unchanged (:func:`_uses_http_proxy`). A key already in *env*
+    is kept, so a caller's explicit value wins over the process env.
+    """
+    network_env = dict(env)
+    # A registry/app-repo network spawn reads NONE of the user's git config. The
+    # clone-host check vets only the URL git is given, so a URL-scoped
+    # ``http.<url>.followRedirects``, a ``url.<x>.insteadOf``, an ``includeIf`` or a
+    # ``credential.helper`` in the operator's system or global config must not
+    # apply. ``GIT_CONFIG_NOSYSTEM`` drops the system file and
+    # ``GIT_CONFIG_GLOBAL=/dev/null`` replaces BOTH global files (``~/.gitconfig``
+    # and ``$XDG_CONFIG_HOME/git/config``); pair with :func:`isolated_git_home` so
+    # the empty HOME/XDG leave nothing for a credential helper to read either.
+    # ``GIT_TERMINAL_PROMPT=0`` keeps a private repo failing closed instead of
+    # prompting. The gateway's own command-scope ``GIT_CONFIG_*`` transport entries
+    # (credentials the code supplies) are set on *env* and left untouched here.
+    network_env["GIT_CONFIG_GLOBAL"] = os.devnull
+    network_env["GIT_CONFIG_NOSYSTEM"] = "1"
+    network_env["GIT_TERMINAL_PROMPT"] = "0"
+    if not _uses_http_proxy(git_url):
+        return network_env
+    for key, value in os.environ.items():
+        if platform_compat.env_key_allowed(key, _GIT_NETWORK_ENV_KEYS):
+            network_env.setdefault(key, value)
+    return network_env
+
+
+def _found_agent_socket(named: str) -> str:
+    """The live agent socket to use in place of *named*, or ``""`` to keep *named*.
+
+    :func:`resolve_ssh_auth_sock` keeps a socket that exists and otherwise names the
+    newest agent socket it finds under ``/tmp`` or the user runtime directory. A
+    socket found that way is a path the operator never named, and on a shared host
+    the newest one can be another user's. It is used only when
+    :func:`agent_socket_refusal` accepts it: the socket and its directory belong to
+    this user, and nobody else can write the directory. The socket the gateway was
+    started with is the operator's own choice and is never judged here.
+
+    Blocking: the resolver stats the socket and, when it is gone, globs ``/tmp``.
+    """
+    probe = {"SSH_AUTH_SOCK": named} if named else {}
+    resolve_ssh_auth_sock(probe)
+    found = probe.get("SSH_AUTH_SOCK", "")
+    if found == named:
+        return ""
+    refusal = agent_socket_refusal(found)
+    if refusal is not None:
+        # shortcut: judges only the scan's one pick, so a newer socket that is refused
+        # hides an older one of the operator's own. Rank after judging if a shared
+        # host turns out to need that.
+        logger.debug("ssh-agent socket scan: not using the socket it found (%s)", refusal)
+        return ""
+    return found
+
+
+async def _git_network_step_env(
+    env: dict[str, str], git_url: str, *, forward_applied: list[bool]
+) -> dict[str, str]:
+    """:func:`_git_network_env` for one network step, with the ssh agent only if its wrap keeps it.
+
+    *forward_applied* is the list the caller gave ``wrap_argv_async`` as
+    ``forward_ssh_auth_sock_out`` for the same spawn, so its last entry is the
+    forward the wrap applied, not the one the step asked for: the wrap re-judges a
+    request on the tier it applies, and ``strict`` without the operator's consent
+    turns it down. An empty list, from a step that never asked or a wrap that
+    reported nothing, reads as turned down.
+
+    Kept: *env* carries the gateway's own ``SSH_AUTH_SOCK``, the path it was started
+    with, and an agent socket's path lasts one login session. A gateway that
+    outlives that session hands git a socket that is gone, and the server refuses a
+    sign-in whose credentials are valid. The agent-session spawn repairs that
+    pointer, and this is the same repair for these steps, so a registry clone
+    reaches the agent an agent's own ``git`` reaches. A socket the repair finds is
+    used only when it is the operator's own (:func:`_found_agent_socket`).
+
+    Not kept: no repair runs, and the step starts with neither ``SSH_AUTH_SOCK`` nor
+    ``SSH_AGENT_PID``. The launcher's scrub is not enough to rely on: on macOS the
+    Seatbelt ``env -u`` flags name only what the gateway's own environment holds, so
+    a socket found for a gateway started without one would survive them, and a host
+    with no launcher scrubs nothing.
+
+    Off the event loop: the scan is blocking. One that fails leaves the socket as
+    the gateway named it: the step may not need the agent at all.
+    """
+    network_env = _git_network_env(env, git_url)
+    if not (forward_applied and forward_applied[-1]):
+        for key in ("SSH_AUTH_SOCK", "SSH_AGENT_PID"):
+            network_env.pop(key, None)
+        return network_env
+    try:
+        found = await asyncio.to_thread(_found_agent_socket, network_env.get("SSH_AUTH_SOCK", ""))
+    except OSError:
+        logger.debug(
+            "ssh-agent socket scan failed; keeping the gateway's SSH_AUTH_SOCK", exc_info=True
+        )
+    else:
+        if found:
+            network_env["SSH_AUTH_SOCK"] = found
+    return network_env
+
+
+@contextlib.contextmanager
+def isolated_git_home():
+    """Yield ``HOME``/``XDG_CONFIG_HOME`` pointing at fresh EMPTY temp dirs, removed
+    after the ``with`` block.
+
+    git reads the user's ``~/.gitconfig`` from ``HOME`` and
+    ``$XDG_CONFIG_HOME/git/config`` as its "global" config, and a credential helper
+    reads its own files from ``HOME`` too. An empty directory the gateway just made
+    carries none of the user's config, ``insteadOf``, ``includeIf`` or credential
+    helper. Overlay the yielded keys onto a registry network-spawn env AFTER
+    :func:`_git_network_env` (which disables the system and global config FILES):
+    the two together put every user-config source out of scope, while the
+    command-scope ``GIT_CONFIG_*`` transport credentials the code supplies still
+    apply. Removed in ``finally`` so a failed spawn leaves nothing behind.
+
+    ``mkdtemp`` is bound at import (``from tempfile import mkdtemp``), so a test that
+    patches ``tempfile.mkdtemp`` to steer the CLONE's throwaway dir does not also
+    steer this isolated HOME onto that same path and then delete it on cleanup.
+    """
+    home = mkdtemp(prefix="kirocrew-git-home-")
+    xdg = mkdtemp(prefix="kirocrew-git-xdg-")
+    try:
+        yield {"HOME": home, "XDG_CONFIG_HOME": xdg}
+    finally:
+        # Not ``shutil.rmtree(ignore_errors=True)``: on Windows a read-only entry git
+        # wrote makes that swallow the failure and leave the directory behind. These
+        # two folders start empty, so the walk is a few entries; no retry sleep runs
+        # on the event loop.
+        platform_compat.rmtree_force(home)
+        platform_compat.rmtree_force(xdg)
+
+
+@contextlib.contextmanager
+def transfer_home(owner_designated: bool):
+    """The HOME/XDG overlay for a network TRANSFER, by credential posture.
+
+    An INDEX-originated transfer (``owner_designated=False``) runs anonymous, so it
+    gets :func:`isolated_git_home`: an empty HOME/XDG that hides the operator's
+    ``~/.gitconfig``, ``~/.git-credentials`` (``credential.helper=store``) and
+    ``~/.netrc`` alike. An OWNER-designated transfer keeps the real HOME/XDG and
+    yields no overlay, so a ``store`` credential helper and ``.netrc`` the owner
+    configured still authenticate it. Its ``~/.gitconfig`` and XDG config are still
+    out of scope either way, because :func:`_git_network_env` disables the global
+    and system config FILES through ``GIT_CONFIG_GLOBAL``/``GIT_CONFIG_NOSYSTEM``
+    independent of HOME.
+    """
+    if owner_designated:
+        yield {}
+        return
+    with isolated_git_home() as env:
+        yield env
 
 
 def _is_safe_env_key(key: str) -> bool:
@@ -161,7 +403,9 @@ def anonymous_git_env(**extra: str) -> dict[str, str]:
       ``GIT_CONFIG_GLOBAL=os.devnull``) so no HTTPS credential helper fires;
     - never prompt (``GIT_TERMINAL_PROMPT=0``, plus a batch-mode
       ``GIT_SSH_COMMAND`` with no identity/agent) so a private repo simply fails
-      to clone (→ graceful fallback) instead of authenticating as the gateway.
+      to clone (→ graceful fallback) instead of authenticating as the gateway;
+    - read no ssh config (``-F /dev/null`` in that ``GIT_SSH_COMMAND``), so no
+      user or system ``ssh_config`` entry applies to an index-chosen host.
 
     Callers must ALSO pass ``mode="strict"`` to :func:`wrap_argv` so the OS
     sandbox hides ``~/.ssh`` — env suppression and the sandbox are belt-and-
@@ -205,15 +449,41 @@ def anonymous_git_env(**extra: str) -> dict[str, str]:
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     # If a trusted-host remote is nonetheless SSH, force batch mode with no
-    # identity/agent so it can't silently authenticate as the gateway.
-    env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none"
+    # identity/agent so it can't silently authenticate as the gateway, and read
+    # no ssh config at all (`-F /dev/null`): neither the user's ~/.ssh/config
+    # (whose IdentityFile/ProxyCommand would apply to an index-chosen host) nor
+    # the system config, which inside the sandbox's user namespace reads as
+    # owned by nobody and makes ssh exit with "Bad owner or permissions".
+    env["GIT_SSH_COMMAND"] = (
+        "ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none"
+    )
     # Pin the locale (over any operator LANG/LC_ALL from os.environ) so git's
     # client-side failure text stays English for the credential-posture
     # classifier — see :data:`_GIT_CLONE_LOCALE`. A benign format hint, not a
     # credential, so it preserves every suppression above.
     env["LC_ALL"] = _GIT_CLONE_LOCALE
     env.update(extra)
-    return env
+    return _with_windows_longpaths(env)
+
+
+def _with_windows_longpaths(env: dict[str, str]) -> dict[str, str]:
+    """*env* plus ``core.longpaths=true`` at command scope, on Windows only.
+
+    Disabling system and global git config also drops a user's
+    ``core.longpaths=true``, so Git for Windows refuses to check out a path past
+    260 characters ("Filename too long"). The key lifts a path length limit and
+    names no program, so carrying it does not weaken the masking. It is appended
+    after *env*'s existing ``GIT_CONFIG_*`` entries so their indices do not move.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return env
+    count = int(env.get("GIT_CONFIG_COUNT") or 0)
+    return {
+        **env,
+        f"GIT_CONFIG_KEY_{count}": "core.longpaths",
+        f"GIT_CONFIG_VALUE_{count}": "true",
+        "GIT_CONFIG_COUNT": str(count + 1),
+    }
 
 
 #: Env names a ``detectInstalled`` probe may receive. Deliberately an explicit

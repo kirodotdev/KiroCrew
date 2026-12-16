@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.dashboard.source_providers import contract
+
 # One page of a secondary read (files, comments, commits, jobs). A full page is
 # reported as possibly truncated rather than paged further.
 _SECONDARY_PAGE_SIZE = 100
@@ -26,6 +28,17 @@ def _mark_partial(partial_sections: list[str], section: str) -> None:
     """Add a partial-result section once while preserving display order."""
     if section not in partial_sections:
         partial_sections.append(section)
+
+
+def _mark_failed(partial_sections: list[str], failed_sections: list[str], section: str) -> None:
+    """Name a section whose read FAILED, as opposed to one cut at a page limit.
+
+    It stays in ``partialSections`` too, so a reader that only asks "is this
+    section complete?" (the chip's keep-known CI rule) still sees it; the panel
+    reads ``failedSections`` to show the failure as an error, not a status note.
+    """
+    _mark_partial(partial_sections, section)
+    _mark_partial(failed_sections, section)
 
 
 def _as_list(value: Any) -> list[dict[str, Any]]:
@@ -66,6 +79,68 @@ def _rollup_ci(buckets: list[str]) -> str | None:
     if "pending" in buckets:
         return "running"
     return "passed"
+
+
+# Chip-status key set when a FAILED rollup still has checks in flight. ``ci``
+# alone cannot say it: failure wins the rollup, so "one check failed, the rest
+# are still running" and "every check finished, one failed" both read
+# ``failed``, and the chip had no way to show that CI is still moving. The
+# value is the string ``"1"`` because the chip cache is ``dict[str, str]``;
+# the key is absent otherwise, never ``"0"``.
+CI_PENDING_KEY = "ciPending"
+
+# The providers whose chip read computes ``ciPending``. A registered plugin's
+# chip status is ``ci`` and ``state`` only, so the full-payload write-through
+# must not project the marker for one either, or the two would disagree on
+# every chip refresh and refetch the full payload.
+CI_PENDING_PROVIDERS = frozenset(
+    {"github", contract.BITBUCKET_SERVER_PROVIDER, contract.GERRIT_PROVIDER}
+)
+
+# The CI fields a degraded read carries forward together: a kept ``ci`` with
+# a dropped ``ciPending`` would silently claim the run had finished.
+CI_STATUS_FIELDS = ("ci", CI_PENDING_KEY)
+
+# Chip-read marker for a round whose lifecycle read worked but whose CI read
+# alone failed. The chip refresh pops it before caching and keeps the ``ci``
+# glyph an earlier read knew; a successful read with no checks carries no
+# marker and clears the glyph.
+CI_UNAVAILABLE_KEY = "ciUnavailable"
+
+
+def _record_merge_state(result: dict[str, str], mergeable: str, merge_state: str) -> None:
+    """Add the merge fields to a chip-status entry, each only once it is real.
+
+    An unanswered field is left out entirely rather than written as ``unknown``:
+    the chip cache is a short-TTL hint the client compares against its loaded
+    pull-request payload, and "still computing" must not read as a disagreement
+    with a real answer the payload already has. The two fields are recorded
+    independently because GitLab settles `need_rebase` and its branch-protection
+    gates in the detail field while ``mergeable`` stays ``unknown`` — dropping the
+    detail because its sibling is unknown would leave exactly those banners
+    invisible to the poll.
+    """
+    if _merge_state_real(mergeable):
+        result["mergeable"] = mergeable
+    if _merge_state_real(merge_state):
+        result["mergeStateStatus"] = merge_state
+
+
+def _record_ci(result: dict[str, str], checks: list[dict[str, Any]]) -> None:
+    """Write the rolled-up CI fields for the check rows *checks* into a chip entry.
+
+    The single writer of ``ci`` + ``ciPending`` from per-check rows, so the chip
+    read and the full-payload write-through cannot disagree about either. ``ci``
+    rolls up the buckets; ``ciPending`` is set on a ``failed`` rollup that still
+    has a row bucketed ``pending``.
+    """
+    buckets = [str(check.get("bucket") or "") for check in checks]
+    ci = _rollup_ci(buckets)
+    if ci is None:
+        return
+    result["ci"] = ci
+    if ci == "failed" and "pending" in buckets:
+        result[CI_PENDING_KEY] = "1"
 
 
 def _project_state(raw_state: str, *, draft: bool) -> str | None:

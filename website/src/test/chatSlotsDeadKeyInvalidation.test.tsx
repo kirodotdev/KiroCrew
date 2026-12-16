@@ -14,8 +14,7 @@
  * list a slot row actually renders from is the Redux `dashboard` slice, fed by
  * the websocket `sseSlots` frame and the `fetchSlots()` thunk. So the call
  * traverses an empty match set and returns -- silently, with no error and no
- * request. `issueRadarPolling.test.tsx` pins the same absence from the cache
- * side (`getQueryDefaults(['chat-slots']).gcTime` is undefined).
+ * request.
  *
  * Six such call sites accumulated. Three were removed as their surrounding
  * defects were fixed (#8185, and #10172 for the two ChatSidebar ones); the two
@@ -72,6 +71,7 @@ import TagManagerList from '../components/TagManagerList'
 import { store } from '../store'
 import { sseSlots, updateSlotPin } from '../store/dashboardSlice'
 import { useSessionActions } from '../hooks/useSessionActions'
+import { confirmAction } from './confirmAction'
 
 /** A client whose `invalidateQueries` records every key it was handed. */
 function recordingClient(): { qc: QueryClient; keys: () => unknown[][] } {
@@ -105,13 +105,13 @@ afterEach(() => {
 describe('tag delete invalidates only caches a query is registered on', () => {
   it('refreshes chat-tags and tag-columns, and names no chat-slots key', async () => {
     const { qc, keys } = recordingClient()
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     render(
       <QueryClientProvider client={qc}>
         <TagManagerList mode="manage" />
       </QueryClientProvider>,
     )
     fireEvent.click(await screen.findByTestId('tag-delete-t1'))
+    await confirmAction('Delete tag')
     await waitFor(() => expect(mocks.deleteChatTag).toHaveBeenCalledWith('t1'))
     await waitFor(() => expect(keys().length).toBeGreaterThanOrEqual(2))
 
@@ -124,7 +124,6 @@ describe('tag delete invalidates only caches a query is registered on', () => {
     // And it reaches for the list no other way either: the handler must not
     // trade the dead invalidate for a whole-list GET.
     expect(mocks.chatSlots).not.toHaveBeenCalled()
-    confirmSpy.mockRestore()
   })
 })
 
@@ -260,7 +259,7 @@ describe('hasDeadSlotsInvalidation predicate', () => {
   })
 
   it('permits invalidations on the keys queries really are registered on', () => {
-    for (const key of ['chat-tags', 'tag-columns', 'session-grid-slots', 'slots']) {
+    for (const key of ['chat-tags', 'tag-columns', 'slots']) {
       expect(hasDeadSlotsInvalidation(`qc.invalidateQueries({ queryKey: ['${key}'] })`), key).toBe(false)
     }
   })

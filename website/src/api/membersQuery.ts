@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { api, type MemberRosterRow } from './client'
+import { refetchWhileFailed, retryThroughRestart } from './queryClient'
 import { memberProjectionStore } from '../state/memberProjectionStore'
 import type { ProjectionsBlock } from '../state/memberProjectionTypes'
 import type { ErrorReport } from '../utils/errorReport'
@@ -35,6 +36,13 @@ export const membersRosterQuery = {
   queryKey: MEMBERS_ROSTER_QUERY_KEY,
   queryFn: async (): Promise<MemberRosterRow[]> => (await api.members()).members,
   staleTime: MEMBERS_ROSTER_STALE_MS,
+  // A failed read is a standing notice (the dock's starred Bots, the Bots
+  // page roster), so a gateway restart or a dropped link is ridden out
+  // quietly first (see `retryThroughRestart`). Every reader spreads this
+  // object, so the ladder holds for each of them.
+  retry: retryThroughRestart,
+  // ...and a failed read keeps re-reading, so its notice clears on its own.
+  refetchInterval: refetchWhileFailed,
   // Seed the per-member projection store from each row's baseline block BEFORE
   // the page renders rows — `select` runs synchronously on the query result,
   // so the first paint already reads pushed values via useMemberProjection.
@@ -52,16 +60,18 @@ export const membersRosterQuery = {
 }
 
 /** The user just sent `slot` a message: it is the newest message in that DM,
- *  so stamp `last_active_ts` (and `has_dm_message`) on the roster row bound to
- *  the slot. The Crewmates list orders by the last message in each thread like
- *  a messages app, and this lets it move without waiting for the crew log's
- *  push or a refetch; the roster is marked stale so the next read confirms. */
+ *  so stamp `last_active_ts`, `has_dm_message` and `has_user_dm_message` on the
+ *  roster row bound to the slot. The Crewmates list orders by the last message
+ *  in each thread like a messages app, and a row listed only once the person
+ *  has written to it must stay listed after that first send; this moves both
+ *  without waiting for the crew log's push or a refetch, and the roster is
+ *  marked stale so the next read confirms. */
 export function noteUserChat(queryClient: QueryClient, slot: string | undefined, nowTs = Date.now() / 1000): void {
   if (slot) {
     queryClient.setQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY, (rows) =>
       rows?.map((r) =>
         r.slot_key === slot
-          ? { ...r, has_dm_message: true, last_active_ts: Math.max(nowTs, r.last_active_ts ?? 0) }
+          ? { ...r, has_dm_message: true, has_user_dm_message: true, last_active_ts: Math.max(nowTs, r.last_active_ts ?? 0) }
           : r,
       ),
     )
@@ -201,6 +211,9 @@ export interface MemberThreadOutcome {
   collision?: string
   /** Set when the last POST failed. */
   failed?: boolean
+  /** Set with `failed` when the POST was an owner-only refusal (a relay
+   *  teammate opening a Bot): not a fault, so the notice says who may chat. */
+  ownerOnly?: boolean
   /** Redacted diagnostics for this member's failed open or repair. */
   errorReport?: ErrorReport
 }

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight, GitBranch, RefreshCw, RefreshCwOff } from 'lucide-react'
 import { api } from '../api/client'
 import ErrorNotice from './ErrorNotice'
+import GitBranchChanges from './GitBranchChanges'
 import { Btn } from './ui'
 import { errMessage } from '../utils/thunkError'
 import { findReport } from '../utils/errorReport'
@@ -12,12 +13,13 @@ import {
   gitFilterRefusalCopyKey,
   gitFilterRefusalScope,
   gitFilterRefusalTitleKey,
+  isGitDubiousOwnership,
 } from '../utils/gitStatusError'
 import { i18nT } from '../i18n/t'
 import { fmtUnit } from '../i18n/format'
 
-/** Relative time label from ISO date string. */
-function relativeTime(iso: string): string {
+/** Relative time label from ISO date string; the remote Git panel shares it. */
+export function relativeTime(iso: string): string {
   const now = Date.now()
   const then = new Date(iso).getTime()
   const secs = Math.round((now - then) / 1000)
@@ -32,8 +34,8 @@ function relativeTime(iso: string): string {
   return fmtUnit(months, 'month')
 }
 
-/** Status letter color class. */
-function statusColor(s: string): string {
+/** Status letter color class; the remote Git panel shares it. */
+export function statusColor(s: string): string {
   switch (s) {
     case 'M': return 'text-warn'
     case 'A': return 'text-ok'
@@ -140,6 +142,7 @@ interface GitPanelProps {
 }
 
 export default function GitPanel({ projectDir, onFileOpen, section, onOpenChange }: GitPanelProps) {
+  const queryClient = useQueryClient()
   const prevBranch = useRef<string | undefined>(undefined)
   // null = the user has not toggled this section, so its open state is derived.
   const [openOverride, setOpenOverride] = useState<boolean | null>(null)
@@ -187,16 +190,17 @@ export default function GitPanel({ projectDir, onFileOpen, section, onOpenChange
   // is offered (a git that is missing or a dir that is not a repo is exactly
   // what it can diagnose).
 
-  // Refetch log when the branch changes or the branch moves ahead of its
-  // upstream (a new local commit) — otherwise the Commits list goes stale
-  // until the next manual refresh.
+  // Refetch log when the branch changes or HEAD moves to a new commit —
+  // otherwise the Commits list goes stale until the next manual refresh. The
+  // branch label and ahead count alone miss a commit on a detached HEAD (always
+  // branch `HEAD`) and on a branch with no upstream (no ahead count).
   useEffect(() => {
-    const marker = status?.branch ? `${status.branch}@${status.ahead ?? 0}` : undefined
+    const marker = status?.branch ? `${status.branch}@${status.ahead ?? 0}@${status.head ?? ''}` : undefined
     if (marker && prevBranch.current && marker !== prevBranch.current) {
       refetchLog()
     }
     prevBranch.current = marker
-  }, [status?.branch, status?.ahead, refetchLog])
+  }, [status?.branch, status?.ahead, status?.head, refetchLog])
 
   const fileCount = status?.files?.length ?? 0
   const isRepository = status?.repo === true
@@ -213,6 +217,15 @@ export default function GitPanel({ projectDir, onFileOpen, section, onOpenChange
   // The log route's coded outage, mirrored from the status side: rendered
   // untitled with the localized copy, never the backend's English sentence.
   const logUnavailable = gitErrorCode(logError) === 'git_log_unavailable'
+  // Git refusing another user's repository (its `safe.directory` guard). Each
+  // half's notice carries the same sentence, untitled like an outage and with
+  // its own Retry and hand-off: the cause is repo-level so both routes refuse
+  // together, but the remedy is the user's own git config, and once they trust
+  // the repository a re-read clears it (the status poll by itself, the log
+  // through the recovery effect below).
+  const statusDubiousOwnership = isGitDubiousOwnership(statusError)
+  const logDubiousOwnership = isGitDubiousOwnership(logError)
+  const dubiousOwnershipCopy = i18nT('components.gitPanel.dubious_ownership')
   // A coded log refusal renders the localized refusal copy, the same as the
   // coalesced notice does -- it is the same condition, and the backend's own
   // English sentence under a localized title reads as mixed-language copy in the
@@ -285,10 +298,10 @@ export default function GitPanel({ projectDir, onFileOpen, section, onOpenChange
   // its own reason (the divergent case) proves nothing about the repo config, so
   // refetching there would churn a query whose refusal is still current.
   useEffect(() => {
-    if (!statusError && logFilterRefused) {
+    if (!statusError && (logFilterRefused || logDubiousOwnership)) {
       refetchLog()
     }
-  }, [statusError, logFilterRefused, refetchLog])
+  }, [statusError, logFilterRefused, logDubiousOwnership, refetchLog])
   // Inert ONLY while both routes are still refusing AND the cause is a declared
   // driver, which is the standing policy state a retry cannot change. An
   // unreadable config can become readable, and the status route re-polls every
@@ -358,8 +371,14 @@ export default function GitPanel({ projectDir, onFileOpen, section, onOpenChange
   // the "Retry" button inside a status/log error notice so the two controls do
   // the same thing (a reader takes the icon and the in-notice action for two
   // different retries). Not offered under a filter-driver refusal, where the
-  // copy says a retry will not help and Refresh is deliberately inert.
-  const retrySection = () => { refetchStatus(); refetchLog() }
+  // copy says a retry will not help and Refresh is deliberately inert. The
+  // branch comparison is keyed on HEAD, so a base that moved under an unchanged
+  // HEAD needs this explicit read too; a collapsed section stays unread.
+  const retrySection = () => {
+    refetchStatus()
+    refetchLog()
+    queryClient.invalidateQueries({ queryKey: ['git-branch-diff', projectDir] })
+  }
 
   // Refresh. Inert under a filter-driver refusal: the copy right below
   // says retrying won't help, and a live button over that sentence
@@ -441,16 +460,18 @@ export default function GitPanel({ projectDir, onFileOpen, section, onOpenChange
                     title={
                       statusFilterRefused
                         ? filterRefusedTitle
-                        : !statusUnavailable && statusErrorMessage
+                        : !statusUnavailable && !statusDubiousOwnership && statusErrorMessage
                           ? localizedStatusFailure
                           : undefined
                     }
                     message={
                       statusFilterRefused
                         ? filterRefusedCopy
-                        : statusUnavailable
-                          ? localizedStatusFailure
-                          : statusErrorMessage || localizedStatusFailure
+                        : statusDubiousOwnership
+                          ? dubiousOwnershipCopy
+                          : statusUnavailable
+                            ? localizedStatusFailure
+                            : statusErrorMessage || localizedStatusFailure
                     }
                     report={findReport(statusErrorMessage)}
                     askAgent
@@ -478,16 +499,18 @@ export default function GitPanel({ projectDir, onFileOpen, section, onOpenChange
                     title={
                       logFilterRefused
                         ? filterRefusedTitle
-                        : !logUnavailable && logErrorMessage
+                        : !logUnavailable && !logDubiousOwnership && logErrorMessage
                           ? localizedLogFailure
                           : undefined
                     }
                     message={
                       logFilterRefused
                         ? filterRefusedCopy
-                        : logUnavailable
-                          ? localizedLogFailure
-                          : logErrorMessage || localizedLogFailure
+                        : logDubiousOwnership
+                          ? dubiousOwnershipCopy
+                          : logUnavailable
+                            ? localizedLogFailure
+                            : logErrorMessage || localizedLogFailure
                     }
                     // Explicit, because the hand-off otherwise resolves context
                     // by looking the MESSAGE up in the error journal, and a
@@ -568,6 +591,11 @@ export default function GitPanel({ projectDir, onFileOpen, section, onOpenChange
               ))}
             </div>
           </section>
+        )}
+
+        {/* ── BRANCH CHANGES section: collapsed, fetched only when opened ── */}
+        {isRepository && (
+          <GitBranchChanges projectDir={projectDir} head={log?.commits?.find(c => c.isHead)?.sha} />
         )}
 
         {/* ── COMMITS section ── */}

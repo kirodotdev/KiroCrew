@@ -13,7 +13,8 @@ The ladder, in order:
 
 1. each floor may refuse;
 2. the gate may refuse; otherwise its auto-approve becomes a :class:`Hit`;
-3. the grants are walked in order, the gate's hit standing at
+3. the grants are walked in order (none for a call only a person may approve:
+   a held Bot limit, or an organisation's ``ask`` on a web call, ``web_ask_rule``), the gate's hit standing at
    :data:`GATE_GRANT`'s position. A low-fidelity child request under an enforced
    :class:`ChildRule` walks the rule's own grants instead and admits a hit only on
    evidence that reads no agent-authored event data. Otherwise the gate's
@@ -22,7 +23,8 @@ The ladder, in order:
    blocks. The first admitted hit is held;
 4. the interject may tear the request down;
 5. a held hit is approved; otherwise the first attended responder asks the
-   person; otherwise the unattended refusal answers.
+   person (a prompt whose window closes with nobody answering is the host's
+   refusal, ``approval_expired``); otherwise the unattended refusal answers.
 
 A policy with :attr:`Policy.stopping` reads it live before the first stage,
 before a person is asked, and at the commit point of an approval, with nothing
@@ -61,6 +63,7 @@ notice is built and scrubbed by ``llm_helpers._steer_host_deny``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -70,11 +73,16 @@ from types import MappingProxyType
 from typing import Any, ClassVar, Literal, Protocol
 
 from kiro_crew import name_grant
-from kiro_crew.constants import DENY_CAUSE_POLICY
+from kiro_crew.constants import (
+    DENY_CAUSE_APPROVAL_TIMEOUT,
+    DENY_CAUSE_BATCH_READ_WRITE,
+    DENY_CAUSE_POLICY,
+)
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, identity_grant_covers_child
-from kiro_crew.llm_helpers import _steer_host_deny
+from kiro_crew.llm_helpers import _steer_host_deny, approval_expiry_watch
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR, ApprovalWithdrawn
+from kiro_crew.subagent_host_decision import HostSpawnDecision
 from kiro_crew.tool_gate_busy import TOOL_GATE_BUSY_REASON
 
 #: An empty, read-only mapping: the default for every ``meta``.
@@ -83,6 +91,25 @@ EMPTY: Mapping[str, object] = MappingProxyType({})
 #: The spec-hook floor's reason when the agent spec's hooks cannot be read: a
 #: gate with no verdict blocks.
 SPEC_HOOKS_UNREADABLE = "the agent spec's hooks could not be read"
+#: The same floor's reason when a folder's turned-on ``.kiro/hooks`` files cannot
+#: be read (``TurnSpecHooks.unreadable_reason``).
+PROJECT_HOOK_FILES_UNREADABLE = "the project's .kiro/hooks files could not be read"
+
+
+def project_hook_files_unreadable(path: str = "", reason: str = "") -> str:
+    """:data:`PROJECT_HOOK_FILES_UNREADABLE` naming what did not read and why.
+
+    *path* is relative to the project folder, so nothing outside it is named; a path
+    that is not printable falls back to the plain reason, as does an empty one.
+    """
+    from kiro_crew.project_hooks_consent import CONSENT_RECORD
+
+    if not path or not path.isprintable():
+        return PROJECT_HOOK_FILES_UNREADABLE
+    # Crew's own record of the folder choices is not a file of the project.
+    owner = "Kiro Crew's" if path == CONSENT_RECORD else "the project's"
+    text = f"{owner} {path} could not be read"
+    return f"{text}: {reason}" if reason and reason.isprintable() else text
 
 
 class Evidence(Enum):
@@ -144,8 +171,10 @@ class Refusal:
             raise ValueError(f"only a host refusal carries a deny cause (rung={self.rung!r})")
 
     @classmethod
-    def host(cls, rung: str, reason: str, cause: str) -> Refusal:
-        return cls("host", rung, reason, cause)
+    def host(
+        cls, rung: str, reason: str, cause: str, meta: Mapping[str, object] = EMPTY
+    ) -> Refusal:
+        return cls("host", rung, reason, cause, meta)
 
     @classmethod
     def person(cls, rung: str) -> Refusal:
@@ -166,9 +195,14 @@ class Notice:
 
 @dataclass(frozen=True)
 class Answer:
-    """A responder's answer: whether the person approved."""
+    """A responder's answer: whether the person approved.
+
+    *expired* is set when the prompt's window closed with nobody answering, so
+    the refusal is the host's, not the person's.
+    """
 
     approved: bool
+    expired: bool = False
 
 
 Outcome = Literal["approved", "auto_approved", "refused", "rejected", "floor_refused", "bailed"]
@@ -207,10 +241,28 @@ class Ask:
     The fidelity facts are read from the event once, on first use.
     """
 
-    def __init__(self, event: Any, wire: Wire, session_key: str) -> None:
+    def __init__(self, event: Any, wire: Wire, session_key: str, agent: str = "") -> None:
         self.event = event
         self.wire = wire
         self.session_key = session_key
+        #: The agent the session runs, when the caller knows it: a session key
+        #: with no execution record (a task-runner step) names its Bot this way.
+        self.agent = agent
+        #: The deny-rule keys a deny pass waived for this call (:attr:`Policy.deny_pass`):
+        #: the gate's second judgement and the wire's approval carry them.
+        self.deny_waivers: frozenset[str] = frozenset()
+        #: The keys this call's own pass waived, without the session overrides the
+        #: first judgement carried: the audit row names only what this answer waived.
+        self.deny_pass_keys: frozenset[str] = frozenset()
+        #: Whether a person allowed that pass on an override card, set by the
+        #: pass; False for a live YOLO's, which no person answered.
+        self.deny_waived_by_person = False
+        #: The scope that person chose (``"once"`` / ``"session"``), for the audit row.
+        self.deny_waiver_scope = "once"
+        #: Set by a pass whose grant must still hold once the second judgement
+        #: allowed the call: run then, with no await before the allow, it re-checks
+        #: what the grant rests on and keeps a session scope; False refuses the call.
+        self.deny_commit: Callable[[], bool] | None = None
 
     @property
     def request_id(self) -> Any:
@@ -299,7 +351,10 @@ class Narrator:
     refused program name is audited, and :meth:`allowed` after the wire answered
     an approval (*sent* is False when the transport floor turned it into a
     rejection) and before it is audited. A narrator may move run state (a
-    counter the run's replay gates read, a watchdog stamp), not only log.
+    counter the run's replay gates read, a watchdog stamp), not only log,
+    except in :meth:`declined`: that one is the human-facing decline line, so a
+    repeated platform-scope refusal skips it after the first call of a session
+    while the audit row is still written for every call.
     """
 
     def refusing(self, ask: Ask, refusal: Refusal) -> None:
@@ -387,6 +442,18 @@ class Policy:
     #: Whether the run is being stopped, read live by :func:`settle` and handed
     #: to the wire with each approval; None for a surface with no stop of its own.
     stopping: Callable[[], bool] | None = None
+    #: Whether a cloud command that cannot be undone is held for this surface's
+    #: attended responder (``security.soft_confirm``): set by a surface a person
+    #: drives, such as a sub-agent of a dashboard chat. Never under YOLO.
+    soft_confirm: bool = False
+    #: The keys of the unlocked deny rule a gate refusal names that a live YOLO
+    #: reaching this surface's chat waives, or none (:func:`_deny_rule_pass`).
+    #: None for a surface whose deny refusals never follow a chat's mode.
+    deny_pass: Callable[[Ask, Refusal], Awaitable[frozenset[str]]] | None = None
+    #: The deny-rule keys the chat this surface follows allows for this session,
+    #: waived from the gate's first judgement on, as that chat's own calls are;
+    #: None for a surface with no such chat.
+    session_waivers: Callable[[Ask], Awaitable[frozenset[str]]] | None = None
 
     def __post_init__(self) -> None:
         if sum(grant is GATE_GRANT for grant in self.grants) != 1:
@@ -405,6 +472,12 @@ def _gate_unjudged(waited: float) -> Refusal:
     return Refusal.host("hook_deny", TOOL_GATE_BUSY_REASON, DENY_CAUSE_POLICY)
 
 
+#: A person's prompt that closed with nobody answering: the host declined.
+_APPROVAL_EXPIRED = Refusal.host(
+    "approval_expired", "the approval prompt went unanswered", DENY_CAUSE_APPROVAL_TIMEOUT
+)
+
+
 async def settle(ask: Ask, policy: Policy) -> Settled:
     """Decide, audit and answer *ask* under *policy*; see the module docstring."""
     if _stopping(policy):
@@ -413,15 +486,38 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
         refusal = await floor.refuse(ask)
         if refusal is not None:
             return await _refuse(ask, policy, refusal)
+    if policy.session_waivers is not None and not ask.low_fidelity:
+        ask.deny_waivers = await policy.session_waivers(ask)
     # The gate's path tier waits on the mc-pathres resolver on the calling
     # thread; run it on the tool-gate pool so a slow resolution parks a gate
     # worker, not the event loop. A call no worker ran is refused unjudged.
     verdict = await run_in_tool_gate_pool(policy.gate.judge, ask, on_queue_timeout=_gate_unjudged)
     if isinstance(verdict, Refusal):
-        return await _refuse(ask, policy, verdict)
+        return await _deny_rule_pass(ask, policy, verdict) or await _refuse(ask, policy, verdict)
     low = _low_fidelity(ask, policy)
     held: Hit | None = None
-    for grant in policy.child.grants if low else policy.grants:
+    # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``):
+    # no grant answers a call it covers; only a person can.
+    # An LTS organisation's ``ask`` on a KAS web call (``web_ask_rule``) is held the
+    # same way: KAS asks so a person answers.
+    from kiro_crew import mate_held_rules, person_ask
+
+    bot_held = (
+        mate_held_rules.current_held()
+        or await asyncio.to_thread(
+            mate_held_rules.held_for, ask.event, session_key=ask.session_key, agent=ask.agent
+        )
+    ) + await person_ask.held_phrases(ask.event, soft_confirm=_soft_asks(ask, policy, low))
+    if not _soft_asks(ask, policy, low):
+        # A cloud command that cannot be undone that this surface does not hold
+        # (unattended, not opted in, or under YOLO) runs as before and leaves an
+        # audit row (``security.soft_confirm``), once per call.
+        from kiro_crew.security import soft_confirm
+
+        await soft_confirm.audit_unattended(
+            ask.event, session_key=ask.session_key, agent=ask.agent, surface="unattended"
+        )
+    for grant in () if bot_held else (policy.child.grants if low else policy.grants):
         hit = verdict if grant is GATE_GRANT else await grant.offer(ask)
         if hit is not None and await _admitted(ask, policy, hit, low):
             held = hit
@@ -438,14 +534,66 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
             return await bail(ask, policy, "stopped")
         if low and policy.child.annotate is not None:
             ask.event.title = policy.child.annotate(ask.event.title)
-        answer = await responder.ask(ask)
+        if bot_held:
+            # The responder is asked as a person's: an approver that would answer
+            # on its own (``turn_approvals._interactive_approval``) reads this.
+            with mate_held_rules.held_call(bot_held):
+                answer = await responder.ask(ask)
+        else:
+            answer = await responder.ask(ask)
         if answer.approved:
             return await _allow(ask, policy, responder.name, "approved", "person")
+        if answer.expired:
+            return await _refuse(ask, policy, _APPROVAL_EXPIRED)
         return await _refuse(ask, policy, Refusal.person(responder.name))
     if low:
         assert policy.child.unattended is not None  # Policy.__post_init__
         return await _refuse(ask, policy, policy.child.unattended)
     return await _refuse(ask, policy, policy.otherwise)
+
+
+async def _deny_rule_pass(ask: Ask, policy: Policy, refusal: Refusal) -> Settled | None:
+    """Allow *ask* once past the unlocked deny rule *refusal* names: under a live
+    YOLO, or on a person's override card (``Ask.deny_waived_by_person``).
+
+    ``None`` when the pass does not apply: no :attr:`Policy.deny_pass`, a refusal
+    that is not the gate's, no key it waives, or a call only a person may approve
+    (a held Bot limit, an organisation's web ``ask``). Otherwise the gate judges
+    the call again with only those keys waived, so any other rule still refuses
+    and each waiver writes its ``deny_exception`` audit event, and the wire's
+    approval carries the same keys to the transport floor.
+    """
+    if policy.deny_pass is None or refusal.rung != "hook_deny" or ask.low_fidelity:
+        return None
+    from kiro_crew import mate_held_rules, person_ask
+
+    if mate_held_rules.current_held() or await asyncio.to_thread(
+        mate_held_rules.held_for, ask.event, session_key=ask.session_key, agent=ask.agent
+    ):
+        return None
+    if await person_ask.held_phrases(ask.event, soft_confirm=False):
+        return None
+    keys = await policy.deny_pass(ask, refusal)
+    if not keys:
+        return None
+    # Added to the session overrides the first judgement already carried.
+    ask.deny_pass_keys = keys
+    ask.deny_waivers = ask.deny_waivers | keys
+    again = await run_in_tool_gate_pool(policy.gate.judge, ask, on_queue_timeout=_gate_unjudged)
+    if isinstance(again, Refusal):
+        return await _refuse(ask, policy, again)
+    if ask.deny_commit is not None and not ask.deny_commit():
+        return await _refuse(ask, policy, refusal)
+    if ask.deny_waived_by_person:
+        return await _allow(ask, policy, "deny_override", "approved", "person")
+    from kiro_crew.security import soft_confirm
+
+    # Under YOLO no soft-confirm row holds the call, so it leaves its audit row,
+    # as the rest of the ladder writes for one (``settle``).
+    await soft_confirm.audit_unattended(
+        ask.event, session_key=ask.session_key, agent=ask.agent, surface="unattended"
+    )
+    return await _allow(ask, policy, "deny_override", "auto_approved", "rule")
 
 
 async def bail(ask: Ask, policy: Policy, why: BailReason) -> Settled:
@@ -456,6 +604,21 @@ async def bail(ask: Ask, policy: Policy, why: BailReason) -> Settled:
     turn for a deny notice to correct.
     """
     return await _refuse(ask, policy, Refusal.teardown(why))
+
+
+def _soft_asks(ask: Ask, policy: Policy, low: bool) -> bool:
+    """Whether a soft-confirm row holds *ask*: the surface opted in, a person is attached, no YOLO."""
+    if not policy.soft_confirm or not _attended(ask, policy, low):
+        return False
+    from kiro_crew.safety_override import safety_override
+
+    return not safety_override().is_active()
+
+
+def _attended(ask: Ask, policy: Policy, low: bool) -> bool:
+    """Whether a responder that can ask a person is attached for *ask*."""
+    responder = policy.child.responder if low else _first_attended(policy.responders)
+    return responder is not None and responder.attended
 
 
 def _low_fidelity(ask: Ask, policy: Policy) -> bool:
@@ -481,7 +644,12 @@ async def _admitted(ask: Ask, policy: Policy, hit: Hit, low: bool) -> bool:
     refused = await name_grant.refusal_for_event(ask.event)
     if refused is None:
         return True
-    policy.narrator.declined(ask, refused)
+    # The narration is the human-facing log line, so a platform-scope refusal
+    # (one constant text per session) is narrated once per session, as every
+    # other surface does. The audit row below is a security decision and is
+    # written for every call.
+    if name_grant.should_log_decline(ask.session_key, refused):
+        policy.narrator.declined(ask, refused)
     policy.audit.declined(ask, refused, hit.reason)
     return False
 
@@ -525,6 +693,21 @@ async def _allow(
     except ApprovalWithdrawn:
         return await bail(ask, policy, "stopped")
     policy.narrator.allowed(ask, sent)
+    if not sent:
+        # The transport's batch write guard (``acp.batch_guard``) answers a refusal
+        # with ``False`` as the floor does, and has already written its own audit
+        # row; it is settled as a host refusal with its cause, which the run's
+        # recovery path reads, and no floor_refused approval row is written.
+        take = getattr(ask.wire, "batch_refusal", None)
+        reason = take(ask) if take is not None else None
+        if reason:
+            # The guard's cause rides its audit labels; read through the SDK, the
+            # one way application code reaches the ACP layer.
+            from kiro_crew import agent_sdk
+
+            _outcome, labels = agent_sdk.batch_guard_refusal_outcome(reason)
+            cause = (labels or {}).get("cause") or DENY_CAUSE_BATCH_READ_WRITE
+            return Settled("refused", rung, "host", cause, reason)
     settled = Settled(outcome if sent else "floor_refused", rung, by)
     policy.audit.approved(ask, settled)
     return settled
@@ -551,8 +734,21 @@ class AcpWire:
         withdrawal: dict[str, Callable[[], bool]] = {}
         if stopping is not None and getattr(type(self.client), "approval_withdrawable", False):
             withdrawal["withdraw_if"] = stopping
-        sent = await self.client.approve_tool(ask.request_id, **withdrawal)
+        waivers: dict[str, frozenset[str]] = (
+            {"deny_waivers": ask.deny_waivers} if ask.deny_waivers else {}
+        )
+        sent = await self.client.approve_tool(ask.request_id, **withdrawal, **waivers)
         return sent is not False
+
+    def batch_refusal(self, ask: Ask) -> str | None:
+        """The batch write guard's reason for the approval it just refused, if any.
+
+        Asked of the client itself (``take_batch_refusal``), so a provider that
+        wraps the transport hands the question to the transport holding the
+        reason; a client without the method has nothing to say."""
+        from kiro_crew import agent_sdk
+
+        return agent_sdk.take_batch_guard_refusal(self.client, ask.request_id)
 
     async def refuse(self, ask: Ask, notice: Notice | None) -> None:
         if notice is not None:
@@ -579,9 +775,13 @@ class HookGate:
         self._consult = consult
 
     def judge(self, ask: Ask) -> Refusal | Hit | None:
-        result = self._consult(ask.event)
+        # The keys a YOLO pass waived, passed only when there are any, so every
+        # other surface's consult is called exactly as before.
+        waivers = {"deny_waivers": ask.deny_waivers} if ask.deny_waivers else {}
+        result = self._consult(ask.event, **waivers)
         if result.action == TOOL_DENY:
-            return Refusal.host("hook_deny", result.reason or "", DENY_CAUSE_POLICY)
+            meta = {"rule_id": result.tier} if result.tier else EMPTY
+            return Refusal.host("hook_deny", result.reason or "", DENY_CAUSE_POLICY, meta)
         if result.action != TOOL_AUTO_APPROVE:
             return None
         if identity_grant_covers_child(result, ask.event):
@@ -594,12 +794,14 @@ class HookGate:
 
 
 class SpecHooks:
-    """The agent spec's PreToolUse hooks as a floor, on a turn they gate.
+    """The PreToolUse hooks as a floor: the Hooks page's on every turn, with the
+    agent spec's own on a turn whose backend never runs them (``spec.gated``).
 
     A delivered deny, or a gate with no verdict (hooks that cannot be read),
     refuses under the policy cause with the gate's own reason. *pre_tool* is
     ``hooks.permission_pre_tool_block``; *store* is read per request; *identity*
-    is the caller attribution the surface gives the hook payload.
+    is the caller attribution the surface gives the hook payload. The spec hooks
+    also get the ACP session id of the request's wire client, when it has one.
     """
 
     def __init__(
@@ -616,13 +818,12 @@ class SpecHooks:
         self._identity = identity
 
     async def refuse(self, ask: Ask) -> Refusal | None:
-        if not self._spec.gated:
-            return None
         reason: str | None
         if self._spec.unreadable:
-            reason = SPEC_HOOKS_UNREADABLE
+            reason = self._spec.unreadable_reason or SPEC_HOOKS_UNREADABLE
         else:
             event = ask.event
+            sid = getattr(getattr(ask.wire, "client", None), "session_id", "")
             reason = await self._pre_tool(
                 self._store(),
                 self._spec.hooks,
@@ -632,6 +833,8 @@ class SpecHooks:
                 tool_identity=event.tool_name,
                 mcp_server=event.mcp_server_name,
                 harness_tool_id=event.harness_tool_id,
+                acp_session_id=sid if self._spec.hooks and isinstance(sid, str) and sid else None,
+                raw_tool_params=getattr(event, "raw_tool_params", None),
                 **self._identity,
             )
         if reason is None:
@@ -640,13 +843,34 @@ class SpecHooks:
 
 
 class ParentPolicyAuto:
-    """``parent_policy=auto``: an unconditional grant, read once at run start."""
+    """``parent_policy=auto``: a grant read at run start, re-checked per request.
 
-    def __init__(self, parent_policy: str) -> None:
+    It is withheld from any request *revoked* (asked per request) answers true for.
+    A ``permission_mode`` deny of ``trust`` that lands while the run is going ends
+    it, unless a session-wide YOLO grant is live (``stored_auto_permitted``).
+    *trust_gated* is False when the operator's ``auto_approve_subagent_tools``
+    setting is on: that grant is not a Trust and the mode policy does not reach it.
+    """
+
+    def __init__(
+        self,
+        parent_policy: str,
+        revoked: Callable[[], bool] | None = None,
+        *,
+        trust_gated: bool = True,
+    ) -> None:
         self._on = parent_policy == "auto"
+        self._revoked = revoked
+        self._trust_gated = trust_gated
 
     async def offer(self, ask: Ask) -> Hit | None:
-        return Hit("parent_policy_auto", Evidence.NONE) if self._on else None
+        if not self._on or (self._revoked is not None and self._revoked()):
+            return None
+        if not self._trust_gated:
+            return Hit("parent_policy_auto", Evidence.NONE)
+        from kiro_crew.approval_mode_policy import stored_auto_permitted
+
+        return Hit("parent_policy_auto", Evidence.NONE) if stored_auto_permitted() else None
 
 
 class ContextOverflow:
@@ -667,12 +891,15 @@ class ApprovalWatch(Protocol):
     """Observes a person being asked: :meth:`opened` before the wait, :meth:`closed` after.
 
     *by* is ``""`` when a person answered and ``"host"`` when the wait ended with
-    no answer (the approver raised, or the wait was cancelled).
+    no answer (the approver raised, the wait was cancelled, or its prompt's
+    window closed unanswered) or the approver answered alone (it returned a
+    :class:`HostSpawnDecision`). *cause* is the host's reason code
+    (``approval_timeout`` for a closed window), ``""`` when it has none.
     """
 
     def opened(self, ask: Ask) -> object: ...
 
-    def closed(self, token: object, decision: str, by: str) -> None: ...
+    def closed(self, token: object, decision: str, by: str, cause: str) -> None: ...
 
 
 class CallbackResponder:
@@ -680,7 +907,8 @@ class CallbackResponder:
 
     *approver* is looked up once per request, before the watch opens, and gives
     the callable to await with the event; the truthiness of what it returns is
-    the decision. *attended* says whether anyone is attached. When the callable
+    the decision, and a :class:`HostSpawnDecision` is one the host made with
+    nobody asked. *attended* says whether anyone is attached. When the callable
     raises, *on_error* (when given) is called and the request is the person's
     rejection; without it the exception propagates, as a cancellation does, and
     the request is left to the caller's teardown.
@@ -708,20 +936,29 @@ class CallbackResponder:
     async def ask(self, ask: Ask) -> Answer:
         approve = self._approver()
         token = self._watch.opened(ask) if self._watch is not None else None
-        decision, by = "rejected", "host"
+        decision, by, cause = "rejected", "host", ""
         try:
             try:
-                approved = bool(await approve(ask.event))
+                with approval_expiry_watch() as expired:
+                    answer = await approve(ask.event)
             except Exception:
                 if self._on_error is None:
                     raise
                 self._on_error()
                 return Answer(approved=False)
-            decision, by = ("approved" if approved else "rejected"), ""
+            approved = bool(answer)
+            if not approved and expired:
+                cause = DENY_CAUSE_APPROVAL_TIMEOUT
+                return Answer(approved=False, expired=True)
+            decision = "approved" if approved else "rejected"
+            if isinstance(answer, HostSpawnDecision):
+                cause = answer.cause
+            else:
+                by = ""
             return Answer(approved=approved)
         finally:
             if self._watch is not None:
-                self._watch.closed(token, decision, by)
+                self._watch.closed(token, decision, by, cause)
 
 
 class RowCodec(Protocol):
@@ -794,6 +1031,7 @@ _SUBAGENT_REFUSALS: Mapping[str, tuple[str, str]] = MappingProxyType(
         "child": ("child_interactive_rejected", ""),
         "factory": ("", "factory_rejected"),
         "callback": ("", ""),
+        "approval_expired": ("", "approval_expired"),
         "headless": ("", "no_policy_deny_default"),
         "turn_limit": ("turn_limit", ""),
         "child_escalation_limit": ("child_escalation_limit", ""),
@@ -807,6 +1045,8 @@ _SUBAGENT_APPROVALS: Mapping[str, str] = MappingProxyType(
     {
         "parent_policy_auto": "parent_policy_auto",
         "hook_auto_approve": "hook_auto_approve",
+        # A live YOLO's pass of an unlocked deny rule (``_deny_rule_pass``).
+        "deny_override": "deny_override",
         "child": "child_interactive_approved",
         "factory": "",
         "callback": "",
@@ -831,6 +1071,7 @@ class SubagentRows:
 
     def refusal(self, ask: Ask, refusal: Refusal) -> dict[str, Any]:
         error, reason = _SUBAGENT_REFUSALS[refusal.rung]
+        meta = {"reason": reason, **refusal.meta} if reason else dict(refusal.meta)
         return {
             "session_key": ask.session_key,
             "source": self.source,
@@ -839,7 +1080,7 @@ class SubagentRows:
             "outcome": "denied" if error else "rejected",
             "request_id": ask.request_id,
             "error": error,
-            "metadata": {"subagent_id": self.subagent_id, "reason": reason} if reason else None,
+            "metadata": {"subagent_id": self.subagent_id, **meta} if meta else None,
         }
 
     def approval(self, ask: Ask, settled: Settled) -> dict[str, Any]:
@@ -850,12 +1091,20 @@ class SubagentRows:
         metadata: dict[str, object] = {"subagent_id": self.subagent_id}
         if reason:
             metadata["reason"] = reason
+        if settled.rung == "deny_override":
+            # The fields the chat's own card records: ``answered_by`` only for a
+            # live YOLO's pass (``grant_override``), none for the owner's click.
+            metadata.update(scope=ask.deny_waiver_scope, rule=" ".join(sorted(ask.deny_pass_keys)))
+            if settled.by != "person":
+                metadata["answered_by"] = "yolo"
         if child_grant:
             event = ask.event
             metadata["child_mcp_identity"] = f"{event.mcp_server_name}/{event.tool_name}"
             metadata["child_args_unverified"] = True
         if settled.outcome == "floor_refused":
             outcome = OUTCOME_REJECTED_TRANSPORT_FLOOR
+        elif settled.rung == "deny_override" and settled.by == "person":
+            outcome = "approved"
         else:
             outcome = "auto_approved" if reason else "approved"
         return {
@@ -879,6 +1128,7 @@ _TASKRUNNER_REFUSALS: Mapping[str, tuple[str, str, str]] = MappingProxyType(
         "hook_deny": ("denied", "hook_deny", ""),
         "context_overflow": ("rejected", "", "context_overflow"),
         "responder": ("rejected", "", ""),
+        "approval_expired": ("rejected", "", "approval_expired"),
         "headless": ("rejected", "", "headless_no_authorization"),
     }
 )
@@ -921,8 +1171,9 @@ class TaskrunnerRows:
         }
         if error:
             row["error"] = error
-        if reason:
-            row["metadata"] = {"reason": reason, **refusal.meta}
+        meta = {"reason": reason, **refusal.meta} if reason else dict(refusal.meta)
+        if meta:
+            row["metadata"] = meta
         return row
 
     def approval(self, ask: Ask, settled: Settled) -> dict[str, Any]:

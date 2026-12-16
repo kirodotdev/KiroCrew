@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 from kiro_crew.testing import fake_acp_backend
+from kiro_crew.testing.wait import finished
 
 
 def test_workflow_warm_reset_allocates_distinct_native_sessions(tmp_path):
@@ -162,7 +163,9 @@ def test_workflow_worker_publishes_identity_before_mcp_http(tmp_path, monkeypatc
     async def exercise():
         async def observe(reader, writer):
             try:
-                headers = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
+                headers = await finished(
+                    reader.readuntil(b"\r\n\r\n"), "the probe's HTTP headers arrive"
+                )
                 fields = dict(
                     line.decode().split(": ", 1)
                     for line in headers.split(b"\r\n")[1:]
@@ -212,10 +215,15 @@ def test_workflow_worker_publishes_identity_before_mcp_http(tmp_path, monkeypatc
             try:
 
                 class Model:
+                    def set_delete_delay(self, seconds):
+                        return None
+
                     async def stream(self, message):
                         child.stdin.write(b"call\n")
                         await child.stdin.drain()
-                        reply = await asyncio.wait_for(child.stdout.readline(), 10)
+                        reply = await finished(
+                            child.stdout.readline(), "the MCP transport child answers"
+                        )
                         assert reply, "MCP transport child exited before answering"
                         yield LLMEvent(kind="text_chunk", text=reply.decode())
                         yield LLMEvent(kind="complete")
@@ -243,10 +251,11 @@ def test_workflow_worker_publishes_identity_before_mcp_http(tmp_path, monkeypatc
             finally:
                 child.stdin.close()
                 try:
-                    await asyncio.wait_for(child.wait(), 5)
-                except asyncio.TimeoutError:
+                    # A cleanup grace before SIGKILL, not an assertion boundary.
+                    await finished(child.wait(), "the transport child exits", timeout=5)
+                except AssertionError:
                     child.kill()
-                    await asyncio.wait_for(child.wait(), 5)
+                    await finished(child.wait(), "the transport child exits after SIGKILL")
 
     asyncio.run(exercise())
 
@@ -278,6 +287,9 @@ def test_unpooled_paths_publish_identity_before_prompt(monkeypatch):
         def __init__(self, key):
             self.key = key
 
+        def set_delete_delay(self, seconds):
+            return None
+
     class Sessions:
         pids = {"chain-A": 4101, "wf-pool:run:0": 4102, "wf-unpooled:run:0": 4103}
 
@@ -292,6 +304,12 @@ def test_unpooled_paths_publish_identity_before_prompt(monkeypatch):
 
         async def destroy(self, key):
             pass
+
+        async def run_identity_check(self):
+            pass
+
+        def is_retiring(self, key):
+            return False
 
     async def exercise():
         agent_fn, pool = build_pooled_agent_fn(

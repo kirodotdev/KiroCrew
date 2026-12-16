@@ -48,6 +48,7 @@ import type { ScrollToIndexOptions } from './types'
 import type { ReadingPositionEntry } from './readingPosition'
 import type { ResizeBatch } from './measurement'
 import { devLog, inspectorOn } from '../../dev/scrollInspector'
+import { releaseReadingPosition } from '../../utils/panelSlide'
 
 /** How a programmatic write must be accounted for by the follow guard. */
 export type WriteScrollTop = (
@@ -728,6 +729,12 @@ export function usePinning<T>(ctx: {
       lastWriteTopRef.current = el.scrollTop
       lastWriteClientHRef.current = el.clientHeight
     }
+    // An in-flight smooth pin owns the position, exactly as in pinAuto: its
+    // mid-glide scrollTop would read as a scroll-up and release follow, and its
+    // arrival re-targets the bottom anyway (kirodotdev/KiroCrew#29818). One at
+    // rest on its target has no arrival coming (a glide that never moves fires
+    // no scroll event), so it falls through and this re-pin's write disarms it.
+    if (smoothPinActiveRef.current && !isSelfScroll(el.scrollTop, lastWriteTopRef.current)) return
     // FOLLOWED reader: re-target the bottom PRE-PAINT in the same commit
     // that repriced the tree. pinAuto also does this, but post-paint --
     // which leaves ONE visible frame when a large reprice lands (idle
@@ -776,7 +783,7 @@ export function usePinning<T>(ctx: {
   }, [
     writeScrollTop, releaseFollowBaseline,
     stickRef, lastHardInputAtRef, pinCascadeUntilRef, lastWriteClientHRef, lastWriteTopRef, runActiveRef, settleGateRef,
-    lastUpwardInputAtRef,
+    lastUpwardInputAtRef, smoothPinActiveRef,
   ])
 
   const onFollowScroll = useCallback((el: HTMLDivElement, geom: ScrollGeom) => {
@@ -1094,9 +1101,12 @@ export function usePinning<T>(ctx: {
         // only re-anchors a reader this branch would otherwise strand; it
         // writes no scroll of its own — pinAuto owns the write.
         const el = scrollerRef.current
+        // Never mid-glide: a glide sits below its own write on the way down,
+        // and re-baselining there leaves its landing unrecognised.
         if (
           el
           && genuineResize && tailRowResized && stickRef.current
+          && !smoothPinActiveRef.current
           && lastWriteTopRef.current >= 0
           && el.scrollTop <= lastWriteTopRef.current
         ) {
@@ -1106,7 +1116,7 @@ export function usePinning<T>(ctx: {
         pinAuto()
       }
     }
-  }, [pinAuto, stickRef, lastUserScrollAtRef, pinCascadeUntilRef, scrollerRef, lastWriteTopRef, lastWriteClientHRef])
+  }, [pinAuto, stickRef, lastUserScrollAtRef, pinCascadeUntilRef, scrollerRef, lastWriteTopRef, lastWriteClientHRef, smoothPinActiveRef])
 
   // ---- scrollToIndex / scrollToBottom imperative APIs ----
 
@@ -1116,6 +1126,8 @@ export function usePinning<T>(ctx: {
       if (!el) return
       const count = itemsRef.current.length
       if (count === 0) return
+      // Explicit navigation owns the position from here (utils/panelSlide).
+      releaseReadingPosition(el)
       const t = Math.max(0, Math.min(count - 1, Math.floor(index)))
       setWindowRange(computeJumpWindow(t, count, overscan))
       requestAnimationFrame(() => {
@@ -1151,6 +1163,8 @@ export function usePinning<T>(ctx: {
       // `RESTORE.OK idx=5 n=40` followed by a burst of `WRITE bottom`, landing a
       // reader who had left 24,600px from the end at `to-end 0px`.
       if (restoreOwnsPosition()) return
+      // Explicit navigation owns the position from here (utils/panelSlide).
+      releaseReadingPosition(el)
       // Mount the tail so the bottom items have real heights, then force-pin.
       // The tail covers the viewport (bottomPinWindow): a bare overscan-sized
       // tail unmounted the rows on screen and showed the spacer's placeholder
@@ -1204,11 +1218,21 @@ export function useFollowPlacementPins<T>(ctx: {
   leadingOffset: (el: HTMLElement) => number
   itemsRef: Ref<T[]>
   getKeyRef: Ref<(item: T, index: number) => string>
+  getStableIdRef: Ref<((item: T, index: number) => string) | undefined>
   setWindowRange: SetWindowRange
+  /** Moves a host's retained range (a native selection's rows) by the
+   *  measured displacement of its rows; see WindowState. */
+  shiftRetainedRange: (delta: number) => void
   follow: Pick<FollowState, 'stickRef' | 'lastHardInputAtRef' | 'pinCascadeUntilRef' | 'writeScrollTop'>
   pinning: Pick<Pinning, 'pinAuto' | 'forcePin'>
+  /** Caps the rows mounted above the viewport for a few frames (see
+   *  WindowOperations.stageLeadingOverscan). */
+  stageLeadingOverscan: () => void
 }): void {
-  const { itemCount, overscan, sessionId, scrollerRef, leadingOffset, itemsRef, getKeyRef, setWindowRange } = ctx
+  const {
+    itemCount, overscan, sessionId, scrollerRef, leadingOffset, itemsRef, getKeyRef, getStableIdRef,
+    setWindowRange, shiftRetainedRange, stageLeadingOverscan,
+  } = ctx
   const { stickRef, lastHardInputAtRef, pinCascadeUntilRef, writeScrollTop } = ctx.follow
   const { pinAuto, forcePin } = ctx.pinning
 
@@ -1230,9 +1254,30 @@ export function useFollowPlacementPins<T>(ctx: {
   // alone. Measured only while following -- released readers own their position
   // -- and reset on release so a stale value cannot fire on re-engagement.
   const leadingChromeRef = useRef(-1)
+  // The first value is only a baseline (nothing to compare it with), so it is
+  // read on the next frame instead of in this commit: in the commit that opens
+  // a session, reading it would force a layout of the whole page. A commit that
+  // lands before that frame has no baseline either, so it waits for the same
+  // frame.
+  // An unmount before that frame leaves the callback to find the scroller
+  // detached, and it does nothing.
+  const leadSeedFrameRef = useRef(0)
   useLayoutEffect(() => {
     const el = scrollerRef.current
-    if (!el || !stickRef.current) { leadingChromeRef.current = -1; return }
+    if (!el || !stickRef.current) {
+      cancelAnimationFrame(leadSeedFrameRef.current)
+      leadSeedFrameRef.current = 0
+      leadingChromeRef.current = -1
+      return
+    }
+    if (leadingChromeRef.current < 0) {
+      if (leadSeedFrameRef.current) return
+      leadSeedFrameRef.current = requestAnimationFrame(() => {
+        leadSeedFrameRef.current = 0
+        if (el.isConnected && stickRef.current && leadingChromeRef.current < 0) leadingChromeRef.current = leadingOffset(el)
+      })
+      return
+    }
     const lead = leadingOffset(el)
     const prev = leadingChromeRef.current
     leadingChromeRef.current = lead
@@ -1250,15 +1295,27 @@ export function useFollowPlacementPins<T>(ctx: {
   // bulk hydration REPLACE (thin optimistic list swapped for the full
   // conversation): a prepend keeps the tail item, a replace does not.
   const prevTailKeyRef = useRef<{ session: string; key: string } | null>(null)
+  // First-row identity of the previous commit, session-scoped. Where that row
+  // lands is how far a growth with an unchanged tail moved the rows above the
+  // tail: a front prepend moves it down by the page, growth at the live tail (a
+  // thinking row spliced in before the streaming reply) leaves it at 0. The
+  // stable id survives a page that joins the top turn and renames its lead.
+  const prevFirstIdRef = useRef<{ session: string; id: string } | null>(null)
   useLayoutEffect(() => {
     const el = scrollerRef.current
     if (!el) return
     const growth = itemCount - prevItemCountRef.current
     prevItemCountRef.current = itemCount
-    const tail = itemCount > 0 ? itemsRef.current[itemCount - 1] : undefined
+    const items = itemsRef.current
+    const tail = itemCount > 0 ? items[itemCount - 1] : undefined
     const tailKey = tail !== undefined ? getKeyRef.current(tail, itemCount - 1) : null
+    const first = itemCount > 0 ? items[0] : undefined
+    const stableId = getStableIdRef.current
+    const firstId = first !== undefined ? (stableId ? stableId(first, 0) : getKeyRef.current(first, 0)) : null
     const prevTail = prevTailKeyRef.current
+    const prevFirst = prevFirstIdRef.current
     prevTailKeyRef.current = tailKey !== null ? { session: sessionId, key: tailKey } : null
+    prevFirstIdRef.current = firstId !== null ? { session: sessionId, id: firstId } : null
     if (growth <= 0) return
     // BULK growth while followed is history hydration, not streaming: the
     // slot-detail fetch resolving and REPLACING a thin optimistic list (e.g.
@@ -1279,6 +1336,10 @@ export function useFollowPlacementPins<T>(ctx: {
     const bulkPrepend = prevTail !== null && prevTail.session === sessionId && prevTail.key === tailKey
     if (growth > overscan + 1 && stickRef.current && !bulkPrepend) {
       setWindowRange(tailWindow(itemCount, overscan))
+      // The rows above the viewport are only overscan: mount them over the
+      // next frames, so the frame that shows the opened session is not held
+      // up by rendering rows nobody can see yet.
+      stageLeadingOverscan()
       forcePin()
       const id = requestAnimationFrame(() => {
         // Recheck stick: the user can scroll up between the synchronous pin
@@ -1304,6 +1365,11 @@ export function useFollowPlacementPins<T>(ctx: {
       // NOT-STICK is owned by the part-1/part-2 anchor machinery -- doing
       // it here too double-shifted the window (anti-loop test pins this).
       if (stickRef.current) {
+        const firstDisplacement = prevFirst?.session === sessionId
+          ? items.findIndex((item, index) => (stableId ? stableId(item, index) : getKeyRef.current(item, index)) === prevFirst.id)
+          : -1
+        // A retained range names rows, so move it only when those rows moved.
+        if (firstDisplacement > 0) shiftRetainedRange(firstDisplacement)
         setWindowRange((r) => ({
           start: Math.min(itemCount, r.start + growth),
           end: Math.min(itemCount, r.end + growth),

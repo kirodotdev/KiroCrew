@@ -16,11 +16,14 @@ Dependency direction is ``webex -> messaging`` (allowed).
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import mimetypes
 from typing import TYPE_CHECKING
 
 from kiro_crew.messaging.attachments import (
     Attachment,
+    IngestLimits,
     IngestResult,
     ingest_attachments,
     safe_suffix,
@@ -33,6 +36,23 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+async def _extension(name: str, mimetype: str) -> str:
+    """The extension a temp file for *name* should carry, without its dot.
+
+    The name's own extension when it has one, else the one the mimetype implies,
+    else ``""`` (the ingest then falls back to ``.bin``). Passing the whole name
+    would make ``voice.ogg`` a ``.voiceogg`` file, which the transcription backend
+    and the agent's tools do not recognise. The mimetype lookup runs in a worker
+    thread: its first call reads the system MIME files.
+    """
+    if "." in name:
+        return name.rsplit(".", 1)[-1]
+    base = mimetype.partition(";")[0].strip()
+    if not base:
+        return ""
+    return (await asyncio.to_thread(mimetypes.guess_extension, base) or "").lstrip(".")
+
+
 async def to_attachments(client: "WebexClient", urls: tuple[str, ...]) -> list[Attachment]:
     """Probe each content URL and describe it as a neutral :class:`Attachment`.
 
@@ -41,9 +61,14 @@ async def to_attachments(client: "WebexClient", urls: tuple[str, ...]) -> list[A
     turns an unusable attachment into a visible rejection line, which is the
     honest outcome — dropping it silently would leave the user believing the
     agent saw their file.
+
+    Only the first ``max_attachments`` URLs are probed: the ingest drops the rest
+    with a count line, and a HEAD waits out a file's scan, so probing a file that
+    will be dropped could hold the turn for nothing.
     """
+    cap = IngestLimits().max_attachments
     out: list[Attachment] = []
-    for url in urls:
+    for url in urls[:cap]:
         name, mimetype, size = await client.head_content(url)
         if not name:
             # Nothing is knowable about it yet; give the ingest a stable
@@ -55,9 +80,10 @@ async def to_attachments(client: "WebexClient", urls: tuple[str, ...]) -> list[A
                 mimetype=mimetype,
                 size=size,
                 url=url,
-                suffix_hint=safe_suffix(name or mimetype),
+                suffix_hint=safe_suffix(await _extension(name, mimetype)),
             )
         )
+    out.extend(Attachment(name="attachment", url=url) for url in urls[cap:])
     return out
 
 

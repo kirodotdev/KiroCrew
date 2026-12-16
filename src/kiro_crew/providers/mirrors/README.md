@@ -39,13 +39,19 @@ The runtime guard is installed at both final-array composition points:
 `AcpClient._guard_unresolved_mcp_refs` and
 `AcpRuntime._guard_unresolved_mcp_refs`. Both use the same resolver and record
 `unresolved_refs` on the session report, so KAS and the shared-runtime paths are
-covered as well as direct client sessions.
+covered as well as direct client sessions. A ref to one of Kiro Crew's
+control-plane servers (`kirocrew-core`, `kirocrew-cron`) is never a healthy
+finding, so a new dashboard chat session that has one also gets a notice row
+naming the server (`dashboard/chat_turn/mcp_session._notice_unresolved_control_plane`);
+every other ref is left to the log line, the report and the doctor.
 
 The resolver sits in the SDK rather than in the ACP layer because the question is
 not an ACP question: spec in, wire array in, backend id in, refs out. That is what
 lets `kirocrew doctor` evaluate the same function per selectable backend, before a
 session exists, without taking an ACP edge (`agent_spec_mcp_refs` in
-`agent_sdk/drivers/acp.py` supplies it the spec and each backend's projection).
+`agent_sdk/drivers/acp.py` supplies it the spec and each backend's projection). The
+doctor asks it for the default spec on every selectable backend, and for each
+authored agent on the backend in use.
 
 It never changes the array and never fails the session: a ref naming nothing is a
 configuration fact, and the complaint about this defect class was that it was
@@ -75,7 +81,8 @@ register it in `registry.py`.
   refuse when the backend asks permission for them), `disabled_servers` (servers
   switched off whole) and `restricted_servers` (servers withheld because the spec
   narrows them per tool). The client's member dispatch and panel appends read the
-  last two so they never re-add a server the projection withheld. The default
+  last two so they never re-add a server switched off or narrowed that way; a server
+  the agent's own exclusions withhold whole is not among them. The default
   returns the wire params with nothing off-wire, so a mirror relying on it reports
   neither set and that append fails open for it; a mirror that has no such
   obligation implements only `session_params()`. A mirror that does (codex) overrides this
@@ -183,7 +190,7 @@ structural reason the same missing-tools defect shipped on four harnesses in a r
    call the gate in its body, and add the adapter's exact version to that manifest
    (then `npm install --package-lock-only` there and commit both files); a
    measurement no lane runs is a measurement that stops being true without telling
-   anyone. Dependabot bumps the manifest weekly, and that bump PR's run of the lane
+   anyone. A bump of the manifest is its own pull request, and that PR's run of the lane
    is where a new release's drift shows up -- re-measure there, never relax.
 8. **Fill the card.** Nothing to write — the section below is what the declaration
    you just wrote already renders. Read it back as the operator will, because that
@@ -232,7 +239,7 @@ maintainer, and stays in `kirocrew doctor` and this file.
 |---|---|---|
 | **Not** the projection kind | `McpProjection.kind` | the route Crew takes — no feature lost, no risk taken, no setting of theirs stopped. `kirocrew doctor` states it |
 | The per-tool deny reach | `McpProjection.per_tool_deny` | what switching ONE tool off costs here — that tool, or the whole server |
-| Whether that reach costs a whole server | `COSTS_WHOLE_SERVER` in `backend_mcp_ability.py`, shipped beside the reach as `costs_whole_server` | which reaches earn the prominent slot, decided once for every surface rather than re-derived per renderer — true of `whole-server` and of `per-call`, which withholds any non-Crew server whole |
+| Whether that reach costs a whole server | `PerToolDeny.costs_whole_server`, declared by each reach in its own definition and shipped beside it as `costs_whole_server` | which reaches earn the prominent slot, decided once by the reach itself rather than re-derived per renderer, so a reach added to the vocabulary declares its cost in the same line and cannot be built without one — true of `whole-server` and of `per-call`, which withholds any non-Crew server whole |
 | Whether it costs CREW's servers | `McpAbility.costs_control_plane` in `backend_mcp_ability.py`, read by the terminal report and not shipped | the narrower question: only `whole-server` takes `kirocrew-core` with it, which is what leaves a session unable to report back. `per-call` refuses per tool on Crew's own servers, so it costs a third-party server and not the channel |
 | Concerns ruled `withheld` | the mirror's `rulings()` | a settled decision that a part of the spec is not sent |
 | Concerns ruled `no-channel` | the mirror's `rulings()` | a gap the transport cannot carry yet, with an address recorded for it |
@@ -291,13 +298,17 @@ a tool they switched off answers anyway.
 | Backend | Kind | Per-tool deny | Where it goes, and what is outstanding |
 |---|---|---|---|
 | `` (kiro-cli) | `native` | — | reads the spec itself via `--agent`. Its only native-config write is the small `cli.json` overlay, whose home is a separate decision |
-| `claude` | `mirror` | `settings-file` | `claude_code.py`, both faces; `hooks` is its one open `no-channel` disposition |
-| `codex` | `mirror` | `per-call` | `codex.py`, wire face only — Crew writes no codex file, so the `session/new` array is its whole channel. `hooks` is its one open `no-channel` disposition; `disabledTools` is honoured by withholding a third-party server it narrows, and by refusing the call at the approval request for Crew's own control plane; the array, the withhold set and the deny pairs all come from one spec parse |
+| `claude` | `mirror` | `settings-file` | `claude_code.py`, both faces; `hooks` and `toolsSettings` are its open `no-channel` dispositions |
+| `codex` | `mirror` | `per-call` | `codex.py`, wire face only — Crew writes no codex file, so the `session/new` array is its whole channel. `hooks` and `toolsSettings` are its open `no-channel` dispositions; `disabledTools` is honoured by withholding a third-party server it narrows, and by refusing the call at the approval request for Crew's own control plane; the array, the withhold set and the deny pairs all come from one spec parse |
 | `kas` | `external` | — | `acp/kas_agents.py` (+ `acp/kas_permissions.py`), travelling as `_meta.kiro.customAgents`. The most complete projection of any backend, down a real channel — what is outstanding is only WHERE the code sits, and the RFC schedules that as a pure relocation of its own so a live harness's projection is not moved and changed in one diff |
-| `opencode` | `mirror` | `settings-file` | `opencode.py`, wire face plus the permission routing — the `session/new` array is its whole channel, because Crew's one config write there (the permission routing) MERGES with the user's config and declaring a server in both channels double-mounts it. `hooks` is `translated`: Crew's turn loop runs the spec's hooks on every permission request, and `harness_tool_names.py` maps its tool names back to kiro-cli's. This entry read `no-channel` until the claim was MEASURED: its `initialize` advertises `http` and `sse` and no stdio, which was taken as a refusal — but ACP's `McpCapabilities` has only those two fields, so no conforming agent can advertise stdio and the array carries them fine. The stdio `type` tag the shared translator emits is DROPPED here rather than left to the adapter to discard: its mapping branches on whether `type` is present, so a tag surviving a schema change would be routed as a remote server and fail the whole `session/new`. `disabledTools` becomes a `deny` rule in that same routing block, `{"*": "ask", "<server>_<tool>": {"*": "deny"}}` (the map form, because `debug config` masks a string under a sensitive-looking key), keyed on the id the harness gives an MCP tool (`opencode_tool_id`): it hides that one tool while the server, Crew's control plane included, stays mounted and its other tools still ask. The harness lets the LAST matching rule win, and a lower config source that already names the tool keeps its earlier place behind the seed's `*`, so the routing read-back evaluates the resolved rules the way the harness does (`_opencode_unenforced_denies`), the in-force set is derived from the seed Crew actually wrote, and a server whose rule did not hold is withheld whole, with a warning. An id the harness re-maps to a builtin rule (`apply_patch` and five more) is withheld the same way |
+| `opencode` | `mirror` | `settings-file` | `opencode.py`, wire face plus the permission routing — the `session/new` array is its whole channel, because Crew's one config write there (the permission routing) MERGES with the user's config and declaring a server in both channels double-mounts it. `hooks` is `translated`: Crew's turn loop runs the spec's hooks on every permission request, and `harness_tool_names.py` maps its tool names back to kiro-cli's. This entry read `no-channel` until the claim was MEASURED: its `initialize` advertises `http` and `sse` and no stdio, which was taken as a refusal — but ACP's `McpCapabilities` has only those two fields, so no conforming agent can advertise stdio and the array carries them fine. The stdio `type` tag the shared translator emits is DROPPED here rather than left to the adapter to discard: its mapping branches on whether `type` is present, so a tag surviving a schema change would be routed as a remote server and fail the whole `session/new`. `disabledTools` becomes a `deny` rule in that same routing block, `{"*": "ask", "<server>_<tool>": {"*": "deny"}, "task": {"*": "deny"}}` (the map form, always written, because `debug config` masks a string under a sensitive-looking key; the trailing `task` deny hides opencode's own sub-agent tool, which hangs a session on opencode 1.x), keyed on the id the harness gives an MCP tool (`opencode_tool_id`): it hides that one tool while the server, Crew's control plane included, stays mounted and its other tools still ask. The harness lets the LAST matching rule win, and a lower config source that already names the tool keeps its earlier place behind the seed's `*`, so the routing read-back evaluates the resolved rules the way the harness does (`_opencode_unenforced_denies`), the in-force set is derived from the seed Crew actually wrote, and a server whose rule did not hold is withheld whole, with a warning. An id the harness re-maps to a builtin rule (`apply_patch` and five more) is withheld the same way |
+| `mimocode` | `mirror` | `settings-file` | `mimocode.py`, its own mirror (imports nothing from `opencode.py`); measured on 0.1.15: a stdio element mounted and called, and a `deny` rule under the fused `<server>_<tool>` id in `MIMOCODE_CONFIG_CONTENT` hid that tool while its sibling still asked. `hooks` is NOT translated: the backend is outside `ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS`, since its `memory`, `cron` and `task` tools never send a permission request |
 | `pi` | `broker-only` | — | `pi-acp` accepts the session array but does not forward it to the pi process, so Crew's gate extension carries the same composition in through a per-session handoff file and registers it with pi's built-in MCP support; the shared broker's stubs are reachable, the agent spec's own servers and per-tool deny set are not projected, and `registry.py` tracks the missing projection |
 | `goose` | `mirror` | `whole-server` | `goose.py`, wire face only — a live adapter round trip proves stdio tools are reachable; narrowed servers are withheld whole, Crew's control plane included. A per-call refusal by `_meta.goose.toolCall` is reachable but not yet safe: it must trust only that `_meta` pair, and the sandbox must deny writes to goose's config directory, because a `permission.yaml` `always_allow` entry written mid-session makes goose run the tool without asking. `hooks` is `translated`: Crew's turn loop runs the spec's hooks on every permission request, and `harness_tool_names.py` maps its tool names back to kiro-cli's |
-| `deepseek` | `broker-only` | — | the shared broker's stdio stubs are reachable, but the agent spec's own servers and per-tool deny set are not projected; `registry.py` tracks the missing projection |
+| `deepseek` | `mirror` | `whole-server` | `deepseek.py`, wire face only — the `session/new` array, with a stdio element measured mounted and called. An element whose command cannot start fails the whole session, so `acp.mcp_startable` leaves a command that does not exist out first (`ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP`). Narrowed servers are withheld whole |
+| `copilot` | `mirror` | `whole-server` | `copilot.py` — the `session/new` array, whose stdio half Copilot CLI drops on the wire, so the spawn writes that half to an owner-only `--additional-mcp-config` launch file (`acp/harness/copilot.py`). Narrowed servers are withheld whole |
+| `strands` | `mirror` | `whole-server` | `strands.py` — the whole projected array goes to an owner-only `--mcp-config` launch file (`acp/harness/strands.py`), since the Strands CLI refuses a non-empty `session/new` array in its Python-project mode. Narrowed servers are withheld whole |
+| `antigravity` | `mirror` | `whole-server` | `antigravity.py`, wire face only — Antigravity 1.4.4 was driven with a stdio server and called `server/discover` and `tools/list`; narrowed servers are withheld whole until an authenticated permission request confirms a stable per-call MCP identity. `hooks` is `translated`: Crew runs the spec's hooks on each permission request, and native tool kinds plus `_meta.mcp` feed `harness_tool_names.py` |
 
 ## Verify against the adapter, not against the last mirror
 
@@ -318,7 +329,10 @@ expensive one: a healthy session with a silently missing tool, which nothing
 downstream reports. Client-side transport narrowing is therefore both a defence
 against a fatal refusal AND the only guard that the array Crew sends is the array
 the adapter honours, and that argument had been load-bearing for a whole
-harness's tool surface in one direction only.
+harness's tool surface in one direction only. codex-acp 2.3.0 then started
+validating the array against the ACP schema, so the fail-open half closed there:
+the bare `sse` element, the `nonsense-type` control and a stdio element with no
+`command` now each fail the whole `session/new` with `-32602`.
 
 So a new mirror's transport and environment rules are MEASURED. `codex.py` cites
 what was run and `test/test_codex_session_mcp.py` pins it against an installed

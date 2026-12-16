@@ -76,11 +76,8 @@ class _Log:
     def chunked_reply(self, turn: int, step: int, *, chars: int = 70_000) -> int:
         """A reply too long for one line, in the shape the writer really stores.
 
-        `_append_body_entry` slices an oversize body into `message/chunk` entries and
-        the citing `message/sent` carries `chunks` and `chars` and NO `text`
-        (`emit_text.py`: the overflow branch builds its data from `turn` / `step` / extras
-        only). So this is not a reply with an empty body -- it is a reply whose body
-        is somewhere this fold does not read.
+        `_append_body_entry` slices it into `message/chunk` entries and the citing
+        `message/sent` carries `chunks` and `chars` but no `text` (see `emit_text.py`).
         """
         return self.add(
             "message/sent",
@@ -118,9 +115,7 @@ def _settled_turn(log: _Log, turn: int, prompt: str, reply: str) -> None:
     log.completed(turn)
 
 
-# --------------------------------------------------------------------------- #
 # which rows exist
-# --------------------------------------------------------------------------- #
 
 
 class TestTheRowPopulation:
@@ -263,9 +258,7 @@ class TestTheRowPopulation:
         assert "one succession unit" in str(caught.value)
 
 
-# --------------------------------------------------------------------------- #
 # what a row carries
-# --------------------------------------------------------------------------- #
 
 
 class TestWhatARowCarries:
@@ -307,6 +300,75 @@ class TestWhatARowCarries:
         log.completed(1)
         assert log.row(1)["reply"] == "the settled answer"
 
+    def test_two_message_sent_of_one_model_call_join_into_the_reply(self) -> None:
+        """Settled rule 2a. The runner cuts the last run of a row off at a tool call or
+        approval prompt and logs it under the row's own step once the text after it
+        settles the run, so one model call's reply arrives as two `message/sent`: the
+        row's entry, then that run. The row shows the whole of it, joined in order."""
+        log = _Log()
+        log.prompt(1, "a question")
+        log.started(1)
+        log.reply(1, 1, "Let me check the ")
+        log.reply(1, 1, "config")
+        log.completed(1)
+        assert log.row(1)["reply"] == "Let me check the config"
+
+    def test_a_later_model_call_still_replaces_rather_than_joins(self) -> None:
+        """Rule 2a joins only within one step. A reply at a LATER step is the next
+        model call, so it replaces -- rule 2 (the newest call wins) is unchanged."""
+        log = _Log()
+        log.prompt(1, "a question")
+        log.started(1)
+        log.reply(1, 1, "narration before a tool")
+        log.reply(1, 1, " and the run held across it")
+        log.reply(1, 2, "the answer the next call gave")
+        log.completed(1)
+        assert log.row(1)["reply"] == "the answer the next call gave"
+
+    def test_a_given_back_run_joins_a_row_committed_with_no_text_yet(self) -> None:
+        """A segment that is all one held run commits an empty row (no `message/sent`),
+        and the run given back is the only entry for that step, so it stands alone."""
+        log = _Log()
+        log.prompt(1, "a question")
+        log.started(1)
+        log.reply(1, 1, "OK.")
+        log.completed(1)
+        assert log.row(1)["reply"] == "OK."
+
+    def test_a_run_given_back_after_a_chunked_body_leaves_the_preview_empty(self) -> None:
+        """Rule 2a does not resurrect an unreadable call. A long reply stored as chunks
+        carries no text here, and the run given back under its step must not become the
+        settled preview: the body before it could not be read, so empty stays empty."""
+        log = _Log()
+        log.prompt(1, "summarise the whole log")
+        log.started(1)
+        log.chunked_reply(1, 1)
+        log.reply(1, 1, "config")
+        log.completed(1)
+        assert log.row(1)["reply"] == ""
+
+    def test_a_chunked_part_after_a_readable_one_in_the_same_call_empties_it(self) -> None:
+        """If any part of one model call is unreadable, the whole call's preview is
+        empty, whichever part arrives first."""
+        log = _Log()
+        log.prompt(1, "a question")
+        log.started(1)
+        log.reply(1, 1, "Let me check the ")
+        log.chunked_reply(1, 1)
+        log.completed(1)
+        assert log.row(1)["reply"] == ""
+
+    def test_joined_parts_are_previewed_once_so_the_space_between_survives(self) -> None:
+        """The join is on the raw text, not on two previews: previewing each part
+        collapses its own trailing whitespace, which would glue the parts together."""
+        log = _Log()
+        log.prompt(1, "a question")
+        log.started(1)
+        log.reply(1, 1, "a sentence that ends with a space ")
+        log.reply(1, 1, "and continues")
+        log.completed(1)
+        assert log.row(1)["reply"] == "a sentence that ends with a space and continues"
+
     def test_a_steered_reply_is_cut_and_never_becomes_the_settled_one(self) -> None:
         """Settled rule 1, and the half that matters: a cut reply does not CLEAR.
 
@@ -332,16 +394,10 @@ class TestWhatARowCarries:
         assert log.row(1)["reply"] == ""
 
     def test_a_refusal_at_a_settled_ordinal_clears_the_answer_it_replaces(self) -> None:
-        """The retraction rule, on the path that has no `turn/started` to carry it.
+        """A refusal at a settled ordinal clears the answer it replaces.
 
-        Regenerate removes a turn's answer and runs it again; Stop while that rerun is
-        still preparing writes `turn/refused` and NO `turn/started`, at the same
-        ordinal. `turn/started` is where a rerun's retraction lives, so a refusal that
-        never gets one leaves the committed reply standing and the row then shows the
-        answer that was removed beside the reason the rerun never produced one.
-
-        A refusal means this ordinal produced nothing, so it has to retract the same
-        two things a start does: the committed reply and any standing draft.
+        Stop during a regenerate's preparation writes `turn/refused` and no `turn/started`, so
+        the refusal must retract what a start would: the committed reply and any draft.
         """
         log = _Log()
         _settled_turn(log, 1, "a question", "the answer that was then removed")
@@ -365,17 +421,11 @@ class TestWhatARowCarries:
         assert log.row(2)["refused"] == "stopped before it ran"
 
     def test_a_chunked_final_reply_settles_on_nothing_rather_than_on_the_narration(self) -> None:
-        """Settled rule 1 again, on the half an EMPTY body must not borrow.
+        """A chunked final reply settles on nothing, not on the earlier narration.
 
-        A turn often narrates before it calls a tool ("let me check that"), and the
-        real answer that follows can be long enough that the writer stores it as
-        chunks -- so the citing `message/sent` carries no `text` at all. Treating that
-        like a cut reply keeps the narration standing, and the closer then publishes
-        the narration AS the settled answer: an intermediate line presented as the
-        thing the turn concluded, which is the one reading a reader cannot detect.
-
-        Empty is the honest answer, and it is what this fold's stated scope promises:
-        it does not read `message/chunk`, so an overflow body has no preview here.
+        The citing `message/sent` has no `text`; treated like a cut reply, the narration ("let
+        me check that") would be published as the answer. This fold does not read
+        `message/chunk`, so empty is the honest answer.
         """
         log = _Log()
         log.prompt(1, "summarise the whole log")
@@ -450,14 +500,10 @@ class TestWhatARowCarries:
         assert log.row(1)["prompt"] == "the question"
 
     def test_a_restart_clears_a_refusal_even_when_the_rerun_is_not_numbered(self) -> None:
-        """The retraction keys on the START, not on the attempt number.
+        """The retraction keys on the start, not on the attempt number.
 
-        A rerun is numbered only when the writer can number it, and for a refused turn
-        it cannot: ``on_turn_refused`` does not advance the attempt counter, so a
-        rewind or a regenerate of a refused turn starts again at attempt 1 and the
-        field is omitted. Keying on the number alone would leave one try's refusal
-        standing beside the next try's answer, which reads as a turn that was both
-        blocked and answered.
+        ``on_turn_refused`` does not advance the attempt counter, so a rerun of a refused turn
+        starts at attempt 1 with the field omitted.
         """
         log = _Log()
         log.prompt(3, "the question a gate stopped")
@@ -530,19 +576,12 @@ class TestWhatARowCarries:
         assert log.row(1)["refused"] == "gateway_closing"
 
     def test_an_unclosed_turns_draft_is_never_committed_onto_the_next_turns_row(self) -> None:
-        """Why the draft carries its own ordinal rather than riding on the newest row.
+        """The draft carries its own ordinal rather than riding on the newest row.
 
-        This log shape is ordinary, not fabricated: ``turn/completed`` has a
-        crash-repair writer, so a turn whose closer never landed is a real file. Turn 1
-        answered and was never closed, then turn 2 opened and closed. Without the
-        ordinal on the draft, turn 1's answer lands in turn 2's row -- one turn's answer
-        reported against another turn's question, which is the mis-attribution this
-        guard exists for.
-
-        The row-opening rule cannot decide this case, which is the point: a closer for a
-        turn ABOVE the newest row opens its own row and a regressive one is dropped
-        before the commit is reached, so only a closer for the newest row -- this one --
-        reaches the guard at all.
+        A turn whose closer never landed is a real file (``turn/completed`` has a crash-repair
+        writer). Turn 1 answered unclosed, then turn 2 opened and closed: without the ordinal,
+        turn 1's answer lands in turn 2's row. Only a closer for the newest row reaches this
+        guard.
         """
         log = _Log()
         log.prompt(1, "turn one's question")
@@ -647,9 +686,7 @@ class TestWhatARowCarries:
         assert "refused" not in log.row(1)
 
 
-# --------------------------------------------------------------------------- #
 # what never reaches a row
-# --------------------------------------------------------------------------- #
 
 
 class TestWhatNeverReachesARow:
@@ -740,9 +777,7 @@ class TestWhatNeverReachesARow:
             assert crew_log._FOLDS["outline"].touched_by_type(entry_type), entry_type
 
 
-# --------------------------------------------------------------------------- #
 # registry wiring and cost
-# --------------------------------------------------------------------------- #
 
 
 class TestTheRegistryWiring:
@@ -771,9 +806,12 @@ class TestTheRegistryWiring:
         assert "outline" not in crew_log._SLOT_FOLD_ROW_BYTES
         assert crew_log._FOLDS["outline"].count_rows is None
 
-    def test_the_fold_stands_at_the_unmoved_state_version(self) -> None:
-        """It is new, so it has never had a stored meaning to retire."""
-        assert crew_log._FOLDS["outline"].state_version == crew_log._FOLD_STATE_VERSION_BASE
+    def test_the_fold_moved_its_state_version_when_the_draft_gained_its_step(self) -> None:
+        """The draft now carries its model-call step, raw text and an unreadable-body
+        flag so a run given back under a row's step joins that row (rule 2a) without
+        resurrecting an unreadable call's empty preview. That changed what a savepoint
+        stores, so the version moved past the base and an old file retires cold."""
+        assert crew_log._FOLDS["outline"].state_version == crew_log._FOLD_STATE_VERSION_BASE + 2
 
     def test_the_step_cannot_reach_the_state_it_was_handed(self) -> None:
         """``copy_state`` is spelled out, so this is what proves it deep enough.

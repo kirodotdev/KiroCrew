@@ -6,13 +6,20 @@ boundary and do not grant transport, app, owner or governance permissions.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import sys
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, replace
 from threading import RLock
 from typing import Any, Literal, Mapping, overload
 
 from kiro_crew.constants import MAX_SHORT_STRING
+from kiro_crew.history_metadata_line import (
+    METADATA_LINE_CORRUPT,
+    METADATA_LINE_READABLE,
+    METADATA_LINE_TRANSIENT,
+)
 
 EXECUTION_CONTEXT_KEY = "execution_context"
 MEMORY_MODES = ("persistent", "incognito", "temporary")
@@ -54,8 +61,7 @@ _VOUCHED_EXECUTIONS: "OrderedDict[tuple[str, str], ExecutionContext]" = OrderedD
 # `_LIVE_EXECUTIONS` above is deliberately NOT bounded by these. It is main's map,
 # written only on the restricted branch and released by that session's own close,
 # and evicting a restricted session's carrier would drop the authority that path
-# reads instead of merely withdrawing this process's word. Bounding it is a
-# separate change to behaviour this PR does not own.
+# reads instead of merely withdrawing this process's word.
 _MAX_VOUCHED_EXECUTIONS = 4096
 _vouched_overflow_reported = False
 _vouched_overflow_count = 0
@@ -89,8 +95,8 @@ def _vouch(key: tuple[str, str], execution: ExecutionContext) -> None:
     exactly one direction: the entry is absent, `read_vouched_session_execution`
     answers None, and a caller asking whether that session may reach a private
     store must refuse. Nothing is granted by dropping an entry, and the durable
-    record is never touched, so a refused session recovers the moment its owner
-    re-selects its agent -- the same deferral a restart already carries.
+    record is never touched, so a refused session recovers at its next
+    gate-verified admission -- the same deferral a restart already carries.
     """
     oversized = _oversized_retained_field(execution)
     if oversized is not None:
@@ -338,6 +344,14 @@ class ExecutionContext:
     def with_mode(self, mode: str) -> ExecutionContext:
         return replace(self, memory_mode=stricter_memory_mode(self.memory_mode, mode))
 
+    def promoted_to_persistent(self) -> ExecutionContext:
+        """The one way to loosen a record's mode: "Keep this chat" on an ephemeral session.
+
+        ``with_mode`` only tightens. The sole caller is ``chat_fork._bind_fork_execution``,
+        for a promotion the dashboard owner confirmed.
+        """
+        return replace(self, memory_mode="persistent")
+
     def with_template(self, template_id: str, selection_name: str) -> ExecutionContext:
         """Run this record's store under an explicitly selected TEMPLATE.
 
@@ -558,6 +572,54 @@ def execution_for_store(
     )
 
 
+def recordless_parent_execution(
+    inherited: object, *, agent: str, memory_store: str, memory_mode: str, app: str
+) -> ExecutionContext:
+    """The execution a spawn inherits from a parent session with no execution record.
+
+    A parent with no record yet (a channel conversation whose first turn is not
+    saved) hands its child its live selection
+    (``SessionManager.get_agent_selection``) instead: *inherited* is
+    that ``(kind, name)`` pair, ``("template", "")`` when there is no parent or an
+    explicit *agent* is named. The spawn gate (``resolve_spawn_execution``) and
+    ``POST /api/spawn`` both build the child from it, so they agree on what such a
+    parent hands down. Reads config, so an event-loop caller runs it off the loop.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig, member_template_id
+
+    if (
+        not isinstance(inherited, tuple)
+        or len(inherited) != 2
+        or inherited[0] not in ("template", "member")
+        or not isinstance(inherited[1], str)
+    ):
+        raise ValueError("effective agent template is invalid")
+    execution = execution_for_store(
+        memory_store, memory_mode=memory_mode, app=app, template_id=agent or inherited[1]
+    )
+    if inherited[0] == "member":
+        from kiro_crew.crewmate_prune_migration import removed_crewmate_names
+
+        selected = KiroCrewConfig.load().agents.get(inherited[1])
+        if selected is not None:
+            execution = replace(
+                execution,
+                selection_kind="member",
+                selection_name=inherited[1],
+                template_id=member_template_id(selected),
+            )
+        elif (
+            execution.store.store_id != "default"
+            or execution.member_id is not None
+            or inherited[1] not in removed_crewmate_names()
+        ):
+            raise ValueError("selected member is unavailable")
+        # Otherwise the member is a synced crewmate the startup prune removed:
+        # same rule ``adopt_removed_synced_crewmate`` applies to records, so the
+        # run keeps its template on the shared store.
+    return execution
+
+
 def validate_execution(
     execution: ExecutionContext, *, validate_memory_files: bool = True
 ) -> ExecutionContext:
@@ -577,6 +639,60 @@ def validate_execution(
         if identity != (execution.member_id, execution.store.store_id):
             raise _unavailable("stored database identity changed")
     return execution
+
+
+def is_bot_own_execution(execution: ExecutionContext | None, config: Any = None) -> bool:
+    """Whether *execution* runs on what is a Bot's own: its memory store or its chat.
+
+    A record bound to a store other than the shared one runs on a Bot's private
+    store, whatever its selection kind and whether or not it carries the Bot's
+    id: a Bot's worker (a ``template`` record with the Bot's id), a legacy Bot
+    on a named store (a ``template`` record with no id). A ``member`` record on
+    the shared store is a Bot's own when it carries a Bot's id or chats on the
+    conductor (a Bot with its own file, ``mate_worker.is_conductor_execution``).
+    A record of either kind whose template is a Bot's own file
+    (``mate_worker.is_mate_owned_agent``) runs that Bot's prompt, servers and
+    tools. A record on the shared store with a plain template (the reserved
+    ``default`` row, a row the agent sync wrote) has nothing of its own. The rule
+    an app is held to wherever it names an agent: it does not reach a Bot's own
+    by naming the Bot (``apps.cron_sdk``, ``apps.spawn_sdk``, ``slot_ownership``).
+    """
+    if execution is None:
+        return False
+    from kiro_crew import mate_worker
+    from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
+
+    if execution.member_id is not None or execution.store.store_id != DEFAULT_MEMORY_STORE:
+        return True
+    return mate_worker.is_mate_owned_agent(
+        execution.template_id
+    ) or mate_worker.is_conductor_execution(execution, config)
+
+
+def is_same_bot(caller: ExecutionContext | None, target: ExecutionContext | None) -> bool:
+    """Whether *caller* already runs as the Bot *target* names, so handing *target*
+    work is the caller handing work to itself.
+
+    Both records must be present and on the same store. A store other than the
+    shared one belongs to one Bot, and :class:`MemoryStoreRef` equality also
+    compares its ``member_id``, so the same named store is the same Bot. Every
+    record on the shared store has the same ``MemoryStoreRef("default", None)``,
+    so there the store says nothing: two such records are the same Bot only when
+    both are ``member`` selections of the same non-empty ``selection_name``. A
+    ``template`` record on the shared store names no Bot, so it is never one.
+    """
+    if caller is None or target is None or caller.store != target.store:
+        return False
+    from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
+
+    if caller.store.store_id != DEFAULT_MEMORY_STORE:
+        return True
+    return (
+        caller.selection_kind == "member"
+        and target.selection_kind == "member"
+        and bool(caller.selection_name)
+        and caller.selection_name == target.selection_name
+    )
 
 
 def derive_execution(
@@ -643,9 +759,9 @@ def revouch_at_verified_admission(
     The recovery this process cannot do from the durable record alone. A restart
     (or a cap eviction) empties `_VOUCHED_EXECUTIONS` while the durable record
     survives, so a rehydrated member session's own-store dispatch is refused --
-    `read_vouched_session_execution` answers None -- until its owner re-selects the
-    agent and re-binds through the durable path. This restores the vouch WITHOUT
-    that owner action, at the session's next gate-verified admission.
+    `read_vouched_session_execution` answers None. Picking the agent again does not
+    vouch a chat that has messages, so nothing else on this chat restores it. This
+    restores the vouch at the session's next gate-verified admission.
 
     The trust source is the VERIFIED session key AND config, never the durable
     record. The caller passes ``verified_session_key`` only after the admission
@@ -675,7 +791,7 @@ def revouch_at_verified_admission(
     Callable only where the key is genuinely gate-verified; every other reader of
     the vouched map stays read-only.
     """
-    from kiro_crew.members import is_member_session_key, slug_from_dm_slot_key
+    from kiro_crew.members import _slot_part, is_member_session_key, slug_from_dm_slot_key
 
     if not verified_session_key:
         return False
@@ -685,15 +801,11 @@ def revouch_at_verified_admission(
         return _revouch_from_durable_record(verified_session_key, execution, config)
     # The member id the VERIFIED key names, taken from the key's own slug rather
     # than from any field the session writes. `is_member_session_key` accepts the
-    # `dashboard_`/`dashboard:` layer prefixes, so strip the same set before the
-    # canonical `slug_from_dm_slot_key`, which drops the `.memory-<store>` slot
-    # suffix so a key that carries it still reads the bare slug.
-    key = verified_session_key
-    for prefix in ("dashboard_", "dashboard:"):
-        if key.startswith(prefix):
-            key = key[len(prefix) :]
-            break
-    verified_member_id = slug_from_dm_slot_key(key)
+    # `dashboard_`/`dashboard:` layer prefixes, so strip them with the same
+    # `_slot_part` it reads before the canonical `slug_from_dm_slot_key`, which
+    # drops the `.memory-<store>` slot suffix so a key that carries it still reads
+    # the bare slug.
+    verified_member_id = slug_from_dm_slot_key(_slot_part(verified_session_key))
     if not verified_member_id or verified_member_id != execution.member_id:
         # The record claims a member the verified key does not name -- the forgery
         # shape. Vouch for nothing.
@@ -770,6 +882,61 @@ def _revouch_from_durable_record(
         return _VOUCHED_EXECUTIONS.get(_live_key(verified_session_key)) is not None
 
 
+def source_vouch_agrees(source_key: str, execution: ExecutionContext, config: Any = None) -> bool:
+    """Whether this gateway already vouches *source_key* for *execution*'s member and store.
+
+    Read-only: it vouches for nothing. A fork asks it before binding its child,
+    because the identity a fork copies comes from the source session's own record,
+    which that session writes, so the copy may only carry own-store authority the
+    gateway itself already gave the source. Without it every fork of a member
+    conversation is published unvouched, and its own-store ``session_create`` is
+    refused for the child's whole life: no restart re-vouches it (its ``chat-`` key
+    names no member and it has no durable copy) and no agent re-pick can reach it
+    (a conversation with messages cannot be re-pinned).
+
+    The gateway's word is the in-memory vouch, or after a restart or a cap eviction
+    the durable copy ``bind_session_execution`` wrote when it vouched. A durable copy
+    counts only while config still gives its member that store, the same check the
+    restart self-heal applies, so a member deleted or re-pointed since carries
+    nothing. *config* is loaded only for that fallback when the caller passes none.
+
+    A source whose record was rewritten to name a peer's store copies that peer's
+    store into *execution*, and neither source of the gateway's word names it, so
+    the answer is False and the child is published unvouched, as before.
+    """
+    if execution.member_id is None:
+        return False
+    with _EXECUTION_LOCK:
+        vouched = _VOUCHED_EXECUTIONS.get(_live_key(source_key))
+    if vouched is None:
+        from kiro_crew._durable_vouch import read_durable_vouch
+
+        record = read_durable_vouch(source_key)
+        if record is None:
+            return False
+        try:
+            vouched = execution_from_record({EXECUTION_CONTEXT_KEY: record})
+            if vouched.member_id is None:
+                return False
+            if config is None:
+                from kiro_crew.config.loader import KiroCrewConfig
+
+                config = KiroCrewConfig.load()
+            alias, _ = member_config_for_id(config, vouched.member_id)
+            canonical = resolve_member_execution(config, alias)
+        except Exception:
+            return False
+        if canonical.store.store_id != vouched.store.store_id:
+            return False
+    # The memory mode is compared too, the way `_revouch_from_durable_record` does.
+    # A restricted child never vouches anyway, so this only keeps the two rules alike.
+    return (
+        vouched.member_id == execution.member_id
+        and vouched.store == execution.store
+        and vouched.memory_mode == execution.memory_mode
+    )
+
+
 def read_live_session_execution(session_key: str) -> ExecutionContext | None:
     """Snapshot the live carrier for generation-safe restricted-session cleanup."""
     with _EXECUTION_LOCK:
@@ -835,23 +1002,63 @@ def rollback_live_session_tightening(
         return True
 
 
-@overload
-def read_session_execution(session_key: str, *, required: Literal[True]) -> ExecutionContext: ...
+def _session_record_state(session_key: str) -> tuple[dict[str, Any], str]:
+    """This session's metadata record, read fresh, and its ``METADATA_LINE_*`` state.
+
+    Through ``kiro_crew.history`` when that module is loaded, so whatever stands in
+    for its ``ConversationLog`` still answers. Where it is not loaded, the record is
+    read by the rules the store itself uses (``history_metadata_line``,
+    ``history_files.transcript_stems``) without loading the store: a stdio MCP server
+    reads its session's record for a tool description before it has imported the
+    code that runs its tools.
+    """
+    history = sys.modules.get("kiro_crew.history")
+    if history is None:
+        from kiro_crew.history_files import _sessions_dir, transcript_stems
+        from kiro_crew.history_metadata_line import read_metadata_state
+
+        return read_metadata_state(_sessions_dir(), transcript_stems(session_key))
+    log = history.ConversationLog()
+    record, readable = log.get_metadata_status(session_key)
+    if readable:
+        return record, METADATA_LINE_READABLE
+    # The state comes from a second read. One that finds the line readable again does
+    # not turn the failed read's empty record into a record, so it stays unreadable.
+    state = log.metadata_line_state(session_key)
+    return record, METADATA_LINE_TRANSIENT if state == METADATA_LINE_READABLE else state
 
 
 @overload
 def read_session_execution(
-    session_key: str, *, required: Literal[False] = False
+    session_key: str,
+    *,
+    required: Literal[True],
+    repair_project: str | None | object = ...,
+) -> ExecutionContext: ...
+
+
+@overload
+def read_session_execution(
+    session_key: str,
+    *,
+    required: Literal[False] = False,
+    repair_project: str | None | object = ...,
 ) -> ExecutionContext | None: ...
 
 
 @overload
-def read_session_execution(session_key: str, *, required: bool) -> ExecutionContext | None: ...
+def read_session_execution(
+    session_key: str, *, required: bool, repair_project: str | None | object = ...
+) -> ExecutionContext | None: ...
 
 
-def read_session_execution(session_key: str, *, required: bool = False) -> ExecutionContext | None:
-    from kiro_crew.history import ConversationLog
-
+def read_session_execution(
+    session_key: str,
+    *,
+    required: bool = False,
+    repair_project: str | None | object = ...,
+) -> ExecutionContext | None:
+    """Read the carrier; alias repair requires an explicit captured project."""
     with _EXECUTION_LOCK:
         live = _LIVE_EXECUTIONS.get(_live_key(session_key))
     if live is not None:
@@ -866,11 +1073,20 @@ def read_session_execution(session_key: str, *, required: bool = False) -> Execu
         record = read_state(session_key.split(":", 1)[1])
         if record is not None:
             return read_run_execution(session_key.split(":", 1)[1])
-    record, readable = ConversationLog().get_metadata_status(session_key)
-    if not readable:
-        raise _unavailable("session record is unreadable")
+    record, line_state = _session_record_state(session_key)
+    if line_state != METADATA_LINE_READABLE:
+        reason = _unreadable_reason_for(line_state)
+        raise _unavailable(reason)
     execution = execution_from_record(record, required=required)
     if execution is not None:
+        # Only contextual binding resolution can prove the active project. A
+        # generic worker read must not repair from stale durable project data.
+        if repair_project is None or isinstance(repair_project, str):
+            repaired = _repair_alias_template_carrier(
+                session_key, record, execution, repair_project
+            )
+            if repaired is not None:
+                execution = repaired
         # The line's own ``memory_mode`` is the file's privacy contract and a
         # ratchet every writer folds; the record carried beside it holds a mode
         # of its own and can lag a tightening of the line (a hand-edited
@@ -884,9 +1100,7 @@ def read_session_execution(session_key: str, *, required: bool = False) -> Execu
         raise _missing_identity(_OPEN_A_NEW_CHAT_REMEDY)
     store = record.get("memory_store")
     if store and store != "default":
-        from kiro_crew.memory_stores import memory_store_version
-
-        if memory_store_version(store) == 2:
+        if _declared_store_version(store) == 2:
             backfilled = _backfill_legacy_member_record(session_key, record, store)
             if backfilled is not None:
                 return backfilled
@@ -894,9 +1108,99 @@ def read_session_execution(session_key: str, *, required: bool = False) -> Execu
     return None
 
 
+def _declared_store_version(store: str) -> int:
+    """The declared memory version of a chat's recorded store, or a named refusal.
+
+    The chat still fails closed: ``memory_store_version`` alone decides whether the
+    store is usable. When it refuses, the refusal is re-raised naming the store and
+    the step that brings the chat back: restore the entry, correct its version, or
+    start a new chat. When a config file could not be read, the stores it declares
+    are missing for that reason, so the refusal names that file instead.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.memory_stores import (
+        UnknownMemoryStore,
+        memory_store_version,
+        validate_memory_store_name,
+    )
+
+    validate_memory_store_name(store)
+    try:
+        return memory_store_version(store)
+    except UnknownMemoryStore as refused:
+        config = KiroCrewConfig.load()
+        raise UnknownMemoryStore(
+            f"Memory store declaration is unavailable for {store!r}: "
+            f"{_undeclared_store_remedy(config, store)}; Global was not used"
+        ) from refused
+
+
+def _undeclared_store_remedy(config: object, store: str) -> str:
+    """The step that brings back a chat whose store has no usable declaration.
+
+    A present entry is named first. The overlay is deep-merged, so an unreadable
+    file may hold the rest of that entry; it is then named as well.
+    """
+    unreadable = [
+        name
+        for name, flag in (
+            ("config.json", getattr(config, "_base_unreadable", False)),
+            ("config.local.json", getattr(config, "_overlay_unreadable", False)),
+        )
+        if flag
+    ]
+    files = " and ".join(unreadable)
+    if store in getattr(config, "memory_stores", {}):
+        remedy = (
+            "its entry under memory_stores has no valid memory_version (1 or 2); "
+            "correct that entry, or open a new chat"
+        )
+        if unreadable:
+            remedy += f"; {files} could not be read and may hold the rest of that entry"
+        return remedy
+    if unreadable:
+        return (
+            f"{files} could not be read, so no memory store declared "
+            f"there is available; fix {'those files' if len(unreadable) > 1 else 'that file'}"
+        )
+    return (
+        "this chat's store is no longer declared; restore its entry under "
+        "memory_stores in config.json or config.local.json, or open a new chat"
+    )
+
+
 _OPEN_A_NEW_CHAT_REMEDY = (
     "open a new chat with the same member (its memory is intact) or archive this one"
 )
+
+
+#: The two refusals an unreadable session record answers with. Fixed text,
+#: like every reason here, because a caller shows it to the user unredacted.
+_UNREADABLE_RECORD_REASON = "session record is unreadable"
+_DAMAGED_RECORD_REASON = (
+    "session record is unreadable (its first line is damaged); start a new chat "
+    "(memory is intact) or archive this one"
+)
+
+
+def _unreadable_record_reason(log: Any, session_key: str) -> str:
+    """The refusal reason for a session record that could not be read.
+
+    A DAMAGED first line (bytes that are not JSON or not UTF-8) is told apart
+    from a read that failed this once: no retry reads damaged bytes, so its
+    reason names the step that works instead of reading as "try again". The
+    refusal itself is unchanged -- the member binding and privacy mode the line
+    held are unknowable, so nothing runs as an ordinary or Global chat in its
+    place.
+    """
+    return _unreadable_reason_for(log.metadata_line_state(session_key))
+
+
+def _unreadable_reason_for(line_state: str) -> str:
+    """The refusal reason for a metadata line in *line_state* (not readable)."""
+    return (
+        _DAMAGED_RECORD_REASON if line_state == METADATA_LINE_CORRUPT else _UNREADABLE_RECORD_REASON
+    )
 
 
 def _missing_identity(remedy: str):
@@ -1022,7 +1326,7 @@ def _backfill_legacy_member_record(
     not `bind_session_execution`, which would re-enter this read. The store came
     from the session's own record, so the result is never vouched: the migrated
     session is on the same footing as a member session after a restart and
-    re-establishes own-store authority the same way, by re-selecting its agent.
+    re-establishes own-store authority the same way, at a gate-verified admission.
     """
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.history import ConversationLog
@@ -1077,6 +1381,189 @@ def _backfill_legacy_member_record(
     if not readable:
         raise _unavailable("session record is unreadable")
     return execution_from_record(current, required=False)
+
+
+def _template_absence_proven(template_id: str, project: str | None) -> bool:
+    """A fresh, complete read of the template scopes proves the name absent.
+
+    Dispatch caches tolerate incomplete reads; a permanent namespace rewrite
+    cannot. Keep this proof local so resolver warm-ups cannot replace it.
+    """
+    from kiro_crew.agent_discovery import (
+        apple_double_sidecar,
+        plain_markdown_document,
+        read_agent_spec_strict,
+    )
+    from kiro_crew.agent_spec_format import is_markdown_spec, iter_agent_spec_files_strict
+    from kiro_crew.config.paths import kiro_agents_dir, project_agents_dir
+    from kiro_crew.security import is_sensitive_path
+
+    directories = [kiro_agents_dir()]
+    if project:
+        directories.append(project_agents_dir(project))
+    for directory in directories:
+        if is_sensitive_path(str(directory)):
+            return False
+        try:
+            files = iter_agent_spec_files_strict(directory)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False
+        for path in files:
+            try:
+                spec = read_agent_spec_strict(
+                    path, operation="repair_session_execution", source="unknown"
+                )
+            except ValueError:
+                if apple_double_sidecar(path) or (
+                    is_markdown_spec(path) and plain_markdown_document(path)
+                ):
+                    continue
+                return False
+            except OSError:
+                return False
+            if isinstance(spec, dict):
+                name = spec.get("name")
+                if (name if isinstance(name, str) and name else path.stem) == template_id:
+                    return False
+    return True
+
+
+def _repair_alias_template_carrier(
+    session_key: str,
+    record: Mapping[str, Any],
+    carrier: ExecutionContext,
+    active_project: str | None,
+) -> ExecutionContext | None:
+    """Rebind a fork only when its parent proves the intended namespace.
+
+    A fork of a carrier-less member chat can carry the parent's alias in
+    ``template_id``. kiro-cli is then asked for a template that does not exist
+    and the child cannot run a turn, and the read above keeps answering from
+    that carrier because it decodes, so the child stays frozen.
+
+    The child's carrier alone is not enough evidence: a deliberately
+    template-stamped parent yields the same child carrier, and a fork can reach
+    this read without the parent's ``agent_kind`` on the child. The durable
+    ``forked_from`` link is therefore the authority. Repair only while that
+    parent is still readable, carries no execution carrier, names the same
+    agent, and is not explicitly stamped ``template``. A missing ``agent_kind``
+    is a member selection under ``_resolve_agent_selection`` when the name is a
+    configured alias, the same rule the parent's own turns and the fork path
+    apply.
+
+    The alias must resolve to the store already named by the child, and V2 is
+    refused rather than opened from inferred identity. Restricted records are
+    also left alone. Every failed proof returns ``None`` and preserves the
+    stored carrier. The successful write is a compare-and-set against both the
+    carrier and the parent link, not ``bind_session_execution``, which would
+    re-enter this read.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_identity
+    from kiro_crew.config.loader_snapshots import _materialized_kiro_agent
+    from kiro_crew.history import ConversationLog
+    from kiro_crew.memory_stores import UnknownMemoryStore
+    from kiro_crew.session_agent_selection import _source_of_view
+
+    if carrier.selection_kind != "template" or carrier.selection_name:
+        return None
+    if carrier.member_id is not None or not carrier.template_id:
+        return None
+    if (
+        carrier.memory_mode != "persistent"
+        or record.get("memory_mode", "persistent") != "persistent"
+    ):
+        return None
+    agent = record.get("agent")
+    if not isinstance(agent, str) or not agent:
+        return None
+    if _source_of_view(agent) != carrier.template_id:
+        return None
+    # Template discovery only reads caches on the event loop. A cache miss is
+    # not proof that no same-named template exists, so defer the repair until
+    # an off-loop read can check the user and project agent directories.
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        return None
+    parent_key = record.get("forked_from")
+    if not isinstance(parent_key, str) or not parent_key:
+        return None
+    parent, readable = ConversationLog().get_metadata_status(parent_key)
+    if not readable:
+        return None
+    if parent.get("agent_kind") == "template":
+        return None
+    parent_agent = parent.get("agent")
+    if not isinstance(parent_agent, str) or _source_of_view(parent_agent) != carrier.template_id:
+        return None
+    try:
+        if execution_from_record(parent, required=False) is not None:
+            return None
+    except ValueError:
+        return None
+    project = record.get("project")
+    if project is not None and not isinstance(project, str):
+        return None
+    project_dir = project or None
+    if (active_project or None) != project_dir:
+        return None
+    config = KiroCrewConfig.load()
+    alias = resolve_agent_identity(config, carrier.template_id)[0]
+    if not alias:
+        return None
+    # A name that also names a materialized kiro-cli template in the record's
+    # project scope is ambiguous: a legitimate template fork of it writes the
+    # same carrier and the same unstamped parent, so the alias lookup alone does
+    # not prove the original selection was the member. Leave such a carrier
+    # untouched rather than swap a valid template chat onto the member.
+    if _materialized_kiro_agent(carrier.template_id, project_dir):
+        return None
+    if not _template_absence_proven(carrier.template_id, project_dir):
+        return None
+    try:
+        repaired = resolve_member_execution(
+            config,
+            alias,
+            memory_mode=carrier.memory_mode,
+            app=carrier.app,
+            validate_memory_files=False,
+        )
+    except UnknownMemoryStore:
+        return None
+    if repaired.store.store_id != carrier.store.store_id:
+        return None
+    # An explicit refusal, not an accident of store naming: a V2 crewmate's
+    # private memory is never opened by a read that only inferred the identity.
+    if getattr(config.memory_stores.get(repaired.store.store_id), "memory_version", 1) == 2:
+        return None
+    committed = ConversationLog().update_metadata_if(
+        session_key,
+        {EXECUTION_CONTEXT_KEY: repaired.to_record()},
+        lambda meta: _carrier_still(meta, carrier)
+        and meta.get("agent") == agent
+        and meta.get("forked_from") == parent_key
+        and meta.get("project") == project
+        and meta.get("memory_mode", "persistent") == record.get("memory_mode", "persistent"),
+    )
+    if committed:
+        logging.getLogger(__name__).info(
+            "Rebound session %r from an alias stamped as a template id to crewmate %r",
+            session_key,
+            alias,
+        )
+        return repaired
+    # Another reader committed first: its record is the authority, not this one.
+    current, readable = ConversationLog().get_metadata_status(session_key)
+    if not readable:
+        raise _unavailable("session record is unreadable")
+    current_execution = execution_from_record(current, required=False)
+    if current_execution is not None:
+        return current_execution.with_mode(canonical_memory_mode(current.get("memory_mode")))
+    return None
 
 
 def capture_session_execution(session_key: str, *, template_id: str = "") -> ExecutionContext:
@@ -1306,9 +1793,9 @@ def restore_live_session_execution(session_key: str, prior, published) -> bool:
             # the vouched half of the agreement -- the same forgery this map
             # exists to refuse, and the one the paragraph above describes.
             #
-            # Dropping it defers own-store dispatch until the owner re-selects the
-            # agent, which binds afresh through the durable path. That is the
-            # fail-closed direction and the recovery the spec already documents.
+            # Dropping it defers own-store dispatch until a gate-verified admission
+            # re-vouches the session. That is the fail-closed direction and the
+            # recovery the spec already documents.
             _withdraw_vouched(key)
         current = _LIVE_EXECUTIONS.get(key)
         if current is None:

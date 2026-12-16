@@ -4,7 +4,7 @@
 import { createSelector, type PayloadAction } from '@reduxjs/toolkit'
 import type { RootState } from '../index'
 import type { WorkflowRunSummary } from '../../types'
-import { normalizeRunSessionKey } from '../../apps/workflows/runModel'
+import { normalizeRunSessionKey } from '../../components/workflows/runModel'
 import type { ChatState, WorkflowRunProgress } from './state'
 import { isUnsafeKey, safeKey, workflowText } from './wire'
 
@@ -24,11 +24,24 @@ export function isTerminalWorkflowStatus(status: string | undefined | null): boo
  *  a per-slot scan over every run. Values carry the count of running runs
  *  plus the RAW name/phase of the first matching run in insertion order;
  *  they are agent-authored wire strings, so rendering sanitizes at the edge.
- *  Memoized on `workflowRuns` identity, which lets a session row read its one
- *  key with `shallowEqual` and ignore every other run's events. */
+ *  A run recorded under a slot's linked session key (a cron tab `cron-<id>` on
+ *  `cron:<id>`, a channel tab on `slack:<ts>`) is counted under that slot's
+ *  key too, so every lookup by slot key sees the runs the slot's own agent
+ *  started. Memoized on `workflowRuns` and `dashboard.slots` identity, which
+ *  lets a session row read its one key with `shallowEqual` and ignore every
+ *  other run's events. */
 export const selectSidebarWorkflowActive = createSelector(
-  [(state: RootState) => state.chat.workflowRuns],
-  (workflowRuns) => {
+  [(state: RootState) => state.chat.workflowRuns, (state: RootState) => state.dashboard.slots],
+  (workflowRuns, slots) => {
+    // Normalized slot keys per normalized linked session key. A Map, so a wire
+    // key like "__proto__" is an ordinary entry.
+    const slotKeysByLinkedKey = new Map<string, string[]>()
+    for (const s of slots) {
+      const linked = s.linked_session_key ? normalizeRunSessionKey(s.linked_session_key) : ''
+      if (!linked) continue
+      const own = normalizeRunSessionKey(s.key)
+      if (own !== linked) slotKeysByLinkedKey.set(linked, [...(slotKeysByLinkedKey.get(linked) ?? []), own])
+    }
     // Null prototype: the accumulator is indexed by a normalized session key
     // from the wire, and on a `{}` literal a key like "__proto__" would READ
     // Object.prototype as a truthy existing entry and then mutate it —
@@ -41,9 +54,15 @@ export const selectSidebarWorkflowActive = createSelector(
       // no slot — the same exclusion runBelongsToSlot encodes.
       if (r.status !== 'running' || !r.sessionKey) continue
       const key = normalizeRunSessionKey(r.sessionKey)
-      const cur = active[key]
-      if (cur) cur.count += 1
-      else active[key] = { count: 1, name: r.name || r.run_id, phase: r.phase || '' }
+      // A bare `dashboard_` / `dashboard:` normalizes to '', the same key a
+      // peer row looks itself up with (it has no local key). It names no
+      // session, so it must not light up every peer row.
+      if (!key) continue
+      for (const k of [key, ...(slotKeysByLinkedKey.get(key) ?? [])]) {
+        const cur = active[k]
+        if (cur) cur.count += 1
+        else active[k] = { count: 1, name: r.name || r.run_id, phase: r.phase || '' }
+      }
     }
     return active
   },

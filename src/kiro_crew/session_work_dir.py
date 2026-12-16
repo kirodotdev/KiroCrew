@@ -95,6 +95,30 @@ RUN_DIR_MARKER = ".kirocrew-run-dir"
 #: A memory store name, in the grammar ``memory_stores`` validates; a test pins the two.
 _MEMORY_STORE_NAME = r"[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?"
 _MEMORY_CONSOLIDATION_PREFIX = "memory-consolidation"
+#: Epoch milliseconds from ``int(time.time() * 1000)``; stays 13 digits until year 2286.
+_EPOCH_MS = r"\d{13}"
+#: Epoch seconds from ``int(time.time())``; stays 10 digits until year 2242.
+_EPOCH_SECS = r"\d{10}"
+#: Twelve hex characters from ``secrets.token_hex(6)`` (6 bytes = 12 hex digits).
+_TOKEN_HEX_6 = r"[0-9a-f]{12}"
+#: Workflow run ID ``f"wf_{high:06d}"`` from ``workflow_memory.allocate_run_id``;
+#: 6-digit zero-padded minimum, grows beyond 999999 for large allocator counts.
+_WF_RUN_ID = r"wf_[0-9]{6,}"
+#: Workflow-author startup attempt suffix ``a{n}``; ``n`` is in range 1-3.
+_WF_AUTHOR_ATTEMPT = r"a[0-9]"
+#: One segment of an issue-radar repository path: the character set Issue Radar's
+#: GitHub and GitLab segment validators admit. An Azure segment may hold a space, which
+#: ``_safe_dir_name`` rewrites; such a key stays long-lived, which keeps its folder.
+_REPO_SEGMENT = r"[A-Za-z0-9._-]+"
+#: ``<owner>/<repo>`` as it appears in an issue-radar key -- a GitLab owner may be a
+#: nested ``group/sub`` path -- paired with its directory form. ``_safe_dir_name``
+#: turns every ``/`` into ``_`` and keeps ``#``, and ``_`` is itself a segment
+#: character, so the directory form is the one segment class: splitting it back
+#: into segments would add nothing the marker does not already decide, and a
+#: nested ``_``-separated repeat there would backtrack.
+_REPO_SLUG: tuple[str, str] = (rf"{_REPO_SEGMENT}(?:/{_REPO_SEGMENT})+", _REPO_SEGMENT)
+#: ``<owner>/<repo>#<number>``: one issue or pull request of that repository.
+_REPO_ITEM: tuple[str, str] = (rf"{_REPO_SLUG[0]}#[0-9]+", rf"{_REPO_SLUG[1]}#[0-9]+")
 
 
 def _shape_runs_on_this_walk(text: str, separator: str) -> bool:
@@ -113,6 +137,11 @@ def _hex(width: int) -> str:
 
 
 #: Session-key shapes that mint ONE-RUN directories, one regex per key component.
+#: The separator between every part is ':' for the session-key regex and '_' for
+#: the directory-name regex (keys use ':' as delimiter; directory names replace
+#: ':' with '_', as ``config.paths._safe_dir_name`` does).  A component that
+#: carries another character ``_safe_dir_name`` rewrites (the ``/`` of a
+#: repository slug) is a ``(key form, directory form)`` pair instead of one regex.
 #: Subagent ids are the hex run ids ``SubagentManager._mint_agent_id`` draws --
 #: sixteen characters on this tree, eight on the shipped builds whose directories
 #: the sweep also has to recognise; cron job and run ids are the eight-hex UUID
@@ -124,18 +153,43 @@ def _hex(width: int) -> str:
 #: ``cron:<job>:<agent>`` carries a name, not eight hex digits.
 #: Both the key predicate and the directory-name filter are generated from this
 #: table so their shapes cannot diverge.
-_DERIVED_SESSION_SHAPES: tuple[tuple[str, tuple[str, ...]], ...] = (
+_DERIVED_SESSION_SHAPES: tuple[tuple[str, tuple[str | tuple[str, str], ...]], ...] = (
     ("subagent", (_hex(16),)),
     ("subagent", (_hex(8),)),
     ("cron", (_hex(8), _hex(8))),
     (_MEMORY_CONSOLIDATION_PREFIX, (_MEMORY_STORE_NAME, _hex(32))),
+    # taskrunner:refine:<epoch ms> -- one session per _run_refine call;
+    # key minted in dashboard/handlers/taskrunner.py.
+    ("taskrunner", ("refine", _EPOCH_MS)),
+    # hook:default:<epoch s>-<token_hex(6)> -- per-request default session key;
+    # minted in dashboard/handlers/hooks.py when no sessionKey is supplied.
+    ("hook", ("default", rf"{_EPOCH_SECS}-{_TOKEN_HEX_6}")),
+    # wf-author:<wf_run_id>:a<attempt> -- authoring session destroyed after each
+    # workflow run; minted in workflows/service.py.
+    ("wf-author", (_WF_RUN_ID, _WF_AUTHOR_ATTEMPT)),
+    # judge:<uuid4 hex> -- one session per judge call, destroyed on return;
+    # minted in decisions/impl_llm.py.
+    ("judge", (_hex(32),)),
+    # issue-radar-<surface>:<owner>/<repo>[#<number>]:<uuid4 hex> -- one tool-less
+    # call each, released and destroyed on return; minted only by a wheel that
+    # still ships the Issue Radar copy. The adopted app's one-shots run through
+    # ``ctx.turns.run_oneshot`` instead, so these rows keep a folder such a call
+    # left behind reading as one call's.
+    ("issue-radar-ai", (_REPO_ITEM, _hex(32))),
+    ("issue-radar-pr-ai", (_REPO_ITEM, _hex(32))),
+    ("issue-radar-reco", (_REPO_SLUG, _hex(32))),
+    ("issue-radar-tagging", (_REPO_SLUG, _hex(32))),
 )
 
 
-def _derived_shape(separator: str) -> str:
+def _derived_shape(separator: str, only: str | None = None) -> str:
+    form = 0 if separator == ":" else 1
     return "|".join(
-        re.escape(prefix) + separator + separator.join(components)
+        re.escape(prefix)
+        + separator
+        + separator.join(c if isinstance(c, str) else c[form] for c in components)
         for prefix, components in _DERIVED_SESSION_SHAPES
+        if only is None or prefix == only
     )
 
 
@@ -143,6 +197,7 @@ _DISPOSABLE_SESSION_KEY_RE = re.compile(rf"^(?:{_derived_shape(':')})$")
 #: Used as the sweep's candidate filter and to COUNT unmarked leftovers for the
 #: doctor; it authorizes no deletion on its own.
 DERIVED_NAME_RE = re.compile(rf"^(?:{_derived_shape('_')})$")
+_SUBAGENT_NAME_RE = re.compile(rf"^(?:{_derived_shape('_', only='subagent')})$")
 
 
 #: Mirrors agent_scratch's bounded owner-marker discipline. The marker is inside
@@ -172,7 +227,15 @@ def is_disposable_session_key(session_key: str | None) -> bool:
     ``cron:<job_id>`` key belongs to its persistent session; only the stateless
     ``cron:<job_id>:<run_id>`` key is a one-run directory. A memory consolidation
     call's ``memory-consolidation:<store>:<call_id>`` key lives for that one call.
-    Only a derived directory qualifies: a caller-supplied ``cwd`` is always the user's.
+    A decisions-judge call uses ``judge:<uuid4 hex>``, a taskrunner refine session
+    uses ``taskrunner:refine:<epoch ms>``, a webhook default session uses
+    ``hook:default:<epoch s>-<token_hex(6)>`` and a workflow-author session uses
+    ``wf-author:<wf_run_id>:a<attempt>``, and an issue-radar model call uses
+    ``issue-radar-<surface>:<owner>/<repo>[#<number>]:<uuid4 hex>``, whose
+    directory name has ``_`` for each ``/``.  Eval sessions are excluded: they point
+    every provider at a shared workspace, so there is no per-session derived
+    directory.  Only a derived directory qualifies: a caller-supplied ``cwd`` is
+    always the user's.
 
     The memory consolidation shape counts only where the walk holds ``.kiro`` open.
     The by-name form unlinks ``cli.json`` by path, so a junction swapped in for
@@ -186,6 +249,100 @@ def is_disposable_session_key(session_key: str | None) -> bool:
     if _DISPOSABLE_SESSION_KEY_RE.fullmatch(session_key) is None:
         return False
     return _shape_runs_on_this_walk(session_key, ":")
+
+
+def is_subagent_work_dir(path: str | Path) -> bool:
+    """Whether *path* is a sub-agent run directory this data home created.
+
+    Such a directory is the run's scratch space, never a checkout, so a caller
+    that finds it recorded as a run's cwd must not treat it as a project. The
+    name (the ``subagent`` rows of the shape table) and the parent only narrow
+    the candidates; the :data:`RUN_DIR_MARKER` naming this home is what says
+    Crew made it, so a person's ``subagent_<hex>`` checkout stays a project.
+    """
+    from kiro_crew.config.loader_locations import workspace_root
+
+    try:
+        candidate = Path(os.path.realpath(path))
+        root = Path(os.path.realpath(workspace_root(create=False)))
+    except (OSError, ValueError):
+        return False
+    if candidate.parent != root or _SUBAGENT_NAME_RE.match(candidate.name) is None:
+        return False
+    marker = _read_run_dir_marker(candidate)
+    return marker is not None and marker.home == data_home_id()
+
+
+def conversation_run_dir(cwd: str, conversation_key: str, first_key: str | None = None) -> str:
+    """*cwd* resolved, when it is the run directory derived for *conversation_key*; else "".
+
+    A sub-agent conversation that names no cwd runs in
+    ``workspace_root()/<its key as a directory name>``, and a later turn of it is
+    handed that directory back as its ``cwd``. The caller did not choose it, so no
+    directory allowlist names it. The answer is the resolved path, for the caller
+    to start the run in: the path that was compared is the path that is used.
+
+    The directory is derived from a key, never read from *cwd*: the key itself,
+    or the key of the run that started the conversation (``first_run_key``),
+    since a follow-up continued by its own id runs on its own key in the first
+    run's directory. That key is read from run records on disk, so an event-loop
+    caller reads it off the loop and passes it as *first_key*; None reads it
+    here. *cwd* must resolve to exactly ``<resolved workspace
+    root>/<derived name>`` and be a directory. A resolved path has no link left
+    in it, so a link planted at that name, a path that climbs out with ``..``, a
+    directory inside the run directory and a neighbour that only shares its
+    prefix all differ from it. A key that is not a sub-agent conversation's has
+    no run directory.
+    """
+    from kiro_crew.config.loader_locations import workspace_root
+    from kiro_crew.config.paths import _safe_dir_name
+
+    if not cwd or not conversation_key.startswith("subagent:"):
+        return ""
+    try:
+        expanded = os.path.expanduser(cwd)
+        if not os.path.isabs(expanded):
+            return ""
+        resolved = os.path.realpath(expanded)
+        root = os.path.realpath(workspace_root(create=False))
+    except (OSError, ValueError):
+        return ""
+    own = os.path.join(root, _safe_dir_name(conversation_key))
+    if resolved != own and os.path.dirname(resolved) == root:
+        first = first_run_key(conversation_key) if first_key is None else first_key
+        own = os.path.join(root, _safe_dir_name(first)) if first else own
+    return resolved if resolved == own and os.path.isdir(resolved) else ""
+
+
+def first_run_key(conversation_key: str) -> str:
+    """The key of the run that started *conversation_key*'s conversation; else "".
+
+    Each gateway-written run record's ``conversation_key`` is followed back to the
+    run that started the conversation, as ``turn_session._founding_session`` does.
+    Every run on the way must record the requested run's session id, so a record
+    whose key names a run of another conversation leads nowhere.
+    """
+    from kiro_crew.subagent_persistence import read_state
+
+    if not conversation_key.startswith("subagent:"):
+        return ""
+    run_id, seen = conversation_key.removeprefix("subagent:"), set[str]()
+    sid = ""
+    while run_id not in seen:
+        seen.add(run_id)
+        try:
+            state = read_state(run_id) or {}
+        except (OSError, ValueError):
+            return ""
+        run_sid = str(state.get("session_id") or "")
+        if not run_sid or run_sid != (sid or run_sid):
+            return ""
+        sid = run_sid
+        earlier = str(state.get("conversation_key") or "").removeprefix("subagent:")
+        if not earlier or earlier == run_id:
+            return f"subagent:{run_id}"
+        run_id = earlier
+    return ""
 
 
 def _is_disposable_dir_name(name: str) -> bool:

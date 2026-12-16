@@ -32,12 +32,14 @@ chokepoint the product actually calls.
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from kiro_crew import platform_compat
+from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.messaging.link import UNBIND_REASON_UNSPECIFIED, ChannelLink
@@ -47,6 +49,8 @@ from kiro_crew.session import (
     SessionManager,
     _Session,
 )
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import async_wait_until
 
 
 @pytest.fixture
@@ -78,6 +82,8 @@ def _provider(**attrs):
         "is_process_alive": lambda: True,
         # The registry calls this on a race loser before its shutdown.
         "disown_work_dir": lambda: None,
+        # ``LLMProvider``'s default: no spawn tier to compare.
+        "sandbox_mode": None,
     }
     base.update(attrs)
     return SimpleNamespace(**base)
@@ -152,21 +158,28 @@ class TestSessionMapDelegation:
         assert mgr.channel_key_for_stem("channel_slack_C1") == "channel:slack_C1"
         smap.channel_key_for_stem.assert_called_once_with("channel_slack_C1")
 
-    def test_set_mirror_link_forwards_accepts_inbound_as_a_keyword(self, mgr, smap) -> None:
+    @pytest.mark.parametrize(
+        "kwargs, accepts_inbound, reason",
+        [
+            pytest.param(
+                {"accepts_inbound": True},
+                True,
+                UNBIND_REASON_UNSPECIFIED,
+                id="forwards_accepts_inbound_as_a_keyword",
+            ),
+            pytest.param(
+                {"reason": "origin_rebind"}, False, "origin_rebind", id="forwards_a_callers_reason"
+            ),
+        ],
+    )
+    def test_set_mirror_link(self, mgr, smap, kwargs, accepts_inbound, reason) -> None:
+        """The unbind reason rides along on the same call: a rebind through this
+        wrapper can displace an inbound binding, and the map's audit is what
+        records which caller did it."""
         link = ChannelLink(channel_type="discord", channel_id="C9")
-        mgr.set_mirror_link("dashboard:a", link, accepts_inbound=True)
-        # The unbind reason rides along on the same call: a rebind through this
-        # wrapper can displace an inbound binding, and the map's audit is what
-        # records which caller did it.
+        assert mgr.set_mirror_link("dashboard:a", link, **kwargs) is None
         smap.set_mirror_link.assert_called_once_with(
-            "dashboard:a", link, accepts_inbound=True, reason=UNBIND_REASON_UNSPECIFIED
-        )
-
-    def test_set_mirror_link_forwards_a_callers_reason(self, mgr, smap) -> None:
-        link = ChannelLink(channel_type="discord", channel_id="C9")
-        mgr.set_mirror_link("dashboard:a", link, reason="origin_rebind")
-        smap.set_mirror_link.assert_called_once_with(
-            "dashboard:a", link, accepts_inbound=False, reason="origin_rebind"
+            "dashboard:a", link, accepts_inbound=accepts_inbound, reason=reason
         )
 
     def test_get_mirror_link_returns_the_stored_link(self, mgr, smap) -> None:
@@ -247,9 +260,13 @@ class TestCancelAndCallbacks:
         assert mgr._on_recycled is cb
 
     @pytest.mark.asyncio
-    async def test_a_raising_recycle_callback_never_escapes(self, mgr) -> None:
-        mgr.set_recycle_callback(AsyncMock(side_effect=RuntimeError("boom")))
-        await mgr._fire_recycle_callback("dashboard:a", reason="rss")
+    async def test_a_raising_recycle_callback_never_escapes(self, mgr, caplog) -> None:
+        cb = AsyncMock(side_effect=RuntimeError("boom"))
+        mgr.set_recycle_callback(cb)
+        with caplog.at_level(logging.ERROR, logger="kiro_crew.session"):
+            await mgr._fire_recycle_callback("dashboard:a", reason="rss")
+        cb.assert_awaited_once_with("dashboard:a", reason="rss")
+        assert "Recycle callback failed for dashboard:a" in caplog.messages
 
 
 # ── _resolve_agent_model ──────────────────────────────────────
@@ -270,23 +287,25 @@ class TestResolveAgentModel:
             assert SessionManager._resolve_agent_model("researcher") == "auto"
         assert SessionManager._agent_model_cache["researcher"][1] == 0.0
 
-    def test_an_unparsable_agent_file_is_skipped_not_fatal(self, tmp_path) -> None:
-        """A hand-edited agent JSON with a syntax error must not take the whole
-        resolver down — every other agent's model would stop resolving."""
+    @pytest.mark.parametrize(
+        "file_text, expected",
+        [
+            # A hand-edited agent JSON with a syntax error must not take the whole
+            # resolver down — every other agent's model would stop resolving.
+            pytest.param("{not json", "auto", id="an_unparsable_agent_file_is_skipped_not_fatal"),
+            pytest.param(
+                '{"name": "researcher", "model": "sonnet-9"}',
+                "sonnet-9",
+                id="a_readable_agent_file_supplies_its_pinned_model",
+            ),
+        ],
+    )
+    def test_agent_file_model_resolution(self, tmp_path, file_text, expected) -> None:
         agents = tmp_path / "agents"
         agents.mkdir()
-        (agents / "researcher.json").write_text("{not json", encoding="utf-8")
+        (agents / "researcher.json").write_text(file_text, encoding="utf-8")
         with patch("kiro_crew.session.kiro_agents_dir_path", return_value=agents):
-            assert SessionManager._resolve_agent_model("researcher") == "auto"
-
-    def test_a_readable_agent_file_supplies_its_pinned_model(self, tmp_path) -> None:
-        agents = tmp_path / "agents"
-        agents.mkdir()
-        (agents / "researcher.json").write_text(
-            '{"name": "researcher", "model": "sonnet-9"}', encoding="utf-8"
-        )
-        with patch("kiro_crew.session.kiro_agents_dir_path", return_value=agents):
-            assert SessionManager._resolve_agent_model("researcher") == "sonnet-9"
+            assert SessionManager._resolve_agent_model("researcher") == expected
 
     def test_a_raising_spec_reader_falls_back_to_auto(self, tmp_path) -> None:
         agents = tmp_path / "agents"
@@ -373,11 +392,12 @@ class TestWarmPoolQueueRaces:
         mgr._warm_pool = _RacedQueue()
         mgr._discard_pool_provider = AsyncMock()
         with (
-            patch.object(mgr, "start_pool", AsyncMock()),
+            patch.object(mgr, "start_pool", AsyncMock()) as start_pool,
             patch("kiro_crew.session.build_provider_factory", return_value=MagicMock()),
         ):
             await mgr.refresh_defaults()
         mgr._discard_pool_provider.assert_not_called()
+        start_pool.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_reload_provider_factory_survives_a_lost_entry(self, mgr) -> None:
@@ -398,8 +418,10 @@ class TestWarmPoolQueueRaces:
         mgr._warm_pool = _RacedQueue()
         mgr._fill_warm_pool = AsyncMock()
         mgr._discard_pool_provider = AsyncMock()
+        mgr._pool_sweep_pids.add(77)
         await mgr._sweep_warm_pool_once()
         mgr._discard_pool_provider.assert_not_called()
+        assert mgr._pool_sweep_pids == set(), "the sweep shield is cleared"
 
     @pytest.mark.asyncio
     async def test_health_sweep_no_ops_when_the_pool_is_disabled(self, mgr) -> None:
@@ -429,6 +451,7 @@ class TestWarmPoolQueueRaces:
         mgr._fill_warm_pool = AsyncMock()
         mgr._discard_pool_provider = AsyncMock()
         await mgr._sweep_warm_pool_once()
+        assert mgr._warm_pool.qsize() == 0  # not re-enqueued as healthy
         mgr._discard_pool_provider.assert_awaited_once()
         assert mgr._discard_pool_provider.await_args.args[0] is dead
 
@@ -447,9 +470,11 @@ class TestPoolHealthLoop:
 
 
 class TestPoolDecisionMetric:
-    def test_a_failing_recorder_never_reaches_the_caller(self, mgr) -> None:
+    def test_a_failing_recorder_never_reaches_the_caller(self, mgr, caplog) -> None:
         with patch("kiro_crew.session.get_recorder", side_effect=RuntimeError("no otel")):
-            mgr._record_pool_decision("hit", "dashboard:a")
+            with caplog.at_level(logging.DEBUG, logger="kiro_crew.session"):
+                mgr._record_pool_decision("hit", "dashboard:a")
+        assert "pool decision metric emit failed" in caplog.messages
 
 
 # ── Pool provider discard ────────────────────────────────────────────────────
@@ -468,11 +493,10 @@ class TestDiscardPoolProvider:
         with patch("kiro_crew.session._sync_kill_provider") as killer:
             with pytest.raises(_Bang):
                 await mgr._discard_pool_provider(provider, "unit")
-        # Dispatched to the executor; wait for the worker to pick it up.
-        for _ in range(200):
-            if killer.call_count:
-                break
-            await asyncio.sleep(0.001)
+        # Dispatched to the executor; wait on the field the assertion reads.
+        # MagicMock sets call_args *after* it bumps call_count, so waiting on
+        # call_count can return while call_args is still None on a slow runner.
+        await async_wait_until(lambda: killer.call_args is not None)
         assert killer.call_args.args[0] is provider
 
     @pytest.mark.asyncio
@@ -604,7 +628,7 @@ class TestGetBgSessionRespawn:
                 return True
 
             async def create_session(self, **kwargs):
-                return SimpleNamespace(session_id="sid-fresh")
+                return SimpleNamespace(session_id="sid-fresh", kas_memory_mode="")
 
             async def kill(  # pragma: no cover — replacement only
                 self, *, expected: bool = False, reason: str = ""
@@ -643,7 +667,8 @@ class TestGetBgSessionRespawn:
             is_alive=lambda: True,
             has_active_sessions=lambda: True,
             _is_stale=AsyncMock(return_value=None),  # healthy, so never displaced
-            pid=11,
+            sandbox_mode=mgr._cfg.agent.sandbox,
+            pid=UNALLOCATABLE_PID,
             create_session=create,
             kill=AsyncMock(),
         )
@@ -669,7 +694,8 @@ class TestGetBgSessionRespawn:
             is_alive=lambda: alive[0],
             has_active_sessions=lambda: True,
             _is_stale=AsyncMock(return_value=None),  # healthy, so never displaced
-            pid=11,
+            sandbox_mode=mgr._cfg.agent.sandbox,
+            pid=UNALLOCATABLE_PID,
             create_session=create_session,
             kill=AsyncMock(side_effect=RuntimeError("kill failed")),
         )
@@ -943,7 +969,7 @@ class TestOpenTaskSession:
             mgr._sessions[key] = _Session(
                 provider=winner_provider, first_turn=FirstTurnState.NOTHING_ARMED
             )
-            return SimpleNamespace(session_id="sid-dup")
+            return SimpleNamespace(session_id="sid-dup", kas_memory_mode="")
 
         runtime = SimpleNamespace(create_session=create_session)
         mgr._get_or_bootstrap_run_runtime = AsyncMock(return_value=runtime)
@@ -951,7 +977,7 @@ class TestOpenTaskSession:
         dup = _provider(shutdown=AsyncMock(side_effect=RuntimeError("terminate failed")))
         with patch(
             "kiro_crew.acp.session_provider.AcpSessionProvider",
-            side_effect=lambda handle, rt: dup,
+            side_effect=lambda handle, rt, **_kw: dup,
         ):
             provider, is_new, resumed = await mgr.open_task_session("taskrunner:run1", key)
 
@@ -959,6 +985,215 @@ class TestOpenTaskSession:
         dup.shutdown.assert_awaited_once()
         assert mgr._sessions[key].provider is winner_provider
         mgr.release(key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "agent", "model", "effort", "bad_option"),
+    [
+        ("bot-pin", "dev-bot", "gpt-6.2-sol", "xhigh", ""),
+        ("crew-defaults", None, "gpt-6.3-astra", "low", ""),
+        ("effort-only", "dev-bot", "gpt-6.3-astra", "xhigh", ""),
+        ("unsupported-effort", "dev-bot", "gpt-6.2-sol", "", ""),
+        ("missing-effort-option", "dev-bot", "gpt-6.2-sol", "", ""),
+        ("no-pins", None, "", "", ""),
+        ("refused-model", "dev-bot", "gpt-6.2-sol", "xhigh", "model"),
+        ("model-transport", "dev-bot", "gpt-6.2-sol", "xhigh", "model"),
+        ("refresh-model", "dev-bot", "gpt-6.2-sol", "xhigh", ""),
+        ("refused-effort", "dev-bot", "gpt-6.2-sol", "xhigh", "reasoning_effort"),
+        ("effort-readback", "dev-bot", "gpt-6.2-sol", "xhigh", "reasoning_effort"),
+    ],
+)
+async def test_taskrunner_codex_applies_model_and_effort_before_returning(
+    cfg, mgr, monkeypatch, case, agent, model, effort, bad_option
+):
+    from kiro_crew.acp.client import AcpError, AcpProcessDied
+    from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
+    from kiro_crew.config.loader import KiroCrewAgentConfig
+    from kiro_crew.session_capabilities import CapabilityPreparation
+
+    cfg.agent.acp_backend = "codex"
+    auto_model = case in ("effort-only", "no-pins")
+    cfg.agent.model = "auto" if auto_model else "gpt-6.3-astra"
+    cfg.agent.reasoning_effort = "" if auto_model else "low"
+    cfg.agents["dev-bot"] = KiroCrewAgentConfig(
+        model="auto" if auto_model else "gpt-6.2-sol",
+        reasoning_effort="max" if case == "unsupported-effort" else "xhigh",
+    )
+    key = "taskrunner:run7:task1"
+    runtime = MagicMock(acp_backend="codex")
+    handle = AcpSessionHandle(
+        session_id="sid-step",
+        queue=asyncio.Queue(),
+        runtime=runtime,
+        watchdog=WatchdogSettings(),
+    )
+    options = [
+        {
+            "id": "model",
+            "type": "select",
+            "currentValue": "gpt-6.3-astra",
+            "options": [{"value": "gpt-6.3-astra"}, {"value": "gpt-6.2-sol"}],
+        },
+        {
+            "id": "reasoning_effort",
+            "type": "select",
+            "currentValue": "medium",
+            "options": [{"value": level} for level in ("low", "medium", "xhigh")],
+        },
+    ]
+    if case == "missing-effort-option":
+        options.pop()
+    if case == "refresh-model":
+        target = options[0]["options"].pop()
+
+        async def refresh_models(*, force):
+            assert force is True
+            options[0]["options"].append(target)
+            handle.store_session_config({"configOptions": options})
+            return handle.available_models
+
+        monkeypatch.setattr(handle, "refresh_available_models", refresh_models)
+    handle.store_session_config({"configOptions": options})
+    writes = []
+
+    async def set_config_option(option, value):
+        assert key not in mgr._sessions
+        selected = next(record for record in options if record["id"] == option)
+        assert value in [candidate["value"] for candidate in selected["options"]]
+        if option == bad_option:
+            if case == "model-transport":
+                raise AcpProcessDied("Codex disconnected")
+            if case != "effort-readback":
+                raise AcpError("Invalid params", code=-32602)
+            # A successful reply can still show the previous setting.
+            return
+        selected["currentValue"] = value
+        writes.append((option, value))
+
+    monkeypatch.setattr(handle, "set_config_option", set_config_option)
+    monkeypatch.setattr(
+        "kiro_crew.session_capabilities.prepare_runtime",
+        lambda agent, *_: CapabilityPreparation(agent or ""),
+    )
+    provider = _provider()
+    monkeypatch.setattr(
+        "kiro_crew.session._load_acp_session_provider_type",
+        lambda: lambda *args, **kwargs: provider,
+    )
+    runtime.create_session = AsyncMock(return_value=handle)
+    mgr._get_or_bootstrap_run_runtime = AsyncMock(return_value=runtime)
+    mgr._bg_backend_supports_runtime = lambda: True
+
+    if bad_option:
+        error = (
+            pytest.raises(AcpProcessDied, match="Codex disconnected")
+            if case == "model-transport"
+            else pytest.raises(ValueError, match="could not apply the Task Runner")
+        )
+        with error:
+            await mgr.open_task_session("taskrunner:run7:runtime", key, agent=agent)
+        assert key not in mgr._sessions
+        provider.shutdown.assert_awaited_once()
+        return
+
+    _, is_new, _ = await mgr.open_task_session("taskrunner:run7:runtime", key, agent=agent)
+    try:
+        assert is_new
+        expected = [] if auto_model else [("model", model)]
+        if effort:
+            expected.append(("reasoning_effort", effort))
+        assert writes == expected
+        assert options[0]["currentValue"] == (model or "gpt-6.3-astra")
+        if len(options) > 1:
+            assert options[1]["currentValue"] == (effort or "medium")
+    finally:
+        mgr.release(key)
+
+
+class TestTaskStepCliDefaultModel:
+    """A run's step session on a KAS runtime starts on kiro-cli's
+    ``chat.defaultModel`` when nothing pins a model."""
+
+    async def _open(
+        self,
+        mgr,
+        monkeypatch,
+        *,
+        backend: str,
+        agent_model: str = "",
+        cwd: str | None = "/work/step",
+    ):
+        key = "taskrunner:run7:step1"
+        held: list[bool] = []
+
+        async def _set_model(model, *, inherit=False):
+            # The step owns its turn while the model is applied.
+            held.append(mgr._sessions[key].semaphore.locked())
+
+        handle = SimpleNamespace(
+            session_id="sid-step", kas_memory_mode="", set_model=AsyncMock(side_effect=_set_model)
+        )
+
+        async def create_session(**kwargs):
+            return handle
+
+        # A run engine at the pin: a KAS run runtime below the sharing floor gives
+        # each step its own process instead.
+        runtime = SimpleNamespace(
+            create_session=create_session,
+            acp_backend=backend,
+            _work_dir="/work/run",
+            _harness=SimpleNamespace(
+                bundle_engine_version=KAS_PIN_VERSION, relay_engine_version=""
+            ),
+        )
+        mgr._get_or_bootstrap_run_runtime = AsyncMock(return_value=runtime)
+        read_dirs: list[object] = []
+
+        def _cli_default(work_dir=None):
+            read_dirs.append(work_dir)
+            return "cli-default-model"
+
+        monkeypatch.setattr("kiro_crew.acp.kas_cli_settings.kiro_cli_default_model", _cli_default)
+        monkeypatch.setattr(mgr._cfg, "acp_effective_model", lambda agent, override: agent_model)
+        monkeypatch.setattr(
+            "kiro_crew.session._load_acp_session_provider_type",
+            lambda: lambda h, rt, **_kw: _provider(),
+        )
+        await mgr.open_task_session("taskrunner:run7", key, agent="kirocrew", cwd=cwd)
+        mgr.release(key)
+        return handle, read_dirs, held
+
+    @pytest.mark.asyncio
+    async def test_an_unpinned_kas_step_inherits_the_cli_default(self, mgr, monkeypatch) -> None:
+        handle, read_dirs, held = await self._open(mgr, monkeypatch, backend=ACP_BACKEND_KAS)
+        assert handle.set_model.await_args_list == [((("cli-default-model",)), {"inherit": True})]
+        assert read_dirs == ["/work/step"]
+        assert held == [True]
+
+    @pytest.mark.asyncio
+    async def test_a_step_with_no_folder_reads_the_runtimes(self, mgr, monkeypatch) -> None:
+        _handle, read_dirs, _held = await self._open(
+            mgr, monkeypatch, backend=ACP_BACKEND_KAS, cwd=None
+        )
+        assert read_dirs == ["/work/run"]
+
+    @pytest.mark.asyncio
+    async def test_a_kiro_step_sends_nothing(self, mgr, monkeypatch) -> None:
+        from kiro_crew.acp.types import ACP_BACKEND_KIRO
+
+        handle, read_dirs, _held = await self._open(mgr, monkeypatch, backend=ACP_BACKEND_KIRO)
+        handle.set_model.assert_not_awaited()
+        assert read_dirs == []
+
+    @pytest.mark.asyncio
+    async def test_a_model_crew_pins_is_left_alone(self, mgr, monkeypatch) -> None:
+        handle, read_dirs, _held = await self._open(
+            mgr, monkeypatch, backend=ACP_BACKEND_KAS, agent_model="crew-default-model"
+        )
+        handle.set_model.assert_not_awaited()
+        assert read_dirs == []
 
 
 # ── Signal escalation ────────────────────────────────────────────────────────

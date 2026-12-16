@@ -4,27 +4,37 @@ Covers ``models``' pinned download (a verified payload landing at its final path
 tampered or truncated payload refused with no file left, a non-HTTPS URL refused before
 any request, an oversized response stopped within one chunk of the pinned size, an
 unreachable host leaving no staging descriptor, a mirror base URL, progress against the
-pinned total, cancellation), the store's escape hatch, a present model returned without
-a download but verified against its pin rather than its size or forgeable metadata, the
-digest read once per load, and the load path's digest stage kept apart from a first-run
-download. No test touches the network: each one that reaches the downloader replaces
-``urllib.request.urlopen``, with ``_stub_urlopen`` from ``stt_engine_helpers.py`` or a
-local double for a failure shape.
+pinned total, cancellation, a redirect that may change host but never leave https), the
+store's escape hatch, a present model returned without a download but verified against
+its pin rather than its size or forgeable metadata, a mismatched file that cannot be
+removed refused rather than downloaded over (and one another check removed first still
+downloaded), the digest read once per load, and the
+load path's digest stage kept apart from a first-run download. No test touches the
+network: each one that reaches the downloader answers its connection through
+``opener_helpers.answer_with``, with ``_stub_urlopen`` from ``stt_engine_helpers.py`` or
+a local double for a failure shape, or replaces only the transport under the real
+redirect policy (``opener_helpers.redirect_to``).
 """
 
 from __future__ import annotations
 
+import dataclasses
+import errno
 import hashlib
+import logging
 import os
+import time
 import urllib.error
 
 import pytest
+from opener_helpers import answer_with, redirect_to
 from stt_engine_helpers import (
     _FakeModel,
     _pin,
     _stub_urlopen,
 )
 
+from conftest import requires_symlinks
 from kiro_crew.stt import engine as engine_mod
 from kiro_crew.stt import models
 
@@ -32,7 +42,7 @@ from kiro_crew.stt import models
 def test_a_verified_download_lands_at_the_final_path(monkeypatch, tmp_path):
     payload = b"weights" * 100
     model = _pin(monkeypatch, tmp_path, payload)
-    monkeypatch.setattr(models.urllib.request, "urlopen", _stub_urlopen(payload))
+    answer_with(monkeypatch, _stub_urlopen(payload))
     path = models._download_blocking(model)
     assert path.read_bytes() == payload
     assert not list(tmp_path.glob("*.part")), "staging file must not survive"
@@ -41,7 +51,7 @@ def test_a_verified_download_lands_at_the_final_path(monkeypatch, tmp_path):
 def test_a_tampered_payload_is_refused_and_leaves_no_file(monkeypatch, tmp_path):
     """The pin is the whole defence for a network fetch."""
     model = _pin(monkeypatch, tmp_path, b"the real weights")
-    monkeypatch.setattr(models.urllib.request, "urlopen", _stub_urlopen(b"the fake weights"))
+    answer_with(monkeypatch, _stub_urlopen(b"the fake weights"))
     with pytest.raises(models.ModelDownloadError, match="sha256 mismatch"):
         models._download_blocking(model)
     assert not (tmp_path / model.filename).exists()
@@ -51,7 +61,7 @@ def test_a_tampered_payload_is_refused_and_leaves_no_file(monkeypatch, tmp_path)
 def test_a_truncated_payload_is_refused(monkeypatch, tmp_path):
     payload = b"weights" * 100
     model = _pin(monkeypatch, tmp_path, payload)
-    monkeypatch.setattr(models.urllib.request, "urlopen", _stub_urlopen(payload[:-10]))
+    answer_with(monkeypatch, _stub_urlopen(payload[:-10]))
     with pytest.raises(models.ModelDownloadError, match="bytes"):
         models._download_blocking(model)
     assert not (tmp_path / model.filename).exists()
@@ -65,7 +75,7 @@ def test_a_non_https_url_is_refused_before_any_request(monkeypatch, tmp_path):
     def _explode(_url):
         raise AssertionError("must not open a plaintext connection")
 
-    monkeypatch.setattr(models.urllib.request, "urlopen", _explode)
+    answer_with(monkeypatch, _explode)
     with pytest.raises(models.ModelDownloadError, match="non-https"):
         models._download_blocking(model)
 
@@ -97,7 +107,7 @@ def test_an_oversized_response_is_refused_before_it_fills_the_disk(monkeypatch, 
         def __exit__(self, *_exc):
             return False
 
-    monkeypatch.setattr(models.urllib.request, "urlopen", lambda _u, timeout=None: _Endless())
+    answer_with(monkeypatch, lambda _u, timeout=None: _Endless())
 
     with pytest.raises(models.ModelDownloadError, match="exceeds the pinned"):
         models._download_blocking(model)
@@ -137,7 +147,7 @@ def test_a_transfer_stops_within_one_chunk_of_the_pinned_size(monkeypatch, tmp_p
             return False
 
     monkeypatch.setattr(models.os, "fdopen", _watch)
-    monkeypatch.setattr(models.urllib.request, "urlopen", lambda _u, timeout=None: _Endless())
+    answer_with(monkeypatch, lambda _u, timeout=None: _Endless())
 
     with pytest.raises(models.ModelDownloadError):
         models._download_blocking(model)
@@ -174,7 +184,7 @@ def test_an_unreachable_host_does_not_leak_the_staging_descriptor(monkeypatch, t
         raise urllib.error.URLError("host is down")
 
     monkeypatch.setattr(models.os, "fdopen", _spy)
-    monkeypatch.setattr(models.urllib.request, "urlopen", _unreachable)
+    answer_with(monkeypatch, _unreachable)
 
     with pytest.raises(urllib.error.URLError):
         models._download_blocking(model)
@@ -192,10 +202,33 @@ def test_the_base_url_is_overridable_for_a_mirror(monkeypatch):
     assert url == "https://mirror.example/whisper/ggml-base.bin"
 
 
+def test_the_model_hosts_redirect_to_its_download_host_is_followed(monkeypatch, tmp_path):
+    """The model host answers every model url with a redirect to a CDN host of its own."""
+    payload = b"weights" * 100
+    model = _pin(monkeypatch, tmp_path, payload)
+    url = models._model_url(model)
+    hop = f"https://cdn.example/{model.filename}"
+    requested = redirect_to(monkeypatch, url, hop, payload)
+    assert models._download_blocking(model).read_bytes() == payload
+    assert requested == [url, hop]
+
+
+def test_a_redirect_to_plaintext_is_refused(monkeypatch, tmp_path):
+    """A hop may change host, but never leave https: the pin cannot hide what is fetched."""
+    payload = b"weights" * 100
+    model = _pin(monkeypatch, tmp_path, payload)
+    url = models._model_url(model)
+    requested = redirect_to(monkeypatch, url, f"http://cdn.example/{model.filename}", payload)
+    with pytest.raises(urllib.error.URLError, match="stays on https"):
+        models._download_blocking(model)
+    assert requested == [url], "the plaintext hop was followed"
+    assert not list(tmp_path.glob("*")), "nothing fetched over plaintext may be installed"
+
+
 def test_progress_is_reported_against_the_pinned_total(monkeypatch, tmp_path):
     payload = b"w" * 4096
     model = _pin(monkeypatch, tmp_path, payload)
-    monkeypatch.setattr(models.urllib.request, "urlopen", _stub_urlopen(payload))
+    answer_with(monkeypatch, _stub_urlopen(payload))
     seen: list[tuple[int, int]] = []
     models._download_blocking(model, on_progress=lambda d, t: seen.append((d, t)))
     assert seen and seen[-1] == (len(payload), model.size_bytes)
@@ -204,10 +237,188 @@ def test_progress_is_reported_against_the_pinned_total(monkeypatch, tmp_path):
 def test_cancellation_stops_the_transfer(monkeypatch, tmp_path):
     payload = b"w" * 4096
     model = _pin(monkeypatch, tmp_path, payload)
-    monkeypatch.setattr(models.urllib.request, "urlopen", _stub_urlopen(payload))
+    answer_with(monkeypatch, _stub_urlopen(payload))
     with pytest.raises(models.ModelDownloadError, match="cancelled"):
         models._download_blocking(model, should_cancel=lambda: True)
     assert not list(tmp_path.glob("*"))
+
+
+def _killed_mid_transfer(model):
+    """The staging file a download of *model* leaves when its process is killed.
+
+    Its name comes from a real `_download_blocking`, so the sweep is held to what
+    the download stages rather than to a pattern restated here.
+    """
+    directory, pattern = models.models_dir(), f"{model.filename}.*.part"
+    before, staged = set(directory.glob(pattern)), []
+
+    def _die(url, **_kwargs):
+        staged.extend(set(directory.glob(pattern)) - before)
+        raise models.ModelDownloadError("process killed")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(models, "stream_pinned_payload", _die)
+        with pytest.raises(models.ModelDownloadError):
+            models._download_blocking(model)
+    # Only the in-process `finally` removed it, and a killed process runs none.
+    [path] = staged
+    path.write_bytes(b"partial weights")
+    return path
+
+
+def _age(path, hours):
+    stamp = time.time() - hours * 3600
+    os.utime(path, (stamp, stamp))
+
+
+def _catalog_pin(monkeypatch, tmp_path, payload: bytes) -> models.WhisperModel:
+    """`_pin` under a catalog model's name, the names the sweep looks for."""
+    return dataclasses.replace(_pin(monkeypatch, tmp_path, payload), name="base")
+
+
+def test_a_download_first_removes_every_catalog_models_stale_staging_files(
+    monkeypatch, tmp_path, caplog
+):
+    """A download killed mid-transfer leaves its partial file; a later one removes it.
+
+    Whichever model the next download is of: someone whose large-v3-turbo transfer was
+    cut off may well pick a smaller model next, and the 1.6 GB is what was left.
+    """
+    payload = b"weights" * 100
+    model = _catalog_pin(monkeypatch, tmp_path, payload)
+    stale, stuck, fresh, ahead = (_killed_mid_transfer(model) for _ in range(4))
+    turbo = _killed_mid_transfer(dataclasses.replace(model, name="large-v3-turbo"))
+    name = model.filename
+    # Not a staging name, no catalog model's, and case variants mkstemp never writes.
+    unrelated = [tmp_path / n for n in ("notes.part", f"{name}.part", f"{name}.abcdefgh.tmp")]
+    unrelated += [tmp_path / n for n in ("ggml-custom.bin.abcdefgh.part", f"{name}.ABCDEFGH.part")]
+    unrelated.append(tmp_path / f"{name.upper()}.abcdefgi.part")
+    for path in unrelated:
+        path.write_bytes(b"not a staging file")
+    # Just past and just short of the six hours.
+    for path in (stale, stuck, turbo, *unrelated):
+        _age(path, 6.02)
+    _age(fresh, 5.98)
+    _age(ahead, -1)  # written before the clock was set back an hour
+    real_unlink = os.unlink
+
+    def _unlink(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(stuck):
+            raise PermissionError("held open by a scanner")
+        real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", _unlink)
+    answer_with(monkeypatch, _stub_urlopen(payload))
+    with caplog.at_level(logging.WARNING, logger=models.logger.name):
+        assert models._download_blocking(model).read_bytes() == payload
+    kept = [tmp_path / name, stuck, fresh, ahead, *unrelated]
+    assert sorted(tmp_path.iterdir()) == sorted(kept)
+    assert f"Could not remove stale staging file {stuck}" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "planted", ["folder", pytest.param("symlink", marks=requires_symlinks), "hard link"]
+)
+def test_the_sweep_keeps_the_model_bytes_and_only_leaves_non_regular_planted_names(
+    monkeypatch, tmp_path, planted, caplog
+):
+    store, victim = tmp_path / "whisper", tmp_path / "victim.bin"
+    store.mkdir()
+    victim.write_bytes(b"outside the models folder")
+    model = _catalog_pin(monkeypatch, store, b"the new weights")
+    target = store / model.filename
+    _killed_mid_transfer(model)  # which goes, so the listing below shows the sweep ran
+    target.write_bytes(b"the installed weights")
+    trap = store / f"{model.filename}.planted_.part"
+    if planted == "symlink":
+        trap.symlink_to(victim)
+    elif planted == "folder":
+        trap.mkdir()
+    else:  # a second name for the weights, which removing it leaves in place
+        os.link(target, trap)
+    monkeypatch.setattr(models, "_STALE_STAGING_SECS", -3600, raising=False)  # flake-ok: age is off
+    answer_with(monkeypatch, _stub_urlopen(b"tampered"))
+    with caplog.at_level(logging.WARNING, logger=models.logger.name):
+        with pytest.raises(models.ModelDownloadError):
+            models._download_blocking(model)
+    assert sorted(store.iterdir()) == sorted([target] if planted == "hard link" else [target, trap])
+    assert target.read_bytes() == b"the installed weights"
+    assert victim.read_bytes() == b"outside the models folder"
+    assert "Could not remove" not in caplog.text
+
+
+@pytest.mark.parametrize("change", ["removed", pytest.param("symlink", marks=requires_symlinks)])
+def test_a_name_that_changes_after_the_sweeps_check_never_changes_its_target(
+    monkeypatch, tmp_path, change, caplog
+):
+    """Between the stat and the open, another sweep may remove the file, or a link replace it."""
+    victim = tmp_path / "victim.bin"
+    victim.write_bytes(b"outside the models folder")
+    model = _catalog_pin(monkeypatch, tmp_path / "whisper", b"the new weights")
+    stale = _killed_mid_transfer(model)
+    _age(stale, 7)
+    real_open = os.open
+
+    def _change_then_open(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(stale) and not stale.is_symlink():
+            stale.unlink()
+            if change == "symlink":
+                stale.symlink_to(victim)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", _change_then_open)
+    answer_with(monkeypatch, _stub_urlopen(b"the new weights"))
+    with caplog.at_level(logging.WARNING, logger=models.logger.name):
+        assert models._download_blocking(model).read_bytes() == b"the new weights"
+    assert stale.is_symlink() or not stale.exists(), "the sweep reached the changed name"
+    assert victim.read_bytes() == b"outside the models folder"
+    assert change == "symlink" or "Could not remove" not in caplog.text
+
+
+def test_a_running_transfer_keeps_its_file_through_another_downloads_sweep(monkeypatch, tmp_path):
+    """Two processes can fetch one model at once: a gateway and a CLI share a data home.
+
+    The age rule is turned off here, so only the running transfer's lock keeps its file.
+    """
+    payload = b"weights" * 100
+    model = _catalog_pin(monkeypatch, tmp_path, payload)
+    monkeypatch.setattr(models, "_STALE_STAGING_SECS", -3600)  # flake-ok: age rule off
+    answer_with(monkeypatch, _stub_urlopen(payload))
+    target, meanwhile = tmp_path / model.filename, []
+
+    def _another_download(_done, _total):
+        if not meanwhile:
+            meanwhile.append(models._download_blocking(model))
+
+    assert models._download_blocking(model, on_progress=_another_download) == target
+    assert meanwhile == [target]
+    assert sorted(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.asyncio
+async def test_what_a_quick_retry_keeps_goes_at_a_load_past_the_six_hours(monkeypatch, tmp_path):
+    """A transfer cut off, a retry minutes later that lands, and no download after it.
+
+    The retry's sweep keeps files minutes old, and an installed model is not downloaded
+    again, so it is a later load that removes them once the six hours have passed.
+    """
+    payload = b"weights" * 100
+    model = _catalog_pin(monkeypatch, tmp_path, payload)
+    left = [
+        _killed_mid_transfer(model),
+        _killed_mid_transfer(dataclasses.replace(model, name="large-v3-turbo")),
+    ]
+    answer_with(monkeypatch, _stub_urlopen(payload))
+    monkeypatch.delenv(models.SKIP_DOWNLOAD_ENV, raising=False)
+    store, path = models.ModelStore(), tmp_path / model.filename
+    monkeypatch.setattr(store, "_start_decoder_autofetch", lambda: None)
+    assert await store.ensure(model) == path
+    assert all(p.exists() for p in left), "minutes old, so they stay"
+    answer_with(monkeypatch, lambda *_a, **_k: pytest.fail("an installed model is downloaded"))
+    for p in left:
+        _age(p, 7)
+    assert await store.ensure(model) == path
+    assert sorted(tmp_path.iterdir()) == [path]
 
 
 @pytest.mark.asyncio
@@ -239,7 +450,7 @@ async def test_the_store_returns_a_present_model_without_downloading(monkeypatch
     def _explode(_url, timeout=None):
         raise AssertionError("must not download a model already on disk")
 
-    monkeypatch.setattr(models.urllib.request, "urlopen", _explode)
+    answer_with(monkeypatch, _explode)
     store = models.ModelStore()
     assert await store.ensure(model) == tmp_path / model.filename
     assert store.status["step"] == "ready"
@@ -266,12 +477,87 @@ async def test_a_present_model_is_verified_against_its_pin_not_just_its_size(mon
         downloaded.append("fetch")
         raise OSError("network down")
 
-    monkeypatch.setattr(models.urllib.request, "urlopen", _record)
+    answer_with(monkeypatch, _record)
     monkeypatch.delenv(models.SKIP_DOWNLOAD_ENV, raising=False)
     store = models.ModelStore()
     assert await store.ensure(model) is None
     assert not path.exists(), "the unverified file must be removed, not left to be loaded"
     assert downloaded == ["fetch"], "it must fall through to a re-download"
+
+
+@pytest.mark.asyncio
+async def test_a_mismatched_model_that_cannot_be_removed_is_refused_not_downloaded(
+    monkeypatch, tmp_path
+):
+    """A download cannot replace a file the delete could not remove.
+
+    On Windows a program holding the file open fails the delete, and the download's
+    rename over it fails the same way, so each load started one transfer that could
+    not land and voice said "not downloaded". The load is refused, naming the file;
+    once it can be removed, the next load replaces it with one download.
+    """
+    model = _present_model(monkeypatch, tmp_path, b"the real weights")
+    path = tmp_path / model.filename
+    path.write_bytes(b"the FAKE weights")
+    real_unlink = models.Path.unlink
+
+    def _held(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(models.Path, "unlink", _held)
+    downloaded: list[str] = []
+    stub = _stub_urlopen(b"the real weights")
+
+    def _record(url, timeout=None):
+        downloaded.append("fetch")
+        return stub(url, timeout=timeout)
+
+    answer_with(monkeypatch, _record)
+    monkeypatch.delenv(models.SKIP_DOWNLOAD_ENV, raising=False)
+    store = models.ModelStore()
+
+    assert await store.ensure(model) is None
+    assert downloaded == [], "a file that cannot be removed cannot be downloaded over"
+    assert store.status["step"] == "failed"
+    assert store.status["refused"] is True
+    assert str(path) in str(store.status["error"])
+    assert path.read_bytes() == b"the FAKE weights", "a mismatch is never accepted"
+
+    monkeypatch.setattr(models.Path, "unlink", real_unlink)
+    assert await store.ensure(model) == path
+    assert downloaded == ["fetch"]
+    assert path.read_bytes() == b"the real weights"
+
+
+@pytest.mark.asyncio
+async def test_a_mismatched_model_another_check_removed_first_is_downloaded_not_refused(
+    monkeypatch, tmp_path
+):
+    """Two checks of one file can race to delete it; the second finds it gone.
+
+    A file that is already gone can be downloaded over, so that is not the
+    "could not be removed" refusal.
+    """
+    model = _present_model(monkeypatch, tmp_path, b"the real weights")
+    path = tmp_path / model.filename
+    path.write_bytes(b"the FAKE weights")
+    real_hash = models._sha256_verified_file
+
+    def _hash_then_lose_the_race(target):
+        digest = real_hash(target)
+        os.unlink(target)  # the other check's delete lands between our hash and ours
+        return digest
+
+    monkeypatch.setattr(models, "_sha256_verified_file", _hash_then_lose_the_race)
+    answer_with(monkeypatch, _stub_urlopen(b"the real weights"))
+    monkeypatch.delenv(models.SKIP_DOWNLOAD_ENV, raising=False)
+    store = models.ModelStore()
+
+    assert await store.ensure(model) == path
+    assert "refused" not in store.status
+    assert path.read_bytes() == b"the real weights"
 
 
 @pytest.mark.asyncio
@@ -295,7 +581,7 @@ async def test_the_pin_check_is_not_cached_against_forgeable_metadata(monkeypatc
     assert path.stat().st_size == before.st_size
     assert path.stat().st_mtime_ns == before.st_mtime_ns
 
-    monkeypatch.setattr(models.urllib.request, "urlopen", _stub_urlopen(b"the real weights"))
+    answer_with(monkeypatch, _stub_urlopen(b"the real weights"))
     monkeypatch.delenv(models.SKIP_DOWNLOAD_ENV, raising=False)
     assert await store.ensure(model) == path
     assert path.read_bytes() == b"the real weights", "the swapped file must be replaced"
@@ -348,8 +634,8 @@ async def test_the_load_path_records_the_digest_stage(monkeypatch, tmp_path):
 
     `record_hash` existing is not the same as it being called: with no caller the
     payload reports `hash_ms: 0` forever while the surface claims a load is split
-    into hash / load / first-decode. That is the shape a reviewer caught, and this
-    asserts the wiring rather than the recorder.
+    into hash / load / first-decode. So this asserts the wiring rather than the
+    recorder.
     """
     from kiro_crew.stt import telemetry as telemetry_mod
 
@@ -428,7 +714,7 @@ async def test_a_failed_download_is_reported_not_raised(monkeypatch, tmp_path):
     def _fail(_url, timeout=None):
         raise OSError("network down")
 
-    monkeypatch.setattr(models.urllib.request, "urlopen", _fail)
+    answer_with(monkeypatch, _fail)
     store = models.ModelStore()
     assert await store.ensure(models.resolve("base")) is None
     assert store.status["step"] == "failed"

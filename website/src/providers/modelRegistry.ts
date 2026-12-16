@@ -14,6 +14,7 @@ type Entry = {
   window: number
   default?: boolean
   supports_effort?: boolean
+  supports_image?: boolean
   supports_auto?: boolean
   released_at?: string
   aliases?: string[]
@@ -107,6 +108,36 @@ export function canonicalKey(name: string): string | null {
   // conservative heuristic in `isModelDowngrade`.
   const stripped = raw.replace(ROUTING_PREFIX_RE, '')
   return stripped !== raw ? lookup(stripped) : null
+}
+
+/** True when `id` is a version-less alias (`opus`, `sonnet`) that the registry
+ *  row `key` lists; mirrors `model_registry._family_alias_matches`. Such an
+ *  alias names that row's model even when the alias index files it under an
+ *  older row that lists it first. A versioned alias never qualifies: a row also
+ *  lists substitution aliases (`claude-haiku-4.5` under Sonnet 4.6) that name
+ *  another model. */
+export function isFamilyAliasOf(id: string, key: string): boolean {
+  const alias = (id || '').trim().toLowerCase()
+  if (!alias || /\d/.test(alias)) return false
+  return (REGISTRY[key]?.aliases ?? []).some(a => a.toLowerCase() === alias)
+}
+
+/** Registry-declared effort support, or `null` when the row declares none or
+ *  the id is unregistered; mirrors `model_registry.supports_effort`. */
+export function supportsEffort(name: string): boolean | null {
+  const key = canonicalKey(name)
+  if (key === null) return null
+  const declared = REGISTRY[key].supports_effort
+  return declared === undefined ? null : Boolean(declared)
+}
+
+/** Registry-declared image-input support, or `null` when the row declares none
+ *  or the id is unregistered; mirrors `model_registry.supports_image`. */
+export function supportsImage(name: string): boolean | null {
+  const key = canonicalKey(name)
+  if (key === null) return null
+  const declared = REGISTRY[key].supports_image
+  return declared === undefined ? null : Boolean(declared)
 }
 
 /** Registry-declared ISO release date (`YYYY-MM-DD`), or `null`; mirrors `model_registry.released_at`. */

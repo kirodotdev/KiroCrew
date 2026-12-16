@@ -1,32 +1,13 @@
 """Discord command parsing.
 
-Commands (``!``-prefixed — Discord's client swallows bare ``/`` messages into
-its slash-command UI, so text commands use ``!``; ``/``-prefixed forms are
-also accepted for muscle-memory parity with Telegram, and the same names are
-published as real slash commands):
+Text commands use ``!`` because Discord's client swallows bare ``/`` messages
+into its slash-command UI; ``/`` forms are also accepted (Telegram parity) and
+the same names are published as real slash commands. ``!queue`` / ``!steer``
+override ``messaging.queue_mode`` for one mid-turn message.
 
-  !new         — start a fresh session (advances the generation counter)
-  !compact     — trigger context compaction
-  !model       — pick the model from a button list
-  !agent       — show the agent; ``!agent <name>`` switches it
-  !status      — show runtime stats
-  !sessions    — continue a recent dashboard or same-DM session here (owner only)
-  !link        — mirror this conversation's dashboard tab back here
-  !unlink      — stop mirroring
-  !stop        — stop the current reply and clear the queue (alias: !cancel)
-  !help        — show available commands
-
-Mid-turn overrides (prefix a message sent WHILE a reply is running; they
-override the global ``messaging.queue_mode`` for that one message):
-  !queue <msg> — hold this message and answer it after the current turn
-  !steer <msg> — fold this message into the running turn right now
-
-``COMMAND_SPEC`` is the single source of truth behind both the ``!help`` card
-and the slash-command menu published to Discord, so the two cannot drift apart.
-
-Per-conversation generation + awaiting-compact state lives in the shared
-``messaging.conversation.ConversationState`` (re-exported here to mirror the
-Telegram module's layout).
+``COMMAND_SPEC`` is the single source behind both the ``!help`` card and the
+published slash-command menu, so the two cannot drift apart. Per-conversation
+state is the shared ``messaging.conversation.ConversationState``.
 """
 
 from __future__ import annotations
@@ -37,7 +18,11 @@ from typing import Any
 # them on whatever a caller hands it; the catalogue below builds rows against the
 # same two so a description this module truncates and one the client truncates
 # cannot disagree.
-from kiro_crew.discord.client import _APP_COMMAND_DESC_LIMIT, _APP_COMMAND_NAME_RE
+from kiro_crew.discord.client import (
+    _APP_COMMAND_DESC_LIMIT,
+    _APP_COMMAND_MESSAGE,
+    _APP_COMMAND_NAME_RE,
+)
 from kiro_crew.messaging.conversation import ConversationState  # noqa: F401
 
 # ── Command constants (each accepts ! and / prefixes) ──
@@ -55,10 +40,18 @@ _STOP_ALIASES = frozenset(("!stop", "!cancel", "/stop", "/cancel"))
 # "!session link to a certain session") resolves here too instead of being sent
 # to the model.
 _SESSIONS_ALIASES = frozenset(("!sessions", "/sessions", "!session", "/session"))
+# ``!bots`` (plural) is a typo-safe alias for the same reason.
+_BOT_ALIASES = frozenset(("!bot", "/bot", "!bots", "/bots"))
 # ``!models`` (plural) is a typo-safe alias for the same reason.
 _MODEL_ALIASES = frozenset(("!model", "/model", "!models", "/models"))
 _STATUS_ALIASES = frozenset(("!status", "/status"))
-_AGENT_ALIASES = frozenset(("!agent", "/agent"))
+# ``!agents`` (plural) is a typo-safe alias for the same reason.
+_AGENT_ALIASES = frozenset(("!agent", "/agent", "!agents", "/agents"))
+# Privacy modifiers, Slack's ``!temporary`` / ``!incognito`` with the same modes
+# (``messaging/privacy_mode.py``). Read as a leading token, as Telegram reads its
+# ``/temporary``: ``!temporary <msg>`` marks the conversation and answers <msg>.
+_TEMPORARY_ALIASES = frozenset(("!temporary", "/temporary"))
+_INCOGNITO_ALIASES = frozenset(("!incognito", "/incognito"))
 
 _PREFIXES = ("!", "/")
 
@@ -69,14 +62,36 @@ def parse_command_argument(text: str) -> str:
     return parts[1].strip() if len(parts) == 2 else ""
 
 
+def after_bot_mention(text: str, bot_user_id: str) -> str:
+    """Return *text* without the bot's own leading mention when a command token follows.
+
+    Discord puts a mention in ``content`` as ``<@id>`` (``<@!id>`` for a
+    nickname), and its composer places it first, so ``@Bot !stop`` arrives as
+    ``<@id> !stop``. Only the bot's own id, only as the very first token, and
+    only when a ``!``/``/`` token follows: the result then reads exactly like
+    the bare command. Any other text comes back unchanged.
+    """
+    if not bot_user_id:
+        return text
+    head = text.lstrip()
+    for mention in (f"<@{bot_user_id}>", f"<@!{bot_user_id}>"):
+        if head.startswith(mention):
+            rest = head[len(mention) :].lstrip()
+            return rest if rest.startswith(_PREFIXES) else text
+    return text
+
+
 def parse_command(text: str) -> str | None:
     """Return the command name for *text*, or None when it is not a command.
 
-    One of 'new', 'compact', 'model', 'agent', 'status', 'sessions',
-    'link', 'unlink', 'stop', 'help'.
+    One of 'new', 'compact', 'model', 'agent', 'temporary', 'incognito',
+    'status', 'sessions', 'bot', 'link', 'unlink', 'stop', 'help'.
     """
     stripped = text.strip()
-    cmd = stripped.split()[0].lower() if stripped.startswith(_PREFIXES) and stripped.split() else ""
+    if not stripped.startswith(_PREFIXES):
+        return None
+    # Prefix-led after a strip, so the first token always exists.
+    cmd = stripped.split()[0].lower()
     if cmd in _NEW_ALIASES:
         return "new"
     if cmd in _COMPACT_ALIASES:
@@ -87,10 +102,16 @@ def parse_command(text: str) -> str | None:
         return "unlink"
     if cmd in _SESSIONS_ALIASES:
         return "sessions"
+    if cmd in _BOT_ALIASES:
+        return "bot"
     if cmd in _MODEL_ALIASES:
         return "model"
     if cmd in _AGENT_ALIASES:
         return "agent"
+    if cmd in _TEMPORARY_ALIASES:
+        return "temporary"
+    if cmd in _INCOGNITO_ALIASES:
+        return "incognito"
     if cmd in _STATUS_ALIASES:
         return "status"
     if cmd in _HELP_ALIASES:
@@ -141,24 +162,22 @@ def is_bare_mid_turn_override(text: str) -> bool:
 
 # ── Command catalogue (help card + slash-command menu) ──
 
-#: Ordered ``(command, description)`` rows rendered by BOTH the ``!help`` card
-#: and the slash-command menu published to Discord. Names carry no prefix: the
-#: bulk-overwrite payload rejects one, and the card names the accepted prefixes
-#: itself. Descriptions stay inside Discord's 100-character ceiling, which is
-#: tighter than Telegram's 256.
+#: Ordered ``(command, description)`` rows for both the ``!help`` card and the
+#: slash-command menu. Names carry no prefix (the bulk-overwrite payload rejects
+#: one); descriptions stay under Discord's 100-character ceiling.
 #:
-#: ``queue`` and ``steer`` are deliberately absent. They are message PREFIXES,
-#: and a slash-menu tap sends the bare token with no message body to act on, so
-#: a menu entry for either would be dead however it was worded. Both stay
-#: documented in the card's footer, which is where a running turn's options are
-#: useful anyway.
+#: ``queue`` and ``steer`` are absent: they are message PREFIXES, and a menu tap
+#: sends the bare token with no body to act on. The card's footer documents them.
 COMMAND_SPEC: tuple[tuple[str, str], ...] = (
     ("new", "Start a fresh conversation"),
     ("compact", "Compress the context when it gets long"),
     ("model", "Choose the model from a list"),
     ("agent", "Show the agent, or switch it by name"),
+    ("temporary", "This conversation reads and saves no memory"),
+    ("incognito", "This conversation may read memory but saves nothing"),
     ("status", "Show gateway runtime stats and the approval mode"),
     ("sessions", "Continue a recent or matching session here (owner only)"),
+    ("bot", "Talk to one of your Bots here, in its own thread (owner only)"),
     ("link", "Resume mirroring dashboard replies here (on by default)"),
     ("unlink", "Stop mirroring dashboard replies here"),
     ("stop", "Stop the current reply and clear the queue"),
@@ -178,6 +197,14 @@ _APP_CONTEXT_BOT_DM = 1
 #: never emitted.
 _APP_COMMAND_CONTEXTS = (_APP_CONTEXT_GUILD, _APP_CONTEXT_BOT_DM)
 
+#: The message command (right-click a message -> Apps), Slack's message shortcut.
+#: A message command's name is what the menu shows, so unlike a slash name it may
+#: hold capitals and spaces (still at most 32 characters), and it carries no
+#: description. Discord allows at most 5 per app. The dispatcher matches it by
+#: :data:`MESSAGE_COMMAND_KEY`, the name as the gateway lowercases it.
+MESSAGE_COMMAND_NAME = "Ask Kiro about this"
+MESSAGE_COMMAND_KEY = MESSAGE_COMMAND_NAME.lower()
+
 #: Option rows for the commands that take an argument, keyed by command name;
 #: a command absent here takes none. Option names obey the same
 #: ``[a-z0-9_-]{1,32}`` rule as a command name and descriptions the same
@@ -185,13 +212,28 @@ _APP_COMMAND_CONTEXTS = (_APP_CONTEXT_GUILD, _APP_CONTEXT_BOT_DM)
 #: ``value`` is what comes back in ``DiscordInteraction.options``, so it has to
 #: be a token the ``!`` text handlers already accept: the slash and text paths
 #: share one parser.
+#:
+#: ``autocomplete`` makes Discord ask for matches as the user types (an
+#: interaction of type 4, answered in ``transport_dispatch_interactions``). It
+#: suggests; it does not restrict, so a typed value still reaches the same
+#: handler and is checked there.
 _COMMAND_OPTIONS: dict[str, tuple[dict[str, Any], ...]] = {
+    "model": (
+        {
+            "type": _APP_OPTION_STRING,
+            "name": "name",
+            "description": "The model to switch to; leave empty for the list",
+            "required": False,
+            "autocomplete": True,
+        },
+    ),
     "agent": (
         {
             "type": _APP_OPTION_STRING,
             "name": "name",
             "description": "The agent to switch to, or default",
             "required": False,
+            "autocomplete": True,
         },
     ),
     "sessions": (
@@ -200,6 +242,16 @@ _COMMAND_OPTIONS: dict[str, tuple[dict[str, Any], ...]] = {
             "name": "query",
             "description": "Match a session by title or slot name",
             "required": False,
+            "autocomplete": True,
+        },
+    ),
+    "bot": (
+        {
+            "type": _APP_OPTION_STRING,
+            "name": "name",
+            "description": "Match a Bot by its name",
+            "required": False,
+            "autocomplete": True,
         },
     ),
 }
@@ -220,10 +272,11 @@ def _option_payload(option: dict[str, Any]) -> dict[str, Any]:
 
 
 def application_command_payload() -> list[dict[str, Any]]:
-    """``COMMAND_SPEC`` shaped as Discord's bulk-overwrite command array.
+    """``COMMAND_SPEC`` shaped as Discord's bulk-overwrite command array, then
+    the :data:`MESSAGE_COMMAND_NAME` message command.
 
     The array is the whole global command set for
-    ``PUT /applications/{id}/commands``. Rows that break Discord's own
+    ``PUT /applications/{id}/commands``. Slash rows that break Discord's own
     constraints (name ``[a-z0-9_-]{1,32}``, non-empty description) are skipped
     rather than sent, because Discord rejects the ENTIRE array on one bad row:
     a single malformed entry would otherwise cost the user every slash command.
@@ -242,11 +295,22 @@ def application_command_payload() -> list[dict[str, Any]]:
         if options:
             row["options"] = [_option_payload(opt) for opt in options]
         rows.append(row)
+    # Its own row: the slash-name rule above would drop a name with spaces.
+    rows.append(
+        {
+            "name": MESSAGE_COMMAND_NAME,
+            "type": _APP_COMMAND_MESSAGE,
+            "contexts": list(_APP_COMMAND_CONTEXTS),
+        }
+    )
     return rows
 
 
 _HELP_HEADER = "🦞 **Kiro Crew — Discord**"
 _HELP_FOOTER = (
+    "`!temporary <msg>` / `!incognito <msg>` — make this conversation private, "
+    "then answer <msg>\n"
+    "\n"
     "While a reply is running, prefix a message to control it:\n"
     "`!queue <msg>` — answer it after the current turn\n"
     "`!steer <msg>` — fold it into the running turn now\n"
@@ -291,25 +355,16 @@ _MIN_COMMAND_NAME_LEN = 2
 def unknown_command_usage(text: str) -> str:
     """The usage reply for a command-shaped ``!token`` that names no command.
 
-    ``""`` means "not a mistyped command", so the caller runs the message as an
-    ordinary turn. Without this an unrecognized ``!sesions`` reaches the model,
-    which answers the literal text and reads as "the feature does not exist"
-    rather than "you typed it wrong" -- the same reasoning that makes
-    ``!session`` a typo-safe alias, generalized to every misspelling.
+    ``""`` means "not a mistyped command" and the message runs as a turn.
+    Without this, ``!sesions`` reaches the model, which reads as "the feature
+    does not exist" rather than "you typed it wrong".
 
-    Two deliberate narrowings, because a false positive costs the user a whole
-    message:
-
-    * Only ``!``. A ``/`` token is Discord's own slash-command prefix, which its
-      client captures into the command picker rather than sending, so a
-      ``/``-leading message that does arrive is far more likely to be a path
-      (``/etc/hosts is wrong``) than an attempted command.
-    * A SHAPE test, never a dictionary of near-misses. The token must be a name
-      Discord itself would accept, at least :data:`_MIN_COMMAND_NAME_LEN` long
-      and starting with a letter, so ``!!!``, ``!?``, ``!``, ``!5`` and
-      ``!(see below)`` all fall through to the model. Known commands and the
-      ``!queue``/``!steer`` directives are recognized through the real parsers,
-      so a command added above cannot start answering itself with this card.
+    A false positive costs a whole message, so it is narrow: only ``!`` (a
+    ``/`` message that arrives is more likely a path, since Discord's client
+    captures real slash commands), and a SHAPE test rather than a list of
+    near-misses: a valid Discord command name, at least
+    :data:`_MIN_COMMAND_NAME_LEN` long, starting with a letter. Known commands
+    and ``!queue``/``!steer`` are matched by the real parsers first.
     """
     stripped = text.strip()
     if not stripped.startswith("!"):

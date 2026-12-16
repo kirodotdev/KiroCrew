@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import enum
 import json
-from typing import Any, Awaitable, Callable
+from typing import IO, Any, Awaitable, Callable
 
 # The proactor check lives in a neutral leaf, because the dashboard's WebSocket hub
 # needs it too and may not import this package. Bound here under the name this
@@ -36,8 +36,12 @@ _OVERSIZE_DRAIN_MAX_BYTES = 16 * _STDOUT_BUFFER_LIMIT  # 160MB
 
 
 #: Bytes of an oversize line a drain keeps when asked to (``head=``): enough for a
-#: JSON-RPC envelope's ``id``, which kiro-cli writes ahead of its ``result``.
+#: JSON-RPC envelope's ``id`` written ahead of its ``result`` (KAS, codex).
 _OVERSIZE_HEAD_BYTES = 4096
+#: Bytes of an oversize line's END a drain keeps when asked to (``tail=``): kiro-cli
+#: writes a reply's envelope ``id`` after its ``result`` (``{"jsonrpc":"2.0",
+#: "result":{...},"id":N}``), so for it the id is only in the last bytes.
+_OVERSIZE_TAIL_BYTES = 256
 
 
 class OversizeLineUnrecoverable(Exception):
@@ -92,11 +96,33 @@ def encode_frame(message: dict[str, Any]) -> bytes:
     return (data + "\n").encode()
 
 
+#: Ceiling for :func:`write_frames_blocking`: well under the smallest pipe buffer
+#: (4 KiB on some hosts), so the one write can never wait on a reader.
+_BLOCKING_FRAMES_MAX_BYTES = 4096
+
+
+def write_frames_blocking(stdin: IO[bytes], messages: list[dict[str, Any]]) -> None:
+    """Write *messages* as ndjson frames to a SYNCHRONOUS pipe, for a read-back child.
+
+    The bounded async writers above guard a live session's shared stdin. A harness's
+    read-back boots a throwaway child on a blocking ``subprocess`` pipe from a worker
+    thread and sends it a couple of fixed requests; this is that write, kept here so
+    every stdin write under ``acp/`` still passes through this module. It refuses a
+    payload over :data:`_BLOCKING_FRAMES_MAX_BYTES`, so it never blocks.
+    """
+    data = b"".join(encode_frame(message) for message in messages)
+    if len(data) > _BLOCKING_FRAMES_MAX_BYTES:
+        raise ValueError(f"read-back frames are {len(data)} bytes, over the blocking-write cap")
+    stdin.write(data)
+    stdin.flush()
+
+
 async def _drain_oversize_line(
     reader: asyncio.StreamReader,
     exc: asyncio.LimitOverrunError,
     *,
     head: bytearray | None = None,
+    tail: bytearray | None = None,
 ) -> int:
     """Discard one oversize line ENTIRELY, leaving the stream on a frame boundary.
 
@@ -117,7 +143,9 @@ async def _drain_oversize_line(
 
     *head*, when given, receives the line's first ``_OVERSIZE_HEAD_BYTES`` bytes
     so a caller can tell which request the dropped frame answered. It is never
-    parsed as a whole frame.
+    parsed as a whole frame. *tail*, when given, receives the line's last
+    ``_OVERSIZE_TAIL_BYTES`` bytes (its newline included), for a host that writes the
+    envelope ``id`` last.
 
     Returns the bytes discarded. Raises ``OversizeLineUnrecoverable`` past
     ``_OVERSIZE_DRAIN_MAX_BYTES`` (the stream is garbage, not merely verbose) and
@@ -136,6 +164,7 @@ async def _drain_oversize_line(
         chunk = await reader.readexactly(exc.consumed)
         if head is not None and len(head) < _OVERSIZE_HEAD_BYTES:
             head.extend(chunk[: _OVERSIZE_HEAD_BYTES - len(head)])
+        _keep_tail(tail, chunk)
         discarded += len(chunk)
         if discarded > _OVERSIZE_DRAIN_MAX_BYTES:
             raise OversizeLineUnrecoverable(
@@ -143,9 +172,20 @@ async def _drain_oversize_line(
                 f"(limit {_OVERSIZE_DRAIN_MAX_BYTES})"
             )
         try:
-            return discarded + len(await reader.readuntil(b"\n"))
+            rest = await reader.readuntil(b"\n")
         except asyncio.LimitOverrunError as again:
             exc = again
+            continue
+        _keep_tail(tail, rest)
+        return discarded + len(rest)
+
+
+def _keep_tail(tail: bytearray | None, chunk: bytes) -> None:
+    """Keep the last ``_OVERSIZE_TAIL_BYTES`` of what a drain has read so far."""
+    if tail is None:
+        return
+    tail.extend(chunk[-_OVERSIZE_TAIL_BYTES:])
+    del tail[:-_OVERSIZE_TAIL_BYTES]
 
 
 # No-progress bound on delivering a response or error frame to the backend's
@@ -458,9 +498,14 @@ async def write_request_frame_bounded(
     *,
     bound_secs: float,
     before_write: Callable[[], None] | None = None,
+    on_written: Callable[[bytes], None] | None = None,
 ) -> RequestWriteResult:
     """Write one REQUEST frame under the write lock and the same no-progress bound
     as :func:`write_response_frame_bounded`, but report WHICH phase stalled.
+
+    ``on_written`` is called with *data* the moment ``stdin.write`` returned,
+    before the drain: the frame recorder's hook, so its outbound file holds frames
+    in the order they reached the pipe.
 
     The write body mirrors the response writer -- bounded lock wait, bounded drain,
     ``before_write`` under the lock, lock never left held (``_release_if_acquired``)
@@ -479,6 +524,8 @@ async def write_request_frame_bounded(
         if before_write is not None:
             before_write()
         stdin.write(data)
+        if on_written is not None:
+            on_written(data)
         drained = await await_under_no_progress_bound(stdin.drain(), stdin, bound_secs=bound_secs)
         return RequestWriteResult.OK if drained else RequestWriteResult.DRAIN_STALL
     finally:
@@ -519,6 +566,7 @@ async def write_notification_best_effort(
     *,
     bound_secs: float,
     before_write: Callable[[], None] | None = None,
+    on_written: Callable[[bytes], None] | None = None,
 ) -> str:
     """Write a fire-and-forget notification (``session/cancel``) without letting
     the write lock swallow it.
@@ -533,7 +581,8 @@ async def write_notification_best_effort(
     the caller's log line: ``"drained"`` (written and drained under the lock),
     ``"appended_unlocked"`` (the lock did not come; the frame sits in the
     transport's buffer with no drain observed), or ``"stalled"`` (the locked
-    drain made no progress). Pipe errors propagate.
+    drain made no progress). Pipe errors propagate. ``on_written`` runs right
+    after ``stdin.write`` on either path, as in :func:`write_request_frame_bounded`.
     """
     acquire: asyncio.Future[bool] = asyncio.ensure_future(lock.acquire())
     try:
@@ -546,11 +595,15 @@ async def write_notification_best_effort(
         if before_write is not None:
             before_write()
         stdin.write(data)
+        if on_written is not None:
+            on_written(data)
         return "appended_unlocked"
     try:
         if before_write is not None:
             before_write()
         stdin.write(data)
+        if on_written is not None:
+            on_written(data)
         drained = await await_under_no_progress_bound(stdin.drain(), stdin, bound_secs=bound_secs)
         return "drained" if drained else "stalled"
     finally:

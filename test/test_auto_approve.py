@@ -309,10 +309,53 @@ class TestAutoApproveExecution:
         run.tasks = [step]
 
         with patch("kiro_crew.task_executor.self_review", return_value=True):
-            await runner._execute_single_task(run, step)
+            success = await runner._execute_single_task(run, step)
 
         provider.reject_tool.assert_awaited_with("req-1")
         provider.approve_tool.assert_not_called()
+        # The refused call fails the step, and the run does not come out of it trusted.
+        assert success is False
+        assert step.status == StepStatus.FAILED
+        assert run.auto_approve is False
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_in_the_review_rejected_rerun_fails_the_step(
+        self, tmp_path: Path
+    ) -> None:
+        """The first attempt is clean and its review rejects it; the re-run has its call
+        refused, so the step fails instead of passing on the re-run."""
+        sessions = _mock_sessions()
+        provider = _perm_then_done_provider()
+        turns: list[str] = []
+
+        async def _clean_then_refused(msg: str):
+            turns.append(msg)
+            if len(turns) > 1:
+                yield LLMEvent(
+                    kind="permission_request",
+                    title="write_file",
+                    text="",
+                    request_id="req-2",
+                    tool_kind="tool",
+                )
+            yield LLMEvent(kind="text_chunk", text="done")
+            yield LLMEvent(kind="complete")
+
+        provider.stream = _clean_then_refused
+        sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
+        runner = TaskRunner(sessions=sessions, auto_test=False, work_dir=tmp_path)
+        run = TaskRun(spec_path=str(tmp_path / "t.md"), spec_content="s", status="running")
+        step = Step(index=1, title="Write", description="d")
+        run.tasks = [step]
+
+        with patch("kiro_crew.task_executor.self_review", AsyncMock(return_value=False)):
+            success = await runner._execute_single_task(run, step)
+
+        assert len(turns) == 2
+        provider.reject_tool.assert_awaited_with("req-2")
+        assert success is False
+        assert step.status == StepStatus.FAILED
+        assert step.error.startswith("1 tool call was refused because")
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -354,6 +397,9 @@ class TestAutoApproveRespectsHookDeny:
         provider.reject_tool.assert_awaited_with("req-1")
         provider.approve_tool.assert_not_called()
         runner._on_tool_approval.assert_not_called()
+        # No live grant exists, so consulting the run's trust would have cleared the
+        # intent flag; it is still set because the deny ended the ladder first.
+        assert run.auto_approve is True
 
     @pytest.mark.asyncio
     async def test_hook_auto_approve_reason_preserved(self, tmp_path: Path) -> None:
@@ -457,7 +503,7 @@ class TestAutoApproveProvenanceGating:
     human-at-the-dashboard signal.
     """
 
-    async def _auto_approve_passed(self, tmp_path: Path, source: str, auto_approve: bool, request_app: str = ""):
+    async def _auto_approve_passed(self, tmp_path: Path, source: str, auto_approve: bool, request_app: str = "", internal_auth: bool = False):
         from kiro_crew.execution_context import execution_for_store
 
         runner = MagicMock()
@@ -477,6 +523,8 @@ class TestAutoApproveProvenanceGating:
             payload=BodyStreamPayload(json.dumps(start_body).encode()),
         )
         req["app"] = request_app  # set by token_auth_middleware; "" == dashboard itself
+        if internal_auth:
+            req["internal_auth"] = True
         req["user"] = "local-app"  # owner subject: no owner_id configured
         # Kept alive: ``api_taskrunner_start`` reads uncapped (``max_bytes=None``)
         # and consumes ``request.json()``.
@@ -490,6 +538,11 @@ class TestAutoApproveProvenanceGating:
         assert await self._auto_approve_passed(tmp_path, "dashboard", True, request_app="someapp") is False
 
     @pytest.mark.asyncio
+    async def test_internal_secret_caller_ignored(self, tmp_path: Path) -> None:
+        # An internal-secret caller has no ``app`` claim but is not the dashboard.
+        assert await self._auto_approve_passed(tmp_path, "dashboard", True, internal_auth=True) is False
+
+    @pytest.mark.asyncio
     async def test_dashboard_source_allows_trust(self, tmp_path: Path) -> None:
         assert await self._auto_approve_passed(tmp_path, "dashboard", True) is True
 
@@ -501,7 +554,9 @@ class TestAutoApproveProvenanceGating:
     async def test_mcp_source_ignores_trust(self, tmp_path: Path) -> None:
         assert await self._auto_approve_passed(tmp_path, "mcp", True) is False
 
-    async def _execute_auto_approve_passed(self, request_app: str, auto_approve: bool = True):
+    async def _execute_auto_approve_passed(
+        self, request_app: str, auto_approve: bool = True, internal_auth: bool = False
+    ):
         runner = MagicMock()
         runner.execute_plan = AsyncMock(return_value=None)
         app = web.Application()
@@ -514,6 +569,8 @@ class TestAutoApproveProvenanceGating:
             payload=BodyStreamPayload(raw),
         )
         req["app"] = request_app
+        if internal_auth:
+            req["internal_auth"] = True
         req["user"] = "local-app"  # owner subject: no owner_id configured
         await api_taskrunner_execute_plan(req)
         return runner.execute_plan.call_args.kwargs["auto_approve"]
@@ -521,6 +578,10 @@ class TestAutoApproveProvenanceGating:
     @pytest.mark.asyncio
     async def test_execute_dashboard_context_allows_trust(self) -> None:
         assert await self._execute_auto_approve_passed(request_app="") is True
+
+    @pytest.mark.asyncio
+    async def test_execute_internal_secret_caller_ignored(self) -> None:
+        assert await self._execute_auto_approve_passed(request_app="", internal_auth=True) is False
 
     @pytest.mark.asyncio
     async def test_execute_app_embedded_ignored(self) -> None:

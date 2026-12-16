@@ -1,12 +1,15 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
+import { i18next } from '../../i18n/all'
 
 /* Same api mock shape as MembersPage.test.tsx, plus the crew update endpoint
  * the star button writes through. */
 vi.mock('../../api/client', () => ({
   api: {
     members: vi.fn(),
+    // The owner check behind Import from file (`useViewerIsNotOwner`): the owner.
+    viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
     // The roster's team grouping reads the team list; "no teams" keeps the
     // list flat, which is the shape every case here was written against.
     teams: { list: vi.fn(() => Promise.resolve({ teams: [] })) },
@@ -15,7 +18,6 @@ vi.mock('../../api/client', () => ({
     // The warm greeting's read of the crewmate's work ledger. No ledger is the
     // state every case not about the greeting wants: the chat opens bare.
     crewBoard: vi.fn(() => Promise.reject(Object.assign(new Error('no_ledger'), { status: 404 }))),
-    memberRecap: vi.fn(() => Promise.reject(new Error('no recap in this test'))),
     memberThread: vi.fn((slug: string) =>
       Promise.resolve({ slot_key: 'member-' + slug, slug, member: slug, created: true }),
     ),
@@ -118,7 +120,6 @@ async function openFilters() {
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
-  localStorage.setItem('mc-preview-crew', '1')
 })
 
 describe('matchesSource', () => {
@@ -169,19 +170,19 @@ describe('MembersPage filters', () => {
     // The menu trigger is the sidebar's 24px filter button, docked in the field.
     const trigger = screen.getByTestId('member-filter-menu')
     expect(trigger.className).toMatch(/\bw-6\b/)
-    expect(trigger.getAttribute('aria-label')).toBe('Sort and filter crewmates')
+    expect(trigger.getAttribute('aria-label')).toBe('Sort and filter bots')
   })
 
   it('header reads "N of M" while a filter narrows the list, plain count otherwise', async () => {
     await renderPage()
-    expect(screen.getByTestId('member-count')).toHaveTextContent('5 crewmates')
+    expect(screen.getByTestId('member-count')).toHaveTextContent('5 bots')
     await openFilters()
     fireEvent.click(screen.getByTestId('member-filter-starred'))
-    expect(screen.getByTestId('member-count')).toHaveTextContent('1 of 5 crewmates')
+    expect(screen.getByTestId('member-count')).toHaveTextContent('1 of 5 bots')
     fireEvent.click(screen.getByTestId('member-filter-starred'))
     // The search box is not a "filter" for this purpose: it is transient.
     fireEvent.change(screen.getByTestId('member-search'), { target: { value: 'pkg' } })
-    expect(screen.getByTestId('member-count')).toHaveTextContent('5 crewmates')
+    expect(screen.getByTestId('member-count')).toHaveTextContent('5 bots')
   })
 
   it('starred-only keeps just the starred rows and persists the toggle', async () => {
@@ -252,7 +253,7 @@ describe('MembersPage filters', () => {
     fireEvent.click(screen.getByTestId('member-filter-source-package'))
     expect(names()).toEqual([])
     expect(screen.getByTestId('member-filtered-out')).toBeInTheDocument()
-    expect(screen.queryByText(/No crewmates yet/i)).toBeNull()
+    expect(screen.queryByText(/No bots yet/i)).toBeNull()
     fireEvent.click(screen.getByTestId('member-filters-clear'))
     expect(names()).toHaveLength(5)
     expect(localStorage.getItem('mc-members-starred-only')).toBe('0')
@@ -281,7 +282,7 @@ describe('MembersPage filters', () => {
     // A second status widens the set (OR), so a member in either state shows.
     fireEvent.click(screen.getByTestId('member-filter-status-unread'))
     expect(names()).toEqual(['conductor', 'pkg-a'])
-    expect(screen.getByTestId('member-count')).toHaveTextContent('2 of 4 crewmates')
+    expect(screen.getByTestId('member-count')).toHaveTextContent('2 of 4 bots')
     fireEvent.click(screen.getByTestId('member-filter-status-working'))
     // Only "unread" left and nothing is unread: the filters, not the roster, emptied the list.
     expect(names()).toEqual([])
@@ -353,6 +354,21 @@ describe('MembersPage star', () => {
     expect(api.memberThread).not.toHaveBeenCalledWith('pkg-a')
   })
 
+  it('names the Bot by its display name in the star label, never by its internal key', async () => {
+    // The first Bot's key is `mate` and it reads as "Bot" on the row; a label
+    // built from the key said "Star mate" after the Mates to Bots rename.
+    await renderPage([
+      row('pkg-b', { starred: true }),
+      row('mate', { source: 'kirocrew' }),
+      row('pkg-a', { display_name: 'Ada' }),
+    ])
+    const first = screen.getByTestId('member-star-mate')
+    expect(first).toHaveAttribute('aria-label', 'Star Bot')
+    expect(first).toHaveAttribute('title', 'Star Bot')
+    expect(screen.getByTestId('member-star-pkg-a')).toHaveAttribute('aria-label', 'Star Ada')
+    expect(screen.getByTestId('member-star-pkg-b')).toHaveAttribute('aria-label', 'Unstar pkg-b')
+  })
+
   it('disables the star while its write is pending, so rapid toggles cannot race', async () => {
     let settle: (v: unknown) => void = () => {}
     ;(api.updateKirocrewAgent as ReturnType<typeof vi.fn>).mockImplementationOnce(
@@ -361,12 +377,14 @@ describe('MembersPage star', () => {
     await renderPage()
     const star = screen.getByTestId('member-star-pkg-a')
     fireEvent.click(star)
-    await waitFor(() => expect(screen.getByTestId('member-star-pkg-a')).toBeDisabled())
+    // Held with aria-disabled, not native `disabled`, so the pressed star keeps
+    // its focus (CrewmateStarButton.focus.test.tsx).
+    await waitFor(() => expect(screen.getByTestId('member-star-pkg-a')).toHaveAttribute('aria-disabled', 'true'))
     // A second click while pending is a no-op: exactly one write in flight.
     fireEvent.click(screen.getByTestId('member-star-pkg-a'))
     expect(api.updateKirocrewAgent).toHaveBeenCalledTimes(1)
     settle({ ok: true })
-    await waitFor(() => expect(screen.getByTestId('member-star-pkg-a')).not.toBeDisabled())
+    await waitFor(() => expect(screen.getByTestId('member-star-pkg-a')).not.toHaveAttribute('aria-disabled'))
     expect(screen.getByTestId('member-star-pkg-a')).toHaveAttribute('aria-pressed', 'true')
     // No roster refetch after a 2xx: the optimistic row IS the server's state.
     expect(api.members).toHaveBeenCalledTimes(1)
@@ -383,7 +401,7 @@ describe('MembersPage star', () => {
     const notice = await screen.findByTestId('member-star-error')
     expect(screen.getByTestId('member-star-pkg-a')).toHaveAttribute('aria-pressed', 'false')
     // Localized copy, not the raw server text.
-    expect(notice).toHaveTextContent("Could not update this crewmate's star.")
+    expect(notice).toHaveTextContent("Could not update this bot's star.")
     expect(notice).not.toHaveTextContent('Forbidden')
     // The journaled report is recovered from the THROWN message (not the
     // localized one) and handed to ErrorNotice explicitly, so the agent
@@ -394,20 +412,23 @@ describe('MembersPage star', () => {
       .filter((props) => props.testId === 'member-star-error' && props.report)
       .at(-1)
     expect(noticeProps?.report).toEqual(FAKE_REPORT)
-    expect(noticeProps?.message).toBe("Could not update this crewmate's star.")
+    expect(noticeProps?.message).toBe("Could not update this bot's star.")
     // A later successful toggle clears the stale notice.
     fireEvent.click(screen.getByTestId('member-star-pkg-b'))
     await waitFor(() => expect(screen.queryByTestId('member-star-error')).toBeNull())
   })
 })
 
-/* The default roster lists a row when its DM thread holds a message, whoever
- * sent it, or when it is starred -- like a messages app, which lists no empty
- * thread. Everything else is hidden until the search reaches it; the built-in
- * default crewmate follows the same rule. Every fixture above omits the field,
- * as an older gateway does, and those rows stay listed. */
-describe('MembersPage hides unlisted crewmates', () => {
+/* The default roster lists a mate the person created (on the page, or by
+ * approving Mate's card) even with an empty chat, and any other row once its DM
+ * thread holds a message, whoever sent it, or when it is starred -- like a
+ * messages app, which lists no empty thread it did not start. Everything else
+ * is hidden until the search reaches it; the reserved default member is listed
+ * only once the person sent it a message. Every fixture above omits the
+ * fields, as an older gateway does, and those rows stay listed. */
+describe('MembersPage hides unlisted mates', () => {
   const NO = { dashboard_created: false, has_dm_message: false }
+  // `oncall` is starred, so it leads the list though its chat is the oldest.
   const MIXED = [
     row('kirocrew', { source: 'builtin', ...NO, has_dm_message: true, last_active_ts: 20 }),
     row('radar', { source: 'kirocrew', ...NO, dashboard_created: true, display_name: 'Issue Radar', has_dm_message: true, last_active_ts: 30 }),
@@ -418,26 +439,150 @@ describe('MembersPage hides unlisted crewmates', () => {
 
   it('lists rows whose thread holds a message and starred rows; the count says how many are listed', async () => {
     await renderPage(MIXED)
-    await waitFor(() => expect(names()).toEqual(['radar', 'kirocrew', 'oncall']))
-    expect(screen.getByTestId('member-count')).toHaveTextContent('3 crewmates')
+    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
+    expect(screen.getByTestId('member-count')).toHaveTextContent('3 bots')
     // Not "filtered out": hidden rows are unlisted, so no chip and no notice.
     expect(screen.queryByTestId('member-filter-chips')).toBeNull()
     expect(screen.queryByTestId('member-filtered-out')).toBeNull()
   })
 
+  it('lists a mate the person created with an empty, never-opened chat, and still hides an auto-made one', async () => {
+    await renderPage([
+      ...MIXED,
+      row('nova-sky', { source: 'kirocrew', ...NO, dashboard_created: true, display_name: 'Nova Sky' }),
+    ])
+    await waitFor(() => expect(names()).toContain('nova-sky'))
+    expect(names()).not.toContain('pkg-tool')
+    expect(screen.getByTestId('member-count')).toHaveTextContent('4 bots')
+    expect(screen.getByTestId('member-hidden-hint')).toHaveTextContent('legacy-aim and pkg-tool')
+  })
+
+  it('hides the reserved default member until the person sent it a message', async () => {
+    await renderPage([
+      ...MIXED,
+      row('default', { source: 'builtin', ...NO, has_dm_message: true, has_user_dm_message: false }),
+    ])
+    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
+  })
+
   it('the search reaches a hidden row, and the count grows to include it', async () => {
     await renderPage(MIXED)
-    await waitFor(() => expect(names()).toEqual(['radar', 'kirocrew', 'oncall']))
+    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
     fireEvent.change(screen.getByTestId('member-search'), { target: { value: 'pkg' } })
     expect(names()).toEqual(['pkg-tool'])
-    expect(screen.getByTestId('member-count')).toHaveTextContent('4 crewmates')
+    expect(screen.getByTestId('member-count')).toHaveTextContent('4 bots')
     fireEvent.click(screen.getByTestId('member-search-clear'))
-    expect(names()).toEqual(['radar', 'kirocrew', 'oncall'])
+    expect(names()).toEqual(['oncall', 'radar', 'kirocrew'])
+  })
+
+  // #21852: "2 crewmates" over a crew of three read as the whole crew, and the
+  // third only turned up when a search happened to match it. The rule and the
+  // count stay; the list now ends by naming the rest, saying the count above
+  // leaves them out, and how to reach them.
+  it('ends the list by naming the mates the rule hides and saying the search finds them', async () => {
+    await renderPage(MIXED)
+    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
+    expect(screen.getByTestId('member-count')).toHaveTextContent('3 bots')
+    expect(screen.getByTestId('member-hidden-hint')).toHaveTextContent(
+      "legacy-aim and pkg-tool are hidden because you haven't used them yet, and aren't counted above. Search to find them.",
+    )
+    // The hint is the list's last item, after every listed row.
+    const list = screen.getByTestId('member-hidden-hint').closest('ul')
+    expect(list?.lastElementChild).toBe(screen.getByTestId('member-hidden-hint'))
+    // A typed search decides the list alone, so the hint gives way to it...
+    fireEvent.change(screen.getByTestId('member-search'), { target: { value: 'pkg' } })
+    expect(names()).toEqual(['pkg-tool'])
+    expect(screen.queryByTestId('member-hidden-hint')).toBeNull()
+    // ...and comes back with the default list.
+    fireEvent.click(screen.getByTestId('member-search-clear'))
+    expect(screen.getByTestId('member-hidden-hint')).toBeInTheDocument()
+  })
+
+  it('names a single hidden mate by the label its row shows, in the singular', async () => {
+    await renderPage([
+      ...MIXED.filter((m) => m.name !== 'pkg-tool' && m.name !== 'legacy-aim'),
+      row('nova-sky', { source: 'radar-app', ...NO, display_name: 'Nova Sky' }),
+    ])
+    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
+    expect(screen.getByTestId('member-hidden-hint')).toHaveTextContent(
+      "Nova Sky is hidden because you haven't used it yet, and isn't counted above. Search to find it.",
+    )
+  })
+
+  it('past three hidden mates, names the first three in roster order and counts the rest', async () => {
+    await renderPage([
+      ...MIXED,
+      row('pkg-two', { ...NO }),
+      row('pkg-three', { ...NO }),
+    ])
+    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
+    // The whole line: the counted form names no action.
+    expect(screen.getByTestId('member-hidden-hint').textContent).toBe(
+      "legacy-aim, pkg-three, pkg-tool, and 1 more bot you haven't used yet are hidden and aren't counted above.",
+    )
+  })
+
+  it('names the mates the user made ahead of package and app rows', async () => {
+    // A legacy crewmate the user made (source kirocrew, no member id yet)
+    // sorts last by name here, behind four package rows; it is still one of
+    // the three named, and named first.
+    await renderPage([
+      ...MIXED,
+      row('pkg-two', { ...NO }),
+      row('pkg-three', { ...NO }),
+      row('zebra-notes', { source: 'kirocrew', ...NO, display_name: 'Zebra Notes' }),
+    ])
+    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
+    expect(screen.getByTestId('member-hidden-hint').textContent).toBe(
+      "Zebra Notes, legacy-aim, pkg-three, and 2 more bots you haven't used yet are hidden and aren't counted above.",
+    )
+  })
+
+  it('counts every hidden mate past the three it names', async () => {
+    await renderPage([
+      ...MIXED,
+      row('pkg-two', { ...NO }),
+      row('pkg-three', { ...NO }),
+      row('pkg-four', { ...NO }),
+    ])
+    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
+    expect(screen.getByTestId('member-hidden-hint').textContent).toBe(
+      "legacy-aim, pkg-four, pkg-three, and 2 more bots you haven't used yet are hidden and aren't counted above.",
+    )
+  })
+
+  // The named mates and "N more" are one list, so each language places
+  // one conjunction and its own separator.
+  it.each([
+    ['de', 'legacy-aim, pkg-three, pkg-tool und 1 weiterer Bot, die du noch nicht genutzt hast, sind ausgeblendet und werden oben nicht mitgezählt.'],
+    ['zh-CN', 'legacy-aim、pkg-three、pkg-tool和另外 1 个 Bot 尚未使用，已隐藏，未计入上方的数量。'],
+    ['ja', 'legacy-aim、pkg-three、pkg-tool、ほか 1 個の Bot はまだ使っていないため非表示で、上の数には含まれていません。'],
+  ])('joins the named and the counted hidden mates as one %s list', async (lang, line) => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage(lang)
+    await renderPage([...MIXED, row('pkg-two', { ...NO }), row('pkg-three', { ...NO })])
+    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
+    expect(screen.getByTestId('member-hidden-hint').textContent).toBe(line)
+  })
+
+  it('says nothing when the rule hides no mate', async () => {
+    await renderPage(MIXED.filter((m) => m.name !== 'pkg-tool' && m.name !== 'legacy-aim'))
+    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
+    expect(screen.queryByTestId('member-hidden-hint')).toBeNull()
+  })
+
+  it('says nothing while a filter narrows the list', async () => {
+    await renderPage(MIXED)
+    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
+    await openFilters()
+    fireEvent.click(screen.getByTestId('member-filter-starred'))
+    expect(names()).toEqual(['oncall'])
+    expect(screen.queryByTestId('member-hidden-hint')).toBeNull()
   })
 
   it('filter tallies count listed rows only, and "N of M" reads M from them', async () => {
     await renderPage(MIXED)
-    await waitFor(() => expect(names()).toEqual(['radar', 'kirocrew', 'oncall']))
+    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
     await openFilters()
     // Three package-bucket rows exist; only the starred app row is listed, so
     // the tally says 1, and the built-in row with a message is the one builtin.
@@ -445,10 +590,10 @@ describe('MembersPage hides unlisted crewmates', () => {
     expect(within(screen.getByTestId('member-filter-source-builtin')).getByText('1')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('member-filter-starred'))
     expect(names()).toEqual(['oncall'])
-    expect(screen.getByTestId('member-count')).toHaveTextContent('1 of 3 crewmates')
+    expect(screen.getByTestId('member-count')).toHaveTextContent('1 of 3 bots')
   })
 
-  it('a team whose every crewmate is hidden keeps its header, so the team stays reachable', async () => {
+  it('a team whose every mate is hidden keeps its header, so the team stays reachable', async () => {
     ;(api.teams.list as ReturnType<typeof vi.fn>).mockResolvedValue({
       teams: [{ id: 't-hidden', name: 'Hidden team', members: ['legacy-aim', 'pkg-tool'] }],
     })
@@ -463,7 +608,7 @@ describe('MembersPage hides unlisted crewmates', () => {
     }
   })
 
-  it('a remembered crewmate that the rule hides is restored, listed while open, and the memory is kept', async () => {
+  it('a remembered mate that the rule hides is restored, listed while open, and the memory is kept', async () => {
     localStorage.setItem('mc-members-last-member', 'pkg-tool')
     ;(api.members as ReturnType<typeof vi.fn>).mockResolvedValue({ members: MIXED })
     renderWithProviders(<MembersPage />)
@@ -472,7 +617,7 @@ describe('MembersPage hides unlisted crewmates', () => {
     expect(localStorage.getItem('mc-members-last-member')).toBe('pkg-tool')
   })
 
-  it('with every thread empty, the newest hidden crewmate opens and is listed while open', async () => {
+  it('with every thread empty, the newest hidden mate opens and is listed while open', async () => {
     ;(api.members as ReturnType<typeof vi.fn>).mockResolvedValue({
       members: [
         row('kirocrew', { source: 'builtin', ...NO }),

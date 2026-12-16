@@ -32,11 +32,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture(autouse=True)
-# nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- the autouse fixture of test_acp_pi_backend.py and the suites split out of it, moved verbatim; none of them calls monkeypatch.undo()
-def _no_ambient_pi_env(monkeypatch):
+def _no_ambient_pi_env(_floor_monkeypatch):
     """Neither override may leak in from the developer's own shell."""
-    monkeypatch.delenv(_ENV_PI_ACP_BIN, raising=False)
-    monkeypatch.delenv(_ENV_PI_COMMAND, raising=False)
+    _floor_monkeypatch.delenv(_ENV_PI_ACP_BIN, raising=False)
+    _floor_monkeypatch.delenv(_ENV_PI_COMMAND, raising=False)
 
 
 def _registry(*entries: tuple[str, str | None]) -> list:
@@ -83,7 +82,7 @@ class _PiLaunchRig:
     CLEANUP = "/opt/run/kirocrew_sandbox_readback"
     MODE = "standard"
 
-    def __init__(self, monkeypatch, tmp_path, *, routing=("", "")):
+    def __init__(self, monkeypatch, tmp_path, *, routing=("", ""), node_choice=None):
         self.events: list[tuple] = []
         self.loop_thread: int | None = None
         self.plan = None
@@ -107,6 +106,10 @@ class _PiLaunchRig:
             _record("version", pi_bin)
             return ""
 
+        def _node_choice(session, pi_bin, wrap):
+            _record("node", pi_bin, wrap)
+            return node_choice or pi_mod.PiNodeChoice()
+
         async def _preflight(preflight, backend, mode):
             _record("preflight", preflight, backend, mode)
             return self.HIDDEN
@@ -115,16 +118,16 @@ class _PiLaunchRig:
             _record("seal")
             return self.SEALED
 
-        def _launcher(pi_bin, extension_path):
-            _record("launcher", pi_bin, extension_path)
+        def _launcher(pi_bin, extension_path, program=()):
+            _record("launcher", pi_bin, extension_path, *((program,) if program else ()))
             return self.LAUNCHER
 
         async def _wrap(argv, **kwargs):
             _record("wrap", list(argv), kwargs)
             return [*self.SANDBOX, *argv], self.CLEANUP
 
-        def _verify(session, backend, argv, extension_path):
-            _record("verify", list(argv), extension_path, session, backend)
+        def _verify(session, backend, argv, extension_path, worker=False, launch_dir=""):
+            _record("verify", list(argv), extension_path, session, backend, worker, launch_dir)
             return routing
 
         def _unlink(path):
@@ -133,6 +136,7 @@ class _PiLaunchRig:
         monkeypatch.setattr(pi_mod, "_resolve_pi_acp_bin", _resolve_pi_acp_bin)
         monkeypatch.setattr(pi_mod, "_resolve_pi_bin", _resolve_pi_bin)
         monkeypatch.setattr(pi_mod, "_pi_version_issue", _version_issue)
+        monkeypatch.setattr(pi_mod, "_pi_node_choice", _node_choice)
         monkeypatch.setattr(launch_mod, "_run_preflight_bounded", _preflight)
         monkeypatch.setattr(pi_mod, "_seal_pi_gate_extension", _seal)
         monkeypatch.setattr(pi_mod, "_ensure_pi_gate_launcher", _launcher)
@@ -140,14 +144,14 @@ class _PiLaunchRig:
         monkeypatch.setattr(pi_mod, "_verify_pi_gate", _verify)
         monkeypatch.setattr(launch_mod, "_unlink_readback_launcher", _unlink)
 
-    def run(self):
+    def run(self, agent: str = "kirocrew"):
         """Resolve the plan on a fresh loop, noting the thread the loop runs on."""
 
         async def _go():
             self.loop_thread = threading.get_ident()
             return await self.adapter.resolve_spawn(
                 SpawnContext(
-                    agent="kirocrew",
+                    agent=agent,
                     work_dir=self._tmp_path,
                     model=None,
                     environ={},

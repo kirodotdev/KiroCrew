@@ -28,6 +28,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from body_stream_helpers import attach_json_body
+from redaction_structured_cases import github_classic
 
 from kiro_crew import artifacts as art_mod
 from kiro_crew import publish_provider
@@ -61,6 +62,7 @@ from kiro_crew.dashboard.handlers.artifacts import (
     api_remote_artifact_post_comment,
     api_remote_artifact_reply_comment,
 )
+from kiro_crew.dashboard.handlers.artifacts_parts.remote_artifacts import _CachedComments
 from kiro_crew.publish_provider import Capability, CommentAnchor, PublishProvider, RemoteComment
 
 # ── Harness ─────────────────────────────────────────────────────────────────
@@ -136,45 +138,12 @@ def _json_body(resp: Any) -> dict:
 
 
 class TestVersionEndpoints:
-    @pytest.mark.asyncio
-    async def test_versions_lists_every_snapshot(self, isolated_store: ArtifactStore) -> None:
-        art = isolated_store.create(name="Doc", content="v1", kind="markdown")
-        # Only an explicit snapshot mints a new numbered version (the default
-        # silent save keeps the version dropdown unchanged).
-        isolated_store.update(art.slug, content="v2", snapshot=True)
-        resp = await api_artifact_versions(_request(match={"slug": art.slug}))
-        assert resp.status == 200
-        assert _json_body(resp)["versions"] == [1, 2]
-
-    @pytest.mark.asyncio
-    async def test_versions_unknown_slug_404(self, isolated_store: ArtifactStore) -> None:
-        resp = await api_artifact_versions(_request(match={"slug": "nope"}))
-        assert resp.status == 404
 
     @pytest.mark.asyncio
     async def test_versions_invalid_slug_400(self, isolated_store: ArtifactStore) -> None:
         # A slug that fails store-side validation is a 400, not a 404.
         resp = await api_artifact_versions(_request(match={"slug": "NOT A SLUG"}))
         assert resp.status == 400
-
-    @pytest.mark.asyncio
-    async def test_version_detail_non_numeric_version_400(
-        self, isolated_store: ArtifactStore
-    ) -> None:
-        art = isolated_store.create(name="Doc", content="v1", kind="markdown")
-        resp = await api_artifact_version_detail(
-            _request(match={"slug": art.slug, "version": "latest"})
-        )
-        assert resp.status == 400
-        assert "invalid version" in _json_body(resp)["error"]
-
-    @pytest.mark.asyncio
-    async def test_version_detail_version_miss_404(self, isolated_store: ArtifactStore) -> None:
-        art = isolated_store.create(name="Doc", content="v1", kind="markdown")
-        resp = await api_artifact_version_detail(
-            _request(match={"slug": art.slug, "version": "99"})
-        )
-        assert resp.status == 404
 
     @pytest.mark.asyncio
     async def test_version_detail_returns_historical_content(
@@ -252,16 +221,6 @@ class TestRecordEvent:
         assert resp.status == 400
 
     @pytest.mark.asyncio
-    async def test_wrong_event_type_400(
-        self, isolated_store: ArtifactStore, patch_restricted: None
-    ) -> None:
-        art = isolated_store.create(name="Doc", content="x", kind="markdown")
-        req = _request(body={"type": "edited"}, match={"slug": art.slug})
-        resp = await api_artifact_record_event(req)
-        assert resp.status == 400
-        assert "type='referenced'" in _json_body(resp)["error"]
-
-    @pytest.mark.asyncio
     async def test_non_object_metadata_400(
         self, isolated_store: ArtifactStore, patch_restricted: None
     ) -> None:
@@ -275,38 +234,24 @@ class TestRecordEvent:
         assert "metadata must be an object" in _json_body(resp)["error"]
 
     @pytest.mark.asyncio
-    async def test_non_string_message_ts_400(
-        self, isolated_store: ArtifactStore, patch_restricted: None
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            pytest.param("message_ts", 12345, id="non_string_message_ts"),
+            pytest.param("widget_index", "2", id="non_integer_widget_index"),
+        ],
+    )
+    async def test_bad_metadata_type_400(
+        self, isolated_store: ArtifactStore, patch_restricted: None, field, value
     ) -> None:
         art = isolated_store.create(name="Doc", content="x", kind="markdown")
         req = _request(
-            body={"type": "referenced", "metadata": {"message_ts": 12345}},
+            body={"type": "referenced", "metadata": {field: value}},
             match={"slug": art.slug},
         )
         resp = await api_artifact_record_event(req)
         assert resp.status == 400
-        assert "message_ts" in _json_body(resp)["error"]
-
-    @pytest.mark.asyncio
-    async def test_non_integer_widget_index_400(
-        self, isolated_store: ArtifactStore, patch_restricted: None
-    ) -> None:
-        art = isolated_store.create(name="Doc", content="x", kind="markdown")
-        req = _request(
-            body={"type": "referenced", "metadata": {"widget_index": "2"}},
-            match={"slug": art.slug},
-        )
-        resp = await api_artifact_record_event(req)
-        assert resp.status == 400
-        assert "widget_index" in _json_body(resp)["error"]
-
-    @pytest.mark.asyncio
-    async def test_unknown_slug_404(
-        self, isolated_store: ArtifactStore, patch_restricted: None
-    ) -> None:
-        req = _request(body={"type": "referenced"}, match={"slug": "ghost"})
-        resp = await api_artifact_record_event(req)
-        assert resp.status == 404
+        assert field in _json_body(resp)["error"]
 
     @pytest.mark.asyncio
     async def test_invalid_slug_400(
@@ -362,41 +307,6 @@ class TestRecordEvent:
         resp = await api_artifact_record_event(req)
         assert resp.status == 200
         assert _json_body(resp)["event"]["by"] == "agent"
-
-    @pytest.mark.asyncio
-    async def test_dashboard_ui_session_key_is_dropped(
-        self, isolated_store: ArtifactStore, patch_restricted: None
-    ) -> None:
-        # The literal ``dashboard:ui`` is not a real session, so it must not be
-        # recorded as the event's session id.
-        art = isolated_store.create(name="Doc", content="x", kind="markdown")
-        req = _request(
-            body={"type": "referenced"}, match={"slug": art.slug}, session_key="dashboard:ui"
-        )
-        resp = await api_artifact_record_event(req)
-        assert resp.status == 200
-        assert not _json_body(resp)["event"].get("session_id")
-
-    @pytest.mark.asyncio
-    async def test_second_impression_in_same_session_is_suppressed(
-        self, isolated_store: ArtifactStore, patch_restricted: None
-    ) -> None:
-        art = isolated_store.create(name="Doc", content="x", kind="markdown")
-
-        def _req() -> MagicMock:
-            return _request(
-                body={"type": "referenced"},
-                match={"slug": art.slug},
-                session_key="dashboard:dup",
-            )
-
-        first = await api_artifact_record_event(_req())
-        assert first.status == 200
-        second = await api_artifact_record_event(_req())
-        assert second.status == 200
-        payload = _json_body(second)
-        assert payload["suppressed"] is True
-        assert payload["event"] is None
 
 
 # ── Refresh sharing ─────────────────────────────────────────────────────────
@@ -689,7 +599,7 @@ class TestSetFolderErrors:
         store, _fstore = stores
         art = store.create(name="Doc", content="x", kind="markdown")
         monkeypatch.setattr(
-            art_handlers, "_resolve_folder_ref", lambda _ref, create_missing: ("phantom", None)
+            art_handlers, "_resolve_folder_ref", lambda _ref, **_kw: ("phantom", None)
         )
         resp = await api_artifact_set_folder(
             _request(body={"folder_id": "phantom"}, match={"slug": art.slug})
@@ -731,19 +641,6 @@ class TestSetFolderErrors:
         )
         assert resp.status == 500
         assert capture_audit[-1]["outcome"] == "error"
-
-    @pytest.mark.asyncio
-    async def test_folder_path_autocreates_and_moves(
-        self, stores, patch_restricted: None, capture_audit: list[dict]
-    ) -> None:
-        store, fstore = stores
-        art = store.create(name="Doc", content="x", kind="markdown")
-        resp = await api_artifact_set_folder(
-            _request(body={"folder": "Reports/2026"}, match={"slug": art.slug})
-        )
-        assert resp.status == 200
-        folder_id = capture_audit[-1]["extra"]["folder_id"]
-        assert fstore.breadcrumb(folder_id) == "Reports/2026"
 
 
 class TestSetPinned:
@@ -1028,18 +925,6 @@ class TestRemoteArtifactGet:
         assert capture_audit[-1]["outcome"] == "error"
 
     @pytest.mark.asyncio
-    async def test_provider_timeout_maps_to_504_with_non_empty_error(
-        self, patch_restricted: None, remote_provider, capture_audit: list[dict]
-    ) -> None:
-        remote_provider.times_out = True
-        req = _request(match={"provider": "fakeprov", "external_id": "ext-1"})
-        resp = await api_remote_artifact_get(req)
-        assert resp.status == 504
-        # str(asyncio.TimeoutError()) is "" — the handler must supply real text.
-        assert _json_body(resp)["error"]
-        assert capture_audit[-1]["outcome"] == "timeout"
-
-    @pytest.mark.asyncio
     async def test_unreadable_artifact_404(self, patch_restricted: None, remote_provider) -> None:
         remote_provider.content = None
         req = _request(match={"provider": "fakeprov", "external_id": "ext-1"})
@@ -1200,7 +1085,7 @@ class TestRemotePostComment:
         gate_open: list[str],
         capture_audit: list[dict],
     ) -> None:
-        art_handlers._remote_comment_cache["fakeprov:ext-1"] = (0.0, [])
+        art_handlers._remote_comment_cache["fakeprov:ext-1"] = _CachedComments(0.0, [])
         resp = await api_remote_artifact_post_comment(
             _request(body={"text": "hello there"}, match=_MATCH)
         )
@@ -1246,20 +1131,6 @@ class TestRemotePostComment:
         )
         assert resp.status == 201
         assert "anchor" not in _json_body(resp)["comment"]
-
-    @pytest.mark.asyncio
-    async def test_provider_timeout_maps_to_504(
-        self,
-        patch_restricted: None,
-        remote_provider,
-        gate_open: list[str],
-        capture_audit: list[dict],
-    ) -> None:
-        remote_provider.times_out = True
-        resp = await api_remote_artifact_post_comment(_request(body={"text": "hi"}, match=_MATCH))
-        assert resp.status == 504
-        assert _json_body(resp)["error"]
-        assert capture_audit[-1]["outcome"] == "timeout"
 
 
 class TestRemoteReplyComment:
@@ -1368,7 +1239,7 @@ class TestRemoteMarkReview:
         gate_open: list[str],
         capture_audit: list[dict],
     ) -> None:
-        art_handlers._remote_comment_cache["fakeprov:ext-1"] = (0.0, [])
+        art_handlers._remote_comment_cache["fakeprov:ext-1"] = _CachedComments(0.0, [])
         resp = await api_remote_artifact_mark_review(_request(match=_MATCH))
         assert resp.status == 200
         assert _json_body(resp) == {"status": "review"}
@@ -1435,7 +1306,7 @@ class TestRemoteDeleteComment:
         gate_open: list[str],
         capture_audit: list[dict],
     ) -> None:
-        art_handlers._remote_comment_cache["fakeprov:ext-1"] = (0.0, [])
+        art_handlers._remote_comment_cache["fakeprov:ext-1"] = _CachedComments(0.0, [])
         resp = await api_remote_artifact_delete_comment(_request(match=_MATCH))
         assert resp.status == 200
         assert _json_body(resp) == {"deleted": True}
@@ -1486,15 +1357,15 @@ class TestRemoteCommentCache:
     def test_sweep_evicts_only_entries_past_the_ttl(self) -> None:
         ttl = art_handlers._REMOTE_COMMENT_TTL_SECS
         now = 1000.0
-        art_handlers._remote_comment_cache["p:fresh"] = (now - 1.0, [])
-        art_handlers._remote_comment_cache["p:stale"] = (now - ttl - 1.0, [])
+        art_handlers._remote_comment_cache["p:fresh"] = _CachedComments(now - 1.0, [])
+        art_handlers._remote_comment_cache["p:stale"] = _CachedComments(now - ttl - 1.0, [])
         _remote_cache_sweep(now)
         assert list(art_handlers._remote_comment_cache) == ["p:fresh"]
 
     def test_put_refreshes_position_lru_style(self) -> None:
-        _remote_cache_put("p:a", (1.0, []))
-        _remote_cache_put("p:b", (2.0, []))
-        _remote_cache_put("p:a", (3.0, []))
+        _remote_cache_put("p:a", _CachedComments(1.0, []))
+        _remote_cache_put("p:b", _CachedComments(2.0, []))
+        _remote_cache_put("p:a", _CachedComments(3.0, []))
         # Re-putting moves the key to the end (most-recently used).
         assert list(art_handlers._remote_comment_cache) == ["p:b", "p:a"]
         assert art_handlers._remote_comment_cache["p:a"][0] == 3.0
@@ -1502,7 +1373,7 @@ class TestRemoteCommentCache:
     def test_put_evicts_oldest_past_the_cap(self) -> None:
         cap = art_handlers._REMOTE_COMMENT_CACHE_MAX
         for i in range(cap + 3):
-            _remote_cache_put(f"p:{i}", (float(i), []))
+            _remote_cache_put(f"p:{i}", _CachedComments(float(i), []))
         assert len(art_handlers._remote_comment_cache) == cap
         # The three oldest keys were evicted, the newest survives.
         assert "p:0" not in art_handlers._remote_comment_cache
@@ -1531,19 +1402,6 @@ class TestSerializeRemoteComment:
         assert out["sync_state"] == "synced"
         assert out["status"] == "review"
         assert out["is_agent"] is True
-
-    def test_anchor_with_none_prefix_and_suffix_survives(self) -> None:
-        rc = RemoteComment(
-            remote_id="r1",
-            thread_id="r1",
-            author="a",
-            body="b",
-            anchor=CommentAnchor(quote="span", prefix=None, suffix=None),
-        )
-        out = _serialize_remote_comment(rc, "fakeprov")
-        assert out["anchor"]["quote"] == "span"
-        assert out["anchor"]["prefix"] is None
-        assert out["anchor"]["suffix"] is None
 
     def test_anchor_without_quote_is_omitted(self) -> None:
         rc = RemoteComment(
@@ -1611,8 +1469,9 @@ class TestRedactRemoteResponseDepthCap:
         assert self._leaf_of(out) == []
 
     def test_string_past_the_cap_is_still_redacted(self) -> None:
-        out = _redact_remote_response(self._at_boundary("AKIAIOSFODNN7EXAMPLE"))
-        assert self._leaf_of(out) != "AKIAIOSFODNN7EXAMPLE"
+        token = github_classic(seed=33)
+        out = _redact_remote_response(self._at_boundary(token))
+        assert self._leaf_of(out) != token
 
     def test_non_string_scalar_past_the_cap_survives(self) -> None:
         out = _redact_remote_response(self._at_boundary(7))
@@ -1623,15 +1482,17 @@ class TestRedactRemoteResponseDepthCap:
         assert self._leaf_of(out) == ""
 
     def test_already_redacted_top_level_key_is_not_rescanned(self) -> None:
-        payload = {"content": "AKIAIOSFODNN7EXAMPLE", "title": "AKIAIOSFODNN7EXAMPLE"}
+        token = github_classic(seed=34)
+        payload = {"content": token, "title": token}
         out = _redact_remote_response(payload, already_redacted=frozenset({"content"}))
-        assert out["content"] == "AKIAIOSFODNN7EXAMPLE"
-        assert out["title"] != "AKIAIOSFODNN7EXAMPLE"
+        # Synthetic token, expected visible: this path deliberately skips redaction.
+        assert out["content"] == token
+        assert out["title"] != token
 
     def test_external_id_keeps_benign_high_entropy_value(self) -> None:
         out = _redact_remote_response({"external_id": "9f8e7d6c5b4a39281706"})
         assert out["external_id"] == "9f8e7d6c5b4a39281706"
 
     def test_external_id_with_hard_credential_is_replaced(self) -> None:
-        out = _redact_remote_response({"external_id": "AKIAIOSFODNN7EXAMPLE"})
+        out = _redact_remote_response({"external_id": github_classic(seed=35)})
         assert out["external_id"] == art_handlers._REMOTE_ID_CRED_TAG

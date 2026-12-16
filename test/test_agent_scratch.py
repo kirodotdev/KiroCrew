@@ -7,14 +7,17 @@ real ``<data home>/scratch`` is never touched.
 from __future__ import annotations
 
 import errno
+import json
 import os
 import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from git_maintenance_helpers import git_maintenance_off_entries
 
 from kiro_crew import agent_scratch as sc
 from kiro_crew import platform_compat
@@ -62,14 +65,19 @@ class TestAllocate:
 
         assert path.parent == scratch_root
         assert path.is_dir()
-        assert path.name.startswith("chat-31-")
         if sys.platform != "win32":
             assert stat.S_IMODE(os.stat(path).st_mode) == 0o700
 
-    def test_label_is_sanitized_and_bounded(self, scratch_root: Path) -> None:
-        path = sc.allocate_scratch("weird/label with spaces!" + "x" * 100)
-        assert "/" not in path.name and " " not in path.name
-        assert len(path.name) <= 40 + 1 + 8  # label cap + dash + token
+    @pytest.mark.parametrize("label", ["runtime", "agent:main:dashboard:" + "x" * 40])
+    def test_name_leaves_room_for_a_unix_socket(self, scratch_root: Path, label: str) -> None:
+        # The MCP servers an agent starts inherit this dir as their temp dir. The MATLAB server
+        # binds a socket 53 bytes below it and refuses a socket path over 105 bytes; that must
+        # hold on a default Linux or Windows home, measured as the bytes added below the home.
+        path = sc.allocate_scratch(label)
+        added = len(str(path)) - len(str(scratch_root.parent))
+        socket = "/matlab-mcp-server-622647615/watchdog-3481020487.sock"
+        for home in ("/home/someuser/.kiro/crew", "C:\\Users\\someuser\\.kiro\\crew"):
+            assert len(home) + added + len(socket) <= 105, home
 
     def test_two_allocations_are_distinct(self, scratch_root: Path) -> None:
         assert sc.allocate_scratch("a") != sc.allocate_scratch("a")
@@ -480,8 +488,8 @@ class TestScratchRootOverride:
         # The Windows system directories (%SystemRoot%/%WINDIR%, %ProgramData%,
         # %ProgramFiles%, %ProgramFiles(x86)%) are owned by SYSTEM/Administrators/
         # TrustedInstaller; the validator must refuse each one (and anything under it) BEFORE
-        # any adopt or lock, so an elevated gateway never rewrites its ACL. _is_unsafe_home is
-        # POSIX-shaped and misses them.
+        # any adopt or lock, so an elevated gateway never rewrites its ACL. _is_unsafe_home
+        # refuses only each folder itself; this tree check refuses what is under it.
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setenv("SystemRoot", "C:\\Windows")
         monkeypatch.setenv("ProgramData", "C:\\ProgramData")
@@ -701,6 +709,39 @@ class TestScratchRootOverride:
         warnings = [r for r in caplog.records if "KIROCREW_SCRATCH_ROOT" in r.getMessage()]
         assert len(warnings) == 1
 
+    def test_unstatable_override_falls_back_with_one_warning(
+        self, tmp_path: Path, scratch_root: Path, monkeypatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # A value whose stat is denied (on Windows a ``::$DATA`` spelling of a real
+        # directory raises PermissionError from ``Path.exists()``) must be refused as
+        # unreadable and fall back to the default root with one warning, not raise out of
+        # every scratch_root() and allocate_scratch() call.
+        monkeypatch.setattr(sys, "platform", "win32")
+        realhome = tmp_path / "realhome"
+        monkeypatch.setenv("HOME", str(realhome))
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: realhome))
+        other = tmp_path / "data-drive" / "kirocrew-scratch"
+        other.mkdir(parents=True)
+        monkeypatch.setenv("KIROCREW_SCRATCH_ROOT", str(other))
+        monkeypatch.setattr(paths, "_scratch_root_override_pin", paths._UNSET)
+        resolved = other.resolve()
+        real_exists = Path.exists
+
+        def _exists(self, *args, **kwargs):
+            if self == resolved:
+                raise PermissionError(13, "Access is denied", str(self))
+            return real_exists(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "exists", _exists)
+        with caplog.at_level("WARNING"):
+            for _ in range(3):
+                assert sc.scratch_root() == scratch_root
+            allocated = sc.allocate_scratch("chat-unstatable")
+        assert allocated.parent == scratch_root
+        warnings = [r for r in caplog.records if "KIROCREW_SCRATCH_ROOT" in r.getMessage()]
+        assert len(warnings) == 1
+        assert "is unreadable, ignoring" in warnings[0].getMessage()
+
     def test_unset_override_does_not_warn(
         self, scratch_root: Path, monkeypatch, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -794,10 +835,10 @@ class TestLivenessSweep:
         path = sc.allocate_scratch("prov")
         assert (path / sc.OWNER_FILENAME).read_text() == str(os.getpid())
 
-    def test_unowned_dir_is_never_deleted(self, scratch_root: Path) -> None:
-        # Allocation writes a provisional owner atomically-with-creation, so
-        # an ownerless dir indicates a state this code did not produce --
-        # deleting on absence of evidence is how live work gets lost.
+    def test_unowned_dir_is_kept_in_place_within_the_week(self, scratch_root: Path) -> None:
+        # An ownerless dir has no liveness to read, and a failed owner update
+        # leaves a live process's tree that way (adopt_owner), so ten idle hours
+        # are not enough: deleting on absence of evidence loses live work.
         path = sc.allocate_scratch("unowned")
         (path / sc.OWNER_FILENAME).unlink()
         self._age(path, 10 * sc._UNOWNED_GRACE_SECONDS)
@@ -813,6 +854,97 @@ class TestLivenessSweep:
         removed = sc.sweep_dead_scratch()
 
         assert path.exists() and removed == 0
+
+    def test_an_ownerless_tree_is_quarantined_after_a_week_unwritten(
+        self, scratch_root: Path, caplog
+    ) -> None:
+        # No owner means no liveness to read, so only a week with no write ends
+        # the tree, and into the quarantine rather than deleted.
+        caplog.set_level("INFO", logger=sc.__name__)
+        path = sc.allocate_scratch("unowned")
+        (path / sc.OWNER_FILENAME).unlink()
+        start = time.time()
+        week, hour = sc._UNOWNED_IDLE_SECONDS, sc._UNOWNED_GRACE_SECONDS
+
+        assert sc.sweep_dead_scratch(now=start + week - hour) == 0
+        assert path.exists()
+
+        assert sc.sweep_dead_scratch(now=start + week + hour) == 0
+        assert not os.path.lexists(path)
+        [moved] = [p for p in sc.quarantine_dir().iterdir() if p.name.endswith(f"-{path.name}")]
+        [line] = [r.getMessage() for r in caplog.records if str(moved) in r.getMessage()]
+        assert f"moved {path.name} to {moved} instead of deleting it" in line
+        assert "it has no owner record" in line
+
+    def test_an_ownerless_dir_without_an_allocator_name_is_never_moved(
+        self, scratch_root: Path
+    ) -> None:
+        # Only a name allocate_scratch gives is the sweep's: a folder made by
+        # hand or a clone under any other name is someone's work.
+        hand_made = scratch_root / "pr15-repair2"
+        dated = scratch_root / "report-20241105"  # all hex digits, but no letter
+        clone = scratch_root / "ew-bump-0131"
+        leaked = scratch_root / "runtime-0123abcd"  # an older release's allocator name
+        for path in (hand_made, dated, clone, leaked):
+            path.mkdir(parents=True)
+            (path / "notes.txt").write_text("mine\n")
+        (clone / ".git").mkdir()
+        now = time.time() + sc._UNOWNED_IDLE_SECONDS + sc.QUARANTINE_TTL_SECONDS
+
+        assert sc.sweep_dead_scratch(now=now) == 0
+        assert (hand_made / "notes.txt").is_file() and (dated / "notes.txt").is_file()
+        assert (clone / ".git").is_dir() and (clone / "notes.txt").is_file()
+        assert not os.path.lexists(leaked)
+        [moved] = [p for p in sc.quarantine_dir().iterdir() if p.name.endswith(f"-{leaked.name}")]
+        assert (moved / "notes.txt").is_file()
+
+    def test_an_ownerless_dir_under_a_relocated_root_is_never_moved(
+        self, scratch_root: Path, tmp_path: Path, monkeypatch
+    ) -> None:
+        # A KIROCREW_SCRATCH_ROOT override can hold the operator's own folders,
+        # whatever their names, so an ownerless one there is never this sweep's.
+        relocated = tmp_path / "data-drive" / "scratch"
+        theirs = relocated / "report-20241105"
+        theirs.mkdir(parents=True)
+        (theirs / "notes.txt").write_text("mine\n")
+        monkeypatch.setattr(sc, "scratch_root", lambda: relocated)
+
+        assert sc.sweep_dead_scratch(now=time.time() + 2 * sc._UNOWNED_IDLE_SECONDS) == 0
+        assert (theirs / "notes.txt").is_file()
+
+    def test_an_ownerless_tree_a_live_process_uses_is_kept(
+        self, scratch_root: Path, monkeypatch, caplog
+    ) -> None:
+        # An "unwritable" adoption leaves a live successor's tree unowned on
+        # purpose; a process still using it keeps it however long it is quiet.
+        path = sc.allocate_scratch("unowned-in-use")
+        (path / sc.OWNER_FILENAME).unlink()
+        monkeypatch.setattr(
+            sc.agent_scratch_users, "scratch_users", lambda root, keys: {path.name: os.getpid()}
+        )
+
+        assert sc.sweep_dead_scratch(now=time.time() + 2 * sc._UNOWNED_IDLE_SECONDS) == 0
+        assert path.is_dir()
+        assert f"it has no owner record, but live pid {os.getpid()} still uses it" in caplog.text
+
+    def test_a_far_future_mtime_is_not_a_write_but_clock_skew_is(self, scratch_root: Path) -> None:
+        # A write stamps the current clock, so a file utime() dated years ahead
+        # (a test fixture's) must not keep a dead tree until that date; a few
+        # minutes ahead is ordinary clock skew and still reads as fresh.
+        now = time.time() + 2 * sc._UNOWNED_GRACE_SECONDS
+        far = sc.allocate_scratch("far")
+        skewed = sc.allocate_scratch("skewed")
+        for path, ahead in ((far, 10 * 365 * 86400.0), (skewed, 600.0)):
+            sc.record_owner(path, 2**22 - 1)  # almost surely dead
+            fixture = path / "pytest-of-user" / "data.csv"
+            fixture.parent.mkdir()
+            fixture.write_text("x\n")
+            os.utime(fixture, (now + ahead, now + ahead))
+            os.utime(path, (now + ahead, now + ahead))
+
+        assert sc.sweep_dead_scratch(now=now) == 1
+        assert not far.exists()
+        assert skewed.exists()
 
     def test_out_of_range_owner_is_kept_without_blocking_later_cleanup(
         self, scratch_root: Path, monkeypatch
@@ -832,7 +964,9 @@ class TestLivenessSweep:
             ordered.setattr(
                 os,
                 "scandir",
-                lambda path: sorted(real_scandir(path), key=lambda entry: entry.name),
+                lambda path: sorted(
+                    real_scandir(path), key=lambda entry: (entry.name != corrupt.name, entry.name)
+                ),
             )
 
             # The sweep reaps through ``platform_compat.rmtree_force`` and only
@@ -930,13 +1064,14 @@ class TestLivenessSweep:
 _GIT = platform_compat.trusted_git_bin()
 
 
-def _git(cwd: Path, *args: str) -> str:
+def _git(
+    cwd: Path, *args: str, trace_to: Path | None = None, auto_maintenance: bool = False
+) -> str:
     """Run git for a fixture, with no host config and a fixed identity.
 
-    Auto-maintenance and auto-gc are off: either can start a background git that
-    creates and removes ``.git/objects/maintenance.lock`` while a test walks the
-    tree, so a snapshot could list the file and then fail to read it. ``-c`` is
-    carried to every git the command starts, the detached one included.
+    Auto-maintenance and auto-gc are off: a background git can create and remove
+    ``.git/objects/maintenance.lock`` mid-walk. *trace_to* receives git's trace2
+    events; *auto_maintenance* turns maintenance back on for one control command.
     """
     assert _GIT is not None
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -948,19 +1083,30 @@ def _git(cwd: Path, *args: str) -> str:
         GIT_COMMITTER_NAME="Scratch Test",
         GIT_COMMITTER_EMAIL="scratch-test@example.invalid",
     )
+    if trace_to is not None:
+        env["GIT_TRACE2_EVENT"] = str(trace_to)
+    # A commit otherwise starts a detached ``git maintenance run --auto`` that
+    # outlives this call and creates and removes lock files under .git, so a
+    # walk of the tree right after can list a file that is gone when it is
+    # touched. Stripping GIT_* dropped the suite's maintenance entries, so they
+    # go back on for every fixture command.
+    env.update(git_maintenance_off_entries(env))
+    flags = [
+        "-c",
+        "init.defaultBranch=main",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "maintenance.auto=false",
+        "-c",
+        "gc.auto=0",
+    ]
+    if auto_maintenance:
+        # Explicit, so the control starts maintenance over the entries and the
+        # flag above: the later -c wins.
+        flags += ["-c", "maintenance.auto=true"]
     result = subprocess.run(
-        [
-            _GIT,
-            "-c",
-            "init.defaultBranch=main",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "maintenance.auto=false",
-            "-c",
-            "gc.auto=0",
-            *args,
-        ],
+        [_GIT, *flags, *args],
         cwd=cwd,
         env=env,
         capture_output=True,
@@ -1052,6 +1198,72 @@ class TestGitTreesAreQuarantined:
         _git(clone, "add", "feature.py")
         _git(clone, "commit", "-q", "-m", "feature")
         return path, clone
+
+    # -- the fixtures ------------------------------------------------------
+
+    @staticmethod
+    def _background_children(events: Path) -> tuple[list[list[str]], list[list[str]]]:
+        """Every child a traced git command started, and the auto-maintenance ones."""
+        started = [
+            event["argv"]
+            for event in map(json.loads, events.read_text(encoding="utf-8").splitlines())
+            if event.get("event") == "child_start"
+        ]
+        return started, [argv for argv in started if argv[1:2] in (["maintenance"], ["gc"])]
+
+    def test_fixture_git_leaves_no_process_writing_into_the_tree(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The tests below walk, snapshot and move a tree right after building
+        # it, so no git command may leave a detached child (auto maintenance or
+        # auto gc) still adding and removing lock files in it. The suite's own
+        # maintenance.auto=false entry is dropped here, so this checks the
+        # helper's flags and not whatever the environment happens to carry.
+        monkeypatch.setenv("GIT_CONFIG_COUNT", "0")
+        control_events = tmp_path / "control.json"
+        control = tmp_path / "control"
+        control.mkdir()
+        _git(control, "init", "-q")
+        _git(
+            control,
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+            trace_to=control_events,
+            auto_maintenance=True,
+        )
+        control_started, control_background = self._background_children(control_events)
+        # Searched in every argv word, independent of the filter below, so a
+        # filter that stops recognising the child fails here instead of passing.
+        if not any({"maintenance", "gc"} & set(argv) for argv in control_started):
+            pytest.fail(
+                "prerequisite missing: the control git started no auto maintenance, "
+                f"so this test cannot show the helper's flags suppress it: {control_started}"
+            )
+        assert control_background, f"the filter missed the control's maintenance: {control_started}"
+
+        events = tmp_path / "trace2.json"
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _git(repo, "init", "-q", trace_to=events)
+        (repo / "a.txt").write_text("one\n")
+        _git(repo, "add", "a.txt", trace_to=events)
+        _git(repo, "commit", "-q", "-m", "first", trace_to=events)
+        _git(tmp_path, "clone", "-q", str(repo), "clone", trace_to=events)
+        clone = tmp_path / "clone"
+        _git(clone, "checkout", "-q", "-b", "feature", trace_to=events)
+        (clone / "b.txt").write_text("two\n")
+        _git(clone, "add", "b.txt", trace_to=events)
+        _git(clone, "commit", "-q", "-m", "feature", trace_to=events)
+        (clone / "a.txt").write_text("stashed\n")
+        _git(clone, "stash", "-q", trace_to=events)
+        _git(repo, "worktree", "add", "-q", "-b", "side", str(tmp_path / "wt"), trace_to=events)
+
+        started, background = self._background_children(events)
+        assert started, "the trace recorded no child processes at all"
+        assert background == []
 
     # -- what is moved -----------------------------------------------------
 
@@ -1178,12 +1390,221 @@ class TestGitTreesAreQuarantined:
         assert self._sweep_later() == 1
         assert not path.exists()
 
-    # -- the move ----------------------------------------------------------
+    def test_repositories_only_in_rebuildable_dirs_are_not_work(self, scratch_root: Path) -> None:
+        # Test suites ``git init`` throwaway repositories in pytest's basetemp,
+        # which lands at the top of the scratch tree; package installs can
+        # carry a ``.git`` too.
+        path = self._dead_scratch()
+        basetemp = path / "pytest-of-agent" / "pytest-3" / "test_commit0"
+        basetemp.mkdir(parents=True)
+        _git(basetemp, "init", "-q", "repo")
+        (path / "work" / "node_modules" / "dep").mkdir(parents=True)
+        _git(path / "work" / "node_modules" / "dep", "init", "-q")
 
-    def test_every_move_logs_one_info_line_naming_where_it_went(
+        assert not sc.holds_git_repository(path)
+        assert self._sweep_later() == 1
+        assert not path.exists()
+        assert not sc.quarantine_dir().exists()
+
+    def test_a_basetemp_name_below_the_top_is_searched(self, scratch_root: Path) -> None:
+        # Only pytest's own spot, the top of the tree, is a basetemp.
+        path = self._dead_scratch()
+        (path / "work").mkdir()
+        _git(path / "work", "init", "-q", "pytest-of-agent")
+
+        assert sc.holds_git_repository(path)
+        self._swept(path)
+
+    # -- what the quarantine keeps -----------------------------------------
+
+    @staticmethod
+    def _rebuildable(tree: Path) -> None:
+        """Fill *tree* with what tools rebuild: installs, a venv, caches, a basetemp."""
+        for relative in (
+            "clone/node_modules/dep/index.js",
+            "clone/__pycache__/mod.cpython-312.pyc",
+            "clone/.pytest_cache/v/cache/lastfailed",
+            "clone/.mypy_cache/3.12/mod.json",
+            "clone/.ruff_cache/0.1/cache",
+            "clone/.tox/py312/log",
+            "clone/.nox/tests/log",
+            "clone/.venv/pyvenv.cfg",
+            "clone/.venv/lib/site.py",
+            "clone/env312/pyvenv.cfg",
+            "pytest-of-agent/pytest-0/test_x0/repo/.git/HEAD",
+        ):
+            (tree / relative).parent.mkdir(parents=True, exist_ok=True)
+            (tree / relative).write_text("rebuilt\n")
+
+    def test_the_quarantine_keeps_the_work_and_drops_what_tools_rebuild(
         self, scratch_root: Path, upstream: Path, caplog
     ) -> None:
         caplog.set_level("INFO", logger=sc.__name__)
+        path, clone = self._clone_into(upstream)
+        (clone / "draft.txt").write_text("uncommitted\n")
+        # Named like a venv, but no pyvenv.cfg: somebody's files.
+        (clone / "work" / ".venv").mkdir(parents=True)
+        (clone / "work" / ".venv" / "notes.txt").write_text("not a venv\n")
+        # A link named pyvenv.cfg does not make a venv either.
+        _symlink_or_skip(clone / "work" / "pyvenv.cfg", Path(".venv"))
+        # A repository is work whatever its directory is called.
+        _git(path, "clone", "-q", str(upstream), "node_modules")
+        kept = _snapshot(path)
+        self._rebuildable(path)
+
+        assert self._sweep_later() == 0
+        moved = self._moved(path)
+        assert _snapshot(moved) == kept
+        assert "?? draft.txt" in _git(moved / "clone", "status", "--porcelain")
+        assert f"removed 10 rebuildable dir(s) from {moved}" in caplog.text
+
+    def test_a_venv_holding_a_repository_is_work(self, scratch_root: Path, upstream: Path) -> None:
+        # A venv used as a project folder, or one ``pip install -e git+...``
+        # cloned into, holds work below its pyvenv.cfg.
+        path = self._dead_scratch()
+        (path / "work").mkdir()
+        (path / "work" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        (path / "work" / "src").mkdir()
+        _git(path / "work" / "src", "clone", "-q", str(upstream), "pkg")
+
+        assert sc.holds_git_repository(path)
+        self._swept(path)
+
+    def test_a_tagged_venv_holding_a_repository_is_work(
+        self, scratch_root: Path, upstream: Path
+    ) -> None:
+        # A signed CACHEDIR.TAG does not turn a venv into a tool cache.
+        path = self._dead_scratch()
+        (path / "work" / "src").mkdir(parents=True)
+        (path / "work" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        (path / "work" / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+        _git(path / "work" / "src", "clone", "-q", str(upstream), "pkg")
+
+        assert sc.holds_git_repository(path)
+        moved = self._swept(path)
+        kept = _snapshot(moved)
+
+        assert self._sweep_later(extra=3600) == 0
+        assert (moved / "work" / "src" / "pkg" / ".git").is_dir()
+        assert _snapshot(moved) == kept
+
+    def test_a_basetemp_name_inside_a_venv_is_work(
+        self, scratch_root: Path, upstream: Path
+    ) -> None:
+        path, _clone = self._clone_into(upstream, inside="env/pytest-of-agent/repo")
+        (path / "env" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+
+        self._swept(path)
+
+    def test_a_quarantined_venv_keeps_a_repository_below_a_basetemp_name(
+        self, scratch_root: Path, upstream: Path
+    ) -> None:
+        path, _clone = self._clone_into(upstream, inside="env/pytest-of-agent/repo")
+        moved = self._swept(path)
+        (moved / "env" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        kept = _snapshot(moved)
+
+        assert self._sweep_later(extra=3600) == 0
+        assert (moved / "env").is_dir()
+        assert _snapshot(moved) == kept
+
+    def test_nested_venvs_are_searched_once(
+        self, scratch_root: Path, upstream: Path, monkeypatch
+    ) -> None:
+        # Each venv is judged by searching below it; searching it again as the
+        # walk descends made the work double with every level of nesting.
+        path = self._dead_scratch()
+        venv = path
+        for level in range(8):
+            venv = venv / f"e{level}"
+            venv.mkdir()
+            (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        # A ``.git`` file, not a clone: a clone's object paths this deep pass
+        # Windows' 260-character path limit.
+        (venv / "pkg").mkdir()
+        (venv / "pkg" / ".git").write_text("gitdir: elsewhere\n")
+        dirs = 1 + sum(len(names) for _root, names, _files in os.walk(path))
+
+        listed: list[str] = []
+        real_scandir = os.scandir
+
+        def _counting(target):
+            listed.append(os.fspath(target))
+            return real_scandir(target)
+
+        # agent_scratch's own os binding: sc.os is the worker's stdlib os.
+        with monkeypatch.context() as patch:
+            patch.setattr(sc, "os", SimpleNamespace(**{**vars(os), "scandir": _counting}))
+            assert sc.holds_git_repository(path)
+        assert 0 < len(listed) <= dirs, (len(listed), dirs)
+        assert len(listed) == len(set(listed))
+        self._swept(path)
+
+    def test_nothing_inside_a_git_directory_is_stripped(
+        self, scratch_root: Path, upstream: Path
+    ) -> None:
+        path, clone = self._clone_into(upstream)
+        _git(path, "init", "-q", "--bare", "backup.git")
+        for relative in (
+            "clone/.git/node_modules/dep/index.js",
+            "clone/.git/hooks/__pycache__/hook.pyc",
+            "clone/.git/env/pyvenv.cfg",
+            "backup.git/node_modules/dep/index.js",
+            "backup.git/hooks/.venv/pyvenv.cfg",
+        ):
+            (path / relative).parent.mkdir(parents=True, exist_ok=True)
+            (path / relative).write_text("inside a git directory\n")
+
+        self._swept(path)
+
+    def test_a_linked_install_is_never_followed(
+        self, scratch_root: Path, upstream: Path, tmp_path: Path
+    ) -> None:
+        # A link holds no bytes of its own, so it stays, and what it names is
+        # never entered, whether in the tree or outside it.
+        path, clone = self._clone_into(upstream)
+        (clone / "store" / "dep").mkdir(parents=True)
+        (clone / "store" / "dep" / "index.js").write_text("in the tree\n")
+        outside = tmp_path / "shared-modules"
+        (outside / "dep").mkdir(parents=True)
+        (outside / "dep" / "index.js").write_text("outside the tree\n")
+        (outside / "__pycache__").mkdir()
+        (clone / "web").mkdir()
+        _symlink_or_skip(clone / "node_modules", Path("store"))
+        _symlink_or_skip(clone / "web" / "node_modules", outside)
+        _symlink_or_skip(clone / "web" / "lib", outside)
+        _symlink_or_skip(path / "pytest-of-agent", clone / "store")
+        kept, outside_before = _snapshot(path), _snapshot(outside)
+
+        assert self._sweep_later() == 0
+        moved = self._moved(path)
+        assert _snapshot(moved) == kept
+        assert _snapshot(outside) == outside_before
+
+    def test_a_tree_already_in_the_quarantine_is_stripped_on_a_later_sweep(
+        self, scratch_root: Path, upstream: Path
+    ) -> None:
+        # A tree moved before the strip existed, or whose strip was cut short.
+        path, _clone = self._local_feature(upstream)
+        moved_at = time.time() + self.LATER
+        assert sc.sweep_dead_scratch(now=moved_at) == 0
+        moved = self._moved(path)
+        kept = _snapshot(moved)
+        self._rebuildable(moved)
+
+        assert sc.sweep_dead_scratch(now=moved_at + 3600) == 0
+        assert _snapshot(moved) == kept
+        assert sc.sweep_dead_scratch(now=moved_at + 7200) == 0
+        assert _snapshot(moved) == kept
+        assert _git(moved / "clone", "log", "-1", "--format=%s") == "feature\n"
+
+    # -- the move ----------------------------------------------------------
+
+    def test_every_move_logs_one_warning_line_naming_where_it_went(
+        self, scratch_root: Path, upstream: Path, caplog
+    ) -> None:
+        # WARNING is the gateway's default level, so the notice reaches gateway.log.
+        caplog.set_level("WARNING", logger=sc.__name__)
         clean, _clone = self._clone_into(upstream)
         unsaved, _feature = self._local_feature(upstream)
         now = time.time() + self.LATER
@@ -1194,9 +1615,26 @@ class TestGitTreesAreQuarantined:
         for path in (clean, unsaved):
             moved = self._moved(path)
             [line] = [r for r in caplog.records if str(moved) in r.getMessage()]
-            assert line.levelname == "INFO"
+            assert line.levelname == "WARNING"
             assert f"moved {path.name} to {moved} instead of deleting it" in line.getMessage()
             assert expires in line.getMessage()
+
+    def test_the_move_line_names_the_repair_a_moved_linked_worktree_needs(
+        self, scratch_root: Path, upstream: Path, caplog
+    ) -> None:
+        caplog.set_level("INFO", logger=sc.__name__)
+        path, clone = self._local_feature(upstream)
+        _git(clone, "worktree", "add", "-q", "-b", "work", str(path / "wt"))
+
+        assert self._sweep_later() == 0
+
+        moved = self._moved(path)
+        [line] = [r for r in caplog.records if str(moved) in r.getMessage()]
+        assert "`git -C <repository> worktree repair <worktree>`" in line.getMessage()
+        with pytest.raises(subprocess.CalledProcessError):
+            _git(moved / "wt", "status")
+        _git(moved / "clone", "worktree", "repair", str(moved / "wt"))
+        assert _git(moved / "wt", "log", "-1", "--format=%s") == "feature\n"
 
     def test_a_tree_stays_in_place_when_the_quarantine_cannot_receive_it(
         self, scratch_root: Path, upstream: Path, caplog
@@ -1258,8 +1696,9 @@ class TestGitTreesAreQuarantined:
     # -- the expiry --------------------------------------------------------
 
     def test_a_quarantined_tree_is_deleted_only_after_its_ttl(
-        self, scratch_root: Path, upstream: Path
+        self, scratch_root: Path, upstream: Path, caplog
     ) -> None:
+        caplog.set_level("WARNING", logger=sc.__name__)
         path, _clone = self._local_feature(upstream)
         moved_at = time.time() + self.LATER
         assert sc.sweep_dead_scratch(now=moved_at) == 0
@@ -1269,6 +1708,8 @@ class TestGitTreesAreQuarantined:
         assert moved.exists()
         assert sc.sweep_dead_scratch(now=moved_at + sc.QUARANTINE_TTL_SECONDS + 1) == 1
         assert not moved.exists()
+        # Logged at the gateway's default level, like the move.
+        assert f"deleted {moved}, whose quarantine expired" in caplog.text
 
     def test_each_quarantined_tree_expires_by_its_own_move_time(
         self, scratch_root: Path, upstream: Path
@@ -1327,13 +1768,17 @@ class TestGitTreesAreQuarantined:
     def test_a_stamped_name_outside_the_quarantine_is_not_expired(self, scratch_root: Path) -> None:
         # The move time is read only from entries in the quarantine; a
         # directory in the root with the same kind of name is judged like any
-        # other scratch directory, and one with no owner record is kept.
+        # other scratch directory, and one with no owner record is moved into
+        # the quarantine under the time of this move, its files intact.
         stray = scratch_root / "20200101T000000Z-gitwork-deadbeef"
         stray.mkdir(parents=True)
         (stray / "work.txt").write_text("no owner record\n")
+        now = time.time() + 10 * sc.QUARANTINE_TTL_SECONDS
 
-        assert sc.sweep_dead_scratch(now=time.time() + 10 * sc.QUARANTINE_TTL_SECONDS) == 0
-        assert (stray / "work.txt").is_file()
+        assert sc.sweep_dead_scratch(now=now) == 0
+        moved = self._moved(stray)
+        assert sc._quarantined_at(moved.name) == float(int(now))
+        assert (moved / "work.txt").is_file()
 
 
 posix_only = pytest.mark.skipif(

@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes } from 'react'
-import { useFocusMode, useFocusChromeVisible, setFocusChromeVisible, setFocusModeEnabled, focusModeEnabled } from '../../hooks/useFocusMode'
+import { useFocusMode, useFocusModeOffered, useFocusChromeVisible, setFocusChromeVisible, setFocusModeEnabled, focusModeEnabled } from '../../hooks/useFocusMode'
 import { useHoverIntent } from '../../hooks/useHoverIntent'
 import { railWidthFor } from '../../hooks/useRailWidth'
-import { computeHeaderDragGaps, type DragGap } from '../../lib/dragGaps'
+import { computeTitleBandDragGaps, observeDocumentLayout, observeHeaderLayout, type DragGap } from '../../lib/dragGaps'
 import { isEmbeddedPane } from '../../lib/embedded'
-import { isMacElectron } from '../../lib/electron'
+import { isLinuxFramelessElectron, isMacElectron, isWinElectron, LINUX_CAPTION_CONTROLS_WIDTH, winDragReservePx } from '../../lib/electron'
 import { setNativeFocusChrome, subscribeNativeFocusModeToggle } from '../platform/electronBridge'
 
 /**
@@ -47,9 +47,13 @@ export function useFocusChrome({ isMobile, navCollapsed, activeInstanceId, topRe
   // Focus mode: the top bar and nav rail leave the shell grid and become
   // edge-triggered hover overlays, so the active surface fills the window.
   // Desktop only — on mobile the top bar carries the ONLY route back to
-  // navigation (the hamburger), so hiding it there strands the user.
+  // navigation (the hamburger), so hiding it there strands the user. A touch
+  // screen at desktop width (a tablet in landscape) strands them the same way:
+  // the peeks answer hover. `useFocusModeOffered` holds both rules, and
+  // `focusModeOffered` also gates the top-bar toggle.
   const { enabled: focusMode, toggle: toggleFocusMode } = useFocusMode()
-  const focusActive = focusMode && !isMobile
+  const focusModeOffered = useFocusModeOffered(isMobile)
+  const focusActive = focusMode && focusModeOffered
   // Peek overlays. Edge strips are deliberate targets (the pointer has to reach
   // the very edge), so the open delay is much shorter than the hover-card
   // default — a 320ms wait on an intentional gesture reads as lag.
@@ -207,21 +211,50 @@ export function useFocusChrome({ isMobile, navCollapsed, activeInstanceId, topRe
     }
   }, [focusActive, topChromeShown])
   const focusChromeVisible = useFocusChromeVisible()
-  // Control-free spans of the LOCAL header's band, for the macOS drag strips
+  // Control-free spans of the LOCAL header's band, for the macOS, Windows and frameless Linux drag strips
   // `App.tsx` renders — the same geometry a remote pane relays via mc-drag-gaps, computed
-  // directly since the local header lives in this document. Measured when the
-  // header is revealed (its controls are laid out by then; the slide is a
+  // directly since the local header lives in this document. Kept whenever the
+  // header is on screen: docked, and peeked in focus mode (the slide is a
   // transform, which does not move layout rects).
+  //
+  // Docked needs them too. The injected #electron-drag-bar is the first child
+  // of <body>, so any later `no-drag` rectangle reaching into the band cancels
+  // it: a theme pack's decoration iframes (the injected list exempts every
+  // iframe) and transcript content scrolled up under the glass header (inside
+  // the `tabIndex={-1}` scroller, also exempt) both do, and Electron takes
+  // those rectangles from layout without clipping to the scroller. Strips
+  // painted after everything re-add drag over the band's control-free gaps.
+  // Being last, they would also win over any OTHER surface's controls in the
+  // band (the phone nav drawer, the image viewer's toolbar), so the gaps avoid
+  // every visible control there, and re-measure on any document change too.
+  const headerOnScreen = !focusActive || topChromeShown
   const [localHeaderDragGaps, setLocalHeaderDragGaps] = useState<DragGap[]>([])
   useEffect(() => {
-    if (!(focusActive && isMacElectron && topChromeShown)) { setLocalHeaderDragGaps([]); return }
+    if (!((isMacElectron || isWinElectron || isLinuxFramelessElectron) && headerOnScreen)) { setLocalHeaderDragGaps([]); return }
     const header = topPeekSurface.current
     if (!header) return
-    const measure = () => setLocalHeaderDragGaps(computeHeaderDragGaps(header, window.innerWidth))
+    let last = ''
+    const measure = () => {
+      // Peeked in focus mode the opaque header overlays the content column, so
+      // controls under it cannot be clicked and must not cut its strips.
+      // On Windows the band stops short of the zoom-aware caption reserve, and
+      // on frameless Linux short of the shell's injected caption buttons.
+      const bandWidth = isWinElectron
+        ? window.innerWidth - winDragReservePx()
+        : isLinuxFramelessElectron
+          ? Math.max(0, window.innerWidth - LINUX_CAPTION_CONTROLS_WIDTH)
+          : window.innerWidth
+      const gaps = computeTitleBandDragGaps(header, bandWidth, document, focusActive)
+      const json = JSON.stringify(gaps)
+      if (json === last) return
+      last = json
+      setLocalHeaderDragGaps(gaps)
+    }
     measure()
-    window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
-  }, [focusActive, topChromeShown])
+    const stopHeader = observeHeaderLayout(header, measure)
+    const stopDocument = observeDocumentLayout(measure)
+    return () => { stopHeader(); stopDocument() }
+  }, [headerOnScreen, focusActive])
   useEffect(() => {
     // The drag bar reads these classes (see the #electron-drag-bar rules in
     // electron/main.js). Left at 42px while the header is hidden it is a drag
@@ -278,7 +311,7 @@ export function useFocusChrome({ isMobile, navCollapsed, activeInstanceId, topRe
   // the top bar, and its own toggle, are hidden.
   useEffect(() => subscribeNativeFocusModeToggle(() => setFocusModeEnabled(!focusModeEnabled())), [])
   return {
-    focusMode, toggleFocusMode, focusActive, topPeek, railPeek, topPeekTrigger, topPeekSurface,
+    focusMode, toggleFocusMode, focusModeOffered, focusActive, topPeek, railPeek, topPeekTrigger, topPeekSurface,
     railPeekTrigger, railPeekSurface, topChromeShown, localHeaderDragGaps,
   }
 }

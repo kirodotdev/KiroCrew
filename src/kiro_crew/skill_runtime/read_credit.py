@@ -13,6 +13,8 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew.skill_runtime import catalog as _catalog
+
 if TYPE_CHECKING:
     from kiro_crew.skills import SkillsLoader
 
@@ -52,28 +54,47 @@ def _tool_read_path_candidates(
                     if isinstance(path, str):
                         out.append(path)
     if isinstance(command, str) and command:
-        for segment in _shell_segments_reading_content(command):
-            out.extend(sk._SHELL_SKILL_PATH_RE.findall(segment))
+        for words, raw in _shell_segments_reading_content(command):
+            out.extend(words)
+            # The raw text too: a shell word drops an unquoted backslash, and a
+            # Windows path is made of them.
+            out.extend(sk._SHELL_SKILL_PATH_RE.findall(raw))
     return out
 
 
-def _shell_segments_reading_content(command: str) -> list[str]:
-    """Segments of *command* whose leading verb delivers file content.
+def _shell_segments_reading_content(command: str) -> list[tuple[list[str], str]]:
+    """Commands of *command* whose leading verb delivers file content.
 
-    A segment's verb is its first bare token; leading environment assignments
+    Each comes back as its words, unquoted as the shell hands them to the
+    program, and the raw text of those words. The shared shell reader splits
+    the line, so a quoted or escaped path holding a space is one word, a quote
+    inside a comment opens nothing, and a here-document body is data. A
+    command's verb is its first word; leading environment assignments
     (``FOO=bar cat x``) and absolute paths (``/bin/cat``) are tolerated.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
+    from kiro_crew.security import shell_commands, shell_normalizer
 
-    reading: list[str] = []
-    for segment in sk._SHELL_SEGMENT_RE.split(command):
-        for token in segment.split():
+    reading: list[tuple[list[str], str]] = []
+    for cmd in shell_commands.read_commands(command, heredocs=True):
+        # `< f`, `<f`, `0<f` and `<> f` hand the program its file; `<<` and `<&` do not.
+        stdin: list[str] = []
+        for op, target in cmd.redirects:
+            fd, _, glued = op.raw.partition("<")
+            glued = glued.removeprefix(">")
+            if fd in ("", "0") and not glued.startswith(("<", "&")) and (glued or target):
+                stdin.append(target.raw if target is not None else glued)
+        text = " ".join([*(w.raw for w in cmd.argv), *stdin])
+        words = shell_normalizer._shell_tokens(text)
+        for token in words:
             if "=" in token and not token.startswith("-"):
                 continue  # leading VAR=value assignment
             verb = token.rsplit("/", 1)[-1]
             if verb in sk._SHELL_READ_VERBS:
-                reading.append(segment)
-            break  # only the segment's first bare token is its verb
+                # Not the whole line: a write or here-string target is not read, and a
+                # quoted substitution stays one placeholder step.
+                reading.append((words, text))
+            break  # only the command's first word is its verb
     return reading
 
 
@@ -88,7 +109,8 @@ def _served_key_by_realpath(loader: SkillsLoader) -> dict[str, str]:
     it behind a cheap check rather than running it per tool call.
     """
     by_realpath: dict[str, list[tuple[str, Path]]] = {}
-    for key, skill_file, _within in loader._iter():
+    # Every copy, not the first per key: a mapping can serve a losing copy.
+    for key, skill_file, _within in _catalog._iter_rows(loader):
         try:
             rp = str(skill_file.resolve())
         except (OSError, RuntimeError):
@@ -119,7 +141,7 @@ def resolve_tool_read_keys(
     path earns nothing, because the ledger's hits mean a body reached the
     model.
 
-    Filesystem-bound (``_iter`` plus a ``resolve()`` per served skill), so
+    Filesystem-bound (``_iter_rows`` plus a ``resolve()`` per copy), so
     candidates are filtered on the ``SKILL.md`` basename first and callers
     must keep this off the event loop.
     """
@@ -189,9 +211,9 @@ def resolve_ledger_aliases(loader: SkillsLoader) -> dict[str, list[str]]:
     endpoint does not build the map itself. It still reads other loader
     internals to assemble its rows, so this is one step out of that coupling,
     not the end of it. It deliberately does NOT live inside ``list_skills()``
-    — that method guarantees one stat per skill and runs on the hot path
-    during context assembly; filesystem resolution here is acceptable only
-    at dashboard-refresh frequency.
+    — that method runs on the hot path during context assembly, and
+    resolving every served file is acceptable only at dashboard-refresh
+    frequency.
     """
     if loader._usage is None:
         return {}
@@ -265,8 +287,7 @@ def resolve_ledger_aliases(loader: SkillsLoader) -> dict[str, list[str]]:
             served_key = realpath_to_served.get(rp)
             if served_key is None:
                 continue
-            if ledger_key != served_key:
-                alias_map.setdefault(served_key, []).append(ledger_key)
+            alias_map.setdefault(served_key, []).append(ledger_key)
             break  # First root that resolves wins; a key names one file.
 
     for aliases in alias_map.values():

@@ -35,6 +35,31 @@ def _create_app_module(app_dir: Path, module_path: str, content: str) -> None:
     file_path.write_text(content, encoding="utf-8")
 
 
+#: A built-in app name no shipped app uses, for :func:`shipped_fixture_builtin`.
+_FIXTURE_BUILTIN = "loader-fixture"
+
+
+@pytest.fixture
+def shipped_fixture_builtin(tmp_path: Path, monkeypatch) -> Path:
+    """A shipped built-in with a ``backend.routes`` module, planted on the wheel's search path.
+
+    Built-in provenance is the shipped manifest under the wheel's manifest sources
+    (``execution.is_builtin_app``), so the package is written there with its
+    ``app.json``, and nothing else about it is faked.
+    """
+    wheel_root = tmp_path / "wheel"
+    app_dir = wheel_root / "loader_fixture"
+    _create_app_module(app_dir, "backend.routes:register_routes", """
+def register_routes(app):
+    return None
+""")
+    (app_dir / "app.json").write_text('{"name": "%s"}' % _FIXTURE_BUILTIN, encoding="utf-8")
+    monkeypatch.setattr(
+        "kiro_crew.apps.execution._builtin_manifest_sources", lambda: (wheel_root.resolve(),)
+    )
+    return app_dir
+
+
 @pytest.fixture(autouse=True)
 def _explicit_third_party_execution_admission(monkeypatch) -> None:
     """Most loader tests exercise isolation, so opt them in explicitly."""
@@ -126,27 +151,23 @@ def register_routes(ctx):
         assert "NOT sandboxed" in warnings[0].getMessage()
         unload_app_modules("evil-app")
 
-    def test_builtin_load_does_not_warn(self, caplog) -> None:
+    def test_builtin_load_does_not_warn(self, caplog, shipped_fixture_builtin) -> None:
         import logging
 
         import kiro_crew.apps.module_loader as ml
 
-        # The deploy_web builtin ships a backend module; loading it must not warn.
-        builtins = ml._BUILTINS_DIR
-        app_dir = builtins / "deploy_web"
-        if not (app_dir / "handlers.py").is_file():
-            pytest.skip("deploy_web builtin layout changed")
-        ml._warned_third_party_apps.discard("deploy-web")
+        # A shipped builtin's backend module loads without the third-party warning.
+        ml._warned_third_party_apps.discard(_FIXTURE_BUILTIN)
         with caplog.at_level(logging.WARNING, logger=ml.logger.name):
-            try:
-                load_app_module("deploy-web", app_dir, "handlers:register_routes")
-            except ImportError:
-                pass  # callable name may differ; we only assert on warnings
+            func = load_app_module(
+                _FIXTURE_BUILTIN, shipped_fixture_builtin, "backend.routes:register_routes"
+            )
+        assert callable(func)
         assert not [
             r for r in caplog.records
             if r.levelno == logging.WARNING and "third-party" in r.getMessage()
         ]
-        unload_app_modules("deploy-web")
+        unload_app_modules(_FIXTURE_BUILTIN)
 
 
 # ---------------------------------------------------------------------------
@@ -192,23 +213,19 @@ def register_routes(ctx):
         assert func(None) == "ok"
         unload_app_modules("evil-app")
 
-    def test_builtin_load_not_blocked_by_gate(self, monkeypatch) -> None:
+    def test_builtin_load_not_blocked_by_gate(self, monkeypatch, shipped_fixture_builtin) -> None:
         import kiro_crew.apps.module_loader as ml
 
         # Gate closed, but builtins are trusted — they must still load.
         monkeypatch.setattr(
             "kiro_crew.apps.execution.third_party_execution_allowed", lambda: False
         )
-        app_dir = ml._BUILTINS_DIR / "deploy_web"
-        if not (app_dir / "handlers.py").is_file():
-            pytest.skip("deploy_web builtin layout changed")
-        ml._warned_third_party_apps.discard("deploy-web")
-        try:
-            load_app_module("deploy-web", app_dir, "handlers:register_routes")
-        except ImportError as exc:
-            # A missing callable is fine; the gate's ImportError is NOT.
-            assert "apps_allow_third_party" not in str(exc)
-        unload_app_modules("deploy-web")
+        ml._warned_third_party_apps.discard(_FIXTURE_BUILTIN)
+        func = load_app_module(
+            _FIXTURE_BUILTIN, shipped_fixture_builtin, "backend.routes:register_routes"
+        )
+        assert callable(func)
+        unload_app_modules(_FIXTURE_BUILTIN)
 
 
 # ---------------------------------------------------------------------------
@@ -246,7 +263,6 @@ def register_routes(ctx):
         assert "_kirocrew_app_app-a.backend.routes" in sys.modules
         assert "_kirocrew_app_app-b.backend.routes" in sys.modules
 
-        # Cleanup
         unload_app_modules("app-a")
         unload_app_modules("app-b")
 
@@ -262,7 +278,6 @@ def setup(ctx):
         assert key in sys.modules
         assert key == "_kirocrew_app_my-app.handlers"
 
-        # Cleanup
         unload_app_modules("my-app")
 
     def test_path_containment_rejects_escape(self, tmp_path: Path) -> None:
@@ -299,27 +314,22 @@ def setup(ctx):
         with pytest.raises(ImportError, match="not found"):
             load_app_module("my-app", app_dir, "nonexistent:func")
 
-    def test_missing_callable_raises(self, tmp_path: Path) -> None:
-        """Module without the specified callable raises ImportError."""
-        _create_app_module(tmp_path, "mymod:missing_func", """
-def other_func():
-    pass
-""")
+    @pytest.mark.parametrize(
+        "entry, source, match",
+        [
+            pytest.param(
+                "mymod:missing_func", "\ndef other_func():\n    pass\n", "no attribute",
+                id="missing_callable",
+            ),
+            pytest.param("mymod:MY_CONST", "\nMY_CONST = 42\n", "not callable", id="non_callable"),
+        ],
+    )
+    def test_bad_entry_raises(self, tmp_path: Path, entry, source, match) -> None:
+        """A module without the named callable, or with a non-callable, raises ImportError."""
+        _create_app_module(tmp_path, entry, source)
 
-        with pytest.raises(ImportError, match="no attribute"):
-            load_app_module("test-app", tmp_path, "mymod:missing_func")
-
-        # Cleanup
-        unload_app_modules("test-app")
-
-    def test_non_callable_raises(self, tmp_path: Path) -> None:
-        """Non-callable attribute raises ImportError."""
-        _create_app_module(tmp_path, "mymod:MY_CONST", """
-MY_CONST = 42
-""")
-
-        with pytest.raises(ImportError, match="not callable"):
-            load_app_module("test-app", tmp_path, "mymod:MY_CONST")
+        with pytest.raises(ImportError, match=match):
+            load_app_module("test-app", tmp_path, entry)
 
         unload_app_modules("test-app")
 
@@ -359,7 +369,6 @@ class TestModuleUnload:
         assert count == 4
         assert not is_app_module_loaded("test-app")
 
-        # Verify specific keys are gone
         assert "_kirocrew_app_test-app.mod_a" not in sys.modules
         assert "_kirocrew_app_test-app.sub.mod_b" not in sys.modules
         assert "_kirocrew_app_test-app.sub" not in sys.modules
@@ -380,7 +389,6 @@ class TestModuleUnload:
         assert not is_app_module_loaded("app-a")
         assert is_app_module_loaded("app-b")
 
-        # Cleanup
         unload_app_modules("app-b")
 
     def test_unload_empty_is_noop(self) -> None:

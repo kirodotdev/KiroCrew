@@ -80,6 +80,54 @@ custom-rules:
 
       See the design-token rules in website/docs/theming-contract.md.
 
+  - id: no-scrollbar-at-rest
+    blocking: true
+    file-patterns:
+      - "src/**/*.tsx"
+      - "src/**/*.ts"
+      - "src/**/*.css"
+    regex:
+      pattern: "^(?!.*data-scrolling).*(?:::-webkit-scrollbar-thumb[^{]*\\{[^}]*background(?:-color)?\\s*:\\s*(?!transparent)|scrollbar-color\\s*:\\s*(?!transparent)|scrollbar-width\\s*:\\s*auto|scrollbarWidth\\s*:\\s*['\"]auto|scrollbarColor\\s*:\\s*['\"](?!transparent)|scrollbar-overlay|scroll-fade)"
+      check-added: true
+      check-removed: false
+    rule: |
+      No scrollbar in the dashboard is visible at rest. A scroll box either hides
+      its scrollbar entirely (`scrollbar-none`) or shows a thin thumb only while
+      it is being scrolled, in a column it reserves anyway so the reveal moves no
+      content. Do NOT add a rule, class, inline style or token that paints a thumb
+      at rest: a coloured `::-webkit-scrollbar-thumb` or `scrollbar-color` whose
+      selector does not carry `[data-scrolling]`, `scrollbar-width: auto`, a
+      hover-revealed thumb (`:hover` is "at rest" for a box the pointer lives
+      over, like the chat transcript), or a revival of the retired
+      `.scrollbar-overlay` / `.scroll-fade` utilities.
+
+      Why: a maintainer decision
+      (docs/decisions/2026-10-23-scrollbars-are-never-always-visible.md). A
+      permanently scrollable region (a long chat, a long sidebar) turns a thumb
+      into a fixed stripe, not a transient hint, and three competing treatments
+      (always-on, hover-revealed, hidden) left every new surface making its own
+      call. The global rule in `src/index.css` (transparent thumb in a reserved
+      6px column; `[data-scrolling]` paints it; `lib/scrollReveal.ts` sets that
+      attribute while a box scrolls and clears it after a short linger) covers
+      every light-DOM scroll box, so a new one needs no class at all.
+      `src/test/scrollbarRevealOnly.test.ts` scans `src/` for the same shapes and
+      measures the revealed thumb's 3:1 contrast per theme.
+
+      A box that scrolls still needs a CUE that it does when its edge is not
+      obvious: the edge-fade mask (`.edge-fade-x`, `useScrollEdges`) or a
+      "more below" affordance (`MORE_BELOW_MASK`, `JumpToBottomButton`), never a
+      resting thumb.
+
+      Shadow roots: the global rule and the document scroll listener both stop
+      at a shadow boundary. Pierre's code, diff and tree surfaces are reached
+      through `unsafeCSS` keyed on the same attribute (`PIERRE_SCROLL_REVEAL_CSS`
+      folded into both option factories, and the tree's `PIERRE_TREE_STATE_ROW_CSS`,
+      in `src/pierre/config.ts`); `lib/scrollReveal.ts` attaches to those hosts'
+      shadow roots itself. A new Pierre entry point resolves its options through
+      the factories, never by hand; a new shadow-drawing host is added to
+      `SHADOW_SCROLL_HOSTS`. The Mochi app's own windows (`src/apps/mochi/`) do
+      not read the dashboard stylesheet and are out of scope.
+
   - id: narrow-viewport-required
     blocking: true
     file-patterns:
@@ -268,7 +316,7 @@ custom-rules:
 
       A caveat, which goes in the tip:
       - "Requires an Atlassian account with a Jira or Confluence site …"
-      - "<provider> needs a one-time setup. Configure OAuth app opens …"
+      - "<provider> needs a one-time setup. Set up <provider> opens …"
       - Anything phrased as what will happen, or what must be true, when the
         user acts.
 
@@ -284,7 +332,12 @@ custom-rules:
       into one bubble; never render two triangles or a triangle plus a band.
       Reuse `PrerequisiteTip` with the existing `prerequisites_for_provider`
       label and `before_you_connect` heading -- do not fork a second tooltip
-      component or a second heading key for a new state.
+      component or a second heading key for a new state. One exception: the
+      connected card's shared-grant tip beside **Disconnect** uses the
+      `before_you_disconnect` heading and the `shared_signin_for_provider`
+      label, because "Before you connect" is wrong on a card that is already
+      connected (#26890). It is still the same `PrerequisiteTip`, and its copy
+      still names the sharers and says the shared token is kept on Disconnect.
 
       Bad:
       ```tsx
@@ -379,6 +432,70 @@ custom-rules:
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      ```
+
+  - id: ui-copy-shows-not-describes
+    blocking: true
+    file-patterns:
+      - "src/**/*.tsx"
+      - "src/i18n/locales/en.json"
+      - "src/i18n/locales/en.manual.json"
+    rule: |
+      A line of UI copy the diff ADDS or CHANGES stays on the screen only if a
+      user would make a real mistake without it. The label and the control
+      carry the meaning, with their state, the heading and the placement.
+
+      Why: agent-written screens explain themselves. They add a subtitle under
+      each heading, a paragraph under each toggle and a status line that
+      repeats the control. A reader has to read past that prose before they
+      can act. The full list of questions is
+      website/docs/frontend-conventions.md, "UI copy: show, don't describe".
+
+      Do NOT flag, and do not ask to hide, what must stay visible:
+      - An error and the step that fixes it. It renders through `ErrorNotice`
+        and is outside this rule.
+      - Each consequence the user must know before acting: a cost, data that
+        leaves the machine, a required restart, an action that cannot be
+        undone.
+      - A lock the user cannot change, with who controls it.
+      - Copy that a recorded decision in docs/decisions/ pins.
+
+      Flag each of these, quoting the string:
+      - A subtitle under a tab, page or section heading that restates its name
+        or lists the controls below it.
+      - A `description` that says what the control is or does. Make the label
+        say it, or move it to `hint` (an `InfoTip`).
+      - A line that repeats a state the control already shows to every reader.
+      - A line about internals, unless it says data leaves the machine: where
+        a value is stored, what syncs, what runs in the background, a config
+        key, a process name.
+      - A sentence that tells the user where to go to turn something on, when
+        the button or link could sit there instead.
+      - More than one visible sentence of optional detail on one row.
+
+      Block only on the patterns above. Other added copy is at most a Notes
+      bullet.
+
+      Applies to what the diff ADDS or CHANGES. Copy that is already on the
+      base branch is grandfathered, also when it is only moved or re-keyed with
+      the same English text, but an edit to its text must meet this rule.
+      The fix is to delete the line, make the label say it, or move it to
+      `hint`. Never fix a finding by hiding a must-stay-visible line.
+
+      Bad:
+      ```tsx
+      <SettingsToggle
+        label={t('...auto_update')}
+        description={t('...auto_update_desc')} // "Checks for a new version in the background and installs it. You can turn this off at any time."
+      />
+      ```
+
+      Good:
+      ```tsx
+      <SettingsToggle
+        label={t('...auto_update')}
+        hint={t('...auto_update_hint')} // "Installs a new version overnight."
+      />
       ```
 
   - id: use-react-query
@@ -601,8 +718,13 @@ custom-rules:
       Exception: do not flag emoji usage in
       FolderConfigModal.tsx (folder icon picker — emoji grid + custom-emoji
       input), FolderGlyph.tsx (renders the folder's icon as data; extracted from
-      ChatSidebar.tsx), scene components (src/pages/scenes/), hooks/useTheme.tsx,
+      ChatSidebar.tsx), hooks/useTheme.tsx,
       or themeEditor.tsx (theme display names). These are intentional decorative/data uses.
+
+      Deterministic half: `scripts/check_emoji_icons.py` (Fast Gate) fails an
+      added code line that carries such a glyph. Code that only MATCHES text the
+      gateway writes (a leading tool glyph, a notice prefix) takes an
+      `emoji-ok: <whose text>` comment on that line.
 
       Bad:
       ```tsx
@@ -682,6 +804,22 @@ custom-rules:
         `App.tsx` update-modal form). It does NOT make the navigation safe:
         the tree beneath the dialog still unmounts, so over an unsaved draft
         the no-hand-off form applies, `onHandoff` or not.
+      - `gate` DOES make it safe: it runs the hand-off through the host's own
+        leave guard (`useGuardedLeave`'s `leave`), which asks before the
+        navigation discards a draft, and a veto stages nothing. A notice next
+        to a draft whose host passes that guard keeps `askAgent` with `gate`
+        (the Bot editor's Abilities load error, `leaveGate`).
+
+      `impact` says what the failure costs on this surface
+      (`docs/request-for-change/rfc-error-notice-impact.md`). `blocking` (the
+      default) when what the user came to do failed: the main read, a pressed
+      action, a gate. `partial` when the surface works and one part of it is
+      missing or stale. `minor` when only a detail is missing and nothing the
+      user does depends on it. A notice inside a host that already frames it
+      (a warning box) passes `nested`. The reviewer blocks a `partial` or
+      `minor` on a pressed action's failure or on the surface's main read, and
+      blocks a block-variant notice inside a warn-toned box without `nested`.
+      A missing `impact` is never a finding: the default is the safe one.
 
       On the hand-off choice, the REVIEWER blocks on a missing decision, never
       on the direction of it: an added or touched `ErrorNotice` must carry
@@ -717,6 +855,11 @@ custom-rules:
         happen, a save that did not persist), that state is ALSO rendered
         in-page through `ErrorNotice`; a toast as the ONLY report of it is a
         violation.
+      - A decide refused by `isTerminalApprovalRefusal` (`src/api/apiError.ts`:
+        expired, decided elsewhere, or replaced). Nothing failed, so it renders
+        as status (`role="status"`, normally `StatusNotice`) and the
+        `role="status"` shape below does not apply. Any other failed decide
+        stays an `ErrorNotice`.
 
       The ban is on the SURFACE, not on a class name. Because the test is
       "where does the value come from", these shapes are the same violation
@@ -734,10 +877,11 @@ custom-rules:
         bypasses the app-sdk `useNotify` seam: that carve-out exists because
         the seam cannot host the hand-off, so a local toast the page fully
         controls gets no carve-out at all.
-      - The error sits in a `role="status"` / `aria-live` region, or in a
-        warn- or muted-toned box (`text-warn`, `text-muted`, a `<td>`). Toning
-        a failure down to a polite status does not make it status; a load
-        that did not happen is still a failure.
+      - The error sits in a hand-written `role="status"` / `aria-live`
+        region, or in a warn- or muted-toned box (`text-warn`, `text-muted`, a
+        `<td>`). Toning a failure down by hand does not make it status; a load
+        that did not happen is still a failure. A calmer look for a failure
+        goes through `ErrorNotice`'s `impact`, never around the component.
       - The error text lives only in a `title=` / `aria-label=` / tooltip
         (`InfoTip`) attribute or behind an icon-only glyph. Hover text is not
         a surface: it is invisible on touch, unreadable to a screen reader in
@@ -774,6 +918,33 @@ custom-rules:
       {/* No hand-off: the add-crew form shares this panel — a failed refresh
           must not offer a navigation that discards it. */}
       <ErrorNotice message={loadErr} />
+      ```
+
+  - id: notice-retry-hides-while-waiting
+    blocking: false
+    file-patterns:
+      - "src/**/*.tsx"
+    rule: |
+      A Retry drawn beside a notice, outside it, goes in `HiddenWhileWaiting`
+      (`src/components/ErrorNotice.tsx`) with that notice's own `message`, or in
+      the notice's `actions`. Then it hides while the notice shows only the
+      wait line, and the connection banner's Retry is the one on screen.
+
+      Why: while the gateway cannot be reached, a notice built from the failed
+      read becomes "Waiting for your Crew to answer.", and a Retry left beside it
+      reads as a second, different Retry next to the banner's.
+      `ErrorNotice.siblingRetry.test.ts` lists the sites not moved yet.
+
+      Bad:
+      ```tsx
+      <ErrorNotice message={loadError} askAgent />
+      <Btn onClick={reload}>Retry</Btn>
+      ```
+
+      Good:
+      ```tsx
+      <ErrorNotice message={loadError} askAgent />
+      <HiddenWhileWaiting message={loadError}><Btn onClick={reload}>Retry</Btn></HiddenWhileWaiting>
       ```
 
   - id: frontend-tests-are-deterministic
@@ -829,6 +1000,21 @@ custom-rules:
       - `if (await locator.isVisible())` (or `isVisible({ timeout })`, whose
         timeout is ignored) as a branch in a Playwright spec: it samples once
         and lets the spec pass either way.
+      - A Playwright spec that writes server state over `request` (post, put,
+        patch, delete) right after `page.goto` and then asserts the page shows
+        the write, with no wait for the page's own read of that resource to
+        finish. The read can be serialized before the write and applied after
+        its push, which puts the old state back. Ask for a `waitForResponse`
+        armed BEFORE the `goto`, then `await (await read).finished()` before
+        the write (`session-tags-e2e.spec.ts` test 8).
+      - A change to a spec the E2E gate named as passing only on a retry that
+        widens a tolerance, a settle window, a timeout or a regex the
+        assertion accepts, with no root cause in the PR body. The received
+        value is often one the page wrote after the action (a stale replace
+        navigation, a stale read, a real layout miss), so loosening the spec
+        ships the defect. See
+        `docs/system-specs/common/testing-conventions.md` § A Playwright spec
+        that passed only on a retry.
       - A one-shot mock (`mockResolvedValueOnce`, `mockRejectedValueOnce`)
         armed AFTER the action that starts the timer or request it is meant
         to answer.
@@ -854,6 +1040,35 @@ custom-rules:
       - a delay inside a stub that simulates slow work while the test waits
         on a signal, and the interval of a bounded poll that throws at its
         deadline.
+
+  - id: url-self-corrections-check-the-current-entry
+    blocking: false
+    file-patterns:
+      - "src/**/*.tsx"
+      - "src/**/*.ts"
+    rule: |
+      An effect that corrects the URL with a replace write must not overwrite a
+      navigation that is still pending. `BrowserRouter` applies each history
+      change inside `startTransition`, so a render caused by an urgent update
+      (a ResizeObserver width, a store hydrating) can commit with the previous
+      `useLocation()`. A replace built from that location then overwrites the
+      entry the user's click just made, and the page bounces back. This was
+      the flaky `settings.spec.ts` tab click and the `embed-popout.spec.ts`
+      deep link (fixed in #37885).
+
+      FLAG, on added or changed lines: a `useEffect` or `useLayoutEffect` that
+      calls `navigate(..., { replace: true })` or `setSearchParams(..., {
+      replace: true })` with a target built from `useLocation()` or
+      `useSearchParams()`, when its dependencies include anything that is not
+      the location (a width, a fetched value, a store field), and the write is
+      not gated on `useRenderedLocationIsCurrent()` with that check in the
+      dependency list. Ask for the gate; the effect then re-runs once the
+      router renders the newer entry.
+
+      Allowed (do NOT flag): an effect whose dependencies are only values read
+      from the location; a push (not replace) the user's own action starts in
+      an event handler; a redirect component that renders nothing but the
+      redirect.
 
   - id: keep-modules-small
     blocking: false

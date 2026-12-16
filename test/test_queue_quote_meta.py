@@ -16,6 +16,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app
 from chat_test_helpers import _make_state as _make_full_state
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard.chat_delivery import (
     QUOTE_FIELD_MAX_LEN,
@@ -27,12 +28,20 @@ from kiro_crew.dashboard.chat_delivery import (
 from kiro_crew.dashboard.chat_utils import carries_attachments
 from kiro_crew.dashboard.state import DashboardState
 
+_KEY = github_classic(seed=16)  # a token the credential plan redacts
+
 _QUOTE = {
     "role": "assistant",
     "text": "Three things landed.",
     "ts": "2026-09-29T09:12:40Z",
     "mid": "m2",
 }
+
+
+def _sans_author(meta):
+    """*meta* without the server-stamped Shared Crew author, which every person's
+    send now carries (``shared_crew.attribution``); these tests pin the rest."""
+    return {k: v for k, v in (meta or {}).items() if k != "author"}
 
 
 def _make_state() -> DashboardState:
@@ -86,21 +95,16 @@ class TestQuoteMeta:
     def test_a_non_user_origin_record_gets_the_display_redaction(self):
         # An app token's quote is not the session's human's words: it rides
         # every frame redacted, the same as its text.
-        out = quote_meta(
-            {"quote": {"role": "user", "text": "key AKIAIOSFODNN7EXAMPLE here"}}, user_origin=False
-        )
-        assert "AKIAIOSFODNN7EXAMPLE" not in out["quote"]["text"]
+        out = quote_meta({"quote": {"role": "user", "text": f"key {_KEY} here"}}, user_origin=False)
+        assert _KEY not in out["quote"]["text"]
 
     def test_a_user_row_s_record_survives_the_emit_redaction_and_another_role_s_does_not(self):
         from kiro_crew.dashboard.chat_utils import _redact_meta_for_role
 
-        meta = {"quote": {"role": "user", "text": "key AKIAIOSFODNN7EXAMPLE here"}, "sendId": "s-1"}
-        assert (
-            _redact_meta_for_role("user", meta)["quote"]["text"] == "key AKIAIOSFODNN7EXAMPLE here"
-        )
-        assert (
-            "AKIAIOSFODNN7EXAMPLE" not in _redact_meta_for_role("assistant", meta)["quote"]["text"]
-        )
+        meta = {"quote": {"role": "user", "text": f"key {_KEY} here"}, "sendId": "s-1"}
+        # Synthetic token, expected visible: this path deliberately skips redaction.
+        assert _redact_meta_for_role("user", meta)["quote"]["text"] == f"key {_KEY} here"
+        assert _KEY not in _redact_meta_for_role("assistant", meta)["quote"]["text"]
 
     def test_a_user_row_s_record_is_still_bounded_on_emit(self):
         # A transcript line is attacker-writable: an oversized or malformed
@@ -118,8 +122,9 @@ class TestQuoteMeta:
     def test_the_quoted_text_is_stored_as_given_so_it_matches_the_row_block(self):
         # The row's content opens with the same block as typed; a record
         # redacted on its own would never match it and the card would not draw.
-        out = quote_meta({"quote": {"role": "user", "text": "key AKIAIOSFODNN7EXAMPLE here"}})
-        assert out["quote"]["text"] == "key AKIAIOSFODNN7EXAMPLE here"
+        out = quote_meta({"quote": {"role": "user", "text": f"key {_KEY} here"}})
+        # Synthetic token, expected visible: this path deliberately skips redaction.
+        assert out["quote"]["text"] == f"key {_KEY} here"
 
 
 class TestQuoteRidesTheQueue:
@@ -162,12 +167,13 @@ class TestQuoteRidesTheQueue:
     def test_queue_entry_view_redacts_the_quote_of_an_entry_that_is_not_the_human_s(self):
         # A restored entry carries no origin stamp: it is not the dashboard's
         # human's and its record is redacted like its text.
-        hot = {"role": "user", "text": "key AKIAIOSFODNN7EXAMPLE here"}
+        hot = {"role": "user", "text": f"key {_KEY} here"}
         view = queue_entry_view({"id": "q1", "content": "x", "meta": {"quote": hot}})
-        assert "AKIAIOSFODNN7EXAMPLE" not in view["meta"]["quote"]["text"]
+        assert _KEY not in view["meta"]["quote"]["text"]
         view = queue_entry_view(
             {"id": "q1", "content": "x", "meta": {"quote": hot}, "_directive_user_origin": True}
         )
+        # Synthetic token, expected visible: this path deliberately skips redaction.
         assert view["meta"]["quote"]["text"] == hot["text"]
 
     def test_queue_entry_view_carries_the_quote(self):
@@ -198,6 +204,12 @@ async def _post(state, slot_key, message, meta, **extra):
         return await resp.json()
 
 
+def _frame_meta(frame):
+    """A ``queue_push`` frame's meta without the sender stamp a person's send
+    carries (``test_queue_author_meta.py`` covers that stamp)."""
+    return {k: v for k, v in (frame.get("meta") or {}).items() if k != "author"}
+
+
 class TestQuoteThroughTheHandler:
     @pytest.mark.asyncio
     async def test_busy_slot_entry_and_push_frame_carry_the_bounded_quote(
@@ -210,7 +222,7 @@ class TestQuoteThroughTheHandler:
         entry = next(i for i in slot._queue if i["content"] == "> q\n\nwhy?")
         assert entry["meta"]["quote"] == _QUOTE
         frames = [c.args[1] for c in state.broadcast_ws.call_args_list if c.args[0] == "queue_push"]
-        assert frames and frames[-1]["meta"] == {"quote": _QUOTE, "sendId": "s-1"}
+        assert frames and _frame_meta(frames[-1]) == {"quote": _QUOTE, "sendId": "s-1"}
 
     @pytest.mark.asyncio
     async def test_an_oversized_quote_is_dropped_on_the_busy_path_too(self, tmp_path, monkeypatch):
@@ -239,7 +251,7 @@ class TestQuoteThroughTheHandler:
             steer=True,
         )
         assert body.get("steered") is True
-        assert slot._steer_attachment_meta["> q\n\nwhy?"] == {
+        assert _sans_author(slot._steer_attachment_meta["> q\n\nwhy?"]) == {
             "files": ["/tmp/a.pdf"],
             "quote": _QUOTE,
         }
@@ -269,7 +281,10 @@ class TestQuoteThroughTheHandler:
             if c.args and c.args[0] == "queue_pop"
         ]
         pop = next(p for p in pops if p.get("content") == "> q\n\nwhy?")
-        assert pop["meta"] == {"files": ["/tmp/a.pdf"], "quote": _QUOTE}
+        assert {k: v for k, v in pop["meta"].items() if k != "author"} == {
+            "files": ["/tmp/a.pdf"],
+            "quote": _QUOTE,
+        }
 
     @pytest.mark.asyncio
     async def test_the_drained_row_s_quote_follows_the_row_s_redaction_rule(
@@ -280,13 +295,13 @@ class TestQuoteThroughTheHandler:
         from test_queue_drain_preserve_attachments import _drain_once, _user_rows
 
         state, slot = _busy_state(tmp_path, monkeypatch)
-        hot = {"role": "user", "text": "key AKIAIOSFODNN7EXAMPLE here"}
-        slot.queue_append("> key AKIAIOSFODNN7EXAMPLE here\n\nwhy?", meta={"quote": dict(hot)})
+        hot = {"role": "user", "text": f"key {_KEY} here"}
+        slot.queue_append(f"> key {_KEY} here\n\nwhy?", meta={"quote": dict(hot)})
         state.subagents = None
         slot._turn_admission_reserved = False
         await _drain_once(state, slot)
         row = _user_rows(slot)[-1]
-        assert "AKIAIOSFODNN7EXAMPLE" not in row["meta"]["quote"]["text"]
+        assert _KEY not in row["meta"]["quote"]["text"]
 
     def test_the_requeue_push_frame_carries_the_quote_beside_the_lists(self, tmp_path, monkeypatch):
         """The `queue_push` a requeued steer broadcasts is the card every open
@@ -308,7 +323,11 @@ class TestQuoteThroughTheHandler:
         assert slot._queue[0]["meta"]["quote"] == _QUOTE
         pushes = [c.args[1] for c in state.broadcast_ws.call_args_list if c.args[0] == "queue_push"]
         assert len(pushes) == 1
-        assert pushes[0]["meta"] == {"files": ["/tmp/a.pdf"], "quote": _QUOTE}
+        assert pushes[0]["meta"] == {
+            "files": ["/tmp/a.pdf"],
+            "quote": _QUOTE,
+            "requeuedSteer": True,
+        }
 
 
 class TestQueueEditPrunesTheQuote:

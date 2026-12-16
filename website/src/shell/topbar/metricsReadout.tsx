@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { OverlayPortal, useCloseWhenCrewHidden } from '../../components/overlayRoot'
 import { useQuery } from '@tanstack/react-query'
 import { AudioWaveform, Monitor } from 'lucide-react'
 import { api } from '../../api/client'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useHoverIntent } from '../../hooks/useHoverIntent'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import ErrorNotice from '../../components/ErrorNotice'
-import { safeSetItem } from '../../utils/safeStorage'
+import HoverTip from '../../components/HoverTip'
+import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { metricColor } from '../../utils/metricColor'
 import { isMetricNumber, metricNumber } from '../../utils/metrics'
 import { machineIdentity, type MachineIdentity } from '../../utils/machineIdentity'
@@ -69,8 +71,8 @@ export function readMetricsFrame(raw: SysMetricsFrame) {
  * the system-metrics control — the inline readings, the narrow-band popover, the
  * hover card and the metrics query they all read.
  */
-export function useMetricsReadout(isMobile: boolean, updateAvailable: boolean, actionsLevel: number) {
-  const [metricsOpen, setMetricsOpen] = useState(() => localStorage.getItem('mc-topbar-metrics') === '1')
+export function useMetricsReadout(isMobile: boolean, updatePillShown: boolean, actionsLevel: number) {
+  const [metricsOpen, setMetricsOpen] = useState(() => safeGetItem('mc-topbar-metrics') === '1')
   // The inline metric readings are dropped by a CSS container-query rung when
   // the actions group runs out of room (the ladder in index.css, whose rungs
   // shift while the update pill is mounted). In that band the open/closed
@@ -152,12 +154,13 @@ export function useMetricsReadout(isMobile: boolean, updateAvailable: boolean, a
     const group = metricsGroupRef.current
     if (!probe) return
     const read = () => setMetricsInlineFits(getComputedStyle(probe).display !== 'none')
-    read()
-    if (typeof ResizeObserver === 'undefined' || !group) return
+    // A new observer delivers once on its own, after the browser's layout, so
+    // reading here too would force a layout inside the commit's task.
+    if (typeof ResizeObserver === 'undefined' || !group) { read(); return }
     const ro = new ResizeObserver(read)
     ro.observe(group)
     return () => ro.disconnect()
-  }, [updateAvailable, isMobile, actionsLevel])
+  }, [updatePillShown, isMobile, actionsLevel])
   const closeMetricsPopover = useCallback(() => setMetricsPopoverAnchor(null), [])
   const toggleMetricsPopover = useCallback(() => {
     setMetricsPopoverAnchor(prev => {
@@ -182,20 +185,21 @@ export function useMetricsReadout(isMobile: boolean, updateAvailable: boolean, a
       if (metricsBtnRef.current?.contains(t) || metricsPopoverRef.current?.contains(t)) return
       closeMetricsPopover()
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      closeMetricsPopover()
-      metricsBtnRef.current?.focus()
-    }
     document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKey)
     window.addEventListener('resize', closeMetricsPopover)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', closeMetricsPopover)
     }
   }, [metricsPopoverOpen, closeMetricsPopover])
+  // Escape closes the popover through the page-wide Escape stack (#25202), so
+  // one press closes only it, and hands focus back to the trigger.
+  useEscapeLayer(metricsPopoverOpen, e => {
+    if (e.isComposing) return 'yield'
+    closeMetricsPopover()
+    metricsBtnRef.current?.focus()
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
   // Two ways the trigger stops existing under an open popover: the group widens
   // back to where the readings fit, and the capsule collapses to its bare
   // connection dot (which unmounts every readout, this trigger included).
@@ -225,11 +229,19 @@ export function useMetricsReadout(isMobile: boolean, updateAvailable: boolean, a
 type MetricsReadout = ReturnType<typeof useMetricsReadout>
 
 /** The capsule's metrics segment in its current form; `seg` is the capsule's shared segment class. */
-export function metricsSegment(metrics: MetricsReadout, seg: string): ReactNode {
+export function metricsSegment(metrics: MetricsReadout, seg: string, foldPopover?: { btnRef: RefObject<HTMLButtonElement> }): ReactNode {
   const {
-    metricsOpen, setMetricsOpen, metricsInlineFits, metricsPopoverOpen, metricsBtnRef, metricsHover, sysMetrics,
-    sysMetricsError, sysMetricsStale, metricsDescribedBy, toggleMetricsPopover,
+    metricsOpen, setMetricsOpen, metricsPopoverOpen, metricsHover, sysMetrics,
+    sysMetricsError, sysMetricsStale, toggleMetricsPopover,
   } = metrics
+  // The copy in the capsule's fold popover (shell/topbar/capsuleFold.tsx) has
+  // room for the readings, so it takes the inline form. It carries its own ref
+  // and no hover card: the card and the narrow-band popover anchor to the
+  // capsule's own button, which stays mounted under the fold.
+  const metricsInlineFits = foldPopover ? true : metrics.metricsInlineFits
+  const metricsBtnRef = foldPopover ? foldPopover.btnRef : metrics.metricsBtnRef
+  const hoverProps = foldPopover ? {} : metricsHover.triggerProps
+  const metricsDescribedBy = foldPopover ? undefined : metrics.metricsDescribedBy
   // In the collapsed band (the ladder has dropped the readings) a
   // click opens the popover and the stored preference is left
   // untouched -- it still describes what to do once the readings fit
@@ -244,16 +256,21 @@ export function metricsSegment(metrics: MetricsReadout, seg: string): ReactNode 
   // which the inline band never sets.
   const popoverTrigger = metricsInlineFits ? null : {
     ref: metricsBtnRef,
-    ...metricsHover.triggerProps,
+    ...hoverProps,
     'aria-describedby': metricsDescribedBy,
     'aria-label': i18nT('app.system_metrics'),
     'aria-haspopup': 'dialog' as const,
     'aria-expanded': metricsPopoverOpen,
     onClick: toggleMetricsPopover,
   }
+  // Every form sits in the same HoverTip, so a change of form re-renders one
+  // button in place instead of mounting a new one in the capsule (see the
+  // dashes below). Only an open toggle with no frame yet carries a hint, and
+  // only inline, where no hover card opens: every other form has the card.
   if (!metricsOpen) {
-    return (<button key="metrics" className={`${seg} ${popoverTrigger && metricsPopoverOpen ? 'text-accent' : 'text-muted hover:text-text'}`} {...(popoverTrigger ?? { ref: metricsBtnRef, ...metricsHover.triggerProps, 'aria-describedby': metricsDescribedBy, 'aria-label': i18nT('app.system_metrics'), 'aria-pressed': false, onClick: () => { metricsHover.close(); setMetricsOpen(true); safeSetItem('mc-topbar-metrics', '1') } })}><AudioWaveform size={12} /></button>)
+    return (<HoverTip key="metrics"><button className={`${seg} ${popoverTrigger && metricsPopoverOpen ? 'text-accent' : 'text-muted hover:text-text'}`} {...(popoverTrigger ?? { ref: metricsBtnRef, ...hoverProps, 'aria-describedby': metricsDescribedBy, 'aria-label': i18nT('app.system_metrics'), 'aria-pressed': false, onClick: () => { metricsHover.close(); setMetricsOpen(true); safeSetItem('mc-topbar-metrics', '1') } })}><AudioWaveform size={12} /></button></HoverTip>)
   } else if (!sysMetrics) {
+    const hideHint = popoverTrigger ? undefined : `${i18nT('app.system_metrics')} — ${i18nT('app.click_to_hide')}`
     // Every OPEN state pushes a toggle. This branch is reached
     // whenever the query has produced no frame, which is the whole
     // of the first fetch AND the retry window of a failing one
@@ -266,10 +283,10 @@ export function metricsSegment(metrics: MetricsReadout, seg: string): ReactNode 
     if (sysMetricsError) {
       // The failure text lives in MetricsErrorNotice, while this control keeps
       // the same icon shape in both bands so the ladder's measurement settles.
-      return (<button key="metrics" className={`${seg} group`} {...(popoverTrigger ?? { title: `${i18nT('app.system_metrics')} — ${i18nT('app.click_to_hide')}`, 'aria-pressed': true, onClick: () => { setMetricsOpen(false); safeSetItem('mc-topbar-metrics', '0') } })}>
+      return (<HoverTip key="metrics" label={hideHint}><button className={`${seg} group`} {...(popoverTrigger ?? { 'aria-pressed': true, onClick: () => { setMetricsOpen(false); safeSetItem('mc-topbar-metrics', '0') } })}>
         <span className="sr-only">{i18nT('app.system_metrics')}</span>
         <AudioWaveform size={12} className="text-accent group-aria-[expanded=false]:!text-muted" />
-      </button>)
+      </button></HoverTip>)
     } else {
       // Em dashes, not a spinner. The sibling usage segment draws the
       // same distinction for the same reason: a spinner asserts a
@@ -288,7 +305,7 @@ export function metricsSegment(metrics: MetricsReadout, seg: string): ReactNode 
       // `container-type`-contained group is what stranded the header's
       // backdrop (see .topbar-glass in index.css), so the two halves
       // of this fix meet here.
-      return (<button key="metrics" className={`${seg} group gap-2 text-[11px] font-mono opacity-60`} {...(popoverTrigger ?? { title: `${i18nT('app.system_metrics')} — ${i18nT('app.click_to_hide')}`, 'aria-pressed': true, onClick: () => { setMetricsOpen(false); safeSetItem('mc-topbar-metrics', '0') } })}>
+      return (<HoverTip key="metrics" label={hideHint}><button className={`${seg} group gap-2 text-[11px] font-mono opacity-60`} {...(popoverTrigger ?? { 'aria-pressed': true, onClick: () => { setMetricsOpen(false); safeSetItem('mc-topbar-metrics', '0') } })}>
         {/* Same two-form structure as the loaded readout: the
             container query picks the icon on the narrow rung, and the
             name is sr-only so the icon-only form is still named. The
@@ -300,7 +317,7 @@ export function metricsSegment(metrics: MetricsReadout, seg: string): ReactNode 
         <span>{i18nT('app.mem')} —</span>
         <span>{i18nT('app.dsk')} —</span>
         </span>
-      </button>)
+      </button></HoverTip>)
     }
   } else {
     // Validity is decided on the RAW frame; formatting happens on a
@@ -317,7 +334,7 @@ export function metricsSegment(metrics: MetricsReadout, seg: string): ReactNode 
     // click-to-hide hint, and a native title would pop up on top of
     // it. The readings are visible text here, so they are already in
     // the button's accessible name.
-    return (<button key="metrics" className={`${seg} group gap-2 text-[11px] font-mono ${sysMetricsStale ? 'opacity-60' : ''}`} {...(popoverTrigger ?? { ref: metricsBtnRef, ...metricsHover.triggerProps, 'aria-describedby': metricsDescribedBy, 'aria-pressed': true, onClick: () => { metricsHover.close(); setMetricsOpen(false); safeSetItem('mc-topbar-metrics', '0') } })}>
+    return (<HoverTip key="metrics"><button className={`${seg} group gap-2 text-[11px] font-mono ${sysMetricsStale ? 'opacity-60' : ''}`} {...(popoverTrigger ?? { ref: metricsBtnRef, ...hoverProps, 'aria-describedby': metricsDescribedBy, 'aria-pressed': true, onClick: () => { metricsHover.close(); setMetricsOpen(false); safeSetItem('mc-topbar-metrics', '0') } })}>
       {/* Both forms are rendered and the container query picks one:
           the rung has to fire on the GROUP's width, which no JS
           branch here can see. Collapsing to the icon (rather than
@@ -347,7 +364,7 @@ export function metricsSegment(metrics: MetricsReadout, seg: string): ReactNode 
       <span className={memValid ? metricColor(memPct) : 'text-muted'}>{i18nT('app.mem')} {memValid ? fmtPercent(memPct) : '—'}</span>
       <span className={dskValid ? metricColor(dskPct) : 'text-muted'}>{i18nT('app.dsk')} {dskValid ? fmtPercent(dskPct) : '—'}</span>
       </span>
-    </button>)
+    </button></HoverTip>)
   }
 }
 

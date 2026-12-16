@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import AssistantMessage from '../pages/chat/AssistantMessage'
 
@@ -11,6 +11,7 @@ vi.mock('../utils/clipboard', () => ({
   copyRichToClipboard: vi.fn().mockResolvedValue(true),
 }))
 import { copyRichToClipboard, copyToClipboard } from '../utils/clipboard'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 const REPLY = '# Plan\n\n- **one**\n- two\n\nSee [docs](https://example.com).'
 
@@ -37,6 +38,13 @@ describe('AssistantMessage copy formats', () => {
     await act(async () => {})
     expect(copyToClipboard).toHaveBeenCalledWith(REPLY)
     expect(copyRichToClipboard).not.toHaveBeenCalled()
+  })
+
+  it('copies a reply without its trailing option-action close tag', async () => {
+    render(<AssistantMessage {...QUOTED} content={`${REPLY}\n<!-- option-action:close=Done -->`} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    await act(async () => {})
+    expect(copyToClipboard).toHaveBeenCalledWith(REPLY)
   })
 
   it('More offers Copy as rich text with a hint naming where it pastes well', () => {
@@ -94,6 +102,7 @@ describe('AssistantMessage copy formats', () => {
     fireEvent.click(screen.getByTestId('message-context-copy-rich'))
     await act(async () => {})
     expect(copyRichToClipboard).toHaveBeenCalledWith(expect.stringContaining('<h1>Plan</h1>'), REPLY)
+    await waitForMenuFocusRestore()
   })
 
   it('a rich copy from the right-click menu confirms on the row Copy icon', async () => {
@@ -103,6 +112,7 @@ describe('AssistantMessage copy formats', () => {
     await act(async () => {})
     // The tick names the format it is for, since the icon's own format is Markdown.
     expect(screen.getByRole('button', { name: 'Copied as rich text' })).toHaveAttribute('title', 'Copied as rich text')
+    await waitForMenuFocusRestore()
   })
 
 
@@ -124,6 +134,7 @@ describe('AssistantMessage copy formats', () => {
     expect(html).toContain('<h1>Plan</h1>')
     expect(html).not.toMatch(/class=|style=/)
     expect(screen.getByRole('button', { name: 'Copied as rich text' })).toBeInTheDocument()
+    await waitForMenuFocusRestore()
   })
 
   it('a right-click on a text selection in a reply without Quote gets the browser menu, so Copy acts on the selection', () => {
@@ -155,6 +166,7 @@ describe('AssistantMessage copy formats', () => {
     openMore()
     expect(screen.getByTestId('copy-message-menu-item')).toHaveTextContent('Copy as Markdown')
     expect(screen.getByTestId('copy-message-menu-item')).not.toHaveTextContent('Copied')
+    await waitForMenuFocusRestore()
   })
 
   it('the two copy items carry different glyphs', () => {
@@ -185,5 +197,48 @@ describe('AssistantMessage copy formats', () => {
     } finally {
       spy.mockRestore()
     }
+  })
+})
+
+// The selection row's Copy over a reply: the selected part goes out as rich
+// text beside the plain text Copy always wrote.
+describe('AssistantMessage selection Copy', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    if (!Range.prototype.getBoundingClientRect) Range.prototype.getBoundingClientRect = () => new DOMRect(10, 10, 100, 20)
+  })
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges()
+    vi.useRealTimers()
+  })
+
+  /** Select `word` in the reply, then let the toolbar's mouseup check run. */
+  function selectInReply(word: string) {
+    const md = screen.getByTestId('md')
+    const text = md.firstChild as Text
+    const range = document.createRange()
+    range.setStart(text, text.data.indexOf(word))
+    range.setEnd(text, text.data.indexOf(word) + word.length)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    act(() => { md.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 40, clientY: 30 })) })
+    act(() => { vi.advanceTimersByTime(60) })
+  }
+
+  it('writes the selected part as rich text with the same plain text', async () => {
+    render(<AssistantMessage content={REPLY} isStreaming={false} slotRunning={false} showFooter={false} />)
+    selectInReply('Plan')
+    await act(async () => { screen.getByRole('button', { name: 'Copy' }).click() })
+    expect(copyRichToClipboard).toHaveBeenCalledWith('Plan', 'Plan')
+    expect(copyToClipboard).not.toHaveBeenCalled()
+  })
+
+  it('copies the plain text alone once the browser has dropped the selection', async () => {
+    render(<AssistantMessage content={REPLY} isStreaming={false} slotRunning={false} showFooter={false} />)
+    selectInReply('Plan')
+    window.getSelection()!.removeAllRanges()
+    await act(async () => { screen.getByRole('button', { name: 'Copy' }).click() })
+    expect(copyToClipboard).toHaveBeenCalledWith('Plan')
+    expect(copyRichToClipboard).not.toHaveBeenCalled()
   })
 })

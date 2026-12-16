@@ -15,7 +15,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from kiro_crew import session_map_links as _links
+from kiro_crew import session_map_selection as _selection
+from kiro_crew import session_map_sids as _sids
 from kiro_crew import session_map_store as _store
+from kiro_crew._facade_bindings import own_methods as _own_methods
 from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT
 from kiro_crew.atomic_write import replace_with_retry  # noqa: F401
 from kiro_crew.config.paths import config_dir, kiro_sessions_dir
@@ -32,10 +35,17 @@ from kiro_crew.messaging.link import (  # noqa: F401
     legacy_dashboard_mirror_key,
     split_dm_session_key,
 )
-from kiro_crew.messaging.privacy_mode import PRIVACY_LRU_MAX, _serialized, needs_tightening
+from kiro_crew.messaging.privacy_mode import PRIVACY_LRU_MAX, needs_tightening
 from kiro_crew.sel import _infer_source, sel
 from kiro_crew.session_map_links import ConversationOwnershipConflict  # noqa: F401
-from kiro_crew.session_map_store import _MAP_LOCK, _P, _R, _guarded  # noqa: F401
+from kiro_crew.session_map_selection import AppConversationRefused  # noqa: F401
+from kiro_crew.session_map_store import (  # noqa: F401
+    _MAP_LOCK,
+    _P,
+    _R,
+    GENERATION_FLOOR_FIELD,
+    _guarded,
+)
 from kiro_crew.validation import bounded_session_id
 
 logger = logging.getLogger(__name__)
@@ -125,6 +135,12 @@ MIRROR_OPT_OUT_FLAG = "mirror_opt_out"
 #: it is consumed, by the first cold start that honours it.
 SUPPRESS_REPLAY_FLAG = "suppress_replay"
 
+#: The on-disk copy of a session's post-compaction re-injection flag: a restart
+#: drops the in-memory flag, and the resume that follows still owes the context
+#: the compaction took. Cleared once the turn that consumed it lands, and when a
+#: claim starts fresh.
+COMPACTED_FLAG = "compacted_since_reinjection"
+
 #: The sid of a fresh native session that still owes its Kiro Crew history: the
 #: session was mapped at creation, but no turn has delivered the history to it yet
 #: (``SessionManager.mark_first_turn_history_owed`` writes it, the settle in
@@ -138,15 +154,28 @@ SUPPRESS_REPLAY_FLAG = "suppress_replay"
 #: later mapping of a different sid can never inherit the verdict.
 UNLANDED_SID_FIELD = "unlanded_sid"
 
-# Highest explicit DM generation acknowledged before its first provider turn.
-# Stored on the stable bucket entry so repeated /new commands cost one integer,
-# not one immortal map row per empty generation.
-GENERATION_FLOOR_FIELD = "generation_floor"
+#: The sid of a native session whose first turn left ``[AGENT SYSTEM PROMPT]`` to
+#: its session head, the agent prompt the engine keeps in its first message
+#: (``kiro_crew.session_head``). A resume that cannot re-apply
+#: that head gets a first message rebuilt without the block, so the resumed turn
+#: re-sends it while this names the mapped sid. Scoped to the sid, as
+#: :data:`UNLANDED_SID_FIELD` is, so a later mapping never inherits it.
+HEAD_SID_FIELD = "head_sid"
+
+# Highest explicit DM generation acknowledged before its first provider turn:
+# ``kiro_crew.session_map_store.GENERATION_FLOOR_FIELD``, which reads it too.
 
 # A rewind's request that the key's next cold start fork the native session it
 # discarded: ``{"sid": <source sid>, "message_id": <fork point>}``. It stands in
 # for an empty ``sid``, so every write or clear of ``sid`` drops it.
 NATIVE_FORK_FIELD = "native_fork"
+
+#: The KAS local-memory mode the mapped sid's session was created under
+#: (:mod:`kiro_crew.acp.kas_memory`). Carried beside ``provider`` and read for
+#: the same kind of decision: KAS honours a session's stored memory record over
+#: anything a ``session/load`` names, so a chat whose recorded mode reads the
+#: host's memories its chat is not granted must stop resuming that session.
+KAS_MEMORY_FIELD = "kas_memory"
 
 # Flags that are durable SETTINGS rather than session-scoped state, and so keep
 # their entry alive through :meth:`SessionMap.prune`. Membership is opt-in
@@ -260,11 +289,17 @@ def _header_records_privacy_mode(key: str, flagged: list[str]) -> bool:
     modifier stamped headers has the mode in its map row alone, so the mode is
     copied into an EXISTING transcript's header first (``update_metadata_if``,
     tighten-only, ``require_existing`` -- this must never create a transcript),
-    and only then is the header consulted. A transcript that does not exist, an
-    unreadable header, or a header carrying a weaker mode than the flag all
-    answer False. The answer decides nothing about the map row -- no privacy row
-    is removed on it (see :func:`_keeps_entry`) -- it is the count
-    :meth:`SessionMap.stamp_privacy_headers` reports.
+    and only then is the header consulted. A transcript that does not exist, or
+    a legacy message-first one (a first line that is valid JSON but not a header,
+    which no writer can stamp), answers False. An EXISTING transcript whose
+    header is still weaker than the flag after the write -- the write raised (an
+    I/O error, a lock timeout), was deferred on a read that failed and then
+    recovered, or did not land -- RAISES instead: it is a repair still owed, and
+    a ``False`` would read as "nothing to repair", letting the sweep report the
+    header recorded with an unrestricted header left behind. The answer
+    decides nothing about the map row -- no privacy row is removed on it (see
+    :func:`_keeps_entry`) -- it is the count :meth:`SessionMap.stamp_privacy_headers`
+    reports.
 
     Disk I/O on purpose kept out of every guarded method: call it from a worker
     thread with no map lock held (:meth:`SessionMap.stamp_privacy_headers`).
@@ -290,16 +325,28 @@ def _header_records_privacy_mode(key: str, flagged: list[str]) -> bool:
         return needs_tightening(transcript_privacy_mode(metadata.get("memory_mode")), mode)
 
     log = ConversationLog()
-    try:
-        log.update_metadata_if(key, {"memory_mode": mode}, _tighten_only, require_existing=True)
-        header_mode = transcript_privacy_mode(log.get_metadata(key).get("memory_mode"))
-    except Exception:
-        return False
-    if not header_mode:
-        return False
+    log.update_metadata_if(key, {"memory_mode": mode}, _tighten_only, require_existing=True)
+    metadata = log.get_metadata(key)
+    header_mode = transcript_privacy_mode(metadata.get("memory_mode"))
     # ``_PRIVACY_STRICTNESS`` is strictest first: the header is enough iff it is
     # at least as strict as the strictest flag the entry carries.
-    return _PRIVACY_STRICTNESS.index(header_mode) <= _PRIVACY_STRICTNESS.index(mode)
+    if header_mode and _PRIVACY_STRICTNESS.index(header_mode) <= _PRIVACY_STRICTNESS.index(mode):
+        return True
+    if log.mtime_of(key) is None:
+        return False  # no transcript: nothing to stamp, and nothing to serve
+    metadata, readable = log.get_metadata_status(key)
+    if readable and metadata.get("_type") != "metadata":
+        # A legacy message-first transcript: its first line is valid JSON but
+        # not a header, which every line writer leaves as it is, so no retry
+        # can ever stamp it.
+        return False
+    # An existing transcript whose header is still weaker than its flag after
+    # the tighten-only write -- the write was deferred on a read that failed and
+    # then recovered, or did not land. A repair still owed, never "done".
+    raise OSError(
+        f"the transcript header of {key!r} records {header_mode or 'no mode'!r}, "
+        f"weaker than its {mode!r} flag"
+    )
 
 
 def _survives_prune(entry: dict) -> bool:
@@ -338,7 +385,7 @@ def _keeps_entry(entry: dict) -> bool:
 
 
 def _stash_and_clear_sid(entry: dict) -> bool:
-    """Drop *entry*'s ``sid`` while keeping it as ``discarded_sid``. True if it changed.
+    """Drop *entry*'s session pointer and metadata. True if either changed.
 
     One definition for every path that empties ``sid`` in place, because the
     three that existed disagreed and the disagreement was reachable: a provider
@@ -349,13 +396,16 @@ def _stash_and_clear_sid(entry: dict) -> bool:
     the one between them. Which path emptied the field is not a distinction any
     reader of it can use, so the field cannot be written by only some of them.
 
-    A pending native fork is dropped too, even with no ``sid`` to stash: it
-    would otherwise restore a conversation the caller has just cleared.
+    The KAS memory mode describes only the mapped SID, so it is dropped with
+    the pointer. A pending native fork is dropped too, even with no ``sid`` to
+    stash: it would otherwise restore a conversation the caller has just
+    cleared.
     """
     fork_dropped = entry.pop(NATIVE_FORK_FIELD, None) is not None
+    mode_dropped = entry.pop(KAS_MEMORY_FIELD, None) is not None
     sid = entry.get("sid")
     if not sid:
-        return fork_dropped
+        return fork_dropped or mode_dropped
     entry["discarded_sid"] = sid
     entry["sid"] = ""
     return True
@@ -549,7 +599,40 @@ class SessionMap:
         self._snapshot_seq = 0
         self._written_seq = 0
         self._io_lock = threading.Lock()
+        # Set by ``_load`` when the file exists but could not be read; while set
+        # ``_write_payload`` raises, so the unread map on disk is never replaced.
+        # ``_reread_after_failed_load`` may clear it; its one attempt is this task.
+        self._load_failed = False
+        self._reread_task: asyncio.Task[None] | None = None
+        # Set by ``_load`` when the file exists but is not usable JSON; the first
+        # ``_write_payload`` moves it to ``<name>.corrupt-<utc>`` and clears it.
+        self._set_aside_owed = False
+        # Moved by ``_touch`` after every mutation (see ``mutation_generation``).
+        self._mutation_gen = 0
+        # Stored keys whose app-owner claim is not on disk yet (``session_map_selection``).
+        self._pending_owner_claims: set[str] = set()
+        # Slack links written with the next flush and read by no one until then:
+        # key -> (thread_ts, channel_id, nonce) (``session_map_links.stage_slack_link``).
+        self._staged_slack_links: dict[str, tuple[str, str, str]] = {}
         self._load()
+
+    def mutation_generation(self) -> int:
+        """A counter that moves after every in-memory mutation of this map.
+
+        Every write to ``_data`` or ``_thread_to_session`` is followed by
+        ``_save()`` or, for the writes that persist nothing, ``_touch()``; both
+        move it (``test_session_map_bindings`` checks every mutator for one of
+        the two). So a reader that records the value BEFORE reading the map and
+        finds it unchanged later knows nothing it read has changed since. The
+        slots projection keys its per-slot channel-link rows on it. Read without
+        the lock: an int read is atomic, and a bump racing the read only costs
+        that reader one recompute.
+        """
+        return self._mutation_gen
+
+    def _touch(self) -> None:
+        """Move :meth:`mutation_generation` after a write that is not saved."""
+        self._mutation_gen += 1
 
     async def _flush_async(self) -> None:
         """Debounce, serialize under the lock, write off the loop; repeat.
@@ -573,6 +656,7 @@ class SessionMap:
         try:
             while True:
                 await asyncio.sleep(_FLUSH_DEBOUNCE_SECS)
+                await self._reread_after_failed_load()
                 snapshot = self._take_pending_snapshot()
                 if snapshot is None:
                     return
@@ -686,6 +770,17 @@ class SessionMap:
         Alias folding is shared with :meth:`get` via ``_resolve_alias``.
         """
         return self._resolve_alias(key)[1] is not None
+
+    def has_sid(self, key: str) -> bool:
+        """Read-only, in-memory probe: does *key*'s entry hold a ``sid``?
+
+        Unlike :meth:`has_hint`, an entry alone does not count, and unlike
+        :meth:`mapped_sid`, a ``discarded_sid`` does not either: a discarded
+        conversation keeps its entry and names the dropped id. No disk and no
+        prune, so it is safe inside a lock hold on the event loop.
+        """
+        entry = self._resolve_alias(key)[1]
+        return bool(entry and entry.get("sid"))
 
     def mapped_sid(self, key: str) -> str:
         """Read-only, in-memory: the session ID *key* maps to, or ``""``.
@@ -841,26 +936,61 @@ class SessionMap:
             self._note_inbound_unbind(key, inbound, reason)
 
     @_guarded
-    def set(self, key: str, sid: str, *, provider: str = "", cwd: str = "") -> None:
-        """Save mapping and persist to disk, preserving existing slack fields."""
+    def set(
+        self,
+        key: str,
+        sid: str,
+        *,
+        provider: str = "",
+        cwd: str = "",
+        kas_memory: str | None = None,
+    ) -> None:
+        """Save mapping and persist to disk, preserving existing link fields.
+
+        ``kas_memory=None`` preserves the mapped session's mode when its id is
+        remapped, as ``seed_conversation`` does. A string replaces the mode;
+        ``""`` clears it for a session created without a KAS memory setting.
+        """
         key = canonical_key(key)
         existing = self._data.get(key)
         if existing:
             if existing.get(UNLANDED_SID_FIELD) not in (None, sid):
                 existing.pop(UNLANDED_SID_FIELD, None)
+            if existing.get(HEAD_SID_FIELD) not in (None, sid):
+                existing.pop(HEAD_SID_FIELD, None)
+            _sids.note_replaced_sid(existing, sid)
             existing["sid"] = sid
             existing.pop(NATIVE_FORK_FIELD, None)
             if provider:
                 existing["provider"] = provider
+            if not sid or kas_memory == "":
+                existing.pop(KAS_MEMORY_FIELD, None)
+            elif kas_memory is not None:
+                existing[KAS_MEMORY_FIELD] = kas_memory
             if cwd:
                 existing["cwd"] = cwd
         else:
             entry: dict = {"sid": sid, "slack_thread_ts": None, "slack_channel_id": None}
             if provider:
                 entry["provider"] = provider
+            if sid and kas_memory:
+                entry[KAS_MEMORY_FIELD] = kas_memory
             if cwd:
                 entry["cwd"] = cwd
             self._data[key] = entry
+        self._save()
+
+    @_guarded
+    def clear_cwd(self, key: str) -> None:
+        """Drop *key*'s stored CWD, keeping its resume sid.
+
+        A resume with no requested cwd restores the stored one, so a project the user
+        removed would otherwise come back on the next resume.
+        """
+        entry = self._data.get(canonical_key(key))
+        if not entry or "cwd" not in entry:
+            return
+        del entry["cwd"]
         self._save()
 
     def get_cwd(self, key: str) -> str:
@@ -877,6 +1007,19 @@ class SessionMap:
             return ""
         return entry.get("provider", "")
 
+    def get_kas_memory(self, key: str) -> str:
+        """The KAS memory mode *key*'s mapped session was created under, or ''.
+
+        ``''`` for every entry written before the setting existed and for every
+        session that stated no mode, which is the same answer: that session
+        asked KAS for no memory. See :data:`KAS_MEMORY_FIELD`.
+        """
+        entry = self._data.get(canonical_key(key))
+        if not entry:
+            return ""
+        recorded = entry.get(KAS_MEMORY_FIELD, "")
+        return recorded if isinstance(recorded, str) else ""
+
     @_guarded
     def clear_sid(self, key: str) -> bool:
         """Clear the stored session ID without removing the entry.
@@ -887,17 +1030,21 @@ class SessionMap:
         manually reversible — the native conversation still exists on disk;
         only the pointer to it is dropped.
 
-        Returns whether a pointer was actually dropped, so a caller clearing a
-        SET of keys can report how many conversations it orphaned without a
-        second lookup. ``get`` is the wrong probe for that: it gates on the
+        Returns whether a pointer was actually dropped -- the ``sid`` or a
+        pending native fork -- so a caller clearing a SET of keys can report how
+        many conversations it orphaned without a second lookup. Dropping only a
+        leftover KAS memory mode is saved but answers False: it pointed at no
+        conversation. ``get`` is the wrong probe for that: it gates on the
         transcript file existing and prunes stale entries as a side effect, so
         it answers "is this resumable" rather than "is a pointer recorded".
         """
         entry = self._data.get(canonical_key(key))
-        if entry and _stash_and_clear_sid(entry):
+        if not entry:
+            return False
+        pointer_dropped = bool(entry.get("sid")) or entry.get(NATIVE_FORK_FIELD) is not None
+        if _stash_and_clear_sid(entry):
             self._save()
-            return True
-        return False
+        return pointer_dropped
 
     @_guarded
     def mark_sid_unlanded(self, key: str, sid: str) -> bool:
@@ -935,6 +1082,28 @@ class SessionMap:
         entry.pop(UNLANDED_SID_FIELD, None)
         self._save()
         return True
+
+    @_guarded
+    def mark_sid_head(self, key: str, sid: str) -> bool:
+        """Record that *sid*, *key*'s current mapping, started with a session head.
+
+        Written only over the sid the entry already holds, so the record never
+        describes another session. Returns whether it is recorded. See
+        :data:`HEAD_SID_FIELD`.
+        """
+        entry = self._data.get(canonical_key(key))
+        if not sid or not entry or entry.get("sid") != sid:
+            return False
+        if entry.get(HEAD_SID_FIELD) != sid:
+            entry[HEAD_SID_FIELD] = sid
+            self._save()
+        return True
+
+    @_guarded
+    def sid_head_pending(self, key: str) -> bool:
+        """Whether *key*'s mapped sid started with a session head."""
+        entry = self._data.get(canonical_key(key))
+        return bool(entry and entry.get("sid") and entry.get(HEAD_SID_FIELD) == entry["sid"])
 
     def get_discarded_sid(self, key: str) -> str:
         """Return the last sid dropped from *key* by any path, or ''.
@@ -1097,55 +1266,29 @@ class SessionMap:
     async def stamp_privacy_headers(self) -> int:
         """Ensure every privacy-flagged row's EXISTING transcript header records its mode.
 
-        The startup path awaits this right after :meth:`prune`. The rows are
-        NAMED under the map lock with no filesystem call
-        (:meth:`privacy_flagged_entries`) -- a snapshot of candidates, nothing
-        more -- and each is then stamped one at a time under that row's
-        durable-write lock (``privacy_mode._serialized``, the lock the
-        modifier's commit and a reservation's release hold across their own
-        row-and-header sequences): the row is re-read under the lock
-        (:meth:`privacy_flags`), a row the re-read finds unflagged is skipped,
-        and only a row still flagged has its transcript header probed and --
-        for a row flagged before the modifier stamped headers, or tightened
-        since -- written, on a worker thread
-        (:func:`_header_records_privacy_mode`: tighten-only,
-        ``require_existing``, so a transcript that does not exist stays that
-        way). The event loop never pays a transcript read for these rows and
-        the map lock is never held across one.
-
-        Serialized with the release because the snapshot goes stale: on a
-        non-blocking pool start the sweep runs as a detached task while traffic
-        flows, and a reservation released after the snapshot restores the
-        header and clears the row under ITS lock. Unserialized, a stamp from
-        the snapshot alone writes the released mode back into a header the
-        release has just restored, over a row that is gone -- and nothing
-        loosens a header from there: the sweep only tightens, from rows, and a
-        later release of the same mode reads the stale stamp as its own
-        ``header_before`` and restores to it, so the thread's consolidation
-        stays refused for good. Under the row's lock the stamp lands either
-        before the release, which then finds the header still saying the mode
-        and restores it, or after it, when the re-read finds no flag and
-        nothing is written.
+        The startup path awaits this right after :meth:`prune`. The locked
+        per-row walk lives in :func:`privacy_mode.stamp_flagged_headers`, which
+        owns the durable-write lock (``privacy_mode._serialized``) so the lock
+        stays module-private and the invariant "every durable privacy write on a
+        key runs under its lock" has one owner. This map supplies the two data
+        probes it keeps undecorated per the locking ratchet:
+        :meth:`privacy_flagged_entries` names the candidate rows under the map
+        lock with no filesystem call (the snapshot), and :meth:`privacy_flags`
+        re-reads one row. The event loop never pays a transcript read for these
+        rows and the map lock is never held across one.
 
         REMOVES NOTHING. A privacy row is the record the channel's inbound gate
         hydrates from, and removing it -- however complete the header -- leaves
         that gate reading the thread as persistent after the next restart (the
-        module comment above ``_PRIVACY_STRICTNESS``). A flag tightened DURING
-        the probe leaves the header stamped with the mode the worker saw: never
-        looser than before, since the stamp is tighten-only, and never lost,
-        since the next pass reads the current flags and re-stamps the tightened
-        mode. Returns the number of rows whose header records the mode
-        afterwards -- housekeeping telemetry, nothing acts on it.
+        module comment above ``_PRIVACY_STRICTNESS``). Returns the number of rows
+        whose header records the mode afterwards -- housekeeping telemetry,
+        nothing acts on it -- and raises ``privacy_mode.PrivacySweepIncomplete``
+        when any row's stamp failed, so the failure is logged rather than
+        reported as a clean sweep; the next ``start_pool`` sweeps again.
         """
-        recorded = 0
-        for key in self.privacy_flagged_entries():
-            async with _serialized(key):
-                flagged = self.privacy_flags(key)
-                if not flagged:
-                    continue
-                if await asyncio.to_thread(_header_records_privacy_mode, key, flagged):
-                    recorded += 1
-        return recorded
+        from kiro_crew.messaging import privacy_mode
+
+        return await privacy_mode.stamp_flagged_headers(self)
 
     @_guarded
     def mapped_sids_by_key(self) -> dict[str, str]:
@@ -1163,6 +1306,24 @@ class SessionMap:
             for key, entry in self._data.items()
             if isinstance(sid := entry.get("sid"), str) and sid
         }
+
+    @_guarded
+    def mapped_sid_cwds(self, provider: str) -> frozenset[tuple[str, str]]:
+        """``(sid, cwd)`` of every entry mapped under *provider* with both recorded.
+
+        Compared by equality against the label the entry was mapped under, so only
+        the named provider's sessions are returned. A sid two keys share appears
+        once, under each cwd recorded for it.
+        """
+        return frozenset(
+            (sid, cwd)
+            for entry in self._data.values()
+            if entry.get("provider") == provider
+            and isinstance(sid := entry.get("sid"), str)
+            and sid
+            and isinstance(cwd := entry.get("cwd"), str)
+            and cwd
+        )
 
     @_guarded
     def reserve_generation(self, session_key: str) -> None:
@@ -1251,8 +1412,9 @@ class SessionMap:
         return ""
 
     # --- v1c-B: per-conversation state on the session entry ---------------
-    # Durable backing for per-thread state (``temporary``, ``incognito``,
-    # ``agents``, ``projects``). Storing it on the session entry makes it
+    # Durable backing for per-thread state (``temporary``, ``incognito``; the
+    # agent and project overrides are in ``kiro_crew.session_map_selection``,
+    # and use ``_ensure_entry`` too). Storing it on the session entry makes it
     # survive gateway restarts and ties its lifetime to the session (pruned
     # with the entry) rather than an ad-hoc bounded LRU in module-global dicts.
 
@@ -1263,6 +1425,7 @@ class SessionMap:
         if entry is None:
             entry = {"sid": "", "slack_thread_ts": None, "slack_channel_id": None}
             self._data[key] = entry
+            self._touch()
         return entry
 
     @_guarded
@@ -1328,42 +1491,6 @@ class SessionMap:
         return bool(flags and flags.get(flag))
 
     @_guarded
-    def set_agent_override(self, key: str, agent: str | None) -> None:
-        """Set (or clear, when *agent* is falsy) the per-thread agent override."""
-        key = canonical_key(key)
-        if agent:
-            self._ensure_entry(key)["agent_override"] = agent
-        else:
-            entry = self._data.get(key)
-            if not entry or "agent_override" not in entry:
-                return
-            entry.pop("agent_override", None)
-        self._save()
-
-    def get_agent_override(self, key: str) -> str | None:
-        """Return the per-thread agent override for *key*, or None."""
-        entry = self._data.get(canonical_key(key))
-        return entry.get("agent_override") if entry else None
-
-    @_guarded
-    def set_project_override(self, key: str, project: str | None) -> None:
-        """Set (or clear, when *project* is falsy) the per-thread project dir."""
-        key = canonical_key(key)
-        if project:
-            self._ensure_entry(key)["project_override"] = project
-        else:
-            entry = self._data.get(key)
-            if not entry or "project_override" not in entry:
-                return
-            entry.pop("project_override", None)
-        self._save()
-
-    def get_project_override(self, key: str) -> str | None:
-        """Return the per-thread project-dir override for *key*, or None."""
-        entry = self._data.get(canonical_key(key))
-        return entry.get("project_override") if entry else None
-
-    @_guarded
     def set_native_fork(self, key: str, source_sid: str, message_id: str) -> None:
         """Ask *key*'s next cold start to fork *source_sid* at *message_id*."""
         self._ensure_entry(canonical_key(key))[NATIVE_FORK_FIELD] = {
@@ -1398,6 +1525,7 @@ class SessionMap:
     # The map's critical section and its file: ``kiro_crew.session_map_store``.
     batched_save = _store.batched_save
     _load = _store._load
+    _reread_after_failed_load = _store._reread_after_failed_load
     _save = _store._save
     _take_pending_snapshot = _store._take_pending_snapshot
     _serialize = _store._serialize
@@ -1408,6 +1536,7 @@ class SessionMap:
     aclose = _store.aclose
     _write = _store._write
     _write_payload = _store._write_payload
+    writes_refused = _store.writes_refused
 
     # A session's channel links: ``kiro_crew.session_map_links``.
     _rebuild_thread_index = _links._rebuild_thread_index
@@ -1417,10 +1546,17 @@ class SessionMap:
     _evict_rival_claimants = _links._evict_rival_claimants
     set_slack_link = _links.set_slack_link
     get_slack_link = _links.get_slack_link
+    _slack_thread_taken = _links._slack_thread_taken
+    stage_slack_link = _links.stage_slack_link
+    commit_slack_link = _links.commit_slack_link
+    drop_slack_link_claim = _links.drop_slack_link_claim
+    _persisted_entries = _links._persisted_entries
     clear_slack_link = _links.clear_slack_link
+    slack_owner_dm_mark = _links.slack_owner_dm_mark
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused
     get_session_for_thread = _links.get_session_for_thread
+    slack_thread_owners = _links.slack_thread_owners
     set_mirror_link = _links.set_mirror_link
     mirror_claim_blockers = _links.mirror_claim_blockers
     _mirror_key = _links._mirror_key
@@ -1439,30 +1575,27 @@ class SessionMap:
     is_mirror_paused = _links.is_mirror_paused
     get_link = _links.get_link
     set_link = _links.set_link
+    sids_by_key = _sids.sids_by_key  # every key's earlier ids too: ``session_map_sids``
+
+    # Whom a conversation belongs to and what it runs as: ``kiro_crew.session_map_selection``.
+    app_owner = _selection.app_owner
+    stamp_app_owner = _selection.stamp_app_owner
+    claim_app_owner = _selection.claim_app_owner
+    set_agent_override = _selection.set_agent_override
+    get_agent_override = _selection.get_agent_override
+    set_project_override = _selection.set_project_override
+    get_project_override = _selection.get_project_override
 
 
 #: The modules whose ``self``-first functions :class:`SessionMap` binds, lowest layer first:
 #: each imports only the ones before it, and none imports this module at run time.
 #: ``test/test_session_map_bindings.py`` pins the bindings and that direction.
-_OWNERS: tuple[str, ...] = ("kiro_crew.session_map_store", "kiro_crew.session_map_links")
+_OWNERS: tuple[str, ...] = (
+    "kiro_crew.session_map_store",
+    "kiro_crew.session_map_links",
+    "kiro_crew.session_map_selection",
+    "kiro_crew.session_map_sids",
+)
 
 
-def _own_methods(cls: type) -> None:
-    """Make each member *cls* binds from an owner module read as a method of *cls*.
-
-    An owner's function annotates ``self`` so mypy checks its body as a method body. This
-    drops that annotation from the runtime object and names the function, and every function
-    it wraps, after the class attribute, so its ``inspect.signature``, ``__qualname__`` and
-    ``__module__`` are the ones the members had when the class was one module, and so are the
-    reprs and pickle paths that read them. Only the code object still names its owner file.
-    """
-    for name, member in vars(cls).items():
-        function = member  # a ``staticmethod`` copies these attributes too, so start at it
-        while getattr(function, "__module__", None) in _OWNERS:
-            function.__annotations__.pop("self", None)
-            function.__qualname__ = f"{cls.__qualname__}.{name}"
-            function.__module__ = __name__
-            function = getattr(function, "__wrapped__", None)
-
-
-_own_methods(SessionMap)
+_own_methods(SessionMap, frozenset(_OWNERS), module=__name__)

@@ -143,7 +143,7 @@ def _withheld_env_count(
     That mirror is load-bearing BECAUSE of the default flip: with forwarding off
     this function short-circuits on ``len(entry_env)`` and the forwarder is never
     consulted, so the two could not disagree. With forwarding on they must agree
-    key for key, which ``test_the_eligibility_count_matches_the_forwarder``
+    key for key, which ``test_the_eligibility_count_matches_the_forwarder_key_for_key``
     pins by construction.
     """
     if not forward_env:
@@ -165,6 +165,29 @@ def _withheld_env_count(
 # gatewayd's coherence re-hash read, so the PoolKey gate holds.
 _ENV_VAR_PLACEHOLDER = re.compile(r"\$\{(?:env:)?([^}]+)\}")
 
+#: Windows environment names are case-insensitive: ``os.environ`` answers any
+#: spelling there and iterating it yields upper-cased names, so a placeholder name
+#: folds to upper case before it is looked up. POSIX names stay case-sensitive.
+_ENV_NAMES_CASE_INSENSITIVE = os.name == "nt"
+
+
+def _placeholder_key(name: str) -> str:
+    """The spelling *name* is held under in :func:`_placeholder_source_env`'s view."""
+    return name.upper() if _ENV_NAMES_CASE_INSENSITIVE else name
+
+
+def _placeholder_value(view: Mapping[str, str], name: str) -> str | None:
+    """The value a ``${name}`` reference resolves to in *view*, ``None`` on a miss.
+
+    The exact spelling is tried first; on Windows the folded spelling follows, which
+    is where the filtered view keeps every name. A credential-filtered name is
+    absent from the view in every spelling, so folding cannot reach it.
+    """
+    hit = view.get(name)
+    if hit is None and _ENV_NAMES_CASE_INSENSITIVE:
+        hit = view.get(name.upper())
+    return hit
+
 
 def _placeholder_source_env() -> dict[str, str]:
     """The environment view a placeholder may dereference.
@@ -181,14 +204,49 @@ def _placeholder_source_env() -> dict[str, str]:
     under another. Dropping :func:`scrub_agent_denied_env` keys matches what
     kiro-cli's own expander sees: the ACP spawn scrubs those before kiro-cli
     starts, so they are misses there and must be misses here too.
+
+    The operator's ``agent.env`` map is laid over ``os.environ`` first, as the
+    launch tail lays it over the kiro-cli child's environment (``acp.launch``), so
+    a variable set only there resolves here exactly as kiro-cli resolves it for a
+    server it starts itself. It goes under the same filters: a secret- or
+    credential-named key there is still a miss.
     """
     return scrub_agent_denied_env(
         {
             k: v
-            for k, v in os.environ.items()
+            for k, v in {**os.environ, **_configured_agent_env()}.items()
             if not (is_secret_env_key(k) or is_credential_env_key(k))
         }
     )
+
+
+def _configured_agent_env() -> dict[str, str]:
+    """The ``agent.env`` map an agent child gets, ``{}`` when config is unreadable.
+
+    Read from config here, not through ``acp.agent_env``, so this package keeps no
+    edge into ``acp``; it applies the same name fold and scrub-name drop. The
+    config watcher's snapshot is read first, a plain attribute read, because the
+    session-start placeholder warning runs on the event loop; a disk load is the
+    fallback before the watcher is armed.
+    """
+    try:
+        from kiro_crew.config import KiroCrewConfig, live
+
+        snap = live.snapshot()
+        configured = dict((snap if snap is not None else KiroCrewConfig.load()).agent.env)
+    except Exception:  # noqa: BLE001 - config must never break a rewrite pass
+        logger.debug("agent.env unavailable for placeholder expansion", exc_info=True)
+        return {}
+    if not configured:
+        return {}
+    from kiro_crew.config.sections import agent_env_scrub_removes
+
+    out: dict[str, str] = {}
+    for key, value in configured.items():
+        key = key.upper() if os.name == "nt" else key
+        if isinstance(value, str) and not agent_env_scrub_removes(key):
+            out[key] = value
+    return out
 
 
 def _expand_env_placeholders(
@@ -197,16 +255,22 @@ def _expand_env_placeholders(
     notes: _RewritePassNotes | None = None,
     source: Mapping[str, str] | None = None,
     server: str | None = None,
+    logged: set[tuple[str | None, str]] | None = None,
 ) -> str:
     """Resolve ``${VAR}`` / ``${env:VAR}`` from *source* (default: the filtered
     :func:`_placeholder_source_env` view), leaving an unresolved reference as a
     literal ``${VAR}`` (kiro-cli parity, including dropping the ``env:`` prefix
     on a miss). A reference to a credential-filtered name is the same miss,
-    logged so the operator can tell a refusal from a typo.
+    logged so the operator can tell a refusal from a typo; a set name that only
+    a narrower *source* leaves out is logged as not filled. On Windows a name
+    matches in any letter case, as the platform's own environment does.
 
     Encountering any reference marks the pass uncacheable via *notes* (see
     ``_RewritePassNotes.env_placeholder_seen``) — the environment is not a
     fingerprinted input, so a resolved value must never be served from cache.
+
+    A miss whose ``(server, name)`` is already in *logged* is not logged again;
+    a logged one is added to it.
     """
     env_view = _placeholder_source_env() if source is None else source
 
@@ -214,17 +278,30 @@ def _expand_env_placeholders(
         name = match.group(1)
         if notes is not None:
             notes.env_placeholder_seen = True
-        resolved = env_view.get(name)
+        resolved = _placeholder_value(env_view, name)
         if resolved is None:
-            if name in os.environ:
+            if logged is not None:
+                if (server, name) in logged:
+                    return f"${{{name}}}"
+                logged.add((server, name))
+            key = _placeholder_key(name)
+            if key not in os.environ and key not in _configured_agent_env():
+                logger.warning(
+                    "declared env placeholder %r for MCP server %r is unset; " "left as a literal",
+                    name,
+                    server,
+                )
+            elif _placeholder_value(_placeholder_source_env(), name) is None:
                 logger.warning(
                     "declared env placeholder ${%s} names a credential-filtered "
                     "variable; left as a literal",
                     name,
                 )
             else:
+                # A narrower caller *source* left out a name the default view holds.
                 logger.warning(
-                    "declared env placeholder %r for MCP server %r is unset; " "left as a literal",
+                    "declared env placeholder ${%s} for MCP server %r is set but "
+                    "not filled by this expansion; left as a literal",
                     name,
                     server,
                 )
@@ -239,6 +316,7 @@ def _expand_env_map(
     *,
     notes: _RewritePassNotes | None = None,
     server: str | None = None,
+    logged: set[tuple[str | None, str]] | None = None,
 ) -> dict[str, Any]:
     """Expand placeholders in string values only; non-str values pass through
     (both readers ``str()``-coerce them identically, keeping the PoolKey hash
@@ -246,7 +324,7 @@ def _expand_env_map(
     source = _placeholder_source_env()
     return {
         k: (
-            _expand_env_placeholders(v, notes=notes, source=source, server=server)
+            _expand_env_placeholders(v, notes=notes, source=source, server=server, logged=logged)
             if isinstance(v, str)
             else v
         )
@@ -307,6 +385,7 @@ class _SidecarLedger:
 def _collect_target_env(
     mcp_servers: dict[str, Any],
     target_env: dict[str, str],
+    key_owners: dict[str, str] | None = None,
 ) -> None:
     """Populate ``target_env`` with ``KIROCREW_MCP_TARGET_<SERVER>`` entries
     for every wrapped server in ``mcp_servers``.
@@ -324,7 +403,18 @@ def _collect_target_env(
       ``gatewayd.env_target_resolver`` spawns the command matching the
       caller's pool key instead of whichever agent sorted first
       alphabetically. The hash matches ``PoolKey.command_args_hash``.
+
+    ``key_owners`` maps each bare key to the server name that wrote it. A pass
+    that fills one ``target_env`` over several calls (one per agent spec)
+    passes one map to all of them: that is what tells one server name declared
+    with different args by two agents, which the hashed keys already serve,
+    apart from two different names sharing a key, which is warned about.
+    Without it only the names inside this call are known.
     """
+    # Malformed maps carry no targets; the raw declaration census records the gap.
+    if not isinstance(mcp_servers, dict):
+        return
+    owners: dict[str, str] = {} if key_owners is None else key_owners
     for server_name, entry in mcp_servers.items():
         if not isinstance(entry, dict) or not (
             entry.get(_WRAPPER_MARKER) or entry.get(_WRAPPER_MARKER_LEGACY)
@@ -340,9 +430,14 @@ def _collect_target_env(
             # names can normalize to the same key ("my-server" vs "my_server",
             # case variants). The args-hashed key below is authoritative at
             # resolve time, but warn on a base collision so a genuinely
-            # ambiguous config is visible rather than silently first-wins.
+            # ambiguous config is visible rather than silently first-wins. The
+            # same name with other args is not a collision: its hashed key
+            # serves it.
             existing = target_env.get(env_key)
-            if existing is not None and existing != spec:
+            first_name = owners.get(env_key)
+            if existing is None:
+                owners[env_key] = server_name
+            elif existing != spec and first_name is not None and first_name != server_name:
                 with _collision_warn_lock:
                     first = env_key not in _collision_warned_keys
                     if first:
@@ -350,10 +445,12 @@ def _collect_target_env(
                 if first:
                     logger.warning(
                         "mcp-gateway rewriter: KIROCREW_MCP_TARGET env-key collision on "
-                        "%s (distinct server names normalize identically); the "
-                        "args-hashed key is used at resolve time, base stays "
+                        "%s (distinct server names %r and %r normalize identically); "
+                        "the args-hashed key is used at resolve time, base stays "
                         "first-wins",
                         env_key,
+                        first_name,
+                        server_name,
                     )
                 else:
                     logger.debug(
@@ -374,9 +471,9 @@ def forward_declared_env_enabled() -> bool:
     Function-local config import: ``config.loader`` imports the rewriter, and with
     it this module, at its own module top level, so a top-level import here would
     be circular. Mirrors
-    ``backend._mcp_apps_enabled``. Fails CLOSED — an unreadable config means the
-    declared env is not forwarded, which also leaves the server unwrapped rather
-    than pooling it without the env it declares.
+    ``backend._mcp_apps_enabled``. Fails CLOSED — an unreadable or degraded config
+    means the declared env is not forwarded, which in the rewriter also leaves the
+    server unwrapped rather than pooling it without the env it declares.
     """
     try:
         # circular import: config.loader imports the rewriter, and with it this
@@ -385,10 +482,13 @@ def forward_declared_env_enabled() -> bool:
         # Mirrors backend._mcp_apps_enabled.
         from kiro_crew.config.loader import KiroCrewConfig
 
-        return bool(KiroCrewConfig.load().mcp_gateway.forward_declared_env)
+        cfg = KiroCrewConfig.load()
     except Exception:
         logger.debug("rewriter: config unreadable; declared-env forwarding off", exc_info=True)
         return False
+    if cfg._base_unreadable or cfg._overlay_unreadable or "mcp_gateway" in cfg.degraded_sections:
+        return False
+    return bool(cfg.mcp_gateway.forward_declared_env)
 
 
 def pool_identity_env_keys() -> frozenset[str]:

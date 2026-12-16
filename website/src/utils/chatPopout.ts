@@ -8,6 +8,7 @@ import {
   type PopoutMap,
   type PopoutMsg,
 } from './popoutController'
+import { isUntitledSession } from './sessionDisplayTitle'
 
 /**
  * Cross-window coordination for popped-out chat sessions.
@@ -37,7 +38,7 @@ export function popoutWindowName(slot: string): string {
 
 /** Build the popout URL for a session, mirroring the `/chat` share-link shape. */
 export function buildPopoutUrl(slot: string, title?: string): string {
-  const slug = title && title !== slot ? toSlug(title) : ''
+  const slug = title && !isUntitledSession({ key: slot, title }) ? toSlug(title) : ''
   const params = new URLSearchParams({ sid: slot })
   return `${window.location.origin}/popout/chat${slug ? '/' + slug : ''}?${params.toString()}`
 }
@@ -75,6 +76,11 @@ export const isSelfPopout = controller.isSelfPopout
  * window to the main chat view instead.
  */
 export const returnSelfToMain = controller.returnSelfToMain
+/**
+ * Close THIS popout window after its session is gone: focus the opener and
+ * close; when the close is refused, navigate to `/chat` with no `?sid=`.
+ */
+export const closeSelf = controller.closeSelf
 /** Register THIS window as the live popout for `slot` (responder role). Returns cleanup. */
 export const registerPopout = controller.registerPopout
 /** Test-only: swap the navigation sink (jsdom can't redefine window.location). */

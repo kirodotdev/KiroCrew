@@ -1,9 +1,11 @@
 """Cross-platform "keep the host awake while work is running" inhibitor.
 
-A single :class:`SleepInhibitor` engages an OS-level sleep block while the agent
-is running a task and releases it when idle. It is driven by the gateway's
-prevent-sleep poll (see ``dashboard/server.py``) and gated by the
-``dashboard.prevent_sleep`` config flag, which is OFF by default.
+A :class:`SleepInhibitor` engages an OS-level sleep block and releases it. The
+gateway's prevent-sleep poll (see ``dashboard/server.py``) drives one while a task
+runs, gated by the ``dashboard.prevent_sleep`` config flag, which is OFF by
+default. Computer Use drives another, with the display kept on, while it acts
+and its owner turned on ``keep_screen_awake`` (``computer_use/display_awake.py``);
+``dashboard.prevent_sleep`` does not gate it.
 
 Backends, one per platform, all best-effort (a failure never raises into the
 caller — the machine simply keeps its normal sleep behavior):
@@ -19,6 +21,13 @@ caller — the machine simply keeps its normal sleep behavior):
 * **Windows** — ``SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)``
   via ctypes on engage and ``ES_CONTINUOUS`` alone to release. The OS clears the
   request automatically when the process exits, so there is nothing to leak.
+  On a Modern Standby (S0 low power idle) laptop this request does not keep the
+  machine out of standby once the display turns off, for example after the
+  screen is locked.
+
+``keep_display_on=True`` keeps the display on as well (``caffeinate -d``,
+``ES_DISPLAY_REQUIRED``). Computer Use asks for it while it drives the desktop,
+because a display that sleeps or locks takes the apps it drives out of reach.
 
 The inhibitor is idempotent: ``set_active(True)`` twice engages once, and it
 re-spawns a POSIX helper that has died so a long task cannot silently start
@@ -43,6 +52,8 @@ logger = logging.getLogger(__name__)
 # match caffeinate -i / systemd-inhibit idle:sleep).
 _ES_CONTINUOUS = 0x80000000
 _ES_SYSTEM_REQUIRED = 0x00000001
+# Also forbids the display turning off, for a caller that drives the screen.
+_ES_DISPLAY_REQUIRED = 0x00000002
 
 # How often the Linux PID-watch child checks that the gateway is still alive.
 # Short enough that the inhibitor lock is released promptly after a crash, long
@@ -95,11 +106,16 @@ def backend_name() -> str:
     return "none"
 
 
-def _spawn_posix_inhibitor(reason: str) -> Optional["subprocess.Popen[bytes]"]:
+def _spawn_posix_inhibitor(
+    reason: str, keep_display_on: bool = False
+) -> Optional["subprocess.Popen[bytes]"]:
     """Spawn the macOS/Linux keep-awake helper, or return None when unavailable.
 
     Both helpers watch the gateway PID so a hard crash of this process
     auto-releases the block instead of leaving the machine permanently awake.
+    *keep_display_on* adds ``-d`` on macOS so the display does not sleep either.
+    On Linux the ``idle`` lock already covers the idle action, and whether the
+    desktop's screen blanker honours it is up to the desktop environment.
     ``start_new_session`` isolates the child into its own process group so the
     group-kill on release reaps it (and its ``sh`` grandchild on Linux) cleanly.
     """
@@ -108,7 +124,7 @@ def _spawn_posix_inhibitor(reason: str) -> Optional["subprocess.Popen[bytes]"]:
         exe = _resolve_trusted(_CAFFEINATE_PATHS)
         if not exe:
             return None
-        argv = [exe, "-i", "-w", str(pid)]
+        argv = [exe, *(["-d"] if keep_display_on else []), "-i", "-w", str(pid)]
     elif platform_compat.IS_LINUX:
         exe = _resolve_trusted(_SYSTEMD_INHIBIT_PATHS)
         sleep_exe = _resolve_trusted(_SLEEP_PATHS)
@@ -140,44 +156,73 @@ def _spawn_posix_inhibitor(reason: str) -> Optional["subprocess.Popen[bytes]"]:
     )
 
 
+def _helper_exited(proc: "subprocess.Popen[bytes]") -> bool:
+    """Whether the POSIX helper has exited, leaving it unreaped where possible.
+
+    An exited helper is read as a zombie (``platform_compat.pid_is_zombie``)
+    rather than reaped with ``poll()``: while the leader is unreaped its pid,
+    which is also the id of the group it leads, cannot be handed to another
+    process, so :func:`_terminate` can still signal that group. Only when the
+    process state cannot be read does this fall back to a reaping ``poll()``.
+    """
+    if proc.returncode is not None:
+        return True
+    zombie = platform_compat.pid_is_zombie(proc.pid)
+    if zombie is not None:
+        return zombie
+    return proc.poll() is not None
+
+
 def _terminate(proc: "subprocess.Popen[bytes]") -> bool:
-    """Kill a POSIX inhibitor helper's process tree if it is still running.
+    """Kill a POSIX inhibitor helper's process group, running or already exited.
 
     The helper was spawned with ``start_new_session`` (its own process group),
     so a group-kill is required: on Linux ``systemd-inhibit`` forks the ``sh``
     PID-watch as a child, and signalling only the parent PID would release the
     inhibit lock but orphan that ``sh`` loop (it watches the still-live gateway
     PID, so it never exits on its own) — one leaked process per release cycle.
+    A helper whose ``systemd-inhibit`` has already exited (OOM-killed, or a
+    stray ``pkill``) can leave that ``sh`` running in its group, so the group is
+    signalled whether or not the leader is still running.
 
-    Returns True when the helper is gone (already exited, or killed now), and
-    False only when a real signal error left it running — so the caller keeps
-    the handle and retries on the next idle poll / shutdown instead of leaking
-    a live helper that holds sleep inhibited for the gateway's lifetime.
+    The helper leads its own session, so its pid is its group id and it cannot
+    leave that group. The group is signalled only while the leader is unreaped,
+    the state that keeps the id from naming another process's group, and the
+    leader is reaped afterwards. A handle reaped before this runs is never
+    signalled: its pid may already belong to another process.
+
+    Returns True when the helper is gone (its group emptied, or signalled now),
+    and False only when a real signal error left it running — so the caller
+    keeps the handle and retries on the next idle poll / shutdown instead of
+    leaking a live helper that holds sleep inhibited for the gateway's lifetime.
     """
-    if proc.poll() is not None:
+    if proc.returncode is not None:
         return True
     try:
-        platform_compat.kill_process_tree(proc.pid)
-        return True
+        platform_compat.kill_process_group(proc.pid)
     except ProcessLookupError:
-        return True  # exited between the poll and the signal — already gone
-    except OSError:
+        pass  # every member of the group has exited
+    except (OSError, ValueError):
         logger.debug("sleep inhibitor terminate failed", exc_info=True)
         return False
+    proc.poll()  # collect a leader that has exited
+    return True
 
 
-def _set_windows_execution_state(keep_awake: bool) -> bool:
+def _set_windows_execution_state(keep_awake: bool, keep_display_on: bool = False) -> bool:
     """Apply (or clear) the Windows keep-awake execution-state request.
 
     Returns True when the call succeeded. Must be invoked from the same thread
-    across engage/release (the gateway event-loop thread), since the request is
+    across engage/release (the thread that owns the inhibitor), since the request is
     thread-scoped and persists via ES_CONTINUOUS until reset or the thread exits.
     """
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
         kernel32.SetThreadExecutionState.argtypes = [ctypes.c_uint]
         kernel32.SetThreadExecutionState.restype = ctypes.c_uint
-        flags = _ES_CONTINUOUS | (_ES_SYSTEM_REQUIRED if keep_awake else 0)
+        flags = _ES_CONTINUOUS
+        if keep_awake:
+            flags |= _ES_SYSTEM_REQUIRED | (_ES_DISPLAY_REQUIRED if keep_display_on else 0)
         # A zero return means the request failed (no previous state to report).
         return kernel32.SetThreadExecutionState(flags) != 0
     except Exception:
@@ -188,14 +233,15 @@ def _set_windows_execution_state(keep_awake: bool) -> bool:
 class SleepInhibitor:
     """Idempotent OS sleep block. Call :meth:`set_active` to engage/release.
 
-    Not thread-safe: the gateway drives it from a single poll coroutine on the
-    event loop. All engage/release work is best-effort and swallows errors so a
-    missing backend or a spawn failure degrades to "normal sleep behavior"
-    rather than breaking the poll.
+    Not thread-safe: each owner drives it from one thread (the prevent-sleep poll
+    on the event loop, Computer Use's display hold on its own). All engage/release
+    work is best-effort and swallows errors so a missing backend or a spawn
+    failure degrades to "normal sleep behavior" rather than breaking the poll.
     """
 
-    def __init__(self, reason: str = _DEFAULT_REASON) -> None:
+    def __init__(self, reason: str = _DEFAULT_REASON, *, keep_display_on: bool = False) -> None:
         self._reason = reason
+        self._keep_display_on = keep_display_on
         self._active = False
         self._proc: Optional["subprocess.Popen[bytes]"] = None  # POSIX helper
         self._win_applied = False  # whether the Windows request is currently set
@@ -237,9 +283,13 @@ class SleepInhibitor:
         """
         if not platform_compat.IS_POSIX or self._proc is None:
             return
-        if self._proc.poll() is None:
+        if not _helper_exited(self._proc):
             self._consecutive_deaths = 0  # healthy — reset the streak
             return
+        # The dead helper's ``sh`` PID-watch can outlive its ``systemd-inhibit``;
+        # stop that group before the handle that names it is dropped.
+        if not _terminate(self._proc):
+            logger.debug("sleep inhibitor: an exited helper's group could not be stopped")
         self._proc = None
         self._active = False
         self._consecutive_deaths += 1
@@ -263,11 +313,15 @@ class SleepInhibitor:
                 # not clear a still-active request left set by a prior failed
                 # release — that would strand the request set (machine never
                 # sleeps) with nothing tracking it to clear on the next release.
-                if _set_windows_execution_state(keep_awake=True):
+                if _set_windows_execution_state(
+                    keep_awake=True, keep_display_on=self._keep_display_on
+                ):
                     self._win_applied = True
                     ok = True
             else:
-                self._proc = _spawn_posix_inhibitor(self._reason)
+                self._proc = _spawn_posix_inhibitor(
+                    self._reason, keep_display_on=self._keep_display_on
+                )
                 ok = self._proc is not None
                 if not ok:
                     # No backend binary on this host — stable for the process

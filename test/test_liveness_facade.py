@@ -2,8 +2,8 @@
 
 ``liveness.py`` keeps the oracle (:class:`~kiro_crew.acp.liveness.LivenessOracle`) and the
 offloaded-consult guard, and re-exports every name its sibling owners define:
-``liveness_evidence``, ``liveness_proc``, ``liveness_command``, ``liveness_interactive``
-and ``liveness_tool_state``. It is a plain facade, with no module ``__getattr__`` and no
+``liveness_evidence``, ``liveness_proc``, ``liveness_command``, ``liveness_interactive``,
+``liveness_tool_state`` and ``liveness_cleanup``. It is a plain facade, with no module ``__getattr__`` and no
 mirror, so a patch through it rebinds the facade's own global. The oracle reads that
 global, so such a patch reaches what it reached in the one module exactly when no owner
 reads the patched name as a global of its own. These tests pin that from the patches the
@@ -28,6 +28,10 @@ from kiro_crew.acp import liveness
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_liveness_facade")
 
+#: Checks ``test_facade_shared_checks.py`` runs against this module's helpers; each is
+#: the same for every facade, so it is written once there and parametrized per module.
+SHARED_FACADE_CHECKS = ("known_seams", "corpus_gate")
+
 FACADE = "kiro_crew.acp.liveness"
 #: The owners, lowest layer first: each imports only owners listed before it.
 OWNERS = (
@@ -36,6 +40,7 @@ OWNERS = (
     "kiro_crew.acp.liveness_command",
     "kiro_crew.acp.liveness_interactive",
     "kiro_crew.acp.liveness_tool_state",
+    "kiro_crew.acp.liveness_cleanup",
 )
 #: Names the test trees are known to patch through the facade, both read by the oracle:
 #: the boot-clock converter and the darwin backend selector. The scan must find them, so a
@@ -66,7 +71,7 @@ def _test_tree_files() -> Iterator[Path]:
         name = path.name
         if rel == "conftest.py" or path.is_relative_to(test_root):
             yield path
-        elif rel.startswith("src/kiro_crew/apps/builtins/") and (
+        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel
             or name.startswith("test_")
             or name.endswith("_test.py")
@@ -132,21 +137,6 @@ def test_the_test_tree_walk_reaches_every_collected_tree() -> None:
     assert _THIS_FILE in walked
     assert source_corpus.repo_root() / "conftest.py" in walked
     assert len(walked) > 1000
-
-
-def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """It reads the whole test tree, so a leaf-only diff must still run it."""
-    root = source_corpus.repo_root()
-    monkeypatch.syspath_prepend(str(root / "scripts"))
-    leaf_test_scope = importlib.import_module("leaf_test_scope")
-    assert _THIS_FILE.relative_to(root).as_posix() in leaf_test_scope.corpus_gates(root)
-
-
-def test_the_patch_scan_finds_every_known_seam() -> None:
-    """Non-vacuity: a scan that finds nothing would pass the reach test over nothing."""
-    assert sorted(_KNOWN_SEAMS - _corpus_patched_names()) == []
 
 
 def test_the_scan_and_the_read_detector_catch_a_planted_seam() -> None:

@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import socket
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -26,15 +28,19 @@ import yaml
 
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew import agent_scratch, beacon, diagnostics, release_channel
+from kiro_crew.dashboard import crash_dump_store
 from kiro_crew.dashboard.handlers import diagnostics as dh
 from kiro_crew.diagnostics import BundleResult
+from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 
 _GATEWAY = (
     "09:00 boot ok\n"
     "Authorization: Bearer sk-ant-SECRETtoken1234567890abcXYZ\n"
     "Set-Cookie: mc_token_5476=supersecretcookievalueABCDEF123456\n"
     "Set-Cookie: mc_refresh_5476=REFRESHsecretVALUE9876543210\n"
-    "aws_secret_access_key=wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY\n"
+    "aws_secret_access_key="
+    "Qh4Tm2Vx9KpRcZ8Nw3Hd"
+    "Jf1Lb5Gs0Ye9Ua2WkEQ2\n"
     "a perfectly normal log line\n"
 )
 
@@ -42,7 +48,7 @@ _SECRETS = (
     "sk-ant-SECRETtoken1234567890abcXYZ",
     "supersecretcookievalueABCDEF123456",
     "REFRESHsecretVALUE9876543210",
-    "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY",
+    "Qh4Tm2Vx9KpRcZ8Nw3Hd" "Jf1Lb5Gs0Ye9Ua2WkEQ2",
 )
 
 
@@ -75,6 +81,8 @@ def _isolate(monkeypatch, home: Path) -> None:
     # data-home resolve to this temp dir, so the test controls the full prefix.
     monkeypatch.setattr(diagnostics.Path, "home", classmethod(lambda cls: home))
     monkeypatch.setattr(diagnostics, "_macos_crash_reports", lambda: [])
+    # memory.txt reads the real /proc and the real process family; keep it off the host.
+    monkeypatch.setattr("kiro_crew.diag.memory_snapshot.render", lambda *a, **k: "")
     monkeypatch.setattr(diagnostics, "_kiro_cli_chat_log", lambda: None)
     monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda: [])
     monkeypatch.setattr(diagnostics, "_kiro_cli_version", lambda: "kiro-cli 2.14.2")
@@ -102,6 +110,24 @@ def test_collect_bundle_redacts_and_zips(tmp_path, monkeypatch):
     assert r.redaction_summary["gateway.log"] >= 3
     assert manifest["total_redactions"] == r.total_redactions
     assert manifest["note"] == "every message fails"
+
+
+@pytest.mark.parametrize(
+    ("alignment", "line"),
+    [
+        ("aligned (1.2.3)", "version_alignment: aligned (1.2.3)\n"),
+        (None, f"version_alignment: {diagnostics._ALIGNMENT_NOT_CHECKED}\n"),
+    ],
+    ids=["doctor-bundle", "dashboard"],
+)
+def test_versions_txt_records_the_version_alignment(tmp_path, monkeypatch, alignment, line):
+    """The CLI hands its comparison in; the dashboard's in-gateway collector cannot make one."""
+    _isolate(monkeypatch, tmp_path / "home")
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out", version_alignment=alignment)
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        assert line in z.read("versions.txt").decode()
 
 
 def test_home_prefixes_collapse_but_system_and_repo_frames_survive(tmp_path, monkeypatch):
@@ -199,6 +225,81 @@ def test_issue_body_has_no_absolute_zip_path(tmp_path, monkeypatch):
     assert "secret(s) auto-redacted" in body
 
 
+def test_bundle_includes_every_kept_boot_log(tmp_path, monkeypatch):
+    """The older boots behind gateway.log.prev ride in the bundle, redacted like it."""
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    boots = home / "logs" / "gateway-boots"
+    boots.mkdir(parents=True)
+    (home / "gateway.log").write_text("live run\n")
+    (home / "gateway.log.prev").write_text("boot 1 back\n")
+    (boots / "gateway.log.4").write_text("boot 2 back\n" + _GATEWAY)
+    (boots / "gateway.log.2").write_text("boot 4 back\n")
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        names = set(z.namelist())
+        assert {
+            "gateway.log.prev",
+            "gateway-boots/gateway.log.4",
+            "gateway-boots/gateway.log.2",
+        } <= names
+        older = z.read("gateway-boots/gateway.log.4").decode()
+        assert z.read("gateway-boots/gateway.log.2").decode() == "boot 4 back\n"
+    for secret in _SECRETS:
+        assert secret not in older, f"secret leaked into bundle: {secret!r}"
+    assert older.startswith("boot 2 back\n")
+    # A boot that was never kept is neither a member nor reported as skipped.
+    assert not [m for m in r.skipped if m.startswith("gateway-boots/")]
+
+
+def test_bundle_with_no_older_boot_logs_skips_only_prev(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    (home / "gateway.log").write_text("live run\n")
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+
+    boot_skips = [m for m in r.skipped if "gateway.log.prev" in m or "gateway-boots" in m]
+    assert boot_skips == ["gateway.log.prev"]
+
+
+@requires_symlinks
+def test_bundle_refuses_a_symlinked_older_boot_log(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    boots = home / "logs" / "gateway-boots"
+    boots.mkdir(parents=True)
+    (home / "gateway.log").write_text("live run\n")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not a log\n")
+    (boots / "gateway.log.2").symlink_to(outside)
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        assert "gateway-boots/gateway.log.2" not in z.namelist()
+    assert "gateway-boots/gateway.log.2" in r.skipped
+
+
+@requires_symlinks
+def test_bundle_never_lists_a_linked_boot_dir(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    (home / "logs").mkdir()
+    (home / "gateway.log").write_text("live run\n")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "gateway.log.1").write_text("someone else's log\n")
+    (home / "logs" / "gateway-boots").symlink_to(outside, target_is_directory=True)
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        assert not [n for n in z.namelist() if n.startswith("gateway-boots/")]
+
+
 def test_collapse_skips_root_and_single_segment_and_respects_boundary(monkeypatch):
     """Ruling 2: a root/single-segment HOME is skipped; a prefix match is segment-bounded.
 
@@ -251,6 +352,36 @@ def test_collapse_skips_root_and_single_segment_and_respects_boundary(monkeypatc
     assert out == f"{longer}:/usr/bin" and n == 0, out
 
 
+def test_collapse_keeps_a_dotted_or_accented_sibling_login(monkeypatch):
+    """A shorter home does not cut down a sibling login that goes on past it.
+
+    ``jo.doe`` and an accented ``jo`` login both continue the ``jo`` segment, so
+    neither may become ``~.doe`` or ``~`` plus the accent; a dot that ends the
+    sentence still collapses.
+    """
+    parent = "/" + "home"  # assembled so no literal home path is on a line
+    monkeypatch.setattr(diagnostics.Path, "home", classmethod(lambda cls: Path(f"{parent}/jo")))
+    dotted = f"{parent}/jo.doe/log"
+    accented = f"{parent}/jo\u00e9/log"
+    out, n = diagnostics._collapse_home_prefixes(f"{dotted} {accented} at {parent}/jo.")
+    assert out == f"{dotted} {accented} at ~.", out
+    assert n == 1
+
+
+def test_collapse_covers_the_resolved_spelling_of_a_linked_home(tmp_path, monkeypatch):
+    """A home reached through a link collapses where a frame wrote it resolved too."""
+    real = tmp_path / "real-home"
+    real.mkdir()
+    link = tmp_path / "linked-home"
+    make_dir_link(link, real)
+    monkeypatch.setattr(diagnostics.Path, "home", classmethod(lambda cls: link))
+    monkeypatch.setattr(diagnostics, "config_dir", lambda: link / ".kiro" / "crew")
+    resolved = os.path.realpath(link)
+    out, n = diagnostics._collapse_home_prefixes(f"{link}{os.sep}a.log {resolved}{os.sep}b.log")
+    assert out == f"~{os.sep}a.log ~{os.sep}b.log", out
+    assert n == 2
+
+
 def test_nested_data_home_keeps_relative_tail(tmp_path, monkeypatch):
     """Ruling 3: a data home nested under home collapses to ``~/.kiro/crew/...``.
 
@@ -267,6 +398,8 @@ def test_nested_data_home_keeps_relative_tail(tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.diagnostics.config_dir", lambda: data_home)
     monkeypatch.setattr(diagnostics.Path, "home", classmethod(lambda cls: home))
     monkeypatch.setattr(diagnostics, "_macos_crash_reports", lambda: [])
+    # memory.txt reads the real /proc and the real process family; keep it off the host.
+    monkeypatch.setattr("kiro_crew.diag.memory_snapshot.render", lambda *a, **k: "")
     monkeypatch.setattr(diagnostics, "_kiro_cli_chat_log", lambda: None)
     monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda: [])
     monkeypatch.setattr(diagnostics, "_kiro_cli_version", lambda: "kiro-cli 2.14.2")
@@ -335,6 +468,31 @@ def test_windows_json_escaped_and_case_insensitive(monkeypatch):
     # Case-insensitive drive and user segment.
     out, n = diagnostics._collapse_home_prefixes(base.lower() + back + "kiro-chat.log")
     assert out == r"~\kiro-chat.log" and n == 1
+    # Escaped twice or more, mixed separators, and a JSON-escaped forward slash.
+    for sep in (back * 4, back * 8, back + "/", "/" + back * 2):
+        out, n = diagnostics._collapse_home_prefixes(base.replace(back, sep) + sep + "x.log")
+        assert seg not in out and n == 1, (sep, out)
+    # Separators before the home are left alone.
+    out, n = diagnostics._collapse_home_prefixes("file:" + back * 2 + base + back + "x.log")
+    assert out == "file:" + back * 2 + "~" + back + "x.log" and n == 1, out
+    # A sibling login still survives at any escaping depth.
+    out, n = diagnostics._collapse_home_prefixes((base + "2").replace(back, back * 4))
+    assert seg + "2" in out and n == 0, out
+
+
+def test_a_posix_home_keeps_the_separators_before_it(monkeypatch):
+    """The root separator of a POSIX home is one character, not a run.
+
+    A run there would swallow the ``//`` of a ``file://`` URI, and would be
+    retried from every position of a long separator run in a note or log.
+    """
+    home = "/" + "home" + "/a1"  # assembled so no literal home path is on a line
+    monkeypatch.setattr(diagnostics.Path, "home", classmethod(lambda cls: Path(home)))
+    monkeypatch.setattr(diagnostics, "config_dir", lambda: Path(home + "/.kiro/crew"))
+    out, n = diagnostics._collapse_home_prefixes("file://" + home + "/.kiro/crew/x.log")
+    assert out == "file://~/.kiro/crew/x.log" and n == 1, out
+    out, n = diagnostics._collapse_home_prefixes("/" * 20000 + "x")
+    assert n == 0 and out == "/" * 20000 + "x"
 
 
 def test_path_collapses_counted_apart_from_secrets(tmp_path, monkeypatch):
@@ -347,9 +505,9 @@ def test_path_collapses_counted_apart_from_secrets(tmp_path, monkeypatch):
     home = tmp_path / "home"
     _isolate(monkeypatch, home)
     # One real secret + a couple of home-path frames (no secret in them).
-    secret = "AKIAIOSFODNN7EXAMPLE"
+    secret = SAMPLE_AWS_SECRET
     (home / "gateway.log").write_text(
-        f"AWS key {secret}\n"
+        f"AWS key aws_secret_access_key={secret}\n"
         f'  File "{home}{os.sep}gateway.log", line 1, in a\n'
         f'  File "{home}{os.sep}app{os.sep}x.py", line 2, in b\n'
     )
@@ -373,13 +531,191 @@ def test_path_collapses_counted_apart_from_secrets(tmp_path, monkeypatch):
     assert f"{r.path_collapses} path(s) collapsed" in body
 
 
+def test_bundle_replaces_the_host_name_crash_records_carry(tmp_path, monkeypatch):
+    """The live host name and the one the dump writer cached at boot both go.
+
+    Each is replaced in full and in its short form in every member, while a
+    longer name the short one is a prefix of survives.
+    """
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    monkeypatch.setattr(socket, "gethostname", lambda: "Jane-Laptop.corp.example")
+    monkeypatch.setattr(crash_dump_store, "_pid_domain", lambda: "jdoe-mbp.corp.example/pid:[1]")
+    dumps = home / "logs" / "crash-dumps"
+    dumps.mkdir(parents=True)
+    (dumps / "loopstall-20261102T190508Z.txt").write_text(
+        f"# PID: 4242 @ {crash_dump_store._pid_domain()} start=99\n"
+    )
+    crash_dump_store.record_healthy_boot(dumps)
+    (home / "gateway.log").write_text("serving as JANE-LAPTOP; jane-laptop2 is another box\n")
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        members = {n: z.read(n).decode() for n in z.namelist()}
+    for name, text in members.items():
+        lowered = text.lower().replace("jane-laptop2", "")
+        for leaked in ("jane-laptop", "jdoe-mbp", "corp.example"):
+            assert leaked not in lowered, (name, leaked)
+    assert members["crash-dumps/loopstall-20261102T190508Z.txt"].startswith("# PID: 4242 @ <host>")
+    assert members["crash-dumps/last-healthy-boot"].split()[1].startswith("<host>")
+    assert "jane-laptop2 is another box" in members["gateway.log"]
+    assert r.path_collapses >= 3
+
+
+def test_bundle_replaces_the_host_name_after_an_escaped_newline_or_tab(tmp_path, monkeypatch):
+    """A serialized log line keeps `\\n` and `\\t` as two characters, so the host
+    name that follows one sits right after a letter and must still be replaced."""
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    monkeypatch.setattr(socket, "gethostname", lambda: "jane-laptop")
+    monkeypatch.setattr(crash_dump_store, "_pid_domain", lambda: "jane-laptop/pid:[1]")
+    (home / "gateway.log").write_text(
+        '{"stdout":"boot\\njane-laptop\\n","err":"a\\tjane-laptop"}\n'
+    )
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        log = z.read("gateway.log").decode()
+    assert log == '{"stdout":"boot\\n<host>\\n","err":"a\\t<host>"}\n'
+
+
+def test_bundle_replaces_the_host_name_after_a_form_feed_or_a_color_code(tmp_path, monkeypatch):
+    """Any serialized escape and an ANSI color code, raw or serialized, end in a
+    letter too; the name after one is still replaced. A name this long goes inside
+    a longer token as well (short names are pinned in the test below)."""
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    monkeypatch.setattr(socket, "gethostname", lambda: "jane-laptop")
+    monkeypatch.setattr(crash_dump_store, "_pid_domain", lambda: "jane-laptop/pid:[1]")
+    (home / "gateway.log").write_text(
+        '{"a":"\\fjane-laptop","b":"\\u001b[32mjane-laptop\\u001b[0m"}\n'
+        "\x1b[1;32mjane-laptop\x1b[0m xjane-laptop my-jane-laptop\n"
+    )
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        log = z.read("gateway.log").decode()
+    assert "jane-laptop" not in log and log.count("<host>") == 5, log
+
+
+@pytest.mark.parametrize(
+    "before",
+    ["\\x1b", "\\u001b", "\\u001b[?25h", "\x1b[2J\x1b[H"],
+    ids=["x-escape", "u-escape", "cursor", "raw-csi"],
+)
+def test_bundle_replaces_the_host_name_after_any_escape_or_control_sequence(
+    tmp_path, monkeypatch, before
+):
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    monkeypatch.setattr(socket, "gethostname", lambda: "jane-laptop")
+    monkeypatch.setattr(crash_dump_store, "_pid_domain", lambda: "jane-laptop/pid:[1]")
+    (home / "gateway.log").write_text(f"{before}jane-laptop\n")
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        log = z.read("gateway.log").decode()
+    assert "jane-laptop" not in log and log.endswith("<host>\n"), log
+
+
+def test_bundle_replaces_a_host_name_joined_on_by_a_stripped_control_character(
+    tmp_path, monkeypatch
+):
+    """A real form feed, vertical tab or ANSI code right before the name: the
+    hidden-character pass removes the control bytes, which would otherwise join
+    the name onto the word in front of it."""
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    monkeypatch.setattr(socket, "gethostname", lambda: "jane-laptop")
+    monkeypatch.setattr(crash_dump_store, "_pid_domain", lambda: "jane-laptop/pid:[1]")
+    (home / "gateway.log").write_text("boot\fjane-laptop ok\nred\x1b[31mjane-laptop\n")
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out", note="ran on\x0bjane-laptop")
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        members = {n: z.read(n).decode() for n in z.namelist()}
+    for name, text in members.items():
+        assert "jane-laptop" not in text.lower(), (name, text)
+
+
+def test_a_long_host_name_goes_inside_a_word_and_a_short_one_only_whole(tmp_path, monkeypatch):
+    """Six characters or more is specific enough to replace wherever it sits;
+    a shorter name stays a whole-word match so ordinary words survive."""
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    monkeypatch.setattr(socket, "gethostname", lambda: "jane-laptop.lan")
+    monkeypatch.setattr(crash_dump_store, "_pid_domain", lambda: "box/pid:[1]")
+    (home / "gateway.log").write_text("%2Fjane-laptop xjane-laptop jane-laptop2 box boxes inbox\n")
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        log = z.read("gateway.log").decode()
+    assert log == "%2F<host> x<host> jane-laptop2 <host> boxes inbox\n"
+
+
+def test_a_one_letter_host_name_leaves_serialized_escapes_intact(tmp_path, monkeypatch):
+    """A short name equal to an escape letter must not eat that letter: `\\t` stays
+    `\\t`, while the name right after a whole escape is still replaced."""
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    monkeypatch.setattr(socket, "gethostname", lambda: "t")
+    monkeypatch.setattr(crash_dump_store, "_pid_domain", lambda: "t/pid:[1]")
+    (home / "gateway.log").write_text('{"stderr":"failure\\t","host":"\\nt"}\n')
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        log = z.read("gateway.log").decode()
+    assert log == '{"stderr":"failure\\t","host":"\\n<host>"}\n', log
+
+
+def test_the_host_pass_before_redaction_keeps_a_credential_redacted(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    monkeypatch.setattr(socket, "gethostname", lambda: "jane-laptop")
+    monkeypatch.setattr(crash_dump_store, "_pid_domain", lambda: "jane-laptop/pid:[1]")
+    (home / "gateway.log").write_text(
+        "GET https://jane-laptop:8765/api?token=abcdef1234567890SECRETxyz\n"
+    )
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        log = z.read("gateway.log").decode()
+    assert "SECRET" not in log and "<host>" in log
+
+
+@pytest.mark.parametrize("planted", ["authorization", "bearer", "token"])
+def test_a_host_name_never_defeats_credential_redaction(tmp_path, monkeypatch, planted):
+    """A host named like a credential keyword: redaction runs on the text first,
+    so replacing the name cannot hide a credential from its rule."""
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    monkeypatch.setattr(socket, "gethostname", lambda: planted)
+    monkeypatch.setattr(crash_dump_store, "_pid_domain", lambda: f"{planted}/pid:[1]")
+    (home / "gateway.log").write_text(
+        "Authorization: Basic dXNlcjpTRUNSRVRQQVNT\n"
+        "Bearer SECRETBEARERTOKEN123\n"
+        "GET https://example.test/api?token=SECRETQUERYVALUE123\n"
+    )
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        log = z.read("gateway.log").decode()
+    assert "SECRET" not in log and "dXNlcjpTRUNSRVRQQVNT" not in log, log
+
+
 def test_authorization_scheme_credential_fully_redacted(tmp_path, monkeypatch):
     """A non-Bearer scheme + raw token must be fully redacted (not just the scheme)."""
     home = tmp_path / "home"
     _isolate(monkeypatch, home)
-    (home / "gateway.log").write_text(
-        "Authorization: Token abc-123-def-456-ghijklmno\nplain\n"
-    )
+    (home / "gateway.log").write_text("Authorization: Token abc-123-def-456-ghijklmno\nplain\n")
     r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
     with zipfile.ZipFile(r.zip_path) as z:
         gw = z.read("gateway.log").decode()
@@ -460,17 +796,15 @@ def test_archive_is_opened_in_binary_mode(tmp_path, monkeypatch):
     assert seen, "collect_bundle did not open the archive via os.open"
     expected = getattr(os, "O_BINARY", 0)
     assert seen[0] & os.O_CREAT and seen[0] & os.O_WRONLY and seen[0] & os.O_TRUNC
-    assert seen[0] & expected == expected, (
-        "archive fd is missing O_BINARY — bundles would be corrupt on Windows"
-    )
+    assert (
+        seen[0] & expected == expected
+    ), "archive fd is missing O_BINARY — bundles would be corrupt on Windows"
     # And the archive it produced is actually readable back.
     with zipfile.ZipFile(r.zip_path) as z:
         assert "gateway.log" in z.namelist()
 
 
-def test_tail_truncation_keeps_credentials_attached_to_their_anchor(
-    tmp_path, monkeypatch
-):
+def test_tail_truncation_keeps_credentials_attached_to_their_anchor(tmp_path, monkeypatch):
     """A byte-offset tail must not strip a header name off its own credential.
 
     ``_EXTRA_REDACTIONS`` anchors on the header NAME and redacts to end-of-line,
@@ -485,12 +819,7 @@ def test_tail_truncation_keeps_credentials_attached_to_their_anchor(
 
     secret = "TAILboundaryLEAK123456789abcdefXYZ"
     # Pad so the 200-byte window starts partway through the Authorization line.
-    log = (
-        "x" * 300
-        + "\n"
-        + f"Authorization: Basic {secret}\n"
-        + "tail marker line\n"
-    )
+    log = "x" * 300 + "\n" + f"Authorization: Basic {secret}\n" + "tail marker line\n"
     (home / "gateway.log").write_text(log)
 
     r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
@@ -545,6 +874,41 @@ def test_quoted_serialized_headers_are_redacted(tmp_path, monkeypatch):
     assert "QUOTEDkeyLEAK456xyz" not in gw
     assert "QUOTEDcookieLEAK789" not in gw
     assert "keep this line" in gw
+
+
+def test_bundle_keeps_a_stall_dump_ahead_of_unexplained_exits_and_markers(tmp_path, monkeypatch):
+    """The sweep keeps an unexplained exit's header on purpose; neither those headers
+    nor an empty clean-exit marker may push a stall's stacks out of the bundle."""
+    from kiro_crew.dashboard import crash_dump_store
+
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    (home / "gateway.log").write_text("ok\n")
+    dumps = home / "logs" / "crash-dumps"
+    dumps.mkdir(parents=True)
+    stall = dumps / "loopstall-20260701T000000Z.txt"
+    stall.write_text("# opened\n# PID: 1\n#\n\nThread 0x1 (most recent call first):\n")
+    os.utime(stall, (1000, 1000))
+    # A PID that can never name a live process, so each header is a dead owner's.
+    dead_header = (
+        f"# opened {crash_dump_store._CLEAN_EXIT_AWARE_TOKEN}\n"
+        f"# PID: {2**30} @ {crash_dump_store._pid_domain()}\n#\n\n"
+    )
+    for i in range(diagnostics._MAX_CRASH_DUMPS):
+        killed = dumps / f"loopstall-2026070{i + 2}T000000Z.txt"
+        killed.write_text(dead_header)
+        os.utime(killed, (2000 + i, 2000 + i))
+    clean = dumps / "loopstall-20260709T000000Z.txt"
+    clean.write_text(dead_header)
+    (dumps / f"{clean.name}.clean").touch()
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+    with zipfile.ZipFile(r.zip_path) as z:
+        bundled = [n for n in z.namelist() if n.startswith("crash-dumps/")]
+
+    assert f"crash-dumps/{stall.name}" in bundled
+    assert not any(n.endswith(".clean") for n in bundled), bundled
+    assert len(bundled) == diagnostics._MAX_CRASH_DUMPS
 
 
 @requires_symlinks
@@ -725,13 +1089,121 @@ def test_issue_url_is_well_formed(tmp_path, monkeypatch):
 
     r = diagnostics.collect_bundle(note="hi", output_dir=tmp_path / "out")
 
-    assert r.github_issue_url.startswith(
-        "https://github.com/kirodotdev/KiroCrew/issues/new?"
-    )
+    assert r.github_issue_url.startswith("https://github.com/kirodotdev/KiroCrew/issues/new?")
     # Routes through the issue FORM, not a free-form body: the form is what
     # carries the version / install / channel answers triage reads.
     assert "template=bug_report.yml" in r.github_issue_url
     assert "body=" not in r.github_issue_url
+
+
+class TestFeedbackTrackerSeam:
+    """The ``feedback`` CPP seam: an edition retargets the issue link.
+
+    Both links the gateway builds -- the dashboard's ``github_issue_url`` and the
+    terminal print ``terminal_issue_url`` -- read ``current_context().feedback``.
+    The public Default answers ``None`` and keeps the pre-filled GitHub link; an
+    edition's URL REPLACES it; a bad answer degrades to the public link.
+    A composition failure keeps the bundle usable but omits both issue links.
+    """
+
+    class _Tracker:
+        def __init__(self, answer=None, exc=None):  # type: ignore[no-untyped-def]
+            self.answer = answer
+            self.exc = exc
+            self.calls: list[tuple[str, str, bool]] = []
+
+        def report_issue_url(self, bundle, note, *, prefill):  # type: ignore[no-untyped-def]
+            self.calls.append((bundle.filename, note, prefill))
+            if self.exc is not None:
+                raise self.exc
+            return self.answer
+
+    @pytest.fixture
+    def install(self, monkeypatch):  # type: ignore[no-untyped-def]
+        """Install a context whose ``feedback`` seam is the given provider."""
+        import dataclasses
+
+        from kiro_crew import platform as platform_pkg
+
+        def _install(provider):  # type: ignore[no-untyped-def]
+            ctx = dataclasses.replace(platform_pkg.current_context(), feedback=provider)
+            monkeypatch.setattr(diagnostics, "current_context", lambda: ctx)
+            return provider
+
+        return _install
+
+    @pytest.fixture(autouse=True)
+    def _pinned_probes(self, _floor_monkeypatch):  # type: ignore[no-untyped-def]
+        # The floor patcher, not the shared one: an autouse pin on the shared
+        # monkeypatch is lifted by any test that calls monkeypatch.undo().
+        _floor_monkeypatch.setattr(diagnostics, "_kiro_cli_version", lambda: "kiro-cli 2.14.2")
+        _pin_provenance(_floor_monkeypatch)
+
+    def _result(self, tmp_path):  # type: ignore[no-untyped-def]
+        name = "kirocrew-diagnostics-20260811.zip"
+        return BundleResult(zip_path=tmp_path / name, filename=name)
+
+    def test_default_provider_keeps_the_public_link(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        from kiro_crew.platform.defaults import DefaultFeedbackTrackerProvider
+
+        result = self._result(tmp_path)
+        assert DefaultFeedbackTrackerProvider().report_issue_url(result, "x", prefill=True) is None
+        assert diagnostics.terminal_issue_url(result, "x") == diagnostics._issue_url(
+            result, "x", prefill=False
+        )
+
+    def test_edition_url_replaces_both_links_and_sees_the_prefill_flag(
+        self, tmp_path, monkeypatch, install
+    ) -> None:  # type: ignore[no-untyped-def]
+        tracker = install(self._Tracker(answer="https://tracker.example.test/new?bundle=1"))
+        home = tmp_path / "home"
+        _isolate(monkeypatch, home)
+
+        r = diagnostics.collect_bundle(note="it broke", output_dir=tmp_path / "out")
+        printed = diagnostics.terminal_issue_url(r, "it broke")
+
+        assert r.github_issue_url == "https://tracker.example.test/new?bundle=1"
+        assert printed == "https://tracker.example.test/new?bundle=1"
+        # One call per surface, each told which surface it is for.
+        assert [c[2] for c in tracker.calls] == [True, False]
+        assert all(c[0] == r.filename and c[1] == "it broke" for c in tracker.calls)
+        assert "github.com" not in r.github_issue_url
+
+    @pytest.mark.parametrize(
+        "bad", [42, "", "   ", b"https://x"], ids=["int", "empty", "blank", "bytes"]
+    )
+    def test_a_non_url_answer_degrades_to_the_public_link(self, tmp_path, install, bad) -> None:  # type: ignore[no-untyped-def]
+        install(self._Tracker(answer=bad))
+        result = self._result(tmp_path)
+        assert diagnostics.terminal_issue_url(result) == diagnostics._issue_url(
+            result, "", prefill=False
+        )
+
+    def test_an_adapter_error_degrades_to_the_public_link(self, tmp_path, install) -> None:  # type: ignore[no-untyped-def]
+        install(self._Tracker(exc=RuntimeError("tracker down")))
+        result = self._result(tmp_path)
+        assert diagnostics.terminal_issue_url(result) == diagnostics._issue_url(
+            result, "", prefill=False
+        )
+
+    def test_a_composition_error_keeps_the_bundle_without_issue_links(
+        self, tmp_path, monkeypatch, install, caplog
+    ) -> None:  # type: ignore[no-untyped-def]
+        from kiro_crew.platform import PlatformCompositionError
+
+        install(self._Tracker(exc=PlatformCompositionError("companion did not compose")))
+        _isolate(monkeypatch, tmp_path / "home")
+
+        result = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+        printed = diagnostics.terminal_issue_url(result)
+
+        assert result.zip_path.is_file()
+        assert zipfile.is_zipfile(result.zip_path)
+        assert result.github_issue_url == ""
+        assert printed == ""
+        assert "github.com" not in result.github_issue_url
+        assert "github.com" not in printed
+        assert "platform companion does not compose" in caplog.text
 
 
 class TestTerminalIssueUrlSurvivesRedaction:
@@ -1182,12 +1654,7 @@ class TestReportProvenance:
 # are invisible at runtime -- the form just comes up with an empty field -- so
 # they are pinned here instead.
 
-_TEMPLATE = (
-    Path(__file__).resolve().parents[1]
-    / ".github"
-    / "ISSUE_TEMPLATE"
-    / "bug_report.yml"
-)
+_TEMPLATE = Path(__file__).resolve().parents[1] / ".github" / "ISSUE_TEMPLATE" / "bug_report.yml"
 
 
 def _template_dropdown_options(field_id: str) -> list[str]:
@@ -1215,9 +1682,7 @@ def test_channel_options_exist_in_the_issue_template():
 def test_install_options_exist_in_the_issue_template():
     options = _template_dropdown_options("install")
     for value in diagnostics._INSTALL_OPTIONS.values():
-        assert value in options, (
-            f"{value!r} is not an option of bug_report.yml's install dropdown"
-        )
+        assert value in options, f"{value!r} is not an option of bug_report.yml's install dropdown"
 
 
 def test_every_known_distribution_maps_to_an_install_option():
@@ -1234,10 +1699,7 @@ def test_triage_workflow_maps_every_channel_dropdown_answer():
     no error anywhere, because "no answer" is a legitimate outcome.
     """
     workflow = (
-        Path(__file__).resolve().parents[1]
-        / ".github"
-        / "workflows"
-        / "issue-triage.yml"
+        Path(__file__).resolve().parents[1] / ".github" / "workflows" / "issue-triage.yml"
     ).read_text(encoding="utf-8")
 
     for option in _template_dropdown_options("channel"):
@@ -1384,9 +1846,7 @@ def _stub_sel(monkeypatch) -> MagicMock:
 
 
 def test_download_rejects_path_traversal(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.handlers.diagnostics.config_dir", lambda: tmp_path
-    )
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.diagnostics.config_dir", lambda: tmp_path)
     sel = _stub_sel(monkeypatch)
     resp = asyncio.run(dh.api_diagnostics_download(_DownloadReq("../../etc/passwd")))
     assert resp.status == 403
@@ -1397,9 +1857,7 @@ def test_download_rejects_non_zip(tmp_path, monkeypatch):
     diag = tmp_path / "diagnostics"
     diag.mkdir()
     (diag / "foo.txt").write_text("not a zip")
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.handlers.diagnostics.config_dir", lambda: tmp_path
-    )
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.diagnostics.config_dir", lambda: tmp_path)
     sel = _stub_sel(monkeypatch)
     resp = asyncio.run(dh.api_diagnostics_download(_DownloadReq("foo.txt")))
     assert resp.status == 403
@@ -1410,19 +1868,54 @@ def test_download_allows_and_audits_valid_zip(tmp_path, monkeypatch):
     diag = tmp_path / "diagnostics"
     diag.mkdir()
     (diag / "b.zip").write_bytes(b"PK\x03\x04zip")
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.handlers.diagnostics.config_dir", lambda: tmp_path
-    )
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.diagnostics.config_dir", lambda: tmp_path)
     sel = _stub_sel(monkeypatch)
     resp = asyncio.run(dh.api_diagnostics_download(_DownloadReq("b.zip")))
     assert resp.status == 200
     assert sel.log_tool_invocation.call_args.kwargs["outcome"] == "allowed"
 
 
-def test_collect_handler_returns_download_url(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.handlers.diagnostics.config_dir", lambda: tmp_path
+@pytest.mark.parametrize("filename", ["b.zip", "../../etc/passwd"])
+def test_download_path_checks_run_off_the_event_loop_thread(tmp_path, monkeypatch, filename):
+    # ``resolve()`` and ``is_file()`` stat the data home, and a stat on a mount
+    # that stopped answering blocks for as long as the kernel does: on the loop
+    # that stalls every session, so the checks must run on a worker thread for
+    # both a served and a refused name.
+    diag = tmp_path / "diagnostics"
+    diag.mkdir()
+    (diag / "b.zip").write_bytes(b"PK\x03\x04zip")
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.diagnostics.config_dir", lambda: tmp_path)
+    sel = _stub_sel(monkeypatch)
+    loop_thread = threading.get_ident()
+    check_threads: set[int] = set()
+    real_resolve = Path.resolve
+    real_is_file = Path.is_file
+
+    def tracked_resolve(self, *a, **kw):
+        if diag in (self, *self.parents):
+            check_threads.add(threading.get_ident())
+        return real_resolve(self, *a, **kw)
+
+    def tracked_is_file(self, *a, **kw):
+        if diag in self.parents:
+            check_threads.add(threading.get_ident())
+        return real_is_file(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "resolve", tracked_resolve)
+    monkeypatch.setattr(Path, "is_file", tracked_is_file)
+    resp = asyncio.run(dh.api_diagnostics_download(_DownloadReq(filename)))
+
+    served = filename == "b.zip"
+    assert resp.status == (200 if served else 403)
+    assert sel.log_tool_invocation.call_args.kwargs["outcome"] == (
+        "allowed" if served else "denied"
     )
+    assert check_threads, "the download never checked the bundle path"
+    assert loop_thread not in check_threads
+
+
+def test_collect_handler_returns_download_url(tmp_path, monkeypatch):
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.diagnostics.config_dir", lambda: tmp_path)
     fake = BundleResult(
         zip_path=tmp_path / "b.zip",
         filename="b.zip",
@@ -1431,12 +1924,15 @@ def test_collect_handler_returns_download_url(tmp_path, monkeypatch):
         redaction_summary={"versions.txt": 0},
         github_issue_url="https://github.com/kirodotdev/KiroCrew/issues/new?title=x",
     )
-    monkeypatch.setattr(dh.diagnostics, "collect_bundle", lambda **kw: fake)
+    seen: dict = {}
+    monkeypatch.setattr(dh, "_staged_update_alignment", lambda: "aligned (9.9.9)")
+    monkeypatch.setattr(dh.diagnostics, "collect_bundle", lambda **kw: seen.update(kw) or fake)
 
     resp = asyncio.run(
         dh.api_diagnostics_collect(_CollectReq({"note": "hi", "include_logs": True}))
     )
     assert resp.status == 200
+    assert seen["version_alignment"] == "aligned (9.9.9)"
     body = json.loads(resp.text)
     assert body["download_url"] == "/api/diagnostics/download/b.zip"
     assert body["github_issue_url"].startswith("https://github.com/")
@@ -1464,6 +1960,24 @@ def test_note_is_redacted_everywhere(tmp_path, monkeypatch):
     assert "NOTEsecretVALUE1234567890" not in r.github_issue_url
 
 
+@pytest.mark.parametrize("prefix", ["Bearer ", "Authorization: "], ids=["bearer", "header"])
+def test_note_secret_is_counted_in_redaction_tally(tmp_path, monkeypatch, prefix):
+    """A secret scrubbed from the note counts once toward the bundle's redaction total."""
+    _isolate(monkeypatch, tmp_path / "home")
+    secret = "NOTEsecretVALUE1234567890"
+    r = diagnostics.collect_bundle(
+        note=f"it broke, I sent {prefix}{secret}\nand got a 500", output_dir=tmp_path / "out"
+    )
+    with zipfile.ZipFile(r.zip_path) as z:
+        versions = z.read("versions.txt").decode()
+        manifest = json.loads(z.read("manifest.json"))
+    assert secret not in versions and "[REDACTED]" in versions
+    assert r.redaction_summary["versions.txt"] == 1, r.redaction_summary
+    assert r.total_redactions == manifest["total_redactions"] == 1, r.redaction_summary
+    context = parse_qs(urlsplit(r.github_issue_url).query)["context"][0]
+    assert "1 secret(s) auto-redacted" in context, context
+
+
 def test_old_bundles_are_pruned(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
@@ -1480,8 +1994,6 @@ def test_old_bundles_are_pruned(tmp_path):
 
 
 def test_collect_handler_rejects_non_object_body(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.handlers.diagnostics.config_dir", lambda: tmp_path
-    )
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.diagnostics.config_dir", lambda: tmp_path)
     resp = asyncio.run(dh.api_diagnostics_collect(_CollectReq(["not", "a", "dict"])))
     assert resp.status == 400

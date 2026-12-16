@@ -282,6 +282,10 @@ export default function TeamView({
   }, [members, activityQueries, weekStart])
   const weekLoading = activityQueries.some((q) => q.data === undefined && !q.isError)
   const weekFailed = activityQueries.some((q) => q.isError)
+  // With no roster, nothing was read for this team: the header's counts and the
+  // two "empty" lines below would answer a question that was never asked. The
+  // roster's own notice says why.
+  const rosterGone = rosterFailed && members.length === 0
 
   const waitingNames = useMemo(() => {
     const names = new Set<string>()
@@ -315,11 +319,13 @@ export default function TeamView({
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="m-0 text-[15px] font-semibold text-text-strong leading-tight truncate">{team.name}</h2>
-          <div className="text-[11.5px] text-muted leading-tight" data-testid="team-subtitle">
-            {t('pages.membersPage.team_crewmate_count', { count: members.length })}
-            {' \u00b7 '}
-            {t('pages.membersPage.team_need_you_count', { count: waitingNames.size })}
-          </div>
+          {!rosterGone && (
+            <div className="text-[11.5px] text-muted leading-tight" data-testid="team-subtitle">
+              {t('pages.membersPage.team_crewmate_count', { count: members.length })}
+              {' \u00b7 '}
+              {t('pages.membersPage.team_need_you_count', { count: waitingNames.size })}
+            </div>
+          )}
         </div>
         <button
           type="button"
@@ -369,7 +375,7 @@ export default function TeamView({
                 />
               )}
               {inboxLoading && inbox.length === 0 && !inboxFailed && <ContentSkeleton rows={2} />}
-              {!inboxLoading && !inboxFailed && inbox.length === 0 && (
+              {!inboxLoading && !inboxFailed && !rosterGone && inbox.length === 0 && (
                 <p className="m-0 py-4 text-[13px] text-muted" data-testid="team-inbox-empty">
                   {t('pages.membersPage.team_nothing_waiting')}
                 </p>
@@ -493,7 +499,7 @@ export default function TeamView({
                 />
               )}
               {weekLoading && week.length === 0 && !weekFailed && <ContentSkeleton rows={3} />}
-              {!weekLoading && !weekFailed && week.length === 0 && (
+              {!weekLoading && !weekFailed && !rosterGone && week.length === 0 && (
                 <p className="m-0 py-4 text-[13px] text-muted" data-testid="team-week-empty">
                   {t('pages.membersPage.team_week_empty')}
                 </p>
@@ -541,6 +547,11 @@ function weekLineText(t: TFn, entry: MemberActivityEntry): string {
       ? t('pages.membersPage.team_week_routed_in', { project })
       : t('pages.membersPage.team_week_routed')
   }
+  if (entry.via === 'spawn') {
+    return project
+      ? t('pages.membersPage.team_week_spawn_in', { project })
+      : t('pages.membersPage.team_week_spawn')
+  }
   return project ? t('pages.membersPage.team_week_chat_in', { project }) : t('pages.membersPage.team_week_chat')
 }
 
@@ -574,14 +585,17 @@ function TeamStatusRow({
 }) {
   const { t } = useTranslation()
   const row = member.row
-  // The projection's `today` is a rolling 24-hour count, but this surface says
-  // calendar "today". Derive it from the recent entries with the same local
-  // midnight boundary as the member drawer; the query stands in for gateways
-  // without that projection.
+  // The projection's `today` is a rolling 24-hour count and its counts include
+  // routing decisions, but this surface says calendar "today" and runs. Derive
+  // both counts from the recent entries, with the same local midnight boundary
+  // as the member drawer; the query stands in for gateways without that
+  // projection.
   const view = useMemberProjection<ActivityView>(member.slugCollides ? null : row.slug, 'activity')
   const activityEntries = (view?.recent as MemberActivityEntry[] | undefined) ?? entries
-  const today = activityEntries?.filter((e) => e.ts >= midnight).length
-  const week = view?.week ?? entries?.filter((e) => e.ts >= weekStart).length
+  // Routing decisions are intent, not runs.
+  const runs = activityEntries?.filter((e) => e.via !== 'select_crew')
+  const today = runs?.filter((e) => e.ts >= midnight).length
+  const week = runs?.filter((e) => e.ts >= weekStart).length
   const state: TeamMemberState = teamMemberState({
     running: member.running,
     waiting,

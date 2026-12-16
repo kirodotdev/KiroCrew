@@ -28,6 +28,8 @@ app secret, backend URL resolution and the reverse proxy). The helpers they shar
 from __future__ import annotations
 
 import asyncio
+import codecs
+import errno
 import json
 import threading
 from pathlib import Path
@@ -47,6 +49,7 @@ from apps_routes_coverage_helpers import (
 )
 from dashboard_owner_helpers import as_owner
 
+import kiro_crew.apps.backend as backend_mod
 import kiro_crew.apps.routes as routes_mod
 from kiro_crew.apps.manager import (
     APP_MANIFEST_FILENAME,
@@ -60,15 +63,14 @@ from kiro_crew.apps.routes import (
     _unregister_notification_channels,
     register_app_routes,
 )
+from kiro_crew.testing.wait import await_until
 
 
 async def _no_op_executor(*args: Any, **kwargs: Any) -> None:
     return None
 
 
-# ---------------------------------------------------------------------------
 # Builtin-service helpers (_sync_builtin_config / _notify_builtin_service)
-# ---------------------------------------------------------------------------
 
 
 class TestBuiltinServiceHelpers:
@@ -84,9 +86,7 @@ class TestBuiltinServiceHelpers:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         home = _setup_env(tmp_path, monkeypatch)
-        monkeypatch.setitem(
-            routes_mod._BUILTIN_SERVICE_APPS, APP, ("covsvc", "restart_covsvc")
-        )
+        monkeypatch.setitem(routes_mod._BUILTIN_SERVICE_APPS, APP, ("covsvc", "restart_covsvc"))
         _sync_builtin_config(APP, enabled=True)
         data = json.loads((home / "config.json").read_text(encoding="utf-8"))
         assert data["covsvc"]["enabled"] is True
@@ -102,9 +102,7 @@ class TestBuiltinServiceHelpers:
     ) -> None:
         home = _setup_env(tmp_path, monkeypatch)
         (home / "config.json").write_text("{not json", encoding="utf-8")
-        monkeypatch.setitem(
-            routes_mod._BUILTIN_SERVICE_APPS, APP, ("covsvc", "restart_covsvc")
-        )
+        monkeypatch.setitem(routes_mod._BUILTIN_SERVICE_APPS, APP, ("covsvc", "restart_covsvc"))
         with pytest.raises(OSError, match="Could not read config.json"):
             _sync_builtin_config(APP, enabled=True)
 
@@ -121,9 +119,7 @@ class TestBuiltinServiceHelpers:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _setup_env(tmp_path, monkeypatch)
-        monkeypatch.setitem(
-            routes_mod._BUILTIN_SERVICE_APPS, APP, ("covsvc", "restart_covsvc")
-        )
+        monkeypatch.setitem(routes_mod._BUILTIN_SERVICE_APPS, APP, ("covsvc", "restart_covsvc"))
         request = make_mocked_request("POST", "/x", app=web.Application())
         warn = await _notify_builtin_service(request, APP)
         assert warn is not None and "no gateway state" in warn
@@ -133,9 +129,7 @@ class TestBuiltinServiceHelpers:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _setup_env(tmp_path, monkeypatch)
-        monkeypatch.setitem(
-            routes_mod._BUILTIN_SERVICE_APPS, APP, ("covsvc", "restart_covsvc")
-        )
+        monkeypatch.setitem(routes_mod._BUILTIN_SERVICE_APPS, APP, ("covsvc", "restart_covsvc"))
         app = web.Application()
         app["state"] = SimpleNamespace()
         request = make_mocked_request("POST", "/x", app=app)
@@ -159,9 +153,7 @@ class TestBuiltinServiceHelpers:
         expected: str | None,
     ) -> None:
         _setup_env(tmp_path, monkeypatch)
-        monkeypatch.setitem(
-            routes_mod._BUILTIN_SERVICE_APPS, APP, ("covsvc", "restart_covsvc")
-        )
+        monkeypatch.setitem(routes_mod._BUILTIN_SERVICE_APPS, APP, ("covsvc", "restart_covsvc"))
 
         async def _restart() -> str:
             return result
@@ -176,9 +168,7 @@ class TestBuiltinServiceHelpers:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _setup_env(tmp_path, monkeypatch)
-        monkeypatch.setitem(
-            routes_mod._BUILTIN_SERVICE_APPS, APP, ("covsvc", "restart_covsvc")
-        )
+        monkeypatch.setitem(routes_mod._BUILTIN_SERVICE_APPS, APP, ("covsvc", "restart_covsvc"))
 
         async def _restart() -> str:
             raise RuntimeError("service exploded")
@@ -191,31 +181,30 @@ class TestBuiltinServiceHelpers:
 
 
 class TestUnregisterNotificationChannels:
-    def test_noop_without_state_or_bus(self) -> None:
+    def test_noop_without_state_or_bus(self, caplog: pytest.LogCaptureFixture) -> None:
         # No state at all, and state without a bus, must both be silent.
+        caplog.set_level("INFO", logger="kiro_crew.apps.routes")
         _unregister_notification_channels(
             make_mocked_request("POST", "/x", app=web.Application()), APP
         )
         app = web.Application()
         app["state"] = SimpleNamespace()
-        _unregister_notification_channels(
-            make_mocked_request("POST", "/x", app=app), APP
-        )
+        _unregister_notification_channels(make_mocked_request("POST", "/x", app=app), APP)
+        assert [r for r in caplog.records if r.name == "kiro_crew.apps.routes"] == []
 
-    def test_unregisters_via_bus(self) -> None:
+    def test_unregisters_via_bus(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level("INFO", logger="kiro_crew.apps.routes")
         bus = MagicMock()
         bus.unregister_app_channels.return_value = 2
         app = web.Application()
         app["state"] = SimpleNamespace(notification_bus=bus)
-        _unregister_notification_channels(
-            make_mocked_request("POST", "/x", app=app), APP
-        )
+        _unregister_notification_channels(make_mocked_request("POST", "/x", app=app), APP)
         bus.unregister_app_channels.assert_called_once_with(APP)
+        messages = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.apps.routes"]
+        assert messages == [f"Unregistered 2 notification channel(s) for app {APP}"]
 
 
-# ---------------------------------------------------------------------------
 # GET /api/apps — backend status enrichment
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -230,10 +219,8 @@ async def test_list_apps_enriches_running_backend(
         lambda: [
             # Mirrors AppProcess.to_dict(): `running` is a real observation of the
             # tracked process, not something the handler asserts from the row existing.
-            {"app_name": APP, "port": 7999, "healthy": True, "pid": 4242,
-             "running": True},
-            {"app_name": "other-app", "port": 7998, "healthy": False, "pid": 1,
-             "running": True},
+            {"app_name": APP, "port": 7999, "healthy": True, "pid": 4242, "running": True},
+            {"app_name": "other-app", "port": 7998, "healthy": False, "pid": 1, "running": True},
         ],
     )
     async with TestClient(TestServer(_make_app())) as client:
@@ -247,6 +234,130 @@ async def test_list_apps_enriches_running_backend(
         "healthy": True,
         "pid": 4242,
     }
+
+
+@pytest.mark.asyncio
+async def test_list_apps_surfaces_restart_exhausted_on_a_tracked_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A tracked-but-down backend whose attempt count is PAST the fast-ramp ceiling
+    # is repeatedly failing to restart; the exhausted state rides alongside the
+    # usual flags so the banner can name it.
+    _setup_env(tmp_path, monkeypatch)
+    _install(tmp_path)
+    enable_app(APP)
+    monkeypatch.setattr(
+        routes_mod,
+        "list_app_processes",
+        lambda: [
+            {"app_name": APP, "port": 7999, "healthy": False, "pid": 4242, "running": False},
+        ],
+    )
+    monkeypatch.setattr(
+        backend_mod, "_restart_attempts", {APP: backend_mod._RESTART_ON_EXIT_FAST_ATTEMPTS + 1}
+    )
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.get("/api/apps")
+        assert resp.status == 200
+        rows = await resp.json()
+    entry = next(a for a in rows if a["name"] == APP)
+    assert entry["backend_status"]["running"] is False
+    assert entry["backend_status"]["restart_exhausted"] == {
+        "attempts": backend_mod._RESTART_ON_EXIT_FAST_ATTEMPTS,
+    }
+
+
+@pytest.mark.asyncio
+async def test_list_apps_reports_exhausted_at_the_ceiling_only_once_the_backend_exited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # AT the ceiling the meaning depends on the tracked process: an EXITED record
+    # means the ceiling-th attempt already failed and the loop is in its first
+    # slow wait (exhausted — the 300s window the banner must cover); a LIVE record
+    # means the ceiling-th replacement is still in flight (only ceiling-1 failed,
+    # NOT exhausted). Below the ceiling is never exhausted.
+    _setup_env(tmp_path, monkeypatch)
+    _install(tmp_path)
+    enable_app(APP)
+    ceiling = backend_mod._RESTART_ON_EXIT_FAST_ATTEMPTS
+
+    async def _status(running: bool, attempts: int) -> dict:
+        monkeypatch.setattr(
+            routes_mod,
+            "list_app_processes",
+            lambda: [
+                {"app_name": APP, "port": 7999, "healthy": False, "pid": 4242, "running": running},
+            ],
+        )
+        monkeypatch.setattr(backend_mod, "_restart_attempts", {APP: attempts})
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get("/api/apps")
+            assert resp.status == 200
+            rows = await resp.json()
+        return next(a for a in rows if a["name"] == APP)["backend_status"]
+
+    # At the ceiling, exited backend -> exhausted (slow-wait window).
+    assert (await _status(running=False, attempts=ceiling)).get("restart_exhausted") == {
+        "attempts": ceiling,
+    }
+    # At the ceiling, still-running backend -> NOT exhausted (in-flight attempt).
+    assert "restart_exhausted" not in await _status(running=True, attempts=ceiling)
+    # Below the ceiling -> never exhausted, even when exited.
+    assert "restart_exhausted" not in await _status(running=False, attempts=ceiling - 1)
+
+
+@pytest.mark.asyncio
+async def test_list_apps_surfaces_restart_exhausted_with_no_tracked_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # In the brief spawn window the dead record is popped while the supervisor is
+    # still retrying past the ceiling — the exhausted state must still reach the
+    # banner, carried on its own backend_status block.
+    _setup_env(tmp_path, monkeypatch)
+    _install(tmp_path)
+    enable_app(APP)
+    monkeypatch.setattr(routes_mod, "list_app_processes", lambda: [])
+    monkeypatch.setattr(
+        backend_mod, "_restart_attempts", {APP: backend_mod._RESTART_ON_EXIT_FAST_ATTEMPTS + 1}
+    )
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.get("/api/apps")
+        assert resp.status == 200
+        rows = await resp.json()
+    entry = next(a for a in rows if a["name"] == APP)
+    assert entry["backend_status"] == {
+        "restart_exhausted": {"attempts": backend_mod._RESTART_ON_EXIT_FAST_ATTEMPTS},
+    }
+
+
+@pytest.mark.asyncio
+async def test_list_apps_suppresses_restart_exhausted_for_a_disabled_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Disabling a crash-looping app persists enabled=False and ends supervision
+    # without clearing the attempt counter, so a stale count must NOT surface the
+    # "will keep retrying" banner once retrying has stopped. A left-installed-but-
+    # disabled app whose counter is past the ceiling stays generic, not exhausted.
+    _setup_env(tmp_path, monkeypatch)
+    _install(tmp_path)
+    # Not enabled: _install leaves the app disabled, which is the state after a
+    # disable of a looping app.
+    monkeypatch.setattr(
+        routes_mod,
+        "list_app_processes",
+        lambda: [
+            {"app_name": APP, "port": 7999, "healthy": False, "pid": 4242, "running": False},
+        ],
+    )
+    monkeypatch.setattr(
+        backend_mod, "_restart_attempts", {APP: backend_mod._RESTART_ON_EXIT_FAST_ATTEMPTS + 1}
+    )
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.get("/api/apps")
+        assert resp.status == 200
+        rows = await resp.json()
+    entry = next(a for a in rows if a["name"] == APP)
+    assert "restart_exhausted" not in entry.get("backend_status", {})
 
 
 @pytest.mark.asyncio
@@ -272,7 +383,7 @@ async def test_list_apps_overwrites_the_trust_repository(
         assert resp.status == 200
         [entry] = await resp.json()
 
-    assert entry["trustRepository"] == "https://clone.example.test/Owner/App"
+    assert entry["trustRepository"] == "https://clone.example.test/Owner/App.git"
 
 
 @pytest.mark.asyncio
@@ -306,7 +417,7 @@ async def test_list_apps_never_returns_embedded_clone_credentials(
     [entry] = json.loads(raw)
     assert entry["sourceUrl"] == "HTTPS://Clone.Example.test/Owner/App.git/"
     assert entry["manifest"]["repo"] == "https://Clone.Example.test/Owner/App"
-    assert entry["trustRepository"] == "https://clone.example.test/Owner/App"
+    assert entry["trustRepository"] == "https://clone.example.test/Owner/App.git"
 
 
 @pytest.mark.asyncio
@@ -315,9 +426,7 @@ async def test_list_apps_legacy_query_source_never_exposes_a_trust_proof(
 ) -> None:
     _setup_env(tmp_path, monkeypatch)
     secret = "legacy-query-secret"
-    raw_source = (
-        f"https://clone.example.test/Owner/App.git?repo=A&access_token={secret}"
-    )
+    raw_source = f"https://clone.example.test/Owner/App.git?repo=A&access_token={secret}"
     monkeypatch.setattr(
         routes_mod,
         "list_apps",
@@ -364,7 +473,7 @@ async def test_get_app_overwrites_the_trust_repository(
         assert resp.status == 200
         entry = await resp.json()
 
-    assert entry["trustRepository"] == "https://clone.example.test/Owner/App"
+    assert entry["trustRepository"] == "https://clone.example.test/Owner/App.git"
 
 
 @pytest.mark.asyncio
@@ -373,7 +482,7 @@ async def test_list_apps_resolves_legacy_registry_trust_repository(
 ) -> None:
     """A pre-provenance registry install must show the current clone target."""
     _setup_env(tmp_path, monkeypatch)
-    clone_target = "https://clone.example.test/Owner/legacy-app"
+    clone_target = "https://clone.example.test/Owner/legacy-app.git"
     monkeypatch.setattr(
         routes_mod,
         "list_apps",
@@ -388,7 +497,7 @@ async def test_list_apps_resolves_legacy_registry_trust_repository(
     monkeypatch.setattr(routes_mod, "list_app_processes", lambda: [])
     monkeypatch.setattr(
         "kiro_crew.apps.registry.get_registry_app",
-        lambda name: {"name": name, "gitUrl": f"{clone_target}.git"},
+        lambda name: {"name": name, "gitUrl": clone_target},
     )
 
     async with TestClient(TestServer(_make_app())) as client:
@@ -444,8 +553,7 @@ async def test_list_apps_reports_a_tracked_but_exited_backend_as_not_running(
         routes_mod,
         "list_app_processes",
         lambda: [
-            {"app_name": APP, "port": 7999, "healthy": False, "pid": 4242,
-             "running": False},
+            {"app_name": APP, "port": 7999, "healthy": False, "pid": 4242, "running": False},
         ],
     )
     async with TestClient(TestServer(_make_app())) as client:
@@ -457,9 +565,7 @@ async def test_list_apps_reports_a_tracked_but_exited_backend_as_not_running(
     assert entry["backend_status"]["healthy"] is False
 
 
-# ---------------------------------------------------------------------------
 # Migrated deploy-web compatibility redirects
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -481,16 +587,12 @@ async def test_deploy_web_redirects_to_canonical_endpoint(
         assert resp.headers["Location"] == location
 
 
-# ---------------------------------------------------------------------------
 # POST /api/apps/install — validation
-# ---------------------------------------------------------------------------
 
 
 class TestInstallValidation:
     @pytest.mark.asyncio
-    async def test_invalid_json_body(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_invalid_json_body(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         _setup_env(tmp_path, monkeypatch)
         async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
             resp = await client.post(
@@ -510,8 +612,37 @@ class TestInstallValidation:
         async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
             resp = await client.post("/api/apps/install", json={"source": str(src)})
             assert resp.status == 400
-            assert "999.0.0" in (await resp.json())["error"]
+            body = await resp.json()
+            assert "999.0.0" in body["error"]
+            assert body["code"] == "kirocrew_version_too_old"
+            assert "restart its gateway" in body["error"]
         assert not (home / "apps" / APP).exists()
+
+    @pytest.mark.asyncio
+    async def test_a_manifest_saved_with_a_byte_order_mark_installs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Windows editors save app.json with a UTF-8 byte-order mark. The route's
+        # identity read and install_app's parse both read it like the same file
+        # without one.
+        _setup_env(tmp_path, monkeypatch)
+        src = _make_app_source(tmp_path)
+        manifest = src / APP_MANIFEST_FILENAME
+        manifest.write_bytes(codecs.BOM_UTF8 + manifest.read_bytes())
+
+        async def _register(name: str):
+            return routes_mod.RegistrationResult()
+
+        async def _start(name: str) -> None:
+            return None
+
+        monkeypatch.setattr(routes_mod, "_register_app_off_loop", _register)
+        monkeypatch.setattr(routes_mod, "_start_backend_after_install", _start)
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post("/api/apps/install", json={"source": str(src)})
+            body = await resp.json()
+        assert resp.status == 201, body
+        assert body["name"] == APP
 
     @pytest.mark.asyncio
     async def test_local_install_declaring_session_approval_does_not_start(
@@ -547,6 +678,48 @@ class TestInstallValidation:
         assert info["sessionApprovalConsentPending"] is True
 
     @pytest.mark.asyncio
+    async def test_local_install_reports_windows_exec_backend_refusal(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # On native Windows ``start_app_backend`` refuses an exec (shell
+        # launcher) backend with the None of "no backend declared". The install
+        # lands disabled and starts nothing; the enable that follows starts the
+        # backend and names the refusal in ``backend_refused``.
+        import kiro_crew.apps.backend as bmod
+
+        _setup_env(tmp_path, monkeypatch)
+        src = _make_app_source(
+            tmp_path, backend={"entryPoint": "run.sh", "port": "auto", "type": "exec"}
+        )
+        (src / "run.sh").write_text("#!/bin/sh\necho hi\n")
+
+        async def _register(name: str):
+            return routes_mod.RegistrationResult()
+
+        monkeypatch.setattr(routes_mod, "_register_app_off_loop", _register)
+        monkeypatch.setattr(routes_mod, "start_app_backend", lambda n: None)
+        real_platform = bmod.platform_compat
+
+        class _NativeWindowsView:
+            # Only backend.py reads the host as native Windows; the install copy
+            # keeps the real host's code paths.
+            IS_POSIX = False
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_platform, name)
+
+        monkeypatch.setattr(bmod, "platform_compat", _NativeWindowsView())
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post("/api/apps/install", json={"source": str(src)})
+            body = await resp.json()
+            assert resp.status == 201
+            assert "backend_refused" not in body
+            resp = await client.post(f"/api/apps/{body['name']}/enable")
+            body = await resp.json()
+        assert resp.status == 200, body
+        assert "not supported on native Windows" in body["backend_refused"]
+
+    @pytest.mark.asyncio
     async def test_unreadable_manifest_refuses_without_ownership_identity(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -565,6 +738,77 @@ class TestInstallValidation:
             body = await resp.json()
         assert body["code"] == "app_identity_unavailable"
         assert body["retryable"] is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("manifest", "kind"), [("[]", "list"), ('"my-app"', "str")], ids=["list", "string"]
+    )
+    async def test_a_manifest_that_is_not_an_object_is_an_invalid_manifest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manifest: str, kind: str
+    ) -> None:
+        # Valid JSON that is not an object would reach `.get()` in the version
+        # check as a 500. It is a settled invalid manifest, so it gets the 400
+        # install_app gives that manifest, before anything is copied.
+        home = _setup_env(tmp_path, monkeypatch)
+        src = tmp_path / "source" / APP
+        src.mkdir(parents=True)
+        (src / APP_MANIFEST_FILENAME).write_text(manifest, encoding="utf-8")
+
+        def _must_not_install(*args: Any, **kwargs: Any) -> AppResult:
+            raise AssertionError("a non-object manifest must be refused before install")
+
+        monkeypatch.setattr(routes_mod, "install_app", _must_not_install)
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post("/api/apps/install", json={"source": str(src)})
+            assert resp.status == 400
+            body = await resp.json()
+        assert body == {
+            "ok": False,
+            "name": "",
+            "error": f"invalid app.json: app.json must be a JSON object, got {kind}",
+            "code": "manifest_not_object",
+        }
+        assert not (home / "apps").exists() or not any((home / "apps").iterdir())
+
+    @pytest.mark.asyncio
+    async def test_a_manifest_that_is_not_utf8_refuses_like_an_unreadable_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Bytes that do not decode read like a manifest that does not parse:
+        # the same retryable refusal, not a 500.
+        _setup_env(tmp_path, monkeypatch)
+        src = tmp_path / "source" / APP
+        src.mkdir(parents=True)
+        (src / APP_MANIFEST_FILENAME).write_bytes(b'\xff\xfe{"name": "x"}')
+
+        def _must_not_install(*args: Any, **kwargs: Any) -> AppResult:
+            raise AssertionError("install must not proceed without a stable app identity")
+
+        monkeypatch.setattr(routes_mod, "install_app", _must_not_install)
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post("/api/apps/install", json={"source": str(src)})
+            assert resp.status == 409
+            body = await resp.json()
+        assert body["code"] == "app_identity_unavailable"
+        assert body["retryable"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_non_object_manifest_gets_the_answer_install_app_gives_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The route's refusal says what install_app says about the same manifest,
+        # plus the machine-readable code, so the two paths cannot disagree.
+        _setup_env(tmp_path, monkeypatch)
+        src = tmp_path / "source" / APP
+        src.mkdir(parents=True)
+        (src / APP_MANIFEST_FILENAME).write_text("[]", encoding="utf-8")
+        direct = routes_mod.install_app(str(src))
+        assert direct.ok is False
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post("/api/apps/install", json={"source": str(src)})
+            assert resp.status == 400
+            body = await resp.json()
+        assert body == {**direct.to_dict(), "code": "manifest_not_object"}
 
     @pytest.mark.asyncio
     async def test_manifest_name_change_refuses_before_copy(
@@ -598,11 +842,54 @@ class TestInstallValidation:
     ) -> None:
         _setup_env(tmp_path, monkeypatch)
         async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
-            resp = await client.post(
-                "/api/apps/install", json={"source": str(tmp_path / "nope")}
-            )
+            resp = await client.post("/api/apps/install", json={"source": str(tmp_path / "nope")})
             assert resp.status == 400
             assert (await resp.json())["code"] == "source_not_directory"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "source",
+        ["a\x00b", "a\ud800b", "~no-such-user-42342/app"],
+        ids=["nul-byte", "lone-surrogate", "unknown-user-home"],
+    )
+    async def test_a_source_that_does_not_resolve_is_refused_like_a_missing_folder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+    ) -> None:
+        # pathlib raises ValueError (resolve) or RuntimeError (expanduser) on these,
+        # which answered 500.
+        _setup_env(tmp_path, monkeypatch)
+        log = MagicMock()
+        monkeypatch.setattr(routes_mod, "sel", lambda: log)
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post("/api/apps/install", json={"source": source})
+            assert resp.status == 400
+            assert (await resp.json())["code"] == "source_not_directory"
+        assert [c.kwargs["outcome"] for c in log.log_api_access.call_args_list] == ["failed"]
+
+    @pytest.mark.asyncio
+    async def test_a_source_folder_it_cannot_stat_is_refused_like_a_missing_folder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # On Python 3.12 is_dir() raises EACCES for a folder under one the gateway user
+        # cannot enter. Patched for this one path so it holds as root and on Windows.
+        _setup_env(tmp_path, monkeypatch)
+        src = tmp_path / "no-stat-app"
+        src.mkdir()
+        denied, real_is_dir = src.resolve(), Path.is_dir
+
+        def _is_dir(self: Path, *args: Any, **kwargs: Any) -> bool:
+            if self == denied:
+                raise PermissionError(errno.EACCES, "Permission denied", str(self))
+            return real_is_dir(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "is_dir", _is_dir)
+        log = MagicMock()
+        monkeypatch.setattr(routes_mod, "sel", lambda: log)
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post("/api/apps/install", json={"source": str(src)})
+            assert resp.status == 400
+            assert (await resp.json())["code"] == "source_not_directory"
+        assert [c.kwargs["outcome"] for c in log.log_api_access.call_args_list] == ["failed"]
 
     @pytest.mark.asyncio
     async def test_live_detached_startup_hook_refuses_fresh_reinstall(
@@ -616,9 +903,7 @@ class TestInstallValidation:
             calls.append((app_name, bounded))
             return False
 
-        monkeypatch.setattr(
-            routes_mod, "stop_retained_startup_hooks", _stop_retained
-        )
+        monkeypatch.setattr(routes_mod, "stop_retained_startup_hooks", _stop_retained)
 
         def _must_not_install(*args: Any, **kwargs: Any) -> AppResult:
             raise AssertionError("install must not replace files while old code runs")
@@ -626,9 +911,7 @@ class TestInstallValidation:
         monkeypatch.setattr(routes_mod, "install_app", _must_not_install)
 
         async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
-            resp = await client.post(
-                "/api/apps/install", json={"source": str(source)}
-            )
+            resp = await client.post("/api/apps/install", json={"source": str(source)})
             assert resp.status == 409
             body = await resp.json()
         assert body["code"] == "startup_hook_still_running"
@@ -636,16 +919,12 @@ class TestInstallValidation:
         assert calls == [(APP, True)]
 
 
-# ---------------------------------------------------------------------------
 # POST /api/apps/register — self-managed app registration
-# ---------------------------------------------------------------------------
 
 
 class TestRegisterExternal:
     @pytest.mark.asyncio
-    async def test_invalid_json(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_invalid_json(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         _setup_env(tmp_path, monkeypatch)
         async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
             resp = await client.post(
@@ -768,9 +1047,7 @@ class TestRegisterExternal:
 
         _setup_env(tmp_path, monkeypatch)
         credential = "register-source-secret"
-        source = (
-            f"https://register-user:{credential}@clone.example.test/owner/ext-app.git"
-        )
+        source = f"https://register-user:{credential}@clone.example.test/owner/ext-app.git"
         safe_source = "https://clone.example.test/owner/ext-app.git"
 
         async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
@@ -788,9 +1065,7 @@ class TestRegisterExternal:
             assert registered.status == 201
             assert credential not in await registered.text()
 
-            persisted = (
-                app_dir("ext-app") / INSTALLED_META_FILENAME
-            ).read_text(encoding="utf-8")
+            persisted = (app_dir("ext-app") / INSTALLED_META_FILENAME).read_text(encoding="utf-8")
             assert credential not in persisted
             assert json.loads(persisted)["source"] == safe_source
 
@@ -868,9 +1143,7 @@ class TestRegisterExternal:
             detail_text = await detail.text()
             listing_text = await listing.text()
 
-        persisted = (app_dir("ext-app") / INSTALLED_META_FILENAME).read_text(
-            encoding="utf-8"
-        )
+        persisted = (app_dir("ext-app") / INSTALLED_META_FILENAME).read_text(encoding="utf-8")
         visible = "\n".join([registered_text, persisted, detail_text, listing_text])
         if secret:
             assert secret not in visible
@@ -878,6 +1151,52 @@ class TestRegisterExternal:
         assert json.loads(persisted)["source"] == safe_source
         assert json.loads(detail_text)["source"] == safe_source
         assert json.loads(listing_text)[0]["source"] == safe_source
+
+    @pytest.mark.asyncio
+    async def test_registration_republishes_declared_config_keys_off_the_loop(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A self-managed app's manifest can declare ``config_keys``. Config validation
+        reads them from a snapshot install and update republish; registering must
+        republish it too, or the app's section reads as an unrecognized key until a
+        restart. The refresh scans the apps directory, so it runs off the loop."""
+        from kiro_crew.config import validation
+
+        _setup_env(tmp_path, monkeypatch)
+        refresh_threads: list[int] = []
+        from kiro_crew.apps.manager import refresh_app_config_keys as real_refresh
+
+        def _observed_refresh() -> frozenset[str]:
+            refresh_threads.append(threading.get_ident())
+            return real_refresh()
+
+        # raising=False: the route reads the name through this facade, and on a
+        # build where the route never refreshes the name is absent.
+        monkeypatch.setattr(routes_mod, "refresh_app_config_keys", _observed_refresh, raising=False)
+        validation.replace_extension_config_keys("apps", ())
+        try:
+            async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+                response = await client.post(
+                    "/api/apps/register",
+                    json={
+                        "name": "ext-app",
+                        "version": "1.0.0",
+                        "displayName": "External App",
+                        "manifest": {
+                            "name": "ext-app",
+                            "version": "1.0.0",
+                            "displayName": "External App",
+                            "description": "Test app",
+                            "config_keys": ["ext_app"],
+                        },
+                    },
+                )
+            assert response.status == 201, await response.text()
+            assert validation.extension_config_keys("apps") == frozenset({"ext_app"})
+            assert len(refresh_threads) == 1
+            assert refresh_threads[0] != threading.get_ident()
+        finally:
+            validation.replace_extension_config_keys("apps", ())
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("repository_bound", [False, True])
@@ -1009,7 +1328,7 @@ class TestRegisterExternal:
                         },
                     )
                 )
-                await asyncio.wait_for(request_entered.wait(), timeout=2)
+                await await_until(request_entered)
                 await asyncio.sleep(0)
                 assert not route_call_started.is_set()
 
@@ -1103,9 +1422,7 @@ class TestLifecycleRoutesAreOwnerOnly:
         assert after == before
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("app_identity", "user"), [(None, "channel-user"), (APP, APP)]
-    )
+    @pytest.mark.parametrize(("app_identity", "user"), [(None, "channel-user"), (APP, APP)])
     async def test_uninstall_is_refused(
         self,
         tmp_path: Path,
@@ -1129,9 +1446,7 @@ class TestLifecycleRoutesAreOwnerOnly:
         assert calls == []
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("app_identity", "user"), [(None, "channel-user"), (APP, APP)]
-    )
+    @pytest.mark.parametrize(("app_identity", "user"), [(None, "channel-user"), (APP, APP)])
     async def test_disable_is_refused(
         self,
         tmp_path: Path,

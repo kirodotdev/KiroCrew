@@ -4,7 +4,8 @@
  * DiscoverPage and LibraryPage act on the same apps through the same
  * endpoints, so the pieces that define *how* an action behaves — detail
  * navigation, the trust-consent target, the single enable path, and the
- * query-error banner state — live here. Two inline copies of this plumbing
+ * page notice (the query-error banner, or one the page we came from handed
+ * over as `appNotice` router state) — live here. Two inline copies of this plumbing
  * is the drift shape that produced the AppsPage/AppDetailPage
  * author-precedence bug; one shared hook cannot contradict itself.
  *
@@ -13,13 +14,16 @@
  */
 
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import { recordEvent } from '../../rum'
 import { isSessionApprovalConsentRequiredError, useTrustGate } from '../../components/appstore/TrustAppModal'
 import type { TrustAppTarget } from '../../components/appstore/TrustAppModal'
+import { desktopRequestOf } from '../../components/appstore/desktopRequest'
 import { consentTierFor } from '../../components/appstore/registryTier'
+import { appActionNotice } from '../../components/appstore/backendRefused'
+import { trustGrants } from '../../components/appstore/trustGrants'
 import type { AppsData } from './useAppsData'
 
 type AppActionsInput = Pick<
@@ -33,11 +37,31 @@ export function useAppActions({
   registriesUnknown,
 }: AppActionsInput) {
   const navigate = useNavigate()
+  const location = useLocation()
   const [error, setError] = useState('')
+  // Notices handed over by the page we left: an uninstall's warnings
+  // (`appNotice`, shown here) and a Bot-chat stop that did not finish (`botStop`,
+  // which LibraryPage reads on its first render). Read on every navigation so a
+  // page that is already open shows them too. Router state, so no URL can forge
+  // them. Both are taken out of the history entry in one replace, other fields
+  // kept, so a reload or Back does not show either again.
+  useEffect(() => {
+    const state = location.state
+    if (!state || typeof state !== 'object' || !('appNotice' in state || 'botStop' in state)) return
+    const { appNotice, botStop: _botStop, ...kept } = state as Record<string, unknown>
+    if (typeof appNotice === 'string' && appNotice !== '') setError(appNotice)
+    navigate(location.pathname + location.search, { replace: true, state: Object.keys(kept).length ? kept : null })
+  }, [location.state, navigate, location.pathname, location.search])
   const [dismissedQueryError, setDismissedQueryError] = useState(false)
 
-  // A NEW query failure re-arms the banner after an earlier dismissal.
-  useEffect(() => { if (appsError || registryError) setDismissedQueryError(false) }, [appsError, registryError])
+  // A NEW query failure re-arms the banner after an earlier dismissal. Set while
+  // rendering, so React applies it before the render that shows the failure
+  // commits: an effect would run after it, and undo a Dismiss made in between.
+  const [seenQueryErrors, setSeenQueryErrors] = useState<[unknown, unknown]>([appsError, registryError])
+  if (seenQueryErrors[0] !== appsError || seenQueryErrors[1] !== registryError) {
+    setSeenQueryErrors([appsError, registryError])
+    if (appsError || registryError) setDismissedQueryError(false)
+  }
   const displayError = error
     || (!dismissedQueryError && appsError ? (appsError as Error)?.message || i18nT('pages.appsPage.failed_to_load_apps') : '')
     || (!dismissedQueryError && registryError ? (registryError as Error)?.message || i18nT('pages.appsPage.failed_to_load_registry') : '')
@@ -65,7 +89,8 @@ export function useAppActions({
       trustRepository: installed.trustRepository,
       origin: installed.origin,
       _registry: row?._registry,
-      sessionApproval: installed.manifest.permissions?.sessionApproval === true,
+      ...trustGrants(installed.manifest.permissions),
+      desktop: desktopRequestOf(installed.manifest),
     }
     if (row) return {
       name: row.name,
@@ -73,15 +98,17 @@ export function useAppActions({
       trustRepository: row.trustRepository,
       origin: row.origin,
       _registry: row._registry,
-      sessionApproval: row.manifest?.permissions?.sessionApproval === true,
+      ...trustGrants(row.manifest?.permissions),
+      desktop: desktopRequestOf(row.manifest),
     }
     return { name }
   }
 
   /** The single enable path — shared by the cards and the trust retry. */
   const runEnable = async (name: string) => {
+    let result: unknown
     try {
-      await api.enableApp(name)
+      result = await api.enableApp(name)
     } catch (e) {
       if (isSessionApprovalConsentRequiredError(e)) {
         openDetail(name)
@@ -91,6 +118,9 @@ export function useAppActions({
     }
     recordEvent('app_enable', { app: name })
     announceAppsChanged()
+    // Enabled, but the host refused its backend or a hook failed: say so.
+    const refused = appActionNotice(apps.find(a => a.name === name)?.displayName || name, result, 'enable')
+    if (refused) setError(refused)
   }
 
   const trust = useTrustGate(runEnable)
@@ -108,7 +138,7 @@ export function useAppActions({
     if (!t) return null
     // A local install has no listing, so it carries no registry claim even when
     // a registry row shares its name (the detail page's rule).
-    if (apps.find(a => a.name === t.name)?.origin === 'local') return t
+    if (apps.find(a => a.name === t.name)?.origin === 'local') return { ...t, _registry: undefined }
     const registry = browseApps.find(a => a.name === t.name)?._registry ?? t._registry
     return { ...t, _registry: registry, ...consentTierFor(registry, sources, registriesUnknown) }
   })()

@@ -4,11 +4,9 @@ the conductor's slot, and which units that board spans.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any, Final, cast
 
-# Reads the work-unit listing (``work_crew_log_units``) from ``session_ledger``.
-from kiro_crew import session_ledger
 from kiro_crew.crew_log.entry_types import WORK_ENTRY_TYPE
 from kiro_crew.crew_log.projection_catalogue import KNOWN_TYPES
 from kiro_crew.crew_log.projection_ledger import _ledger_iso
@@ -25,6 +23,10 @@ from kiro_crew.work_vocab import (
     WorkBoardForgotten,
     WorkBoardItem,
     WorkBoardView,
+    coerce_ask,
+    coerce_discussion,
+    coerce_retired_bindings,
+    verdict_after_report,
 )
 
 # --------------------------------------------------------------------------- #
@@ -33,87 +35,6 @@ from kiro_crew.work_vocab import (
 # --------------------------------------------------------------------------- #
 # work -- the conductor work board, keyed by the conductor's slot
 # --------------------------------------------------------------------------- #
-
-
-def _work_units(
-    slot: str,
-    conductor_units: Sequence[str],
-    *,
-    limit: int | None = None,
-    on_drop: "Callable[[int], None] | None" = None,
-) -> "tuple[str, ...]":
-    """The conductor's units followed by every bound worker's, oldest first.
-
-    *limit* caps what is RETAINED and stops the bind scan once reached, for a caller
-    whose own bound covers this list. It is optional because the two callers differ:
-    the ``work`` fold reads one board and is bounded by that, while ``workstreams``
-    follows nested boards and so states its own ceiling. Without it a bounded caller
-    still pays an unbounded peak here -- the whole listing lands in a list before the
-    caller can measure it, which is the bound describing a state the list already left.
-
-    A worker's report is appended to the WORKER's log, and that log's header names
-    the worker's own slot, so the header index alone never reaches it. The
-    conductor's ``bind`` entries carry ``worker_session_key``: each names a slot whose
-    units join the fold after the conductor's. A worker bound to several boards
-    carries the conductor's ``slot`` on every entry, and the fold keeps only the
-    entries naming this board, so the extra units add nothing that is not this
-    board's.
-    """
-    if limit is not None and limit <= 0:
-        return ()
-    # Bounded BEFORE the logs are opened: the bind scan below reads every entry of
-    # every conductor unit, so a cap applied to its output would still pay to read
-    # units it then discards.
-    #
-    # THE NEWEST ARE KEPT. These are oldest-first, so taking the head keeps a
-    # long-lived crewmate's oldest work and drops what it is doing now -- a dashboard
-    # showing finished boards and hiding the live one. The tail is what a reader came
-    # for, and the fold order below is unchanged: this selects which units, not the
-    # order they are folded in.
-    if limit is not None:
-        listed = list(conductor_units)
-        if on_drop is not None and len(listed) > limit:
-            on_drop(len(listed) - limit)
-        conductor_units = listed[-limit:]
-    workers: list[str] = []
-    seen: set[str] = set()
-    for unit_id in conductor_units:
-        handle = open_session_log(unit_id)
-        if handle is None:
-            continue
-        for entry in handle.iter_from(1, known=KNOWN_TYPES):
-            if entry.type != WORK_ENTRY_TYPE:
-                continue
-            data = entry.data
-            if _as_str(data.get("slot")) != slot:
-                continue
-            # A BASELINE names its worker too, and it is the only record of that
-            # binding once the ``bind`` entry's unit is pruned: a board rebuilt from
-            # baselines has the worker in every item and no `bind` action anywhere, so
-            # a scan for the action alone collects none of their units and every task
-            # on that board reports a cost nobody can be charged for.
-            if data.get("action") != "bind" and data.get("baseline") is not True:
-                continue
-            worker = data.get("worker_session_key")
-            if isinstance(worker, str) and worker and worker not in seen:
-                seen.add(worker)
-                workers.append(worker)
-    units = list(conductor_units)
-    known = set(units)
-    for worker in workers:
-        for unit_id in session_ledger.work_crew_log_units(worker):
-            if unit_id in known:
-                continue
-            if limit is not None and len(units) >= limit:
-                # Counted, not just stopped: a worker's units refused here are boards
-                # and spend the snapshot will not carry, and a reader told nothing
-                # reads the short answer as the whole one.
-                if on_drop is not None:
-                    on_drop(1)
-                continue
-            known.add(unit_id)
-            units.append(unit_id)
-    return tuple(units)
 
 
 def work_slots_naming_board(slot: str) -> "tuple[str, ...]":
@@ -142,7 +63,13 @@ def work_slots_naming_board(slot: str) -> "tuple[str, ...]":
                 continue
             names_board = False
             for entry in handle.iter_from(1, known=KNOWN_TYPES):
-                if entry.type == WORK_ENTRY_TYPE and _as_str(entry.data.get("slot")) == slot:
+                if (
+                    entry.type == WORK_ENTRY_TYPE
+                    and _as_str(entry.data.get("slot")) == slot
+                    and not entry.data.get("relay")
+                ):
+                    # A relayed copy sits in a PARENT board's log; that parent is no
+                    # party to this board's records, and its copies are not originals.
                     names_board = True
                     break
             if names_board:
@@ -163,6 +90,9 @@ def work_slots_naming_board(slot: str) -> "tuple[str, ...]":
 #: full fold that reports omissions, because only such a fold may be a prefix of the
 #: board.
 WORK_ITEM_LIMIT: Final[int] = WORK_STORED_ITEM_LIMIT
+
+#: The summary an open, bound item renders before any report has reached the board's log.
+WORK_AWAITING_REPORT: Final[str] = "waiting for next report"
 
 #: The states an item closes in; the writer's ``TERMINAL_ITEM_STATES``.
 _WORK_CLOSED_STATES: Final[tuple[str, ...]] = ("accepted", "rejected", "abandoned")
@@ -188,13 +118,19 @@ _WORK_BASELINE_FIELDS: Final[tuple[str, ...]] = (
     "verdict",
     "decision",
     "worker_session_key",
+    "worker_instance_id",
+    "retired_bindings",
     "round",
     "fails",
     "status",
     "reason",
+    "wake_at",
+    "pending_wake_at",
     "summary",
     "artifacts",
     "pr",
+    "ask",
+    "discussion",
 )
 
 
@@ -307,10 +243,41 @@ def _work_bind_slot(state: dict[str, Any], slot: str) -> None:
     state["slot"] = slot
 
 
+def _work_copy(state: dict[str, Any]) -> dict[str, Any]:
+    """The copy :func:`_work_step` needs: every container it can edit.
+
+    The step edits the top level, the index containers (``items``, ``order``,
+    ``closed``, ``parked`` and each parked list, ``forgotten``, ``tombstones``), any
+    one item, and that item's ``events`` list. A value an item holds whole
+    (``acceptance``, ``artifacts``, ``retired_bindings``) and each event or parked row
+    is replaced or dropped, never edited, so those stay shared.
+
+    shortcut: this copies one row per retained item and per event pointer, bounded by
+    ``WORK_ITEM_LIMIT`` x ``WORK_EVENT_LIMIT``; the step can reach any item, so a
+    state-only copy cannot do less.
+    """
+    grown = dict(state)
+    grown["items"] = {
+        item_id: {**item, "events": list(item["events"])}
+        for item_id, item in state["items"].items()
+    }
+    grown["order"] = list(state["order"])
+    grown["closed"] = list(state["closed"])
+    grown["parked"] = {item_id: list(held) for item_id, held in state["parked"].items()}
+    grown["forgotten"] = dict(state["forgotten"])
+    grown["tombstones"] = dict(state["tombstones"])
+    return grown
+
+
 def _work_step(state: dict[str, Any], entry: Entry) -> None:
     if entry.type != WORK_ENTRY_TYPE:
         return
     data = entry.data
+    if data.get("relay"):
+        # A sub-board's record copied up into a parent's log, for the parent's report
+        # fold. The sub-board's own units hold the original; a fold that meets the copy
+        # too (the rebuild joining the parent) must not apply it twice.
+        return
     if not state["slot"]:
         # Unbound (a caller that folded units without naming the board): only a
         # conductor's OWN action names its board. A report this session filed
@@ -367,11 +334,10 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
     # eventually reads as stale while it is in fact current.
     #
     # The GREATEST accepted stamp, not the last one written, because the fold order is
-    # by UNIT and never by time: ``_work_units`` yields the conductor's units first and
-    # then each bound worker's, so a worker report appended before the conductor's
-    # latest round is folded after it. An unconditional write hands the board that older
-    # stamp, the age inflates to the gap between the two, and a current board reads as
-    # stale -- reproducibly, since the log order never changes. Scoped to the current
+    # by UNIT and never by time: a board's units are folded one after another, so an
+    # entry appended before another unit's latest round can be folded after it. An
+    # unconditional write hands the board that older stamp, the age inflates to the gap
+    # between the two, and a current board reads as stale -- reproducibly, since the log order never changes. Scoped to the current
     # board generation for free: the reset above runs first and clears both keys, so a
     # purged board's newest stamp cannot pin a board born after it.
     if entry.time >= state["last_entry_ms"]:
@@ -416,7 +382,9 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
     item = state["items"].get(item_id)
     if item is None and item_id in state["tombstones"]:
         # A closed item this fold already let go. The writer refuses every write to a
-        # closed item, so this entry was written BEFORE the close and is only folded
+        # closed item but the hub's own ``retire`` and ``destroy`` of its remote
+        # binding, which only move ``retired_bindings`` of an item the fold does not
+        # render; any other entry was written BEFORE the close and is only folded
         # after it, from a unit read later (a worker's). Parking it would wait for a
         # create that already went by, so it is dropped: it could only change fields of
         # an item the fold does not render, and its history stays in the crew log.
@@ -432,6 +400,10 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
         for name in _WORK_BASELINE_FIELDS:
             if name in data:
                 item[name] = _work_field(name, data[name])
+        for held in ("ask", "discussion", "pending_wake_at"):
+            if item.get(held) is None:
+                # Held only while set, as the store's record holds it.
+                item.pop(held, None)
         # The committed stamps ride along: an item with a report or a close from
         # before the projection keeps them across a rebuild.
         for name in ("last_report_at", "closed_at", "decided_at", "pending_since"):
@@ -544,7 +516,7 @@ def _work_apply_header(state: dict[str, Any], data: Mapping[str, Any]) -> None:
     regressed header is not a transient glitch: it re-derives identically on every later
     rebuild and the wrong goal is what a resume reads.
 
-    Hence ``_from_baseline``: a baseline supplies header fields only while the record holds
+    Hence ``baseline_may_set``: a baseline supplies header fields only while the record holds
     no goal write for this board at all (``goal_version`` still 0). That is what "no newer
     conductor goal has been folded" means here, and it keeps the baseline doing the one job
     it exists for -- describing a board whose header was never recorded -- without letting
@@ -582,19 +554,58 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
     entries in either relative order yields the same fields -- which is what lets
     one board be folded unit by unit when the units interleave in time. The event
     tail is the one place order shows, and it is kept in time order on insert.
+
+    The operator's rebuild also joins worker logs, so a report can be met twice. The
+    board's copy (``board_copy``) is always applied, in the board's log order. The
+    worker's mirror of it (``mirror``) is never applied: the board's copy already was.
+    Any other worker-log report predates board copies (or was written when the board
+    had no unit): it is applied as before until the item holds a board copy, and adds
+    only its event line after that, so it cannot undo a newer report.
     """
     action = _as_str(data.get("action"))
     actor = _as_str(data.get("actor"))
-    if actor == "worker":
-        if action != "report":
+    if actor == "person":
+        # A person's steer moves no field; it is only the event line below.
+        if action != "steer":
+            return
+    elif actor == "worker":
+        if action != "report" or data.get("mirror") is True:
+            return
+        if not _work_peer_report(item, data):
+            return
+        if data.get("board_copy") is True:
+            item["_board_reported"] = True
+        elif item.get("_board_reported"):
+            _work_apply_event(item, data, stamp_ms, action)
             return
         for name in _WORK_WORKER_FIELDS:
             if name in data:
                 item[name] = _work_field(name, data[name])
-        # Every report REPLACES the reason, so an absent one is a cleared one rather
-        # than "unchanged" -- the one worker field read that way.
+        # Every report REPLACES the reason, the wake_at and the discussion, so an
+        # absent one is a cleared one rather than "unchanged". wake_at and discussion
+        # are held only while set, as the store's record holds them.
         item["reason"] = _work_reason(data.get("reason"))
+        if data.get("board_copy") is True:
+            # Only the board's copy, which folds in the board's own order. A worker-log
+            # report the operator's rebuild joins may fold after a newer verdict, so it
+            # must not clear one. shortcut: a board with no unit of its own keeps a
+            # rebuilt ``fail`` after a retry; carry the store's clear on the entry if
+            # such boards need it.
+            item["verdict"] = verdict_after_report(item.get("status"), item.get("verdict"))
+        for held in ("wake_at", "discussion"):
+            value = _work_field(held, data.get(held))
+            if value:
+                item[held] = value
+            else:
+                item.pop(held, None)
         item["last_report_at"] = _work_stamp(data.get("last_report_at"), stamp_ms)
+        # The hub's clock at filing, carried only by a report ingested from a peer;
+        # every report replaces it, and it is held only while set.
+        received = data.get("received_at")
+        if isinstance(received, str) and received:
+            item["received_at"] = _work_stamp(received, stamp_ms)
+        else:
+            item.pop("received_at", None)
     else:
         allowed = _WORK_CONDUCTOR_FIELDS.get(action)
         if allowed is None:
@@ -602,6 +613,14 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
         for name in allowed:
             if name in data:
                 item[name] = _work_field(name, data[name])
+        if action == "decide":
+            # The decide forward lands as a decision event between two peer
+            # reports, so the peer keeps its next progress apart from the last.
+            item.pop("_peer_tail_progress", None)
+        if action in ("decide", "close") or item.get("ask") is None:
+            # ``decide`` and ``close`` clear the ask record (the store does the same,
+            # and logs no field for it); it is held only while set.
+            item.pop("ask", None)
         if action == "close":
             item["closed_at"] = _work_stamp(data.get("closed_at"), stamp_ms)
         elif action == "decide":
@@ -612,14 +631,83 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
             carried = data.get("pending_since")
             running = item["verdict"] == "pending" and isinstance(carried, str) and bool(carried)
             item["pending_since"] = _work_stamp(carried, stamp_ms) if running else None
+            # Every verdict replaces the recheck time too; held only while set.
+            recheck = _work_field("pending_wake_at", data.get("pending_wake_at"))
+            if recheck and item["verdict"] == "pending":
+                item["pending_wake_at"] = recheck
+            else:
+                item.pop("pending_wake_at", None)
         elif action == "accept":
-            # A pending run belongs to the bar it measured; the new bar starts its own.
+            # A pending run and a verdict belong to the bar they measured; the new
+            # bar starts with neither.
             item["pending_since"] = None
+            item.pop("pending_wake_at", None)
+            item["verdict"] = None
+        elif action in ("retire", "release"):
+            # A retire that left the item unbound, and every release (a deleted
+            # worker's local item), logs the pair as "", which the cache holds as
+            # unset. So a rebuild's ``_reconcile_bindings`` binds no one to it.
+            for name in ("worker_session_key", "worker_instance_id"):
+                item[name] = item.get(name) or None
+        if action == "bind":
+            # The bound worker has not reported, so any wake_at held here was left by
+            # an earlier worker, as the store's bind drops it.
+            item.pop("wake_at", None)
+        if action in ("bind", "retire"):
+            # Where remote ingest stands belongs to one binding.
+            for name in _WORK_PEER_KEYS:
+                item.pop(name, None)
+    _work_apply_event(item, data, stamp_ms, action)
+
+
+#: Internal, never rendered: where remote ingest of the item's CURRENT binding
+#: stands, folded from the reports it filed. ``_peer_ids`` holds the peer event ids
+#: filed, oldest first (the newest is the pull cursor), a progress replacing the
+#: progress before it as on the peer (``_peer_tail_progress``); ``_peer_skipped``
+#: sums the places those filings said could not be filed.
+_WORK_PEER_KEYS: Final[tuple[str, ...]] = ("_peer_ids", "_peer_skipped", "_peer_tail_progress")
+
+
+def _work_peer_report(item: dict[str, Any], data: Mapping[str, Any]) -> bool:
+    """Fold an ingested report's peer fields; ``False`` when its peer event id is
+    already filed on this binding, so the repeat is skipped whole. A report with
+    neither field (every local report) changes nothing here."""
+    peer_id = data.get("peer_event_id")
+    if isinstance(peer_id, str) and 0 < len(peer_id) <= TEXT_LIMIT:
+        ids: list[str] = item.get("_peer_ids") or []
+        if peer_id in ids:
+            return False
+        # Ids a binding from before peer ids passed over: filed before, never news.
+        seen = data.get("peer_seen")
+        before = [
+            i
+            for i in (seen if isinstance(seen, list) else [])
+            if isinstance(i, str) and 0 < len(i) <= TEXT_LIMIT and i not in ids and i != peer_id
+        ]
+        progress = data.get("status") == "progress"
+        if progress and not before and ids and item.get("_peer_tail_progress"):
+            # Two progress reports in a row: the peer keeps only the newer
+            # (``_coalesce_progress``), so the fold does too. Progress churn then
+            # never pushes a question, blocked or done id out of the cap below.
+            ids = ids[:-1]
+        # Replaced, never edited: ``_work_copy`` shares an item's lists.
+        item["_peer_ids"] = [*ids, *before, peer_id][-WORK_EVENT_LIMIT:]
+        item["_peer_tail_progress"] = progress
+    skipped = data.get("peer_skipped")
+    if isinstance(skipped, int) and not isinstance(skipped, bool) and skipped > 0:
+        item["_peer_skipped"] = item.get("_peer_skipped", 0) + min(skipped, WORK_EVENT_LIMIT)
+    return True
+
+
+def _work_apply_event(
+    item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int, action: str
+) -> None:
+    """*data*'s event line onto *item*'s tail, when it carries one."""
     kind = _as_str(data.get("event_kind"))
     if not kind:
         return
     status = data.get("status") if action == "report" else None
-    text = _as_str(data.get("event"))[:WORK_EVENT_TEXT_LIMIT]
+    text = _work_text("event", data.get("event"))
     # The store's own stamp and id when the entry carries them (every entry the
     # routes write does); the append time and the content address otherwise.
     ts = _work_stamp(data.get("event_ts"), stamp_ms)
@@ -657,9 +745,17 @@ def _work_field(name: str, value: Any) -> Any:
         return dict(value)
     if name in ("round", "fails", "pr"):
         return _as_int(value) if value is not None else None
+    if name == "retired_bindings":
+        return coerce_retired_bindings(value)
+    if name == "ask":
+        return coerce_ask(value)
+    if name == "discussion":
+        return coerce_discussion(value)
     if name == "reason":
         return _work_reason(value)
-    if name in ("verdict", "worker_session_key", "status"):
+    if name in ("wake_at", "pending_wake_at"):
+        return _work_text(name, value) or None
+    if name in ("verdict", "worker_session_key", "worker_instance_id", "status"):
         return _work_text(name, value) if value is not None else None
     return _work_text(name, value)
 
@@ -670,6 +766,7 @@ def _work_field(name: str, value: Any) -> Any:
 _WORK_TEXT_LIMITS: Final[dict[str, int]] = {
     "goal": 2000,
     "decision": 2000,
+    "event": WORK_EVENT_TEXT_LIMIT,
     "summary": 500,
     "title": 200,
 }
@@ -722,9 +819,21 @@ def _work_render(state: dict[str, Any]) -> WorkBoardView:
         if item is None:
             continue
         rendered = {
-            key: value for key, value in item.items() if key != "events" and key != "_unrecorded"
+            key: value
+            for key, value in item.items()
+            if key not in ("events", "_unrecorded", "_board_reported", *_WORK_PEER_KEYS)
         }
         rendered["schema"] = 1
+        if (
+            item["state"] not in _WORK_CLOSED_STATES
+            and item["worker_session_key"]
+            and item["status"] is None
+            and not item["summary"]
+        ):
+            # Bound, open, and no report in this board's own log yet: the worker has not
+            # reported since its reports began landing here. Said in the summary, which a
+            # reader shows, rather than in ``status``, whose values are the worker's own.
+            rendered["summary"] = WORK_AWAITING_REPORT
         rendered["events"] = [
             {key: value for key, value in event.items() if key != "_t"} for event in item["events"]
         ]

@@ -11,7 +11,6 @@ see :mod:`kiro_crew.cli_doctor_parts`.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,12 +23,14 @@ if TYPE_CHECKING:
         acp_id_correction,
         agent_spec_path,
         agent_state,
-        is_agent_spec_name,
         is_claude_code,
+        is_markdown_spec,
         is_registered_agent_name,
         is_sensitive_path,
+        iter_agent_spec_files_strict,
         kiro_agents_dir,
         normalize_agent_model,
+        plain_markdown_document,
         project_agent_files,
         project_agent_name,
         project_agents_dir,
@@ -151,10 +152,12 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
         try:
             bound_spec = agent_spec_path(bound, agents_dir=agents_dir)
         except ValueError:
-            # Two safe specs declare the name, so no single file IS the bound
-            # spec; the model resolver below refuses for the same reason and
-            # its tier shows as deferring. Reported as that, not as missing:
-            # kiro-cli still starts the agent, so no session is refused.
+            # Two or more safe specs declare the name, so no single file IS
+            # the bound spec. The model resolver below does not refuse: it
+            # reads the first spec, JSON files first, whose declared name or
+            # filename matches, and the bound-agent tier shows what that spec
+            # pins, if anything. Reported as ambiguous, not as missing: the
+            # name is declared.
             bound_spec = None
             bound_spec_ambiguous = True
         bound_spec_missing = bound_spec is None and not bound_spec_ambiguous
@@ -169,6 +172,19 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
     # when it applies, so the list never shows a tier the resolver skipped.
     tiers: list[tuple[str, str]] = [("agent override", override)]
     if bound != "kirocrew":
+        from kiro_crew.config.loader import _model_scope_filter
+
+        # Scoped as the resolver scopes it: a pick the active harness cannot
+        # claim defers, so it is never shown as the deciding tier.
+        template_pick = _model_scope_filter(cfg)(
+            normalize_agent_model(getattr(cfg.templates.get(bound), "model", ""))
+        )
+        tiers.append(
+            (
+                f"template model pick ({render._safe_display(bound)})",
+                template_pick,
+            )
+        )
         tiers.append((f"bound agent pin ({render._safe_display(bound)})", bound_model))
     tiers.append(("global agent.model", normalize_agent_model(cfg.agent.model)))
     tiers.append(("default spec pin", default_model))
@@ -203,7 +219,7 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
         print(
             f"  bound spec:  ⚠️  no spec for {render._safe_display(bound)} under {render._safe_display(str(agents_dir))}"
         )
-        print("               Every new session that picks no crewmate -- plain chats, crons,")
+        print("               Every new session that picks no Bot -- plain chats, crons,")
         print(
             "               channel messages, subagents -- starts from this agent and is refused."
         )
@@ -265,8 +281,10 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
         managed = None
     if managed is None:
         tracking = "not recorded"
+    elif managed:
+        tracking = "shipped default"
     else:
-        tracking = "shipped default" if managed else "frozen (explicit pick)"
+        tracking = "frozen (explicit pick)"
     print(f"  tracking:    {tracking} ({render._safe_display(pinned_agent)})")
 
     # kiro-cli resolves --agent against <project>/.kiro/agents FIRST, with no
@@ -317,17 +335,21 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
 
 
 def _strict_agent_json_specs(directory: Path) -> list[Path]:
-    """Enumerate real spec candidates while preserving directory-read failures."""
+    """Enumerate the live spec files while preserving directory-read failures.
+
+    The roster's own listing (:func:`iter_agent_spec_files_strict`): a ``<stem>.md``
+    beside its ``<stem>.json`` twin is never read, so it is not a candidate, and
+    neither is a skill-view alias or an AppleDouble ``._`` sidecar.
+    """
     try:
-        with os.scandir(directory) as entries:
-            return sorted(
-                (
-                    Path(entry.path)
-                    for entry in entries
-                    if is_agent_spec_name(entry.name) and not entry.name.startswith("._")
-                ),
-                key=lambda path: path.stem,
-            )
+        return sorted(
+            (
+                path
+                for path in iter_agent_spec_files_strict(directory)
+                if not path.name.startswith("._")
+            ),
+            key=lambda path: path.stem,
+        )
     except (FileNotFoundError, NotADirectoryError):
         return []
 
@@ -387,16 +409,19 @@ def _agent_spec_model_problems(
         ):
             data = _read_agent_spec(path, operation="doctor", source="cli")
             if data is None:
+                # A markdown file with no opening fence is a plain document
+                # (a README, a prompt fragment), not a refused spec.
+                if is_markdown_spec(path) and plain_markdown_document(path):
+                    continue
                 return None
             model = normalize_agent_model(data.get("model"))
             correction = acp_id_correction(model)
             if not correction:
                 continue
+            raw_name = data.get("name")
             if project_scoped:
-                raw_name = data.get("name")
                 name = raw_name if isinstance(raw_name, str) and raw_name else path.stem
             else:
-                raw_name = data.get("name")
                 name = raw_name if isinstance(raw_name, str) else path.stem
             problems.append((name, model, correction))
     except Exception:

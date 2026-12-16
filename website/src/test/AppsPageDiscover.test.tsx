@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { createConnectedTestStore } from './helpers'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 
 // --- Mocks -----------------------------------------------------------------
@@ -30,8 +32,8 @@ vi.mock('../api/client', () => ({
 vi.mock('../hooks/useTheme', () => ({ useTheme: () => ({ theme: 'dark' }) }))
 
 // The Library tiles' overflow menu is a Radix DropdownMenu, which happy-dom
-// cannot drive — swap in the repo's stateful mock (FileExplorerPageCoverage
-// pattern): Trigger click toggles, items render inline as role="menuitem".
+// cannot drive — swap in the repo's stateful mock: Trigger click toggles,
+// items render inline as role="menuitem".
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('./__mocks__/@radix-ui/react-dropdown-menu'))
 
 vi.mock('../components/AppIcon', () => ({
@@ -62,28 +64,30 @@ const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
 function renderPage(path = '/apps') {
   return render(
-    <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={[path]}>
-        <Routes>
-          <Route path="/apps" element={<AppsPage />} />
-          {/* Static segment BEFORE the detail param route, mirroring App.tsx's
-              route order: /apps/library must never fall through to a
-              /apps/:name-style catch-all. */}
-          <Route path="/apps/library" element={<LibraryPage />} />
-          <Route path="/apps/detail/:name" element={<div data-testid="detail-route" />} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
+    <Provider store={createConnectedTestStore()}>
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route path="/apps" element={<AppsPage />} />
+            {/* Static segment BEFORE the detail param route, mirroring App.tsx's
+                route order: /apps/library must never fall through to a
+                /apps/:name-style catch-all. */}
+            <Route path="/apps/library" element={<LibraryPage />} />
+            <Route path="/apps/detail/:name" element={<div data-testid="detail-route" />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
   )
 }
 
 const REGISTRY_APPS = [
   {
-    name: 'code-review-sage', displayName: 'Code Review Sage', author: 'kirocrew',
-    description: 'Self-evolving deep code reviewer for GitHub PRs.', version: '3.2.0',
+    name: 'review-coach', displayName: 'Review Coach', author: 'kirocrew',
+    description: 'Deep code reviewer for GitHub PRs.', version: '3.2.0',
     tags: ['code-review', 'github'], featured: 1, installed: false, updateAvailable: false,
-    heroImage: '/api/apps/blob?repo=Sage&path=hero-light.png',
-    heroImageDark: '/api/apps/blob?repo=Sage&path=hero-dark.png',
+    heroImage: '/api/apps/blob?repo=ReviewCoach&path=hero-light.png',
+    heroImageDark: '/api/apps/blob?repo=ReviewCoach&path=hero-dark.png',
   },
   {
     name: 'oncall-radar', displayName: 'Oncall Radar', author: 'kirocrew',
@@ -122,7 +126,7 @@ describe('AppsPage — hybrid Discover', () => {
     // plus a `row` of two, every card the same component. Three kickers is
     // that contract; a fourth surface or a bespoke fallback card breaks it.
     expect(await screen.findAllByText('FEATURED')).toHaveLength(3)
-    const heading = await screen.findByRole('heading', { level: 2, name: 'Code Review Sage' })
+    const heading = await screen.findByRole('heading', { level: 2, name: 'Review Coach' })
     expect(heading).toBeInTheDocument()
     // A row card shows the featured=2 app: it renders twice —
     // once as the row card, once in the All-apps list below.
@@ -132,12 +136,12 @@ describe('AppsPage — hybrid Discover', () => {
   it('shows category rail with counts and sources with provenance', async () => {
     renderPage()
     await screen.findAllByText('FEATURED')
-    expect(screen.getByRole('button', { name: /All apps 3/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Developer Tools 1/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /On-call & Ops 1/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Productivity 1/ })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /All apps 3/ })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /Developer Tools 1/ })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /On-call & Ops 1/ })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /Productivity 1/ })).toBeInTheDocument()
     // Source attribution also appears on app cards; assert the rail row itself.
-    const source = screen.getByRole('button', { name: 'kirodotdev-labs 1 app' })
+    const source = screen.getByRole('radio', { name: 'kirodotdev-labs 1 app' })
     expect(within(source).getByText('kirodotdev-labs')).toBeInTheDocument()
     expect(within(source).getByText('1 app')).toBeInTheDocument()
   })
@@ -145,7 +149,7 @@ describe('AppsPage — hybrid Discover', () => {
   it('selecting a category filters the list but KEEPS the editorial layer', async () => {
     renderPage()
     const kickersBefore = (await screen.findAllByText('FEATURED')).length
-    fireEvent.click(screen.getByRole('button', { name: /On-call & Ops 1/ }))
+    fireEvent.click(screen.getByRole('radio', { name: /On-call & Ops 1/ }))
     // Section heading switches to the category, list shows only the match…
     await screen.findByRole('heading', { name: 'On-call & Ops' })
     const listRows = screen.getAllByRole('button', { name: /View details for Oncall Radar/ })
@@ -154,7 +158,7 @@ describe('AppsPage — hybrid Discover', () => {
     // survives the category pick untouched (same card count as before), and a
     // featured app OUTSIDE the picked category still shows there.
     expect(screen.getAllByText('FEATURED')).toHaveLength(kickersBefore)
-    expect(screen.getAllByRole('button', { name: /View details for Code Review Sage/ }).length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('button', { name: /View details for Review Coach/ }).length).toBeGreaterThan(0)
   })
 
   it('search filters rows and hides editorial; row click routes to detail', async () => {
@@ -174,33 +178,33 @@ describe('AppsPage — hybrid Discover', () => {
     await screen.findAllByText('FEATURED')
     const status = screen.getByRole('status')
     expect(status).toHaveTextContent('3 apps')
-    const installed = screen.getByRole('button', { name: 'Installed 1' })
-    expect(installed).toHaveAttribute('aria-pressed', 'false')
+    const installed = screen.getByRole('radio', { name: 'Installed 1' })
+    expect(installed).toHaveAttribute('aria-checked', 'false')
 
     fireEvent.click(installed)
-    expect(installed).toHaveAttribute('aria-pressed', 'true')
+    expect(installed).toHaveAttribute('aria-checked', 'true')
     expect(status).toHaveTextContent('1 app')
     // Only the installed app is a shelf row; the editorial layer is untouched.
     expect(screen.getAllByRole('button', { name: /View details for Secretary/ }).length).toBeGreaterThan(0)
     expect(screen.getAllByText('FEATURED').length).toBeGreaterThan(0)
 
     // Composes with a category: no installed app is in On-call & Ops.
-    fireEvent.click(screen.getByRole('button', { name: /On-call & Ops 1/ }))
+    fireEvent.click(screen.getByRole('radio', { name: /On-call & Ops 1/ }))
     expect(status).toHaveTextContent('0 apps')
-    expect(screen.getByRole('button', { name: 'Installed 0' })).toHaveAttribute('aria-pressed', 'true')
-    fireEvent.click(screen.getByRole('button', { name: /All apps 3/ }))
+    expect(screen.getByRole('radio', { name: 'Installed 0' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('radio', { name: /All apps 3/ }))
     expect(status).toHaveTextContent('1 app')
 
     // Composes with a source: the installed app comes from kirodotdev-labs.
-    fireEvent.click(screen.getByRole('button', { name: 'kirodotdev-labs 1 app' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'kirodotdev-labs 1 app' }))
     expect(status).toHaveTextContent('1 app')
-    expect(screen.getByRole('button', { name: 'Installed 1' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Installed 1' })).toBeInTheDocument()
 
     // "All" clears only the install-state filter.
-    fireEvent.click(screen.getByRole('button', { name: 'All' }))
-    expect(screen.getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByRole('radio', { name: 'All' }))
+    expect(screen.getByRole('radio', { name: 'All' })).toHaveAttribute('aria-checked', 'true')
     expect(status).toHaveTextContent('1 app')
-    fireEvent.click(screen.getByRole('button', { name: 'All sources' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'All sources' }))
     expect(status).toHaveTextContent('3 apps')
   })
 
@@ -250,16 +254,16 @@ describe('AppsPage — hero art and provenance trust', () => {
     // and the dense row -- and a row rendering a 96x54 crop of marketing art is
     // the thing that changed. Asserting the exact count is what makes a
     // regression that puts art back into rows fail here.
-    const heroes = document.querySelectorAll('img[src="/api/apps/blob?repo=Sage&path=hero-dark.png"]')
+    const heroes = document.querySelectorAll('img[src="/api/apps/blob?repo=ReviewCoach&path=hero-dark.png"]')
     expect(heroes.length).toBe(1)
     // useTheme is stubbed to dark, so the light asset is never requested.
-    expect(document.querySelector('img[src="/api/apps/blob?repo=Sage&path=hero-light.png"]')).toBeNull()
+    expect(document.querySelector('img[src="/api/apps/blob?repo=ReviewCoach&path=hero-light.png"]')).toBeNull()
   })
 
   it('falls back to gradient art when a hero image fails to load', async () => {
     renderPage()
     await screen.findAllByText('FEATURED')
-    const sel = 'img[src="/api/apps/blob?repo=Sage&path=hero-dark.png"]'
+    const sel = 'img[src="/api/apps/blob?repo=ReviewCoach&path=hero-dark.png"]'
     const before = document.querySelectorAll(sel).length
     // Fail the first hero (the spotlight); it must drop to gradient art while
     // the other surfaces keep their own independent attempt.

@@ -50,19 +50,23 @@ vi.mock('../api/client', () => ({
       })
     }),
     resumeChatSlot: vi.fn(() => Promise.resolve({ ok: true })),
+    deleteChatSlot: vi.fn(() => Promise.resolve({ ok: true })),
   },
 }))
 
 import chatReducer, {
   setActiveSlot,
-  resumeFromHistory,
   loadOlderMessages,
   switchSlot,
   refreshSlot,
   clearMessages,
   isSupersededPagingRejection,
+  deleteSlot,
+  resumeFromHistory,
 } from './chatSlice'
+import dashboardReducer, { addSlotOptimistic } from './dashboardSlice'
 import { api } from '../api/client'
+import { landResume } from '../test/resumeLanded'
 
 function makeStore() {
   return configureStore({
@@ -74,13 +78,7 @@ function makeStore() {
 /** Arms the cursor the way resume does: last PAGE of TOTAL, has_more true. */
 function resumed(store: ReturnType<typeof makeStore>, key = 'A') {
   store.dispatch(setActiveSlot(key))
-  store.dispatch(
-    resumeFromHistory.fulfilled(
-      { ok: true, key, nextBefore: TOTAL - PAGE, messages: HISTORY.slice(TOTAL - PAGE), hasMore: true, total: TOTAL },
-      'req-resume',
-      { key, title: key },
-    ),
-  )
+  landResume(store, { ok: true, key, nextBefore: TOTAL - PAGE, messages: HISTORY.slice(TOTAL - PAGE), hasMore: true, total: TOTAL }, 'req-resume', { key, title: key })
 }
 
 /** Lets queued microtasks (thunk settle + reducer) run. */
@@ -187,6 +185,85 @@ describe('older-history fetch is cancelled when the user switches chat', () => {
 
     // The handle is released on settle, so switchSlot has nothing to cancel.
     expect(olderSignals[0]!.aborted).toBe(false)
+  })
+})
+
+describe('older-history fetch is cancelled when the user closes the chat', () => {
+  it('closing the only chat cancels its older page, so it cannot end the next chat load', async () => {
+    const store = configureStore({
+      reducer: { chat: chatReducer, dashboard: dashboardReducer },
+      middleware: (getDefault) => getDefault({ serializableCheck: false, immutableCheck: false }),
+    })
+    store.dispatch(addSlotOptimistic({ key: 'A', title: 'A', messages: 0, running: false }))
+    resumed(store, 'A')
+    const pA = store.dispatch(loadOlderMessages())
+    await flush()
+
+    // No other chat to land on: the close clears the pane without a switch.
+    await store.dispatch(deleteSlot('A'))
+
+    // The user resumes an older session and its first page starts loading.
+    resumed(store, 'R')
+    const pR = store.dispatch(loadOlderMessages())
+    await flush()
+    expect(olderSignals).toHaveLength(2)
+
+    // The closed chat's server reply arrives while R's page is still out.
+    releaseOlder[0]()
+    await pA
+    await flush()
+    expect(store.getState().chat.loadingOlder).toBe(true)
+    expect(olderSignals[0]!.aborted).toBe(true)
+
+    releaseOlder[1]()
+    await pR
+  })
+})
+
+describe('older-history fetch is cancelled when the chat on screen is opened again', () => {
+  it('a page in flight cannot land above the re-opened window and leave a gap', async () => {
+    const store = makeStore()
+    resumed(store)
+    const first = store.dispatch(loadOlderMessages())
+    await flush()
+    releaseOlder[0]()
+    await first
+    const second = store.dispatch(loadOlderMessages())
+    await flush()
+
+    // The palette's Enter on the session already open re-attaches it.
+    vi.mocked(api.resumeChatSlot).mockResolvedValueOnce({ ok: true, key: 'A', messages: HISTORY.slice(TOTAL - PAGE), has_more: true, next_before: TOTAL - PAGE, total: TOTAL, mode: '', surface: '' } as never)
+    await store.dispatch(resumeFromHistory({ key: 'A', title: 'A' }))
+    releaseOlder[1]()
+    await second
+    await flush()
+
+    expect(store.getState().chat.messages.map((m) => m.content)).toEqual(HISTORY.slice(TOTAL - PAGE).map((m) => m.content))
+    expect(store.getState().chat.slotOldestIndex).toBe(TOTAL - PAGE)
+  })
+
+  it('a chat re-opened from another chat cannot take its own late page above the new window', async () => {
+    const store = makeStore()
+    resumed(store)
+    const first = store.dispatch(loadOlderMessages())
+    await flush()
+    releaseOlder[0]()
+    await first
+    const second = store.dispatch(loadOlderMessages())
+    await flush()
+
+    vi.mocked(api.resumeChatSlot)
+      .mockResolvedValueOnce({ ok: true, key: 'R', messages: [], has_more: false, total: 0, mode: '', surface: '' } as never)
+      .mockResolvedValueOnce({ ok: true, key: 'A', messages: HISTORY.slice(TOTAL - PAGE), has_more: true, next_before: TOTAL - PAGE, total: TOTAL, mode: '', surface: '' } as never)
+    await store.dispatch(resumeFromHistory({ key: 'R', title: 'R' }))
+    await store.dispatch(resumeFromHistory({ key: 'A', title: 'A' }))
+    releaseOlder[1]()
+    await second
+    await flush()
+
+    expect(store.getState().chat.activeSlot).toBe('A')
+    expect(store.getState().chat.messages.map((m) => m.content)).toEqual(HISTORY.slice(TOTAL - PAGE).map((m) => m.content))
+    expect(store.getState().chat.slotOldestIndex).toBe(TOTAL - PAGE)
   })
 })
 
@@ -447,13 +524,7 @@ describe('a background refresh must not re-validate a cursor a pending switch in
     // outliving one. The shape here is the real case the retry exists for: a tab
     // holding history from before the conversation moved on.
     store.dispatch(setActiveSlot('A'))
-    store.dispatch(
-      resumeFromHistory.fulfilled(
-        { ok: true, key: 'A', nextBefore: 0, messages: HISTORY.slice(0, PAGE), hasMore: false, total: TOTAL },
-        'req-resume',
-        { key: 'A', title: 'A' },
-      ),
-    )
+    landResume(store, { ok: true, key: 'A', nextBefore: 0, messages: HISTORY.slice(0, PAGE), hasMore: false, total: TOTAL }, 'req-resume', { key: 'A', title: 'A' })
 
     store.dispatch(switchSlot('A'))
     await flush()
@@ -542,9 +613,10 @@ describe('a slot activated during a switch keeps its own cursor', () => {
     store.dispatch({ type: switchSlot.pending.type, meta: { requestId: 'r1', arg: 'A' } })
     expect(store.getState().chat.slotCursorKey).toBeNull()
 
+    // The create started on A with no move since, so it carries A's move count.
     store.dispatch({
       type: 'chat/createSlot/fulfilled',
-      meta: { requestId: 'c1', activate: true, originActiveSlot: 'A' },
+      meta: { requestId: 'c1', activate: true, originActiveSlot: 'A', originActiveSlotMoves: store.getState().chat.activeSlotMoves },
       payload: { key: 'NEW' },
     })
     expect(store.getState().chat.activeSlot).toBe('NEW')

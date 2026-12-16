@@ -5,13 +5,17 @@ import { api } from '../../api/client'
 import { cronJobsQuery } from '../../api/cronJobsQuery'
 import { appNotificationBadges, mergeAppBadges } from '../../appNotificationBadges'
 import { appRunStates, nextSuccessExpiryMs } from '../../appRunState'
+import { useMcpShareRefusedCount } from '../../pages/overview/mcpShareRefusedQuery'
 // Static on purpose, and the tradeoff is real: the sidebar updates badge
 // needs `registryQueryFn` (its own fetch boundary — a badge that only lights
 // after a store-page visit does not do its job), and importing it pulls the
 // store data layer into the eager App chunk. Accepted: the bundle-size gate
 // still passes, and a second raw fetcher under the same query key would win
 // React Query's one-queryFn-per-key registration and poison the cache shape.
-import { countUpdatables, registryQueryFn, type UpdatableInstalledRow } from '../../pages/apps/useAppsData'
+import { buildUpdateMap, countUpdatables, registryQueryFn } from '../../pages/apps/useAppsData'
+import { hasPermissionsWaiting } from '../../components/appstore/stagedGrants'
+import type { InstalledApp } from '../../components/appstore/types'
+import { appRailStatuses } from './appRailStatus'
 
 /** Pending task-gate approvals, for the Projects row's badge. */
 export function useGlobalApprovalCount(): number {
@@ -32,8 +36,9 @@ export function useGlobalApprovalCount(): number {
 /**
  * Every count and state mark the rail's rows carry: app badges pushed through
  * `mc:app:badge`, the global-approvals count on Projects, the pending app-update
- * count on Discover, notification-derived badges for installed apps, and the
- * run state of an app's own cron jobs.
+ * count on Discover, notification-derived badges for installed apps, the run
+ * state of an app's own cron jobs, and each installed app's update and
+ * attention marks.
  */
 export function useRailBadges(approvalCount: number) {
   const queryClient = useQueryClient()
@@ -53,9 +58,18 @@ export function useRailBadges(approvalCount: number) {
   useEffect(() => {
     setAppBadges(prev => prev.projects === approvalCount ? prev : { ...prev, projects: approvalCount })
   }, [approvalCount])
+  // Servers set to share that wait for an approval, on the Customize row: MCP
+  // Servers, where they are approved, is a Customize tab (the tab carries the
+  // same count). Same channel as the Projects count above (the `capabilities`
+  // surface declares no slotMode/unreadSelector), so the wait also counts in
+  // the tab title's attention sum, once.
+  const mcpShareRefusedCount = useMcpShareRefusedCount()
+  useEffect(() => {
+    setAppBadges(prev => prev.capabilities === mcpShareRefusedCount ? prev : { ...prev, capabilities: mcpShareRefusedCount })
+  }, [mcpShareRefusedCount])
 
-  // Pending app-update count for the sidebar Discover badge — the SAME count
-  // the Discover Updates sub-tab shows, via the shared `countUpdatables`
+  // Pending app-update count for the sidebar Discover badge — the enabled
+  // rows of the Discover Updates list, via the shared `countUpdatables`
   // derivation. The registry read is an ACTIVE query on the shared
   // `registryQueryFn` boundary (one normalize path, so either observer may
   // fetch and both see the same shape): a passive cache read only ever fires
@@ -76,10 +90,18 @@ export function useRailBadges(approvalCount: number) {
   )
   const installedSnapshot = useSyncExternalStore(
     subscribeQueryCache,
-    () => queryClient.getQueryData<UpdatableInstalledRow[]>(['apps']),
+    () => queryClient.getQueryData<InstalledApp[]>(['apps']),
   )
   const appUpdatesCount = useMemo(
     () => countUpdatables(registryBadgeData?.apps, installedSnapshot),
+    [registryBadgeData, installedSnapshot],
+  )
+  // Each installed app's own marks: the update arrow (the Library tile's
+  // `isUpdatable` rule, so a `gateway` lifecycle only, from the same registry
+  // read as the count above) and the attention mark.
+  // Same two payloads, so the rail adds no request.
+  const railAppStatus = useMemo(
+    () => appRailStatuses(buildUpdateMap(registryBadgeData?.apps ?? []), installedSnapshot),
     [registryBadgeData, installedSnapshot],
   )
   // Merged only into the badge map the two Discover rows read — NOT into the
@@ -156,5 +178,13 @@ export function useRailBadges(approvalCount: number) {
     const timer = setTimeout(() => setRunStateClockMs(Date.now()), due)
     return () => clearTimeout(timer)
   }, [cronJobsForRail, runStateClockMs])
-  return { appBadges, discoverBadges, railAppBadges, railAppRunStates }
+  // Enabled apps with permissions waiting for approval, by name, for the mark on
+  // their rail row (`hasPermissionsWaiting`, the detail page's own test). Read
+  // from the same `['apps']` rows as the updates count above, which (like
+  // `countUpdatables`) reads a cache entry that is not a list as no rows.
+  const railAppPermissionsWaiting = useMemo(
+    () => new Set((Array.isArray(installedSnapshot) ? installedSnapshot : []).filter(a => a.enabled && !a.unavailable && hasPermissionsWaiting(a)).map(a => a.name)),
+    [installedSnapshot],
+  )
+  return { appBadges, discoverBadges, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus }
 }

@@ -1,4 +1,6 @@
-"""Operator-side control of the MCP gateway daemon: find it, describe it, stop it.
+"""Operator-side control of the MCP gateway daemon: find it, describe it, stop it,
+and recycle one server's backends (:func:`recycle_server`, behind
+``kirocrew mcp reload``).
 
 The daemon (``mcp_gateway.gatewayd``) is spawned by a gateway process and, since
 it carries ``--owner-pid``, exits on its own once that process is gone. This
@@ -34,7 +36,7 @@ from typing import Any, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint
-from kiro_crew.mcp_gateway import transport
+from kiro_crew.mcp_gateway import backend_record, transport
 from kiro_crew.mcp_gateway.rewriter import default_socket_path
 from kiro_crew.mcp_gateway.shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
 
@@ -50,7 +52,7 @@ _DAEMON_ARGV_MARKER = "kiro_crew.mcp_gateway.gatewayd"
 
 #: Every way one probe can end. ``ok`` decoded a pong and ``absent`` found
 #: nothing listening; every other value is a probe that could not verify the
-#: daemon either way, so it is never reported as absence.
+#: daemon either way, so Doctor never reports it as absence.
 PROBE_OK = "ok"
 PROBE_ABSENT = "absent"
 PROBE_CONNECT_TIMEOUT = "connect_timeout"
@@ -74,6 +76,12 @@ PROBE_OUTCOMES = frozenset(
         PROBE_NOT_PONG,
         PROBE_INVALID_CONTEXT,
     }
+)
+#: The endpoint failed the connect, timed out, or lost the connection before a
+#: reply, so a daemon may still be running there: a stop reports these. An answer
+#: the probe could not trust still reads as ``absent`` to a stop.
+_UNREACHABLE_OUTCOMES = frozenset(
+    {PROBE_CONNECT_TIMEOUT, PROBE_CONNECT_ERROR, PROBE_RESPONSE_TIMEOUT, PROBE_CONNECTION_LOST}
 )
 
 
@@ -106,14 +114,12 @@ def _ping(socket_path: Path) -> Optional[dict[str, Any]]:
     """Blocking ping; the decoded pong or None on any failure.
 
     ``None`` means "no daemon answered on this endpoint", on BOTH platforms, and
-    that equivalence is a requirement rather than an accident. Neither caller has
-    a way to render an inconclusive probe: ``kirocrew doctor`` prints "not
-    running" and :func:`stop_daemon` returns ``"absent"`` and signals nothing, so
-    a platform that cannot ask the question reports a running daemon as gone and
-    leaves it for the replacement gateway to adopt across a code change. Both
-    platforms therefore ask it for real, and everything below
-    :func:`stop_daemon`'s gate -- the handle-pinned kill, the WMI command-line
-    check -- is reachable on each.
+    that equivalence is a requirement rather than an accident. A reader of ``None``
+    cannot tell an inconclusive probe from absence, so a platform that cannot ask
+    the question reports a running daemon as gone and leaves it for the
+    replacement gateway to adopt across a code change. Both platforms therefore
+    ask it for real, and everything below :func:`stop_daemon`'s gate -- the
+    handle-pinned kill, the WMI command-line check -- is reachable on each.
 
     The round trip is ONE client, ``transport.connect``, driven through
     :func:`asyncio.run` because this module is synchronous and the CLI has no
@@ -127,7 +133,8 @@ def _ping(socket_path: Path) -> Optional[dict[str, Any]]:
     would get to choose the process an operator kills.
 
     :func:`_ping_detailed` carries the same probe with its outcome kept, for the
-    one reader that can render an inconclusive answer (Doctor).
+    readers that can render an inconclusive answer (Doctor and
+    :func:`stop_daemon`).
     """
     return _ping_detailed(socket_path)[1]
 
@@ -201,6 +208,111 @@ async def _ping_async(socket_path: Path) -> tuple[str, Optional[dict[str, Any]]]
         writer.close()
         with contextlib.suppress(Exception):
             await asyncio.wait_for(writer.wait_closed(), timeout=_PING_TIMEOUT_SECS)
+
+
+#: Reply bound for ``recycle-server``. The daemon shuts the server's idle
+#: backends down before it answers (each bounded at 2 s), so this is longer
+#: than a ping's but still finite: a daemon that never answers is reported, not
+#: waited on.
+_RECYCLE_TIMEOUT_SECS = 30.0
+
+
+@dataclass(frozen=True)
+class RecycleResult:
+    """How one ``recycle-server`` request ended.
+
+    ``outcome`` is ``"recycled"`` (the daemon retired the server's backends; the
+    counts say how), ``"rejected"`` (it refused the frame; ``reason`` says why),
+    or a :data:`PROBE_OUTCOMES` value other than ``ok`` when no reply was read
+    (``absent`` means no daemon is running, so there is nothing to recycle).
+    """
+
+    outcome: str
+    evicted: int = 0
+    draining: int = 0
+    private: int = 0
+    deadline_secs: float = 0.0
+    reason: str = ""
+
+
+def _count(reply: dict[str, Any], field: str) -> int:
+    value = reply.get(field)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+async def _recycle_async(socket_path: Path, server: str) -> RecycleResult:
+    """One ``recycle-server`` round trip over the shared transport client."""
+    try:
+        reader, writer = await asyncio.wait_for(
+            transport.connect(socket_path), timeout=_PING_TIMEOUT_SECS
+        )
+    except asyncio.TimeoutError:
+        return RecycleResult(PROBE_CONNECT_TIMEOUT)
+    except FileNotFoundError:
+        return RecycleResult(PROBE_ABSENT)
+    except ConnectionRefusedError:
+        return RecycleResult(_refused_outcome())
+    except OSError:
+        return RecycleResult(PROBE_CONNECT_ERROR)
+    try:
+        frame = json.dumps({"type": "recycle-server", "server": server}) + "\n"
+        writer.write(frame.encode("utf-8"))
+        try:
+            await asyncio.wait_for(writer.drain(), timeout=_PING_TIMEOUT_SECS)
+            line = await asyncio.wait_for(reader.readuntil(b"\n"), timeout=_RECYCLE_TIMEOUT_SECS)
+        except asyncio.TimeoutError:
+            return RecycleResult(PROBE_RESPONSE_TIMEOUT)
+        except asyncio.LimitOverrunError:
+            return RecycleResult(PROBE_MALFORMED)
+        except (asyncio.IncompleteReadError, ConnectionError, OSError):
+            return RecycleResult(PROBE_CONNECTION_LOST)
+        try:
+            reply = json.loads(line.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return RecycleResult(PROBE_MALFORMED)
+        if not isinstance(reply, dict):
+            return RecycleResult(PROBE_MALFORMED)
+        if reply.get("type") == "recycled":
+            deadline = reply.get("deadline_secs")
+            return RecycleResult(
+                "recycled",
+                evicted=_count(reply, "evicted"),
+                draining=_count(reply, "draining"),
+                private=_count(reply, "private"),
+                deadline_secs=(
+                    float(deadline)
+                    if isinstance(deadline, (int, float)) and not isinstance(deadline, bool)
+                    else 0.0
+                ),
+            )
+        if reply.get("type") == "recycle-server-rejected":
+            return RecycleResult("rejected", reason=str(reply.get("reason") or "")[:200])
+        # A daemon that predates the frame answers the unknown first frame as a
+        # Register attempt and rejects it; whatever it said, nothing was recycled.
+        return RecycleResult("rejected", reason="this daemon does not support recycle-server")
+    finally:
+        writer.close()
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(writer.wait_closed(), timeout=_PING_TIMEOUT_SECS)
+
+
+def recycle_server(server: str, socket_path: Optional[Path] = None) -> RecycleResult:
+    """Ask the running daemon to recycle one MCP server's pooled backends; never raises.
+
+    The daemon and every other server keep running. Idle backends of *server*
+    are shut down at once and in-use ones finish their in-flight calls before
+    the drain deadline takes them down, so the next session to attach starts a
+    fresh process that re-reads its boot-time input.
+    """
+    path = Path(socket_path) if socket_path else configured_socket_path()
+    try:
+        return asyncio.run(_recycle_async(path, server))
+    except RuntimeError:
+        logger.warning(
+            "mcp-gateway: cannot send recycle-server to %s from inside a running event loop",
+            path,
+        )
+        return RecycleResult(PROBE_INVALID_CONTEXT)
 
 
 def configured_socket_path() -> Path:
@@ -294,19 +406,31 @@ def stop_daemon(
     """SIGTERM the daemon on *socket_path* and wait for it to release the lock.
 
     Returns one of ``"stopped"`` (it was there and is gone), ``"absent"`` (no
-    daemon answered), ``"unverified"`` (a daemon answered but named a pid whose
-    command line is not gatewayd's -- nothing signalled), ``"denied"`` (the
-    signal was refused), or ``"draining"`` (signalled, but the lock was still
-    held when the wait ran out; the daemon finishes on its own).
+    daemon answered), ``"unreachable"`` (the probe could not reach the endpoint,
+    so a daemon may still be running -- nothing signalled), ``"unverified"`` (a
+    daemon answered but named a pid whose command line is not gatewayd's --
+    nothing signalled), ``"denied"`` (the signal was refused), or ``"draining"``
+    (signalled, but the lock was still held when the wait ran out; the daemon
+    finishes on its own).
 
-    SIGTERM, never SIGKILL: the daemon's handler runs ``pool.shutdown_all()``,
-    which is what takes the pooled MCP backends down with it. A SIGKILL leaves
-    those orphaned -- exactly the population this function exists to clear.
+    SIGTERM, never SIGKILL: on POSIX the daemon's handler runs
+    ``pool.shutdown_all()``, which is what takes the pooled MCP backends down
+    with it. On Windows SIGTERM is ``TerminateProcess`` and no drain runs, so
+    once the daemon is gone its backend record is reaped here instead.
     """
     path = Path(socket_path) if socket_path else configured_socket_path()
-    info = describe_daemon(path)
+    probe = describe_daemon_detailed(path)
+    info = probe.info
     if info is None:
-        return "absent"
+        if probe.outcome not in _UNREACHABLE_OUTCOMES:
+            return "absent"
+        logger.warning(
+            "mcp-gateway: could not reach the daemon on %s (%s); it is not verified "
+            "absent, so nothing was signalled",
+            path,
+            probe.outcome,
+        )
+        return "unreachable"
     if not _is_daemon_process(info.pid):
         logger.warning(
             "mcp-gateway: the daemon on %s reports pid %d but that process is not "
@@ -343,6 +467,16 @@ def stop_daemon(
     deadline = time.monotonic() + max(0.0, wait_secs)
     while time.monotonic() < deadline:
         if transport.singleton_lock_free(path) and not platform_compat.pid_exists(info.pid):
+            if platform_compat.IS_WINDOWS:
+                # No loop is running here: describe_daemon_detailed's asyncio.run
+                # ping above decodes no pong inside one, and this function then
+                # returned "absent".
+                asyncio.run(
+                    backend_record.reap(
+                        backend_record.record_path(path),
+                        reason="TerminateProcess skips gatewayd's drain on Windows",
+                    )
+                )
             return "stopped"
         time.sleep(0.1)
     return "draining"

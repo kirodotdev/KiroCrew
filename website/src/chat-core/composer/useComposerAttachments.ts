@@ -53,12 +53,15 @@ export interface ComposerAttachments {
   /** A refusal or failure to show above the composer; '' for none. */
   notice: string
   dismissNotice: () => void
+  /** Abort the uploads in flight (the Cancel on the uploading line). */
+  cancelUploads: () => void
   addFiles: (files: File[]) => void
   removeFile: (path: string) => void
   /** Drop the staged files (after a send took them). */
   clear: () => void
-  /** Put a failed send's files back in front of anything staged since. */
-  restore: (paths: string[]) => void
+  /** Put a failed send's files back in front of anything staged since, with
+   *  the resize info `clear` dropped for them (the "resized" badge). */
+  restore: (paths: string[], resized?: Record<string, ResizeInfo>) => void
   /** Stage files that are already on the gateway's disk (an `@` mention),
    *  after anything staged before. Nothing is uploaded, so this needs no
    *  upload grant. */
@@ -120,7 +123,7 @@ export function useComposerAttachments({ resetKey, granted, post, deniedNotice }
     setInFlight(prev => [...prev, { id: uploadId, names: list.map(f => f.name) }])
     void (async () => {
       try {
-        const res = await uploadComposerFiles(list, body => postRef.current(body, controller.signal))
+        const res = await uploadComposerFiles(list, body => postRef.current(body, controller.signal), controller.signal)
         if (gen !== generation.current) return
         if (res.error) throw new Error(res.error)
         const paths = res.paths.filter((p): p is string => typeof p === 'string' && p !== '')
@@ -144,13 +147,17 @@ export function useComposerAttachments({ resetKey, granted, post, deniedNotice }
   }, [])
 
   const clear = useCallback(() => { setFiles([]); setResizedInfo({}) }, [])
-  const restore = useCallback((paths: string[]) => {
+  const restore = useCallback((paths: string[], resized?: Record<string, ResizeInfo>) => {
     setFiles(prev => [...paths, ...prev.filter(p => !paths.includes(p))])
+    if (resized && Object.keys(resized).length) setResizedInfo(prev => ({ ...prev, ...resized }))
   }, [])
   const stage = useCallback((paths: string[]) => {
     setFiles(prev => [...prev, ...paths.filter(p => !prev.includes(p))])
   }, [])
   const dismissNotice = useCallback(() => setNotice(''), [])
+  /** End every upload still in flight, as the composer's per-file cancel does:
+   *  the requests abort, nothing is staged and no notice is raised. */
+  const cancelUploads = useCallback(() => { controllers.current.forEach(c => c.abort()) }, [])
 
   const onPaste = useCallback((e: ClipboardEvent<HTMLTextAreaElement>) => {
     const data = e.clipboardData
@@ -176,7 +183,7 @@ export function useComposerAttachments({ resetKey, granted, post, deniedNotice }
   }, [addFiles])
 
   return {
-    granted, files, resizedInfo, uploading: inFlight.length > 0, uploadingNames, notice, dismissNotice,
+    granted, files, resizedInfo, uploading: inFlight.length > 0, uploadingNames, notice, dismissNotice, cancelUploads,
     addFiles, removeFile, clear, restore, stage, onPaste, onDragOver, onDrop,
   }
 }

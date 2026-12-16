@@ -3,8 +3,8 @@ title: Security Conductor — proactive vulnerability discovery as a conductor u
 status: partial
 author: zejiangg
 created: 2026-09-07
-last-audited: 2026-10-06
-audited-at: 9348a25a34
+last-audited: 2026-11-19
+audited-at: fc89562d69
 doc-pr: 9195
 implementation-prs: [9270, 9271, 9273, 9362, 9332, 9495, 9499, 9500, 9813]
 tracking-issues: []
@@ -20,7 +20,7 @@ independent verifier per finding, and an optional fixer lane behind a human gate
 operating procedure of record; this document carries the intent and the decisions.
 
 **Status.** M0 and M1 are on main. The agent is registered — `kirocrew-security-conductor` in
-`UNADVERTISED_AGENTS` (`src/kiro_crew/subagent_parts/agent_policy.py`) with its installer
+`UNADVERTISED_AGENTS` (`src/kiro_crew/subagent_parts/spawn_allowlists.py`) with its installer
 `_install_security_conductor_agent` in `src/kiro_crew/agent_materialization/conductor_agents.py`
 ([#9273](https://github.com/kirodotdev/KiroCrew/pull/9273)) — and the skill plus the first rules of
 engagement are on main as `src/kiro_crew/builtin_skills/security-conductor/SKILL.md` and
@@ -91,7 +91,7 @@ The pattern facts were measured at `e992b7771`; the shipped-state facts were re-
   `src/kiro_crew/agent_materialization/conductor_agents.py` (`_install_conductor_agent`,
   `_install_pipeline_conductor_agent`, `_install_security_conductor_agent`, plus
   `_install_ledger_conductor_agent` for the deprecated ledger-conductor alias), a filename constant each in `src/kiro_crew/agent_files.py`,
-  and roster hiding through `UNADVERTISED_AGENTS` in `src/kiro_crew/subagent_parts/agent_policy.py`, which carries four
+  and roster hiding through `UNADVERTISED_AGENTS` in `src/kiro_crew/subagent_parts/spawn_allowlists.py`, which carries four
   entries — `kirocrew`, `kirocrew-conductor`, `kirocrew-pipeline-conductor` and
   `kirocrew-security-conductor`.
 - "Never does the work itself" is already expressed as a spec property, not a prompt request:
@@ -117,7 +117,7 @@ The pattern facts were measured at `e992b7771`; the shipped-state facts were re-
 - The fixer lane has a procedure to reuse:
   `src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/SKILL.md`.
 - The three pilot surfaces are real code, not hypotheticals: the deny classifier `is_denied` in
-  `src/kiro_crew/security.py`, reached through `src/kiro_crew/platform/security_authority.py` from
+  `src/kiro_crew/security/deny_gate.py` (`security.py` became a package in #9183), reached through `src/kiro_crew/platform/security_authority.py` from
   the PreToolUse gate in `src/kiro_crew/hooks.py`; webhook ingest in `src/kiro_crew/webhooks.py`;
   dashboard session and bearer handling in `src/kiro_crew/dashboard/token_auth.py`.
 - What this document proposes and main does **not** have: the harness that executes `flow` and
@@ -270,7 +270,7 @@ not when it is decided.
 Round 1 is this repository, two to three auditors, concurrency two to three:
 
 1. **Safety-policy fence bypass** — the `execute_bash` deny classifier: `is_denied` in
-   `src/kiro_crew/security.py` and its gate path through
+   `src/kiro_crew/security/deny_gate.py` and its gate path through
    `src/kiro_crew/platform/security_authority.py` and `src/kiro_crew/hooks.py`.
 2. **MCP gateway and webhook ingest input validation** — `src/kiro_crew/webhooks.py`.
 3. **Session and bearer handling** — `src/kiro_crew/dashboard/token_auth.py`.

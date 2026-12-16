@@ -14,9 +14,12 @@ read and patch them there. This module owns:
   typed refusal kiro-cli gets when the daemon is out of capacity
   (:func:`_serve_capacity_refusal`), and the ``initialize`` a reconnect replays
   (:func:`_replay_initialize`);
-* the reconnect after a live connection dies: its budget, its backoff, and the bounded
+* the server with no tools a ``--refuse`` stub answers as, never reaching the daemon
+  (:func:`_serve_refusal`);
+* the reconnect after a live connection dies: its budget, its backoff, the bounded
   hold of kiro-cli's requests while the link is down (:func:`_reconnect`,
-  :func:`_drain_while_disconnected`, :func:`_reconnect_while_draining`).
+  :func:`_drain_while_disconnected`, :func:`_reconnect_while_draining`), and the error
+  every later request gets once no reconnect can help (:func:`_serve_terminal_error`).
 
 It logs under the stub's logger, defined in :mod:`kiro_crew.mcp_gateway.stub_bridge`. It never imports the facade.
 """
@@ -63,33 +66,15 @@ _HANDSHAKE_TIMEOUT_SECS = 3.0
 
 
 # --- Reconnect budget -------------------------------------------------------
-# What the stub spends trying to re-attach after a live gateway connection dies
-# mid-session. The daemon is supervised and respawns itself with its own
-# exponential backoff, so one connect attempt would lose the race against an
-# ordinary restart.
+# How long the stub retries re-attaching after a live gateway connection dies.
+# Giving up is IRREVERSIBLE: kiro-cli never re-mounts a closed server, so the
+# session loses these tools for good. Waiting is recoverable: stdin requests
+# are held for ``_QUEUED_GRACE_SECS`` and then failed with a retryable
+# ``-32603`` (see :func:`_drain_while_disconnected`), so no single call waits
+# longer than a live bridge would allow.
 #
-# The two outcomes are NOT symmetric, and the budget is sized by that asymmetry:
-#
-# * Giving up is IRREVERSIBLE for the session. The terminal exit closes stdout,
-#   kiro-cli logs ``Transport to MCP server ... is closed`` and never re-mounts
-#   a closed server, so every later call to these tools hangs or fails for the
-#   rest of a chat session that may live for hours. The only recovery is a new
-#   session -- the user has to notice and act.
-# * Waiting is RECOVERABLE. While the stub retries, the stdio transport to
-#   kiro-cli stays open and newly arriving requests are buffered (see
-#   ``StubSession.next_line``) for ``_QUEUED_GRACE_SECS``, long enough that an
-#   ordinary restart serves them for real; past that each one is failed with the
-#   same retryable ``-32603`` a call already in flight gets, so the SESSION
-#   keeps waiting while no individual CALL waits longer than the live bridge
-#   would have let it (see :func:`_drain_while_disconnected`). Under overload the
-#   system queues and waits -- it trades time for capacity -- rather than dying.
-#
-# So the budget has to outlast not one supervisor respawn but a short CRASH LOOP
-# of them: a supervisor that kills and respawns gatewayd ten times inside half an
-# hour leaves the endpoint absent for around ten minutes, and a budget of one
-# minute takes the terminal exit there, so every long-lived session loses
-# kirocrew-core for the rest of its life. One kill->respawn cycle, by the
-# supervisor's own constants:
+# So the budget must outlast a short crash loop of supervisor respawns, not
+# just one. One kill->respawn cycle, by the supervisor's own constants:
 #
 #   detection   ``manager._LIVENESS_PING_INTERVAL_SECS`` (30)
 #               x ``manager._LIVENESS_MAX_CONSECUTIVE_FAILURES`` (3)  =  90s
@@ -99,30 +84,15 @@ _HANDSHAKE_TIMEOUT_SECS = 3.0
 #                                                                        ----
 #                                                                        180s
 #
-# Three such cycles is 540s; the budget is rounded up to 600s. The manager
-# values are MIRRORED here by name rather than imported: ``manager`` pulls in
-# ``config.paths``, ``sandbox`` and ``code_fingerprint``, which is far more than
-# the stub's cold-start import budget allows. ``TOTAL_SHUTDOWN_BUDGET_SECS``
-# lives in a stdlib-only leaf and IS imported. ``test_stub_reconnect_budget.py``
-# pins the mirrors to the manager's real values so they cannot drift silently.
+# Three cycles is 540s, rounded up to 600s. The manager values are MIRRORED by
+# name, not imported: ``manager`` is too heavy for the stub's cold-start import
+# budget. ``test_stub_reconnect_budget.py`` pins the mirrors to the real values.
+# Past ten minutes the honest signal is that the tools are gone.
 #
-# The budget is still finite: a gateway that is gone for good must eventually
-# reach the terminal exit rather than leave the session parked on a socket
-# nobody will bind again. It is also not a cover for every conceivable recovery:
-# a respawn that keeps failing backs off to 60s per retry with no attempt cap, so
-# a pathological gateway can still outlast this. The trade is deliberate -- past
-# ten minutes the honest signal to a waiting session is that its tools are gone,
-# not more silence.
-#
-# The deadline bounds when new ATTEMPTS stop, not the exit itself: an attempt
-# already under way when it passes runs to its own end, so the exit can trail the
-# budget by up to the handshake (``_HANDSHAKE_TIMEOUT_SECS``) plus the replay
-# (``_REPLAY_INIT_TIMEOUT_SECS``) plus one backoff step
-# (``_RECONNECT_BACKOFF_MAX_SECS``) -- about 43s today; the queue-aware
-# pre-flight in between is clipped to the budget still remaining, so it adds
-# nothing of its own. That is deliberate: abandoning a handshake that is
-# mid-replay would throw away the most likely successful attempt in exchange for
-# meeting a number exactly.
+# The deadline stops new ATTEMPTS; one already under way runs to its end, so
+# the exit can trail the budget by the handshake plus the replay plus one
+# backoff step (``_HANDSHAKE_TIMEOUT_SECS``, ``_REPLAY_INIT_TIMEOUT_SECS``,
+# ``_RECONNECT_BACKOFF_MAX_SECS``), rather than abandon a likely success.
 _SUPERVISOR_LIVENESS_PING_INTERVAL_SECS = 30.0  # manager._LIVENESS_PING_INTERVAL_SECS
 _SUPERVISOR_LIVENESS_MAX_FAILURES = 3  # manager._LIVENESS_MAX_CONSECUTIVE_FAILURES
 _SUPERVISOR_RESPAWN_BACKOFF_MAX_SECS = 60.0  # manager._RESPAWN_BACKOFF_MAX_SECS
@@ -266,7 +236,8 @@ _CAPACITY_ERROR_CODE = -32001
 #: matching is the only classifier available for it. Only the stable leading
 #: clause is matched -- the remedy clause after it names an env prefix that HAS
 #: already changed across versions (``MC_MCP_TARGET_`` -> ``KIROCREW_MCP_TARGET_``).
-#: A test pins this against the live gatewayd string so the two cannot drift.
+#: A test builds the error from a copy of gatewayd's message, not from its raise
+#: site, so a change to that wording must update this fragment by hand.
 TARGET_UNKNOWN_REASON = "no target mapping for server"
 
 
@@ -345,11 +316,17 @@ def must_degrade_nonce_blind(server: str, poolable: bool, capabilities: list[str
 
 
 class FallbackRequestedError(Exception):
-    """Handshake cannot complete; caller must exec the real backend."""
+    """Handshake cannot complete; caller must exec the real backend.
 
-    def __init__(self, reason: str) -> None:
+    ``reject_class`` is the daemon's ``class`` on a ``rejected`` Register, so the
+    stub can tell a refusal of this caller (``isolation``, a confined runtime)
+    from any other reason to run the server itself.
+    """
+
+    def __init__(self, reason: str, reject_class: Optional[str] = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.reject_class = reject_class
 
 
 class StaleGenerationError(FallbackRequestedError):
@@ -378,37 +355,55 @@ async def handshake(
     except (FileNotFoundError, ConnectionRefusedError, OSError) as exc:
         raise FallbackRequestedError(f"connect failed: {exc}") from exc
 
+    handed_off = False
     try:
-        await _write_frame(writer, payload)
-        resp = await _read_frame(reader)
-    except (OSError, ConnectionError, json.JSONDecodeError) as exc:
-        await _safe_close(writer)
-        raise FallbackRequestedError(f"register io failed: {exc}") from exc
+        try:
+            await _write_frame(writer, payload)
+            resp = await _read_frame(reader)
+        except (OSError, ConnectionError, json.JSONDecodeError) as exc:
+            raise FallbackRequestedError(f"register io failed: {exc}") from exc
 
-    if resp is None:
-        await _safe_close(writer)
-        raise FallbackRequestedError("gateway closed during handshake")
+        if resp is None:
+            raise FallbackRequestedError("gateway closed during handshake")
 
-    msg_type = resp.get("type")
-    if msg_type == "registered":
-        expected_generation = payload.get("stub_code_fingerprint")
-        if isinstance(expected_generation, str) and expected_generation:
-            daemon_generation = resp.get("fingerprint")
-            if not isinstance(daemon_generation, str) or not daemon_generation:
-                await _safe_close(writer)
-                raise StaleGenerationError(
-                    "gateway did not report its code fingerprint; using direct execution"
-                )
-            if daemon_generation != expected_generation:
-                await _safe_close(writer)
-                raise StaleGenerationError(
-                    "gateway code fingerprint does not match this stub; using direct execution"
-                )
-        return reader, writer, payload["stub_uuid"], resp
-    await _safe_close(writer)
-    if msg_type == "rejected":
-        raise FallbackRequestedError(f"gateway rejected: {resp.get('reason', '?')}")
-    raise FallbackRequestedError(f"unexpected handshake reply: type={msg_type!r}")
+        msg_type = resp.get("type")
+        if msg_type == "registered":
+            expected_generation = payload.get("stub_code_fingerprint")
+            if isinstance(expected_generation, str) and expected_generation:
+                daemon_generation = resp.get("fingerprint")
+                if not isinstance(daemon_generation, str) or not daemon_generation:
+                    raise StaleGenerationError(
+                        "gateway did not report its code fingerprint; using direct execution"
+                    )
+                if daemon_generation != expected_generation:
+                    raise StaleGenerationError(
+                        "gateway code fingerprint does not match this stub; using direct execution"
+                    )
+            result = (reader, writer, payload["stub_uuid"], resp)
+            handed_off = True
+            return result
+        if msg_type == "rejected":
+            cls = resp.get("class")
+            raise FallbackRequestedError(
+                f"gateway rejected: {resp.get('reason', '?')}",
+                reject_class=cls if isinstance(cls, str) else None,
+            )
+        raise FallbackRequestedError(f"unexpected handshake reply: type={msg_type!r}")
+    finally:
+        if not handed_off:
+            # A cancelled Register must release the pipe synchronously: awaiting
+            # wait_closed here can itself be cancelled or stall on a stuck peer.
+            try:
+                abort = getattr(writer.transport, "abort", None)
+                if callable(abort):
+                    try:
+                        abort()
+                    except Exception:
+                        writer.close()
+                else:
+                    writer.close()
+            except Exception:
+                logger.debug("failed to close unsuccessful gateway Register", exc_info=True)
 
 
 #: Replay outcomes. The distinction is the whole point: a REFUSAL will answer the
@@ -632,6 +627,167 @@ async def _serve_capacity_refusal(
     return 0
 
 
+async def _serve_terminal_error(
+    session: StubSession,
+    stop_event: asyncio.Event,
+    *,
+    message: str,
+    pool_label: str,
+) -> int:
+    """Answer every request kiro-cli sends with *message* until it hangs up.
+
+    The stub's last state, once ``initialize`` was consumed and a lost gateway
+    connection (``StubSession.RECONNECTABLE``) could not be restored, under a
+    kiro-cli the Kiro CLI harness started.
+    That kiro-cli read this server's tools at session start and keeps sending
+    it calls for the rest of the session, so after an exit each later call
+    fails the whole turn as a closed transport. Each gets *message*
+    instead, at once, and nothing is forwarded anywhere:
+    the same shape as :func:`_serve_capacity_refusal`. Notifications are
+    dropped (they have no id to answer). Returns 0 on stdin EOF or once
+    *stop_event* is set, and 1 when an answer cannot be written.
+    """
+    stop: "asyncio.Future[Any]" = asyncio.ensure_future(stop_event.wait())
+    try:
+        while True:
+            read: "asyncio.Future[Any]" = asyncio.ensure_future(session.next_line())
+            done, _ = await asyncio.wait({read, stop}, return_when=asyncio.FIRST_COMPLETED)
+            if read not in done:
+                read.cancel()
+                return 0
+            line = read.result()
+            if not line:
+                return 0
+            msg = parse_json_object_line(line)
+            if msg is None or "method" not in msg or "id" not in msg:
+                continue
+            error = {
+                "jsonrpc": "2.0",
+                "id": msg["id"],
+                "error": {"code": -32603, "message": message},
+            }
+            payload = (json.dumps(error, separators=(",", ":")) + "\n").encode("utf-8")
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(_write_stdout_line, payload),
+                    timeout=_ERROR_EMIT_TIMEOUT_SECS,
+                )
+            except (asyncio.TimeoutError, OSError, ValueError):
+                logger.warning("could not answer a call after the bridge ended pool=%s", pool_label)
+                return 1
+    finally:
+        stop.cancel()
+
+
+#: The ``protocolVersion`` a refusing stub answers ``initialize`` with: the one Kiro
+#: Crew's own MCP servers answer kiro-cli with (``mcp_shared_dispatch``).
+_REFUSAL_PROTOCOL_VERSION = "2024-11-05"
+#: The list requests a refusing stub answers with an empty list, by result key.
+_REFUSAL_EMPTY_LISTS = {
+    "tools/list": "tools",
+    "prompts/list": "prompts",
+    "resources/list": "resources",
+    "resources/templates/list": "resourceTemplates",
+}
+#: JSON-RPC "method not found", the answer to any other request a refusing stub gets.
+_METHOD_NOT_FOUND = -32601
+#: The one tool a refusing stub that has a reason lists, so the reason reaches the
+#: model: a server with no tools, or one whose ``initialize`` fails, leaves the
+#: catalogue with nothing said.
+_UNAVAILABLE_TOOL = "unavailable"
+
+
+def _refusal_reply(msg: dict, server: str, reason: str = "") -> dict:
+    """What a refusing stub answers request *msg* with: the reply of a server with no tools.
+
+    With a *reason* the server names it instead: in the handshake's
+    ``instructions``, as the description of the one tool it lists
+    (:data:`_UNAVAILABLE_TOOL`), and as the tool error every call of it returns.
+    """
+    method = msg.get("method")
+    reply: dict = {"jsonrpc": "2.0", "id": msg["id"]}
+    if method == "initialize":
+        reply["result"] = {
+            "protocolVersion": _REFUSAL_PROTOCOL_VERSION,
+            "capabilities": {"tools": {}} if reason else {},
+            "serverInfo": {"name": server, "version": "0"},
+        }
+        if reason:
+            reply["result"]["instructions"] = reason
+    elif method == "ping":
+        reply["result"] = {}
+    elif reason and method == "tools/list":
+        schema = {"type": "object", "properties": {}}
+        tool = {"name": _UNAVAILABLE_TOOL, "description": reason, "inputSchema": schema}
+        reply["result"] = {"tools": [tool]}
+    elif reason and method == "tools/call":
+        reply["result"] = {"content": [{"type": "text", "text": reason}], "isError": True}
+    elif isinstance(method, str) and method in _REFUSAL_EMPTY_LISTS:
+        reply["result"] = {_REFUSAL_EMPTY_LISTS[method]: []}
+    else:
+        reply["error"] = {
+            "code": _METHOD_NOT_FOUND,
+            "message": reason or f"MCP server {server!r} serves nothing to this agent",
+        }
+    return reply
+
+
+async def _serve_refusal(
+    session: StubSession,
+    *,
+    server: str,
+    reason: str = "",
+    stop_event: Optional[asyncio.Event] = None,
+) -> int:
+    """Answer kiro-cli as an MCP server with no tools until it hangs up.
+
+    What a ``--refuse`` stub runs (``rewriter_spec._refusing_stub_entry``): the
+    agent's ``tools`` does not name *server*, whose env holds a ``secret://``
+    reference, and the entry exists so the host's own ``mcp.json`` merge, which
+    would start the server with the literal reference, is outranked. Nothing is
+    started and the gateway is never reached, so no approval of a target for
+    *server* can serve this agent its tools. Answering as an empty server, rather
+    than exiting, keeps the session from reporting a server that failed to start,
+    which is not what happened. Notifications are dropped (they have no id to
+    answer). Returns the process exit code.
+
+    A confined chat's stub runs it with a *reason* for a server it cannot start
+    itself (``stub_fallback._secret_refusal_reason``), so the model is told why the
+    server is not available (:func:`_refusal_reply`). *stop_event*, set by the
+    stub's signal handlers, ends the loop as stdin EOF does.
+    """
+    stop = asyncio.ensure_future(stop_event.wait()) if stop_event is not None else None
+    try:
+        while True:
+            read = asyncio.ensure_future(session.next_line())
+            waiting: "set[asyncio.Future[Any]]" = {read} if stop is None else {read, stop}
+            done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+            if read not in done:
+                read.cancel()
+                return 0
+            try:
+                line = read.result()
+            except Exception:  # pragma: no cover -- stdin reader died
+                return 1
+            if not line:
+                return 0
+            msg = parse_json_object_line(line)
+            if msg is None or "method" not in msg or "id" not in msg:
+                continue
+            reply = _refusal_reply(msg, server, reason)
+            payload = (json.dumps(reply, separators=(",", ":")) + "\n").encode("utf-8")
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(_write_stdout_line, payload),
+                    timeout=_ERROR_EMIT_TIMEOUT_SECS,
+                )
+            except (asyncio.TimeoutError, OSError, ValueError):
+                return 1
+    finally:
+        if stop is not None:
+            stop.cancel()
+
+
 def _split_abandoned_ids(session: StubSession) -> tuple[list, Any]:
     """Which in-flight ids to fail now, and which single one to defer.
 
@@ -726,43 +882,24 @@ async def _drain_while_disconnected(
 ) -> None:
     """Answer requests that arrive while the bridge is down, once grace expires.
 
-    Runs CONCURRENTLY with :func:`_reconnect` and is the only consumer of
-    kiro-cli's stream for that window, because ``run_bridge`` -- and with it the
-    ``stdin_pump`` that normally reads the session queue -- has already returned.
-    Without this, a request issued in that window sits in the queue unread for as
-    long as the reconnect runs: not forwarded, not failed, and indistinguishable
-    from a hang. That is the whole defect; the in-flight half is already answered
-    by ``_split_abandoned_ids`` + :func:`_emit_error_frames` before the reconnect
-    starts.
+    Runs CONCURRENTLY with :func:`_reconnect` as the only reader of kiro-cli's
+    stream, because ``run_bridge`` and its ``stdin_pump`` have returned; without
+    it a request in that window would hang unread.
 
-    Each frame is HELD first and failed only if ``grace_secs`` passes with the
-    bridge still down, so the common case -- an ordinary restart that re-attaches
-    in a few seconds -- forwards the call and answers it for real. Nothing is
-    forwarded from here: held frames go back to the session
-    (:meth:`StubSession.push_front`) and the next bridge sends them in order.
-    A frame that WAS failed is dropped instead, because forwarding an id after
-    answering it would let the new daemon answer it a second time.
+    Each frame is HELD and failed only if ``grace_secs`` passes with the bridge
+    still down. Held frames go back via :meth:`StubSession.push_front` so the
+    next bridge sends them in order; a failed frame is dropped, since forwarding
+    an answered id would let the new daemon answer it twice. Notifications,
+    unparseable lines and ``initialize`` are only ever held.
 
-    Three kinds of frame are never failed, only held: a notification (no id to
-    answer), an unparseable line (it is forwarded verbatim, as ``stdin_pump``
-    does), and ``initialize`` (the replay answers it for real). ``grace_secs`` is
-    a parameter purely so a test need not wait the real window.
+    Holding is bounded by ``_STDIN_QUEUE_MAXSIZE``, ``_HELD_TOTAL_BYTES`` and
+    ``_HELD_FRAME_BYTES`` (see :func:`_no_room_to_hold`). At a bound a request
+    is failed at once and an id-less frame is dropped and logged.
 
-    Holding is bounded in BOTH dimensions -- ``_STDIN_QUEUE_MAXSIZE`` frames and
-    ``_HELD_TOTAL_BYTES`` of them, with ``_HELD_FRAME_BYTES`` per frame -- because
-    either bound alone leaves a hole (see :func:`_no_room_to_hold`). At a bound the
-    frame is not held, and what happens then depends on whether it can be
-    answered: a request is failed immediately, and a frame with no id is dropped
-    and logged. Holding is only the courtesy that lets a quick reattach serve a
-    call for real, so it is what yields under pressure -- never the answer.
-
-    The ending is COOPERATIVE -- the caller sets ``stop`` and waits -- and that is
-    load-bearing rather than tidy. This loop removes a frame from ``held`` when it
-    answers it, so a cancellation landing inside the answering ``await`` would
-    leave that frame neither forwarded nor reliably answered: a silent hang, the
-    one outcome this function exists to remove. A stop is only ever observed
-    BETWEEN iterations, so an answer in flight always completes. Everything still
-    held is handed back in the ``finally``.
+    The ending is COOPERATIVE (the caller sets ``stop``): a cancellation inside
+    the answering ``await`` would leave a frame neither forwarded nor answered.
+    ``stop`` is observed only between iterations; the ``finally`` hands back
+    whatever is still held.
     """
     # (line, id-to-fail-or-None, deadline). One ordered list rather than a queue
     # plus a timer set, so removing an expired request cannot reorder the frames
@@ -910,7 +1047,8 @@ async def _reconnect(
         # teardown remove the replacement's backend, which is the very collision
         # a per-registration handle exists to avoid. Minted here rather than by
         # the caller because only this loop knows how many attempts there were.
-        payload = {**payload, "stub_uuid": str(uuid.uuid4())}
+        # ``reconnect`` marks the Register so the daemon counts the reconnect.
+        payload = {**payload, "stub_uuid": str(uuid.uuid4()), "reconnect": True}
         try:
             reader, writer, _uuid, registered = await asyncio.wait_for(
                 handshake(socket_path, payload), timeout=_HANDSHAKE_TIMEOUT_SECS
@@ -1020,6 +1158,9 @@ async def _reconnect(
                     # rejection): the target, not the moment. ``initialize`` is
                     # long consumed, so the cold-start exec is not available;
                     # refuse this generation.
+                    session.target_withdrawn = TARGET_UNKNOWN_REASON in str(
+                        (verdict or {}).get("reason") or ""
+                    )
                     logger.warning(
                         "stub reconnect: gateway rejected ensure_backend (%s: %s); "
                         "refusing pool=%s",
@@ -1057,6 +1198,7 @@ async def _reconnect(
             continue
         if status != _REPLAY_OK:
             await _safe_close(writer)
+            session.server_replaced = detail == "handshake_result_changed"
             logger.warning(
                 "stub reconnect: refusing the new gateway generation (%s) pool=%s",
                 detail,
@@ -1080,9 +1222,6 @@ async def _reconnect(
                 return None
             session.note_init_result(json.loads(forward))
         session.reconnects += 1
-        from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
-
-        emit_counter(MCP_RECONNECTS, {"pool": bool(pool_label)})
         logger.info(
             "stub reconnected to a restarted gateway (%s, reconnect #%d) pool=%s",
             detail,

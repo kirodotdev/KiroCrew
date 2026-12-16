@@ -17,16 +17,20 @@ import subprocess
 import time
 from pathlib import Path
 
-from kiro_crew.pod import launchd, runtime, runtime_home
+from kiro_crew.pod import home_liveness, launchd
+from kiro_crew.pod import limits as pod_limits
+from kiro_crew.pod import runtime, runtime_home
 from kiro_crew.pod import unit as unit_mod
 from kiro_crew.pod import windows as win_backend
-from kiro_crew.pod.config import PodConfig
+from kiro_crew.pod.config import SYSTEMCTL_STOP_WAIT_SECS, PodConfig
 
-# --------------------------------------------------------------------------- #
 # Sentinel in stop_pod's stdout meaning the pod NAME was reclaimed by a new pod
 # mid-teardown (down/up race). The old pod is gone, but per-name state (the env
 # file pinning CHECKOUT=) now belongs to the NEW pod and must not be deleted.
 RECLAIMED_MARKER = "pod-name-reclaimed-by-new-pod"
+#: In the stdout of a Windows stop that kept a HOME something outside the pod still
+#: uses. Its refusal names the way out, so the CLI adds no manual procedure to it.
+HOME_IN_USE_MARKER = "pod-home-still-in-use"
 
 
 def _write_and_load_unit(cfg: PodConfig) -> subprocess.CompletedProcess | None:
@@ -96,8 +100,9 @@ def loaded_teardown_hook(cfg: PodConfig, name: str) -> bool | None:
 
 
 def _install_pod_dropin(cfg: PodConfig, name: str) -> subprocess.CompletedProcess | None:
-    """Pin pod *name* to its checkout binary, or return a start-blocking failure."""
-    checkout = runtime.read_env_file(cfg, name).get("CHECKOUT", "")
+    """Pin pod *name* to its checkout binary and its ceilings, or return a failure."""
+    env_data = runtime.read_env_file(cfg, name)
+    checkout = env_data.get("CHECKOUT", "")
     if not checkout:
         return subprocess.CompletedProcess(
             args=[],
@@ -110,7 +115,19 @@ def _install_pod_dropin(cfg: PodConfig, name: str) -> subprocess.CompletedProces
             ),
         )
     try:
-        unit_mod.install_dropin(cfg, name, Path(checkout).expanduser())
+        limits = pod_limits.from_env(env_data)
+    except pod_limits.LimitError as exc:
+        # Refused rather than defaulted: a hand-edited ceiling the operator meant
+        # must not silently become 4G, and systemd would reject a malformed one
+        # with a parse error that names neither the file nor the key.
+        return subprocess.CompletedProcess(
+            args=[],
+            returncode=1,
+            stdout="",
+            stderr=f"pod {name!r} has an invalid ceiling in {cfg.env_file(name)}: {exc}",
+        )
+    try:
+        unit_mod.install_dropin(cfg, name, Path(checkout).expanduser(), limits)
     except (OSError, ValueError) as exc:
         return subprocess.CompletedProcess(
             args=[],
@@ -246,17 +263,71 @@ def halt_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
             return launchd.stop(cfg, name)
         if runtime.IS_WINDOWS:
             return win_backend.stop(cfg, name)
-        if loaded_teardown_hook(cfg, name) is not False:
+        if loaded_teardown_hook(cfg, name) is not False or not unit_mod.unit_is_current(cfg):
             refused = _refresh_stale_unit(cfg)
             if refused is not None:
                 return refused
-        return runtime.systemctl("stop", runtime.pod_unit(cfg, name))
+        return runtime.systemctl(
+            "stop", runtime.pod_unit(cfg, name), timeout=SYSTEMCTL_STOP_WAIT_SECS
+        )
+
+
+def restart_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
+    """Stop pod *name*, KEEP its HOME, and start it again from its env file.
+
+    :func:`halt_pod` followed by :func:`start_pod` under one hold of the name
+    mutex, so a concurrent ``down`` cannot reclaim the home in the gap. The start
+    re-renders the per-pod drop-in (Linux), plist (macOS) or wrapper (Windows)
+    from the env file, which is how a changed ``MEMORY=`` / ``CPU=`` takes effect
+    without reclaiming sessions, config, installed apps or downloaded models.
+
+    A pod that is not running is simply started, so ``restart`` also revives a pod
+    that crashed and left its home behind. A failed halt is returned unchanged and
+    nothing is started: the old gateway may still be serving.
+
+    Refused on Windows before anything is stopped. The Windows stop keeps the run
+    receipt and the home, and the Windows start refuses to boot over either, so a
+    halt-then-start there would stop the gateway and leave it down.
+    """
+    if runtime.IS_WINDOWS:
+        return subprocess.CompletedProcess(
+            args=[],
+            returncode=1,
+            stdout="",
+            stderr=(
+                "pod restart is not supported on Windows: a Windows pod cannot start "
+                "again over the home and run record its stop keeps. Nothing was "
+                f"stopped. `kirocrew pod down {name}` then `kirocrew pod up {name}` "
+                "restarts it with a fresh home."
+            ),
+        )
+    with runtime.pod_name_mutex(cfg, name):
+        # Checked before the halt: the Linux start re-validates these and refuses a
+        # bad one, so a hand-edited or now over-cap value found only then would
+        # leave a healthy pod stopped. Other platforms are checked too, so a value
+        # every platform records is never left unvalidated.
+        try:
+            pod_limits.from_env(runtime.read_env_file(cfg, name))
+        except pod_limits.LimitError as exc:
+            return subprocess.CompletedProcess(
+                args=[],
+                returncode=1,
+                stdout="",
+                stderr=(
+                    f"pod {name!r} has an invalid ceiling in {cfg.env_file(name)}: {exc}. "
+                    "Nothing was stopped."
+                ),
+            )
+        halted = halt_pod(cfg, name)
+        if halted.returncode != 0:
+            return halted
+        return start_pod(cfg, name)
 
 
 def stop_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
     """Stop pod *name* and reclaim its isolated HOME, or say why it could not.
 
-    Teardown lives HERE on both platforms rather than in a post-stop service hook.
+    Teardown lives HERE on every backend rather than in a post-stop service hook.
     systemd runs ``ExecStopPost`` before the final kill of the unit's cgroup, so a
     hook-based delete raced the pod's own surviving subprocesses — they reopened
     their audit log in append mode and recreated the directory behind it — and it
@@ -276,33 +347,61 @@ def stop_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
             return _stop_pod_windows(cfg, name)
         # A unit installed by an OLDER build still carries the destructive
         # ExecStopPost, and `systemctl stop` runs it before our drain — deleting
-        # the HOME under the pod's own live processes, which is the exact defect
-        # this path exists to remove. Refresh BEFORE stopping: daemon-reload
+        # the HOME under the pod's own live processes. Refresh BEFORE stopping: daemon-reload
         # re-parses the fragment for an already-running unit, and the stop job has
         # not started yet, so the refreshed (hookless) definition is what runs.
         #
-        # Gated on what systemd has LOADED, never on the unit file: disk freshness
+        # A loaded hook or a stale unit file requires refresh: disk freshness
         # is not proof of a load, so a hookless file can sit in front of a cached
-        # definition that still deletes the HOME. An unanswerable query counts as
-        # "hook present" — the only safe reading.
+        # definition that still deletes the HOME, while missing required
+        # directives can leave the stop timeout unbounded by our wait.
+        # An unanswerable hook query counts as "hook present".
         #
-        # Refuse rather than proceed when the reload fails. Proceeding would mean
-        # knowingly triggering the hook-races-live-processes defect this change
-        # removes, on the argument that the HOME is being deleted anyway — the
-        # same reasoning the fix rejects. A pod left running after a loud,
+        # Refuse rather than proceed when the reload fails. Proceeding would
+        # knowingly let the hook race the pod's live processes, and that the HOME
+        # is being deleted anyway does not justify it. A pod left running after a loud,
         # retryable failure is the safer end state.
-        if loaded_teardown_hook(cfg, name) is not False:
+        if loaded_teardown_hook(cfg, name) is not False or not unit_mod.unit_is_current(cfg):
             refused = _refresh_stale_unit(cfg)
             if refused is not None:
                 return refused
         # Read the cgroup path BEFORE stopping: systemd clears ControlGroup on
         # an inactive unit.
         procs_file = cgroup_procs_file(cfg, name)
-        cp = runtime.systemctl("stop", runtime.pod_unit(cfg, name))
+        # Also read BEFORE stopping, which leaves every unit inactive: whether
+        # systemd was running anything as this pod. When it was not, nothing the
+        # stop and the drain end can be using the HOME, so whatever still does
+        # runs outside the unit (a gateway started without it, or a child that
+        # outlived one) and only the pod's own evidence can clear the delete. A
+        # name with no HOME has nothing to reclaim and keeps the plain stop.
+        idle_home = cfg.home_dir(name).exists() and (
+            runtime.unit_state(cfg, name)[0] in ("inactive", "failed")
+        )
+        cp = runtime.systemctl(
+            "stop", runtime.pod_unit(cfg, name), timeout=SYSTEMCTL_STOP_WAIT_SECS
+        )
         if cp.returncode != 0:
-            # The unit may still be live; deleting its HOME here is exactly the
-            # race this ordering exists to avoid.
-            return cp
+            if not idle_home:
+                # The unit may still be live; deleting its HOME here is exactly
+                # the race this ordering exists to avoid.
+                return cp
+            # `stop` refuses a unit systemd cannot load ("not loaded"), the shape
+            # of every orphan whose template is gone. There is nothing to stop.
+            cp = subprocess.CompletedProcess(args=cp.args, returncode=0, stdout=cp.stdout or "")
+        if idle_home:
+            blocker = home_liveness.reclaim_blocker(cfg.home_dir(name), home_liveness.proc_links())
+            if blocker is not None:
+                return subprocess.CompletedProcess(
+                    args=[],
+                    returncode=1,
+                    stdout=cp.stdout or "",
+                    stderr=(
+                        f"systemd runs nothing as {runtime.pod_unit(cfg, name)}, but {blocker}, "
+                        f"so its isolated HOME at {runtime_home.resolved_pod_home(cfg, name)} "
+                        f"was NOT deleted. Stop what runs there, then retry "
+                        f"`kirocrew pod down {name}`."
+                    ),
+                )
         survivors = drain_cgroup(procs_file) if procs_file is not None else []
         # Resolved, because cleanup_home reports the resolved path: on a host
         # whose home is a symlink, naming it both ways reads as two directories.
@@ -354,7 +453,7 @@ def stop_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
                 stdout=cp.stdout or "",
                 stderr=(
                     f"pod stopped and its HOME was reclaimed, but the boot override at "
-                    f"{unit_mod.dropin_path(cfg, name)} could not be removed — this pod "
+                    f"{dropin_path} could not be removed — this pod "
                     f"is NOT zero-residue. Delete it, then run `systemctl --user "
                     "daemon-reload`."
                 ),
@@ -435,7 +534,9 @@ def _stop_pod_windows(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
     A boot-contained Job proves the gateway descendants empty after the exact
     publisher retires. The seven filesystem sweeps accommodate delayed Windows
     handle release; they are not a substitute for process retirement. A durable
-    receipt remains until every sweep and the final absence check succeed.
+    receipt remains until every sweep and the final absence check succeed. Before
+    the sweeps, a ``gateway.lock`` still held over that same window keeps the HOME,
+    and the refusal carries :data:`HOME_IN_USE_MARKER`.
     """
     # windows.stop() is authoritative: rc 0 means the gateway is confirmed gone
     # AND the task is deleted. A non-zero rc means one of those could not be
@@ -445,6 +546,33 @@ def _stop_pod_windows(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
     if cp.returncode != 0:
         return cp
     leftover = runtime_home.resolved_pod_home(cfg, name)
+    # The pod's own processes are proven gone here. Windows frees a just-ended
+    # gateway's lock a beat later, as it does its handles, so a lock still held
+    # after the 3 s the sweeps below allow belongs to a process outside the pod,
+    # such as a gateway started by hand on this HOME. No /proc here: the lock
+    # alone decides.
+    for attempt in range(7):
+        blocker = home_liveness.reclaim_blocker(leftover, [])
+        if blocker is None:
+            break
+        if attempt < 6:
+            time.sleep(0.5)
+    else:
+        # A new pod that claimed the name holds the lock: hand over, as below.
+        if win_backend.task_script_path(cfg, name).exists():
+            return subprocess.CompletedProcess(
+                args=[], returncode=0, stdout=RECLAIMED_MARKER, stderr=""
+            )
+        return subprocess.CompletedProcess(
+            args=[],
+            returncode=1,
+            stdout=HOME_IN_USE_MARKER,
+            stderr=(
+                f"pod {name!r} is stopped, but {blocker}, so its isolated HOME at "
+                f"{leftover} was NOT deleted. Stop what runs there, then retry "
+                f"`kirocrew pod down {name}`."
+            ),
+        )
     # Observe the FULL window — no early exit on a clean sample. But DO exit the
     # moment the name is claimed by a NEW pod: a new `up` writes the wrapper
     # script BEFORE creating the task, so script presence is the claim marker for

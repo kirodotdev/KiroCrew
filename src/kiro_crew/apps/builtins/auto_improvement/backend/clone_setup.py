@@ -1,14 +1,15 @@
-"""Validate a GitHub repo URL, clone it with push DISABLED, enumerate its branches.
+"""Validate a GitHub/GitLab repo URL, clone it with push DISABLED, enumerate its branches.
 
 This is the front door of a run: the user names a repository here, and the
 push-disable performed at clone time is the app's #1 safety control — the spine
 refuses to run against a clone whose push remote is live.
 
-Ported from the upstream module, GitHub-only: the internal-host allowlist entry,
-the internal SSH URL construction, and the CloudFarm code path are removed. Only
-`github.com` is accepted, and the clone URL is rebuilt from validated
-owner/repo components (never raw user text) so it is safe as a single git argv
-element.
+Ported from the upstream module: the internal-host allowlist entry, the internal
+SSH URL construction, and the CloudFarm code path are removed. Accepted hosts are
+`github.com`, `gitlab.com`, and any self-managed GitLab host the operator
+allowlisted in ``dashboard.gitlab_hosts`` (the gateway's own allowlist — see
+:func:`_gitlab_hosts`). The clone URL is always rebuilt from validated
+components (never raw user text) so it is safe as a single git argv element.
 """
 
 from __future__ import annotations
@@ -24,11 +25,14 @@ import shutil
 import socket
 import stat
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from kiro_crew.config.paths import data_home
+from kiro_crew.git_tmp_packs import reap_stale_tmp_packs
+from kiro_crew.hooks import is_unc_shape
+from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.platform_compat import (
     IS_WINDOWS,
@@ -43,6 +47,10 @@ from kiro_crew.sandbox import (
 )
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
+from ..profiles import GITHUB_HOSTS as _GITHUB_HOSTS
+from ..profiles.gitlab_repo.glab_cli import GITLAB_SAAS_HOSTS as _GITLAB_SAAS_HOSTS
+from ..profiles.gitlab_repo.glab_cli import glab_prefers_ssh as _glab_prefers_ssh
+from ..profiles.gitlab_repo.glab_cli import host_pinned_env as _glab_host_pinned_env
 from ..spine.git_safety import GIT_SAFE_CONFIG, hook_off_args, require_pinned
 
 #: Alias the ONE shared safe-config so this helper cannot drift from the others (the
@@ -50,6 +58,39 @@ from ..spine.git_safety import GIT_SAFE_CONFIG, hook_off_args, require_pinned
 _GIT_SAFE_CONFIG = GIT_SAFE_CONFIG
 
 logger = logging.getLogger(__name__)
+
+#: git's access-rights advisory, printed after EVERY transport or auth fatal. It names
+#: no cause, so a summary that keeps it reports "and the repository exists." instead
+#: of the ``Permission denied (publickey).`` line printed above it.
+_GIT_ADVISORY = re.compile(
+    r"^(?:Please make sure you have the correct access rights|and the repository exists\.?)\s*$"
+)
+
+#: The progress line ``git clone`` prints first, even when stderr is not a TTY. It
+#: names the absolute scratch path and says nothing about the failure, and kept, it
+#: would push a single ``fatal:`` cause past the caller's length bound.
+_GIT_CLONE_PROGRESS = re.compile(r"^Cloning into (?:bare repository )?'.*'\.\.\.\s*$")
+
+#: How many diagnostic lines a git failure summary keeps, counted from the end.
+_GIT_SUMMARY_LINES = 2
+
+
+def _git_stderr_summary(stderr: str | None) -> str:
+    """git's diagnosis from stderr, advisory removed; callers redact it before bounding it.
+
+    Blank lines, the advisory block and the clone progress line are dropped. A first
+    ``fatal:`` line outside the last ``_GIT_SUMMARY_LINES`` left is returned alone (a failed
+    checkout ends on a recovery hint); else those are space-joined, or the raw last line kept.
+    """
+    lines = [ln.strip() for ln in (stderr or "").strip().splitlines()]
+    kept = [
+        ln
+        for ln in lines
+        if ln and not _GIT_ADVISORY.match(ln) and not _GIT_CLONE_PROGRESS.match(ln)
+    ]
+    tail = kept[-_GIT_SUMMARY_LINES:] or lines[-1:]
+    fatal = next((ln for ln in kept if ln.startswith("fatal:") and ln not in tail), "")
+    return fatal or " ".join(tail)
 
 
 def _git_cwd(repo: Path | str) -> str:
@@ -63,14 +104,47 @@ def _git_cwd(repo: Path | str) -> str:
     return str(Path(repo).absolute())
 
 
-#: Allowlist, never a denylist (defense in depth for SSRF). GitHub only.
-_ALLOWED_HOSTS = frozenset({"github.com", "www.github.com"})
+#: Allowlists, never a denylist (defense in depth for SSRF). Exact-match only, so
+#: suffix lookalikes (``evil-gitlab.com``) and subdomain confusion
+#: (``gitlab.com.evil.com``) both fail.
+
+PROVIDER_GITHUB = "github"
+PROVIDER_GITLAB = "gitlab"
 
 #: https://github.com/<owner>/<repo>[.git][/...]
 _GITHUB_RE = re.compile(
     r"^https://(?:www\.)?github\.com/(?P<owner>[A-Za-z0-9._-]{1,100})"
     r"/(?P<repo>[A-Za-z0-9._-]{1,100}?)(?:\.git)?(?:/.*)?$"
 )
+#: The characters one GitLab namespace/project segment may hold. GitLab nests groups,
+#: so the full project path is a '/'-joined run of segments (group/subgroup/project).
+_GITLAB_SEGMENT_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+)
+_GITLAB_SEGMENT_MAX = 100
+
+
+def _is_gitlab_segment(seg: str) -> bool:
+    """True when ``seg`` is 1-100 characters, all from :data:`_GITLAB_SEGMENT_CHARS`."""
+    return 0 < len(seg) <= _GITLAB_SEGMENT_MAX and all(c in _GITLAB_SEGMENT_CHARS for c in seg)
+
+
+def _keep_allowed(text: str, allowed: frozenset[str], sep: str) -> str:
+    """``text`` with every run of characters outside ``allowed`` replaced by one ``sep``."""
+    out: list[str] = []
+    in_run = False
+    for ch in text:
+        if ch in allowed:
+            out.append(ch)
+            in_run = False
+        elif not in_run:
+            out.append(sep)
+            in_run = True
+    return "".join(out)
+
+
+#: The separator of a URL PATH (always '/', on every OS) — never a filesystem path.
+_URL_SEP = "/"
 _MAX_URL_LEN = 400
 
 #: The cross-cutting push-disable sentinel — matches the spine's isolation check.
@@ -152,8 +226,7 @@ class IsolationProbeError(RuntimeError):
 
 
 #: Signatures only the namespace-sandbox launcher emits on stderr, matched
-#: STRUCTURALLY so repository-influenced text cannot satisfy them (raised by
-#: the Opus review of this branch): a repo may legally be NAMED
+#: STRUCTURALLY so repository-influenced text cannot satisfy them: a repo may legally be NAMED
 #: ``kirocrew_sandbox_x`` (``_GITHUB_RE`` admits ``_``), which puts that
 #: substring into the clone PATH that git echoes on path-printing fatals — so
 #: the script-filename marker only counts inside a real Python traceback frame
@@ -228,6 +301,12 @@ def _origin_urls(repo: Path, *, push: bool) -> list[str] | None:
     disabled" for a clone whose remotes were never read — a misleading 409.
     """
     key = "remote.origin.pushurl" if push else "remote.origin.url"
+    return _local_config_values(repo, key)
+
+
+def _local_config_values(repo: Path, key: str) -> list[str] | None:
+    """Every value of ``key`` in the clone's local config; same contract as
+    :func:`_origin_urls`."""
     where = _git_cwd(repo)
     try:
         proc = subprocess.run(
@@ -462,8 +541,7 @@ def _retire_unsafe_clone(repo: Path) -> Path | None:
 #: ``apps/auto-improvement/data/`` would sit beneath a directory an agent CAN rename, taking
 #: the mount with it. At the top level the only ancestors are the data home and ``$HOME``,
 #: the residual every other fenced leaf already stands on. This mirrors
-#: ``aws_control.storage.STAGING_DIR_LEAF``, top-level for exactly this reason. Raised by the
-#: GPT review of this branch.
+#: ``aws_control.storage.STAGING_DIR_LEAF``, top-level for exactly this reason.
 _QUARANTINE_DIR_LEAF = "quarantined-clones"
 
 
@@ -493,7 +571,7 @@ def _quarantine_root() -> Path | None:
         if is_link_or_junction(root) or first_linked_ancestor(root):
             logger.error("quarantine marker root %s is under a link; refusing to use it", root)
             return None
-        root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        mkdirs_owner_only(root)
         if is_link_or_junction(root):
             return None
         probe = root / f".probe-{secrets.token_hex(8)}"
@@ -626,13 +704,137 @@ def _repository_is_isolated(repo: Path) -> bool:
     return _repository_is_safe(repo) and _push_disabled(repo)
 
 
+#: Local git config key holding which project a clone was made from. `_disable_push`
+#: replaces both origin urls with the sentinel, so after setup the origin cannot say
+#: which repository the clone holds; this key does. It stores a digest, not the url, so
+#: agent-run Bash in the clone cannot read the real remote from git (see `_ok`).
+_CLONE_IDENTITY_KEY = "kirocrew.cloneidentity"
+
+#: Local git config key a clone carries when it was made over HTTPS after ssh refused to
+#: authenticate, so reusing it keeps giving the HTTPS url to later fetches and pushes. Any
+#: value it holds only picks between the two urls of the same validated repository.
+_CLONE_TRANSPORT_KEY = "kirocrew.clonetransport"
+
+
+def _clone_identity(spec: CloneSpec) -> str:
+    """The digest a clone of ``spec`` records. Lower-cased: both forges fold case."""
+    return hashlib.sha256(f"{spec.host}/{spec.path}".lower().encode("utf-8")).hexdigest()
+
+
+def _record_local_value(repo: Path, key: str, value: str) -> bool:
+    """Write ``value`` as the clone's only local value of ``key``. True on success."""
+    where = _git_cwd(repo)
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                where,
+                *_GIT_SAFE_CONFIG,
+                "config",
+                "--local",
+                "--no-includes",
+                "--replace-all",
+                key,
+                value,
+            ],
+            capture_output=True,
+            timeout=30,
+            shell=False,
+            env=_git_env(),
+            cwd=where,
+            **UTF8_TEXT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    try:
+        return proc.returncode == 0 and _local_config_values(repo, key) == [value]
+    except IsolationProbeError:
+        return False
+
+
 @dataclass
 class CloneSpec:
     """The validated, derived clone target, built only from validated components."""
 
-    display: str  # human label: owner/repo
-    clone_url: str  # the https URL git clones FROM
+    display: str  # human label: the full project path (owner/repo or group/sub/project)
+    clone_url: str  # the URL git clones FROM (https, or scp-like ssh)
     dir_name: str  # local dir name under scratch
+    provider: str  # PROVIDER_GITHUB | PROVIDER_GITLAB
+    host: str  # canonical network host, with :port when non-443
+    path: str  # full project path, '/'-separated, no .git
+
+
+def _gitlab_hosts() -> frozenset[str]:
+    """The operator's self-managed GitLab allowlist (``dashboard.gitlab_hosts``).
+
+    Reuses the gateway's allowlist (``dashboard.source_providers.hosts``) rather than
+    growing a second list here: the cached snapshot while it is fresh, else one
+    blocking config read (this validator already blocks on DNS). Imported lazily
+    because this module is also imported by the MCP server. Callers check the SaaS
+    hosts first, so a github.com or gitlab.com URL never reaches this. Fails closed
+    to an empty set on any import or read error.
+    """
+    try:
+        from kiro_crew.dashboard.source_providers.hosts import gitlab_hosts_blocking
+
+        return frozenset(gitlab_hosts_blocking())
+    except Exception:
+        logger.debug("self-managed GitLab allowlist unavailable", exc_info=True)
+        return frozenset()
+
+
+def _host_candidate(host: str, port: int | None) -> str:
+    """``host`` or ``host:port`` in the allowlist's canonical spelling.
+
+    An explicit :443 is treated as absent, matching the gateway's source-provider
+    matcher, so the same URL resolves identically on both sides. An entry without
+    a port never authorizes an arbitrary port on the same host.
+    """
+    return f"{host}:{port}" if port and port != 443 else host
+
+
+#: Longest accepted GitLab ``host/path``. The same as the longest GitHub ``owner/repo``
+#: (39 + 1 + 100), so every name derived from a target (clone directory, workspace key,
+#: chat session key) stays within the limits GitHub targets already fit.
+_GITLAB_DISPLAY_MAX = 140
+
+
+def _gitlab_dir_name(host: str, path: str) -> str:
+    """A bounded clone directory name for a GitLab project, unique per host and path.
+
+    Starts with ``gitlab+``, and ``+`` is a character no GitHub owner or repository name
+    (nor the rest of this name) can hold, so it can never equal a GitHub ``owner--repo``
+    name; it
+    ends with a digest of the lower-cased ``host/path`` (GitLab paths are
+    case-insensitive), so two projects whose readable parts fold together stay apart.
+    """
+    readable = _keep_allowed(f"{host}--{path}", _GITLAB_SEGMENT_CHARS, "--").strip("-.")
+    # 128 bits: wide enough that no two projects share a name, short enough that the
+    # longest accepted host/path still fits a 255-byte file name.
+    digest = hashlib.sha256(f"{host}/{path}".lower().encode("utf-8")).hexdigest()[:32]
+    return f"gitlab+{readable}--{digest}"
+
+
+def _parse_gitlab_path(raw_path: str) -> str:
+    """The full validated project path from a GitLab URL path, or ``""``.
+
+    Supports nested groups (group/subgroup/project). Cut at GitLab's reserved
+    ``/-/`` marker so a deep link (…/-/tree/main) still names its project — the
+    GitHub regex ignores trailing segments the same way. ``.git`` is stripped from
+    the last segment only; ``.``/``..`` are refused because the path becomes a
+    local directory name.
+    """
+    trimmed = raw_path.split("/-/", 1)[0]
+    segments = trimmed.strip(_URL_SEP).split(_URL_SEP)
+    if segments and segments[-1].endswith(".git"):
+        segments[-1] = segments[-1][: -len(".git")]
+    if len(segments) < 2:
+        return ""
+    for seg in segments:
+        if seg in {".", ".."} or not _is_gitlab_segment(seg):
+            return ""
+    return "/".join(segments)
 
 
 def _gh_prefers_ssh() -> bool:
@@ -657,6 +859,34 @@ def _gh_prefers_ssh() -> bool:
         if proc.returncode == 0 and value:
             return value == "ssh"
     return False
+
+
+def _https_clone_url(host: str, path: str) -> str:
+    """The HTTPS clone address of a validated forge host and project path."""
+    return f"https://{host}/{path}.git"
+
+
+#: ssh's own refusals: the server took none of the keys offered, or its host key could not
+#: be verified. Either way ssh cannot authenticate from this host, while the same
+#: repository may still clone over HTTPS (any public repo, or a private one through the
+#: CLI's HTTPS login). Other ssh failures (no network, no such repository) are reported
+#: as they are.
+_SSH_AUTH_REFUSED = re.compile(
+    r"^\S+: Permission denied \([\w,-]+\)\.\s*$|^Host key verification failed\.\s*$",
+    re.MULTILINE,
+)
+
+
+def _clone_attempts(spec: CloneSpec) -> list[str]:
+    """The urls a fresh clone tries, in order: ``spec.clone_url``, then HTTPS for ssh.
+
+    The ssh address exists only because ``gh`` or ``glab`` prefers ssh, and the person
+    typed an HTTPS one, so after an ssh refusal the clone is tried once over HTTPS. Both
+    are built from the same validated host and path, so neither can retarget the clone.
+    """
+    if spec.clone_url.startswith("git@"):
+        return [spec.clone_url, _https_clone_url(spec.host, spec.path)]
+    return [spec.clone_url]
 
 
 def _host_is_blocked(host: str) -> bool:
@@ -688,44 +918,111 @@ def _host_is_blocked(host: str) -> bool:
 
 
 def validate_target_url(url: str) -> tuple[CloneSpec | None, str]:
-    """Validate a user-supplied GitHub URL. Returns ``(CloneSpec, "")`` or
-    ``(None, reason)``. Pure validation — the only I/O is a read-only DNS resolve."""
+    """Validate a user-supplied GitHub/GitLab URL. Returns ``(CloneSpec, "")`` or
+    ``(None, reason)``. Pure validation — the only I/O is a read-only DNS resolve
+    and, for a self-managed GitLab host, the allowlist read."""
     if not isinstance(url, str) or not url.strip():
-        return None, "Enter a GitHub repository URL."
+        return None, "Enter a GitHub or GitLab repository URL."
     url = url.strip()
     if len(url) > _MAX_URL_LEN:
         return None, "URL is too long."
 
     parsed = urlparse(url)
     if parsed.scheme != "https":
-        return None, "Only https:// GitHub URLs are supported."
-    host = (parsed.hostname or "").lower()
-    if host not in _ALLOWED_HOSTS:
-        return None, f"Only github.com URLs are supported. Got host: {host or '<none>'}"
-    if _host_is_blocked(host):
-        return None, "URL host is not allowed (blocked address)."
+        return None, "Only https:// repository URLs are supported."
+    if "@" in parsed.netloc:
+        # `https://oauth2:<token>@gitlab.com/...` is a documented clone form, but the
+        # url is stored and shown as typed, so a credential in it would be persisted.
+        return None, (
+            "Remove the user name or token from the URL; the forge CLI (gh or glab) "
+            "supplies the credentials."
+        )
+    try:
+        # `.port` raises on a non-numeric port; treat that as malformed input,
+        # not a crash surfaced to the route as a 500.
+        host = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port
+    except ValueError:
+        return None, "URL host or port is malformed."
 
-    match = _GITHUB_RE.match(url)
-    if not match:
-        return None, "URL did not match a github.com/<owner>/<repo> URL."
-    owner, repo = match.group("owner"), match.group("repo")
-    # Clone over whichever transport is actually authenticated. HTTPS is the
-    # natural default, but a PRIVATE repo needs credentials — and on a host where
-    # git's credential helper points elsewhere and ``gh`` is configured for SSH
-    # (observed here: the HTTPS clone died with "could not read Username"), only
-    # SSH authenticates. The owner/repo still come from the validated match, so
-    # the transport swap cannot retarget the clone.
-    if _gh_prefers_ssh():
-        clone_url = f"git@github.com:{owner}/{repo}.git"
-    else:
-        clone_url = f"https://github.com/{owner}/{repo}.git"
-    return (
-        CloneSpec(
-            display=f"{owner}/{repo}",
-            clone_url=clone_url,
-            dir_name=f"{owner}--{repo}",
-        ),
-        "",
+    if host in _GITHUB_HOSTS:
+        if _host_is_blocked(host):
+            return None, "URL host is not allowed (blocked address)."
+        match = _GITHUB_RE.match(url)
+        if not match:
+            return None, "URL did not match a github.com/<owner>/<repo> URL."
+        owner, repo = match.group("owner"), match.group("repo")
+        path = f"{owner}/{repo}"
+        # Clone over whichever transport is actually authenticated. HTTPS is the
+        # natural default, but a PRIVATE repo needs credentials — and on a host where
+        # git's credential helper points elsewhere and ``gh`` is configured for SSH
+        # (observed here: the HTTPS clone died with "could not read Username"), only
+        # SSH authenticates. The owner/repo still come from the validated match, so
+        # the transport swap cannot retarget the clone.
+        if _gh_prefers_ssh():
+            clone_url = f"git@github.com:{path}.git"
+        else:
+            clone_url = _https_clone_url("github.com", path)
+        return (
+            CloneSpec(
+                display=path,
+                clone_url=clone_url,
+                dir_name=f"{owner}--{repo}",
+                provider=PROVIDER_GITHUB,
+                host="github.com",
+                path=path,
+            ),
+            "",
+        )
+
+    candidate = _host_candidate(host, port)
+    if host in _GITLAB_SAAS_HOSTS or (host and candidate in _gitlab_hosts()):
+        # gitlab.com is canonicalized like github.com above (www and any explicit
+        # port dropped — the clone URL is rebuilt against the real SaaS host). A
+        # self-managed host keeps its allowlisted spelling, port included.
+        gl_host = "gitlab.com" if host in _GITLAB_SAAS_HOSTS else candidate
+        if _host_is_blocked(host):
+            return None, "URL host is not allowed (blocked address)."
+        # The url is stored and shown as typed, so a `?private_token=...` query (or a
+        # `;`-params / `#` fragment carrying one) would put a credential in the app's
+        # config. Validation reads only the path, so refuse anything after it.
+        if parsed.query or parsed.fragment or parsed.params:
+            return None, (
+                "Remove the query or fragment (anything after ? or #) from the URL; "
+                "the forge CLI (gh or glab) supplies the credentials."
+            )
+        path = _parse_gitlab_path(parsed.path)
+        if not path:
+            return None, "URL did not match a GitLab <host>/<group>/<project> URL."
+        if len(f"{gl_host}/{path}") > _GITLAB_DISPLAY_MAX:
+            return None, (
+                f"GitLab project paths longer than {_GITLAB_DISPLAY_MAX} characters "
+                "(host included) are not supported."
+            )
+        # scp-like ssh syntax cannot carry a port, so a port-carrying allowlist
+        # entry always clones over https.
+        if ":" not in gl_host and _glab_prefers_ssh(gl_host):
+            clone_url = f"git@{gl_host}:{path}.git"
+        else:
+            clone_url = _https_clone_url(gl_host, path)
+        return (
+            CloneSpec(
+                # The host is part of a GitLab project's name here: the same path on
+                # another forge is another project, and `display` keys the workspace.
+                display=f"{gl_host}/{path}",
+                clone_url=clone_url,
+                dir_name=_gitlab_dir_name(gl_host, path),
+                provider=PROVIDER_GITLAB,
+                host=gl_host,
+                path=path,
+            ),
+            "",
+        )
+
+    return None, (
+        "Only github.com, gitlab.com, or an allowlisted self-managed GitLab host is "
+        f"supported. Got host: {host or '<none>'}. To use a self-managed GitLab, add its "
+        "host to dashboard.gitlab_hosts in ~/.kiro/crew/config.json."
     )
 
 
@@ -789,6 +1086,18 @@ def _setup_safe_clone(url: str, scratch_root: Path, *, timeout_s: int = 300) -> 
     if git_dir.is_dir():
         if not _repository_is_safe(dest):
             return {}, f"Existing clone at {dest} failed Git metadata safety verification."
+        # The origin cannot prove identity on reuse: after setup it is always the
+        # sentinel. The recorded identity can. A clone made before identities were
+        # recorded has none; it is adopted once (its name is all it was ever checked on).
+        identity = _clone_identity(spec)
+        recorded = _local_config_values(dest, _CLONE_IDENTITY_KEY)
+        if recorded is None or len(recorded) > 1:
+            return {}, f"Existing clone at {dest} has an ambiguous identity — refusing reuse."
+        if recorded and recorded[0] != identity:
+            return {}, (
+                f"Existing clone at {dest} was made from a different repository than "
+                f"{spec.display!r} — refusing to reuse it."
+            )
         origins = _origin_urls(dest, push=False)
         if origins is None or len(origins) != 1:
             return {}, f"Existing clone at {dest} has ambiguous origin URLs — refusing reuse."
@@ -798,6 +1107,12 @@ def _setup_safe_clone(url: str, scratch_root: Path, *, timeout_s: int = 300) -> 
                 f"Existing clone at {dest} has origin {actual_origin!r}, which does not "
                 f"match the requested {spec.clone_url!r} — refusing to reuse it."
             )
+        if not recorded and not _record_local_value(dest, _CLONE_IDENTITY_KEY, identity):
+            return {}, f"Could not record the identity of the clone at {dest} — refusing reuse."
+        if spec.clone_url.startswith("git@") and _local_config_values(
+            dest, _CLONE_TRANSPORT_KEY
+        ) == ["https"]:
+            spec = replace(spec, clone_url=_https_clone_url(spec.host, spec.path))
         _disable_push(dest)
         result = _ok(spec, dest, reused=True)
         if not result.get("push_disabled"):
@@ -807,47 +1122,82 @@ def _setup_safe_clone(url: str, scratch_root: Path, *, timeout_s: int = 300) -> 
     if dest.exists():
         return {}, f"Destination already exists and is not a git repo: {dest}"
 
-    protocol = "ssh" if spec.clone_url.startswith("git@") else urlparse(spec.clone_url).scheme
-    if protocol not in {"file", "https", "ssh"}:
-        return {}, "validated clone URL has no supported transport"
     # ``clone`` has no ``-C`` to pin the child's working directory, so the destination's
     # parent (the scratch root, created above) is named as ``cwd``; the operand is made
     # absolute so it is not re-resolved against that cwd.
     dest_where = _git_cwd(dest)
-    try:
-        proc = subprocess.run(
-            [
-                "git",
-                *_GIT_SAFE_CONFIG,
-                "-c",
-                "credential.helper=!gh auth git-credential",
-                "clone",
-                "--origin",
-                "origin",
-                spec.clone_url,
-                dest_where,
-            ],
-            capture_output=True,
-            timeout=timeout_s,
-            shell=False,
-            env=_git_env(network_protocol=protocol),
-            cwd=os.path.dirname(dest_where),
-            **UTF8_TEXT,
-        )
-    except subprocess.TimeoutExpired:
+    failures: list[tuple[str, str]] = []
+    cloned = ""
+    for clone_url in _clone_attempts(spec):
+        protocol = "ssh" if clone_url.startswith("git@") else urlparse(clone_url).scheme
+        if protocol not in {"file", "https", "ssh"}:
+            return {}, "validated clone URL has no supported transport"
+        # A retry is a new connection, so the host is resolved and checked again. Only an
+        # ssh url is retried, and it never carries a port.
+        if failures and _host_is_blocked(spec.host):
+            failures.append((protocol, "URL host is not allowed (blocked address)."))
+            break
+        # The credential helper belongs to the target's forge (`glab` for GitLab, `gh` for
+        # GitHub) and, with global/system git config disabled, is a private clone's only
+        # login; glab runs host-pinned so an ambient gitlab.com token never answers a
+        # self-managed host. The isolation also drops a user's `core.longpaths`, so on
+        # Windows the clone writes it into its own config, which the checkout and every
+        # later git call in the clone honour.
+        clone_env = _git_env(network_protocol=protocol)
+        if spec.provider == PROVIDER_GITLAB:
+            helper = "credential.helper=!glab auth git-credential"
+            clone_env = _glab_host_pinned_env(clone_env, spec.host)
+        else:
+            helper = "credential.helper=!gh auth git-credential"
+        try:
+            proc = subprocess.run(
+                [
+                    "git",
+                    *_GIT_SAFE_CONFIG,
+                    "-c",
+                    helper,
+                    "clone",
+                    *(["--config", "core.longpaths=true"] if IS_WINDOWS else []),
+                    "--origin",
+                    "origin",
+                    clone_url,
+                    dest_where,
+                ],
+                capture_output=True,
+                timeout=timeout_s,
+                shell=False,
+                env=clone_env,
+                cwd=os.path.dirname(dest_where),
+                **UTF8_TEXT,
+            )
+        except subprocess.TimeoutExpired:
+            rmtree_force(dest)
+            if not failures:
+                return {}, f"git clone timed out after {timeout_s}s."
+            failures.append((protocol, f"timed out after {timeout_s}s."))
+            break
+        except OSError as exc:
+            # No child started, so this setup attempt cannot own anything at `dest`.
+            # Do not race-delete a path another same-UID process may have created.
+            if not failures:
+                return {}, f"git clone could not start: {exc}"
+            failures.append((protocol, f"could not start: {exc}"))
+            break
+        if proc.returncode == 0:
+            cloned = clone_url
+            break
+        # Redact BEFORE the bound (here and at every sibling site below): a slice can cut
+        # a credential in the echoed URL mid-match. 500, not 200: a checkout fatal names a
+        # tracked path, which alone can pass Windows' 260-character path limit.
+        detail = redact_via_context(_git_stderr_summary(proc.stderr))[:500]
+        failures.append((protocol, detail))
         rmtree_force(dest)
-        return {}, f"git clone timed out after {timeout_s}s."
-    except OSError as exc:
-        # No child started, so this setup attempt cannot own anything at `dest`.
-        # Do not race-delete a path another same-UID process may have created.
-        return {}, f"git clone could not start: {exc}"
-    if proc.returncode != 0:
-        tail = (proc.stderr or "").strip().splitlines()[-1:] or [""]
-        rmtree_force(dest)
-        # Redact BEFORE the bound (here and at every sibling site below): the slice
-        # can cut a credential in the echoed remote URL mid-match, leaving a fragment
-        # no downstream redaction pass recognises.
-        return {}, f"git clone failed: {redact_via_context(tail[0])[:200]}"
+        if not (protocol == "ssh" and _SSH_AUTH_REFUSED.search(proc.stderr or "")):
+            break
+    if not cloned:
+        if len(failures) == 1:
+            return {}, f"git clone failed: {failures[0][1]}"
+        return {}, "git clone failed: " + "; ".join(f"over {p}: {d}" for p, d in failures)
     try:
         safe = _repository_is_safe(dest)
     except IsolationProbeError:
@@ -859,6 +1209,15 @@ def _setup_safe_clone(url: str, scratch_root: Path, *, timeout_s: int = 300) -> 
     if not safe:
         rmtree_force(dest)
         return {}, "cloned repository failed Git metadata safety verification"
+    if not _record_local_value(dest, _CLONE_IDENTITY_KEY, _clone_identity(spec)):
+        rmtree_force(dest)
+        return {}, "could not record the clone's identity — refusing"
+    if cloned != spec.clone_url:
+        # Later fetches and pushes are given the url that cloned. The mark keeps it on a
+        # reuse; losing it costs only that, so a failed write is logged, not fatal.
+        if not _record_local_value(dest, _CLONE_TRANSPORT_KEY, "https"):
+            logger.warning("could not record the https fallback of the clone at %s", dest)
+        spec = replace(spec, clone_url=cloned)
 
     _disable_push(dest)
     result = _ok(spec, dest, reused=False)
@@ -888,6 +1247,20 @@ def is_valid_branch_name(name: str) -> bool:
     )
 
 
+def _branch_choice(refname: str) -> str:
+    """The picker's name for a full ref: ``origin/<branch>``, or ``<branch>`` for a local one.
+
+    Built from the full name, never git's short form: beside a local branch called
+    ``origin/main``, git shortens the remote's ``refs/remotes/origin/main`` to
+    ``remotes/origin/main``, which ``normalize_branch`` and ``checkout_branch`` do not
+    map back to the remote's branch.
+    """
+    for prefix in ("refs/remotes/", "refs/heads/"):
+        if refname.startswith(prefix):
+            return refname[len(prefix) :]
+    return refname
+
+
 def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str], str]:
     """Enumerate an existing clone's branches, default/HEAD first. Read-only, no
     network fetch, operates only on the server-controlled clone dir."""
@@ -909,7 +1282,7 @@ def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str],
             "-C",
             where,
             "for-each-ref",
-            "--format=%(refname:short)",
+            "--format=%(refname)",
             "refs/remotes/origin",
             "refs/heads",
         ],
@@ -921,15 +1294,15 @@ def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str],
         **UTF8_TEXT,
     )
     if proc.returncode != 0:
-        tail = (proc.stderr or "").strip().splitlines()[-1:] or [""]
-        return [], f"could not list branches: {redact_via_context(tail[0])[:160]}"
+        detail = _git_stderr_summary(proc.stderr)
+        return [], f"could not list branches: {redact_via_context(detail)[:160]}"
     names: list[str] = []
     seen: set[str] = set()
     for raw in (proc.stdout or "").splitlines():
-        b = raw.strip()
+        b = _branch_choice(raw.strip())
         if not b or b.endswith("/HEAD"):
             continue
-        # Skip the spine's own throwaway candidate branches and the bare origin ref.
+        # Skip the spine's own throwaway candidate branches and a local branch named `origin`.
         if b == "origin" or b.startswith("cand/") or "/cand/" in b:
             continue
         if b in seen or not is_valid_branch_name(b):
@@ -939,7 +1312,7 @@ def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str],
     if not names:
         return [], "no branches found in the clone"
     head = subprocess.run(
-        ["git", "-C", where, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"],
+        ["git", "-C", where, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
         capture_output=True,
         timeout=timeout_s,
         shell=False,
@@ -947,16 +1320,26 @@ def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str],
         cwd=where,
         **UTF8_TEXT,
     )
-    default = (head.stdout or "").strip()
+    default = _branch_choice((head.stdout or "").strip())
     ordered = ([default] if default in names else []) + sorted(n for n in names if n != default)
     return ordered, ""
 
 
-#: Network hosts this app may push to. Mirrors the host `validate_target_url` accepts for the
+#: Network hosts this app may push to. Mirrors the hosts `validate_target_url` accepts for the
 #: SETUP url, applied to the STORED value and expressed over both shapes `setup_safe_clone`
-#: can persist (https and scp-like ssh). Kept as a set so a GitHub Enterprise host can be
-#: added in one place if this app ever supports one.
-_ALLOWED_REMOTE_HOSTS = frozenset({"github.com"})
+#: can persist (https and scp-like ssh). The operator's self-managed GitLab allowlist is
+#: consulted at check time (`_is_allowed_remote_host`) so both stay single-sourced.
+_ALLOWED_REMOTE_HOSTS = frozenset({"github.com", "gitlab.com"})
+
+
+def _is_allowed_remote_host(host: str) -> bool:
+    """True iff a stored remote may name ``host``: a SaaS forge, or an allowlisted one.
+
+    The SaaS check runs first so the common github.com/gitlab.com remote never reads
+    the self-managed allowlist.
+    """
+    return host in _ALLOWED_REMOTE_HOSTS or (bool(host) and host in _gitlab_hosts())
+
 
 #: A Windows drive-absolute path (`C:\x` or `C:/x`), which git on Windows reads as local.
 _WINDOWS_DRIVE_PATH = re.compile(r"[A-Za-z]:[\\/].*\S")
@@ -967,7 +1350,7 @@ def _is_allowed_remote(url: str) -> bool:
 
     ``resolve_origin_url`` cannot simply re-run :func:`validate_target_url` here: that helper
     accepts only ``https://`` INPUT, while :func:`setup_safe_clone` writes ``spec.clone_url``
-    — the SSH form ``git@github.com:owner/repo.git`` whenever ``gh`` prefers ssh. Re-validating
+    — the SSH form ``git@<host>:<path>.git`` whenever the forge CLI prefers ssh. Re-validating
     would have refused every ssh-configured install's own remote and silently degraded it to
     queue-only. (Found by measuring both shapes instead of assuming they were interchangeable.)
 
@@ -975,43 +1358,73 @@ def _is_allowed_remote(url: str) -> bool:
     tampered config must not be able to redirect a push to a host the operator never chose.
 
     * A remote NETWORK url must be on the allowlist — exact host match, not ``endswith``, so
-      ``evilgithub.com`` and ``github.com.attacker.net`` both fail.
+      ``evilgithub.com`` and ``github.com.attacker.net`` both fail — and must carry at least
+      two path segments (a project always has a namespace, so ``https://github.com/x`` names
+      nothing pinnable and is refused rather than escaping the identity check below).
     * A LOCAL path (``/tmp/x.git``, ``file://``, a relative path, or on Windows a drive path
       such as ``C:\\work\\repo.git``) is allowed: it cannot
       exfiltrate anywhere, it is what the app's own tests push to, and an operator pointing at
-      a local bare repo is a legitimate offline setup.
+      a local bare repo is a legitimate offline setup. A value git reads as remote is not
+      local: scp-like ``user@host:path``, ``file:`` without ``//``, a ``file://`` url with
+      a host other than ``localhost``, or on Windows a UNC path.
     * The ``DISABLED_NO_PUSH`` sentinel is refused — it is a marker, not a destination.
     """
     raw = (url or "").strip()
     if not raw or raw == DISABLED_NO_PUSH:
         return False
+
+    def _multi_segment(path: str) -> bool:
+        return len([p for p in path.strip(_URL_SEP).split(_URL_SEP) if p]) >= 2
+
     if raw.startswith("git@"):
-        # scp-like syntax: git@HOST:owner/repo(.git)
+        # scp-like syntax: git@HOST:group[/subgroup]/repo(.git) — no port slot.
         host, sep, path = raw[len("git@") :].partition(":")
-        return bool(sep) and host.lower() in _ALLOWED_REMOTE_HOSTS and bool(path.strip("/"))
+        return bool(sep) and _is_allowed_remote_host(host.lower()) and _multi_segment(path)
     if IS_WINDOWS and _WINDOWS_DRIVE_PATH.match(raw):
         # `C:\work\repo.git`: urlparse reads the drive letter as a one-letter scheme, but git
         # on Windows treats a drive prefix as a local path. Windows-only on purpose: git on
         # POSIX parses `C:path` as scp-like ssh to a host named `C`, so it stays refused there.
         return True
-    parsed = urlparse(raw)
+    try:
+        parsed = urlparse(raw)
+        hostname = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port
+    except ValueError:
+        return False
     if parsed.scheme in ("", "file"):
-        # No network host to redirect to.
+        # Local only when git reads it as a local path that names no network host.
+        if raw.startswith("file://"):
+            # Judged on what git reads, the percent-decoded text after `file://`, not on
+            # urlparse's split: only `file:///path` and `file://localhost/path` name no host.
+            rest = unquote(raw[len("file://") :])
+            if rest.lower().startswith("localhost/"):
+                rest = rest[len("localhost") :]
+            return rest.startswith("/") and not (IS_WINDOWS and is_unc_shape(rest))
+        # git's scp-like rule: a `:` before any `/` is ssh (`user@host:path`, `file:x`). On
+        # Windows a UNC path (`\\host\share`, `//host/share`) names a network host; on POSIX
+        # the same text is a local path.
+        colon, slash = raw.find(":"), raw.find("/")
+        if (colon != -1 and not -1 < slash < colon) or (IS_WINDOWS and is_unc_shape(raw)):
+            return False
         return bool((parsed.path or raw).strip())
     if parsed.scheme not in ("https", "ssh"):
         # http:// (cleartext), git://, ftp://, … are never our push transport.
         return False
-    # `hostname` strips any userinfo (`x-access-token:TOK@host`) and port.
-    return (parsed.hostname or "").lower() in _ALLOWED_REMOTE_HOSTS and bool(parsed.path.strip("/"))
+    # `hostname` strips any userinfo (`x-access-token:TOK@host`) and port; the port is
+    # re-attached for the allowlist match so a port-carrying self-managed entry works.
+    return _is_allowed_remote_host(_host_candidate(hostname, port)) and _multi_segment(parsed.path)
 
 
 def _remote_slug(url: str) -> str:
-    """``owner/repo`` (lower-cased, no ``.git``) for a remote url, or ``""``.
+    """The full project path (lower-cased, no ``.git``) for a remote url, or ``""``.
 
-    Transport-agnostic on purpose: ``setup_safe_clone`` stores whichever form ``gh`` is
-    authenticated for, so `git@github.com:o/r.git` and `https://github.com/o/r.git` must
-    compare EQUAL. Returns ``""`` for a local path (nothing to compare — a local bare repo
-    cannot exfiltrate, which is why the caller allows it outright).
+    Transport-agnostic on purpose: ``setup_safe_clone`` stores whichever form the forge
+    CLI is authenticated for, so `git@<host>:o/r.git` and `https://<host>/o/r.git` must
+    compare EQUAL. The WHOLE path is the identity, not the first two segments — GitLab
+    nests groups, so `g/sub/p` and `g/sub2/p` are different projects and truncating to
+    `g/sub` would let a sibling-group swap pass the pin. Returns ``""`` for a local path
+    (nothing to compare — a local bare repo cannot exfiltrate, which is why the caller
+    allows it outright).
     """
     raw = (url or "").strip()
     if not raw or raw == DISABLED_NO_PUSH:
@@ -1028,10 +1441,45 @@ def _remote_slug(url: str) -> str:
     parts = [p for p in path.strip("/").split("/") if p]
     if len(parts) < 2:
         return ""
-    owner, repo = parts[0], parts[1]
-    if repo.endswith(".git"):
-        repo = repo[: -len(".git")]
-    return f"{owner.lower()}/{repo.lower()}"
+    if parts[-1].endswith(".git"):
+        parts[-1] = parts[-1][: -len(".git")]
+    return "/".join(p.lower() for p in parts)
+
+
+#: The SaaS hosts' alternate spellings, folded to the one host `validate_target_url` stores.
+_CANONICAL_SAAS_HOST = {"www.github.com": "github.com", "www.gitlab.com": "gitlab.com"}
+
+
+def _remote_host_matches(url: str, spec_host: str) -> bool:
+    """True iff network remote ``url`` names the same host as the validated ``spec_host``.
+
+    The path alone is not an identity once the push allowlist spans several forges:
+    ``victim/repo`` on gitlab.com and on github.com are different projects, so a tampered
+    ``origin_url`` that keeps the path and swaps the host must not pass the pin. An https
+    remote must match host AND port (``_host_candidate`` spelling, an explicit :443 being
+    absent), so a port-carrying self-managed entry cannot be swapped for another port on
+    the same machine. An ssh remote (scp-like or ``ssh://``) has its own port space and
+    no https port to compare, so it must match the host name. Fails closed on anything
+    unparseable.
+    """
+    want = spec_host.lower()
+    want_name = want.rsplit(":", 1)[0] if ":" in want else want
+    raw = (url or "").strip()
+    if raw.startswith("git@"):
+        host = raw[len("git@") :].partition(":")[0].lower().rstrip(".")
+        return _CANONICAL_SAAS_HOST.get(host, host) == want_name
+    try:
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port
+    except ValueError:
+        return False
+    host = _CANONICAL_SAAS_HOST.get(host, host)
+    if not host:
+        return False
+    if parsed.scheme == "ssh":
+        return host == want_name
+    return _host_candidate(host, port) == want
 
 
 def resolve_origin_url(config: dict) -> str:
@@ -1043,10 +1491,10 @@ def resolve_origin_url(config: dict) -> str:
     would silently degrade to queue-only after upgrading.
 
     BOTH keys are re-run through :func:`validate_target_url` rather than trusted as stored:
-    that rebuilds the clone url from validated components (host allowlisted to github.com),
-    so a hand-edited ``config.json`` cannot smuggle in an arbitrary push destination.
-    Returns ``""`` when it does not validate, and every caller treats ``""`` as "no push
-    target" — fail closed.
+    that rebuilds the clone url from validated components (host restricted to the forge
+    allowlists), so a hand-edited ``config.json`` cannot smuggle in an arbitrary push
+    destination. Returns ``""`` when it does not validate, and every caller treats ``""``
+    as "no push target" — fail closed.
 
     ``origin_url`` must be validated on this path too, not returned VERBATIM: an
     ``{"origin_url": "https://attacker.example.com/exfil.git"}`` that is passed through
@@ -1063,12 +1511,13 @@ def resolve_origin_url(config: dict) -> str:
         # HOST-allowlisting alone is not enough: `github.com` is an allowed host, so an
         # injected `config.json` could keep the host and swap the PATH — pushing the
         # operator's code to `https://github.com/attacker/exfil.git`. Pin the IDENTITY too:
-        # a network origin must name the same `owner/repo` as the validated `target_url`.
-        # Compared transport-agnostically (see `_remote_slug`) because setup stores the ssh
-        # form whenever `gh` prefers it, and refusing that would degrade every ssh install
-        # to queue-only. A LOCAL path has no slug and stays allowed — it cannot exfiltrate.
-        # Fail closed: when the two disagree, or `target_url` is missing/invalid so there is
-        # nothing to pin against, there is no push target. Raised by the GPT review.
+        # a network origin must name the same full project path as the validated
+        # `target_url`. Compared transport-agnostically (see `_remote_slug`) because setup
+        # stores the ssh form whenever the forge CLI prefers it, and refusing that would
+        # degrade every ssh install to queue-only. A LOCAL path has no slug and stays
+        # allowed — it cannot exfiltrate. Fail closed: when the two disagree, or
+        # `target_url` is missing/invalid so there is nothing to pin against, there is no
+        # push target.
         direct_slug = _remote_slug(direct)
         if direct_slug:
             pinned = str((config or {}).get("target_url") or "").strip()
@@ -1080,7 +1529,10 @@ def resolve_origin_url(config: dict) -> str:
                     err,
                 )
                 return ""
-            if direct_slug != spec.display.lower():
+            # The HOST is part of the identity too (see `_remote_host_matches`): the
+            # allowlist spans github.com, gitlab.com and the self-managed hosts, so the
+            # same path on another forge is another project.
+            if direct_slug != spec.path.lower() or not _remote_host_matches(direct, spec.host):
                 logger.warning(
                     "stored origin_url points at a different repository than the configured "
                     "target — no push target"
@@ -1200,7 +1652,6 @@ def checkout_branch(clone: Path, branch: str, *, timeout_s: int = 120) -> tuple[
         # via `require_pinned` — exactly like the other host-side helpers, through the ONE
         # shared config. Was re-declaring the `-c` pair inline, which both missed the
         # attribute vector and re-introduced the per-call-site drift the shared module removed.
-        # Raised by the Opus 5 review.
         require_pinned(clone)
         where = _git_cwd(clone)
         return subprocess.run(
@@ -1226,13 +1677,21 @@ def checkout_branch(clone: Path, branch: str, *, timeout_s: int = 120) -> tuple[
     if (cur.stdout or "").strip() == bare:
         return True, f"already on {bare}"
 
-    fetched = _run("fetch", "--quiet", "origin", bare)
+    # The fetch is subject to `_run`'s timeout, and a fetch killed by a timeout
+    # leaves its in-progress ``tmp_pack_*`` in this clone (TerminateProcess
+    # gives git no cleanup chance), and those orphans accumulate without bound.
+    # Reap in a ``finally`` so the raised ``TimeoutExpired`` is covered too; the
+    # reaper's mtime threshold protects a live pack.
+    try:
+        fetched = _run("fetch", "--quiet", "origin", bare)
+    finally:
+        reap_stale_tmp_packs(str(clone))
     if fetched.returncode == 0:
-        co = _run("checkout", "-B", bare, f"origin/{bare}")
+        co = _run("checkout", "-B", bare, f"refs/remotes/origin/{bare}")
         if co.returncode == 0:
             return True, f"checked out {bare} @ origin/{bare}"
-        err = (co.stderr or "").strip().splitlines()[-1:] or [""]
-        return False, f"could not check out {bare}: {redact_via_context(err[0])[:160]}"
+        detail = _git_stderr_summary(co.stderr)
+        return False, f"could not check out {bare}: {redact_via_context(detail)[:160]}"
     # The fetch failed. That is the NORMAL case here, not an edge case: this clone's
     # origin is neutralized to DISABLED_NO_PUSH (both urls — see `_disable_push`), so
     # `git fetch origin <branch>` always exits 128. Measured against a local bare repo.
@@ -1245,14 +1704,14 @@ def checkout_branch(clone: Path, branch: str, *, timeout_s: int = 120) -> tuple[
     # while the operator believes it is working on the one they configured. No network is
     # needed to fix it: the ref is already in the clone.
     #
-    # Raised by the GPT review of this branch; same root cause as the one-click-commit
-    # fetch bug (`commit.py`) — code inside a deliberately push-disabled clone cannot
+    # Same root cause as the one-click-commit fetch in `commit.py`: code inside a
+    # deliberately push-disabled clone cannot
     # reach the remote for READS either.
-    remote_ref = f"origin/{bare}"
+    remote_ref = f"refs/remotes/origin/{bare}"
     if _run("rev-parse", "--verify", "--quiet", remote_ref, tmo=30).returncode == 0:
         co = _run("checkout", "-B", bare, remote_ref)
         if co.returncode == 0:
-            return True, f"checked out {bare} @ {remote_ref} (no fetch — origin is disabled)"
+            return True, f"checked out {bare} @ origin/{bare} (no fetch — origin is disabled)"
 
     # Then a local branch, so an already-fetched branch still runs offline.
     local = _run("rev-parse", "--verify", "--quiet", bare, tmo=30)
@@ -1260,8 +1719,8 @@ def checkout_branch(clone: Path, branch: str, *, timeout_s: int = 120) -> tuple[
         co = _run("checkout", bare)
         if co.returncode == 0:
             return True, f"checked out local {bare} (fetch failed — offline?)"
-    err = (fetched.stderr or "").strip().splitlines()[-1:] or [""]
-    return False, f"could not fetch {bare}: {redact_via_context(err[0])[:160]}"
+    detail = _git_stderr_summary(fetched.stderr)
+    return False, f"could not fetch {bare}: {redact_via_context(detail)[:160]}"
 
 
 def _ok(spec: CloneSpec, dest: Path, *, reused: bool) -> dict:
@@ -1276,4 +1735,7 @@ def _ok(spec: CloneSpec, dest: Path, *, reused: bool) -> dict:
         # The real remote, for the trusted publishers only. Kept in config rather than in
         # the clone so agent-run Bash inside the clone cannot discover it from git.
         "origin_url": spec.clone_url,
+        # Rebuilt from the validated host and project path, so nothing else in the pasted
+        # URL is stored. A GitLab `display` already carries its host, so it cannot be used.
+        "target_url": f"https://{spec.host}/{spec.path}",
     }

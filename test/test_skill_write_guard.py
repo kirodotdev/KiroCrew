@@ -226,6 +226,37 @@ class TestOwnerWritePathsStillWork:
             assert kwargs["tool_name"] == tool_name
             assert kwargs["outcome"] == "rejected"
 
+    @pytest.mark.asyncio
+    async def test_delete_of_a_skill_with_nested_skills_is_a_409_naming_them(self, audit, tmp_path):
+        from kiro_crew.skills import SkillsLoader
+
+        loader = SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False)
+        assert loader.create_skill("utils", "parent") is True
+        assert loader.create_skill("utils/tree", "child") is True
+        state = SimpleNamespace(owner_id="owner", context_builder=SimpleNamespace(skills=loader))
+
+        response = await prompts.api_skill_detail(
+            _Request({"user": "owner"}, state, method="DELETE", name="utils")
+        )
+        assert response.status == 409
+        body = json.loads(response.body)
+        assert body["code"] == "skill_has_nested_skills"
+        assert body["nested"] == ["utils/tree"]
+        assert "utils/tree" in body["error"]
+        assert (tmp_path / "skills" / "utils" / "SKILL.md").read_text(encoding="utf-8") == "parent"
+        assert (tmp_path / "skills" / "utils" / "tree" / "SKILL.md").exists()
+        kwargs = audit.log_tool_invocation.call_args.kwargs
+        assert kwargs["outcome"] == "rejected"
+        assert kwargs["metadata"]["nested"] == ["utils/tree"]
+
+        # The family goes one named skill at a time, child first.
+        for name in ("utils/tree", "utils"):
+            response = await prompts.api_skill_detail(
+                _Request({"user": "owner"}, state, method="DELETE", name=name)
+            )
+            assert response.status == 200, name
+        assert not (tmp_path / "skills" / "utils").exists()
+
 
 class TestGetStaysOpen:
     """The read path keeps its existing behavior — no owner gate on GET."""
@@ -264,6 +295,7 @@ class TestSkillLifecycleEndpointsAreGated:
         ("skill_pending_dismiss_all", lambda r: prompts.api_skills_pending_dismiss_all(r)),
         ("skill_pin", lambda r: prompts.api_skill_pin(r)),
         ("skill_inject_on_trigger", lambda r: prompts.api_skill_inject_on_trigger(r)),
+        ("skill_restore_builtin", lambda r: prompts.api_skill_restore_builtin(r)),
     )
 
     @pytest.mark.asyncio
@@ -443,6 +475,7 @@ class TestUpdateRefusesAStaleBase:
                 "set_inject_on_trigger",
                 {"name": "demo", "inject": False},
             ),
+            ("api_skill_restore_builtin", "restore_builtin", {"name": "demo"}),
         ),
     )
     async def test_toggles_write_under_the_save_lock(self, audit, handler, loader_method, body):
@@ -461,18 +494,31 @@ class TestUpdateRefusesAStaleBase:
         assert held == [True]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("kind", "loader_method"),
-        (("update", "approve_pending_update_checked"), ("new", "approve_pending_skill_checked")),
-    )
-    async def test_pending_approval_promotes_under_the_save_lock(
-        self, audit, monkeypatch, kind, loader_method
-    ):
+    async def test_delete_runs_under_the_save_lock(self, audit):
+        # Deleting a built-in records it as uninstalled, and restore re-runs the
+        # builtin sync under this lock; a delete outside it could land between
+        # that sync's record read and its reinstall, and be undone.
+        held: list[bool] = []
+
+        def delete(*_args):
+            held.append(prompts._SKILL_WRITE_LOCK.locked())
+            return True
+
+        state, _ = _state_with_loader(delete_skill=delete)
+        response = await prompts.api_skill_detail(
+            _Request({"user": "owner"}, state, method="DELETE")
+        )
+
+        assert response.status == 200
+        assert held == [True]
+
+    @pytest.mark.asyncio
+    async def test_pending_approval_promotes_under_the_save_lock(self, audit, monkeypatch):
         # An update promotion replaces a live SKILL.md, so it holds the lock
         # that spans the PUT's compare and write; the lifecycle bound does not.
         held: dict[str, bool] = {}
 
-        def promote(_slug):
+        def promote(_slug, _content_sha256):
             held["promote"] = prompts._SKILL_WRITE_LOCK.locked()
             return "auto/demo"
 
@@ -480,11 +526,12 @@ class TestUpdateRefusesAStaleBase:
             held["lifecycle"] = prompts._SKILL_WRITE_LOCK.locked()
 
         state, _ = _state_with_loader(
-            get_pending_skill=Mock(return_value={"kind": kind}),
+            approve_pending_as_read=promote,
             run_skill_lifecycle=lifecycle,
-            **{loader_method: promote},
         )
-        request = _Request({"user": "owner"}, state, method="POST")
+        request = _Request(
+            {"user": "owner"}, state, method="POST", body={"content_sha256": "a" * 64}
+        )
         request.match_info = {"slug": "cand"}
         response = await prompts.api_skill_pending_approve(request)
 
@@ -538,5 +585,5 @@ class TestUpdateRefusesAStaleBase:
         response = await prompts.api_skill_detail(request)
 
         assert response.status == 404
-        assert json.loads(response.body) == {"error": "not found"}
+        assert json.loads(response.body) == {"error": "not found", "code": "skill_not_found"}
         loader.update_skill.assert_not_called()

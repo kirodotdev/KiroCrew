@@ -24,6 +24,8 @@ def _clear_env(monkeypatch):
         "SSH_CLIENT",
     ):
         monkeypatch.delenv(k, raising=False)
+    # A test host that is itself a Session Manager shell must not read as remote.
+    monkeypatch.setattr("kiro_crew.dashboard.urls.is_ssm_session", lambda: False)
 
 
 # ---- shape detection -----------------------------------------------------------
@@ -32,6 +34,13 @@ def _clear_env(monkeypatch):
 def test_ssh_env_detected_as_remote(monkeypatch):
     _clear_env(monkeypatch)
     monkeypatch.setenv("SSH_CONNECTION", "10.0.0.1 22 10.0.0.2 22")
+    assert detect_shape() is InstallShape.REMOTE
+
+
+def test_session_manager_shell_detected_as_remote(monkeypatch):
+    # Session Manager sets no SSH variable; its shell is found from the process ancestry.
+    _clear_env(monkeypatch)
+    monkeypatch.setattr("kiro_crew.dashboard.urls.is_ssm_session", lambda: True)
     assert detect_shape() is InstallShape.REMOTE
 
 
@@ -127,7 +136,7 @@ class _FakeSession:
     def __init__(self, responses):
         self._responses = list(responses)
 
-    def post(self, url, *, json=None, data=None, headers=None):  # noqa: A002
+    def post(self, url, *, json=None, data=None, headers=None, proxy=None):  # noqa: A002
         return self._responses.pop(0)
 
 

@@ -40,8 +40,7 @@ class TestStripControlCommentsTailAnchoredFenceGuarded:
 
     def test_marker_case_insensitive(self) -> None:
         # The frontend recognizer is /i; the backend grammar must match, or
-        # a mirrored uppercase marker reaches channel users literally
-        # (round-8 GPT validation finding).
+        # a mirrored uppercase marker reaches channel users literally.
         assert strip_control_comments("done\n<!-- KEEP-VISIBLE -->").rstrip() == "done"
 
 
@@ -77,7 +76,9 @@ class TestSharedConformanceCorpus:
         from kiro_crew.constants import strip_control_comments
 
         corpus = json.loads(
-            (pathlib.Path(__file__).parent / "fixtures" / "control_tag_corpus.json").read_text()
+            (pathlib.Path(__file__).parent / "fixtures" / "control_tag_corpus.json").read_text(
+                encoding="utf-8"
+            )
         )
         for case in corpus["cases"]:
             got = strip_control_comments(case["input"])

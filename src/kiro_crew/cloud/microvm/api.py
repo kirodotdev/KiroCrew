@@ -424,13 +424,13 @@ def list_microvms(
     next_token = ""
     while True:
         # 50, which is this parameter's own documented maximum -- botocore's model
-        # says ``{'min': 1, 'max': 50}``. 100 is refused outright:
+        # says ``{'min': 1, 'max': 50}``. A larger value is refused outright:
         #   ValidationException: Value '100' at 'maxResults' failed to satisfy
         #   constraint: Member must have value less than or equal to 50
-        # so the call never returned a page. This list is an ORPHAN sweep's only
-        # input, and a sweep that cannot list is one that reports every leaking VM
-        # as absent -- which is why it was failing closed on an unreadable list
-        # rather than reporting zero orphans. Measured against the real service.
+        # and the call returns no page. This list is an ORPHAN sweep's only input,
+        # and a sweep that cannot list would report every leaking VM as absent, so
+        # an unreadable list fails closed rather than reporting zero orphans.
+        # Measured against the real service.
         args = ["--max-results", str(MAX_LIST_RESULTS)]
         if next_token:
             args += ["--next-token", next_token]
@@ -465,7 +465,8 @@ def terminate_microvm(
 
     The platform delivers no ``SIGTERM`` at teardown and the call returns before
     the guest's own terminate hook fires, so nothing inside the VM can be relied
-    on to run after this. That is why the pack sequence terminates LAST.
+    on to run after this. That is why the teardown releases the crew's activation,
+    node and secret from the host rather than leaving them to the guest.
     """
     checked_json(
         _argv("terminate-microvm", ["--microvm-identifier", microvm_id], endpoint_url=endpoint_url),
@@ -710,7 +711,7 @@ def create_microvm_image(
     """Ask Lambda to build an image from the recipe zip at *code_artifact_uri*.
 
     Returns as soon as the service accepts the build, with the image in
-    ``CREATING``. Waiting for it is :func:`wait_image_active`'s job, because a
+    ``CREATING``. Waiting for it is :meth:`ImageResolver.wait_active`'s job, because a
     build takes minutes and a single blocking call for that dies to any timeout --
     the same reason ``RunMicrovm`` answers ``PENDING`` rather than provisioning
     inside the request.
@@ -911,13 +912,15 @@ def image_version_status(
 def staging_dir(prefix: str) -> Iterator[Path]:
     """A private directory for a file the AWS CLI must read by name.
 
-    Cut under the ``aws-control-staging`` root, which every agent sandbox masks,
-    so a same-UID sandboxed agent cannot read a control secret or an activation
-    code while the call runs. A ``0600`` file in the shared temp directory does
-    not stop that, because the agent runs as the same user. The CLI child is
-    granted this one directory through ``visible_dirs``. Removed on exit.
+    Cut under the gateway's own transfer staging root
+    (:mod:`kiro_crew.deploy.transfer_staging`), which every agent sandbox masks, so a
+    same-UID sandboxed agent cannot read a control secret or an activation code while
+    the call runs. A ``0600`` file in the shared temp directory does not stop that,
+    because the agent runs as the same user. The CLI child is granted this one
+    directory through ``visible_dirs``. Removed on exit. A root that cannot be cut
+    raises; there is never a fallback to the shared temp directory.
     """
-    from kiro_crew.apps.builtins.aws_control.backend.storage import pinned_staging
+    from kiro_crew.deploy.transfer_staging import pinned_staging
 
     with pinned_staging(prefix) as (path, _fd):
         yield Path(path)
@@ -929,6 +932,7 @@ def put_recipe_object(
     body_path: str,
     *,
     kms_key_id: str = "",
+    expected_bucket_owner: str = "",
     profile: str = "",
     region: str = "",
     endpoint_url: str = "",
@@ -944,6 +948,11 @@ def put_recipe_object(
     unencrypted puts tests the request HEADER, and a bucket default does not set
     one, so an omitted header is a 403 rather than a default-encrypted object.
     Only which algorithm it names depends on whether a key was chosen.
+
+    ``expected_bucket_owner`` makes S3 refuse the put when the bucket belongs to
+    any other account. Bucket names are global, so a name left in settings after
+    its stack is gone can be claimed by a stranger, and the zip carries the crew
+    bundle. Empty sends no pin, for a lane whose ARNs name no account.
     """
     for label, value in (("bucket", bucket), ("key", key), ("body path", body_path)):
         if not value:
@@ -962,6 +971,8 @@ def put_recipe_object(
         args += ["--server-side-encryption", "aws:kms", "--ssekms-key-id", kms_key_id]
     else:
         args += ["--server-side-encryption", "AES256"]
+    if expected_bucket_owner:
+        args += ["--expected-bucket-owner", expected_bucket_owner]
     if endpoint_url:
         args += ["--endpoint-url", endpoint_url]
     checked_json(

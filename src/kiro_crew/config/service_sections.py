@@ -1,7 +1,7 @@
 """Sections that configure the gateway's background services.
 
-Owns the DTOs and defaults for ``taskrunner``, ``messaging``,
-``cron_history``, ``monitoring``, ``heartbeat`` and ``watchdog``. The monitoring
+Owns the DTOs and defaults for ``taskrunner``, ``messaging``, ``cron``,
+``cron_history``, ``monitoring``, ``heartbeat``, ``watchdog`` and ``power``. The monitoring
 runtime bounds come from ``monitoring.limits``, their single owner.
 ``config.sections`` re-exports every name; this module never imports it, the
 loader, schema or validation.
@@ -12,7 +12,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import _meta, field_default
-from kiro_crew.monitoring.limits import DEFAULT_RUNTIME_CEILING_SECS, MAX_RUNTIME_CEILING_SECS
+from kiro_crew.monitoring.limits import (
+    DEFAULT_RUNTIME_CEILING_SECS,
+    MAX_BUDGET_NOTICE_PCT,
+    MAX_RUNTIME_CEILING_SECS,
+)
+from kiro_crew.work_vocab import (
+    WORK_MAX_DEPTH_DEFAULT,
+    WORK_MAX_DEPTH_MAX,
+    WORK_MAX_DEPTH_MIN,
+)
 
 DEFAULT_MAX_PARALLEL_STEPS = (
     0  # 0 = auto: host memory over the per-agent cost (compute_memory_sized_parallel_cap)
@@ -21,6 +30,16 @@ DEFAULT_MAX_PARALLEL_STEPS = (
 
 @dataclass
 class TaskRunnerConfig:
+    enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Enabled",
+            "Show Task Runner in the sidebar and let new runs start. Off hides the "
+            "sidebar row and refuses every new start (the page, the task_run tool, "
+            "the task run command and a saved task-plan workflow); runs already "
+            "going keep going and their pages stay open.",
+        ),
+    )
     max_parallel_steps: int = field(
         default=DEFAULT_MAX_PARALLEL_STEPS,
         metadata=_meta(
@@ -82,6 +101,8 @@ class MessagingConfig:
             "the namespace in force at boot, so switching namespaces live could "
             "resume a stale session persisted under the other one.",
             restart=True,
+            # __post_init__ reads any other value as per-channel-peer.
+            enum=["per-channel-peer", "unified"],
         ),
     )
     idle_reset_minutes: int = field(
@@ -98,6 +119,8 @@ class MessagingConfig:
             "DM Daily Reset Hour",
             "Local-time hour (0-23) at which the next DM starts a fresh session "
             "generation once per day. -1 (default) disables daily reset.",
+            min=-1,
+            max=23,
         ),
     )
     queue_mode: str = field(
@@ -107,6 +130,8 @@ class MessagingConfig:
             "How a DM that arrives while a turn is running is handled. 'steer' "
             "(default) folds it into the running reply; 'queue' holds it and runs "
             "it after the current turn finishes.",
+            # __post_init__ reads any other value as the field default.
+            enum=["steer", "queue"],
         ),
     )
 
@@ -123,6 +148,22 @@ class MessagingConfig:
         self.idle_reset_minutes = max(0, self.idle_reset_minutes)
         if not 0 <= self.daily_reset_hour <= 23:
             self.daily_reset_hour = -1
+
+
+@dataclass
+class CronConfig:
+    sign_in_notice: bool = field(
+        default=True,
+        metadata=_meta(
+            "Sign-in notice for held runs",
+            "Tell the job's owner when a scheduled run is not started because this host's own "
+            "sign-in has expired: the dashboard bell, the job's conversation or channel, or a "
+            "direct message, once per wait. Off tells nobody, for every job on this gateway, "
+            "silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules "
+            "page still shows the held run as an error with the sign-in remedy. Only an edition "
+            "whose tools sign in with the host's credential holds a run.",
+        ),
+    )
 
 
 @dataclass
@@ -199,6 +240,37 @@ class MonitoringConfig:
         ),
     )
 
+    budget_notice_pct: int = field(
+        default=0,
+        metadata=_meta(
+            "Budget notice on a watch's wake (percent)",
+            "When a structured watch's wake arrives with this share or more of its agent "
+            "turns, tokens or runtime used, the wake carries one extra line stating the "
+            "used and the total of each bound, so the agent can ask for a larger budget "
+            "with monitor_update before the watch stops. 0 turns it off and the wake is "
+            "unchanged. Accepts 1 to 99; any other value reads as 0. Read on every wake, "
+            "so no restart is needed.",
+            min=0,
+            max=MAX_BUDGET_NOTICE_PCT,
+        ),
+    )
+
+    require_system_cli: bool = field(
+        default=False,
+        metadata=_meta(
+            "Monitors run only system-installed gh, glab and az",
+            "Which gh, glab and az the pull request and workflow-run monitors may "
+            "run with the owner's sign-in. Off, the default: the copy the gateway "
+            "user could run in a terminal, under the rule Issue Radar and the pull "
+            "request sidebar use, so a user-owned install (Homebrew, a package "
+            "manager's own bin directory) works. On: only a copy owned by root, "
+            "unwritable by this account through every parent, at a path with no "
+            "symbolic links. Set it with kirocrew "
+            "config set or config.json; KIROCREW_PROVIDER_BIN_STRICT=1 also turns "
+            "it on. Read on every probe, so no restart is needed.",
+        ),
+    )
+
 
 @dataclass
 class HeartbeatConfig:
@@ -212,6 +284,22 @@ class HeartbeatConfig:
             "routed: 'slack' (Slack DM + dashboard bell, the default) or 'dashboard' "
             "(dashboard slot + bell only, no Slack). Per-task deliver tags always "
             "override this.",
+            # The loader reads any other value as 'slack', so the write gate
+            # refuses it instead of storing what the reader drops.
+            enum=["slack", "dashboard"],
+        ),
+    )
+    keep_backoff: bool = field(
+        default=False,
+        metadata=_meta(
+            "Space out a retained task",
+            "A heartbeat task that keeps being retained (it answers HEARTBEAT_KEEP, fails, "
+            "times out or is refused by fair admission) waits 1, 2, 4, 8 and then 15 minutes "
+            "between runs instead of running on every 60-second tick, and stays in "
+            "HEARTBEAT.md meanwhile. Each run starts a new session, so spacing the retries "
+            "saves the context it builds. A new or edited task runs on the next tick; a "
+            "restart starts the ladder again. Off by default: every retained task runs on "
+            "every tick.",
         ),
     )
 
@@ -221,9 +309,9 @@ class WatchdogConfig:
     """ACP per-session watchdog / liveness-oracle tuning (acp/session_handle_watchdog.py).
 
     Wellness (the liveness oracle) is the primary detector; these windows govern
-    only the UNKNOWN-verdict backstop class. A WORKING verdict is never acted on
-    at any elapsed time, and every watchdog action is non-lethal (auto-recovery,
-    never a silent kill).
+    only the UNKNOWN-verdict backstop class and the hard cap on the WORKING
+    readings that cannot be tied to the work. Every watchdog action is non-lethal
+    (auto-recovery, never a silent kill).
     """
 
     check_after_secs: float = field(
@@ -278,7 +366,9 @@ class WatchdogConfig:
             "probably-thinking window) and for any per-agent "
             "watchdog_tool_stall_* override. Also bounds an opaque MCP tool "
             "whose only WORKING evidence is movement somewhere in the runtime's "
-            "process tree. Every other WORKING reading (a matched shell child, "
+            "process tree, and a Windows shell tool whose only WORKING evidence "
+            "is CPU movement in processes started since its dispatch, and a model "
+            "wait's WORKING reading. Every other WORKING reading (a matched shell child, "
             "a declared wait, a keepalive-pinging core tool) is deferred before "
             "this cap is consulted and is bounded only by the turn's own ceiling. "
             "Default 2h, clamped against the transport's per-prompt timeout like "
@@ -319,11 +409,188 @@ class WatchdogConfig:
             "windows.",
         ),
     )
+    builtin_tool_silence_secs: float = field(
+        default=300.0,
+        metadata=_meta(
+            "Built-in tool silence (s)",
+            "Seconds a non-shell built-in tool call (a file edit, a read, a search, a "
+            "fetch) may go with no frame for it before it is cancelled and the agent "
+            "is told it timed out, so it can retry. Counted from the call's dispatch "
+            "and restarted by any frame for that call; time spent waiting on a person "
+            "(an approval card, an MCP question) is not counted, and the answer "
+            "restarts it. A shell call keeps the liveness-oracle rules instead. This "
+            "and the three bounds below run only while Kiro Crew can see the call's "
+            "activity: a call whose activity may be out of sight (one a frame of an "
+            "unknown kind names, a sub-agent call whose sub-agent's frames may not have "
+            "reached the session) loses its timer, and no call is judged while a KAS "
+            "hook runs or another request is reading the session's frames; such a call "
+            "is left to the liveness oracle and tool_stall_hard_cap_secs. Default 5 "
+            "min; 0 turns the timer off for these calls. Never longer than "
+            "tool_stall_hard_cap_secs. Applies on kiro-cli and KAS, whose tool frames "
+            "say which calls an MCP server served.",
+        ),
+    )
+    mcp_network_silence_secs: float = field(
+        default=300.0,
+        metadata=_meta(
+            "MCP network tool silence (s)",
+            "The same per-call silence bound for a tool on an MCP server the session "
+            "declared with a url. Any frame the harness sends for that call restarts "
+            "it. Default 5 min; 0 turns it off.",
+        ),
+    )
+    mcp_stdio_silence_secs: float = field(
+        default=1800.0,
+        metadata=_meta(
+            "MCP stdio tool silence (s)",
+            "The same per-call silence bound for a tool on any other MCP server, Kiro "
+            "Crew's own included. Kiro Crew's own long tools (wait, ask_question, the "
+            "browser's hand-back) send a heartbeat about every 30 s, so they are never "
+            "cut short while they work. Kiro Crew's sub-agent tools (spawn_run, "
+            "spawn_continue, spawn_sub_agents) are bounded by subagent_silence_secs "
+            "instead. Default 30 min; 0 turns it off.",
+        ),
+    )
+    subagent_silence_secs: float = field(
+        default=600.0,
+        metadata=_meta(
+            "Sub-agent call silence (s)",
+            "The same per-call silence bound for a sub-agent call (the harness's own "
+            "sub-agent tool, spawn_run, spawn_continue, spawn_sub_agents), counted "
+            "from the sub-agent's own activity: its frames, and any tool call it has "
+            "open, which holds the timer while it runs. A kiro-cli sub-agent call has "
+            "no timer once any frame on its runtime may have missed the session this "
+            "turn: while another session shares the runtime, even for a moment, its "
+            "sub-agent's frames are dropped. Default 10 min; 0 turns it off.",
+        ),
+    )
     wellness_sample_secs: float = field(
         default=3.0,
         metadata=_meta(
             "Wellness sample interval (s)",
             "Minimum spacing between CPU/IO counter samples used for movement "
             "deltas in the liveness oracle.",
+        ),
+    )
+
+
+@dataclass
+class WorkLedgerConfig:
+    """Work-ledger nesting (``work_ledger_records.MAX_DEPTH``, read through ``may_conduct``)
+    and the remote-dispatch preview (``dashboard.remote_dispatch_headroom``)."""
+
+    max_depth: int = field(
+        default=WORK_MAX_DEPTH_DEFAULT,
+        metadata=_meta(
+            "Max conducting depth",
+            "How many levels of the work ledger may conduct: depth 0 is the root, so 2 "
+            "(the default) lets a root dispatch one level of conductors whose own items "
+            "are workers, and 3 lets those conductors dispatch conductors of their own. "
+            f"Accepted range {WORK_MAX_DEPTH_MIN}-{WORK_MAX_DEPTH_MAX}; a value outside it is "
+            "refused at load with a warning and the default applies, it is never "
+            "clamped. Each extra level multiplies sessions (three levels of three items "
+            "is 27), so raise it only where concurrency is already capped per level. "
+            "Lowering it does not touch ledgers already open: new ledgers and new items "
+            "at the levels it removes are refused.",
+            min=WORK_MAX_DEPTH_MIN,
+            max=WORK_MAX_DEPTH_MAX,
+        ),
+    )
+    remote_dispatch: bool = field(
+        default=False,
+        metadata=_meta(
+            "Remote dispatch (preview)",
+            "Preview: lets a conductor on another machine place work items on this "
+            "crew. When true, GET /api/chat/headroom answers this machine's free "
+            "memory, CPU load and free scratch disk to the owner, and an owner session "
+            "create that carries a work item is refused as crew_busy when one of them is short. Off (the "
+            "default): the route answers 404 and no create is checked. Read on every "
+            "request, so no restart is needed.",
+        ),
+    )
+    # Measured defaults (RFC wave 6; method and numbers in
+    # docs/system-specs/modules/session-control.md, "Wave 6: estimate defaults").
+    remote_dispatch_memory_gb: float = field(
+        default=5.0,
+        metadata=_meta(
+            "Remote dispatch memory estimate (GB)",
+            "Free memory one dispatched worker needs. A work-item create is refused "
+            "as crew_busy when less is free. The default covers the largest measured "
+            "worker session process tree. Used only with remote_dispatch on; a "
+            "value that is not a positive number uses the default.",
+        ),
+    )
+    remote_dispatch_disk_gb: float = field(
+        default=5.0,
+        metadata=_meta(
+            "Remote dispatch disk estimate (GB)",
+            "Free scratch disk one dispatched worker needs. A work-item create is "
+            "refused as crew_busy when less is free. The default is about twice the "
+            "measured size of one self-contained clone with its dependencies. Used "
+            "only with remote_dispatch on; a value that is not a positive number "
+            "uses the default.",
+        ),
+    )
+    remote_dispatch_retire_minutes: float = field(
+        default=30.0,
+        metadata=_meta(
+            "Remote dispatch retire timeout (minutes)",
+            "How long a crew a work item is bound to may stay unreachable before the "
+            "conductor's next ledger read retires that binding and leaves the item "
+            "unbound for redispatch on another crew. Used only with remote_dispatch "
+            "on; a value that is not a positive number uses the default.",
+        ),
+    )
+    remote_dispatch_tags: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Remote dispatch tags",
+            'Words this crew advertises to a dispatching hub, such as ["gpu", "docker"]. '
+            "A work item whose requires.tags names a word this list lacks is never "
+            "placed here. Each tag is 1-32 characters of a-z, 0-9, '_' or '-', "
+            "starting with a letter or digit and holding at least one letter; at most "
+            "16. Anything else is dropped. Do not put a host or account name here. "
+            "Used only with remote_dispatch on.",
+        ),
+    )
+
+
+#: ``power.on_battery`` values. ``normal`` ignores the power source.
+ON_BATTERY_NORMAL = "normal"
+ON_BATTERY_REDUCED = "reduced"
+ON_BATTERY_PAUSED = "paused"
+ON_BATTERY_MODES = (ON_BATTERY_NORMAL, ON_BATTERY_REDUCED, ON_BATTERY_PAUSED)
+
+
+def normalize_on_battery(value: object) -> str:
+    """``power.on_battery`` as a known mode; anything else is ``normal``.
+
+    An unknown value keeps today's behaviour rather than guessing a throttle: a
+    typo must never silently stop background work.
+    """
+    if isinstance(value, str) and value.strip().lower() in ON_BATTERY_MODES:
+        return value.strip().lower()
+    return ON_BATTERY_NORMAL
+
+
+@dataclass
+class PowerConfig:
+    """What Knowledge Library background sweeps do while this machine runs on battery."""
+
+    on_battery: str = field(
+        default=ON_BATTERY_NORMAL,
+        metadata=_meta(
+            "On battery",
+            "What Knowledge Library background sweeps do while this machine "
+            "runs on battery; nothing else reads it yet. 'normal' (the default) "
+            "ignores the power source. 'reduced' cuts each sweep's chunk budget "
+            "to a quarter, at least 10 chunks and never more than the "
+            "configured budget. 'paused' skips the sweeps until the machine is "
+            "back on mains. A document you add yourself always ingests; a folder "
+            "you add ingests its first paced batch at once, and the rest of a "
+            "large folder arrives with the sweeps, so under 'paused' it waits "
+            "for mains. A host that cannot report its power source counts as "
+            "plugged in.",
+            enum=list(ON_BATTERY_MODES),
         ),
     )

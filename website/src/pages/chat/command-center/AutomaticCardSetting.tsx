@@ -24,10 +24,10 @@ export default function AutomaticCardSetting({ active }: { active: boolean }) {
   })
   return <div className="space-y-2">
     <SettingsToggle configKey="dashboard.dynamic_dashboard_cards" label={t('commandCenter.automatic_cards')}
-      description={t('commandCenter.card_benefit')}
+      description={t('pages.settings.developerPanel.uses_model_credits')}
+      hint={t('commandCenter.card_hint', { minutes: fmtNumber(2), hourly: fmtNumber(60) })}
       checked={query.data?.dashboard?.dynamic_dashboard_cards === true} onChange={value => mutation.mutate(value)}
       disabled={!active || !query.isSuccess || mutation.isPending} />
-    <p className="text-[12px] text-muted">{t('commandCenter.card_limits', { minutes: fmtNumber(2), hourly: fmtNumber(60) })}</p>
     {/* No hand-off: native decision cards on this surface may contain unsent answers. */}
     <ErrorNotice message={query.isError || mutation.isError ? t('commandCenter.card_settings_error') : undefined} />
   </div>

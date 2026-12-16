@@ -10,12 +10,24 @@ describe('searchableText', () => {
     expect(t).not.toContain('OPTIONS')
   })
 
+  it('drops a trailing option-action close tag, which the bubble never shows', () => {
+    expect(searchableText(msg('assistant', 'all done\n<!-- option-action:close=Done -->'))).toBe('all done')
+  })
+
   it('strips <mcwidget> blocks (iframe content the highlighter cannot reach)', () => {
     const t = searchableText(msg('assistant', 'before widget <mcwidget title="x"><div>Green status</div></mcwidget> after widget'))
     expect(t).toContain('before widget')
     expect(t).toContain('after widget')
     expect(t).not.toContain('Green status')
     expect(t).not.toContain('mcwidget')
+  })
+
+  it('drops an inline <thinking> block the bubble moves into the reasoning row', () => {
+    expect(searchableText(msg('assistant', '<thinking>\nplan the backup\n</thinking>\nTake a backup.'))).toBe('Take a backup.')
+    expect(searchableText(msg('streaming', 'Done.\n<thinking>still arriving backup'))).toBe('Done.')
+    // A tag shown as an example in code is answer text, so it stays searchable.
+    const example = '```xml\n<thinking>backup</thinking>\n```'
+    expect(searchableText(msg('assistant', example))).toBe(example)
   })
 
   it('strips multiple widgets', () => {

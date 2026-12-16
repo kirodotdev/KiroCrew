@@ -1,37 +1,16 @@
-"""Regression tests for the memory-store performance quick wins (batch 6).
+"""Tests for the memory-store performance quick wins.
 
-Each test is written to FAIL if its corresponding fix is reverted:
+- ``TestEpisodicBatchFetch``: FAISS hits resolve in one ``IN (...)`` query without the BLOB.
+- ``TestStorePragmas``: ``memory.db`` runs WAL and keeps ``synchronous=FULL``.
+- ``TestLastAccessedDebounce``: searches inside the window add no ``last_accessed_at`` writes.
+- ``TestLessonsSingleQuery``: context assembly calls ``get_lessons_context()`` once.
+- ``TestRecentFromSourceTailRead``: ``recent_from_source`` reads a bounded tail.
+- ``TestEpisodicSqliteCosineNumpy``: one numpy mat-vec, same results as the stdlib loop.
+- ``TestEpisodicScoringCacheReuse``: scoring columns stay resident until a write.
+- ``TestSqliteVectorSearchNumpyRung``: same ranking with and without numpy (optional).
+- ``TestRowStemMemo``: a row's stem tokens are derived once per distinct text.
 
-- ``TestEpisodicBatchFetch`` — the FAISS search path resolves all hits in one
-  ``IN (...)`` query that excludes the embedding BLOB (was one ``SELECT *``
-  per hit).
-- ``TestStorePragmas`` — ``memory.db`` runs WAL and keeps ``synchronous=FULL``
-  (a durability guard against relaxing it to ``NORMAL``).
-- ``TestLastAccessedDebounce`` — repeated searches within the debounce window
-  issue no further ``last_accessed_at`` writes.
-- ``TestLessonsSingleQuery`` — context assembly calls ``get_lessons_context()``
-  once instead of probing with ``get_lessons()`` first.
-- ``TestRecentFromSourceTailRead`` — ``recent_from_source`` reads a bounded
-  tail rather than the whole transcript.
-- ``TestEpisodicSqliteCosineNumpy`` — the sqlite episodic tier scores rows with
-  one numpy mat-vec when numpy is available, giving identical
-  results to the stdlib loop; ``test_numpy_branch_is_actually_taken`` fails if
-  the vectorized branch is reverted.
-- ``TestEpisodicScoringCacheReuse`` — that same tier holds its scoring columns
-  resident, so a second search with no write in between repeats
-  neither the full-population fetch nor the per-row candidate build, and every
-  writer that changes the scored population invalidates the set.
-- ``TestSqliteVectorSearchNumpyRung`` — that tier produces the SAME ranking and
-  cosines with numpy present as without it, over a fixture written through the
-  real embed-and-admit path, and its numpy conversions stay per-search rather
-  than per-row (numpy is an optional accelerator, not a declared dependency).
-- ``TestRowStemMemo`` — hybrid semantic retrieval derives a stored row's stem
-  token set once per distinct text instead of once per row per query, and a row
-  whose text changes is tokenized afresh rather than served from the memo.
-
-Nothing here asserts a duration or a rate: the assertions are on SHAPE — an
-invocation trace that does not grow when the input doubles, and equality of the
-answer between the two rungs.
+Nothing asserts a duration: the checks are on call traces and answer equality.
 """
 
 from __future__ import annotations
@@ -40,7 +19,9 @@ import builtins
 import hashlib
 import json
 import re
+import struct
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -149,11 +130,8 @@ class TestStorePragmas:
     def test_wal_with_full_synchronous(self, tmp_path: Path, opened) -> None:
         """memory.db runs WAL but keeps the default FULL synchronous setting.
 
-        This is a durability guard, not a perf assertion. Relaxing to NORMAL (1)
-        drops the per-commit fsync, and under WAL that is only crash-safe across
-        a process crash -- an OS crash or power loss can lose the unsynced WAL
-        tail, which here means acknowledged memories and lessons. Write volume
-        is reduced by debouncing the last_accessed_at touch instead.
+        A durability guard: NORMAL drops the per-commit fsync, so an OS crash could
+        lose acknowledged memories and lessons from the WAL tail.
         """
         store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db"))
         store.init()
@@ -279,11 +257,8 @@ class TestLessonsSingleQuery:
     ) -> None:
         """The file store is the fallback for HAVING no vector store.
 
-        It is deliberately NOT the fallback for a vector store that returned
-        nothing. Scope filtering gave "empty" a second meaning -- it also means
-        "every lesson is out of scope here" -- so answering from the file store on
-        empty would let it speak for a live vector store and re-inject rows that
-        were deleted from it.
+        An empty vector answer can mean "all out of scope", so falling back on empty
+        would re-inject rows deleted from the live vector store.
         """
         from kiro_crew.context import ContextBuilder
         from kiro_crew.learn import Lesson, LessonStore
@@ -545,17 +520,22 @@ class TestEpisodicSqliteCosineNumpy:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened
     ) -> None:
         """Reverting the vectorization makes this fail: the numpy path must not
-        touch ``struct.unpack``, which is exactly what the old per-row loop did."""
+        touch ``struct.unpack``, which is exactly what the old per-row loop did.
+
+        Only the search module's own ``struct`` binding is replaced: the stdlib
+        module is shared with xdist's receiver thread, which decodes every
+        frame from the controller with ``struct.unpack``."""
         if not _HAS_NUMPY:
             pytest.skip("numpy not available on this platform")
-        import kiro_crew.vector_memory as vm
+        from kiro_crew.vector_memory_runtime import episodic_search
 
         store = self._seed_store(tmp_path, opened=opened)
 
         def _boom(*args: object, **kwargs: object) -> None:
             raise AssertionError("struct.unpack called on the numpy branch")
 
-        monkeypatch.setattr(vm.struct, "unpack", _boom)
+        stand_in = SimpleNamespace(**{**vars(struct), "unpack": _boom})
+        monkeypatch.setattr(episodic_search, "struct", stand_in)
         results = self._search(store, monkeypatch, use_numpy=True)
         assert {r["id"] for r in results} == {"ep-1", "ep-2", "ep-3", "ep-4"}
 
@@ -602,18 +582,11 @@ class TestEpisodicSqliteCosineNumpy:
 class TestEpisodicScoringCacheReuse:
     """The sqlite episodic tier keeps its scoring columns resident.
 
-    The scored population changes only when something writes it, so two
-    identical searches with nothing in between must repeat neither the
-    full-population fetch nor the per-row candidate build. Every assertion here
-    is on the SHAPE of the work (which statements run, which helpers are
-    called), never on a duration: a timed ratio false-reds on a shared CI
-    runner.
+    Two searches with no write between repeat neither the full fetch nor the candidate
+    build; checks are on statements and calls, never durations.
 
-    The correctness half is the harder half, and it is what the rest of the
-    class pins: a write of any kind between two searches must be visible to the
-    second one, including the three cases a naive append-only cache misses (the
-    backfill on a no-FAISS install, the re-embed reset, and a second process
-    writing the same file).
+    Any write between searches must show in the second, including the no-FAISS
+    backfill, the re-embed reset and a second process writing the same file.
     """
 
     DIM = 8
@@ -629,6 +602,7 @@ class TestEpisodicScoringCacheReuse:
         store.embed_fn = _fake_embed(self.DIM)
         store._faiss_index = None
         store._faiss_id_map = []
+        store._dedup_threshold = 1.01  # no cosine exceeds it, so no write is a near-duplicate
         for i in range(n_entries):
             store.write_episodic(f"episodic memory number {i} about topic alpha beta")
         return store
@@ -818,7 +792,8 @@ class TestEpisodicScoringCacheReuse:
                 body = ast.dump(node)
                 if not any(verb in body for verb in write_verbs):
                     continue
-                if "_invalidate_episodic_scoring" in body:
+                # The patch moves the generation too, and drops the set when it cannot patch it.
+                if "_invalidate_episodic_scoring" in body or "patch_episodic_scoring" in body:
                     continue
                 offenders.append(f"{path.relative_to(src_root)}::{node.name}")
 
@@ -831,11 +806,8 @@ class TestEpisodicScoringCacheReuse:
 class TestEpisodicCachedRankingParity:
     """The resident scoring set must not change what a search returns.
 
-    Filtering runs across the FULL population before ``limit`` — a tag matching
-    few rows, or a relevance gate admitting few, must still return those rows
-    rather than whatever fell inside a top-k window. So parity is checked with
-    the filters ON, against the stdlib branch, which reads every row from
-    sqlite on every call and shares no code with the cache.
+    Filters run over the full population before ``limit``, so parity is checked with
+    filters on, against the stdlib branch that shares no code with the cache.
     """
 
     DIM = 8
@@ -929,15 +901,113 @@ class TestEpisodicCachedRankingParity:
             assert got["text"] == want["text"]
             assert got["tags"] == want["tags"]
 
+    def _write(self, store: VectorMemoryStore, write: str) -> None:
+        if write == "delete":
+            assert store.delete_episodic("ep-1")
+            return
+        if write == "evict":
+            store._episodic_max = 5
+        assert store.write_episodic(
+            "a newly written row about the same topic",
+            embedding=self._normed(4, self.DIM),
+            tags=["alpha"],
+        )
+
+    @pytest.mark.parametrize("write", ["insert", "delete", "evict"])
+    def test_a_write_patches_the_resident_set_instead_of_rebuilding_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write: str, opened
+    ) -> None:
+        if not _HAS_NUMPY:
+            pytest.skip("numpy not available on this platform")
+        store = self._seed(tmp_path, opened=opened)
+        self._run(store, monkeypatch, use_numpy=True)
+        self._write(store, write)
+
+        resident = store._episodic_scoring
+        assert resident is not None
+        assert resident.generation == store._episodic_scoring_generation
+        recorder = _SqlRecorder()
+        store.db.set_trace_callback(recorder)
+        try:
+            cached = self._run(store, monkeypatch, use_numpy=True, mmr=False)
+        finally:
+            store.db.set_trace_callback(None)
+        assert recorder.matching("text_len", "FROM episodic_memories") == []
+        assert store._episodic_scoring is resident
+
+        rebuilt = store._build_episodic_scoring_set(self.DIM, resident.data_version)
+        assert rebuilt is not None
+        assert resident.ids == rebuilt.ids
+        assert resident.tag_sets == rebuilt.tag_sets
+        for column in ("matrix", "decay_rates", "importance", "created_ts", "text_lens"):
+            assert (getattr(resident, column) == getattr(rebuilt, column)).all()
+        gone = {"insert": None, "delete": "ep-1", "evict": "ep-5"}[write]
+        assert gone not in resident.ids
+        assert len(resident.ids) == (4 if write == "delete" else 6 if write == "insert" else 5)
+        stdlib = self._run(store, monkeypatch, use_numpy=False, mmr=False)
+        assert [r["id"] for r in cached] == [r["id"] for r in stdlib]
+
+    @pytest.mark.parametrize("cause", ["other-connection", "over-budget", "patch-raises"])
+    def test_a_write_drops_the_set_when_it_cannot_patch_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str, opened
+    ) -> None:
+        if not _HAS_NUMPY:
+            pytest.skip("numpy not available on this platform")
+        import sqlite3 as _sqlite3
+
+        from kiro_crew.vector_memory_runtime import episodic_search
+
+        store = self._seed(tmp_path, opened=opened)
+        self._run(store, monkeypatch, use_numpy=True)
+        assert store._episodic_scoring is not None
+        if cause == "other-connection":
+            other = _sqlite3.connect(str(tmp_path / "mem.db"))
+            try:
+                other.execute("UPDATE episodic_memories SET importance = 0.3 WHERE id = 'ep-2'")
+                other.commit()
+            finally:
+                other.close()
+        elif cause == "over-budget":
+            monkeypatch.setattr(vm, "_EPISODIC_SCORING_MAX_BYTES", 5 * self.DIM * 4)
+        else:
+
+            def _boom(*_args: object) -> None:
+                raise RuntimeError("planted")
+
+            monkeypatch.setattr(episodic_search, "_scoring_columns", _boom)
+        generation = store._episodic_scoring_generation
+        self._write(store, "insert")
+
+        assert store._episodic_scoring is None
+        assert store._episodic_scoring_generation == generation + 1
+
+    def test_a_reload_during_the_patch_leaves_the_set_stale(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened
+    ) -> None:
+        if not _HAS_NUMPY:
+            pytest.skip("numpy not available on this platform")
+        store = self._seed(tmp_path, opened=opened)
+        self._run(store, monkeypatch, use_numpy=True)
+        assert store._episodic_scoring is not None
+        fetch = store._fetch_one_locked
+
+        def _fetch_during_reload(*args: object):
+            store._invalidate_episodic_scoring()  # an unlocked config reload lands here
+            return fetch(*args)
+
+        monkeypatch.setattr(store, "_fetch_one_locked", _fetch_during_reload)
+        self._write(store, "insert")
+
+        resident = store._episodic_scoring
+        assert resident is not None
+        assert resident.generation != store._episodic_scoring_generation
+
 
 class TestOverBudgetRefusalIsMemoized:
     """An over-budget store must not pay the build scan on every search.
 
-    If `_build_episodic_scoring_set` returning None (population over
-    `_EPISODIC_SCORING_MAX_BYTES`) is not memoized, every search full-scans the
-    population trying to build, then full-scans again to answer per-call. The
-    refusal is memoized under the same (dim, generation, data_version)
-    tokens as a successful build: settled between writes, re-probed after one.
+    `_build_episodic_scoring_set` returning None (over `_EPISODIC_SCORING_MAX_BYTES`) is
+    memoized under the same (dim, generation, data_version) tokens as a build.
     """
 
     DIM = 8
@@ -956,6 +1026,7 @@ class TestOverBudgetRefusalIsMemoized:
         store.embed_fn = _fake_embed(self.DIM)
         store._faiss_index = None
         store._faiss_id_map = []
+        store._dedup_threshold = 1.01  # no cosine exceeds it, so no write is a near-duplicate
         for i in range(4):
             store.write_episodic(f"episodic memory number {i} about topic alpha beta")
         return store
@@ -1006,14 +1077,8 @@ class TestOverBudgetRefusalIsMemoized:
 def _spread_embed(dim: int):
     """Deterministic embedding with real numeric spread, no model and no network.
 
-    ``_fake_embed`` above cycles over seven values, which makes every pair of
-    vectors nearly collinear — useless for showing that two dot-product
-    implementations agree. This one is a linear congruential walk seeded by the
-    text, so distinct texts point in unrelated directions.
-
-    The seed comes from sha256, NOT from ``hash()``: str hashing is salted per
-    process, so a ``hash()`` seed would give this fixture a different geometry on
-    every run and any assertion about its cosines would be a coin toss.
+    ``_fake_embed`` makes nearly collinear vectors; this walk spreads distinct texts.
+    The seed is sha256, not ``hash()``, which is salted per process.
     """
 
     def _embed(text: str) -> list[float]:
@@ -1060,12 +1125,8 @@ def _sqlite_search_store(tmp_path: Path, n_entries: int, dim: int = _EPISODIC_DI
 def _query_near_rows(*row_indexes: int) -> list[float]:
     """A query vector deliberately close to the named fixture rows.
 
-    Two unrelated pseudo-random vectors are near-orthogonal, so a query built
-    from unrelated text scores every row at ~0 cosine and the relevance gate
-    admits NOTHING — which makes any test downstream of that gate pass
-    vacuously. Averaging the target rows' own embeddings puts them above the
-    admission threshold and leaves the rest below it, so the gate is exercised
-    in both directions without touching the threshold itself.
+    An unrelated query scores every row near 0 and the relevance gate admits nothing.
+    Averaging the target rows' embeddings puts only them above the threshold.
     """
     embed = _spread_embed(_EPISODIC_DIM)
     vectors = [embed(_fixture_text(i)) for i in row_indexes]
@@ -1096,21 +1157,15 @@ class _CountingNumpy:
 class TestSqliteVectorSearchNumpyRung:
     """The vectorized rung must be a pure speedup: same answer, hoisted setup.
 
-    ``TestEpisodicSqliteCosineNumpy`` pins the same equality on a hand-inserted
-    4-row fixture. This class approaches it from the other end: rows written
-    through ``write_episodic`` with a real ``embed_fn``, at a width where the
-    two rungs' summation orders actually diverge, and a query aimed close enough
-    to specific rows to carry the relevance gate in both directions.
+    Rows come through ``write_episodic`` with a real ``embed_fn``, at a width where the
+    two rungs' summation orders diverge.
     """
 
     def test_numpy_and_stdlib_rungs_agree(self, tmp_path: Path, opened) -> None:
         """Identical id order and cosines on the same rows.
 
-        The two rungs differ in summation order and in dtype (numpy dots in
-        float32, matching the stored blob; the stdlib loop accumulates in
-        float64), so agreement here is what makes the change a speedup and not a
-        retuning: the cosine it produces is also what ``_filter_by_relevance``
-        compares against a fixed admission threshold.
+        numpy dots in float32 and the stdlib loop in float64; the cosine also feeds
+        ``_filter_by_relevance``'s fixed threshold, so it must agree.
         """
         store = _sqlite_search_store(tmp_path, 40, opened=opened)
         query = _spread_embed(_EPISODIC_DIM)("which rung scored the gate")
@@ -1159,25 +1214,18 @@ class TestSqliteVectorSearchNumpyRung:
     ) -> None:
         """Doubling the rows leaves the numpy conversion trace IDENTICAL.
 
-        Both conversions are per-SEARCH work, not per-row work: the query vector
-        is the same for every row, and the stored side is one buffer read over
-        the joined blobs. Converting either inside the row loop is invisible in
-        the answer, which is why this is asserted as a call trace rather than as
-        a duration — a timed ratio false-reds on a shared runner, and an
-        absolute count would pin the number of numpy calls the implementation
-        happens to make rather than the property that matters.
+        Both conversions are per-search work. A per-row conversion does not change the
+        answer, so the call trace is compared rather than a duration or a count.
         """
         counts = []
         for n_rows in (20, 40):
             store = _sqlite_search_store(tmp_path / f"n{n_rows}", n_rows, opened=opened)
             counting = _CountingNumpy(vm.np)
-            monkeypatch.setattr(vm, "np", counting)
-            try:
+            with monkeypatch.context() as mp:
+                mp.setattr(vm, "np", counting)
                 results = store._sqlite_vector_search(
                     _spread_embed(_EPISODIC_DIM)("gate"), "gate", n_rows, mmr=False
                 )
-            finally:
-                monkeypatch.undo()
             assert len(results) == n_rows
             assert counting.asarray_calls, "the numpy rung was never entered"
             counts.append((counting.asarray_calls, counting.frombuffer_calls))
@@ -1268,11 +1316,8 @@ class TestRowStemMemo:
     def test_a_scan_wider_than_the_cache_bypasses_the_memo(self) -> None:
         """Past the bound the memo cannot hit, so the scan must not pay for it.
 
-        A repeated full-table scan is LRU's worst case: once the pass touches more
-        entries than the cache holds, every lookup evicts the entry the next one
-        needs and the hit rate is exactly zero, leaving only the wrapper cost and
-        the retained frozensets. Selecting the uncached form is what keeps a store
-        that outgrows the bound from paying for a cache it can never read.
+        A full scan wider than an LRU bound has a zero hit rate, so the uncached form is
+        selected there.
         """
         wide = vm._ROW_STEM_CACHE_SIZE + 1
         assert vm._row_stem_tokens_for_scan(wide) is vm._row_stem_tokens_uncached
@@ -1299,11 +1344,8 @@ class TestRowStemMemo:
     def _count_row_tokenizations(self, monkeypatch) -> list[str]:
         """Record every row text the fact scan actually tokenizes.
 
-        The scan memoizes row tokens on the resident scoring set (a per-set memo
-        bounded by the population it already holds), and that memo derives each
-        entry through ``text_scoring._row_stem_tokens_uncached``, so a call there
-        is a miss. The module-level LRU is not on this path: it thrashes to a
-        zero hit rate on any scan wider than its bound.
+        The per-set memo derives entries through
+        ``text_scoring._row_stem_tokens_uncached``, so each call there is a miss.
         """
         from kiro_crew.vector_memory_runtime import text_scoring
 
@@ -1322,11 +1364,8 @@ class TestRowStemMemo:
     ) -> None:
         """Two more queries over the same rows cost ZERO new row tokenizations.
 
-        This is the shape assertion for the memo: the row side depends only on
-        the row's text, so doubling the queries must leave its miss count
-        untouched. ``_stem_one`` may still miss on the new query's own words —
-        the query side is deliberately NOT memoized, or a per-message cache
-        would evict the bounded row population it exists to keep.
+        ``_stem_one`` may still miss on the query's own words: the query side is not
+        memoized, or it would evict the row population the memo keeps.
         """
         store = _semantic_store(tmp_path, 30, opened=opened)
         seen = self._count_row_tokenizations(monkeypatch)

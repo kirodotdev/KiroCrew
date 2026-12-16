@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import sys
 from pathlib import Path
 
 import pytest
 from mcp_discovery_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _clear_cache,
     _passthrough_sandbox,
+    _stub_remote_probe_ssrf_vet,
 )
+from redaction_structured_cases import github_classic
 
 from kiro_crew import mcp_cleanup
 from kiro_crew.mcp_discovery import (
@@ -29,6 +33,7 @@ from kiro_crew.mcp_discovery import (
     discover_servers_to_sync,
     list_servers,
 )
+from kiro_crew.security import paths
 
 
 class TestMcpServerInfo:
@@ -220,6 +225,121 @@ class TestListServers:
         assert "npm:@playwright/mcp" not in names
         assert "plain-srv" in names
 
+    def test_list_fold_keeps_raw_key_disabled_tools(self, tmp_path, monkeypatch) -> None:
+        """The agent config holds the alias key and mcp.json holds the raw slash
+        key with ``disabledTools``. The folded alias row reports those disables."""
+        agent_dir = tmp_path / "agents"
+        agent_dir.mkdir()
+        cfg = {"mcpServers": {"playwright-mcp": {"command": "npx", "args": ["pw"]}}}
+        (agent_dir / "defaults.json").write_text(json.dumps(cfg))
+        mcp_json = tmp_path / "mcp.json"
+        raw = {"command": "npx", "args": ["pw"], "disabledTools": ["browser_install"]}
+        mcp_json.write_text(json.dumps({"mcpServers": {"npm:@playwright/mcp": raw}}))
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path))
+        monkeypatch.setattr("kiro_crew.mcp_discovery._MCP_JSON_PATHS", (mcp_json,))
+        monkeypatch.setattr("kiro_crew.mcp_discovery.Path.home", lambda: tmp_path)
+        rows = [s for s in list_servers() if s.name == "playwright-mcp"]
+        assert len(rows) == 1
+        assert rows[0].disabled_tools == ["browser_install"]
+
+    def test_list_fold_survives_null_raw_disabled_tools(self, tmp_path, monkeypatch) -> None:
+        """A hand-edited ``"disabledTools": null`` on the raw key still lists
+        the folded row instead of crashing the whole listing."""
+        agent_dir = tmp_path / "agents"
+        agent_dir.mkdir()
+        cfg = {"mcpServers": {"playwright-mcp": {"command": "npx", "args": ["pw"]}}}
+        (agent_dir / "defaults.json").write_text(json.dumps(cfg))
+        mcp_json = tmp_path / "mcp.json"
+        raw = {"command": "npx", "args": ["pw"], "disabledTools": None}
+        mcp_json.write_text(json.dumps({"mcpServers": {"npm:@playwright/mcp": raw}}))
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path))
+        monkeypatch.setattr("kiro_crew.mcp_discovery._MCP_JSON_PATHS", (mcp_json,))
+        monkeypatch.setattr("kiro_crew.mcp_discovery.Path.home", lambda: tmp_path)
+        rows = [s for s in list_servers() if s.name == "playwright-mcp"]
+        assert len(rows) == 1
+
+    def test_list_fold_matches_resolved_alias_command(self, tmp_path, monkeypatch) -> None:
+        """The rendered alias stores the resolved path of the raw key's bare
+        command. The fold reads them as one server and keeps the raw disables."""
+        # Windows finds a bare name only through its PATHEXT extensions.
+        npx = tmp_path / "bin" / ("pw-list-npx.exe" if sys.platform == "win32" else "pw-list-npx")
+        npx.parent.mkdir()
+        npx.write_text("#!/bin/sh\n")
+        npx.chmod(0o755)
+        monkeypatch.setenv("PATH", str(npx.parent))
+        agent_dir = tmp_path / "agents"
+        agent_dir.mkdir()
+        cfg = {"mcpServers": {"playwright-mcp": {"command": str(npx), "args": ["pw"]}}}
+        (agent_dir / "defaults.json").write_text(json.dumps(cfg))
+        mcp_json = tmp_path / "mcp.json"
+        raw = {"command": npx.name, "args": ["pw"], "disabledTools": ["browser_install"]}
+        mcp_json.write_text(json.dumps({"mcpServers": {"npm:@playwright/mcp": raw}}))
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path))
+        monkeypatch.setattr("kiro_crew.mcp_discovery._MCP_JSON_PATHS", (mcp_json,))
+        monkeypatch.setattr("kiro_crew.mcp_discovery.Path.home", lambda: tmp_path)
+        rows = [s for s in list_servers() if s.name == "playwright-mcp"]
+        assert len(rows) == 1
+        assert rows[0].disabled_tools == ["browser_install"]
+
+    @staticmethod
+    def _twin_store(tmp_path, monkeypatch, alias_entry: dict) -> Path:
+        """A Kiro Crew store holding the raw key with ``disabledTools`` and the
+        alias key beside it. The writer and the reader share this one file."""
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        agent_dir = tmp_path / "agents"
+        agent_dir.mkdir()
+        (agent_dir / "defaults.json").write_text(json.dumps({"mcpServers": {}}))
+        store = tmp_path / "store.json"
+        raw = {"command": "npx", "disabledTools": ["browser_install"]}
+        servers = {"npm:@playwright/mcp": raw, "playwright-mcp": alias_entry}
+        store.write_text(json.dumps({"mcpServers": servers}))
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path))
+        monkeypatch.setattr("kiro_crew.mcp_discovery._MCP_SOURCES", ((store, SCOPE_KIROCREW),))
+        monkeypatch.setattr("kiro_crew.mcp_discovery._MCP_JSON_PATHS", (store,))
+        monkeypatch.setattr("kiro_crew.mcp_discovery.Path.home", lambda: tmp_path)
+        monkeypatch.setattr(mcp_mod, "_KIROCREW_MCP_JSON", store)
+        return store
+
+    @staticmethod
+    def _row_disabled_tools() -> list[str]:
+        rows = [s for s in list_servers() if s.name == "playwright-mcp"]
+        assert len(rows) == 1
+        return list(rows[0].disabled_tools)
+
+    def test_twin_store_row_shows_alias_key_disabled_tools(self, tmp_path, monkeypatch) -> None:
+        """With both keys in one store the alias key's entry is the server the
+        agent mounts under ``playwright-mcp``. The raw twin's list is not shown."""
+        self._twin_store(tmp_path, monkeypatch, {"command": "npx"})
+        assert self._row_disabled_tools() == []
+
+    def test_twin_store_reenable_through_writer_clears_row(self, tmp_path, monkeypatch) -> None:
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        alias = {"command": "npx", "disabledTools": ["browser_install"]}
+        store = self._twin_store(tmp_path, monkeypatch, alias)
+        assert self._row_disabled_tools() == ["browser_install"]
+
+        changed = mcp_mod._set_tool_overrides("playwright-mcp", {"browser_install": True})
+
+        assert changed == ["browser_install"]
+        assert self._row_disabled_tools() == []
+        servers = json.loads(store.read_text(encoding="utf-8"))["mcpServers"]
+        assert "disabledTools" not in servers["playwright-mcp"]
+
+    def test_twin_store_disable_through_writer_shows_on_row(self, tmp_path, monkeypatch) -> None:
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        store = self._twin_store(tmp_path, monkeypatch, {"command": "npx"})
+        assert self._row_disabled_tools() == []
+
+        changed = mcp_mod._set_tool_overrides("playwright-mcp", {"browser_install": False})
+
+        assert changed == ["browser_install"]
+        assert self._row_disabled_tools() == ["browser_install"]
+        servers = json.loads(store.read_text(encoding="utf-8"))["mcpServers"]
+        assert servers["playwright-mcp"]["disabledTools"] == ["browser_install"]
+
     def test_list_skips_disabled_servers(self, tmp_path, monkeypatch) -> None:
         """Servers with disabled=true are excluded from listing."""
         agent_dir = tmp_path / "agents"
@@ -326,11 +446,8 @@ class TestListServers:
         file the IDE edits, or a provider global) and held by no other source
         still gets a row.
 
-        This is the post-sync state: discovery skips disabled entries and the
-        rebuild never adds a disabled shared server to the agent config, so the
-        agent file does not know the name. Dropping the row here is what made
-        the panel show 6 of 7 configured servers after Discover & Sync while
-        the IDE kept listing all 7 (three of them greyed)."""
+        After a sync the agent file never holds a disabled shared server, so without
+        this row the panel lists fewer servers than the IDE does."""
         agent_dir = tmp_path / "agents"
         agent_dir.mkdir()
         (agent_dir / "defaults.json").write_text(
@@ -372,11 +489,8 @@ class TestListServers:
         """A disabled shared entry whose ``command`` or ``url`` is not a string
         (``"command": {"not": "a string"}``) still gets its row -- and the row's
         display fields are STRINGS. ``command``/``url`` reach the page as React
-        children (``{s.command || s.url}``), and an object there throws and takes
-        the whole Connections page down; a disabled entry is never probed, so
-        nothing else ever inspects the value. The text is the value's own bounded
-        JSON, so the malformation is what the user sees. Red before
-        ``_display_transport``: ``to_dict()["command"]`` was the dict itself."""
+        children (``{s.command || s.url}``), and an object there takes the whole
+        Connections page down. The text is the value's own bounded JSON."""
         agent_dir = tmp_path / "agents"
         agent_dir.mkdir()
         (agent_dir / "defaults.json").write_text(json.dumps({"mcpServers": {}}))
@@ -384,6 +498,7 @@ class TestListServers:
         store.write_text(json.dumps({"mcpServers": {}}))
         shared_mcp = tmp_path / "shared.json"
         huge = {"k" + str(i): "v" * 40 for i in range(20)}
+        token = github_classic(seed=147)
         shared_mcp.write_text(
             json.dumps(
                 {
@@ -393,9 +508,7 @@ class TestListServers:
                         "flood": {"command": huge, "disabled": True},
                         "fine": {"command": "npx", "disabled": True},
                         "leaky": {
-                            "command": {
-                                "headers": {"Authorization": "Bearer AKIAIOSFODNN7EXAMPLE"}
-                            },
+                            "command": {"headers": {"Authorization": f"Bearer {token}"}},
                             "disabled": True,
                         },
                     }
@@ -424,8 +537,8 @@ class TestListServers:
         # An object can carry what a string never did in this field: the text is
         # run through the site-wide scanners before it is shown (or cut).
         leaky = by_name["leaky"].command
-        assert "AKIAIOSFODNN7EXAMPLE" not in leaky, leaky
-        assert "AKIAIOSFODNN7EXAMPLE" not in by_name["leaky"].to_dict()["command"]
+        assert token not in leaky, leaky
+        assert token not in by_name["leaky"].to_dict()["command"]
         assert "headers" in leaky
 
     @staticmethod
@@ -478,16 +591,10 @@ class TestListServers:
     ) -> None:
         """``"disabled": "false"`` (a string) is a config error, read FAIL-CLOSED.
 
-        The listing shares the launch predicate (``mcp_entry_is_muted``) with
-        the gateway rewriter and the session projections, and that predicate
-        mutes anything but an absent key or a literal ``false``: the row is
-        listed Disabled -- the same row no session starts -- and says WHY
-        (``disabled_reason == "invalid"``), while the log names the value's type
-        and size (``str(len 5)``, never the text -- the line is retained) and
-        says the server is disabled, so an operator who wrote ``"false"`` and
-        meant "on" learns the switch did not take. Read as "enabled" instead,
-        the string would have listed -- and spawned -- a server whose value
-        neither schema accepts."""
+        The listing shares ``mcp_entry_is_muted`` with the launch paths, which mutes
+        anything but an absent key or a literal ``false``. The row says why
+        (``disabled_reason == "invalid"``); the log names type and size (``str(len 5)``),
+        never the text, since the line is retained."""
         self._seed_shared_scope(tmp_path, monkeypatch, "false")
         with caplog.at_level(logging.WARNING):
             rows = list_servers()
@@ -533,7 +640,7 @@ class TestListServers:
             return s
 
         monkeypatch.setattr("kiro_crew.mcp_discovery.probe_server", fake_probe)
-        monkeypatch.setattr("kiro_crew.mcp_discovery._spawn_excluded", lambda: set())
+        monkeypatch.setattr("kiro_crew.mcp_discovery._spawn_excluded", lambda _servers: set())
         from kiro_crew.mcp_discovery import probe_all
 
         rows = {s.name: s for s in await probe_all()}
@@ -702,17 +809,11 @@ class TestListServers:
     def test_non_boolean_disabled_reads_as_disabled_at_every_read(
         self, tmp_path, monkeypatch, caplog
     ) -> None:
-        """One predicate, every read. The listing reported the string and then
-        read it again at three later sites -- the agent-config pass, the
-        introduce arm, and the aggregate flag pass (3c) -- and the sync offer
-        read it a fourth time. Each now takes ``mcp_entry_is_muted``: the
-        existing agent row whose shared entry carries the string is flagged, the
-        shared-only entry is listed Disabled, the agent entry carrying it takes
-        the path a literal ``true`` takes there (no scope copy, so no row -- the
-        pre-existing shape for a disabled agent-only entry), and the sync offer
-        withholds the shared-only one, because syncing is how it would reach the
-        config the sessions load. Red under a reader that took the value as
-        absent or as the literal ``True`` alone."""
+        """One predicate, every read.
+
+        The agent-config pass, the introduce arm, the flag pass (3c) and the sync offer
+        all use ``mcp_entry_is_muted``. The sync offer withholds the shared-only entry,
+        since syncing is how it would reach the config sessions load."""
         agent_dir = tmp_path / "agents"
         agent_dir.mkdir(exist_ok=True)
         (agent_dir / "defaults.json").write_text(
@@ -770,12 +871,9 @@ class TestListServers:
         """One warning per (server, value shape), however often the list is read
         and whichever path reads it.
 
-        The ledger is a bounded set of ``(truncated name, type descriptor)``
-        pairs and is never pruned: a process says each config error once. So a
-        value that is fixed stops being a defect without a second line, and one
-        re-broken the same way is NOT announced again -- the row's own
-        ``disabled_reason`` is the durable signal, and the pruning/re-arm
-        machinery that would have re-announced it cost more than it bought."""
+        The ledger of ``(truncated name, type descriptor)`` pairs is bounded and never
+        pruned, so a value re-broken the same way is NOT announced again; the row's
+        ``disabled_reason`` is the durable signal."""
         shared_mcp = self._seed_shared_scope(tmp_path, monkeypatch, "false")
         with caplog.at_level(logging.WARNING):
             list_servers()
@@ -1174,15 +1272,33 @@ class TestListServers:
 
         original = __import__("kiro_crew.hooks", fromlist=["safe_read_file"]).safe_read_file
 
-        def _mock_safe_read(path: str) -> str:
+        def _mock_safe_read(path: str, **kwargs) -> str:
             if "blocked" in path:
                 raise PermissionError("Blocked: sensitive path")
-            return original(path)
+            return original(path, **kwargs)
 
         monkeypatch.setattr("kiro_crew.mcp_discovery.safe_read_file", _mock_safe_read)
 
         servers = list_servers()
         assert any(s.name == "srv" for s in servers)
+
+    def test_a_slow_path_check_keeps_both_files_and_their_mutes(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A stall cooldown over a readable file is not an unreadable file off the loop."""
+        crew = tmp_path / "crew_mcp.json"
+        crew.write_text(json.dumps({"mcpServers": {"s_crew": {"command": "x"}}}))
+        settings = tmp_path / "settings_mcp.json"
+        settings.write_text(
+            json.dumps({"mcpServers": {"s_muted": {"command": "x", "disabled": True}}})
+        )
+        monkeypatch.setattr("kiro_crew.mcp_discovery._MCP_JSON_PATHS", (crew, settings))
+        paths._mark_stalled(paths._stall_prefix(os.path.realpath(crew)), 2.0)
+
+        names = {name for scope in _load_mcp_json_by_source().values() for name in scope}
+
+        assert {"s_crew", "s_muted"} <= names
+        assert mcp_cleanup.mcp_scope_muted_aliases() == {"s_muted"}
 
 
 class TestExtraScopeSeam:
@@ -1231,7 +1347,7 @@ class TestExtraScopeSeam:
         """A seam scope whose id is NOT 'cc' (e.g. vendorGlobal) must appear in
         every server's presence. If it were omitted, the frontend reads the
         absent key as False and an unrelated apply would DELETE the server from
-        the vendor's global config (GPT 5.6 HIGH data-loss finding)."""
+        the vendor's global config, which would lose its data."""
         agent_dir = tmp_path / "agents"
         agent_dir.mkdir()
         (agent_dir / "defaults.json").write_text(json.dumps({"mcpServers": {}}))

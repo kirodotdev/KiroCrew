@@ -1,19 +1,10 @@
 """Contracts the agent-materialization split must carry across unchanged.
 
-``kiro_crew.agent`` is the import path every caller, test and document uses, and its
-implementation now lives in owners under ``kiro_crew.agent_materialization``. These
-tests freeze what the pre-split module offered and what it wrote, independently of
-where the code lives:
-
-* the SURFACE: every name the module bound, with its kind, signature and value;
-* ``toolsSettings.subagent.availableAgents``: a kiro-cli-owned allowlist Crew reads at
-  its own spawn gate (``subagent_parts/agent_policy.py``), carried byte-for-byte through every read,
-  normalize, rebuild, derived-agent and atomic-write path;
-* the tool-less guest spec, including its model fallback and install order;
-* the conductor prompts and grant tuples, which are spec bytes too.
-
-``test_agent_refactor_spec_bytes.py`` freezes the whole rebuild's output; this module
-pins the individual contracts a reviewer would otherwise have to find in that output.
+``kiro_crew.agent`` is the import path everyone uses; the code lives under
+``kiro_crew.agent_materialization``. Pinned: the module surface, the
+``toolsSettings.subagent.availableAgents`` allowlist (read by
+``subagent_parts/spawn_allowlists.py``) byte-for-byte on every path, the guest spec, and the
+conductor prompts and grants. ``test_agent_refactor_spec_bytes.py`` freezes whole output.
 """
 
 from __future__ import annotations
@@ -41,22 +32,25 @@ from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
 #: :func:`_describe` describes it now. A value is compared by the digest of its JSON
 #: rendering; a name whose value depends on the host (a home-derived path, the logger)
 #: is compared by type only, and process state the module keeps across calls (a
-#: warned-once set, a pending count) by name only, because earlier tests set it.
+#: warned-once set, a pending count) by name only, because earlier tests set it. A
+#: prompt (:data:`_PROMPT_NAME`) is compared by type only: its wording is edited with
+#: features, and which prompt each spec carries is pinned by
+#: ``test_agent_refactor_spec_bytes.py``.
 BASE_SURFACE: dict[str, str] = {
     "AGENT_FILENAME": "value str a05e57cdc5411e1d",
     "AmbiguousAgentSpecError": "class AmbiguousAgentSpecError",
     "CU_MCP_SERVER": "value str a7edc1bcf90cb13f",
     "DEPRECATED_AGENT_SPECS": "value dict 3c349bf8ac509967",
     "DERIVED_KEY": "value str 0c56dd87b525dbd3",
-    "DerivedSpecSnapshot": "class DerivedSpecSnapshot fields=identity,fingerprint,spec,agent",
+    "DerivedSpecSnapshot": "class DerivedSpecSnapshot fields=identity,fingerprint,spec,agent,same_binary",
     "DerivedSpecStale": "class DerivedSpecStale",
     "FileTooLargeError": "class FileTooLargeError",
     "ForeignAgentSpec": "class ForeignAgentSpec",
     "ForkGovernanceUnresolved": "class ForkGovernanceUnresolved",
-    "GUEST_AGENT_PROMPT": "value str 9f07b9e7c179fff5",
+    "GUEST_AGENT_PROMPT": "value str prompt",
     "KIRO_AGENTS_DIR": "value host",
     "MCP_PATH_HINT": "value str 2c0b855124e13185",
-    "OWNED_KIRO_AGENT_FILES": "value tuple b6cbb50d931ce6c1",
+    "OWNED_KIRO_AGENT_FILES": "value tuple dd392f80c6781ad5",
     "Path": "class Path",
     "REQUIRED_KIRO_AGENT_FILES": "value tuple d3a5d201c05d5c9b",
     "SecurityEvent": "class SecurityEvent",
@@ -65,8 +59,8 @@ BASE_SURFACE: dict[str, str] = {
     "_CC_MCP_JSON": "value host",
     "_CONDUCTOR_AGENT_FILENAME": "value str 923f5ca0627d569f",
     "_CONDUCTOR_CORE_GRANTS": "value tuple 7152a6eb169c7c40",
-    "_CONDUCTOR_DASHBOARD_GRANTS": "value tuple 0b859d2b54e84503",
-    "_CONDUCTOR_SYSTEM_PROMPT": "value str 1209a2f6c77c3e84",
+    "_CONDUCTOR_DASHBOARD_GRANTS": "value tuple 08d92575c62aa49c",
+    "_CONDUCTOR_SYSTEM_PROMPT": "value str prompt",
     "_CREW_ONLY_HOOK_EVENTS": "value frozenset 9d900cfb866f983a",
     "_DEFAULT_KIRO_HOOKS_DIR": "value host",
     "_DEFAULT_SPEC_OBSERVATION_ATTEMPTS": "value int 4e07408562bedb8b",
@@ -74,34 +68,34 @@ BASE_SURFACE: dict[str, str] = {
     "_FORK_REFRESH_WAIT_SECS": "value float db58b6c40698d737",
     "_GUEST_AGENT_FILENAME": "value str b1766e070226dc68",
     "_HEARTBEAT_AGENT_FILENAME": "value str 42387f9e3eabbf0e",
-    "_HEARTBEAT_SYSTEM_PROMPT": "value str 63259f9ea08bdf5e",
+    "_HEARTBEAT_SYSTEM_PROMPT": "value str prompt",
     "_HOME_DERIVING_ENV_KEYS": "value frozenset 816c277fc333b3e0",
     "_HOOK_EVENT_CANONICAL": "value dict a09f334fa63b1a4f",
-    "_HOOK_HEADER_RE": "value Pattern 905320879920c153",
+    "_HOOK_HEADER_RE": "value Pattern b53541ac7b9529ab",
     "_HOOK_HEADER_SCAN_LINES": "value int ef2d127de37b942b",
     "_HOOK_SPEC_AUDIT_TAG": "value str 872be442e26c62c8",
     "_HOOK_SUPPRESSED_CONFIRM": "value str 287cc46175706b5e",
     "_HOOK_SUPPRESSED_DISABLED": "value str 3e7d4779ece7800e",
-    "_INTERNAL_HOOK_KEYS": "value frozenset 274d5b26dc7c6ca8",
+    "_INTERNAL_HOOK_KEYS": "value frozenset 0da4b5b0ac8fcf13",
     "_KAS_ACTION_TYPES": "value frozenset 903158b00413cba6",
     "_KAS_DOCUMENT_FIELD_LIMITS": "value tuple b80ab2c94d50d9dc",
     "_KAS_DOCUMENT_FIELD_TYPES": "value tuple 87ad0f01d8e8353c",
-    "_KAS_TRIGGER_CANONICAL": "value dict cc814336d72dc4c9",
+    "_KAS_TRIGGER_CANONICAL": "value dict 7fa279cb35d18733",
     "_KAS_TRIGGER_TO_EVENT": "value dict 16182f505da03cae",
     "_KIROCREW_BIN": "value host",
     "_KIRO_MCP_JSON": "value host",
     "_KNOWLEDGE_AGENT_FILENAME": "value str 85e4346dff762496",
-    "_KNOWLEDGE_SYSTEM_PROMPT": "value str 23af593eebd8222f",
+    "_KNOWLEDGE_SYSTEM_PROMPT": "value str prompt",
     "_LAUNCHER_EXEC_ENV_KEYS": "value frozenset 8c69b5e74a77bb5d",
     "_LEDGER_CONDUCTOR_AGENT_FILENAME": "value str a87e496fff7c15e0",
-    "_LEDGER_CONDUCTOR_WORK_GRANTS": "value tuple 21f3684b0bc1f923",
+    "_LEDGER_CONDUCTOR_WORK_GRANTS": "value tuple c99b086fe511311e",
     "_LEGACY_KIROCREW_HOOK_KEYS": "value frozenset 41cb57ce40df86b2",
     "_LITE_AGENT_FILENAME": "value str 55e6029e6c753857",
     "_MAIN_AGENT_NAME": "value str 153b868d134ec50e",
     "_MANAGED_MCP_ENTRY_ITEM_TYPES": "value dict b743f9c4b68215c4",
     "_MANAGED_MCP_ENTRY_KEYS": "value frozenset 5b8554ac36b42722",
     "_MANAGED_MCP_ENTRY_VALUE_TYPES": "value dict adfab10cc996c8fe",
-    "_MANAGED_MCP_SERVERS": 'value dict {"gates": {"kirocrew-computer": "_computer_use_spec_gate", "kirocrew-core": null, "kirocrew-crew-log": null, "kirocrew-cron": null, "kirocrew-dashboard": null, "kirocrew-debug": null, "kirocrew-guide": null, "kirocrew-mate": null, "kirocrew-panel": null, "kirocrew-work": null}, "opt_in": {"kirocrew-computer": false, "kirocrew-core": false, "kirocrew-crew-log": true, "kirocrew-cron": false, "kirocrew-dashboard": true, "kirocrew-debug": true, "kirocrew-guide": false, "kirocrew-mate": false, "kirocrew-panel": true, "kirocrew-work": true}, "shape": {"kirocrew-computer": ["invocation_fn", "spec_gate"], "kirocrew-core": ["invocation_fn"], "kirocrew-crew-log": ["invocation_fn", "opt_in"], "kirocrew-cron": ["invocation_fn"], "kirocrew-dashboard": ["invocation_fn", "opt_in"], "kirocrew-debug": ["invocation_fn", "opt_in"], "kirocrew-guide": ["invocation_fn"], "kirocrew-mate": ["invocation_fn"], "kirocrew-panel": ["invocation_fn", "opt_in"], "kirocrew-work": ["invocation_fn", "opt_in"]}}',
+    "_MANAGED_MCP_SERVERS": 'value dict {"gates": {"kirocrew-computer": "_computer_use_spec_gate", "kirocrew-core": null, "kirocrew-crew-log": null, "kirocrew-cron": null, "kirocrew-dashboard": null, "kirocrew-debug": null, "kirocrew-guide": null, "kirocrew-mate": null, "kirocrew-panel": null, "kirocrew-secrets": null, "kirocrew-work": null}, "opt_in": {"kirocrew-computer": false, "kirocrew-core": false, "kirocrew-crew-log": true, "kirocrew-cron": false, "kirocrew-dashboard": true, "kirocrew-debug": true, "kirocrew-guide": false, "kirocrew-mate": false, "kirocrew-panel": true, "kirocrew-secrets": true, "kirocrew-work": true}, "shape": {"kirocrew-computer": ["invocation_fn", "spec_gate", "spec_gate_setting"], "kirocrew-core": ["invocation_fn"], "kirocrew-crew-log": ["invocation_fn", "opt_in"], "kirocrew-cron": ["invocation_fn"], "kirocrew-dashboard": ["invocation_fn", "opt_in"], "kirocrew-debug": ["invocation_fn", "opt_in"], "kirocrew-guide": ["invocation_fn"], "kirocrew-mate": ["invocation_fn"], "kirocrew-panel": ["invocation_fn", "opt_in"], "kirocrew-secrets": ["invocation_fn", "opt_in"], "kirocrew-work": ["invocation_fn", "opt_in"]}}',
     "_MAX_HOOK_DESCRIPTION_LEN": "value int 40510175845988f1",
     "_MAX_HOOK_NAME_LEN": "value int 27badc983df1780b",
     "_MAX_HOOK_PAYLOAD_LEN": "value int 8b926d75599a618e",
@@ -110,35 +104,35 @@ BASE_SURFACE: dict[str, str] = {
     "_MAX_TOTAL_USER_HOOKS": "value int f5ca38f748a1d6ea",
     "_MAX_USER_HOOKS_PER_EVENT": "value int 4a44dc15364204a8",
     "_MCP_REGISTRY_TYPE": "value str 06c63899e16a32c5",
-    "_MEMBER_DASHBOARD_GRANTS": "value tuple 217848c3e96f9a58",
+    "_MEMBER_DASHBOARD_GRANTS": "value tuple dec9045b86f9d0d2",
     # Moved for ``@kirocrew-panel/dashboard_types``, the dynamic dashboard's data-type
     # catalog. The readable pin for this tuple is
-    # ``test_the_member_grants_extend_the_conductor_grants``, which spells the whole set
-    # out; this digest is the byte-level half and moves with it.
-    "_MEMBER_PANEL_GRANTS": "value tuple fe49f85f5f3b65f6",
-    "_NATIVE_PROMPT_STUB": "value str cf6d81ff1d0b3797",
+    # ``test_the_member_grants_extend_the_conductor_grants_in_order``, which spells the
+    # whole set out; this digest is the byte-level half and moves with it.
+    "_MEMBER_PANEL_GRANTS": "value tuple 5d490a048710e572",
+    "_NATIVE_PROMPT_STUB": "value str prompt",
     "_PIPELINE_CONDUCTOR_AGENT_FILENAME": "value str 3b5e111de6d1d305",
     "_PIPELINE_CONDUCTOR_CORE_GRANTS": "value tuple 1ad9ce711e266082",
-    "_PIPELINE_CONDUCTOR_DASHBOARD_GRANTS": "value tuple 3f7fb6d17a7f0ebc",
-    "_PIPELINE_CONDUCTOR_SYSTEM_PROMPT": "value str d7010e266b564182",
+    "_PIPELINE_CONDUCTOR_DASHBOARD_GRANTS": "value tuple 41cf09029e05ee1b",
+    "_PIPELINE_CONDUCTOR_SYSTEM_PROMPT": "value str prompt",
     "_PROVENANCE_SPEC_CAP_BYTES": "value int 54faea9b3eeffce2",
     "_PROVENANCE_TOTAL_BUDGET_BYTES": "value int 107f41ed92e01eb5",
     "_RESEARCH_AGENT_FILENAME": "value str 5cec351bc572af00",
-    "_RESEARCH_SYSTEM_PROMPT": "value str b99ba1f3e040be31",
+    "_RESEARCH_SYSTEM_PROMPT": "value str prompt",
     "_SAFE_MATCHER_RE": "value Pattern ac8a0d6bfee13169",
     "_SAFE_PATH_RE": "value platform",
     "_SECURITY_CONDUCTOR_AGENT_FILENAME": "value str ea0f45466289114a",
-    "_SECURITY_CONDUCTOR_DASHBOARD_GRANTS": "value tuple 4f02f1db82a878ee",
-    "_SECURITY_CONDUCTOR_SYSTEM_PROMPT": "value str 667c3be2c962f11a",
+    "_SECURITY_CONDUCTOR_DASHBOARD_GRANTS": "value tuple 41cf09029e05ee1b",
+    "_SECURITY_CONDUCTOR_SYSTEM_PROMPT": "value str prompt",
     "_TEAM_LEAD_AGENT_FILENAME": "value str ef870cb7d4ed6640",
-    "_TEAM_LEAD_SYSTEM_PROMPT": "value str 24dc989a61cd8e56",
+    "_TEAM_LEAD_SYSTEM_PROMPT": "value str prompt",
     "_SOURCE_OWNED_MCP_KEYS": "value tuple b13c0a56645cc511",
     "_VALID_HOOK_EVENTS": "value frozenset 2b7aa96bff704c33",
     "_WORKER_AGENT_FILENAME": "value str e6d5cee102d8cbdf",
     "_WORKER_EXCLUDED_GRANTS": "value frozenset 1a2756dd420ed333",
     "_WORKER_MIRRORED_KEYS": "value tuple 27234a2a963813c9",
     "_WORKER_MIRRORED_SHAPES": "value dict 245618c04df2519f",
-    "_WORKER_SYSTEM_PROMPT": "value str ccb9c4133462d4f2",
+    "_WORKER_SYSTEM_PROMPT": "value str prompt",
     "_WORKER_WORK_GRANTS": "value tuple 2617544a8ba41753",
     "_agent_identity_enabled": "callable _agent_identity_enabled() -> 'bool'",
     "_agentcore_capability_permitted": "callable _agentcore_capability_permitted() -> 'bool'",
@@ -146,7 +140,7 @@ BASE_SURFACE: dict[str, str] = {
     "_alias_family_base": "callable _alias_family_base(key: 'str') -> 'str'",
     "_all_skill_paths": "callable _all_skill_paths() -> 'list[str]'",
     "_app_owned_mcp_keys": "callable _app_owned_mcp_keys() -> 'dict[str, bool]'",
-    "_apply_allowed_tools_ceiling": "callable _apply_allowed_tools_ceiling(config: 'dict', *, source: 'str') -> 'None'",
+    "_apply_allowed_tools_ceiling": "callable _apply_allowed_tools_ceiling(config: 'dict', *, source: 'str', audit: 'bool' = True) -> 'None'",
     "_apply_connection_tool_aliases": "callable _apply_connection_tool_aliases(config: 'dict', claimed: 'frozenset[tuple[str, str, str]]' = frozenset()) -> 'tuple[str, frozenset[tuple[str, str, str]]] | None'",
     "_apply_operator_oauth_client": "callable _apply_operator_oauth_client(name: 'str', entry: 'dict', *, managed: 'bool') -> 'dict'",
     "_apply_user_kiro_hooks": "callable _apply_user_kiro_hooks(config: 'dict', mc_cfg: 'dict') -> 'None'",
@@ -191,9 +185,9 @@ BASE_SURFACE: dict[str, str] = {
     "_grant_reaches_excluded": "callable _grant_reaches_excluded(entry: 'str') -> 'list[str]'",
     "_hook_command_reaches_a_share": "callable _hook_command_reaches_a_share(command: 'str') -> 'bool'",
     "_hook_diagnostic": "callable _hook_diagnostic(value: 'object') -> 'str'",
-    "_hook_document_action": "callable _hook_document_action(action: 'object', *, index: 'int') -> 'dict | None'",
-    "_hook_document_from_document": "callable _hook_document_from_document(entry: 'object', *, index: 'int') -> 'dict | None'",
-    "_hook_documents_from_array_form": "callable _hook_documents_from_array_form(hooks: 'list') -> 'list[dict]'",
+    "_hook_document_action": "callable _hook_document_action(action: 'object', *, index: 'int', entry: 'object' = None) -> 'dict | None'",
+    "_hook_document_from_document": "callable _hook_document_from_document(entry: 'object', *, index: 'int', matcher_ok: 'Callable[[object], bool]' = <function _hook_matcher_ok at 0x>, tool_matcher_ok: 'Callable[[object], bool] | None' = None) -> 'dict | None'",
+    "_hook_documents_from_array_form": "callable _hook_documents_from_array_form(hooks: 'list', matcher_ok: 'Callable[[object], bool]' = <function _hook_matcher_ok at 0x>, tool_matcher_ok: 'Callable[[object], bool] | None' = None) -> 'list[dict]'",
     "_hook_matcher_ok": "callable _hook_matcher_ok(matcher: 'object') -> 'bool'",
     "_hooks_sanitized_mtimes": "value state",
     "_in_ephemeral_tree": "callable _in_ephemeral_tree(path: 'Path', env: 'Mapping[str, str] | None' = None) -> 'bool'",
@@ -207,6 +201,8 @@ BASE_SURFACE: dict[str, str] = {
     "_install_ledger_conductor_agent": "callable _install_ledger_conductor_agent(*, clean: 'bool' = False) -> 'bool'",
     "_install_lite_agent_fallback": "callable _install_lite_agent_fallback() -> 'None'",
     "_install_pipeline_conductor_agent": "callable _install_pipeline_conductor_agent(*, clean: 'bool' = False) -> 'bool'",
+    "_install_mate_conductor_agent": "callable _install_mate_conductor_agent() -> 'None'",
+    "_install_mate_worker_agent": "callable _install_mate_worker_agent() -> 'None'",
     "_install_research_agent": "callable _install_research_agent() -> 'None'",
     "_install_security_conductor_agent": "callable _install_security_conductor_agent(*, clean: 'bool' = False) -> 'bool'",
     "_install_team_lead_agent": "callable _install_team_lead_agent() -> 'None'",
@@ -220,7 +216,7 @@ BASE_SURFACE: dict[str, str] = {
     "_kirocrew_mcp_invocation": "callable _kirocrew_mcp_invocation(subcommand: 'str') -> 'tuple[str, list[str]]'",
     "_launcher_works": "callable _launcher_works(path: 'Path') -> 'bool'",
     "_lineage_unreadable_refusal": "callable _lineage_unreadable_refusal(agent: 'str', exc: 'BaseException') -> 'str'",
-    "_load_existing_config": "callable _load_existing_config(path: 'Path', *, gated_off: \"'frozenset[str] | None'\" = None) -> 'tuple[dict, bool]'",
+    "_load_existing_config": "callable _load_existing_config(path: 'Path', *, gated_off: \"'frozenset[str] | None'\" = None, _raw_out: \"'list[bytes | None] | None'\" = None) -> 'tuple[dict, bool]'",
     "_load_json": "callable _load_json(path: 'Path') -> 'dict[str, Any]'",
     "_managed_mcp_env": "callable _managed_mcp_env() -> 'dict[str, str]'",
     "_managed_opt_in_entry": "callable _managed_opt_in_entry(subcommand: 'str') -> 'dict[str, Any]'",
@@ -230,7 +226,7 @@ BASE_SURFACE: dict[str, str] = {
     "_mcp_server_emission_eligible": "callable _mcp_server_emission_eligible(name: 'str', spec: 'object', *, gated_off: \"'frozenset[str] | None'\" = None) -> 'bool'",
     "_mcp_spec_gate_open": "callable _mcp_spec_gate_open(name: 'str', spec: 'dict') -> 'bool'",
     "_merge_kiro_hooks": "callable _merge_kiro_hooks(hooks: 'dict', user_hooks: 'dict') -> 'dict'",
-    "_merge_source_owned": "callable _merge_source_owned(mcps: 'dict', name: 'str', spec: 'dict', *, stale: 'set[str]') -> 'None'",
+    "_merge_source_owned": "callable _merge_source_owned(mcps: 'dict', name: 'str', spec: 'dict', *, stale: 'set[str]', replaced: 'dict[str, dict]', edition_owned: 'bool' = False, copied: 'bool' = False, store_launches: 'bool' = False) -> 'None'",
     "_migrations_dir": "callable _migrations_dir() -> 'Path'",
     "_norm_mcp_spec": "callable _norm_mcp_spec(spec: 'Any') -> 'Any'",
     "_normalize_mcp_server_keys": "callable _normalize_mcp_server_keys(config: 'dict', *, reserved_keys: 'Collection[str]' = (), removed_grants: 'list[str] | None' = None) -> 'dict[str, str]'",
@@ -242,7 +238,7 @@ BASE_SURFACE: dict[str, str] = {
     "_project_shadow_of": "callable _project_shadow_of(agent: 'str', work_dir: 'str | Path | None', *, markdown_specs: 'bool' = True, dispatchable_only: 'bool' = False) -> 'Path | None'",
     "_projected_ceiling_generation": "value state",
     "_prompt_path": "callable _prompt_path() -> 'Path'",
-    "_read_agent_spec": "callable _read_agent_spec(path: 'Path', *, operation: 'str' = 'list_agents', source: 'str' = 'list_agents') -> 'dict[str, Any] | None'",
+    "_read_agent_spec": "callable _read_agent_spec(path: 'Path', *, operation: 'str' = 'list_agents', source: 'str' = 'list_agents', fence: 'Callable[[Path], bool] | None' = None, admit_hardlinked: 'Callable[[str, bytes], bool] | None' = None, held: 'list[Path] | None' = None) -> 'dict[str, Any] | None'",
     "_read_spec_capped": "callable _read_spec_capped(path: 'Path') -> 'dict | None'",
     "_reconcile_tool_aliases_from_disk": "callable _reconcile_tool_aliases_from_disk(path: 'Path', config: 'dict') -> 'bool'",
     "_refresh_dynamic_fields": "callable _refresh_dynamic_fields(config: 'dict', *, gated_off: \"'frozenset[str] | None'\" = None, fork: 'bool' = False) -> 'None'",
@@ -254,7 +250,7 @@ BASE_SURFACE: dict[str, str] = {
     "_resolved_hook_command": "callable _resolved_hook_command(command: 'object') -> 'str | None'",
     "_sanitize_agent_hooks": "callable _sanitize_agent_hooks() -> 'None'",
     "_seed_kas_permissions": "callable _seed_kas_permissions(config: 'dict[str, Any]') -> 'None'",
-    "_sel_hook_rejected": "callable _sel_hook_rejected(event: 'str', command: 'str', reason: 'str') -> 'None'",
+    "_sel_hook_rejected": "callable _sel_hook_rejected(event: 'str', command: 'str', reason: 'str', *, field: 'str | None' = None, value: 'str' = '', name: 'str' = '') -> 'None'",
     "_set_tool_aliases": "callable _set_tool_aliases(config: 'dict', aliases: 'object') -> 'None'",
     "_shipped_defaults": "callable _shipped_defaults() -> 'Path'",
     "_shipped_prompt": "callable _shipped_prompt() -> 'Path'",
@@ -265,7 +261,7 @@ BASE_SURFACE: dict[str, str] = {
     "_stem_claimant_fork": "callable _stem_claimant_fork(agent: 'str') -> 'str | None'",
     "_strip_excluded_auto_approve": "callable _strip_excluded_auto_approve(servers: 'dict[str, Any]') -> 'tuple[dict[str, Any], list[str]]'",
     "_strip_legacy_denied_commands": "callable _strip_legacy_denied_commands(config: 'dict') -> 'None'",
-    "_strip_ungoverned_auto_approve": "callable _strip_ungoverned_auto_approve(servers: 'dict[str, Any]') -> 'dict[str, Any]'",
+    "_strip_ungoverned_auto_approve": "callable _strip_ungoverned_auto_approve(servers: 'dict[str, Any]', *, audit: 'bool' = True) -> 'dict[str, Any]'",
     "_under_system_tmp": "callable _under_system_tmp(path: 'Path') -> 'bool'",
     "_user_dir": "callable _user_dir() -> 'Path'",
     "_user_overrides_path": "callable _user_overrides_path() -> 'Path'",
@@ -325,7 +321,7 @@ BASE_SURFACE: dict[str, str] = {
     "mcp_server_alias": "callable mcp_server_alias(name: 'str') -> 'str'",
     "migrate_agent_specs": "callable migrate_agent_specs() -> 'int'",
     "missing_required_agent_specs": "callable missing_required_agent_specs() -> 'list[str]'",
-    "normalize_spec_hooks": "callable normalize_spec_hooks(value: 'object') -> 'list[dict]'",
+    "normalize_spec_hooks": "callable normalize_spec_hooks(value: 'object', *, matcher_ok: 'Callable[[object], bool]' = <function _hook_matcher_ok at 0x>, tool_matcher_ok: 'Callable[[object], bool] | None' = None) -> 'list[dict]'",
     "platform_compat": "module kiro_crew.platform_compat",
     "present_required_agent_specs": "callable present_required_agent_specs() -> 'list[tuple[str, Path]]'",
     "prime_ceiling_projection": "callable prime_ceiling_projection() -> 'None'",
@@ -342,7 +338,7 @@ BASE_SURFACE: dict[str, str] = {
     "redact_log": "callable redact_log_via_context(text: 'str') -> 'str'",
     "rederive_worker_agent": "callable rederive_worker_agent(reason: 'str') -> 'bool'",
     "repair_agent_configs": "callable repair_agent_configs() -> 'None'",
-    "replace_with_retry": "callable replace_with_retry(src: 'Path | str', dst: 'Path | str') -> 'None'",
+    "replace_with_retry": "callable replace_with_retry(src: 'Path | str', dst: 'Path | str', *, budget_s: 'float | None' = None) -> 'None'",
     "reproject_for_ceiling_change": "callable reproject_for_ceiling_change() -> 'None'",
     "require_fork_governance": "callable require_fork_governance(agent: 'str | None', project_dir: 'str | Path | None' = None) -> 'None'",
     "require_fresh_derived_spec": "callable require_fresh_derived_spec(agent: 'str | None', work_dir: 'str | Path | None') -> \"'DerivedSpecSnapshot | None'\"",
@@ -350,8 +346,8 @@ BASE_SURFACE: dict[str, str] = {
     "reset_agent_model": "callable reset_agent_model(name: 'str') -> 'tuple[Path, str]'",
     "run_first_run_setup": "callable run_first_run_setup() -> 'None'",
     "safe_context_call": "callable safe_context_call(fn: \"'Callable[[], _T]'\", *, fallback: '_T' = <object object at 0x>, fallback_factory: \"'Optional[Callable[[], _T]]'\" = None, log_message: \"'str | None'\" = None) -> '_T'",
-    "safe_read_file_bytes_nolink": "callable safe_read_file_bytes_nolink(raw: 'str', within_root: 'str | None' = None, *, max_bytes: 'int | None' = None, allow_truncate: 'bool' = False, within_root_is_canonical: 'bool' = False, admit_hardlinked: 'Callable[[str, bytes], bool] | None' = None) -> 'bytes | None'",
-    "sanitize_spec_env": "callable sanitize_spec_env(pairs: 'Iterable[tuple[str, str]]') -> 'dict[str, str]'",
+    "safe_read_file_bytes_nolink": "callable safe_read_file_bytes_nolink(raw: 'str', within_root: 'str | None' = None, *, max_bytes: 'int | None' = None, allow_truncate: 'bool' = False, within_root_is_canonical: 'bool' = False, admit_hardlinked: 'Callable[[str, bytes], bool] | None' = None, canonical_gate: 'bool' = False) -> 'bytes | None'",
+    "sanitize_spec_env": "callable sanitize_spec_env(pairs: 'Iterable[tuple[str, str]]', *, pinned: 'Mapping[str, str] | None' = None) -> 'dict[str, str]'",
     "sel": "callable sel() -> 'SecurityEventLog'",
     "shared_kiro_agents_writable": "callable shared_kiro_agents_writable() -> 'bool'",
     "shutil": "module shutil",
@@ -511,11 +507,12 @@ _RUNTIME_STATE = frozenset(
 )
 
 #: Values compiled per platform at import, pinned for each platform they are built on:
-#: the hook path allowlist admits ``\`` and ``:`` on Windows only.
+#: the hook path allowlist admits ``\``, ``:``, the space and Unicode letters and digits
+#: on Windows only.
 _PER_PLATFORM: dict[str, dict[str, str]] = {
     "_SAFE_PATH_RE": {
-        "posix": "value Pattern 0d1f4584e517d253",
-        "windows": "value Pattern 92e93b93e927a8a7",
+        "posix": "value Pattern 0ca88108157c29be",
+        "windows": "value Pattern 785c3c8579477707",
     },
 }
 
@@ -525,6 +522,9 @@ def _platform() -> str:
 
 
 _ADDRESS = re.compile(r"at 0x[0-9a-fA-F]+")
+
+#: A name that holds prompt text: ``*_SYSTEM_PROMPT``, ``GUEST_AGENT_PROMPT``, the stub.
+_PROMPT_NAME = re.compile(r"_PROMPT(?:_STUB)?$")
 
 
 def _digest(value: Any) -> str:
@@ -555,6 +555,8 @@ def _describe(name: str, value: Any) -> str:
         return "value state"
     if name in _PER_PLATFORM:
         return "value platform"
+    if _PROMPT_NAME.search(name) and isinstance(value, str):
+        return "value str prompt"
     if name == "_MANAGED_MCP_SERVERS":
         shape = {
             "gates": {k: getattr(s.get("spec_gate"), "__name__", None) for k, s in value.items()},
@@ -585,6 +587,10 @@ def test_every_pre_split_name_resolves_with_its_pre_split_shape() -> None:
         if actual != expected:
             drifted[name] = (expected, actual)
     assert drifted == {}, f"names whose shape changed across the split: {drifted}"
+    prompts = {name: getattr(agent, name) for name in BASE_SURFACE if _PROMPT_NAME.search(name)}
+    assert prompts, "no prompt name in the surface"
+    assert all(prompts.values()), "a prompt is empty"
+    assert len(set(prompts.values())) == len(prompts), "two prompt names hold the same text"
 
 
 def _describe_value(value: Any) -> str:
@@ -754,11 +760,8 @@ def test_derived_specs_inherit_the_shape_from_the_template(
 ) -> None:
     """``agent.json`` overrides reach every spec derived from ``build_agent_config``.
 
-    The conductors and the research agent start from ``build_agent_config``, so an
-    operator's ``subagent`` settings land on them as written. The worker starts from
-    the same template and mirrors only ``_WORKER_MIRRORED_SHAPES`` from the default
-    spec on disk, which does not include ``toolsSettings`` -- so its settings are the
-    template's, whatever the default spec on disk carries.
+    The worker mirrors only ``_WORKER_MIRRORED_SHAPES`` from the default spec on disk,
+    which excludes ``toolsSettings``, so its settings are the template's.
     """
     rig = _Rig(tmp_path, monkeypatch)
     override = {"toolsSettings": {"subagent": SUBAGENT_SHAPES[shape] or {}}}
@@ -906,18 +909,17 @@ def test_every_conductor_prompt_carries_the_patrol_receipt_rule(prompt: str) -> 
 
 def test_the_member_grants_extend_the_conductor_grants_in_order() -> None:
     assert agent._CONDUCTOR_DASHBOARD_GRANTS == (
-        "@kirocrew-dashboard/chat_folder_tree",
-        "@kirocrew-dashboard/chat_folder_create",
-        "@kirocrew-dashboard/chat_folder_file_self",
         "@kirocrew-dashboard/session_create",
         "@kirocrew-dashboard/session_read_message",
         "@kirocrew-dashboard/session_status",
+        "@kirocrew-dashboard/worker_capabilities",
     )
     assert agent._MEMBER_DASHBOARD_GRANTS == agent._CONDUCTOR_DASHBOARD_GRANTS + (
         "@kirocrew-dashboard/session_send",
         "@kirocrew-dashboard/session_broadcast",
         "@kirocrew-dashboard/session_stop",
         "@kirocrew-dashboard/session_retry",
+        "@kirocrew-dashboard/session_close",
     )
     assert agent._MEMBER_PANEL_GRANTS == (
         "@kirocrew-panel/panel_templates",
@@ -930,20 +932,48 @@ def test_the_member_grants_extend_the_conductor_grants_in_order() -> None:
         "@kirocrew-panel/dashboard_preview",
         "@kirocrew-panel/dashboard_apply",
         "@kirocrew-panel/dashboard_rollback",
+        "@kirocrew-panel/dashboard_snapshot",
     )
 
 
 def test_the_security_grants_extend_the_pipeline_grants() -> None:
     assert agent._PIPELINE_CONDUCTOR_DASHBOARD_GRANTS == (
-        "@kirocrew-dashboard/chat_folder_tree",
-        "@kirocrew-dashboard/chat_folder_create",
         "@kirocrew-dashboard/session_create",
         "@kirocrew-dashboard/session_read_message",
         "@kirocrew-dashboard/session_status",
     )
-    assert agent._SECURITY_CONDUCTOR_DASHBOARD_GRANTS == (
-        agent._PIPELINE_CONDUCTOR_DASHBOARD_GRANTS + ("@kirocrew-dashboard/chat_folder_file_self",)
-    )
+    assert agent._SECURITY_CONDUCTOR_DASHBOARD_GRANTS == agent._PIPELINE_CONDUCTOR_DASHBOARD_GRANTS
+
+
+def test_no_dispatcher_grant_names_a_folder_verb() -> None:
+    """Dispatchers stop managing folders (rfc-crewmate-workers-under-the-crewmate.md,
+    Design 6): no conductor or member grant tuple auto-approves a ``chat_folder_*``
+    verb."""
+    for grants in (
+        agent._CONDUCTOR_DASHBOARD_GRANTS,
+        agent._MEMBER_DASHBOARD_GRANTS,
+        agent._PIPELINE_CONDUCTOR_DASHBOARD_GRANTS,
+        agent._SECURITY_CONDUCTOR_DASHBOARD_GRANTS,
+    ):
+        assert not [g for g in grants if "chat_folder_" in g], grants
+
+
+def test_ordinary_agents_keep_the_folder_tools() -> None:
+    """The folder verbs stay on ``kirocrew-dashboard`` for any agent that mounts it,
+    behind an approval; only ``chat_folder_file_self``, which no one but a conductor
+    used, is gone."""
+    from kiro_crew import mcp_dashboard
+
+    names = {t["name"] for t in mcp_dashboard._tool_definitions()}
+    assert {
+        "chat_folder_tree",
+        "chat_folder_create",
+        "chat_folder_move",
+        "chat_folder_update",
+        "chat_folder_move_session",
+        "chat_folder_delete",
+    } <= names
+    assert "chat_folder_file_self" not in names
 
 
 def test_no_conductor_is_granted_a_fleet_write_or_a_model_switch() -> None:

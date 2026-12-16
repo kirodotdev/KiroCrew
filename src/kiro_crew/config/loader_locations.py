@@ -6,13 +6,16 @@ The pure primitives live in the leaf :mod:`kiro_crew.config.paths`. An owner of 
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
 import stat as _stat
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.config import loosening_provenance
 from kiro_crew.config.paths import (
     _WORKSPACE_DIR_NAME,
     OUTBOX_DIR_NAME,
@@ -21,8 +24,10 @@ from kiro_crew.config.paths import (
     config_dir,
     config_package_dir,
 )
-from kiro_crew.config.sections import WorkspaceConfig
 from kiro_crew.user_json import strip_utf8_bom
+
+if TYPE_CHECKING:
+    from kiro_crew.config.sections import WorkspaceConfig
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
@@ -67,8 +72,46 @@ def _resolve_workspace_root(root: Path, *, create: bool = True) -> Path:
         logger.warning("workspace root %r is not absolute; using the default", str(root))
         root = _default_workspace_base() / _WORKSPACE_DIR_NAME
     if create:
-        root.mkdir(parents=True, exist_ok=True)
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+        except (FileExistsError, NotADirectoryError) as exc:
+            blocker = _first_non_directory_on_path(root)
+            if blocker is None:
+                raise
+            raise NotADirectoryError(
+                errno.ENOTDIR, _workspace_blocker_message(root, blocker), str(blocker)
+            ) from exc
     return Path(os.path.realpath(str(root)))
+
+
+def _first_non_directory_on_path(root: Path) -> Path | None:
+    """The outermost component of *root* that exists but is not a directory.
+
+    A dangling link (``~/workplace`` pointing at a volume that is not mounted yet)
+    or a plain file anywhere on the chain makes ``mkdir(parents=True)`` fail with
+    an error that names a pathlib internal. This finds the component to name.
+    """
+    for candidate in (*reversed(root.parents), root):
+        if os.path.lexists(candidate) and not candidate.is_dir():
+            return candidate
+    return None
+
+
+def _workspace_blocker_message(root: Path, blocker: Path) -> str:
+    """Name what blocks creating the workspace *root* and how to fix it."""
+    if os.path.islink(blocker) and not os.path.exists(blocker):
+        what = f"{blocker} is a link to {os.readlink(blocker)}, which does not exist"
+        fix = "mount or create the link's target, or repair the link"
+    elif os.path.islink(blocker):
+        what = f"{blocker} is a link to {os.readlink(blocker)}, which is not a directory"
+        fix = "repair the link"
+    else:
+        what = f"{blocker} exists but is not a directory"
+        fix = "move that file aside"
+    return (
+        f"cannot create the workspace root {root}: {what}. Fix: {fix}, or set "
+        "KIROCREW_WORKSPACE to another directory"
+    )
 
 
 def workspace_root(*, create: bool = True) -> Path:
@@ -83,19 +126,98 @@ def workspace_root(*, create: bool = True) -> Path:
     The chosen root is realpath-normalized (see ``_resolve_workspace_root``) so
     sessions resume correctly on hosts with a symlinked home/workspace path. It is
     created unless ``create=False``, which only resolves the configured path.
+    A saved root that cannot be used is replaced by (3) with a warning; when (3)
+    fails too, the error names both roots.
     """
     override = os.environ.get("KIROCREW_WORKSPACE")
     if override:
         return _resolve_workspace_root(normalize_workspace_path(override), create=create)
-    if _workspace_dir_file().is_file():
-        try:
-            saved = _workspace_dir_file().read_text(encoding="utf-8").strip()
-            if saved:
-                return _resolve_workspace_root(normalize_workspace_path(saved), create=create)
-        except OSError:
-            pass
-    base = _default_workspace_base()
-    return _resolve_workspace_root(base / _WORKSPACE_DIR_NAME, create=create)
+    saved = _read_saved_workspace_dir(_workspace_dir_file())
+    if not saved:
+        return _resolve_workspace_root(
+            _default_workspace_base() / _WORKSPACE_DIR_NAME, create=create
+        )
+    saved_root = normalize_workspace_path(saved)
+    try:
+        return _resolve_workspace_root(saved_root, create=create)
+    except OSError as exc:
+        # A saved root that cannot be resolved or created (a component is a
+        # file, a permission refusal, a volume not mounted yet) falls back to
+        # the default, so a bad saved path alone never stops the gateway.
+        saved_error = exc
+    default = _default_workspace_base() / _WORKSPACE_DIR_NAME
+    try:
+        root = _resolve_workspace_root(default, create=create)
+    except OSError as exc:
+        # Neither root leaves a workspace to run in, so this stays an error. It
+        # keeps the default's own type, so a caller's ``except`` still matches.
+        raise type(exc)(
+            exc.errno,
+            f"cannot use the saved workspace root {saved_root} ({saved_error}) or the "
+            f"default {default} ({exc})",
+        ) from exc
+    logger.warning(
+        "the saved workspace root %s cannot be used (%s); using the default %s",
+        saved_root,
+        saved_error,
+        root,
+    )
+    return root
+
+
+def pending_saved_workspace_root() -> Path | None:
+    """The saved workspace root when it is not there yet, else ``None``.
+
+    "Not there yet" is a saved root, with no ``KIROCREW_WORKSPACE`` override, that is
+    absolute, does not exist and cannot be created, where nothing on its path is a
+    plain file or a link to one: what blocks it is a dangling link (a volume that is
+    not mounted yet) or an ancestor that cannot be written (a root-owned mount
+    parent). Those can clear on their own; a file in the way cannot, so it answers
+    ``None`` and :func:`workspace_root` falls back at once, as it always did. A root
+    that exists costs one read of the saved-path file and one existence check. A root
+    that can be created is created here, as :func:`workspace_root` would create it.
+    """
+    if os.environ.get("KIROCREW_WORKSPACE"):
+        return None
+    saved = _read_saved_workspace_dir(_workspace_dir_file())
+    if not saved:
+        return None
+    root = normalize_workspace_path(saved)
+    if not root.is_absolute() or os.path.exists(root):
+        return None
+    try:
+        _resolve_workspace_root(root)
+    except OSError:
+        pass
+    else:
+        return None
+    # The blocker exists by name, so one that does not exist when followed is a
+    # dangling link; a plain file, or a link to one, exists either way.
+    blocker = _first_non_directory_on_path(root)
+    if blocker is None or not os.path.exists(blocker):
+        return root
+    return None
+
+
+def _read_saved_workspace_dir(path: Path) -> str:
+    """The path saved in *path* (``config_dir()/workspace_dir``), or ``""`` when there is none.
+
+    The file is one hand-editable line, so a leading UTF-8 BOM (an editor's "UTF-8
+    with BOM") is dropped: left in, ``str.strip`` keeps it and the path reads as
+    relative, which moves the workspace. A file that is not UTF-8 or cannot be read
+    reads as no saved path, with a warning, rather than raising out of every caller
+    of :func:`workspace_root`. Each caller passes its own ``_workspace_dir_file()``,
+    so a test patching that name where it is used still reaches the read.
+    """
+    if not path.is_file():
+        return ""
+    try:
+        return strip_utf8_bom(path.read_text(encoding="utf-8")).strip()
+    except UnicodeDecodeError:
+        logger.warning("%s is not UTF-8; using the default workspace", path)
+    except OSError as exc:
+        logger.warning("%s cannot be read (%s); using the default workspace", path, exc)
+    return ""
 
 
 def _session_work_dir(session_key: str | None) -> Path:
@@ -133,6 +255,61 @@ def read_config_text(path: Path) -> str:
     return strip_utf8_bom(path.read_text(encoding="utf-8"))
 
 
+def read_endorsed_config_text(path: Path) -> str:
+    """:func:`read_config_text` as the loader reads the file at *path*.
+
+    For a reader whose answer feeds sandbox or security enforcement, or the read half
+    of a write: where the sandbox seals the protected leaves, a tampered, deleted or
+    unreadable one reads as its gateway-endorsed copy
+    (:func:`~kiro_crew.config.loosening_provenance.reconciled_bytes`), so the reader
+    agrees with the load. Any other path, and every path elsewhere, reads exactly as
+    :func:`read_config_text`. Raises ``FileNotFoundError`` when there is neither a file
+    nor a copy to serve.
+    """
+    leaf = loosening_provenance.leaf_for(path)
+    if leaf is None:
+        return read_config_text(path)
+    content = loosening_provenance.reconciled_bytes(
+        leaf, path, lambda p: read_config_text(p).encode("utf-8")
+    )
+    if content is None:
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+    return strip_utf8_bom(content.decode("utf-8"))
+
+
+def read_merged_config_files(*paths: Path, strict: bool = False) -> dict:
+    """The config documents at *paths*, each merged over the one before.
+
+    Never raises unless *strict*: then an absent file still contributes nothing,
+    but one that cannot be read or parsed raises, for a caller that must not
+    mistake a half-written file for an empty one.
+
+    The raw counterpart of the loader's overlay for a reader that must stay off the
+    config dataclass graph: callers pass ``config.json`` then ``config.local.json``
+    (from their own path helpers, so a test patching those still reaches the read),
+    and the whole documents merge with :func:`~kiro_crew.config.resolution._deep_merge`
+    BEFORE any section is read, as the loader does, so an overlay ``"x": null``
+    replaces the base section. A file that is absent, unreadable or not an object
+    contributes nothing. Each file reads as the load reads it
+    (:func:`read_endorsed_config_text`).
+    """
+    from kiro_crew.config.resolution import _deep_merge
+
+    merged: dict = {}
+    for path in paths:
+        try:
+            document = json.loads(read_endorsed_config_text(path))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, RecursionError):
+            if strict:
+                raise
+            continue
+        if isinstance(document, dict):
+            merged = _deep_merge(merged, document)
+    return merged
+
+
 def overlay_pins(*key_path: str) -> bool:
     """Whether ``config.local.json`` sets the key at *key_path*.
 
@@ -146,20 +323,32 @@ def overlay_pins(*key_path: str) -> bool:
     either way. One helper rather than one per key: the shadowing mechanism is
     the overlay, not the key.
     """
+    return overlay_entry(*key_path)[0]
+
+
+def overlay_entry(*key_path: str) -> tuple[bool, object]:
+    """``(sets, value)``: whether ``config.local.json`` sets the key at *key_path*, and to what.
+
+    :func:`overlay_pins` with the value the overlay holds there, read the same
+    best-effort way; ``value`` is ``None`` when the overlay does not set the key.
+    """
     try:
         path = config_local_path()
-        if not path.is_file():
-            return False
+        # Read as the load reads it, with no is_file() check first: a deleted
+        # overlay whose endorsed copy is in force still pins. FileNotFoundError
+        # (an OSError) means neither exists.
         # ValueError covers JSONDecodeError AND the UnicodeDecodeError a file
         # saved in a non-UTF-8 code page raises.
-        node: object = json.loads(read_config_text(path))
+        node: object = json.loads(read_endorsed_config_text(path))
     except (OSError, ValueError):
-        return False
+        return False, None
     for key in key_path[:-1]:
         if not isinstance(node, dict):
-            return False
+            return False, None
         node = node.get(key)
-    return isinstance(node, dict) and key_path[-1] in node
+    if isinstance(node, dict) and key_path[-1] in node:
+        return True, node[key_path[-1]]
+    return False, None
 
 
 def config_local_path() -> Path:
@@ -168,13 +357,16 @@ def config_local_path() -> Path:
 
 
 def denied_commands_path() -> Path:
-    """Return path to denied_commands.json — the denied-command opt-out state.
+    """Return path to denied_commands.json — the denied-command state.
 
     This is a KEYSTONE trust-root file (on ``security._SENSITIVE_HOME_DIRS``):
-    it holds ``{disable_all, disabled_ids, user_added}``, the user's opt-out from
-    the built-in deny ceiling. It lives OUTSIDE the agent-readable
-    ``config.json`` precisely so an auto-approved/YOLO agent shell cannot write
-    it (via any shell trick) and disable its own deny ceiling. Only the operator
+    it holds ``{enabled_ids, disable_all, disabled_ids, user_added}``, which
+    built-in deny rules the owner turned on (each ships off) and their own rules.
+    It lives OUTSIDE the agent-readable ``config.json``; the file tools refuse it,
+    the OS sandbox mounts it read-only at spawn, and where the Linux seal lapses at
+    the gateway's next save of it, ``loosening_provenance`` serves the endorsed copy,
+    so an auto-approved/YOLO agent shell the sandbox confines cannot turn off its own
+    deny ceiling. Only the operator
     edits it out-of-band — through the dashboard ``/api/security/…`` endpoints,
     which do not route through the agent tool gate. Respects ``KIROCREW_HOME``.
     """
@@ -287,34 +479,52 @@ def decisions_consent_path() -> Path:
     return config_dir() / "decisions_consent.json"
 
 
-def file_delivery_consent_path() -> Path:
-    """Return path to file_delivery_consent.json -- flagged-file delivery consent.
+def memory_provider_consent_path() -> Path:
+    """Return path to memory_provider_consent.json — consent to send memory off this machine.
 
-    Same KEYSTONE reasoning as :func:`aws_consent_path`, and the leaf is on
-    ``security._CREW_SECRET_LEAVES`` for the same reason: a recorded consent to
-    deliver a file the credential scanner flagged is an authorization, not a
-    preference. Storing it in ``config.json`` would leave it writable by any
-    auto-approved agent shell, so a prompt-injected agent could mint the grant and
-    consent, on the owner's behalf, to shipping the owner's secrets -- the exact
-    shape ``CredentialPolicy.exempt_exact_hosts`` refuses when it says such a set
-    is "NEVER sourced from ``config.json``". ``is_sensitive_path`` blocks the tool
-    path and the OS sandbox mounts the keystone read-only for the shell.
-
-    Holds ``{"<destination_class>": {destination_class, granted_at}}``; every read
-    fails soft to NO CONSENT (see ``file_delivery_consent.read_grant``). The only
-    writer is the authenticated, OWNER-gated dashboard
-    ``/api/file-delivery/consent`` handler, which opens the path directly rather
-    than through this gate. There is deliberately NO CLI verb -- a terminal
-    command that records a grant on request is a grant an automated caller can
-    take. Respects ``KIROCREW_HOME``.
+    Same KEYSTONE class as :func:`decisions_consent_path`: a memory provider whose app
+    states ``egress: "remote"`` sends preferences, lessons and transcripts to a
+    service elsewhere, which is an egress authorization, not a preference. Each grant
+    is bound to one provider id and the app version the owner agreed to, so a new
+    version asks again. READONLY in the sandbox so an agent cannot grant itself the
+    egress; the only writer is the owner's ``PUT /api/memory/provider``. Every read
+    fails soft to NOT CONSENTED. Respects ``KIROCREW_HOME``.
     """
-    return config_dir() / "file_delivery_consent.json"
+    return config_dir() / "memory_provider_consent.json"
+
+
+def memory_provider_migrations_dir() -> Path:
+    """Return the directory holding memory move jobs and their id ledgers.
+
+    Each job is ``<id>.json`` (state, options, checkpoint, counts) and
+    ``<id>.ledger.jsonl`` (one line per item moved: origin id, target id, outcome and
+    a text hash; never memory text). The ledger is the list a rollback deletes from
+    the target, so a writable copy would let an agent have Crew delete provider items
+    of its choosing: READONLY in the sandbox, written only by the gateway's
+    ``/api/memory/provider/migrations`` routes. Respects ``KIROCREW_HOME``.
+    """
+    return config_dir() / "memory_provider_migrations"
+
+
+def memory_provider_bench_dir() -> Path:
+    """Return the directory holding provider benchmark runs and own-memory eval sets.
+
+    A run is ``<id>.json`` (options, state, checkpoint), ``<id>.ledger.jsonl`` (one line
+    per scratch store a run created and whether its reset read back empty),
+    ``<id>.results.jsonl`` (ids and scores per query, never memory text) and
+    ``<id>.report.json``. ``evalsets/<id>/`` holds an own-memory snapshot copy and its
+    probes. The ledger names the stores a cleanup resets, so a writable copy would let
+    an agent point a reset at a store of its choosing: READONLY in the sandbox, written
+    only by the gateway's ``/api/memory/provider/bench`` routes. Respects
+    ``KIROCREW_HOME``.
+    """
+    return config_dir() / "memory_provider_bench"
 
 
 def credential_redaction_path() -> Path:
     """Return path to credential_redaction.json -- the credential-redaction switch.
 
-    Same KEYSTONE reasoning as :func:`file_delivery_consent_path`, and the leaf
+    Same KEYSTONE reasoning as :func:`aws_consent_path`, and the leaf
     is on ``security._CREW_SECRET_LEAVES`` for the same reason: turning the
     credential scrubber OFF is an authorization, not a preference. Stored in the
     agent-readable ``config.json`` it would be writable by any auto-approved agent
@@ -332,11 +542,28 @@ def credential_redaction_path() -> Path:
     return config_dir() / "credential_redaction.json"
 
 
+def shared_crew_preview_path() -> Path:
+    """Return path to shared_crew_preview.json -- the owner's Shared Crew preview switch.
+
+    A KEYSTONE for the same reason as :func:`decisions_consent_path`: turning
+    Shared Crew on opens this machine to other people, which is an
+    authorization, not a preference. Stored in the agent-writable ``config.json``
+    it would be one settings edit away for a prompt-injected agent. The leaf is
+    on ``security._CREW_SECRET_LEAVES`` for the tool path and the OS sandbox
+    mounts it read-only for the shell.
+
+    Holds ``{"enabled": bool}``. A missing, unreadable or malformed file reads
+    as OFF, so the fail direction is the shipped default. The only writer is the
+    owner-only ``PUT /api/shared-crew/preview`` handler, which opens the path
+    directly. Respects ``KIROCREW_HOME``.
+    """
+    return config_dir() / "shared_crew_preview.json"
+
+
 def ssh_auth_sock_consent_path() -> Path:
     """Return path to ssh_auth_sock_consent.json -- the SSH-agent forward consent.
 
-    Same KEYSTONE reasoning as :func:`aws_consent_path` and
-    :func:`file_delivery_consent_path`, and the leaf is on
+    Same KEYSTONE reasoning as :func:`aws_consent_path`, and the leaf is on
     ``security._CREW_SECRET_LEAVES`` for the same reason: keeping
     ``SSH_AUTH_SOCK`` in the agent subprocess environment grants USE of the
     operator's ssh-agent keys -- signing, git-over-SSH, and any authentication
@@ -349,14 +576,29 @@ def ssh_auth_sock_consent_path() -> Path:
     the keystone read-only for the agent's shell, so the consent is
     un-flippable from inside the sandbox.
 
-    Holds ``{"enabled": bool, "granted_at": str}``; every read fails soft to
-    DISABLED (see ``ssh_auth_sock_consent.is_granted``). The only writer is the
-    authenticated, OWNER-gated dashboard handler, which opens the path directly
-    rather than through this gate. There is deliberately NO CLI verb -- a
-    terminal command that records the grant on request is a grant an automated
-    caller can take. Respects ``KIROCREW_HOME``.
+    Holds ``{"enabled": bool, "mcp_gateway_backends": [str]}``; every read fails
+    soft to DISABLED (see ``ssh_auth_sock_consent``). The owner-gated dashboard
+    handler (``dashboard/handlers/ssh_auth_sock_consent.py``) is the only in-tree
+    writer; a hand edit from outside the agent sandbox still works. There is
+    deliberately NO CLI verb -- a terminal command that records the grant on
+    request is a grant an automated caller can take. Respects
+    ``KIROCREW_HOME``.
     """
     return config_dir() / "ssh_auth_sock_consent.json"
+
+
+def project_hooks_consent_path() -> Path:
+    """Return path to project_hooks_consent.json -- the per-folder project-hooks choice.
+
+    Same KEYSTONE reasoning as :func:`ssh_auth_sock_consent_path`: the record
+    decides whether the hooks in a checkout's own agent spec run as commands, so
+    it is an authorization, not a preference, and lives on
+    ``security._CREW_SECRET_LEAVES`` where neither the agent's file tools nor its
+    sandboxed shell can write it. The only writers are the OWNER-gated dashboard
+    handler and the gateway's own once-per-folder notice mark
+    (``project_hooks_consent``). Respects ``KIROCREW_HOME``.
+    """
+    return config_dir() / "project_hooks_consent.json"
 
 
 def read_local_secret(port: int, dial_host: str | None = None) -> str:
@@ -553,6 +795,12 @@ def materialize_workspace_dir(validated: Path, *, leaf: Path, display: str) -> N
             "workspace_dir_uncreatable",
             f"Directory '{display}' could not be created: {exc.strerror or exc}",
         ) from exc
+    # A device name (Windows ``NUL``) takes the mkdir and leaves no directory.
+    if not validated.is_dir():
+        raise WorkspaceDirUnusable(
+            "workspace_dir_not_a_directory",
+            f"'{display}' exists and is not a directory; choose another dir or remove it first",
+        )
 
 
 def workspace_dir_from_entry(entry: WorkspaceConfig | None) -> Path:
@@ -569,11 +817,68 @@ def workspace_dir_from_entry(entry: WorkspaceConfig | None) -> Path:
     silently fall back to the base directory for a workspace the first load
     had placed elsewhere.
     """
+    # Function-local: the schema stack is heavy, and the per-session Connection
+    # bridge imports this module only for :func:`read_local_secret`.
+    from kiro_crew.config.sections import WorkspaceConfig
+
     dirname = entry.dir if entry is not None and entry.dir else WorkspaceConfig().dir
     p = Path(dirname).expanduser()
     if p.is_absolute():
         return p
     return config_dir() / dirname
+
+
+def _is_broad_root(real: str) -> bool:
+    """Whether real path *real* is exactly the filesystem root, the owner's home or the data home.
+
+    Exact match only: a folder below any of them is not broad.
+    """
+    norm = os.path.normcase(real)
+    if os.path.dirname(norm) == norm:  # "/" or a bare drive root
+        return True
+    broad = (os.path.expanduser("~"), str(config_dir()))
+    return norm in {os.path.normcase(os.path.realpath(p)) for p in broad}
+
+
+def usable_workspace_dir_from_entry(
+    entry: WorkspaceConfig | None, name: str = "", *, must_exist: bool = True
+) -> Path:
+    """:func:`workspace_dir_from_entry`, held to the rule chat applies to a workspace folder.
+
+    A folder on the sensitive-path list, a broad root (the filesystem root, the owner's
+    home folder or the data home, matched exactly), or missing when *must_exist*, is not
+    used as the working directory of a scheduled run or a channel turn: the base workspace
+    folder is returned instead and one line is logged. A scheduled run passes
+    ``must_exist=False``: a folder that is not there yet is created on use, so the
+    missing half does not apply. The folder is returned as its realpath, the path that was
+    judged, and a link that appeared on it since is refused. The base folder itself is
+    returned as it is.
+    """
+    ws = workspace_dir_from_entry(entry)
+    base = workspace_dir_from_entry(None)
+    if ws == base:
+        return ws
+    from kiro_crew.security import is_sensitive_canonical_path  # circular import
+
+    try:
+        real = os.path.realpath(str(ws))
+        if (
+            (not must_exist or os.path.isdir(real))
+            and not _is_broad_root(real)
+            and not is_sensitive_canonical_path(real)
+        ):
+            # Return the path judged. It resolves to itself only while no link sits on
+            # it, so one swapped in since the judgment is refused here, not followed.
+            if os.path.realpath(real) == real:
+                return Path(real)
+    except Exception:  # noqa: BLE001 - an unjudgeable folder is not used
+        pass
+    logger.warning(
+        "workspace %r: its folder is not usable (sensitive, a broad root, or missing); "
+        "using the base workspace folder",
+        name,
+    )
+    return base
 
 
 def resolve_agent_config_path() -> Path:

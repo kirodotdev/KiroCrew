@@ -26,12 +26,12 @@ const sidePanelSource = () => readdirSync(CHAT)
   .filter(f => /^(use)?SidePanel\w*\.tsx?$/.test(f) && !/\.test\./.test(f)).sort()
   .map(f => readSource(join(CHAT, f))).join('\n')
 
-const S = (activityOpen: boolean, hasLiveAppTab: boolean, searchOpen = false, hasBrowserTab = false) =>
-  ({ activityOpen, hasLiveAppTab, hasBrowserTab, searchOpen })
+const S = (activityOpen: boolean, hasLiveAppTab: boolean, hasBrowserTab = false) =>
+  ({ activityOpen, hasLiveAppTab, hasBrowserTab })
 
 describe('side panel mount decision', () => {
-  it('keeps dashboard documents and answer drafts mounted when closed or searching', () => {
-    const input = { ...S(false, false, true), hasTaskDashboard: true }
+  it('keeps dashboard documents and answer drafts mounted when closed', () => {
+    const input = { ...S(false, false), hasTaskDashboard: true }
     expect(shouldMountSidePanel(input)).toBe(true)
     expect(isSidePanelHidden(input)).toBe(true)
   })
@@ -70,9 +70,11 @@ describe('side panel mount decision', () => {
     const src = readSource(join(__dirname, '..', 'pages', 'chat', 'SidePanel.tsx'))
     expect(src).toContain('active={isActive && !panelHidden}')
     // ...and the flag has to reach the panel from its host, or the guard above
-    // is dead code that always reads undefined.
+    // is dead code that always reads undefined. The page renders one SidePanel
+    // for both forms (ChatSidePanels keeps it in one host across a fold), so
+    // that one panel must read it.
     const host = chatPageHost()
-    expect(host.match(/panelHidden=\{isSidePanelHidden\(/g) ?? []).toHaveLength(2)
+    expect(host.match(/panelHidden=\{isSidePanelHidden\(/g) ?? []).toHaveLength(1)
   })
 
   /**
@@ -102,43 +104,26 @@ describe('side panel mount decision', () => {
    */
   it('passes the same visibility signal to the artifact body', () => {
     const src = readSource(join(__dirname, '..', 'pages', 'chat', 'SidePanelTabBodies.tsx'))
-    expect(src).toMatch(/<ArtifactPanel\s+embedded\s+active=\{active\}/)
+    // `docActive` is the tab's `active` narrowed by DocumentPanelTabs: false while
+    // an edition tab covers the artifact, so a hidden body takes no keys.
+    expect(src).toMatch(/<ArtifactPanel\s+embedded\s+active=\{docActive\}/)
+    const tabs = readSource(join(__dirname, '..', 'pages', 'chat', 'DocumentPanelTabs.tsx'))
+    expect(tabs).toContain('const docActive = active && !current')
     const panel = readSource(join(__dirname, '..', 'components', 'ArtifactPanel.tsx'))
-    // The guard, and the flag in the effect's deps so a switch re-binds it. The
-    // prop is aliased to `visible` there because a local `active` in that file
-    // already names the fullscreen icon.
-    expect(panel).toContain('active: visible = true')
-    // The same guard also stands down while a remote Crew fills the window: the
+    // The flag arms the panel's Escape layer, so a switch re-binds it. The prop
+    // is aliased to `visible` there because a local `active` in that file
+    // already names the fullscreen icon. The Escape stack (useEscapeLayer)
+    // also stands the layer down while a remote Crew fills the window: the
     // whole local dashboard, this panel included, is then off screen.
-    expect(panel).toContain('if (!visible || crewHidden) return')
-    // Close and exit-fullscreen go through the comment-draft guard, so those
-    // guarded callbacks are the deps rather than `onClose` itself.
-    expect(panel).toContain('}, [visible, fullscreen, exitFullscreen, requestClose, active, crewHidden])')
-  })
-
-  describe('find pane claims the dock', () => {
-    it('UNMOUNTS the panel when no app tab is live (unchanged precedence — held pre-fix too)', () => {
-      expect(shouldMountSidePanel(S(true, false, true))).toBe(false)
-      expect(shouldMountSidePanel(S(false, false, true))).toBe(false)
-    })
-
-    it('KEEPS a live app tab mounted and hides it instead — regression guard', () => {
-      // Was a real data-loss bug: `if (searchOpen) return false` ran before the
-      // app-tab check, so pressing Ctrl+F unmounted the panel and destroyed the
-      // drawing. Frame survival must not yield to a transient dock claim.
-      expect(shouldMountSidePanel(S(true, true, true))).toBe(true)
-      expect(isSidePanelHidden(S(true, true, true))).toBe(true)
-      // …and the same while the panel was already closed.
-      expect(shouldMountSidePanel(S(false, true, true))).toBe(true)
-      expect(isSidePanelHidden(S(false, true, true))).toBe(true)
-    })
+    expect(panel).toContain('active: visible = true')
+    expect(panel).toContain('useEscapeLayer(visible, e => {')
+    // Escape stands down while the discard prompt is open.
+    expect(panel).toContain("if (confirmOpen) return 'yield'")
   })
 
   it('mounts a live app tab in every combination — the invariant, stated exhaustively', () => {
     for (const activityOpen of [true, false]) {
-      for (const searchOpen of [true, false]) {
-        expect(shouldMountSidePanel(S(activityOpen, true, searchOpen))).toBe(true)
-      }
+      expect(shouldMountSidePanel(S(activityOpen, true))).toBe(true)
     }
   })
 
@@ -148,17 +133,12 @@ describe('side panel mount decision', () => {
     // or the loaded page (and its scroll/history) is lost — same shape as the
     // app-tab invariant above.
     it('STAYS MOUNTED and hidden on close', () => {
-      expect(shouldMountSidePanel(S(false, false, false, true))).toBe(true)
-      expect(isSidePanelHidden(S(false, false, false, true))).toBe(true)
-    })
-
-    it('survives the find pane claiming the dock', () => {
-      expect(shouldMountSidePanel(S(true, false, true, true))).toBe(true)
-      expect(isSidePanelHidden(S(true, false, true, true))).toBe(true)
+      expect(shouldMountSidePanel(S(false, false, true))).toBe(true)
+      expect(isSidePanelHidden(S(false, false, true))).toBe(true)
     })
 
     it('is shown while the panel is open and unobstructed', () => {
-      expect(isSidePanelHidden(S(true, false, false, true))).toBe(false)
+      expect(isSidePanelHidden(S(true, false, true))).toBe(false)
     })
   })
 })

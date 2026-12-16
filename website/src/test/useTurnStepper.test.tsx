@@ -1,10 +1,11 @@
 import React from 'react'
 import { act, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ShortcutsModal from '../components/ShortcutsModal'
 import type { ChatSection } from '../hooks/useChatNavigation'
 import { SHORTCUTS_ENABLED_KEY, useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts'
+import { peekTurn, subscribeTurnStep } from '../pages/chat/turnStep'
 import { useTurnStepper } from '../pages/chat/useTurnStepper'
 import type { RootState } from '../store'
 import { createTestStore, renderHookWithProviders, renderWithProviders } from './helpers'
@@ -46,7 +47,7 @@ function setRect(el: HTMLElement, top: number, height: number) {
 }
 
 /** Mount the transcript scrolled `offset` px down and wire both hooks to it. */
-function setup({ offset, active = true, setHighlightTs }: { offset: number; active?: boolean; setHighlightTs?: (update: string | null | ((current: string | null) => string | null)) => void }) {
+function setup({ offset, active = true, flash }: { offset: number; active?: boolean; flash?: (ts: string) => void }) {
   const scroller = document.createElement('div')
   setRect(scroller, 0, 600)
   for (let i = 0; i < 10; i++) {
@@ -65,7 +66,7 @@ function setup({ offset, active = true, setHighlightTs }: { offset: number; acti
   })
   const hook = renderHookWithProviders(() => {
     useKeyboardShortcuts({ onToggleShortcutsModal: () => {}, onNewChat: () => {} })
-    return useTurnStepper({ active, turns: TURNS, windowed: false, scrollerRef, landingInset: () => LINE, jump, setHighlightTs })
+    return useTurnStepper({ active, turns: TURNS, windowed: false, scrollerRef, landingInset: () => LINE, jump, flash })
   }, { store })
   return { hook, jump, scroller }
 }
@@ -139,25 +140,13 @@ describe('Alt+↑ / Alt+↓ step through the turns of the open chat', () => {
     expect(hook.result.current).toBe('Turn 3 of 4: prompt 3')
   })
 
-  it('flashes the landed prompt with the jump highlight, and clears only its own', () => {
-    vi.useFakeTimers()
-    onTestFinished(() => { vi.useRealTimers() })
-    let highlighted: string | null = null
-    const setHighlightTs = vi.fn((update: string | null | ((current: string | null) => string | null)) => {
-      highlighted = typeof update === 'function' ? update(highlighted) : update
-    })
-    setup({ offset: 300, setHighlightTs })
+  it('flashes the landed prompt through the jump owner', () => {
+    const flash = vi.fn()
+    setup({ offset: 300, flash })
     press('ArrowDown')
-    expect(highlighted).toBe(TURNS[2].ts)
-    act(() => { vi.advanceTimersByTime(2000) })
-    expect(highlighted).toBeNull()
-
-    // A highlight another jump set in the meantime survives this one's timer.
+    expect(flash).toHaveBeenLastCalledWith(TURNS[2].ts)
     press('ArrowDown')
-    expect(highlighted).toBe(TURNS[3].ts)
-    highlighted = 'pinned-message-ts'
-    act(() => { vi.advanceTimersByTime(2000) })
-    expect(highlighted).toBe('pinned-message-ts')
+    expect(flash).toHaveBeenLastCalledWith(TURNS[3].ts)
   })
 
   it('never fires while typing in the composer or any other text field', () => {
@@ -195,14 +184,38 @@ describe('Alt+↑ / Alt+↓ step through the turns of the open chat', () => {
     expect(press('ArrowDown')).toBe(false)
     expect(jump).not.toHaveBeenCalled()
   })
+
+  it('peeks where its next step lands and notifies after a step and after a forget that changed something', () => {
+    const heard = vi.fn()
+    const unsubscribe = subscribeTurnStep(heard)
+    try {
+      const { hook } = setup({ offset: 300 })
+      // Row 5 is the first row below the line: Alt+↓ goes to 6, Alt+↑ to 3.
+      expect(peekTurn(1)?.id).toBe('turn-2')
+      expect(peekTurn(-1)?.id).toBe('turn-1')
+      heard.mockClear()
+      press('ArrowDown')
+      expect(heard).toHaveBeenCalledTimes(1)
+      expect(peekTurn(1)?.id).toBe('turn-3')
+      act(() => { document.body.dispatchEvent(new WheelEvent('wheel', { deltaY: 40, bubbles: true })) })
+      expect(heard).toHaveBeenCalledTimes(2)
+      expect(peekTurn(1)?.id).toBe('turn-2')
+      act(() => { document.body.dispatchEvent(new WheelEvent('wheel', { deltaY: 40, bubbles: true })) })
+      expect(heard).toHaveBeenCalledTimes(2)
+      hook.unmount()
+      expect(peekTurn(1)).toBeNull()
+    } finally {
+      unsubscribe()
+    }
+  })
 })
 
 describe('the shortcuts reference', () => {
   it('lists the prompt steps under chat navigation with their Alt+arrow chords', () => {
     renderWithProviders(<ShortcutsModal onClose={() => {}} />)
     // jsdom is non-Mac. The label is a block div (an i18n run boundary), so the row is its parent.
-    const prev = screen.getByText('Previous prompt in this chat').parentElement!
-    const next = screen.getByText('Next prompt in this chat').parentElement!
+    const prev = screen.getByText('Previous prompt in this chat (outside text fields)').parentElement!
+    const next = screen.getByText('Next prompt in this chat (outside text fields)').parentElement!
     expect(prev).toHaveTextContent('Alt')
     expect(prev).toHaveTextContent('\u2191')
     expect(next).toHaveTextContent('Alt')

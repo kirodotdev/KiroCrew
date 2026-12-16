@@ -32,7 +32,8 @@ Four properties the callers depend on:
   directly after the off-loop discard handles durable holder withdrawal.
 * **Every failure answers "not ours".** An unreadable or corrupt sidecar, a
   missing entry, a malformed entry — all degrade to the pre-existing behaviour of
-  leaving the file alone, which is the safe direction.
+  leaving the file alone, which is the safe direction. A write never rebuilds the
+  sidecar from one that is there but cannot be read: it fails instead.
 * **A record is adoptable only once nobody here still holds it.** Ownership is
   scoped to an owner token, so an orphan is adopted by the next session while a
   path a LIVE client in this process is seeding stays that client's own.
@@ -73,7 +74,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.paths import config_dir, peek_data_home
 
 logger = logging.getLogger(__name__)
@@ -90,7 +91,7 @@ _RECORDS: dict[str, dict[str, Any]] = {}
 
 # Which owner token, if any, is CURRENTLY seeding each path in this process.
 # Adoption is for orphans, and only a record with no live holder is one: two
-# keyless sessions share the default work_dir (``config_dir() / "workspace"``),
+# keyless sessions share the default work_dir (``config_dir() / KEYLESS_WORK_DIR_NAME``),
 # so without this a second session would recognize the FIRST session's live seed
 # as an orphan, re-seed it with its own ``permissions.defaultMode``, and unlink it
 # on its own reset -- out from under a session still running against it. This dict
@@ -148,14 +149,28 @@ _LOCK = threading.Lock()
 # lock cannot deadlock.
 SETTLE_LOCK = threading.Lock()
 
-# Cross-process lock filename, BESIDE the sidecar rather than on it: ``atomic_write``
-# publishes by renaming a fresh inode over the sidecar, so a lock held on the
-# sidecar's own inode would guard nothing across that rename. Same placement and
-# reasoning as the ops-mission-control policy store.
+# Cross-process lock filename, a separate file rather than the sidecar itself:
+# ``atomic_write`` publishes by renaming a fresh inode over the sidecar, so a lock
+# held on the sidecar's own inode would guard nothing across that rename. It stays
+# at the data-home root, where it was before the sidecar moved into its directory,
+# so every writer keeps serializing on the same lock inode.
 _LOCK_FILENAME = ".settings_seeds.lock"
 _HOLDER_OWNERS = "owners"
 _HOLDER_SHARERS = "sharers"
 _HOLDER_KINDS = (_HOLDER_OWNERS, _HOLDER_SHARERS)
+
+
+#: The directory the sidecar lives in, and the name the sandbox seals read-only.
+#:
+#: A directory rather than the file itself because :func:`_persist` publishes through
+#: ``atomic_write``, which renames a NEW inode over the sidecar. The Linux launcher
+#: refuses a sealed name whose (dev, inode) changed after the pre-spawn pass recorded
+#: it, so a sealed FILE that Crew rewrites on every session seed or release made an
+#: unrelated sandboxed spawn fail whenever that write landed between the pass and the
+#: pin. A rename inside a directory leaves the directory's own inode alone, so the
+#: seal on it holds through every write, and a directory bind shows the live file.
+SIDECAR_DIR_NAME = "seed-provenance"
+_SIDECAR_FILENAME = "settings_seeds.json"
 
 
 def _sidecar_path() -> Path:
@@ -169,7 +184,15 @@ def _sidecar_path() -> Path:
     the host. The one writer, :func:`_persist`, creates the directory itself
     before taking its lock beside the sidecar.
     """
-    return peek_data_home() / "settings_seeds.json"
+    return peek_data_home() / SIDECAR_DIR_NAME / _SIDECAR_FILENAME
+
+
+# ``<data_home>/settings_seeds.json`` is the sidecar's legacy name. That file is
+# neither read nor written here, and its records are not carried over on purpose: a
+# process started before the upgrade keeps writing it, so copying it would leave two
+# live stores whose leases and revocations cannot see each other. A record that is
+# not read answers "not ours", the safe direction this module already takes for an
+# unreadable sidecar, so a seed left from before the move is left alone.
 
 
 def _key(path: Path | str) -> str:
@@ -276,21 +299,27 @@ def _local_holders(key: str) -> dict[str, dict[str, dict[str, Any]]]:
     return {_HOLDER_OWNERS: owners, _HOLDER_SHARERS: sharers}
 
 
-def _read_disk_seeds() -> dict[str, dict[str, Any]]:
+def _read_disk_seeds(*, strict: bool = False) -> dict[str, dict[str, Any]]:
     """The seeds currently ON DISK, validated. ``{}`` when absent or unreadable.
 
     Old digest-only records remain readable. New records also carry owner and
     shared-reader identities as PID + process start ID, so a second Crew process
     can distinguish a live lease from a crashed process or a recycled PID.
+
+    *strict* is for :func:`_persist`, which rewrites the whole file from this read:
+    a sidecar that is there but cannot be read (on Windows, another program holding
+    it open without read sharing past the retry) raises ``OSError`` instead of
+    reading as ``{}``, which would publish a file without every other record.
     """
     out: dict[str, dict[str, Any]] = {}
     try:
         path = _sidecar_path()
         if not path.is_file():
             return out
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError, TypeError):  # pragma: no cover - corrupt/absent sidecar
+        data = json.loads(read_bytes_with_retry(path).decode("utf-8"))
+    except (OSError, ValueError, TypeError) as exc:  # pragma: no cover - corrupt/unreadable sidecar
+        if strict and isinstance(exc, OSError):
+            raise
         logger.debug(
             "seed-provenance sidecar unreadable; seeds will read as unowned", exc_info=True
         )
@@ -345,7 +374,7 @@ def _cross_process_lock() -> Iterator[None]:
     outcome a failed write already gives, never a silent lost record.
     """
     lock_file = config_dir() / _LOCK_FILENAME
-    fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR, 0o600)
+    fd = platform_compat.open_create_or_existing(str(lock_file), os.O_RDWR, 0o600)
     try:
         platform_compat.acquire_lock(fd, exclusive=True)
         yield
@@ -376,7 +405,7 @@ def _persist(
     """
     try:
         with _cross_process_lock():
-            disk = _read_disk_seeds()
+            disk = _read_disk_seeds(strict=True)
             merged: dict[str, dict[str, Any]] = {}
             for key in set(disk) | set(_RECORDS):
                 local = _RECORDS.get(key)

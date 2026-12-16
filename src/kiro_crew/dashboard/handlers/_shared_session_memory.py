@@ -220,9 +220,29 @@ def _blocks_reads_session(state: DashboardState, request: "Any") -> bool:
     # a SYNC helper with ~49 call sites reachable from async handlers, so reading
     # the persisted mode here would put blocking file I/O on the event loop
     # (AUTOSDE ``no-blocking-call-on-event-loop``). The archived-session recovery
-    # is done off-loop instead, by the one caller that needs it —
-    # ``api_lessons_create`` — via ``_probe_persisted_session``.
+    # is done off-loop instead, by the callers that need it: ``api_lessons_create``
+    # via ``_probe_persisted_session``, and ``api_lessons`` via
+    # :func:`closed_dashboard_session_blocks_reads`.
     return False
+
+
+async def closed_dashboard_session_blocks_reads(state: DashboardState, request: "Any") -> bool:
+    """Whether a ``dashboard:`` key whose slot is gone names a session that may not read.
+
+    Closing a tab drops its slot while a tool process can still hold the key, so
+    :func:`_blocks_reads_session` cannot see the mode. The transcript keeps it;
+    this reads it off the event loop. Only ``persistent`` and ``incognito`` may
+    read, so an unreadable or ambiguous header withholds. A key with no
+    transcript keeps its answer.
+    """
+    sk = _read_session_key(request)
+    if not sk.startswith("dashboard:") or sk == "dashboard:ui":
+        return False
+    slot_name = sk.split(":", 1)[1]
+    if slot_name in state._slots:
+        return False
+    exists, mode = await asyncio.to_thread(_probe_persisted_session, slot_name)
+    return exists and mode not in {"persistent", "incognito"}
 
 
 # Byte ceiling for the session-metadata head read, shared with the whole-install
@@ -234,8 +254,8 @@ def _persisted_session_paths(slot_name: str) -> list["Path"]:
     """Every existing session transcript that *slot_name* could name.
 
     Returns more than one entry only when the key is genuinely ambiguous — see
-    :func:`_probe_persisted_session`, which treats that as unknown rather than
-    picking a winner.
+    :func:`_probe_persisted_session`, which treats that as unknown unless every
+    match gives the same readable mode, rather than picking a winner.
     """
     if (
         not slot_name
@@ -287,7 +307,8 @@ def _persisted_session_path(slot_name: str) -> "Path | None":
     Existence only. When more than one candidate exists the answer is still
     "yes, a session exists" — which is all the establish-vs-forged check needs.
     Anything making an AUTHORIZATION decision must use
-    :func:`_probe_persisted_session`, which refuses to guess between them.
+    :func:`_probe_persisted_session`, which refuses to guess between them: it
+    answers only when every match gives the same readable mode.
     """
     matches = _persisted_session_paths(slot_name)
     return matches[0] if matches else None
@@ -345,7 +366,7 @@ def _persisted_session_memory_mode(slot_name: str) -> str | None:
     This is the recovery path for a session whose in-memory state is gone but
     whose transcript is still on disk. Both in-memory signals a restricted
     session normally carries are dropped when a tab is archived
-    (``api_chat_slot_close`` removes the slot from ``state._slots`` *and*
+    (``api_chat_slot_delete`` removes the slot from ``state._slots`` *and*
     discards its key from ``state._restricted_keys``), while the transcript —
     including its ``memory_mode`` marker — persists. Without reading that
     marker back, an archived incognito session whose MCP subprocess is still
@@ -391,8 +412,15 @@ def _probe_persisted_session(slot_name: str) -> tuple[bool, str | None]:
     e.g. a legacy Slack thread at ``<ts>.jsonl`` and an archived dashboard slot
     named after that same ts at ``dashboard_<ts>.jsonl``. Taking the first
     candidate would let a *persistent* file answer for an *incognito* session and
-    permit the write. Existence stays true (a session really does exist), but the
-    mode is reported as ``None`` = unknown, which the caller denies on.
+    permit the write. When their modes differ, existence stays true (a session
+    really does exist), but the mode is reported as ``None`` = unknown, which the
+    caller denies on.
+
+    When every matching transcript records the SAME readable mode, that mode is
+    the answer: whichever session the key names, it is in that mode, so no file
+    can answer for a session in another mode. A persistent cron with a legacy
+    ``dashboard_cron-<id>.jsonl`` beside its ``cron_<id>.jsonl`` reads persistent.
+    Any disagreement, or any header that does not parse, stays unknown.
 
     Blocking I/O: hand this to a worker thread from an async caller
     (``await asyncio.to_thread(_probe_persisted_session, slot_name)``). It is a
@@ -401,6 +429,7 @@ def _probe_persisted_session(slot_name: str) -> tuple[bool, str | None]:
     matches = _persisted_session_paths(slot_name)
     if not matches:
         return False, None
-    if len(matches) > 1:
+    modes = {_read_memory_mode(path) for path in matches}
+    if len(modes) != 1:
         return True, None
-    return True, _read_memory_mode(matches[0])
+    return True, modes.pop()

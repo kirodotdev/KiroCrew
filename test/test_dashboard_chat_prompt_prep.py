@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from chat_test_helpers import _make_state
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard.state import _ChatSlot
 
@@ -16,47 +17,25 @@ from kiro_crew.dashboard.state import _ChatSlot
 class TestBlockedSlashCommands:
     """Tests for _BLOCKED_SLASH_COMMANDS blocking dangerous commands."""
 
-    def test_quit_is_blocked(self):
+    @pytest.mark.parametrize(
+        "command",
+        [
+            pytest.param("/quit", id="quit_is_blocked"),
+            pytest.param("/exit", id="exit_is_blocked"),
+            pytest.param("/q", id="q_is_blocked"),
+            pytest.param("/editor", id="editor_is_blocked"),
+            pytest.param("/chat", id="chat_is_blocked"),
+            pytest.param("/paste", id="paste_is_blocked"),
+            pytest.param("/reply", id="reply_is_blocked"),
+            # kiro-cli's terminal checkpoint toggle (Ctrl+T); the dashboard's
+            # session model and /side cover its purpose, so it is inert here.
+            pytest.param("/tangent", id="tangent_is_blocked"),
+        ],
+    )
+    def test_is_blocked(self, command: str):
         from kiro_crew.dashboard.chat import _BLOCKED_SLASH_COMMANDS
 
-        assert "/quit" in _BLOCKED_SLASH_COMMANDS
-
-    def test_exit_is_blocked(self):
-        from kiro_crew.dashboard.chat import _BLOCKED_SLASH_COMMANDS
-
-        assert "/exit" in _BLOCKED_SLASH_COMMANDS
-
-    def test_q_is_blocked(self):
-        from kiro_crew.dashboard.chat import _BLOCKED_SLASH_COMMANDS
-
-        assert "/q" in _BLOCKED_SLASH_COMMANDS
-
-    def test_editor_is_blocked(self):
-        from kiro_crew.dashboard.chat import _BLOCKED_SLASH_COMMANDS
-
-        assert "/editor" in _BLOCKED_SLASH_COMMANDS
-
-    def test_chat_is_blocked(self):
-        from kiro_crew.dashboard.chat import _BLOCKED_SLASH_COMMANDS
-
-        assert "/chat" in _BLOCKED_SLASH_COMMANDS
-
-    def test_paste_is_blocked(self):
-        from kiro_crew.dashboard.chat import _BLOCKED_SLASH_COMMANDS
-
-        assert "/paste" in _BLOCKED_SLASH_COMMANDS
-
-    def test_reply_is_blocked(self):
-        from kiro_crew.dashboard.chat import _BLOCKED_SLASH_COMMANDS
-
-        assert "/reply" in _BLOCKED_SLASH_COMMANDS
-
-    def test_tangent_is_blocked(self):
-        # kiro-cli's terminal checkpoint toggle (Ctrl+T); the dashboard's
-        # session model and /side cover its purpose, so it is inert here.
-        from kiro_crew.dashboard.chat import _BLOCKED_SLASH_COMMANDS
-
-        assert "/tangent" in _BLOCKED_SLASH_COMMANDS
+        assert command in _BLOCKED_SLASH_COMMANDS
 
     def test_compact_is_not_blocked(self):
         from kiro_crew.dashboard.chat import _BLOCKED_SLASH_COMMANDS
@@ -181,7 +160,7 @@ class TestInstalledPackConsentInjection:
         assert result == "hello"
 
     def test_malformed_sha_no_crash_no_injection(self):
-        # GPT HIGH: a non-ASCII (or otherwise malformed) theme_consent_sha
+        # A non-ASCII (or otherwise malformed) theme_consent_sha
         # must never reach hmac.compare_digest (which raises TypeError on
         # non-ASCII str, aborting the whole chat turn). The compare-site guard
         # treats anything that is not exactly 64 lowercase-hex as ABSENT:
@@ -388,11 +367,12 @@ class TestExpandDollarSkills:
     def test_credentials_redacted_in_loaded_body(self, tmp_path, monkeypatch):
         from kiro_crew.dashboard.chat_runner import _expand_dollar_skills
 
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        # A GitHub token with a valid checksum is redacted; an AWS key ID stays visible.
+        secret = github_classic(seed=151)
         state = self._state_with_skills(
             tmp_path,
             monkeypatch,
-            ("leaky", f"---\nname: leaky\n---\n# Leaky\naws_key={secret}"),
+            ("leaky", f"---\nname: leaky\n---\n# Leaky\ngh_token={secret}"),
         )
         slot = _ChatSlot("s1")
         out, n = _expand_dollar_skills("use $leaky", state, slot, "sess", slot.project or "")

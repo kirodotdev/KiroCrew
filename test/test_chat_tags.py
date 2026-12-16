@@ -15,32 +15,34 @@ import chat_tags_helpers
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state, _make_tags_app
+from redaction_structured_cases import github_classic
 
+from kiro_crew.dashboard import chat_tags as chat_tags_module
 from kiro_crew.dashboard.chat_tags import _normalize_column, _valid_color
 from kiro_crew.dashboard.state import _ChatSlot
 
 # The shared autouse fixture, bound here by name so pytest registers it for this module.
 _hermetic_signing_secret = chat_tags_helpers._hermetic_signing_secret
+# A GitHub token with a valid checksum: redacted wherever it appears in a name.
+_TOKEN = github_classic(seed=51)
 
 
 # ── Pure helpers ──
 
 
 class TestValidColor:
-    def test_accepts_lowercase_hex(self):
-        assert _valid_color("#abcdef") == "#abcdef"
-
-    def test_accepts_uppercase_hex(self):
-        assert _valid_color("#ABCDEF") == "#ABCDEF"
-
-    def test_rejects_short_hex(self):
-        assert _valid_color("#abc") == "#6b7280"
-
-    def test_rejects_no_hash(self):
-        assert _valid_color("ff0000") == "#6b7280"
-
-    def test_rejects_garbage(self):
-        assert _valid_color("not-a-color") == "#6b7280"
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            pytest.param("#abcdef", "#abcdef", id="test_accepts_lowercase_hex"),
+            pytest.param("#ABCDEF", "#ABCDEF", id="test_accepts_uppercase_hex"),
+            pytest.param("#abc", "#6b7280", id="test_rejects_short_hex"),
+            pytest.param("ff0000", "#6b7280", id="test_rejects_no_hash"),
+            pytest.param("not-a-color", "#6b7280", id="test_rejects_garbage"),
+        ],
+    )
+    def test_valid_color(self, value, expected):
+        assert _valid_color(value) == expected
 
 
 class TestNormalizeColumn:
@@ -52,16 +54,22 @@ class TestNormalizeColumn:
         ]
         return state
 
-    def test_returns_none_for_non_dict(self, tmp_path):
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param("not-a-dict", id="test_returns_none_for_non_dict"),
+            # An unknown id must reject the payload, not be silently dropped —
+            # a drop lands the column on tag_ids [] (match-all), which presents
+            # to the user as "the filter does nothing".
+            pytest.param({"tag_ids": ["t1", "ghost", "t2"]}, id="test_rejects_unknown_tag_ids"),
+            pytest.param({"tag_ids": ["t1", 42]}, id="test_rejects_non_string_tag_id_entries"),
+            pytest.param({"tag_ids": "not-a-list"}, id="test_rejects_non_list_tag_ids"),
+            pytest.param({"mode": "fancy"}, id="test_rejects_invalid_mode"),
+        ],
+    )
+    def test_invalid_column_is_rejected(self, tmp_path, payload):
         state = self._state_with_tags(tmp_path)
-        assert _normalize_column(state, "not-a-dict") is None
-
-    def test_rejects_unknown_tag_ids(self, tmp_path):
-        # An unknown id must reject the payload, not be silently dropped —
-        # a drop lands the column on tag_ids [] (match-all), which presents
-        # to the user as "the filter does nothing".
-        state = self._state_with_tags(tmp_path)
-        assert _normalize_column(state, {"tag_ids": ["t1", "ghost", "t2"]}) is None
+        assert _normalize_column(state, payload) is None
 
     def test_accepts_known_tag_ids(self, tmp_path):
         state = self._state_with_tags(tmp_path)
@@ -76,36 +84,25 @@ class TestNormalizeColumn:
         assert col is not None
         assert col["tag_ids"] == []
 
-    def test_rejects_non_string_tag_id_entries(self, tmp_path):
-        state = self._state_with_tags(tmp_path)
-        assert _normalize_column(state, {"tag_ids": ["t1", 42]}) is None
-
-    def test_rejects_non_list_tag_ids(self, tmp_path):
-        state = self._state_with_tags(tmp_path)
-        assert _normalize_column(state, {"tag_ids": "not-a-list"}) is None
-
-    def test_rejects_invalid_mode(self, tmp_path):
-        state = self._state_with_tags(tmp_path)
-        assert _normalize_column(state, {"mode": "fancy"}) is None
-
     def test_truncates_name_to_max(self, tmp_path):
         state = self._state_with_tags(tmp_path)
         col = _normalize_column(state, {"name": "x" * 200})
         assert col is not None
         assert len(col["name"]) == 60
 
-    def test_coerces_order_to_int(self, tmp_path):
+    @pytest.mark.parametrize(
+        "order,expected",
+        [
+            pytest.param("5", 5, id="test_coerces_order_to_int"),
+            # An unparseable order falls back to the default.
+            pytest.param("abc", 0, id="test_ignores_unparseable_order"),
+        ],
+    )
+    def test_order_is_normalized(self, tmp_path, order, expected):
         state = self._state_with_tags(tmp_path)
-        col = _normalize_column(state, {"order": "5"})
+        col = _normalize_column(state, {"order": order})
         assert col is not None
-        assert col["order"] == 5
-
-    def test_ignores_unparseable_order(self, tmp_path):
-        state = self._state_with_tags(tmp_path)
-        col = _normalize_column(state, {"order": "abc"})
-        assert col is not None
-        # Default applied via setdefault
-        assert col["order"] == 0
+        assert col["order"] == expected
 
     def test_include_untagged_coerced_to_bool(self, tmp_path):
         state = self._state_with_tags(tmp_path)
@@ -463,45 +460,44 @@ class TestTagVocabulary:
             assert live["name"] == "Old"  # rename did NOT land
 
     @pytest.mark.asyncio
-    async def test_update_tag_string_status_row_not_promoted_by_agent_patch(
-        self, tmp_path, monkeypatch
+    @pytest.mark.parametrize(
+        "name,forged_status,agent",
+        [
+            # Dashboard create records the tag as non-status, so an agent-policy
+            # PATCH inherits that bit rather than truth-testing agent-writable JSON.
+            pytest.param(
+                "Forged",
+                "false",
+                "add-only",
+                id="test_update_tag_string_status_row_not_promoted_by_agent_patch",
+            ),
+            pytest.param(
+                "Forged2",
+                True,
+                "add-remove",
+                id="test_agent_patch_does_not_promote_forged_bool_status",
+            ),
+        ],
+    )
+    async def test_forged_status_is_not_promoted_by_agent_patch(
+        self, tmp_path, monkeypatch, name, forged_status, agent
     ):
-        """A forged string status never overrides protected identity.
-
-        Dashboard create records the tag as non-status, so an agent-policy
-        PATCH inherits that bit rather than truth-testing agent-writable JSON.
-        """
+        """A forged status in agent-writable tags.json never overrides protected identity."""
         from kiro_crew.dashboard.chat_tags import agent_tag_grant
 
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         app = _make_tags_app(state)
         async with TestClient(TestServer(app)) as client:
-            tag = await (await client.post("/api/chat/tags", json={"name": "Forged"})).json()
-            # Simulate the hand-edited file: a string status on the live row.
+            tag = await (await client.post("/api/chat/tags", json={"name": name})).json()
+            # Simulate the hand-edited file: a forged status on the live row.
             live = next(t for t in state._tags if t["id"] == tag["id"])
-            live["status"] = "false"
-            resp = await client.patch(f"/api/chat/tags/{tag['id']}", json={"agent": "add-only"})
-            assert resp.status == 200
-            assert agent_tag_grant({"id": tag["id"]}) == ("add-only", False)
-
-    @pytest.mark.asyncio
-    async def test_agent_patch_does_not_promote_forged_bool_status(self, tmp_path, monkeypatch):
-        """A forged boolean status never overrides protected identity."""
-        from kiro_crew.dashboard.chat_tags import agent_tag_grant
-
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        app = _make_tags_app(state)
-        async with TestClient(TestServer(app)) as client:
-            tag = await (await client.post("/api/chat/tags", json={"name": "Forged2"})).json()
-            live = next(t for t in state._tags if t["id"] == tag["id"])
-            live["status"] = True  # forged in agent-writable tags.json
-            resp = await client.patch(f"/api/chat/tags/{tag['id']}", json={"agent": "add-remove"})
+            live["status"] = forged_status
+            resp = await client.patch(f"/api/chat/tags/{tag['id']}", json={"agent": agent})
             assert resp.status == 200
             # Policy updated, but NO workflow-state authority minted — the
             # forged tags.json bit never reaches the protected store.
-            assert agent_tag_grant({"id": tag["id"]}) == ("add-remove", False)
+            assert agent_tag_grant({"id": tag["id"]}) == (agent, False)
 
     @pytest.mark.asyncio
     async def test_failed_mint_restores_prior_grant(self, tmp_path, monkeypatch):
@@ -793,6 +789,29 @@ class TestTagVocabulary:
             tag = await (await client.post("/api/chat/tags", json={"name": "Keep"})).json()
             resp = await client.patch(f"/api/chat/tags/{tag['id']}", json={"name": "   "})
             assert resp.status == 400
+            live = next(t for t in state._tags if t["id"] == tag["id"])
+            assert live["name"] == "Keep"
+
+    @pytest.mark.asyncio
+    async def test_a_null_name_keeps_the_tag_name(self, tmp_path, monkeypatch):
+        # ``str(None)`` must not become the tag's name; the folder route already
+        # treats an explicit null as "no rename".
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        app = _make_tags_app(state)
+        async with TestClient(TestServer(app)) as client:
+            tag = await (await client.post("/api/chat/tags", json={"name": "Old"})).json()
+            resp = await client.patch(
+                f"/api/chat/tags/{tag['id']}", json={"name": None, "color": "#336699"}
+            )
+            assert resp.status == 200
+            data = await resp.json()
+            assert data["name"] == "Old"
+            assert data["color"] == "#336699"
+            import json as _json
+
+            on_disk = _json.loads((tmp_path / "tags.json").read_text(encoding="utf-8"))
+            assert next(t for t in on_disk if t["id"] == tag["id"])["name"] == "Old"
 
     @pytest.mark.asyncio
     async def test_update_tag_unparseable_order_ignored(self, tmp_path, monkeypatch):
@@ -801,8 +820,11 @@ class TestTagVocabulary:
         app = _make_tags_app(state)
         async with TestClient(TestServer(app)) as client:
             tag = await (await client.post("/api/chat/tags", json={"name": "X"})).json()
+            await client.patch(f"/api/chat/tags/{tag['id']}", json={"order": 7})
             resp = await client.patch(f"/api/chat/tags/{tag['id']}", json={"order": "abc"})
             assert resp.status == 200
+            live = next(t for t in state._tags if t["id"] == tag["id"])
+            assert live["order"] == 7
 
     @pytest.mark.asyncio
     async def test_update_tag_not_found(self, tmp_path, monkeypatch):
@@ -829,7 +851,7 @@ class TestTagVocabulary:
 
     @pytest.mark.asyncio
     async def test_update_tag_redacts_credentials_in_name(self, tmp_path, monkeypatch):
-        """PATCH a tag name containing an AWS key — the credential is redacted."""
+        """PATCH a tag name containing a GitHub token — the credential is redacted."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         app = _make_tags_app(state)
@@ -837,11 +859,11 @@ class TestTagVocabulary:
             tag = await (await client.post("/api/chat/tags", json={"name": "Safe"})).json()
             resp = await client.patch(
                 f"/api/chat/tags/{tag['id']}",
-                json={"name": "key-AKIAIOSFODNN7EXAMPLE"},
+                json={"name": f"key-{_TOKEN}"},
             )
             assert resp.status == 200
             data = await resp.json()
-            assert "AKIAIOSFODNN7EXAMPLE" not in data["name"]
+            assert _TOKEN not in data["name"]
 
     @pytest.mark.asyncio
     async def test_update_tag_redacts_credential_straddling_truncation(self, tmp_path, monkeypatch):
@@ -855,11 +877,11 @@ class TestTagVocabulary:
             tag = await (await client.post("/api/chat/tags", json={"name": "Redact"})).json()
             resp = await client.patch(
                 f"/api/chat/tags/{tag['id']}",
-                json={"name": "x" * 50 + "AKIAIOSFODNN7EXAMPLE"},
+                json={"name": "x" * 50 + _TOKEN},
             )
             assert resp.status == 200
             data = await resp.json()
-            assert "AKIA" not in data["name"]
+            assert _TOKEN[:8] not in data["name"]
 
     @pytest.mark.asyncio
     async def test_create_tag_redacts_credential_straddling_truncation(self, tmp_path, monkeypatch):
@@ -869,11 +891,11 @@ class TestTagVocabulary:
         async with TestClient(TestServer(app)) as client:
             resp = await client.post(
                 "/api/chat/tags",
-                json={"name": "x" * 50 + "AKIAIOSFODNN7EXAMPLE"},
+                json={"name": "x" * 50 + _TOKEN},
             )
             assert resp.status == 201
             data = await resp.json()
-            assert "AKIA" not in data["name"]
+            assert _TOKEN[:8] not in data["name"]
 
     @pytest.mark.asyncio
     async def test_delete_tag_persists_vocab_before_slots(self, tmp_path, monkeypatch):
@@ -1011,3 +1033,100 @@ class TestTagVocabulary:
             assert tag["id"] not in slot.tags
             updated_col = next(c for c in state._tag_boards if c["id"] == col["id"])
             assert tag["id"] not in updated_col["tag_ids"]  # stripped in memory
+
+    @pytest.mark.asyncio
+    async def test_delete_tag_strips_a_slot_popped_during_the_vocabulary_write(
+        self, tmp_path, monkeypatch
+    ):
+        """A close that pops a tagged slot DURING the vocab write must not keep the id.
+
+        The strip pass reads ``state._slots`` after the vocabulary write has awaited, so
+        a slot popped inside that await window is in no view it can see. When the close's
+        own ``save_slot_off_loop`` then FAILS, ``chat_handlers`` puts the SAME object back
+        still carrying the deleted tag id, and the periodic flush full-saves it from
+        memory -- so the id reaches disk. No later pass repairs it, because the object is
+        in no snapshot while it is out.
+
+        The pop is injected from inside ``_write_tags_snapshot``, which is exactly the
+        call the handler awaits, so the window is the code's own rather than this test's
+        model of it.
+
+        POSITIVE CONTROL: ``live`` stays in ``_slots`` throughout and must also be
+        stripped, so a fix that simply stopped stripping cannot pass.
+        """
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        app = _make_tags_app(state)
+        original_write = chat_tags_module._write_tags_snapshot
+
+        async with TestClient(TestServer(app)) as client:
+            tag = await (await client.post("/api/chat/tags", json={"name": "Doomed"})).json()
+
+            popped = _ChatSlot("s-popped")
+            popped.tags = [tag["id"]]
+            state._slots["s-popped"] = popped
+            live = _ChatSlot("s-live")
+            live.tags = [tag["id"]]
+            state._slots["s-live"] = live
+
+            def _pop_during_write(st, snapshot):
+                # Models chat_handlers' close: _slots.pop before its own save await.
+                st._slots.pop("s-popped", None)
+                return original_write(st, snapshot)
+
+            with (
+                patch("kiro_crew.dashboard.chat_tags.save_slot_off_loop"),
+                patch("kiro_crew.dashboard.chat_tags._write_tags_snapshot", _pop_during_write),
+            ):
+                resp = await client.delete(f"/api/chat/tags/{tag['id']}")
+
+            assert resp.status == 200
+            # NEGATIVE CONTROL on the fixture: the pop really did happen, so a green
+            # result cannot come from the slot having stayed visible all along.
+            assert "s-popped" not in state._slots, "the injected close never popped the slot"
+            assert tag["id"] not in popped.tags, (
+                "a slot popped during the vocabulary write kept the deleted tag id; the "
+                "close's failed save restores this same object, so the id becomes "
+                "durable and no later pass can reach it"
+            )
+            assert tag["id"] not in live.tags, (
+                "the still-present slot was not stripped either -- the strip stopped "
+                "working rather than being widened"
+            )
+
+
+class TestTagCreateAfterDeleteAppends:
+    @pytest.mark.asyncio
+    async def test_new_tag_after_deletes_lands_last(self, tmp_path, monkeypatch):
+        """A tag created after two deletes sorts after every survivor.
+
+        Four tags hold orders 0-3; deleting the first two leaves 2 and 3, so a
+        position counted from the list length (2) would tie the first survivor.
+        """
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        app = _make_tags_app(state)
+        async with TestClient(TestServer(app)) as client:
+            made = {}
+            for name in ("A", "B", "C", "D"):
+                resp = await client.post("/api/chat/tags", json={"name": name})
+                assert resp.status == 201
+                made[name] = await resp.json()
+            for name in ("A", "B"):
+                resp = await client.delete(f"/api/chat/tags/{made[name]['id']}")
+                assert resp.status == 200
+            resp = await client.post("/api/chat/tags", json={"name": "E"})
+            assert resp.status == 201
+            listed = await (await client.get("/api/chat/tags")).json()
+            assert [t["name"] for t in listed] == ["C", "D", "E"]
+            assert len({t["order"] for t in listed}) == 3
+
+    @pytest.mark.asyncio
+    async def test_first_tag_gets_order_zero(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        app = _make_tags_app(state)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/chat/tags", json={"name": "Only"})
+            assert resp.status == 201
+            assert (await resp.json())["order"] == 0

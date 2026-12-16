@@ -61,7 +61,8 @@ agent *hint* only:
 * ``agent`` is carried as a hint and applied ONLY if the target has an agent by
   that name; otherwise it is dropped rather than left dangling.
 * ``folder_id``, ``tags``, ``pinned``, ``artifact``, ``app``,
-  ``linked_session_key`` and ``forked_from`` are all local-graph references and
+  ``linked_session_key``, ``forked_from`` and the fork point (``fork_point_mid``,
+  ``fork_point_ts``, ``fork_direction``) are all local-graph references and
   are not carried at all. The arriving session's PLACEMENT is nonetheless not the
   top level: it is derived locally from ``origin`` by
   :mod:`kiro_crew.dashboard.arrival_folders`, which files it under
@@ -96,6 +97,7 @@ from kiro_crew.dashboard.chat_persistence import (  # noqa: F401
     session_transcript_remains,
     session_was_deleted,
 )
+from kiro_crew.dashboard.chat_regenerate import _opens_wake_turn, _turn_opening_inject_kind
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     _sync_dashboard_slots,
     effective_session_key,
@@ -128,11 +130,13 @@ from kiro_crew.history import (  # noqa: F401 - re-exported to the bundle's call
     mint_row_mid,
     monotonic_transcript_ts,
 )
+from kiro_crew.history_schema import IMPORTED_INJECTED_TURN_META_KEY
 from kiro_crew.instances.constants import (  # noqa: F401
     DEFAULT_SESSION_TRANSFER_TIMEOUT_SECS,
     SESSION_IMPORT_MEMORY_WAIT_SECS,
 )
 from kiro_crew.security import (
+    _LOCAL_PATH_PLACEHOLDER,
     redact_credentials,
     redact_exfiltration_urls,
     redact_local_paths,
@@ -213,6 +217,12 @@ def build_source_record(
         scrubbed, _ = redact_exfiltration_urls(project)
         scrubbed, _ = redact_credentials(scrubbed)
         scrubbed, _ = redact_local_paths(scrubbed)
+        # ``project`` holds ONE path and no prose, but the shared pass stops at a
+        # space so a quoted diagnostic keeps its tail -- which here would keep
+        # ``<last>\source\repos\app`` of ``D:\Users\<first> <last>\...``. A value
+        # that starts with a path root is therefore replaced whole.
+        if scrubbed.lstrip().startswith(_LOCAL_PATH_PLACEHOLDER):
+            scrubbed = _LOCAL_PATH_PLACEHOLDER
         source["project"] = scrubbed
     source["exported_at"] = _iso_now()
     # Which code wrote the file, for diagnosis when a key is unexpectedly absent.
@@ -557,7 +567,32 @@ def _assemble_bundle(
         if is_warm_task_brief_message(m):
             continue
         role = m.get("role")
-        if role not in _VISIBLE_ROLES:
+        injected = _turn_opening_inject_kind(m)
+        if not injected and _opens_wake_turn(m):
+            if not m.get("content"):
+                continue
+            # A sub-agent report or a monitor or AutoNudge wake that opened a
+            # turn travels the same way, named by its role.
+            injected = role
+        meta = m.get("meta")
+        if (
+            role == "user"
+            and isinstance(meta, dict)
+            and meta.get(IMPORTED_INJECTED_TURN_META_KEY) is True
+        ):
+            # An injected turn this host imported: its kind did not travel, so it
+            # goes out as the generic one and the next import withholds it too.
+            injected = "injected"
+        if injected:
+            # A cron notification, an app message, a workflow or heartbeat wake,
+            # a sub-agent report, or a monitor or AutoNudge wake: the chat shows
+            # it and the next reply answers it, so leaving it out drops a turn.
+            # It travels as a ``user`` row holding the stored row's text, which
+            # every importer accepts, and the additive ``injected`` key says
+            # who sent it: the importer withholds the person's authority from it,
+            # and the Markdown heading names the sender.
+            role = "user"
+        elif role not in _VISIBLE_ROLES:
             continue
         content = m.get("content", "")
         # Redact on the way OUT, not only on the way in. This bundle leaves the
@@ -569,11 +604,15 @@ def _assemble_bundle(
         # well-behaved sender.
         #
         # User turns stay verbatim, matching the fork and import paths: redacting
-        # what the human typed would corrupt their own words.
-        if role != "user":
+        # what the human typed would corrupt their own words. An injected prompt
+        # is machine-written, so it is redacted like any other non-user row.
+        if role != "user" or injected:
             content, _ = redact_exfiltration_urls(content)
             content, _ = redact_credentials(content)
-        messages.append({"role": role, "content": content, "ts": m.get("ts", "")})
+        message: dict[str, Any] = {"role": role, "content": content, "ts": m.get("ts", "")}
+        if injected:
+            message["injected"] = injected
+        messages.append(message)
 
     # Strip our own marker so a session bounced back and forth does not
     # accumulate one prefix per hop.
@@ -599,7 +638,12 @@ def _assemble_bundle(
     # Layer B rides along only when the session has one. Its events were already
     # egress-redacted in :func:`_read_layer_b`; the envelope carries no secret
     # (its paths and title are neutralised on import).
-    if layer_b:
+    if layer_b and layer_b.get("kas"):
+        # Not under ``layer_b``, which an older importer would install as a
+        # kiro-cli pair. It drops this key, so the flag marks its tab.
+        bundle["layer_b_kas"] = {"envelope": layer_b["envelope"], "events": layer_b["events"]}
+        bundle["layer_b_skipped"] = True
+    elif layer_b:
         bundle["layer_b"] = {"envelope": layer_b["envelope"], "events": layer_b["events"]}
     elif layer_b_skipped:
         # An EXPLICIT degradation flag, because an absent ``layer_b`` is ambiguous
@@ -679,6 +723,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SURROGATE_ESCAPE,
         _WIDE_ESCAPE,
         _WIDE_LEAD,
+        _ZIP_MAGIC,
         _cgroup_memory_bounds,
         _disk_full_response,
         _disk_inflight,
@@ -691,6 +736,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _free_bytes,
         _gateway_memory,
         _gunzip_file,
+        _is_zip_file,
         _load_json_file,
         _measure_document,
         _memory_admission,
@@ -713,12 +759,20 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _write_reserved,
     )
     from kiro_crew.dashboard.session_transfer_layers import (  # noqa: F401
+        _KAS_PRIVATE_FIELDS,
+        _KAS_SID_PREFIX,
         _events_jsonl_is_loadable,
         _forget_layer_b_join,
         _join_layer_b,
+        _kas_import_workspace,
+        _kas_install_dir,
+        _kas_sessions_root,
+        _read_kas_layer_b,
         _rewrite_layer_b_envelope,
+        _slot_starts_on,
         _snapshot_events_file,
         _unlink_layer_b_files,
+        _write_kas_layer_b,
         _write_layer_b_files,
     )
     from kiro_crew.dashboard.session_transfer_staging import (  # noqa: F401

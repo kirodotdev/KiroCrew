@@ -10,7 +10,7 @@ per-turn shards every other usage reader scans
 guard: a ``tokens`` row with a parseable local day.
 
 Dimensions (``by``): ``channel`` (where the session came from: ``dashboard``,
-``cron``, ``background``, ``telegram`` …), ``agent``, ``model``, and
+``bot``, ``cron``, ``background``, ``telegram`` …), ``agent``, ``model``, and
 ``cohort`` — the ISO week in which the row's session was first seen inside the
 window, keyed by that week's Monday. Cohort is the one dimension that is a
 property of the session rather than of the row, so it is assigned in a second
@@ -21,22 +21,24 @@ its oldest cohort layer as sessions "started by" a date rather than a week of
 starts.
 
 The channel is derived from the row's session key with
-:func:`~kiro_crew.messaging.link.telemetry_channel_of`, never read from the
-row's own ``surface`` field — the same rule, for the same reason, as the Spend
-panel's ``cost_breakdown``: historical rows can carry a wrong but non-empty
+:func:`~kiro_crew.dashboard.handlers.usage_store.usage_channel_of` (the
+telemetry label, except that a Bot's own chat and the workers it opened read
+``bot``), never read from the row's own ``surface`` field — the same rule, for
+the same reason, as the Spend panel's ``cost_breakdown``: historical rows can carry a wrong but non-empty
 ``surface`` (``dashboard`` for a Telegram turn), and the row schema has no
 writer marker that would tell such a row from a trustworthy one. The key is
 authoritative, and it also keeps the layer set closed (one label per channel,
 not one per background job), so this chart and that table bucket spend by the
 same vocabulary.
 
-The value stacked is the row's ``credits``, the unit the kiro-cli backend
-(and its KAS relay) bills in. A harness that bills in tokens or dollars writes
-rows with no credits, so the Usage tab mounts the chart only when the
-configured default harness (``agent.acp_backend``) reports credits
-(``api/acpBackend.ts``); turns a crew member ran on a different harness
+The value stacked is the row's ``credits`` by default, the unit the kiro-cli
+backend (and its KAS relay) bills in. A harness that bills in dollars (Claude
+Code) writes rows with zero credits and a dollar ``cost``, so ``metric=cost``
+stacks that instead. The Usage tab asks for credits when the configured default
+harness (``agent.acp_backend``) reports credits (``api/acpBackend.ts``) and for
+cost otherwise; turns a crew member ran on a different harness
 (``agent.member_acp_backend``) still land in the same store and count
-whatever credits they recorded.
+whatever they recorded in the metric shown.
 
 Bucketing is top-N by total over the window, with the remainder folded into
 one ``other`` series so a dimension with hundreds of distinct values (agents,
@@ -84,13 +86,16 @@ from kiro_crew import model_registry
 from kiro_crew import sel as _sel_mod
 from kiro_crew.dashboard.handlers import usage as _usage
 from kiro_crew.jsonl_util import bounded_records
-from kiro_crew.messaging.link import telemetry_channel_of
 
 logger = logging.getLogger(__name__)
 
 #: Dimensions a caller may stack by. Everything but ``cohort`` is a row field.
 SERIES_DIMENSIONS: tuple[str, ...] = ("channel", "agent", "model", "cohort")
 DEFAULT_DIMENSION = "channel"
+#: What a caller may stack: a row's ``credits`` (kiro-cli and KAS bill in them)
+#: or its dollar ``cost`` (a harness that bills in dollars, such as Claude Code).
+SERIES_METRICS: tuple[str, ...] = ("credits", "cost")
+DEFAULT_METRIC = "credits"
 #: Buckets kept apart before the rest folds into ``other``. Matches the number
 #: of distinguishable hues the dashboard's session palette generates, so the
 #: chart never needs more colours than the theme can give it.
@@ -117,7 +122,9 @@ MAX_FIELD_CHARS = 256
 OTHER_KEY = "__other__"
 UNATTRIBUTED_KEY = "__unattributed__"
 
-_ROW_FIELDS = {"channel": "channel", "agent": "agent", "model": "model"}
+_ROW_FIELDS = {"channel": "channel", "agent": "agent", "model": "model", "effort": "effort"}
+#: The four token counts a row's ``tokens`` sums, as the daily token chart does.
+_TOKEN_FIELDS = ("input", "output", "cache_create", "cache_read")
 
 # Parsed-row cache: keyed on the shard fingerprint plus a TTL safety net for
 # clock skew and in-place edits, the same posture as usage._parse_token_history.
@@ -138,6 +145,13 @@ class _Row:
     agent: str
     model: str
     credits: float
+    cost: float = 0.0
+    #: Input + output + cache-create + cache-read: the per-turn figure the Usage
+    #: page's daily token chart sums. ``build_series`` ignores it.
+    tokens: int = 0
+    #: The reasoning effort the turn asked for (:func:`_effort_of`); ``""`` when
+    #: the row names none in a level's shape. Only ``build_report`` reads it.
+    effort: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,13 +175,15 @@ def _str_field(obj: dict[str, Any], key: str) -> str:
     return value[:MAX_FIELD_CHARS] if isinstance(value, str) else ""
 
 
-def _credits_of(obj: dict[str, Any]) -> float:
-    """The row's credits as a finite float; anything else counts 0.
+def _credits_of(obj: dict[str, Any], field: str = "credits") -> float:
+    """The row's numeric *field* (``credits``, ``cost``, a token count) as a finite float.
+
+    Anything else counts 0.
 
     ``float`` of an int wider than a double raises rather than answers, and a
     non-finite value would reach the client as ``Infinity``, which is not JSON.
     """
-    number = _usage._usage_number(obj.get("credits"))
+    number = _usage._usage_number(obj.get(field))
     if number is None:
         return 0.0
     try:
@@ -175,6 +191,22 @@ def _credits_of(obj: dict[str, Any]) -> float:
     except OverflowError:
         return 0.0
     return value if math.isfinite(value) else 0.0
+
+
+def _effort_of(obj: dict[str, Any]) -> str:
+    """The row's ``reasoning_effort`` when it has the shape of a level, else ``""``.
+
+    The writers store only levels the gateway knew at the time, and a level it
+    learned from an engine is not in a fresh CLI process's set, so the read
+    checks the same shape the persistence layer checks a level read back from
+    disk against. Anything else (a hand-edited row) lands in the unattributed
+    bucket rather than being printed raw. Imported here, not at module scope:
+    the module is the dashboard's persistence layer.
+    """
+    from kiro_crew.dashboard.chat_persistence import _SAFE_EFFORT_RE
+
+    value = obj.get("reasoning_effort")
+    return value if isinstance(value, str) and _SAFE_EFFORT_RE.fullmatch(value) else ""
 
 
 def _row_from(obj: dict[str, Any]) -> _Row | None:
@@ -186,21 +218,26 @@ def _row_from(obj: dict[str, Any]) -> _Row | None:
     if ts_epoch is None or day is None:
         return None
     slot = _str_field(obj, "slot")
+    agent = _str_field(obj, "agent")
     return _Row(
         day=day,
         ts=ts_epoch,
         slot=slot,
-        # From the session key, not the row's ``surface`` field — see the
-        # module doc. A row with no key has no channel to derive and stays
-        # unattributed rather than taking the classifier's ``unknown``.
-        channel=telemetry_channel_of(slot) if slot else "",
-        agent=_str_field(obj, "agent"),
+        # From the session key (and, for a Bot's work, the agent), not the row's
+        # ``surface`` field — see the module doc. A row with no key and no Bot
+        # agent has no channel to derive and stays unattributed rather than
+        # taking the classifier's ``unknown``.
+        channel=channel if (channel := _usage.usage_channel_of(slot, agent)) != "unknown" else "",
+        agent=agent,
         # Same canonicalisation the daily chart applies, so a model that
         # crossed a provider id migration never splits into two buckets.
         model=model_registry.canonicalize_for_provider(
             _str_field(obj, "model"), _str_field(obj, "provider")
         ),
         credits=_credits_of(obj),
+        cost=_credits_of(obj, "cost"),
+        tokens=sum(int(_credits_of(obj, field)) for field in _TOKEN_FIELDS),
+        effort=_effort_of(obj),
     )
 
 
@@ -218,7 +255,7 @@ def _shard_rows(path: Path, budget: int) -> tuple[list[_Row], int]:
         for line in bounded_records(fh, path, label="usage"):
             try:
                 obj = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):  # past the nesting limit
                 continue
             if not isinstance(obj, dict):
                 continue
@@ -357,6 +394,7 @@ def build_series(
     rows: list[_Row],
     *,
     by: str = DEFAULT_DIMENSION,
+    metric: str = DEFAULT_METRIC,
     days: int = WINDOW_DAYS,
     top: int = TOP_BUCKETS,
     dropped: int = 0,
@@ -365,7 +403,8 @@ def build_series(
 ) -> dict[str, Any]:
     """Aggregate ``rows`` into the stacked-series payload. Pure; see the module doc.
 
-    ``dropped`` is how many admitted rows the retention cap refused and
+    ``metric`` picks the value stacked: each row's ``credits`` or its dollar
+    ``cost``. ``dropped`` is how many admitted rows the retention cap refused and
     ``complete_from`` the first day it left whole; both pass through as the
     payload's truncation disclosure.
     """
@@ -378,7 +417,7 @@ def build_series(
     per_bucket: dict[str, list[float]] = {}
     unattributed = [0.0] * days
     for row in window_rows:
-        value = row.credits
+        value = row.cost if metric == "cost" else row.credits
         if value == 0.0:
             continue
         key = _bucket_key(row, by, cohorts)
@@ -424,11 +463,97 @@ def build_series(
         )
     return {
         "dates": dates,
+        "metric": metric,
         "series": series,
         "total": _round(_sum(s["total"] for s in series)),
         "truncated": dropped > 0,
         "dropped_rows": dropped,
         "complete_from": complete_from if dropped else None,
+    }
+
+
+def _report_key(row: _Row, by: str) -> str:
+    """The bucket a report row lands in; ``session`` is the report's own dimension.
+
+    A slot that is not a session in its own right (a ``subagent:*`` fragment of
+    another session's turn) is keyed by its channel, so every such turn forms
+    one ``subagent`` row and stays in the total.
+    """
+    if by == "session":
+        return row.slot if _usage.is_session_slot(row.slot) else row.channel
+    return getattr(row, _ROW_FIELDS[by])
+
+
+def _report_cell(key: str, cell: list[Any]) -> dict[str, Any]:
+    """One report cell, printing no figure its harness does not report.
+
+    The Daily History table's per-day rule (``usage_sessions``, the
+    ``if credits or not cost:`` block), applied to every cell: ``credits`` is
+    ``None`` on dollar-billed spend (zero credits, positive cost); ``cost`` and
+    ``tokens`` are ``None`` when they sum to zero, because kiro-cli and KAS
+    write both as a hard zero, so a zero there means "not reported".
+    """
+    credits, cost, turns, tokens = cell
+    return {
+        "key": key,
+        "credits": _round(credits) if credits or not cost else None,
+        "cost": _round(cost) if cost else None,
+        "turns": turns,
+        "tokens": tokens or None,
+    }
+
+
+def build_report(
+    rows: list[_Row],
+    *,
+    by: str | None = None,
+    days: int = WINDOW_DAYS,
+    dropped: int = 0,
+    complete_from: str | None = None,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Aggregate ``rows`` into the ``kirocrew usage`` report. Pure.
+
+    ``by=None`` answers one row per day of the dense local-day axis, oldest
+    first and zero-filled; a dimension (``model``, ``agent``, ``channel``,
+    ``session`` or ``effort``, the level the turn asked for) answers one row per bucket, credits descending then key, with
+    no top-N fold. ``dropped`` and ``complete_from`` are the scan's; the report
+    discloses them only when they can reach its own window.
+    """
+    today = today or datetime.now().astimezone().date()
+    dates = _day_axis(days, today)
+    in_window = set(dates)
+    # [credits, cost, turns, tokens] per key, plus the window total.
+    cells: dict[str, list[Any]] = {d: [0.0, 0.0, 0, 0] for d in dates} if by is None else {}
+    total: list[Any] = [0.0, 0.0, 0, 0]
+    for row in rows:
+        if row.day not in in_window:
+            continue
+        key = row.day if by is None else (_report_key(row, by) or UNATTRIBUTED_KEY)
+        # Every admitted row is one turn, a zero-credit one included: unlike
+        # build_series (``if value == 0.0: continue``, a zero adds no layer), a
+        # report counts what ran.
+        for cell in (cells.setdefault(key, [0.0, 0.0, 0, 0]), total):
+            cell[0] = _add(cell[0], row.credits)
+            cell[1] = _add(cell[1], row.cost)
+            cell[2] += 1
+            cell[3] += row.tokens
+    if by is None:
+        order = dates
+    else:
+        order = sorted(cells, key=lambda k: (-cells[k][0], k))
+    truncated = dropped > 0 and (complete_from is None or complete_from > dates[0])
+    totals = _report_cell("", total)
+    del totals["key"]
+    return {
+        "by": by or "day",
+        "days": days,
+        "from": dates[0],
+        "to": dates[-1],
+        "totals": totals,
+        "rows": [_report_cell(key, cells[key]) for key in order],
+        "truncated": truncated,
+        "complete_from": complete_from if truncated else None,
     }
 
 
@@ -443,14 +568,14 @@ def _query_choice(
 
 
 async def api_usage_series(request: web.Request) -> web.Response:
-    """GET /api/usage/series?by=channel|agent|model|cohort.
+    """GET /api/usage/series?by=channel|agent|model|cohort&metric=credits|cost.
 
     Dashboard-only: the payload is the whole install's spend with no slot
     filter, so an app token — scoped to its own rows on ``/api/usage/turns`` —
     is answered 404 here, indistinguishable from a route it was never granted,
     and the refusal is SEL-audited like every app-caller decision. An unknown
-    ``by`` is a 400, because silently substituting the default would render a
-    chart of something other than what was asked for.
+    ``by`` or ``metric`` is a 400, because silently substituting the default
+    would render a chart of something other than what was asked for.
     """
     request_app = str(request.get("app", "") or "")
     if request_app:
@@ -475,7 +600,22 @@ async def api_usage_series(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    metric = _query_choice(request, "metric", SERIES_METRICS, DEFAULT_METRIC)
+    if metric is None:
+        return web.json_response(
+            {
+                "error": f"metric must be one of {', '.join(SERIES_METRICS)}",
+                "code": "invalid_metric",
+            },
+            status=400,
+        )
     scan = await asyncio.to_thread(load_rows)
     return web.json_response(
-        build_series(scan.rows, by=by, dropped=scan.dropped, complete_from=scan.complete_from)
+        build_series(
+            scan.rows,
+            by=by,
+            metric=metric,
+            dropped=scan.dropped,
+            complete_from=scan.complete_from,
+        )
     )

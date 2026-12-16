@@ -15,9 +15,10 @@ import pytest
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew import diagnose_probes as dp
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 #: A credential-shaped value the redactor recognises; it must never reach a finding.
-SECRET = "AKIA" + "Z7Q3XK2LM9PB4TWV"
+SECRET = "xoxb-1234567890" + "-0987654321-AbCdEfGh"
 HOUR_MS = 3600 * 1000
 
 
@@ -107,15 +108,45 @@ def test_a_healthy_install_reports_no_problem_or_warning(world):
     assert all("fix" not in f for f in findings)
 
 
-def test_probe_ids_are_the_twelve_reported_symptoms():
+def test_probe_ids_are_unique_and_name_their_probes():
     ids = [pid for pid, _ in dp.PROBES]
-    assert len(ids) == len(set(ids)) == 12
+    assert ids and len(ids) == len(set(ids))
+    assert "config_unreadable" in ids
     assert {fn.__name__ for _, fn in dp.PROBES} == {f"probe_{pid}" for pid in ids}
 
 
 # --------------------------------------------------------------------------- #
 # One scenario per probe
 # --------------------------------------------------------------------------- #
+
+
+def test_config_file_that_is_not_a_json_object_is_a_problem(world):
+    world["cfg"]._base_unreadable = True
+    world["cfg"]._overlay_unreadable = True
+    f = _run(world)["config_unreadable"]
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"] == {"files": ["config.json", "config.local.json"]}
+    assert "not in effect" in f["summary"]
+    # One flag covers a file that cannot be opened, is not UTF-8 or is not a JSON
+    # object, so the steps name each cause rather than only a JSON repair.
+    steps = f["fix"]["steps"]
+    assert "can read" in steps[0]
+    assert "UTF-8" in steps[1]
+    assert "Repair the JSON" in steps[2]
+
+
+def test_an_unreadable_overlay_alone_names_only_that_file(world):
+    world["cfg"]._overlay_unreadable = True
+    f = _run(world)["config_unreadable"]
+    assert f["evidence"] == {"files": ["config.local.json"]}
+    assert "defaults" not in f["summary"]
+
+
+def test_a_repaired_file_is_not_reported_from_the_process_wide_marker(world):
+    # A file that failed earlier in the process keeps its marker in
+    # ``degraded_sections``; this load read it, so it is not unreadable now.
+    world["cfg"]._degraded_sections = frozenset({"*", "*config.json", "dashboard"})
+    assert _run(world)["config_unreadable"]["status"] == dp.OK
 
 
 def test_hidden_model_named_in_the_question_is_a_problem(world):
@@ -210,8 +241,36 @@ def test_config_naming_a_deprecated_agent_spec(world):
     assert new in f["fix"]["steps"][0]
 
 
+def test_a_conductor_mode_agent_naming_a_deprecated_spec(world):
+    from kiro_crew.agent import DEPRECATED_AGENT_SPECS
+
+    old, new = next(iter(DEPRECATED_AGENT_SPECS.items()))
+    world["cfg"].agent.crew_mode_agent = old
+    f = _run(world)["deprecated_agent_spec"]
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"]["uses"] == [
+        {"holder": "agent.crew_mode_agent", "name": old, "replacement": new}
+    ]
+
+
+def test_a_conductor_mode_agent_is_read_as_a_template_beside_a_same_named_crew(world):
+    from kiro_crew.agent import DEPRECATED_AGENT_SPECS
+    from kiro_crew.config.sections import KiroCrewAgentConfig
+
+    old, new = next(iter(DEPRECATED_AGENT_SPECS.items()))
+    world["cfg"].agents = {old: KiroCrewAgentConfig(kiro_agent=new)}
+    world["cfg"].agent.crew_mode_agent = old
+    f = _run(world)["deprecated_agent_spec"]
+    assert [u["holder"] for u in f["evidence"]["uses"]] == ["agent.crew_mode_agent"]
+
+
+def test_the_shipped_conductor_mode_agent_is_not_a_deprecated_use(world):
+    assert _run(world)["deprecated_agent_spec"]["status"] == dp.OK
+
+
 def _write_crons(home: Path, jobs: list[dict[str, Any]]) -> None:
-    (home / "crons.json").write_text(json.dumps({"jobs": jobs}))
+    (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (home / _CRONS_FILE).write_text(json.dumps({"jobs": jobs}))
 
 
 def test_cron_whose_last_run_errored(world):
@@ -244,6 +303,49 @@ def test_cron_whose_last_run_errored(world):
     assert "schedule.update" in f["fix"]["steps"][1]
 
 
+def test_a_failed_one_shot_its_run_parked_is_reported(world):
+    # The park writes the user-pause flags; the run's `last_run_ts` says it is
+    # the run's, so the failure is not hidden as a user pause.
+    when = time.time() - 60
+    at = {"kind": "at", "at_ts": when - 1}
+    _write_crons(
+        world["home"],
+        [
+            {
+                "id": "fired",
+                "name": "remind once",
+                "schedule": at,
+                "enabled": False,
+                "user_paused": True,
+                "last_status": "error",
+                "last_run_ts": when,
+                "last_error": "agent failed",
+            },
+            {
+                "id": "held",
+                "name": "paused one-shot",
+                "schedule": at,
+                "enabled": False,
+                "user_paused": True,
+                "last_status": "error",
+            },
+            {
+                "id": "held_after_run",
+                "name": "paused after its run",
+                "schedule": at,
+                "enabled": False,
+                "user_paused": True,
+                "user_pause_requested": True,
+                "last_status": "error",
+                "last_run_ts": when,
+            },
+        ],
+    )
+    f = _run(world)["cron_failing"]
+    assert f["status"] == dp.PROBLEM
+    assert [j["id"] for j in f["evidence"]["jobs"]] == ["fired"]
+
+
 def test_cron_failing_on_its_timezone_gets_a_schedule_card(world):
     _write_crons(
         world["home"],
@@ -264,7 +366,8 @@ def test_cron_failing_on_its_timezone_gets_a_schedule_card(world):
 
 
 def test_unloadable_cron_store_is_a_problem(world):
-    (world["home"] / "crons.json").write_text("{not json")
+    (world["home"] / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (world["home"] / _CRONS_FILE).write_text("{not json")
     assert _run(world)["cron_failing"]["status"] == dp.PROBLEM
 
 
@@ -286,6 +389,92 @@ def test_agent_spec_mcp_command_that_no_longer_exists(world, tmp_path):
     assert "Reinstall" in f["fix"]["steps"][0]
 
 
+def test_a_stale_side_chat_spec_is_kiro_crews_not_another_tools(world, tmp_path):
+    from kiro_crew.dashboard.side_readonly_spec import OWNER_MARKER
+
+    gone = str(tmp_path / "previous-install" / "bin" / "kirocrew")
+    spec = {
+        "name": "kirocrew--readonly",
+        "description": f"{OWNER_MARKER} of 'kirocrew'; generated on every side turn, do not edit.",
+        "mcpServers": {"kirocrew-core": {"command": gone}},
+    }
+    (world["agents"] / "kirocrew--readonly.json").write_text(json.dumps(spec))
+    f = _run(world)["agent_spec_dead_paths"]
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"]["dead"] == [
+        {
+            "spec": "kirocrew--readonly.json",
+            "managed": False,
+            "derived": True,
+            "server": "kirocrew-core",
+            "where": "command",
+            "path": gone,
+        }
+    ]
+    assert f["fix"]["steps"] == [
+        "Run `kirocrew doctor`; it removes a stale read-only side chat spec, "
+        "and the next side chat turn writes it again."
+    ]
+    # A probe only reports: the file is still there for doctor or the sweep.
+    assert (world["agents"] / "kirocrew--readonly.json").exists()
+
+
+def test_a_server_the_default_agent_left_out_for_a_missing_program_is_named(world):
+    from kiro_crew import mcp_dropped_servers
+
+    assert _run(world)["agent_spec_dead_paths"]["status"] == dp.OK
+    mcp_dropped_servers.record_rebuild_drops({"notes": "uvx"})
+    f = _run(world)["agent_spec_dead_paths"]
+    assert f["status"] == dp.PROBLEM
+    assert f["summary"].endswith("program is not on this computer: notes")
+    assert f["evidence"]["dropped"] == [{"server": "notes", "program": "uvx"}]
+    assert "start a new chat with the default agent" in f["fix"]["steps"][0]
+
+
+def test_a_left_out_server_switched_off_since_the_rebuild_is_not_named(world):
+    """The MCP page's toggle writes ``disabled`` into a scope and runs no rebuild.
+
+    So the record still names the server; the probe leaves it out, as doctor does. The
+    record keeps the raw ``npm:`` name and the toggle's stub is keyed by the alias.
+    """
+    from kiro_crew import mcp_dropped_servers
+
+    mcp_dropped_servers.record_rebuild_drops({"notes": "uvx", "npm:@acme/tasks": "npx"})
+    kiro_global = world["agents"].parent / "settings" / "mcp.json"
+    kiro_global.parent.mkdir(parents=True)
+    kiro_global.write_text(
+        json.dumps({"mcpServers": {"notes": {"disabled": True}}}), encoding="utf-8"
+    )
+    f = _run(world)["agent_spec_dead_paths"]
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"]["dropped"] == [{"server": "npm:@acme/tasks", "program": "npx"}]
+
+    store = world["home"] / "mcp.json"
+    store.write_text(
+        json.dumps({"mcpServers": {"acme-tasks": {"disabled": True}}}), encoding="utf-8"
+    )
+    assert _run(world)["agent_spec_dead_paths"]["status"] == dp.OK
+
+
+def test_agent_spec_dead_path_set_in_the_users_mcp_file_names_that_file(world, tmp_path):
+    # A restart rewrites the managed spec from this file, so it writes the dead
+    # path back: the step must send the user to the file, not to a restart.
+    gone = str(tmp_path / "rotated" / "notes_server.py")
+    entry = {"command": "python3", "args": [gone]}
+    store = world["home"] / "mcp.json"
+    store.write_text(json.dumps({"mcpServers": {"notes-tool": entry}}))
+    spec = {"name": "kirocrew", "mcpServers": {"notes-tool": entry}}
+    (world["agents"] / "kirocrew.json").write_text(json.dumps(spec))
+    f = _run(world)["agent_spec_dead_paths"]
+    assert f["status"] == dp.PROBLEM
+    assert [d.get("source") for d in f["evidence"]["dead"]] == [str(store)]
+    assert f["fix"]["steps"] == [
+        f"Correct the path in {store}, then restart the gateway.",
+        "To stop using the server instead, delete it from that file, then run "
+        "`kirocrew setup --agent-only --clean`.",
+    ]
+
+
 def test_signed_out_kiro_cli_explains_failing_turns(world):
     world["app"]["kiro_prerequisite_service"] = _Service(_Status(authenticated=False))
     world["units"].append(
@@ -299,7 +488,7 @@ def test_signed_out_kiro_cli_explains_failing_turns(world):
     assert f["evidence"] == {"installed": True, "authenticated": False, "failed_turns_24h": 1}
     assert f["fix"]["steps"] == [
         "On the gateway host run: kiro-cli login",
-        "Start a new chat after signing in.",
+        "Send your message again after signing in.",
     ]
 
 
@@ -376,6 +565,22 @@ def test_remote_crew_that_does_not_answer(world):
     assert f["status"] == dp.PROBLEM
     assert f["evidence"]["unreachable"] == [{"name": "lab box", "local_port": port}]
     assert "Remote Crew" in f["fix"]["steps"][0]
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
+def test_remote_crew_probe_reads_every_encoding_the_registry_accepts(world, encoding):
+    # A BOM or UTF-16 file (PowerShell 5.1's default) must not make the check "could not run".
+    port = _closed_port()
+    instances = {"instances": [{"id": "r1", "name": "lab box", "local_port": port}]}
+    (world["home"] / "instances.json").write_bytes(json.dumps(instances).encode(encoding))
+    f = _run(world)["remote_crew_unreachable"]
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"]["unreachable"] == [{"name": "lab box", "local_port": port}]
+
+
+def test_remote_crew_file_no_encoding_decodes_is_not_ok(world):
+    (world["home"] / "instances.json").write_bytes(b"\xff\xfe\x00\xd8garbage")
+    assert _run(world)["remote_crew_unreachable"]["status"] != dp.OK
 
 
 def test_turn_running_for_half_an_hour(world):
@@ -600,3 +805,164 @@ def test_a_model_pin_is_resolved_for_the_configured_backend(world, monkeypatch):
     monkeypatch.setattr(acp_driver, "resolve_usable_model", fake)
     assert _run(world)["model_pin_unavailable"]["status"] == dp.OK
     assert seen and set(seen) == {"codex"}
+
+
+# Neutral ids: the registry knows none of them.
+_PAIR_ROWS = ["pairtest-model-7[low]", "pairtest-model-7[max]"]
+
+
+def _lists(monkeypatch, by_backend: dict[str, list[str]]) -> None:
+    """Serve each harness's cached advertised list by its registry namespace."""
+    from kiro_crew import model_registry
+    from kiro_crew.agent_sdk.backends import model_registry_namespace
+
+    lists = {model_registry_namespace(b): rows for b, rows in by_backend.items()}
+    assert len(lists) == len(by_backend), "each harness here needs its own namespace"
+    monkeypatch.setattr(model_registry, "advertised_models", lambda ns: list(lists.get(ns, [])))
+
+
+def _bot(
+    world: dict[str, Any], model: str, harness: str = "codex", member_id: str = "mem-reviewer"
+) -> None:
+    """A crew row named ``reviewer``; a Bot carries a member id, other crew rows none."""
+    from kiro_crew.config.loader import KiroCrewAgentConfig
+
+    world["cfg"].agents["reviewer"] = KiroCrewAgentConfig(
+        member_id=member_id, kiro_agent="kirocrew", acp_backend=harness, model=model
+    )
+
+
+@pytest.mark.parametrize(
+    "pin",
+    [
+        pytest.param("pairtest-model-7[max]", id="advertised-row"),
+        pytest.param("pairtest-model-7", id="bare-model-of-a-pair-row"),
+    ],
+)
+def test_a_bot_pin_its_own_harness_serves_is_ok(world, monkeypatch, pin):
+    _lists(monkeypatch, {"kas": ["model-a", "auto"], "codex": _PAIR_ROWS})
+    _bot(world, pin)
+
+    f = _run(world)["model_pin_unavailable"]
+
+    assert f["status"] == dp.OK, f
+    assert "fix" not in f
+
+
+def test_a_bot_pin_its_own_harness_does_not_serve_is_a_problem(world, monkeypatch):
+    _lists(monkeypatch, {"kas": ["model-a", "auto"], "codex": _PAIR_ROWS})
+    _bot(world, "pairtest-model-9")
+
+    f = _run(world)["model_pin_unavailable"]
+
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"]["pins"] == [
+        {"holder": "reviewer", "kind": "member", "model": "pairtest-model-9"}
+    ]
+    assert f["fix"] == {
+        "card": {
+            "kind": "crewmate.update",
+            "params": {"name": "reviewer", "fields": {"model": "auto"}},
+        }
+    }
+
+
+def test_an_unpinned_bot_is_judged_on_the_bot_route(world, monkeypatch):
+    world["cfg"].agent.acp_backend = "codex"
+    world["cfg"].agent.member_acp_backend = "kas"
+    _lists(monkeypatch, {"kas": ["model-a", "auto"], "codex": _PAIR_ROWS})
+    _bot(world, "model-a", harness="")
+
+    assert _run(world)["model_pin_unavailable"]["status"] == dp.OK
+
+
+def test_a_bot_pin_with_no_list_for_its_harness_is_skipped(world, monkeypatch):
+    _lists(monkeypatch, {"kas": ["model-a", "auto"], "codex": []})
+    _bot(world, "pairtest-model-9")
+
+    f = _run(world)["model_pin_unavailable"]
+
+    assert f["status"] == dp.OK
+    assert "1 pin(s) on a Bot's or crew's own harness could not be checked" in f["summary"], f
+
+
+def test_a_bot_pinned_to_a_harness_that_cannot_start_is_skipped(world, monkeypatch):
+    from kiro_crew import crewmate_harness
+
+    def _cannot_start(config, crew, acp_backend, *, for_workers=False):
+        raise crewmate_harness.CrewmateHarnessUnavailable(crew, "codex")
+
+    _lists(monkeypatch, {"kas": ["model-a", "auto"], "codex": _PAIR_ROWS})
+    monkeypatch.setattr(crewmate_harness, "pinned_entitlement_backend", _cannot_start)
+    _bot(world, "pairtest-model-9")
+
+    f = _run(world)["model_pin_unavailable"]
+
+    assert f["status"] == dp.OK
+    assert "1 pin(s) on a Bot's or crew's own harness could not be checked" in f["summary"], f
+
+
+@pytest.mark.parametrize(
+    ("pin", "status"),
+    [
+        pytest.param("pairtest-model-9", dp.PROBLEM, id="bot-pin-unserved"),
+        pytest.param("pairtest-model-7", dp.OK, id="bot-pin-served"),
+    ],
+)
+def test_no_default_list_neither_hides_nor_invents_a_bot_verdict(world, monkeypatch, pin, status):
+    _lists(monkeypatch, {"kas": [], "codex": _PAIR_ROWS})
+    _bot(world, pin)
+
+    f = _run(world)["model_pin_unavailable"]
+
+    assert f["status"] == status
+    if status == dp.PROBLEM:
+        # The count is of the list that judged the pin, the Bot harness's.
+        assert f["evidence"]["available_count"] == len(_PAIR_ROWS)
+
+
+def test_no_default_list_says_which_pins_went_unchecked(world, monkeypatch):
+    _lists(monkeypatch, {"kas": [], "codex": _PAIR_ROWS})
+    world["cfg"].agent.model = "model-a"
+    _bot(world, "pairtest-model-7")
+
+    f = _run(world)["model_pin_unavailable"]
+
+    assert f["status"] == dp.UNKNOWN
+    assert f["summary"].startswith(
+        "1 pinned model(s) checked are ones this account can run; 1 other"
+    ), f
+
+
+@pytest.mark.parametrize(
+    ("pin", "status"),
+    [
+        pytest.param("pairtest-model-7[max]", dp.OK, id="default-harness-row"),
+        pytest.param("model-a", dp.PROBLEM, id="member-route-only-row"),
+    ],
+)
+def test_a_crew_row_with_no_member_id_is_judged_on_the_default_harness(
+    world, monkeypatch, pin, status
+):
+    # Its chats start on agent.acp_backend, not on the Bot route.
+    world["cfg"].agent.acp_backend = "codex"
+    world["cfg"].agent.member_acp_backend = "kas"
+    _lists(monkeypatch, {"kas": ["model-a", "auto"], "codex": _PAIR_ROWS})
+    _bot(world, pin, harness="", member_id="")
+
+    assert _run(world)["model_pin_unavailable"]["status"] == status
+
+
+def test_an_unchecked_crew_row_on_the_default_harness_is_not_counted_as_a_bot_pin(
+    world, monkeypatch
+):
+    from kiro_crew.config.loader import KiroCrewAgentConfig
+
+    _lists(monkeypatch, {"kas": [], "codex": _PAIR_ROWS})
+    _bot(world, "pairtest-model-7")
+    world["cfg"].agents["plain"] = KiroCrewAgentConfig(kiro_agent="kirocrew", model="whatever-x")
+
+    f = _run(world)["model_pin_unavailable"]
+
+    assert f["status"] == dp.UNKNOWN, f
+    assert "1 other pin(s) cannot be checked" in f["summary"], f

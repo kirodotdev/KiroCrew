@@ -12,8 +12,10 @@ import struct
 import zlib
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.apps.manifest import app_name_error
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.snapshot import _caller_name
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +55,7 @@ def _resolve_for_write(root: Path, *rel: str) -> Path:
         # equality check below instead (resolve() normalizes it away).
         if not expected.is_relative_to(resolved_root) or expected == resolved_root:
             raise ValueError(f"refusing a path component that leaves {root}: {rel}")
-        resolved = target.resolve()
+        resolved = platform_compat.resolve_refusing_loops(target)
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"cannot resolve {target} under {root}: {exc}") from exc
     if resolved != expected:
@@ -321,6 +323,14 @@ kirocrew app enable {name}
 Edit agents, skills, and backend code. Changes to agents and skills
 take effect on next agent invocation. Backend changes require restart.
 
+## Cron jobs
+
+Declare scheduled jobs under `crons` in `app.json`, with `"permissions": {{"cron": true}}`.
+Each entry names `every` (seconds) or `cron_expr`, and one of: `agent` and `message`
+for an agent turn, `command` for a shell command, or `script` as `"path.py:func"`, a
+Python file in this app and the function to call (for example `"scripts/tick.py:run"`).
+`script` takes a Python file only; a shell command goes in `command`.
+
 ## Structure
 
 ```
@@ -517,7 +527,7 @@ def scaffold_app(
     if not description:
         description = f"A Kiro Crew app: {display_name}"
     if not author:
-        author = os.environ.get("USER", "developer")
+        author = _caller_name("developer")
 
     app_dir = output_dir / name
     # Refuses both a traversal in *name* and a pre-existing symlink at
@@ -564,6 +574,8 @@ def scaffold_app(
                 "name": f"{name}-check",
                 "every": 300,
                 "message": f"Run periodic check for {display_name}",
+                # An app's model-turn cron names one of the app's own agents.
+                "agent": _AGENT_TEMPLATE["name"],
             }
         ]
         # Manifest validation refuses crons without this grant.

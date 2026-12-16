@@ -9,17 +9,243 @@ loader, schema or validation.
 
 from __future__ import annotations
 
-import logging
+import unicodedata as _unicodedata
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import _meta, field_default
 from kiro_crew.effort import EFFORT_LEVELS
 
-logger = logging.getLogger("kiro_crew.config.loader")
+
+def _warn_once_per_read(msg: str, *args: object) -> None:
+    """Log a section check's WARNING once per disk read of the config files.
+
+    ``load()`` builds :class:`SkillsConfig` and :class:`SessionSummaryConfig` on every
+    call, cached document or not, so their checks log through the warn-once set the
+    loader clears on each read, ``sections_agent_fields._warn_agent_field_once``. It
+    is imported at call time: ``fields`` is this module's only config import at module
+    scope, and a value that passes its check logs nothing.
+    """
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+    _warn_agent_field_once(msg, *args)
+
 
 #: Ceiling of ``memory.startup_recall_timeout_secs``. The dashboard's early embed
 #: keeps its own allowance above it, so a build never outwaits the embed it joined.
 STARTUP_RECALL_TIMEOUT_MAX_SECS = 10.0
+
+#: Floor of ``memory.history_idle_hours`` on load: the same 0.5 hours the dashboard's
+#: settings write clamps to, so a hand-edited file cannot go lower.
+HISTORY_IDLE_HOURS_MIN = 0.5
+
+#: ``memory.kind_routing`` values; :mod:`kiro_crew.memory_kind_routing` says what each does.
+#: Any other stored value, ``shadow`` included, reads as the default (``kind_routing_mode_from``).
+KIND_ROUTING_MODES = ("off", "enforce")
+
+#: ``memory.pref_kind_routing`` values; :mod:`kiro_crew.memory_pref_kind_routing` says what each does.
+PREF_KIND_ROUTING_MODES = ("off", "shadow", "enforce")
+
+#: Longest ``memory.extraction_instructions`` kept on load; the rest is dropped so one
+#: pasted page cannot crowd the transcript out of the consolidation prompt.
+EXTRACTION_INSTRUCTIONS_MAX_CHARS = 2000
+
+#: ``memory.lesson_origin_gate`` values; :mod:`kiro_crew.memory_origin_gate` says what each does.
+#: Any other stored value, ``shadow`` included, reads as the default (``lesson_origin_gate_mode_from``).
+LESSON_ORIGIN_GATE_MODES = ("off", "enforce")
+#: ``memory.fact_origin_gate`` values; :mod:`kiro_crew.memory_fact_origin_gate` says what each does.
+#: Any other stored value, ``shadow`` included, reads as the default (``fact_origin_gate_mode_from``).
+FACT_ORIGIN_GATE_MODES = ("off", "enforce")
+
+#: ``memory.lesson_tier_policy`` values; :mod:`kiro_crew.memory_tier_policy` says what each does.
+LESSON_TIER_POLICY_MODES = ("off", "shadow", "enforce")
+#: ``memory.lesson_fold`` values; :mod:`kiro_crew.memory_lesson_fold` says what each does.
+LESSON_FOLD_MODES = ("off", "enforce")
+
+#: ``memory.pinned_memory`` values; :mod:`kiro_crew.pinned_memory` says what each does.
+PINNED_MEMORY_MODES = ("off", "enforce")
+
+#: ``memory.rule_authority_order`` values; :mod:`kiro_crew.memory_rule_authority` says what each does.
+RULE_AUTHORITY_ORDER_MODES = ("off", "enforce")
+#: ``memory.relevance_rule`` values; :mod:`kiro_crew.memory_relevance_rule` says what each does.
+#: Any other stored value, ``shadow`` included, reads as the default (``relevance_rule_mode_from``).
+RELEVANCE_RULE_MODES = ("off", "enforce")
+
+#: Memory stages whose ``shadow`` mode was removed once ``enforce`` became the
+#: default. The config check reads a stored ``shadow`` on any of them as ``enforce``
+#: before its enum check, so an old config loads with no warning.
+SHADOW_RETIRED_STAGES = (
+    "kind_routing",
+    "lesson_fold",
+    "rule_authority_order",
+    "relevance_rule",
+    "lesson_origin_gate",
+    "fact_origin_gate",
+    "member_lesson_dedup",
+)
+
+#: ``memory.member_lesson_dedup`` values; :mod:`kiro_crew.memory_lesson_dedup` says what each does.
+#: Any other stored value, ``shadow`` included, reads as the default (``member_lesson_dedup_mode_from``).
+MEMBER_LESSON_DEDUP_MODES = ("off", "enforce")
+
+#: ``memory.lesson_topic_index`` values; :mod:`kiro_crew.memory_lesson_topic_index`
+#: says what each does.
+LESSON_TOPIC_INDEX_MODES = ("off", "shadow", "enforce")
+#: ``memory.inject_lessons_per_turn`` values. ``shadow`` sends nothing and records
+#: what ``enforce`` would send (``context_assembly.store_admission.turn_lessons_block``).
+INJECT_LESSONS_PER_TURN_MODES = ("off", "shadow", "enforce")
+#: ``memory.lesson_triggers`` values; :mod:`kiro_crew.lesson_triggers` says what each does.
+LESSON_TRIGGERS_MODES = ("off", "shadow", "enforce")
+
+#: ``memory.dream`` values; :mod:`kiro_crew.memory_dream` says what each does.
+DREAM_MODES = ("off", "propose")
+
+#: ``memory.consolidation_selection`` values; :mod:`kiro_crew.history_consolidation_selection`
+#: says what each does.
+CONSOLIDATION_SELECTION_MODES = ("newest", "relevance")
+
+#: ``memory.embedding_provider`` values. ``ollama_http`` selects the Ollama server
+#: backend in :mod:`kiro_crew.embeddings_ollama`.
+OLLAMA_HTTP_PROVIDER = "ollama_http"
+EMBEDDING_PROVIDERS = ("llama_cpp", OLLAMA_HTTP_PROVIDER)
+OLLAMA_DEFAULT_URL = "http://127.0.0.1:11434"
+#: ``memory.ollama_auth`` values. Any other value stops the backend rather than
+#: reading as ``"none"``, so a misspelt scheme never sends unsigned requests.
+OLLAMA_AUTH_SCHEMES = ("none", "aws_sigv4")
+OLLAMA_DEFAULT_AWS_SERVICE = "execute-api"
+
+
+#: ``memory.provider.mode`` values; :mod:`kiro_crew.memory_provider.resolver` says what each does.
+MEMORY_PROVIDER_MODES = ("builtin", "replace", "augment")
+#: ``memory_stores.<name>.provider_mode`` values.
+STORE_PROVIDER_MODES = ("inherit", "builtin")
+MEMORY_PROVIDER_TIMEOUT_DEFAULT_SECS = 3.0
+MEMORY_PROVIDER_TIMEOUT_MAX_SECS = 10.0
+
+
+#: ``memory.index.mode`` values; :mod:`kiro_crew.memory_index.store_index` says what each does.
+MEMORY_INDEX_MODES = ("off", "shadow", "on")
+MEMORY_INDEX_EXACT_ROWS_DEFAULT = 20_000
+
+
+@dataclass
+class MemoryIndexConfig:
+    """The memory index recall reads candidates from (``memory_index/``)."""
+
+    mode: str = field(
+        default="on",
+        metadata=_meta(
+            "Memory Index Mode",
+            "'on' answers recall from an index beside each store, and reads every "
+            "memory until the index is ready. 'off' reads every memory. 'shadow' builds "
+            "the index but answers from the full read, to compare the two.",
+            enum=list(MEMORY_INDEX_MODES),
+        ),
+    )
+    backend: str = field(
+        default="local",
+        metadata=_meta(
+            "Memory Index Backend",
+            "Which index backend serves the stores. 'local' keeps the index in files "
+            "beside each store; 'exact' is the reference scan.",
+        ),
+    )
+    exact_rows: int = field(
+        default=MEMORY_INDEX_EXACT_ROWS_DEFAULT,
+        metadata=_meta(
+            "Memory Index Exact Rows",
+            "Below this many stored vectors a store's vector search compares every "
+            "vector instead of an approximate graph.",
+        ),
+    )
+
+    @classmethod
+    def from_raw(cls, section: object) -> MemoryIndexConfig:
+        """Normalize: anything unreadable is the default (on)."""
+        if not isinstance(section, dict):
+            return cls()
+        mode, backend, exact_rows = (
+            section.get("mode"),
+            section.get("backend"),
+            section.get("exact_rows"),
+        )
+        if isinstance(exact_rows, bool) or not isinstance(exact_rows, int) or exact_rows < 0:
+            exact_rows = MEMORY_INDEX_EXACT_ROWS_DEFAULT
+        return cls(
+            mode=mode if mode in MEMORY_INDEX_MODES else "on",
+            backend=backend.strip() if isinstance(backend, str) and backend.strip() else "local",
+            exact_rows=exact_rows,
+        )
+
+
+@dataclass
+class MemoryProviderConfig:
+    """Which memory provider answers. Written only by ``PUT /api/memory/provider``."""
+
+    mode: str = field(
+        default="builtin",
+        metadata=_meta(
+            "Memory Provider Mode",
+            "'builtin' uses Crew's own memory. 'replace' hands all learned memory to "
+            "the provider named by memory.provider.id; Crew's own memory stays on disk "
+            "untouched and comes back when switched back. 'augment' keeps Crew's own "
+            "memory and adds the provider as a read-only source. Changed only from "
+            "the owner's PUT /api/memory/provider, and applies to new chats.",
+            enum=list(MEMORY_PROVIDER_MODES),
+        ),
+    )
+    id: str = field(
+        default="",
+        metadata=_meta(
+            "Memory Provider",
+            "The provider in use, as 'app:<app id>/<provider id>'. Kept after a switch "
+            "back to 'builtin' so chats that started on the provider stay on it.",
+        ),
+    )
+    timeout_secs: float = field(
+        default=MEMORY_PROVIDER_TIMEOUT_DEFAULT_SECS,
+        metadata=_meta(
+            "Memory Provider Timeout",
+            "Seconds a chat's first message waits for the provider's memory before "
+            "the chat starts with a 'memory unavailable' notice (0.5 to 10).",
+        ),
+    )
+    switched_at: float = field(
+        default=0.0,
+        metadata=_meta(
+            "Memory Provider Switched At",
+            "When the mode or provider last changed (epoch seconds). Chats created "
+            "before it keep the provider they started with.",
+        ),
+    )
+    stop_learning_ack: bool = field(
+        default=False,
+        metadata=_meta(
+            "Memory Provider Learning Stop Acknowledged",
+            "The owner accepted that automatic learning stops in 'replace' mode "
+            "because the provider takes no consolidation input.",
+        ),
+    )
+
+    @classmethod
+    def from_raw(cls, section: object) -> MemoryProviderConfig:
+        """Normalize: anything unreadable is the built-in default."""
+        if not isinstance(section, dict):
+            return cls()
+        mode = section.get("mode")
+        provider_id = section.get("id")
+        timeout = section.get("timeout_secs")
+        switched = section.get("switched_at")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+            timeout = MEMORY_PROVIDER_TIMEOUT_DEFAULT_SECS
+        if isinstance(switched, bool) or not isinstance(switched, (int, float)):
+            switched = 0.0
+        return cls(
+            mode=mode if mode in MEMORY_PROVIDER_MODES else "builtin",
+            id=provider_id.strip() if isinstance(provider_id, str) else "",
+            timeout_secs=min(MEMORY_PROVIDER_TIMEOUT_MAX_SECS, max(0.5, float(timeout))),
+            switched_at=max(0.0, float(switched)),
+            stop_learning_ack=section.get("stop_learning_ack") is True,
+        )
 
 
 @dataclass
@@ -28,9 +254,14 @@ class MemoryConfig:
         default="llama_cpp",
         metadata=_meta(
             "Embedding Provider",
-            "Vector embedding backend (always-on). In-process via vendored llama-cpp-python. "
-            "Legacy configs with 'ollama' or 'none' are auto-migrated to 'llama_cpp'.",
-            enum=["llama_cpp"],
+            "Vector embedding backend (always-on). 'llama_cpp' runs the model in-process "
+            "via vendored llama-cpp-python. 'ollama_http' sends memory and knowledge text "
+            "to the Ollama server at memory.ollama_url; set memory.ollama_model and "
+            "memory.embedding_dim to match its model. Legacy configs with 'ollama' or "
+            "'none' are auto-migrated to 'llama_cpp'. Switching changes the vector "
+            "space, so stored embeddings are regenerated in the background.",
+            enum=list(EMBEDDING_PROVIDERS),
+            restart=True,
         ),
     )
     embedding_dim: int = field(
@@ -43,6 +274,77 @@ class MemoryConfig:
             restart=True,
         ),
     )
+    ollama_url: str = field(
+        default=OLLAMA_DEFAULT_URL,
+        metadata=_meta(
+            "Ollama URL",
+            "Base URL of the Ollama server used when embedding_provider is "
+            "'ollama_http'. A loopback address keeps text on this machine; any other "
+            "host needs ollama_allow_remote and an https:// URL. Credentials, query "
+            "strings and redirects are refused.",
+            restart=True,
+        ),
+    )
+    ollama_model: str = field(
+        default="",
+        metadata=_meta(
+            "Ollama Embedding Model",
+            "Name of the embedding model the Ollama server serves, as listed by its "
+            "/api/tags (for example 'nomic-embed-text'). Required for 'ollama_http'. "
+            "It names the vector space, so changing it regenerates stored embeddings.",
+            restart=True,
+        ),
+    )
+    ollama_allow_remote: bool = field(
+        default=False,
+        metadata=_meta(
+            "Allow Remote Ollama Server",
+            "Permit a non-loopback memory.ollama_url. Memory and knowledge text then "
+            "leaves this machine, so it is off by default and the URL must use https://.",
+            restart=True,
+        ),
+    )
+    ollama_auth: str = field(
+        default="none",
+        metadata=_meta(
+            "Ollama Request Signing",
+            "How requests to memory.ollama_url are authenticated. 'none' sends them "
+            "as they are. 'aws_sigv4' signs every request with AWS Signature Version 4, "
+            "for a server behind an IAM-authorized endpoint such as API Gateway; "
+            "credentials come from the AWS default chain or memory.ollama_aws_profile "
+            "and need the botocore package. A request that cannot be signed is not sent.",
+            enum=list(OLLAMA_AUTH_SCHEMES),
+            restart=True,
+        ),
+    )
+    ollama_aws_region: str = field(
+        default="",
+        metadata=_meta(
+            "Ollama AWS Region",
+            "Region the 'aws_sigv4' signature is scoped to (for example 'us-west-2'). "
+            "Empty uses AWS_REGION, then AWS_DEFAULT_REGION; with none of them set the "
+            "backend sends nothing.",
+            restart=True,
+        ),
+    )
+    ollama_aws_service: str = field(
+        default=OLLAMA_DEFAULT_AWS_SERVICE,
+        metadata=_meta(
+            "Ollama AWS Service",
+            "Service name the 'aws_sigv4' signature is scoped to. 'execute-api' is "
+            "API Gateway; 'lambda' is a Lambda function URL.",
+            restart=True,
+        ),
+    )
+    ollama_aws_profile: str = field(
+        default="",
+        metadata=_meta(
+            "Ollama AWS Profile",
+            "Named AWS profile whose credentials sign 'aws_sigv4' requests. Empty uses "
+            "the default credential chain. Only the name is stored, never a secret.",
+            restart=True,
+        ),
+    )
     embedding_threads: int = field(
         default=4,
         metadata=_meta(
@@ -50,9 +352,10 @@ class MemoryConfig:
             "CPU threads for an explicit memory query or user-started re-embedding. "
             "Defaults to 4, capped one core below the CPUs this process may run on -- "
             "never below one thread, so a single-core host still embeds -- to leave the "
-            "event loop a core wherever there is one to spare; 4 means that default, "
-            "so pinning threads where the process may use 4 or fewer CPUs takes "
-            "another number. Any other "
+            "event loop a core wherever there is one to spare, and 6 where the process "
+            "may use 12 or more CPUs; 4 means that default, "
+            "so 4 cannot be pinned where the process may use 4 or fewer, or 12 or "
+            "more CPUs (there a 4 runs 6; set 3 or 5 to stay low). Any other "
             "setting is honoured up to that count, which a CPU-set restriction "
             "(--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) sets "
             "no mask and is not seen, while a limit a scheduler turns into an "
@@ -91,13 +394,74 @@ class MemoryConfig:
             "Settings is never paced.",
         ),
     )
-    embedding_idle_evict_secs: int = field(
-        default=3600,
+    embedding_idle_evict_secs: int | str = field(
+        default="auto",
         metadata=_meta(
             "Unload Embedding Model When Idle (seconds)",
             "Seconds without any embedding before the embedding model is unloaded "
             "from memory. The next search or memory write loads it again, which takes "
-            "a few seconds. 0 keeps the model loaded.",
+            "a few seconds. 0 keeps the model loaded. 'auto' (the default) is 600 on "
+            "a machine with 16 GiB of memory or less, where opening, typing in or "
+            "sending to a chat and any channel message load the model again before "
+            "it is needed, and 3600 elsewhere. A number you set is always kept.",
+        ),
+    )
+    embedding_weight_repack: bool = field(
+        default=True,
+        metadata=_meta(
+            "Repack Embedding Model Weights",
+            "Keep a CPU-optimised second copy of the embedding model's weights, which "
+            "makes background embedding faster. Turning it off saves about 450 MB while "
+            "the model is loaded; background embedding gets slower, and new vectors differ "
+            "very slightly from ones already stored. Applies the next time the model loads.",
+        ),
+    )
+    embedding_child_process: bool = field(
+        default=False,
+        metadata=_meta(
+            "Run Embeddings in a Child Process",
+            "Load the embedding model and run inference in a separate low-priority "
+            "process, so embedding work never competes with the gateway itself. Off "
+            "by default: the model runs inside the gateway. The child cannot yet stop "
+            "a long background embedding when you ask for one, so a search or prompt "
+            "can wait behind it and fall back to keyword results; turn it on only if "
+            "the gateway itself is slow under embedding load. If the child cannot "
+            "start, the model loads inside the gateway instead. Takes effect at the "
+            "next model load.",
+        ),
+    )
+    consolidation_write_child_process: bool = field(
+        default=False,
+        metadata=_meta(
+            "Run Consolidation Memory Writes in a Child Process",
+            "Run the memory writes that history consolidation makes (extracted facts, "
+            "episodes and lessons) in a separate low-priority process, so they never "
+            "compete with turn context building for the gateway's interpreter lock. "
+            "Off by default: the writes run inside the gateway. Takes effect at the "
+            "next consolidation pass.",
+        ),
+    )
+    recall_pool_processes: int = field(
+        default=0,
+        metadata=_meta(
+            "Recall Worker Processes",
+            "Number of child processes that answer the memory reads of a turn's context "
+            "(facts, episodes, lessons), so several sessions can build their context at "
+            "the same time instead of taking turns on the gateway's interpreter lock. "
+            "0 (the default) keeps those reads inside the gateway. Each process holds its "
+            "own copy of the store's search data, so it uses memory in proportion to the "
+            "store; see Recall Worker Memory Limit. If a process cannot start or fails, "
+            "the read runs in the gateway instead. Takes effect within a second.",
+        ),
+    )
+    recall_pool_worker_max_mb: int = field(
+        default=3072,
+        metadata=_meta(
+            "Recall Worker Memory Limit (MB)",
+            "Memory limit for one recall worker process. A worker is not started while "
+            "less than this is free on the host, and a worker whose resident memory "
+            "passes it after a read exits and is replaced by the next read. Only used "
+            "when Recall Worker Processes is above 0.",
         ),
     )
     embed_model_url: str = field(
@@ -205,6 +569,31 @@ class MemoryConfig:
         default_factory=list,
         metadata=_meta("Semantic Keys", "Keys to index for semantic search."),
     )
+    session_affinity: float = field(
+        default=0.0,
+        metadata=_meta(
+            "V2 Session Affinity",
+            "V2 only. Additive boost for memories from the current conversation "
+            "in recall ranking (0 = disabled; 0.10 = recommended). When a query "
+            "is ambiguous, same-session episodes score higher than identically "
+            "relevant episodes from other sessions. The boost is a flat lift added "
+            "after the recency term, only to entries already admitted on relevance, "
+            "so it can rank a same-session entry above one from another session "
+            "that scores up to 0.10 higher. Clamped to 0..0.10.",
+        ),
+    )
+    recency_boost: float = field(
+        default=0.0,
+        metadata=_meta(
+            "V2 Recency Boost",
+            "V2 only. Maximum multiplicative boost for recent memories in recall "
+            "ranking, falling off hyperbolically: half at 7 days, a third at 14 "
+            "days (0 = disabled, preserving the default "
+            "age-neutral ranking; 0.15 = a 15% boost for today's entries). A recent "
+            "entry can outrank an older one that scores up to (1 + boost) times "
+            "higher. Clamped to 0..1.",
+        ),
+    )
     history_idle_hours: float = field(
         default=3.0,
         metadata=_meta(
@@ -263,6 +652,232 @@ class MemoryConfig:
             "lessons; every other memory write, learn_add and injection carry on.",
         ),
     )
+    repeated_failures_notice: bool = field(
+        default=False,
+        metadata=_meta(
+            "Weekly Repeated-Failures Note",
+            "On: at most once a week, when an agent tool failure kept coming back "
+            "during the last seven days, the bell gets one note that links to the "
+            "Repeated failures card on the Memory page. Off by default; nothing is "
+            "written to memory either way.",
+        ),
+    )
+    kind_routing: str = field(
+        default="enforce",
+        metadata=_meta(
+            "Consolidation Kind Routing",
+            "Whether consolidation tags each project.* fact with a kind (fact, event "
+            "or state) in one small extra model call and what it does with it. "
+            "'enforce' (default) skips a state item (the status of tracked work, "
+            "such as a code change under review, a ticket, a CI run or a branch, or "
+            "a next step, a count or a worktree path) and writes facts and events "
+            "as before. 'off' makes no extra call and writes every fact. A stored "
+            "'shadow' reads as 'enforce'. Stored facts are never changed.",
+            enum=list(KIND_ROUTING_MODES),
+        ),
+    )
+    pref_kind_routing: str = field(
+        default="off",
+        metadata=_meta(
+            "Preference Kind Routing",
+            "Whether consolidation's pref.* and user.* facts get the same state check "
+            "as project.* ones, so the status of tracked work is not stored as a fact "
+            "about you. 'off' (default) keeps today's prompt and writes. 'shadow' "
+            "writes every fact as before and, in one small extra model call after "
+            "the writes, only counts within fixed size caps which ones would be "
+            "skipped. 'enforce' tells consolidation that pref.* and user.* are only "
+            "for your own preferences and who you are, and skips a state item. Facts "
+            "you save yourself, the preferences file and stored facts are never "
+            "changed.",
+            enum=list(PREF_KIND_ROUTING_MODES),
+        ),
+    )
+    extraction_instructions: str = field(
+        default="",
+        metadata=_meta(
+            "Consolidation Instructions",
+            "Free text, in your own words, that steers what history consolidation "
+            "extracts: what to keep (for example 'keep build commands') and what never "
+            "to store (for example 'never store customer names'). Empty (default) "
+            "keeps today's prompt. It guides the model and is not a filter: it cannot "
+            "change the answer format or the fixed rules, it does not touch memory "
+            "that is already stored, and it never applies to facts you save "
+            "yourself. Text past 2000 characters is ignored.",
+        ),
+    )
+    lesson_origin_gate: str = field(
+        default="enforce",
+        metadata=_meta(
+            "Lesson Origin Gate",
+            "Whether a lesson learned from turns no person sent (another session's "
+            "message, an auto-nudge, a cron or heartbeat run) may become a standing "
+            "rule. 'enforce' (default) stores such a lesson as an on_topic finding, "
+            "never dropping it, and gives an agent-triggered learn_add its own source. "
+            "'off' lets such a lesson keep the tier it was given. A stored 'shadow' "
+            "reads as 'enforce'. "
+            "A span with a message from you keeps its tiers; judging each lesson by "
+            "your own words is memory.lesson_tier_policy. Stored lessons are never "
+            "changed. Whether a kirocrew learn add run counts as an agent's is "
+            "decided by a best-effort check, not a boundary; on Windows it reads "
+            "only the environment Kiro Crew gives an agent's processes.",
+            enum=list(LESSON_ORIGIN_GATE_MODES),
+        ),
+    )
+    fact_origin_gate: str = field(
+        default="enforce",
+        metadata=_meta(
+            "Fact Origin Gate",
+            "Whether facts about you (pref.* and user.* keys, and the preferences "
+            "file) may be learned from turns no person sent (another session's "
+            "message, an auto-nudge, a cron or heartbeat run). 'enforce' (default) "
+            "does not write or delete those facts, or change the preferences file, "
+            "from such turns. 'off' writes them as before. A stored 'shadow' reads "
+            "as 'enforce'. Project facts, episodes and stored facts are never "
+            "changed.",
+            enum=list(FACT_ORIGIN_GATE_MODES),
+        ),
+    )
+    defer_unattended_consolidation: bool = field(
+        default=False,
+        metadata=_meta(
+            "Wait for Your Message to Consolidate",
+            "On: an automatic consolidation pass over turns with no message from you "
+            "(only automation, cron or heartbeat runs, or another session's messages) "
+            "waits until a pass that includes one of your messages, and runs anyway "
+            "once 120 rows are waiting or the oldest waiting row is 24 hours old. Off "
+            "(default) consolidates as before. A manual consolidate and "
+            "messaging-channel sessions are never deferred. Nothing waits while "
+            "memory.fact_origin_gate or memory.lesson_origin_gate is enforce "
+            "(the default of both, so set both to off to use this).",
+        ),
+    )
+    lesson_tier_policy: str = field(
+        default="off",
+        metadata=_meta(
+            "Lesson Tier Policy",
+            "Which tier a new lesson from consolidation gets. 'off' (default) keeps "
+            "today's prompt and writes. 'shadow' writes every lesson as before, asks "
+            "the model for your own words behind each 'always' lesson in one extra "
+            "small call after the writes, and only counts, within fixed size caps, "
+            "which new lessons the policy would store as on_topic findings, and how "
+            "often you later teach one of them again. 'enforce' asks for those words "
+            "in the consolidation prompt and stores a lesson as an on_topic finding "
+            "unless they are in one of your messages and say what the rule says "
+            "(with no embedding model, no lesson stays standing). "
+            "Your own learn_add and dashboard writes, and stored lessons, are never "
+            "changed.",
+            enum=list(LESSON_TIER_POLICY_MODES),
+        ),
+    )
+    lesson_fold: str = field(
+        default="enforce",
+        metadata=_meta(
+            "Lesson Fold",
+            "Whether the session-start rule block leaves out near-duplicate rules "
+            "(same scope and tier, and the same text or stored vectors at cosine "
+            "0.95 or more). 'enforce' (default) keeps the first copy of each rule "
+            "(yours first, then newest) and says how many were folded; learn_list "
+            "still shows all. 'off' keeps every copy. A stored 'shadow' reads as "
+            "'enforce'. Rules you taught are never folded and no stored lesson is "
+            "changed.",
+            enum=list(LESSON_FOLD_MODES),
+        ),
+    )
+    pinned_memory: str = field(
+        default="off",
+        metadata=_meta(
+            "Pinned Memory",
+            "Keeps the memories pinned to a chat in front of its agent for the "
+            "whole chat; ask the agent in a chat to pin one. 'off' (default) "
+            "sends and changes none; the pins already kept in each chat stay. "
+            "'enforce' keeps and sends them.",
+            enum=list(PINNED_MEMORY_MODES),
+        ),
+    )
+    lesson_topic_index: str = field(
+        default="off",
+        metadata=_meta(
+            "Lesson Topic Index",
+            "Whether the session-start rule block is followed by a short index of "
+            "the rules its budget left out: one line per topic (its top words and "
+            "rule count), at most 1,500 characters, and a hint to call memory_recall "
+            "with a topic's words. 'off' (default) adds nothing. 'shadow' adds "
+            "nothing either and records, in the local injection receipts, the index "
+            "'enforce' would add. 'enforce' adds it. Topics come from stored vectors "
+            "and categories; no model is called. The rule block itself is unchanged.",
+            enum=list(LESSON_TOPIC_INDEX_MODES),
+        ),
+    )
+    rule_authority_order: str = field(
+        default="enforce",
+        metadata=_meta(
+            "Rule Authority Order",
+            "How the session-start rule block orders its rules. 'enforce' (default) "
+            "lists rules saved as yours (learn_add, dashboard, CLI) first, then rules "
+            "inferred from sessions; inside each group the relevance order holds. "
+            "'off' keeps the relevance order. A stored 'shadow' reads as 'enforce'. "
+            "With memory.lesson_origin_gate at 'off', a learn_add an agent made "
+            "on its own counts as yours. The rule "
+            "budget is unchanged and no stored lesson is changed.",
+            enum=list(RULE_AUTHORITY_ORDER_MODES),
+        ),
+    )
+    member_lesson_dedup: str = field(
+        default="enforce",
+        metadata=_meta(
+            "Private Lesson Dedup",
+            "Whether a private memory store folds a consolidation lesson into a "
+            "stored copy of the same rule (same scope and tier, the same text, or "
+            "stored vectors at cosine 0.95 or more). 'enforce' (default) skips a "
+            "textual copy and retires a new near-copy with a saved revision before a "
+            "dashboard turn has been given it, when the stored rule it copies is "
+            "yours or newer; a near-copy of an older inferred rule is kept. 'off' "
+            "writes every lesson as before, and turning the flag off restores the "
+            "rows it retired. A stored 'shadow' reads as 'enforce'. Lessons you "
+            "taught are never folded.",
+            enum=list(MEMBER_LESSON_DEDUP_MODES),
+        ),
+    )
+    relevance_rule: str = field(
+        default="enforce",
+        metadata=_meta(
+            "Relevance Rule",
+            "Which word matches let past findings, task facts and the activity "
+            "block (projects, history) into a new session. 'enforce' (default) "
+            "counts only words of 3 or more letters or digits and two-character "
+            "pairs of Chinese, Japanese or Korean text, and admits a task fact "
+            "only with the evidence the private store already asks for. 'off' "
+            "restores the old blocks, where any shared word counts, even one of 1 "
+            "or 2 letters. A stored 'shadow' reads as 'enforce'. The rule block is "
+            "unchanged and no stored row is changed.",
+            enum=list(RELEVANCE_RULE_MODES),
+        ),
+    )
+    dream: str = field(
+        default="off",
+        metadata=_meta(
+            "Dreaming",
+            "Whether an offline pass looks over stored lessons and facts for "
+            "copies, near-copies, work status, old untagged rules and experiences "
+            "no chat used for 30 days, while no chat turn is running. 'off' (default) schedules and reads nothing. 'propose' "
+            "runs at most once a day per store, 200 rows and 10 minutes at a time, "
+            "and writes an approval list (kirocrew memory dream list); nothing in "
+            "it is applied, and lessons you taught are never proposed for change.",
+            enum=list(DREAM_MODES),
+        ),
+    )
+    consolidation_selection: str = field(
+        default="newest",
+        metadata=_meta(
+            "Consolidation Row Selection",
+            "Which stored facts consolidation shows the model when they are too many "
+            "for its table. 'newest' (default) shows the most recently updated ones, as "
+            "before. 'relevance' shows the facts that match the conversation, the "
+            "newest, recent lessons and a slice that rotates through the rest, so old "
+            "facts can be updated or retired too.",
+            enum=list(CONSOLIDATION_SELECTION_MODES),
+        ),
+    )
     inject_memory: bool = field(
         default=True,
         metadata=_meta(
@@ -279,14 +894,30 @@ class MemoryConfig:
             "Inject the learned-corrections and user-profile blocks into " "new-session context.",
         ),
     )
-    inject_lessons_per_turn: bool = field(
-        default=False,
+    inject_lessons_per_turn: str = field(
+        default="off",
         metadata=_meta(
             "Lessons Per Message",
             "On each follow-up message, add up to three stored lessons that match it "
             "and have not been shown in the session yet. The session-start block "
             "holds only what fits its budget; this adds the rest as the topic "
-            "reaches them. Requires inject_lessons.",
+            "reaches them. 'off' (default) adds nothing. 'shadow' adds nothing "
+            "either and records, in the local injection receipts, which lessons "
+            "'enforce' would add. 'enforce' adds them. A stored true reads as "
+            "'enforce' and false as 'off'. Requires inject_lessons.",
+            enum=list(INJECT_LESSONS_PER_TURN_MODES),
+        ),
+    )
+    lesson_triggers: str = field(
+        default="off",
+        metadata=_meta(
+            "Lesson Triggers",
+            "Check a lesson that carries a trigger (a tool name and an argument "
+            "pattern) at the tool call it is about. 'shadow' shows nothing and "
+            "records each match for the shadow report. 'enforce' shows the lesson "
+            "once per session at a matching call. 'off' (default) skips the check. "
+            "A trigger never refuses or allows a call; a PreToolUse hook refuses one.",
+            enum=list(LESSON_TRIGGERS_MODES),
         ),
     )
     inject_activity: bool = field(
@@ -318,6 +949,22 @@ class MemoryConfig:
         default=False,
         metadata=_meta("Migrated", "Whether memory has been migrated to vector store."),
     )
+    provider: MemoryProviderConfig = field(
+        default_factory=MemoryProviderConfig,
+        metadata=_meta(
+            "Memory Provider",
+            "Which memory answers: Crew's own (default) or a provider an installed app "
+            "serves. See memory.provider.mode.",
+        ),
+    )
+    index: MemoryIndexConfig = field(
+        default_factory=MemoryIndexConfig,
+        metadata=_meta(
+            "Memory Index",
+            "Whether recall reads candidates from an index instead of every memory. "
+            "See memory.index.mode.",
+        ),
+    )
 
 
 #: Default artifact kinds eligible for Knowledge Library auto-ingest. These are
@@ -346,6 +993,171 @@ def memory_writes_off_key(memory: object) -> str | None:
     return None
 
 
+def kind_routing_mode_from(raw: object) -> str:
+    """A stored ``memory.kind_routing``, or the field default for anything unknown.
+
+    ``shadow`` is not one of :data:`KIND_ROUTING_MODES`, so a stored one reads as
+    the default rather than turning the stage off.
+    """
+    if isinstance(raw, str) and raw in KIND_ROUTING_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "kind_routing"))
+
+
+def pref_kind_routing_mode_from(raw: object) -> str:
+    """A stored ``memory.pref_kind_routing``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in PREF_KIND_ROUTING_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "pref_kind_routing"))
+
+
+def extraction_instructions_from(raw: object) -> str:
+    """A stored ``memory.extraction_instructions`` ready for the prompt, or ``""``.
+
+    Anything that is not text reads as empty, so a wrong-typed key behaves like an
+    absent one. A Unicode space, line or paragraph separator (category ``Zs``, ``Zl``
+    or ``Zp``, such as a no-break space, the ideographic space a Japanese IME types or
+    U+2028) parts two words, so it is kept as a plain space or newline. Every other
+    character ``str.isprintable()`` refuses is dropped except newline and tab: control
+    characters (U+000B, U+000C and U+0085 among them, though they end a line), format
+    characters and the rest (:func:`_instruction_char`). The text is trimmed and cut
+    to :data:`EXTRACTION_INSTRUCTIONS_MAX_CHARS`.
+    """
+    if not isinstance(raw, str):
+        return ""
+    text = "".join(_instruction_char(c) for c in raw)
+    return text.strip()[:EXTRACTION_INSTRUCTIONS_MAX_CHARS].strip()
+
+
+def _instruction_char(c: str) -> str:
+    """What *c* adds to the instructions: itself, a plain space or newline, or nothing."""
+    if c in "\n\t" or c.isprintable():
+        return c
+    category = _unicodedata.category(c)
+    if category == "Zs":
+        return " "
+    if category in ("Zl", "Zp"):
+        return "\n"
+    return ""
+
+
+def lesson_origin_gate_mode_from(raw: object) -> str:
+    """A stored ``memory.lesson_origin_gate``, or the field default for anything unknown.
+
+    ``shadow`` is not one of its modes, so a stored one reads as the default.
+    """
+    if isinstance(raw, str) and raw in LESSON_ORIGIN_GATE_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "lesson_origin_gate"))
+
+
+def fact_origin_gate_mode_from(raw: object) -> str:
+    """A stored ``memory.fact_origin_gate``, or the field default for anything unknown.
+
+    ``shadow`` is not one of its modes, so a stored one reads as the default.
+    """
+    if isinstance(raw, str) and raw in FACT_ORIGIN_GATE_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "fact_origin_gate"))
+
+
+def lesson_tier_policy_mode_from(raw: object) -> str:
+    """A stored ``memory.lesson_tier_policy``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in LESSON_TIER_POLICY_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "lesson_tier_policy"))
+
+
+def lesson_fold_mode_from(raw: object) -> str:
+    """A stored ``memory.lesson_fold``, or the field default for anything unknown.
+
+    ``shadow`` is not one of its modes, so a stored one reads as the default.
+    """
+    if isinstance(raw, str) and raw in LESSON_FOLD_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "lesson_fold"))
+
+
+def pinned_memory_mode_from(raw: object) -> str:
+    """A stored ``memory.pinned_memory``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in PINNED_MEMORY_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "pinned_memory"))
+
+
+def lesson_topic_index_mode_from(raw: object) -> str:
+    """A stored ``memory.lesson_topic_index``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in LESSON_TOPIC_INDEX_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "lesson_topic_index"))
+
+
+def rule_authority_order_mode_from(raw: object) -> str:
+    """A stored ``memory.rule_authority_order``, or the field default for anything unknown.
+
+    ``shadow`` is not one of its modes, so a stored one reads as the default.
+    """
+    if isinstance(raw, str) and raw in RULE_AUTHORITY_ORDER_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "rule_authority_order"))
+
+
+def member_lesson_dedup_mode_from(raw: object) -> str:
+    """A stored ``memory.member_lesson_dedup``, or the field default for anything unknown.
+
+    ``shadow`` is not one of its modes, so a stored one reads as the default.
+    """
+    if isinstance(raw, str) and raw in MEMBER_LESSON_DEDUP_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "member_lesson_dedup"))
+
+
+def relevance_rule_mode_from(raw: object) -> str:
+    """A stored ``memory.relevance_rule``, or the field default for anything unknown.
+
+    ``shadow`` is not one of its modes, so a stored one reads as the default.
+    """
+    if isinstance(raw, str) and raw in RELEVANCE_RULE_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "relevance_rule"))
+
+
+def inject_lessons_per_turn_mode_from(raw: object) -> str:
+    """A stored ``memory.inject_lessons_per_turn``, or the field default for anything unknown.
+
+    The setting was a boolean before it had a shadow mode, so a stored ``true``
+    reads as ``enforce`` and ``false`` as ``off``.
+    """
+    if raw is True:
+        return "enforce"
+    if raw is False:
+        return "off"
+    if isinstance(raw, str) and raw in INJECT_LESSONS_PER_TURN_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "inject_lessons_per_turn"))
+
+
+def lesson_triggers_mode_from(raw: object) -> str:
+    """A stored ``memory.lesson_triggers``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in LESSON_TRIGGERS_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "lesson_triggers"))
+
+
+def dream_mode_from(raw: object) -> str:
+    """A stored ``memory.dream``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in DREAM_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "dream"))
+
+
+def consolidation_selection_mode_from(raw: object) -> str:
+    """A stored ``memory.consolidation_selection``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in CONSOLIDATION_SELECTION_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "consolidation_selection"))
+
+
 def lesson_extraction_enabled(memory: object) -> bool:
     """Whether automatic lesson extraction may save lessons.
 
@@ -360,12 +1172,16 @@ def lesson_extraction_enabled(memory: object) -> bool:
 def _coerce_embedding_provider(raw: str) -> str:
     """Normalize legacy or unknown embedding_provider values.
 
-    Embeddings are always-on: every value coerces to the field's default,
-    ``"llama_cpp"``, the one provider. Old configs may carry ``"ollama"`` (a retired
-    runtime) or ``"none"`` (the disabled setting); both are transparently upgraded.
-    Unknown values also coerce so a config file from a newer/older version never
-    crashes.
+    Embeddings are always-on: a value in :data:`EMBEDDING_PROVIDERS` is kept and
+    every other one coerces to the field's default, ``"llama_cpp"``. Old configs may
+    carry ``"ollama"`` (a different, retired runtime) or ``"none"`` (the disabled
+    setting); both are transparently upgraded, never mapped to ``"ollama_http"``,
+    because that would send an existing install's text to a server it may not
+    run. Unknown values also coerce so a config file from a newer/older
+    version never crashes.
     """
+    if raw in EMBEDDING_PROVIDERS:
+        return raw
     return field_default(MemoryConfig, "embedding_provider")
 
 
@@ -482,8 +1298,10 @@ class KnowledgeConfig:
         default_factory=list,
         metadata=_meta(
             "Doc-Ingest Host Allowlist",
-            "Exact hostnames whose links may be fetched by KIROCREW ITSELF and "
-            "ingested, for an edition that wires a server-side doc-link scanner. "
+            "Exact hostnames whose pages Kiro Crew ITSELF may fetch and ingest: "
+            "a web-page source added under Knowledge -> Add Source. https only, "
+            "port 443, no subdomain matching; the host must resolve to public "
+            "addresses and a redirect may not leave it. "
             "Empty = fetch nothing (SSRF-safe deny-by-default). This governs only "
             "that server-fetch path -- it does NOT gate 'Auto-Add Documents' "
             "above, where the agent has already fetched the content under its own "
@@ -536,12 +1354,27 @@ class KnowledgeConfig:
             "0 removes the bound.",
         ),
     )
+    extraction_backend: str = field(
+        default="",
+        metadata=_meta(
+            "Extraction Harness",
+            "Agent harness the document-extraction LLM pool runs on, in "
+            "agent.acp_backend's vocabulary (Kiro CLI is 'kiro'). Empty is "
+            "Default: the pool reads agent.acp_backend, except that a stored 'kiro' "
+            "runs Kiro CLI here even where chats run it on KAS. A pick moves only "
+            "this pool, never chats, background turns or Research Lab, and one "
+            "that cannot run a tool-less worker falls back as agent.acp_backend "
+            "does. With a pick, an empty extraction_model runs that harness's own "
+            "default model. A change applies at the next idle boundary.",
+        ),
+    )
     extraction_model: str = field(
         default="",
         metadata=_meta(
             "Extraction Model",
             "LLM model used for document extraction and summarization. Empty "
-            "uses the default model (agent.model). Set to a specific model id "
+            "uses the default model (agent.model; with extraction_backend set, that "
+            "harness's own default). Set to a specific model id "
             "(e.g. 'claude-haiku-4.5') to use a cheaper model for extraction "
             "without changing your chat default.",
         ),
@@ -594,8 +1427,13 @@ class MemoryStoreConfig:
     )
     owner_member: str = field(
         default="",
+        metadata=_meta("Owner Member", "Display label of the Bot owning this memory store."),
+    )
+    former_owner: str = field(
+        default="",
         metadata=_meta(
-            "Owner Member", "Display label of the Crew Member owning this memory store."
+            "Former Owner",
+            "The name the deleted bot that left this kept member store showed; display only.",
         ),
     )
     memory_version: int = field(
@@ -613,6 +1451,15 @@ class MemoryStoreConfig:
             "Override embedding backend for this store. Empty inherits from top-level memory "
             "(embeddings are always-on; per-store disable is not supported).",
             enum=["", "llama_cpp"],
+        ),
+    )
+    provider_mode: str = field(
+        default="inherit",
+        metadata=_meta(
+            "Memory Provider Mode",
+            "'inherit' follows memory.provider; 'builtin' keeps this store on Crew's "
+            "own memory whatever memory.provider says.",
+            enum=list(STORE_PROVIDER_MODES),
         ),
     )
 
@@ -651,6 +1498,30 @@ class SkillsConfig:
             "directory of mapped skills with complete search, paginated listing and exact "
             "reads on demand. Required pinned instructions share an explicit startup "
             "capacity; explicit loading and trigger gates are preserved.",
+        ),
+    )
+    # ── Skill allowances (0 = the built-in default) ──
+    index_budget_chars: int = field(
+        default=0,
+        metadata=_meta(
+            "Skill Index Budget",
+            "Characters the startup skill index may use to name on-demand skills with "
+            "their descriptions. 0 (the default) keeps the built-in 24,750. A larger "
+            "value lists more skills at session start, up to a ceiling of 5% of the "
+            "model window (200,000 characters on a 1M window), never below 24,750. "
+            "The security policy's skill_budgets.index_budget_chars wins over this.",
+        ),
+    )
+    project_always_budget_chars: int = field(
+        default=0,
+        metadata=_meta(
+            "Project Always-On Skill Budget",
+            "Characters a trusted project's always: true skill bodies share at session "
+            "start. 0 (the default) keeps the built-in 24,750; a body that does not "
+            "fit is left out and named with a pointer. Each body is still read up to "
+            "24,750 bytes, so a larger one is left out at any value. Clamped like "
+            "index_budget_chars. The security policy's "
+            "skill_budgets.project_always_budget_chars wins over this.",
         ),
     )
     # ── Auto skill creation ──
@@ -695,6 +1566,8 @@ class SkillsConfig:
             "near-duplicate skills. Used as the lexical fallback when the dedupe "
             "judge is unavailable, and as a safety net after the judge returns a "
             "NEW verdict.",
+            min=0.0,
+            max=1.0,
         ),
     )
     # ── Staged approval + lifecycle (v2) ──
@@ -703,9 +1576,11 @@ class SkillsConfig:
         metadata=_meta(
             "Skill Approval Required",
             "When true, auto-generated skill candidates land in a pending queue for "
-            "human review instead of going live. Prose-only skills may auto-publish "
-            "when this is false; skills that bundle scripts ALWAYS require approval "
-            "regardless of this flag.",
+            "human review instead of going live. New prose-only skills may auto-publish "
+            "when this is false; skills that bundle scripts, and any update to an "
+            "existing skill, ALWAYS require approval regardless of this flag. The "
+            "exception is auto_refine_on_deviation (off by default): when on, it "
+            "rewrites a live auto-generated skill in place without review.",
         ),
     )
     max_auto_skills: int = field(
@@ -766,7 +1641,11 @@ class SkillsConfig:
             "Extra Skill Paths",
             "Additional directories to scan for skills. Supports ~ expansion. "
             "Skills from extra_paths are read-only (trigger matching + loading). "
-            "Local ~/.kiro/crew/skills/ takes precedence for duplicate names.",
+            "Local ~/.kiro/crew/skills/ takes precedence for duplicate names. "
+            "A skill folder linked into the skills directory from an outside "
+            "location is not followed through the link; to load it, add the "
+            "target's parent directory here. Otherwise it is skipped and a "
+            "warning naming the target is logged.",
         ),
     )
     project_skills_enabled: bool = field(
@@ -784,40 +1663,40 @@ class SkillsConfig:
 
     def __post_init__(self) -> None:
         if self.max_triggered < 0:
-            logger.warning("max_triggered %d < 0, using 0", self.max_triggered)
+            _warn_once_per_read("max_triggered %d < 0, using 0", self.max_triggered)
             object.__setattr__(self, "max_triggered", 0)
         if self.auto_min_tool_calls < 2:
-            logger.warning("auto_min_tool_calls %d < 2, using 2", self.auto_min_tool_calls)
+            _warn_once_per_read("auto_min_tool_calls %d < 2, using 2", self.auto_min_tool_calls)
             object.__setattr__(self, "auto_min_tool_calls", 2)
         if not 0.0 <= self.auto_similarity_threshold <= 1.0:
             threshold = field_default(SkillsConfig, "auto_similarity_threshold")
-            logger.warning(
+            _warn_once_per_read(
                 "auto_similarity_threshold %.2f out of range [0.0, 1.0], using %.2f",
                 self.auto_similarity_threshold,
                 threshold,
             )
             object.__setattr__(self, "auto_similarity_threshold", threshold)
         if self.auto_refine_on_deviation and not self.auto_create_from_sessions:
-            logger.warning(
+            _warn_once_per_read(
                 "auto_refine_on_deviation requires auto_create_from_sessions; "
                 "disabling auto_refine_on_deviation"
             )
             object.__setattr__(self, "auto_refine_on_deviation", False)
         if self.max_auto_skills < 1:
-            logger.warning("max_auto_skills %d < 1, using 1", self.max_auto_skills)
+            _warn_once_per_read("max_auto_skills %d < 1, using 1", self.max_auto_skills)
             object.__setattr__(self, "max_auto_skills", 1)
         if self.stale_after_days < 1:
-            logger.warning("stale_after_days %d < 1, using 1", self.stale_after_days)
+            _warn_once_per_read("stale_after_days %d < 1, using 1", self.stale_after_days)
             object.__setattr__(self, "stale_after_days", 1)
         if self.archive_after_days < self.stale_after_days:
-            logger.warning(
+            _warn_once_per_read(
                 "archive_after_days %d < stale_after_days %d, using stale_after_days",
                 self.archive_after_days,
                 self.stale_after_days,
             )
             object.__setattr__(self, "archive_after_days", self.stale_after_days)
         if self.pending_ttl_days < 1:
-            logger.warning("pending_ttl_days %d < 1, using 1", self.pending_ttl_days)
+            _warn_once_per_read("pending_ttl_days %d < 1, using 1", self.pending_ttl_days)
             object.__setattr__(self, "pending_ttl_days", 1)
 
 
@@ -900,19 +1779,21 @@ class SessionSummaryConfig:
 
     def __post_init__(self) -> None:
         if self.min_user_turns < 1:
-            logger.warning("min_user_turns %d < 1, using 1", self.min_user_turns)
+            _warn_once_per_read("min_user_turns %d < 1, using 1", self.min_user_turns)
             object.__setattr__(self, "min_user_turns", 1)
         if self.regenerate_after_turns < 1:
-            logger.warning("regenerate_after_turns %d < 1, using 1", self.regenerate_after_turns)
+            _warn_once_per_read(
+                "regenerate_after_turns %d < 1, using 1", self.regenerate_after_turns
+            )
             object.__setattr__(self, "regenerate_after_turns", 1)
         if self.max_intents < 1:
-            logger.warning("max_intents %d < 1, using 1", self.max_intents)
+            _warn_once_per_read("max_intents %d < 1, using 1", self.max_intents)
             object.__setattr__(self, "max_intents", 1)
         if self.max_constraints < 0:
-            logger.warning("max_constraints %d < 0, using 0", self.max_constraints)
+            _warn_once_per_read("max_constraints %d < 0, using 0", self.max_constraints)
             object.__setattr__(self, "max_constraints", 0)
         if self.assistant_excerpt_chars < 80:
-            logger.warning(
+            _warn_once_per_read(
                 "assistant_excerpt_chars %d < 80, using 80",
                 self.assistant_excerpt_chars,
             )

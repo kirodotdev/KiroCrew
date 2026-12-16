@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -46,6 +47,7 @@ from test_mcp_gateway_claim import (
 from test_mcp_gateway_session_inject import _PROBE_SCRIPT, REAL_CLI
 
 from kiro_crew import platform_compat
+from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.mcp_gateway import claim as claim_mod
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import stub as stub_mod
@@ -64,9 +66,7 @@ _clean_gateway_state = mcp_gateway_stub_session_token_helpers._clean_gateway_sta
 pytestmark = pytest.mark.xdist_group("mcp_gateway")
 
 
-# ---------------------------------------------------------------------------
 # Minting and the injected entry
-# ---------------------------------------------------------------------------
 
 
 def test_token_is_unguessable_and_unique() -> None:
@@ -197,14 +197,11 @@ def test_register_generation_attestation_requires_managed_server_name(
 
 
 def test_the_stubs_owned_subcommand_set_is_the_managed_server_table() -> None:
-    """``_KIROCREW_MCP_SUBCOMMANDS`` is spelled out in ``stub_register.py`` so the stub's
-    timed cold-start path never imports ``mcp_discovery``; this is the ratchet
-    that keeps the copy honest.
+    """``_KIROCREW_MCP_SUBCOMMANDS`` must match the managed server table.
 
-    The set decides which stubs fold the code fingerprint into their pool key AND
-    which run the daemon-generation check, so a managed server missing from it
-    keeps attaching to a pre-fingerprint daemon after an upgrade. ``mcp-debug``
-    and ``mcp-panel`` were missing when the check landed.
+    It is copied into ``stub_register.py`` so the cold-start path never imports
+    ``mcp_discovery``. A server missing from it skips the fingerprint and generation
+    check, and keeps attaching to a pre-fingerprint daemon after an upgrade.
     """
     from kiro_crew import mcp_discovery
 
@@ -265,11 +262,9 @@ async def test_an_owned_control_plane_falls_back_from_a_stale_daemon(
 ) -> None:
     """A package upgrade must not strand every session behind an old broker.
 
-    Before this gate, the new stub accepted the old daemon's ``registered`` frame.
-    That daemon forwarded a caller key but not the new per-session token, so the
-    current MCP server's policy read answered ``identity_unattested`` and refused
-    every tool call. Requesting fallback execs this session's direct server, whose
-    own element carries the signed token and preserves the fail-closed policy gate.
+    An old daemon forwards no per-session token, so the policy read answers
+    ``identity_unattested`` for every call. Fallback execs the session's direct server,
+    whose element carries the signed token and keeps the fail-closed gate.
     """
     reader = _QueueReader()
     writer = _RecordingWriter()
@@ -332,9 +327,7 @@ async def test_registered_reply_names_the_daemons_code_generation(
     assert registered["fingerprint"] == "daemon-generation"
 
 
-# ---------------------------------------------------------------------------
 # The Crew side: who mints the token, and when the claim is pushed
-# ---------------------------------------------------------------------------
 
 
 def _bare_runtime(
@@ -372,7 +365,7 @@ async def test_the_runtime_names_the_session_before_its_stubs_can_register(
 
     sent: list[tuple[Any, ...]] = []
 
-    async def _record(socket_path, pid, session_key, channel_id, token):
+    async def _record(socket_path, pid, session_key, channel_id, token, work_dir="", *_a, **_kw):
         sent.append((socket_path, pid, session_key, token))
         return True
 
@@ -435,15 +428,9 @@ async def test_no_stub_entries_still_names_the_session_but_pushes_no_claim(
 ) -> None:
     """Gateway off: nothing to CLAIM, but the session still gets a name.
 
-    A token without a reachable gatewayd is not inert, because gatewayd is not its
-    only reader: it also resolves through a MAC-signed mapping file
-    (:mod:`kiro_crew.session_token_sig`) that the strict identity resolver reads
-    with no daemon, no broker stub and no config switch. So a session on a
-    gateway-less install — the default install — needs a name of its own, and
-    withholding one is the identity gap this asserts against.
-
-    The claim half is independent and is asserted too: with no stub entries there
-    is no stub connection for a claim to inform, so no claim is pushed.
+    The strict identity resolver also reads the token through a MAC-signed mapping file
+    (:mod:`kiro_crew.session_token_sig`) with no daemon, so a session on the default
+    gateway-less install needs a name. With no stub entries, no claim is pushed.
     """
     import kiro_crew.acp.runtime as rt_mod
 
@@ -471,7 +458,63 @@ def test_the_shared_runtime_rekey_claims_its_own_session_not_the_runtime(
     monkeypatch.setattr(
         sp_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token: pushed.append((pid, key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (pid, key, token)
+        ),
+    )
+
+    class _Handle:
+        stub_session_token = TOKEN_A
+
+        def mcp_session_report(self) -> McpSessionReport:
+            return McpSessionReport()
+
+        def rebind_watchdog(self, *_a: Any, **_k: Any) -> None:
+            pass
+
+        def bind_session_key(self, _key: str) -> None:
+            pass
+
+        class last_prompt_stats:  # noqa: N801 - mirrors the real attribute name
+            @staticmethod
+            def reset_context_state() -> None:
+                pass
+
+    class _Runtime:
+        _mcp_gateway_socket = "/tmp/kirocrew-gw.sock"
+        _work_dir = "/tmp/ws"
+        pid = 4242
+        _crew_agent = ""
+        _last_activity = 0.0
+
+    provider = sp_mod.AcpSessionProvider.__new__(sp_mod.AcpSessionProvider)
+    provider._handle = _Handle()
+    provider._runtime = _Runtime()
+    provider.rekey(PARENT_KEY, None, "", None)
+    assert pushed == [(4242, PARENT_KEY, TOKEN_A)]
+
+
+@pytest.mark.parametrize("switched_off", [True, False])
+def test_a_process_with_mcp_switched_off_pushes_no_claim(
+    monkeypatch: pytest.MonkeyPatch, switched_off: bool
+) -> None:
+    """A KAS process spawned for a tool-less agent (``kirocrew-lite``) starts no
+    MCP server for any session on it, so no stub ever registers to read a claim.
+    Neither the per-turn re-claim nor a warm-pool rekey sends one to gatewayd.
+    The signed token mapping still moves on rekey: it is read with no daemon."""
+    import kiro_crew.acp.session_provider as sp_mod
+
+    pushed: list[tuple[Any, ...]] = []
+    published: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        sp_mod,
+        "schedule_claim",
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (key, token)
+        ),
+    )
+    monkeypatch.setattr(
+        sp_mod, "schedule_session_token_publish", lambda token, key: published.append((token, key))
     )
 
     class _Handle:
@@ -488,17 +531,13 @@ def test_the_shared_runtime_rekey_claims_its_own_session_not_the_runtime(
             def reset_context_state() -> None:
                 pass
 
-    class _Runtime:
-        _mcp_gateway_socket = "/tmp/kirocrew-gw.sock"
-        pid = 4242
-        _crew_agent = ""
-        _last_activity = 0.0
-
-    provider = sp_mod.AcpSessionProvider.__new__(sp_mod.AcpSessionProvider)
-    provider._handle = _Handle()
-    provider._runtime = _Runtime()
-    provider.rekey(PARENT_KEY, None, "", None)
-    assert pushed == [(4242, PARENT_KEY, TOKEN_A)]
+    runtime = _bare_runtime(monkeypatch)
+    runtime._mcp_switched_off = switched_off
+    provider = sp_mod.AcpSessionProvider(_Handle(), runtime, session_key=PARENT_KEY)
+    provider.reclaim()
+    provider.rekey(SUB_KEY, None, "", None)
+    assert pushed == ([] if switched_off else [(PARENT_KEY, TOKEN_A), (SUB_KEY, TOKEN_A)])
+    assert published == [(TOKEN_A, SUB_KEY)]
 
 
 #: Every ``create_session`` call that opens a session on a runtime SHARED with
@@ -552,7 +591,9 @@ def test_every_turn_re_pushes_the_sessions_claim(monkeypatch: pytest.MonkeyPatch
     assert calls == ["reclaimed"]
 
 
-def test_a_provider_without_stubs_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_provider_without_stubs_is_left_alone(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     """No stub token means no claim to push and nothing that would read one."""
     import asyncio as _asyncio
 
@@ -565,7 +606,11 @@ def test_a_provider_without_stubs_is_left_alone(monkeypatch: pytest.MonkeyPatch)
         def get_provider(self, _key: str) -> Any:
             return object()
 
-    _asyncio.run(identity_mod.publish_turn_identity(_Sessions(), PARENT_KEY))
+    # Every step swallows its own error into a DEBUG line, so "left alone" means
+    # no step reached one: an empty log, not merely no exception.
+    with caplog.at_level(logging.DEBUG, logger=identity_mod.logger.name):
+        _asyncio.run(identity_mod.publish_turn_identity(_Sessions(), PARENT_KEY))
+    assert "failed" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -584,6 +629,9 @@ async def test_warm_reuse_claims_the_fresh_sessions_stubs(
             self.model = ""
             self.session_id = "fresh"
             self.destroyed = False
+
+        def mcp_session_report(self) -> McpSessionReport:
+            return McpSessionReport()
 
         async def destroy(self) -> None:
             self.destroyed = True
@@ -612,13 +660,16 @@ async def test_warm_reuse_claims_the_fresh_sessions_stubs(
     monkeypatch.setattr(
         sp_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token: pushed.append((key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (key, token)
+        ),
     )
     provider = sp_mod.AcpSessionProvider.__new__(sp_mod.AcpSessionProvider)
     provider._handle = _Handle(TOKEN_A)
     provider._runtime = _Runtime()
     provider._session_key = PARENT_KEY
     provider._channel_id = None
+    provider.kas_memory_mode = ""
     await provider.new_conversation()
 
     assert provider._handle is fresh
@@ -631,13 +682,9 @@ async def test_a_cold_started_session_can_re_bind_after_a_respawn(
 ) -> None:
     """The cold-start topology: a top-level kiro session that never rekeys.
 
-    ``rekey()`` is a warm-pool event, so a pool miss, pooling switched off, or a
-    subagent's own session reaches it never — and a provider that learned its key
-    only there would re-claim with an EMPTY session key. gatewayd rejects that
-    frame as malformed BEFORE recording the binding, so the token could never be
-    re-bound: one daemon respawn and the session is identity-less for life. The
-    key therefore arrives at construction, and this asserts the whole chain —
-    empty key binds nothing, seeded key re-binds and re-targets the live stub.
+    ``rekey()`` only runs on a warm-pool hit, so a key learned only there re-claims with
+    an empty key, which gatewayd rejects before binding: one daemon respawn leaves the
+    session identity-less. The key arrives at construction; an empty key binds nothing.
     """
     import kiro_crew.acp.session_provider as sp_mod
 
@@ -650,13 +697,16 @@ async def test_a_cold_started_session_can_re_bind_after_a_respawn(
 
     class _Runtime:
         _mcp_gateway_socket = "/tmp/kirocrew-gw.sock"
+        _work_dir = "/tmp/ws"
         pid = _PID
 
     pushed: list[tuple[Any, ...]] = []
     monkeypatch.setattr(
         sp_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token: pushed.append((pid, key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (pid, key, token)
+        ),
     )
 
     # What a provider that never learned its key would have pushed — and what
@@ -727,6 +777,7 @@ async def test_a_subagents_own_turn_re_establishes_its_claim(
 
     class _Runtime:
         _mcp_gateway_socket = "/tmp/kirocrew-gw.sock"
+        _work_dir = "/tmp/ws"
         pid = _PID
         process_instance = "runtime-test-instance"
 
@@ -737,7 +788,9 @@ async def test_a_subagents_own_turn_re_establishes_its_claim(
     monkeypatch.setattr(
         sp_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token: pushed.append((pid, key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (pid, key, token)
+        ),
     )
     provider = sp_mod.AcpSessionProvider(_Handle(), _Runtime(), session_key=SUB_KEY)
     async for _event in provider.stream("go"):
@@ -752,7 +805,9 @@ def test_the_client_reclaim_names_its_own_token(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(
         client_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token: pushed.append((key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (key, token)
+        ),
     )
     client = client_mod.AcpClient.__new__(client_mod.AcpClient)
     client._stub_session_token = TOKEN_A
@@ -760,6 +815,7 @@ def test_the_client_reclaim_names_its_own_token(monkeypatch: pytest.MonkeyPatch)
     client._session_key = PARENT_KEY
     client._channel_id = None
     client._process = None
+    client._spawn_work_dir = "/tmp/ws"
     client.reclaim()
     assert pushed == [(PARENT_KEY, TOKEN_A)]
     # A client with no injected stubs pushes nothing: there is no token to name.
@@ -769,9 +825,7 @@ def test_the_client_reclaim_names_its_own_token(monkeypatch: pytest.MonkeyPatch)
     assert pushed == []
 
 
-# ---------------------------------------------------------------------------
 # The shipped binary: env on the injected element does not cost precedence
-# ---------------------------------------------------------------------------
 
 # flake-ok: the driver's poll and 1 s settle run in the kiro-cli child, bounded by
 # communicate(timeout=180); moved verbatim; tracked for a de-flake pass
@@ -841,11 +895,8 @@ _TOKEN_PROBE = _PROBE_SCRIPT.replace(
 def test_real_kiro_cli_delivers_the_token_and_still_overrides_the_spec() -> None:
     """ANTI-DRIFT GUARD, the token half.
 
-    ``test_real_kiro_cli_prefers_session_injected_server`` pins that a
-    session-injected element outranks the agent spec's same-named entry — with
-    an EMPTY ``env``. The token rides that element's ``env``, so this pins the
-    two things that shape now depends on: the child receives the pair, and
-    carrying it does not cost the precedence pooling relies on.
+    ``test_real_kiro_cli_prefers_session_injected_server`` pins precedence with an empty
+    ``env``. With the token in ``env``, the child must receive it and keep precedence.
     """
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as w:
         root = Path(w)
@@ -917,7 +968,8 @@ def test_real_kiro_cli_delivers_the_token_and_still_overrides_the_spec() -> None
                     with contextlib.suppress(OSError):
                         stream.close()
                 wait_until(
-                    lambda: (root / "marks" / "INJECTED").exists(),
+                    lambda: (root / "marks" / "INJECTED").read_text(encoding="utf-8"),
+                    ignoring=(FileNotFoundError, PermissionError),
                     describe=lambda: (
                         f"driver exit: {proc.returncode}\n"
                         + f"driver stdout: {(stdout or '')[-2000:]}\n"

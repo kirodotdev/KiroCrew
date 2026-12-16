@@ -20,6 +20,7 @@ module goes through. Faking above it would leave a real subprocess in the path.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import types
 from datetime import datetime, timedelta, timezone
@@ -110,7 +111,7 @@ class _Forge:
         self.timeouts: list[float] = []
 
     def install(self, monkeypatch) -> "_Forge":
-        monkeypatch.setattr(gh_pr, "resolve_gh", lambda: "/usr/bin/gh")
+        monkeypatch.setattr(gh_pr, "resolve_monitor_gh", lambda: "/usr/bin/gh")
         monkeypatch.setattr(gh_pr, "run_gh", self._run)
         monkeypatch.setattr(
             gh_pr._Transport, "_sleep", lambda _self, seconds: self.slept.append(seconds)
@@ -252,7 +253,7 @@ class TestTheTransport:
             seen.append(kwargs.get("pin_host", ""))
             return _reply(_core())
 
-        monkeypatch.setattr(gh_pr, "resolve_gh", lambda: "/usr/bin/gh")
+        monkeypatch.setattr(gh_pr, "resolve_monitor_gh", lambda: "/usr/bin/gh")
         monkeypatch.setattr(gh_pr, "run_gh", _fake)
         gh_pr.fetch(_msg())
         assert seen and set(seen) == {"github.com"}
@@ -270,7 +271,7 @@ class TestTheTransport:
             seen.append(kwargs.get("pin_host", ""))
             return _reply(_core())
 
-        monkeypatch.setattr(gh_pr, "resolve_gh", lambda: "/usr/bin/gh")
+        monkeypatch.setattr(gh_pr, "resolve_monitor_gh", lambda: "/usr/bin/gh")
         monkeypatch.setattr(gh_pr, "run_gh", _fake)
         gh_pr.fetch(json.dumps({"repo": "acme/widgets", "pr": 42}))
         assert seen and set(seen) == {""}
@@ -609,6 +610,36 @@ class TestTheCheckBoardIsReadWhole:
         assert observation.bucket("failing") == ("Tests",)
         assert observation.checks_read == 4, "the fold is reported, so the tally is not a guess"
 
+    def test_the_check_runs_read_asks_for_history_not_just_the_latest_attempt(
+        self, monkeypatch
+    ) -> None:
+        """The recency fold is only correct if the API returns BOTH attempts.
+
+        ``commits/{ref}/check-runs`` defaults to ``filter=latest`` -- one row per
+        name. ``_collapse`` is built on seeing the stale attempt AND the fresh one so
+        recency can pick the current verdict in either direction; under the default
+        the stale row is dropped server-side before the fold runs, and a re-run that
+        flipped a lane's verdict is read as whatever row the server happened to keep.
+        A fake cannot reproduce that server-side drop, so the guarantee is pinned at
+        the request itself: every check-runs read this fetcher makes must carry
+        ``filter=all``. Drop the parameter and this fails while the fold tests, which
+        hand the fake both rows regardless of the query, keep passing -- which is
+        exactly why the collapse defect was invisible for six sites.
+        """
+        rows = [_check(f"Lane {n}") for n in range(150)]  # forces a second page too
+        forge = _Forge().install(monkeypatch).paginate(rows)
+        gh_pr.fetch(_msg())
+        check_calls = [argv[-1] for argv in forge.argv if "check-runs" in argv[-1]]
+        assert check_calls, "the board must actually be read"
+        assert all(
+            "filter=all" in target for target in check_calls
+        ), f"a check-runs read without filter=all cannot see a superseded attempt: {check_calls}"
+        # The pagination pair must still compose onto the query it already carries,
+        # not clobber it: a '?' is present, so per_page/page join with '&'.
+        assert any(
+            "per_page=" in target and "page=2" in target for target in check_calls
+        ), "the second page is still requested, and its params join the existing query"
+
     def test_undated_duplicates_keep_the_conservative_row(self, monkeypatch) -> None:
         """When recency cannot arbitrate, the choice is declared rather than hidden.
 
@@ -627,6 +658,46 @@ class TestTheCheckBoardIsReadWhole:
         rows = [row for row in observation.checks if row.bare == "Lint"]
         assert len(rows) == 1
         assert rows[0].bucket == "pending"
+        assert observation.status == gh_pr.STATUS_PARTIAL
+        assert any(
+            "conservative" in note and "Lint" in note for note in observation.incomplete
+        ), observation.incomplete
+        assert observation.checks_complete, "every row was read; only the order is short"
+
+    def test_one_undated_row_is_enough_to_declare_the_choice(self, monkeypatch) -> None:
+        """A dated row and an undated one cannot be ordered either."""
+        _Forge().install(monkeypatch).paginate(
+            [
+                _check("Lint", "SUCCESS", started_at="2026-10-01T10:00:00Z"),
+                _check("Lint", conclusion=None, status="QUEUED"),
+            ]
+        )
+        observation = gh_pr.fetch(_msg())
+        rows = [row for row in observation.checks if row.bare == "Lint"]
+        assert [row.bucket for row in rows] == ["pending"]
+        assert observation.status == gh_pr.STATUS_PARTIAL
+        assert any("Lint" in note for note in observation.incomplete), observation.incomplete
+
+    def test_undated_duplicates_that_agree_add_no_note(self, monkeypatch) -> None:
+        """Nothing was chosen, so the reading stays whole."""
+        _Forge().install(monkeypatch).paginate(
+            [_check("Lint", "SUCCESS"), _check("Lint", "SUCCESS")]
+        )
+        observation = gh_pr.fetch(_msg())
+        assert observation.status == gh_pr.STATUS_OK
+        assert observation.incomplete == ()
+
+    def test_dated_duplicates_add_no_note(self, monkeypatch) -> None:
+        """Recency decided, so there is no choice to declare."""
+        _Forge().install(monkeypatch).paginate(
+            [
+                _check("Lint", "FAILURE", started_at="2026-10-01T10:00:00Z"),
+                _check("Lint", "SUCCESS", started_at="2026-10-01T11:00:00Z"),
+            ]
+        )
+        observation = gh_pr.fetch(_msg())
+        assert [row.bucket for row in observation.checks if row.bare == "Lint"] == ["passing"]
+        assert observation.status == gh_pr.STATUS_OK
 
     def test_the_same_check_name_from_two_workflows_stays_two_rows(self, monkeypatch) -> None:
         """Collapsing them lets one workflow's green swallow the other's red.
@@ -729,6 +800,69 @@ class TestTheCheckBoardIsReadWhole:
         observation = gh_pr.fetch(_msg())
         assert observation.bucket("passing") == ("CI / Tests",)
         assert [argv for argv in forge.argv if "/actions/runs/" in argv[-1]] == []
+
+    @staticmethod
+    def _shared_name_board(forge: "_Forge") -> list[dict]:
+        rows = [
+            _check("Tests", run="11"),
+            _check("Tests", "FAILURE", run="12"),
+            _check("Docs Lint", run="13"),
+        ]
+        forge.paginate(rows)
+        return rows
+
+    def test_a_quiet_tick_asks_about_no_resolved_run_again(self, monkeypatch) -> None:
+        """A run belongs to one workflow for life, so the first answer is the answer."""
+        forge = _Forge().install(monkeypatch)
+        forge.runs = {"11": "backend", "12": "frontend"}
+        self._shared_name_board(forge)
+        lookups, readings = [], []
+        for _tick in range(3):
+            forge.argv.clear()
+            readings.append(dataclasses.replace(gh_pr.fetch(_msg()), observed_at=0.0))
+            lookups.append([argv for argv in forge.argv if "/actions/runs/" in argv[-1]])
+        assert len(lookups[0]) == len(forge.runs)
+        assert lookups[1:] == [[], []], "a quiet tick re-asked which workflow a run is in"
+        assert readings[0] == readings[1] == readings[2]
+        assert readings[0].checks_complete is True
+
+    def test_an_unreadable_run_is_asked_about_until_it_answers(self, monkeypatch) -> None:
+        """Only an answer is remembered, so the reading stays partial until one comes."""
+        forge = _Forge().install(monkeypatch)
+        forge.runs = {}
+        shared = gh_pr._ambiguous_runs(self._shared_name_board(forge))
+        for _tick in range(2):
+            forge.argv.clear()
+            observation = gh_pr.fetch(_msg())
+            looked_up = [argv for argv in forge.argv if "/actions/runs/" in argv[-1]]
+            assert len(looked_up) == len(shared), "an unreadable run must be asked about again"
+            assert observation.checks_complete is False
+        forge.runs = {"11": "backend", "12": "frontend"}
+        observation = gh_pr.fetch(_msg())
+        assert observation.checks_complete is True
+        assert observation.bucket("failing") == (".github/workflows/frontend.yml / Tests",)
+
+    def test_one_run_id_in_another_repo_is_its_own_question(self, monkeypatch) -> None:
+        """A run id is unique to its repository, so another repo's answer is not reused."""
+        forge = _Forge().install(monkeypatch)
+        forge.runs = {"11": "backend", "12": "frontend"}
+        self._shared_name_board(forge)
+        gh_pr.fetch(_msg())
+        forge.runs = {"11": "frontend", "12": "backend"}
+        forge.argv.clear()
+        observation = gh_pr.fetch(_msg(repo="acme/gadgets"))
+        looked_up = [argv[-1] for argv in forge.argv if "/actions/runs/" in argv[-1]]
+        assert looked_up and all("repos/acme/gadgets/" in target for target in looked_up)
+        assert observation.bucket("failing") == (".github/workflows/backend.yml / Tests",)
+
+    def test_the_remembered_answers_stay_within_their_cap(self, monkeypatch) -> None:
+        """The memo lives as long as the gateway, so its size is bounded."""
+        forge = _Forge().install(monkeypatch)
+        forge.runs = {"11": "backend", "12": "frontend"}
+        self._shared_name_board(forge)
+        monkeypatch.setattr(gh_pr, "_RUN_WORKFLOWS_MAX", 1)
+        assert gh_pr.fetch(_msg()).checks_complete is True
+        assert len(gh_pr._RUN_WORKFLOWS) == gh_pr._RUN_WORKFLOWS_MAX
 
     def test_two_external_apps_posting_one_name_stay_two_rows(self, monkeypatch) -> None:
         """A workflow-less row is discriminated by its details URL prefix.

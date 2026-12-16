@@ -17,6 +17,58 @@ File search backs the `@`-mention picker in the dashboard chat composer. A user 
 
 Results cover both **files** and **directories**. A file is an attachment whose content reaches the agent. A directory is a **path reference only**: the agent receives the path and explores it with its own glob/grep/read tools. No directory listing or recursive content is inlined.
 
+**Same-named rows disambiguate by their shortest distinguishing parent.** Search
+matches basenames, so one result set can hold several rows with the same name,
+and each row's path sub-line cuts at the END — right for a unique name, where
+the cut eats the shared prefix. For a same-named group the cut lands inside
+their common parent chain and the rows read identical down to size and age.
+`disambiguatedPaths` in `website/src/components/FilePickerMenu.tsx` gives every
+row of such a group the shortest trailing path that tells it apart, computed by
+`buildFileLabels` (`website/src/utils/fileTokens.ts`, the rule the attachment
+chips use, with the same Windows-separator handling as the preview strip),
+head-anchored with an ellipsis
+(`…/core/src/README.md`), so the distinguishing segment is the first thing
+after the cut and survives the menu's narrowest width; rows whose name is
+unique in the set keep the full path. Each row's tail is unique among the
+group's displayed tails by construction, and the full path stays on the row's
+tooltip. With `pathTail` (`ChatEmbed` and a split pane's composer) rows show their folder cut from the
+start instead, and this rule does not apply.
+`website/src/test/FilePickerMenu.sameName.test.tsx` pins the rule.
+
+**An upload is shown by the name it was attached as.** The upload endpoint
+(`dashboard/file_api/uploads.py`) stores a dashboard upload as
+`uploads/<32 hex>_<name>`; the prefix only keeps names unique on disk.
+`uploadDisplayName` (`website/src/utils/pathBasename.ts`) reads `<name>` back
+for a file directly in an `uploads` folder and is null for every other path.
+`buildFileLabels` labels such an upload by that name and never widens it, since
+its parent segments are the host's upload folder; a name another label already
+holds gets a counter (`notes.txt (2)`). The composer tiles and the sent
+message's chips and cards give an upload that label as their tooltip and
+accessible name (`shownPath`), where any other file keeps its full path.
+`displayBasename` (the same file) is `pathBasename` with that one exception; the
+file panel's document tab, the pinned-prompt banner, the prompt stash's file names
+and the spoken text of a sent message use it, and the file panel's tab title,
+file header and image view apply the same check before `pathBasename`. It is
+display only: a click opens the stored path, `meta.files` and the
+`[attached_file N]` markers carry it, a file tab's tooltip keeps the full path,
+and tool and approval titles are shown as the tool reported them.
+`website/src/test/uploadDisplayName.test.tsx` pins the rule.
+
+**A spec pick lists the spec folders, not a fuzzy search.** An `@` query of
+`.kiro/specs/` or `.kiro/specs/<partial>` (`matchSpecQuery` in
+`website/src/components/composerTokens.ts`) asks for a spec, which is a folder
+under the project's `.kiro/specs/`. A fuzzy search would rank every spec's
+`tasks.md` above the spec folders and cut most of them off, so `FilePickerMenu`
+instead reads one listing of `./.kiro/specs/` from `/api/path-complete`, with the
+typed partial as the prefix. The listing puts folders first, so the specs lead
+and a loose file under `.kiro/specs/` stays reachable below them. Each row's second
+line names the project folder, as Kiro's own spec menu does, instead of a path
+every row would share. A picked row
+inserts the same `@.kiro/specs/<name>/` folder mention as any `@` folder, so it
+reaches the agent as a folder reference (see "Folder references" below). A query
+that goes inside a spec, or a host with no listing read or no project, stays an
+ordinary fuzzy search. `website/src/test/FilePickerMenu.specs.test.tsx` pins it.
+
 ## API
 
 ### `GET /api/file-search`
@@ -25,7 +77,7 @@ Results cover both **files** and **directories**. A file is an attachment whose 
 |---|---|---|
 | `q` | yes | Query string. Queries shorter than the accepted minimum return an empty result set; `test_short_query_returns_empty` pins the boundary. |
 | `project` | no | An existing, non-sensitive directory after `expanduser` and `realpath` canonicalization. It takes precedence over `workspace`; `api_file_search` enforces the root check and `test_project_scoping` pins its scope. |
-| `workspace` | no | Workspace name resolved through `workspace_dir_for` only when `project` is absent. A missing workspace does not establish scope, so `api_file_search` uses its fallback roots. |
+| `workspace` | no | Workspace name resolved through `workspace_dir_for` only when `project` is absent. A workspace whose directory does not exist is 404 `{"results": [], "error": "Workspace directory not found", "code": "workspace_not_found"}` rather than a fall-through to the fallback roots, which would return another directory's files. |
 | `kinds` | no | `all` (default), `files`, or `dirs`. Unrecognized values fall back to `all`. |
 | `limit` | no | Result page size. `api_file_search` normalizes it to a positive server ceiling; invalid input uses the default. The ceiling is load-bearing because candidate collection scales with the requested page size; `test_limit_clamped_at_server_ceiling`, `test_limit_non_integer_falls_back_to_default`, and `test_limit_negative_or_zero_clamped_to_floor` pin the contract. |
 
@@ -35,7 +87,7 @@ anyone else (403 `owner_only`, or 401 for a stale pre-owner session), because
 sensitive `project` is 403 `{"error": "Access denied", "code": "access_denied"}`; a
 `project` that is not a directory is 404
 `{"results": [], "error": "Project directory not found", "code": "project_not_found"}`.
-The short-query exit and the missing-project exit each write an `allowed` SEL
+The short-query exit and the missing-project and missing-workspace exits each write an `allowed` SEL
 record (`_audit_file_search_exit`), so a granted request never ends at the gate
 unrecorded; `test_file_search.py` and `test_owner_gate_file_readers.py` pin both.
 
@@ -54,7 +106,7 @@ Response:
 - `kind` is `"file"` or `"dir"`. Directory entries always report `size: 0`.
 - The endpoint returns at most the normalized `limit`; `test_max_results_capped` and `test_limit_param_honoured` pin the default and expansion behavior. The folder panel expands through its fixed tiers while callers that omit `limit` retain the default page.
 - `root` echoes the sole scoped safe root. Unscoped fallback searches return an empty `root`, as `api_file_search` constructs the response.
-- Ranking is by fuzzy score, then **files before directories** on an equal score, then shorter name, then recency. The file bias keeps directory entries from crowding out the file a user is most likely searching for; `FileIndex.search` and `api_file_search` apply the same ordering, pinned by `test_index_files_outrank_dirs_on_equal_score`.
+- Ranking is by fuzzy score, then **files before directories** on an equal score, then shorter name, then recency. The file bias keeps directory entries from crowding out the file a user is most likely searching for; `FileIndex.search` and `api_file_search` apply the same ordering, pinned by `test_index_files_outrank_dirs_on_equal_score`. A query holding a path separator, `/` or `\` (a folder and a name, with or without the extension, or a folder with a trailing separator), names a path, so an entry whose root-relative path holds it verbatim ranks above every entry that holds its characters only scattered in order. Root-relative paths use the platform's separator, so a query matches a path only when typed with that one. A query without one gives a path match its plain tier, below the exact, prefix and substring name matches, so a folder fragment such as `cfg` does not lift the files of a `cfg` folder above an abbreviation hit like `config.py`. `test_file_search_path_query_rank.py` pins both, on the index and walk paths.
 
 ### `GET /api/path-complete`
 
@@ -182,7 +234,7 @@ this text", one row per file.
 
 Response: `{"results", "truncated", "engine", "skipped_docs", "root"}`. Each result
 is `{"file", "line", "preview", "label"}`; `line` is 0 for a document hit, which
-has no line to reveal, and `label` names a place inside the document (`p 2`,
+has no line to reveal, and `label` names a place inside the document (`page 2`,
 `slide 7`, `Costs · row 12`) or is empty where the format has none, as `.docx`
 does not.
 
@@ -194,8 +246,9 @@ each flag closes a divergence: `--fixed-strings` (both python passes match
 unconditionally), `--no-ignore` (`os.walk` cannot honour ignore files),
 `--max-filesize` and `--max-count 1` to match the fallback's own ceilings, and
 `--no-config`, because `RIPGREP_CONFIG_PATH` can carry `--pre=<binary>` and the
-child inherits this process's environment. Document containers are excluded with
-`--iglob`, not `--glob`: the document pass claims a file by
+child inherits this process's environment. Both text engines number lines as
+ripgrep does, by `\n` alone, and a preview drops its trailing `\r`. Document containers
+are excluded with `--iglob`, not `--glob`: the document pass claims a file by
 `splitext(name)[1].lower()`, so a case-sensitive exclusion leaves `REPORT.DOCX` in
 ripgrep's pass and the file is reported twice. Directory skips stay
 case-sensitive, matching the walk's own exact-name screen — extensions are folded
@@ -239,7 +292,10 @@ drops.
 **Document extraction is deadline-bounded and re-parsed per request.** A
 document pass extracts `.docx`/`.pdf`/`.pptx`/`.xlsx`. The character cap bounds TEXT, not
 work: a workbook of empty rows produces none, so the worksheet row loop samples
-the deadline every `_GREP_ROW_DEADLINE_STRIDE` rows. A parse that did not see all
+the deadline every `_GREP_ROW_DEADLINE_STRIDE` rows, and as often in the cells of one row. The workbook row walk is
+`kiro_crew.workbook_rows.read_workbook_rows`, shared with the Knowledge Library's
+`.xlsx` reader: it skips chartsheets and resets each sheet's dimensions, so a
+stale dimension record cannot hide rows from the search. Each sheet title is redacted whole before the walk keeps its first 31 characters for the row labels, since a token cut short matches no credential pattern. A parse that did not see all
 of a document's text — deadline, mid-read failure, or the character cap — marks
 the answer `truncated`. There is no extraction cache: the shared 2 s budget
 already bounds what one keystroke can cost, and a cache keyed by content had to
@@ -264,6 +320,15 @@ drift in what they bound. `test_a_flate_bomb_pdf_is_skipped_and_the_search_still
 pins the bound with a crafted single-page Flate stream that inflates past the
 ceiling, a `.docx` beside it so the assertion cannot pass by finding nothing.
 
+**A preview is the matching line, redacted whole and then cut around the match.**
+`_GREP_PREVIEW_CHARS` characters of it are kept. When the first occurrence of the
+query in the redacted line ends past that cap (a minified script, a log line, a long
+paragraph), the kept window starts a fifth of the cap before it, behind a leading
+`…`, so the rail can still mark the match; otherwise the head of the line is kept.
+The occurrence is found with `str.lower` and `str.find`, not a pattern, and a line
+whose fold changes its length (`İ`) or whose match the redactor removed keeps the
+head cut.
+
 **Every string a row carries is redacted**, asserted as a rule over the row rather
 than field by field: preview, label and path. The path uses the same
 `redact_path_segments` the tree and git listings use, so a clean path stays
@@ -278,7 +343,7 @@ slot because it holds its worker for the length of the search.
 Two paths produce results:
 
 1. **In-memory index fast path.** Used when the request resolves to one safe scoped root and that root's `FileIndex` is ready and untruncated. `api_file_search` selects it and `FileIndex.search` applies the `kinds` filter and ranking.
-2. **Per-request walk fallback.** Used otherwise. `api_file_search` gives files and directories independent scanned-entry and candidate budgets, scans files first at each level, and applies an independent directories-entered ceiling. The independent budgets prevent one kind from starving the other, while the traversal ceiling guarantees a narrow, deep tree terminates even after a kind's collector is done; `test_files_and_dirs_have_independent_scan_budgets`, `test_many_matching_dirs_do_not_starve_files`, and `test_walk_stops_at_overall_scan_ceiling` pin those invariants.
+2. **Per-request walk fallback.** Used otherwise. `api_file_search` gives files and directories independent scanned-entry and candidate budgets, scans files first at each level, and applies an independent directories-entered ceiling (`_WALK_MAX_DIRS_VISITED`) and a wall-clock budget (`_WALK_TIME_BUDGET_SECS`, sampled every `_WALK_DEADLINE_STRIDE` entries), so a slow store returns the partial set gathered before the deadline. The independent budgets prevent one kind from starving the other, while the traversal ceiling guarantees a narrow, deep tree terminates even after a kind's collector is done; `test_files_and_dirs_have_independent_scan_budgets`, `test_many_matching_dirs_do_not_starve_files`, and `test_walk_stops_at_overall_scan_ceiling` pin those invariants.
 
 ### Scope and containment
 
@@ -286,15 +351,15 @@ Two paths produce results:
 
 The walk starts at each selected root and the endpoint accepts no descendant path parameter to resolve against it. This is not a general root-containment guard: `api_file_search` resolves each candidate only for the sensitive-path check, so a non-sensitive symlink target outside the selected root can remain a result. A sensitive symlink target is rejected on its canonical path; `test_index_file_symlink_resolved_before_sensitive_check` and `test_walk_fallback_file_symlink_resolved_before_sensitive_check` pin that refusal.
 
-Both result paths exclude dot-prefixed **files**, directories named by shared `file_index._SKIP_DIRS`, and candidates whose resolved path is sensitive. Dot-prefixed directories that are not in `_SKIP_DIRS` remain candidates but are not descended into, preserving useful configuration-folder matches without recursively exposing their contents; `test_index_offers_dot_dirs_but_not_skip_dirs`, `test_index_does_not_descend_into_dot_dirs`, and `test_walk_fallback_offers_dot_dirs_but_not_skip_dirs` pin the behavior. On macOS, the index prunes TCC-gated directories when rooted at home; the unscoped fallback also prunes them, while an explicit scoped root does not. `FileIndex._walk` and `api_file_search` enforce this distinction so background and implicit search do not repeatedly trigger consent prompts.
+Both result paths exclude dot-prefixed **files**, directories named by shared `file_index._SKIP_DIRS`, and candidates whose resolved path is sensitive. Dot-prefixed directories that are not in `_SKIP_DIRS` remain candidates but are not descended into, preserving useful configuration-folder matches without recursively exposing their contents; `test_index_offers_dot_dirs_but_not_skip_dirs`, `test_index_does_not_descend_into_dot_dirs`, and `test_walk_fallback_offers_dot_dirs_but_not_skip_dirs` pin the behavior. The one exception is `file_index._OPEN_DOT_DIRS`: below the root, a `.kiro` directory is entered, but only its `specs` and `steering` children are offered and walked, and the files directly in `.kiro` are not offered, so a user can `@` a spec's `tasks.md` or a steering file while `.kiro/settings`, `.github`, `.vscode`, `.ssh` and `.aws` stay closed. Both paths take that decision from one helper, `file_index._dot_dir_walk_plan`, which matches whole path segments (the walked directory's name and the child's name). A symlinked `.kiro/specs` is offered but never followed, because neither `os.walk` follows links. `TestOpenedDotDirs` in `test_file_search_dirs.py` pins this on both paths. On macOS, a walk rooted at home prunes the TCC-gated directories, so it never stats one and pops a consent prompt. The unscoped walk fallback and `FileIndex._walk` both apply that prune. The scoped walk fallback (an explicit `?project=`/`?workspace=`) does not, since that access is deliberate and macOS's own one-time prompt is the expected contract. The registry never indexes a home root: the build checks the root on the pool thread, marks a home root walk-only without walking it, and every search of it takes the scoped walk. So an explicit `?project=$HOME` keeps returning the gated folders, and no background rebuild touches them. `test_home_root_skips_tcc_dirs`, `test_home_root_offers_dot_dir_but_not_tcc_dir`, `test_scoped_tcc_dir_is_still_indexed`, `test_nested_dir_sharing_a_tcc_name_is_not_pruned`, and `test_explicit_home_search_keeps_gated_folders_after_index_warms` pin this.
 
 ## Security
 
-Both file and directory candidates are resolved with `os.path.realpath` **before** the `is_sensitive_path` check, so a symlink pointing into a sensitive tree is rejected on its real path rather than its link path. `FileIndex._walk` and the fallback collector inside `api_file_search` must remain symmetric: a divergence would let a sensitive target be reachable as a file but not as a directory, or the reverse. Realpath here guards sensitive targets, not root containment; the scope rule above documents the deliberate boundary.
+Both file and directory candidates are resolved with `os.path.realpath` **before** the `is_sensitive_canonical_path` check, so a symlink pointing into a sensitive tree is rejected on its real path rather than its link path. `FileIndex._walk` and the fallback collector inside `api_file_search` must remain symmetric: a divergence would let a sensitive target be reachable as a file but not as a directory, or the reverse. Realpath here guards sensitive targets, not root containment; the scope rule above documents the deliberate boundary.
 
 ## FileIndex
 
-`FileIndex` keeps an in-memory list of entries per canonical project root, rebuilds it on a background refresh loop, and shares instances across slots through `FileIndexRegistry`. `test_acquire_same_root_shares_index`, `test_release_stops_index_at_zero_refcount`, and `test_stop_cancels_refresh` pin lifecycle and ownership.
+`FileIndex` keeps an in-memory list of entries per canonical project root and shares instances across slots through `FileIndexRegistry`. The registry is demand-driven: the first scoped search for a root (`FileIndexRegistry.ensure`) starts a background build and returns `None`, so that search — and any search while the build runs — takes the per-request walk; once the index is ready, later searches use it. There is no background timer. A search that finds the index older than `_REFRESH_TTL_SECS` triggers one background rebuild (`FileIndex.maybe_refresh`) while the current entries keep serving, so a root nobody searches is never re-walked. The trade-off is bounded staleness: a file created since the last build surfaces only after the next refresh completes, which is acceptable for a typeahead and is covered by the walk fallback before the first build finishes. The build runs on the dedicated path-transfer pool (`executors.run_in_cron_pool` on `path_transfer_executor()`), not the loop's default executor, with an execution ceiling (`_WALK_EXEC_CEILING_SECS`); the ceiling bounds the await, not the walk thread, so a timed-out or failed build marks the root **walk-only** (`FileIndex.usable` is then false) — the endpoint serves it from the walk and `maybe_refresh` never retries, so a slow or dead mount costs at most one abandoned walk per root rather than one per search. A truncated index (over the entry cap) is likewise never refreshed and not used. The registry holds at most `_MAX_CACHED_ROOTS` indexes and evicts the least-recently-searched root (cancelling its in-flight build) past that bound, so browsing many folders cannot accumulate unbounded indexes. The walk-only verdict outlives eviction: the registry keeps it for up to `_MAX_WALK_ONLY_ROOTS` evicted roots and re-applies it when the root is searched again, so evicting and revisiting a slow root never restarts its walk. Because cancelling a build stops only its await, a walk thread can outlive its `FileIndex`; `_RUNNING_WALKS` lists every root whose walk thread is still running, and `maybe_refresh` starts no walk for such a root, so a root evicted mid-build is not walked twice at once. `test_ensure_builds_in_background_first_call_returns_none`, `test_ensure_same_root_shares_index`, `test_ensure_triggers_ttl_refresh_once_ready`, `test_truncated_index_is_not_refreshed`, `test_ensure_failed_build_marks_walk_only_and_does_not_retry`, `test_ensure_evicts_least_recently_searched_past_cap`, `test_walk_timeout_backoff_survives_eviction_and_revisit`, `test_revisit_while_evicted_walk_still_runs_starts_no_second_walk`, and `test_stop_cancels_inflight_rebuild` pin this lifecycle and ownership.
 
 Each entry is a 6-tuple: `(path, name, relpath, size, mtime, kind)` where `kind` is `"file"` or `"dir"` and directory entries carry `size: 0`.
 
@@ -309,7 +374,7 @@ per-request walk.
 
 ## Scope of this module
 
-This document covers discovery -- how the two endpoints and the index find
+This document covers discovery -- how the three endpoints and the index find
 files and directories by name and by content, and how the picker stages them in
 the composer -- and the folder reference lifecycle below.
 
@@ -338,6 +403,12 @@ The recorded tokens are persisted per slot beside the staged files
 (`chatFileTokenDrafts`, sessionStorage), so a chip restored after a reload
 keeps them and behaves like one picked in the current page.
 Uploaded/dropped files have no token and keep a state-only remove.
+A split pane's composer gets the same pick and chip remove from the
+`Composer` root's Mention atom (`chat-core/composer/mention.ts`): the pane
+hands the root its staged-file list, the atom keeps each pick's token per slot
+in memory, and the pane's send resolves `@rel/` tokens against the pane's
+project. The pane keeps no alias drafts across a reload and runs no hand-edit
+reconciliation; those stay with the main chat's composer.
 
 A file chip is kept in step with its mention text in both directions
 (`website/src/pages/chat/page/composerFileMentions.ts`). The file tree's "Add to
@@ -407,7 +478,7 @@ shows literally — the same trade-off inline file mentions make.
 | `website/src/pages/chat/FileBrowserRail.tsx` | Files tab: Name/Content toggle, result rows, status row |
 | `website/src/api/fileGrep.ts` | `/api/file-grep` client and result types |
 | `src/kiro_crew/dashboard/file_index.py` | `FileIndex`, `FileIndexRegistry` |
-| `website/src/components/FilePickerMenu.tsx` | Picker UI, `kind` propagation, trailing-slash insertion, `pathMode`, `pathTail` (rows show their root-relative folder cut from the start, so same-named results stay distinguishable in a narrow menu; `ChatEmbed` opts in, the dashboard keeps the full path cut at the end) |
+| `website/src/components/FilePickerMenu.tsx` | Picker UI, `kind` propagation, trailing-slash insertion, `pathMode`, `pathTail` (rows show their root-relative folder cut from the start, so same-named results stay distinguishable in a narrow menu; `ChatEmbed` and a split pane's composer opt in), and, without `pathTail` (the main chat), same-name path disambiguation (`disambiguatedPaths`, over `buildFileLabels`) |
 | `website/src/components/composerTokens.ts` | Caret-relative `@` / `$` / `./` token matchers and the shared token replace |
 | `website/src/components/ChatInput.tsx` | Composer wiring: mounts the trigger pickers and the preview strip |
 | `website/src/chat-core/composer/pickers.ts` | Which trigger picker the text at the caret opens (`@` / `$` / `./` / `/`), one rule for the textarea and the Lexical editor; store-free, shared by `ChatInput` and `ChatEmbed` |
@@ -415,10 +486,11 @@ shows literally — the same trade-off inline file mentions make.
 | `website/src/chat-core/composer/pickerSource.ts` | Where the menus read from; a read the host's source does not carry is a menu not mounted |
 | `website/src/components/dashboardPickerSource.ts` | The dashboard's source: its api client, under the query keys the dashboard already uses |
 | `website/src/app-sdk/embedPickerSource.ts` | `ChatEmbed`'s source: the app's scoped client, with a read only for an endpoint the app declared |
-| `website/src/components/chat-input/FilePreviewStrip.tsx` | Pending file/folder preview strip: basename-first folder labels, per-tile remove |
+| `website/src/components/chat-input/FilePreviewStrip.tsx` | The composer's attachment tray: staged files, folder references and uploads in flight in one row of 64px tiles, basename-first labels, per-tile remove |
 | `website/src/utils/fileTokens.ts` | Attachment-marker owner: file AND dir token parse/serialize/resolve |
 | `website/src/utils/chatFileTokenDrafts.ts` | Per-slot persistence of file-chip aliases beside the staged-file drafts |
 | `website/src/chat-core/composer/outgoingTurn.ts` | Send and steer serialization: `[attached_dir N]` + `meta.dirs` on a send, `@rel/` kept on the text-only steer |
+| `website/src/chat-core/composer/mention.ts` | The Mention atom: a split pane's `@` file pick and file-chip remove through the `Composer` root, and `stripPickedToken`, shared with `ChatEmbed` |
 | `website/src/pages/ChatPage.tsx` | The host that composes the owners below |
 | `website/src/pages/chat/page/composerSend.ts` | Sends the outgoing turn (`buildOutgoingTurn`, `sendTurn`) |
 | `website/src/pages/chat/page/composerStaging.ts` | Staged-resource state; folder chips derived from `@rel/` tokens (`useStagedFolderRefs`) |
@@ -440,13 +512,18 @@ shows literally — the same trade-off inline file mentions make.
 | `test/test_file_grep.py` | Engine parity, the stdin pattern channel, anchored exclusions, deadline-bounded extraction, row redaction |
 | `website/src/test/FileBrowserRail.test.tsx` | Toggle default and remount, request floor, status row, document note, project-switch invalidation |
 | `website/src/test/fileGrep.test.ts` | The wire call: path, URL-encoded `root`/`q`, body returned as-is, transport errors surface |
-| `test/test_file_index.py` | Index build, refresh, registry refcounting |
+| `test/test_file_index.py` | Index build, refresh, registry sharing, LRU eviction and walk-only verdicts |
 | `test/test_file_search_dirs.py` | Directory results, `kinds` filter, independent scan budgets, dirs-visited ceiling, symlink security |
+| `test/test_file_search_path_query_rank.py` | A query naming a path ranks the file that holds it verbatim first on both result paths; a query without a separator keeps name matches first |
 | `website/src/test/FilePickerMenu.dirs.test.tsx` | Folder rows, selection payloads, trailing slash |
+| `website/src/test/FilePickerMenu.specs.test.tsx` | Spec pick: lists `.kiro/specs/` (folders first, a loose file still pickable), names the project on each row, passes the typed prefix, inserts a folder mention, falls back to fuzzy search inside a spec or without a project |
+| `website/src/test/FilePickerMenu.sameName.test.tsx` | Same-named rows: shortest distinguishing parent, head-anchored cut, separator awareness, unique-named rows unchanged |
+| `website/src/test/uploadDisplayName.test.tsx` | An upload named as attached: the name read back, counted labels, the composer tiles, the sent message's chips and cards, the file tab, the pinned-prompt banner, the stash list, the spoken message, and a shell approval left as it runs |
 | `website/src/test/ChatInput.dirStripHeight.test.tsx` | Preview-strip height compensation for a folders-only strip |
 | `website/src/test/fileTokens.dirs.test.ts` | Token parse/serialize/resolve units, label widening, lossless spaced paths |
 | `website/src/chat-core/composer/outgoingTurn.test.ts` | Send and steer serialization at the turn: `[attached_dir N]` + `meta.dirs[N-1]` resolved against the project on a send, `@rel/` kept on a steer |
 | `website/src/test/ChatPage.dirStaging.test.tsx` | Token-derived staging, per-slot draft survival, remove parity, send serialization + `meta.dirs` |
+| `website/src/test/ChatPane.composerParity.test.tsx` | A split pane's `@` menu: a picked file's chip remove strips its token, rows cut from the start, a picked folder sent against the pane's project |
 | `website/src/test/ChatPage.chipUndo.test.tsx` | File-chip remove then undo/redo: attachment restored and sent, removed again, duplicate-token, prefix-sibling, old-project-alias, after-reload and post-send cases |
 | `website/src/test/chatFileTokenDrafts.test.ts` | Alias-draft roundtrip and corruption guard |
 | `website/src/test/renderUserContent.dirs.test.tsx` | Bubble chips: fresh, replay, mixed file+dir, paste-adjacent |

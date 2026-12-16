@@ -103,7 +103,7 @@ class TestNameCollisionPreservation:
         # packaged copy deterministically newer so the update gate fires.
         _bump_mtime(src / "SKILL.md")
 
-        _ensure_builtin_skills(base)
+        set_aside = _ensure_builtin_skills(base)
 
         installed = base / "deploy" / "SKILL.md"
         assert "packaged builtin" in installed.read_text(encoding="utf-8")
@@ -111,12 +111,15 @@ class TestNameCollisionPreservation:
         backup = base / ".deploy.user-backup"
         assert "USER original" in _backup_skill_md(backup).read_text(encoding="utf-8")
         assert (backup / "scripts" / "run.sh").read_text(encoding="utf-8") == "echo user"
+        # Reported so the gateway can tell the user where their skill went.
+        assert set_aside == [("deploy", backup)]
 
     def test_in_place_edited_builtin_not_destroyed_on_update(
         self, builtin_root: Path, base: Path
     ) -> None:
         src = _make_skill(builtin_root, "helper", "v1")
-        _ensure_builtin_skills(base)  # clean install, provenance recorded
+        # A clean install sets nothing aside, so the user is told nothing.
+        assert _ensure_builtin_skills(base) == []  # provenance recorded
 
         # A user edit to the installed copy makes it user data; the packaged
         # v2 must still install, with the edit preserved in quarantine.
@@ -542,15 +545,25 @@ class TestLegitimateUpdatesStillHappen:
         vanished = base / "aaa-helper" / "SKILL.md"
         seen = [0]
 
+        def _count(self: Path, *args: object, **kwargs: object) -> os.stat_result:
+            seen[0] += self == vanished
+            return real_stat(self, *args, **kwargs)  # type: ignore[arg-type]
+
+        # How many ``Path.stat`` calls one exists() probe makes: one up to CPython 3.13,
+        # none from 3.14, where exists() asks ``os.path`` instead.
+        with monkeypatch.context() as probe:
+            probe.setattr(Path, "stat", _count)
+            assert vanished.exists()
+        probe_stats, seen[0] = seen[0], 0
+
         def _vanish(self: Path, *args: object, **kwargs: object) -> os.stat_result:
-            # The FIRST stat of the destination is the sync's own exists()
-            # probe, which must succeed -- otherwise the manifest comparison is
-            # never reached and this test proves nothing. Every stat after it
-            # raises, which is the real race: the destination was claimed while
-            # the tree walks ran in between.
+            # The sync's own exists() probe of the destination must succeed --
+            # otherwise the manifest comparison is never reached and this test
+            # proves nothing. Every stat after it raises, which is the real race:
+            # the destination was claimed while the tree walks ran in between.
             if self == vanished:
                 seen[0] += 1
-                if seen[0] > 1:
+                if seen[0] > probe_stats:
                     raise FileNotFoundError(2, "No such file or directory", str(self))
             return real_stat(self, *args, **kwargs)  # type: ignore[arg-type]
 
@@ -564,7 +577,9 @@ class TestLegitimateUpdatesStillHappen:
         monkeypatch.undo()
 
         # The comparison past the exists() probe was actually reached.
-        assert seen[0] > 1, f"manifest comparison never stat'd the destination ({seen[0]})"
+        assert (
+            seen[0] > probe_stats
+        ), f"manifest comparison never stat'd the destination ({seen[0]})"
         # The skill queued after the vanished one was still processed.
         assert "v2" in (base / "zzz-later" / "SKILL.md").read_text(encoding="utf-8")
 
@@ -724,7 +739,6 @@ class TestVerificationBounds:
         assert _skill_tree_fingerprint(a) is None
         assert skills_mod._trees_stat_equal(a, a) is False
 
-    @pytest.mark.skipif(os.name == "nt", reason="hardlink semantics differ")
     def test_hardlinked_file_is_unprovable(self, tmp_path: Path) -> None:
         # A hardlink planted at a walked name aliases an inode that may live
         # anywhere (e.g. a credential file); the descriptor-pinned reader
@@ -873,15 +887,16 @@ class TestConcurrentSync:
         self, builtin_root: Path, base: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # Another process recreates the destination between our claim and our
-        # copytree: losing the race keeps the winner's copy and moves on.
+        # publish: losing the race keeps the winner's copy and moves on, and
+        # our staged copy is cleaned up instead of overwriting it.
         _make_skill(base, "deploy", "USER original")
         src = _make_skill(builtin_root, "deploy", "packaged")
         _bump_mtime(src / "SKILL.md")
         real_copytree = skills_mod.shutil.copytree
 
         def _race(src_arg: object, dst_arg: object, **kw: object) -> object:
-            real_copytree(str(src_arg), str(dst_arg), **kw)  # winner lands first
-            raise FileExistsError(str(dst_arg))
+            real_copytree(str(src_arg), str(base / "deploy"))  # winner lands first
+            return real_copytree(str(src_arg), str(dst_arg), **kw)
 
         monkeypatch.setattr(skills_mod.shutil, "copytree", _race)
         _ensure_builtin_skills(base)  # must not raise
@@ -890,6 +905,7 @@ class TestConcurrentSync:
         assert "USER original" in _backup_skill_md(base / ".deploy.user-backup").read_text(
             encoding="utf-8"
         )
+        assert not list(base.glob(".deploy.sync-stage*"))
 
 
 @pytest.mark.real_builtin_skills_sync
@@ -1313,8 +1329,8 @@ class TestMarkerNameCollision:
     ) -> None:
         # The tree walk excludes the marker name, so a directory holding ONLY
         # a user-made file at that name reports content-free and takes the
-        # placeholder-removal path. Before the fix that path unlinked the
-        # file unverified; it must instead fail verification (the content is
+        # placeholder-removal path. That path must not unlink the file
+        # unverified; it must instead fail verification (the content is
         # no fingerprint of this tree) and quarantine the directory intact.
         user = base / "deploy"
         user.mkdir()

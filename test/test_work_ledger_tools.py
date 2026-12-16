@@ -12,6 +12,7 @@ in the dispatch table resolves as tabulated against both tool halves.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from aiohttp.test_utils import make_mocked_request
 from kiro_crew import validation
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.work_vocab import worker_statuses
 
 #: The real implementation, captured before the autouse fixture stubs the name.
 #: A test that drives the true branch has to reach past its own default.
@@ -56,7 +58,8 @@ def _open_route(monkeypatch):
     with the same caveat: the real probe reads the session store, which a
     ``make_mocked_request`` slot cannot answer, and it FAILS CLOSED — so leaving it
     live would make every test's caller read as mirrored and refused.
-    ``test_an_outbound_mirrored_session_is_refused`` drives the true branch.
+    ``test_an_outbound_mirrored_session_is_refused_like_a_channel_one`` drives the
+    true branch.
     """
 
     async def _recognized(*a: Any, **k: Any) -> None:
@@ -267,6 +270,19 @@ async def test_a_brief_shows_one_item_and_never_a_sibling_or_the_goal():
     assert ids["item_b"] not in json.dumps(brief)
 
 
+@pytest.mark.asyncio
+async def test_a_brief_names_the_workers_own_session_key_and_no_other():
+    """A worker reads its own key on its first call, never a sibling's."""
+    await two_by_two()
+    await _dispatch(CONDUCTOR_A, "chat-a-sibling", "item A2", {"kind": "human_approval"})
+    status, body = await _brief(WORKER_A)
+    assert status == 200
+    brief = body["brief"]
+    assert brief["session_key"] == WORKER_A
+    assert "worker_session_key" not in brief
+    assert "chat-a-sibling" not in json.dumps(brief)
+
+
 # ── the dispatch table, cell by cell ──────────────────────────────────────
 
 
@@ -398,16 +414,23 @@ async def test_every_store_code_maps_to_the_status_the_rfc_tabulates():
         "no_ledger": 404,
         "unknown_item": 404,
         "already_bound": 409,
+        "duplicate_item": 409,
         "item_closed": 409,
         "item_cap_exceeded": 409,
         "goal_concurrency_cap_reached": 409,
+        "host_memory_critical": 409,
         "depth_exceeded": 409,
         "crew_log_incomplete": 409,
         "cache_dirty": 409,
+        "retired_history_full": 409,
         "field_too_long": 400,
         "invalid_action": 400,
         "invalid_status": 400,
         "invalid_value": 400,
+        "wake_at_requires_progress": 400,
+        "wake_at_invalid": 400,
+        "wake_at_in_past": 400,
+        "wake_at_too_far": 400,
         # Maintenance-only: raised by ``purge_conductor``, reachable from no
         # route. Mapped so the exhaustiveness property above keeps its meaning.
         "ledger_not_finished": 409,
@@ -439,6 +462,11 @@ async def test_already_bound_is_409():
 @pytest.mark.asyncio
 async def test_item_closed_is_409_for_both_halves():
     ids = await two_by_two()
+    assert (
+        await _record(
+            CONDUCTOR_A, {"action": "verdict", "item_id": ids["item_a"], "verdict": "pass"}
+        )
+    )[0] == 200
     status, _ = await _record(
         CONDUCTOR_A, {"action": "close", "item_id": ids["item_a"], "state": "accepted"}
     )
@@ -509,6 +537,9 @@ async def test_goal_concurrency_cap_reached_is_409_and_concurrency_cap_raises_it
         CONDUCTOR_A, {"action": "create", "title": "d", "acceptance": acceptance}
     )
     assert (status, body["code"]) == (409, wl.CODE_GOAL_CONCURRENCY_CAP_REACHED)
+    assert (
+        await _record(CONDUCTOR_A, {"action": "verdict", "item_id": second, "verdict": "pass"})
+    )[0] == 200
     status, _ = await _record(
         CONDUCTOR_A, {"action": "close", "item_id": second, "state": "accepted"}
     )
@@ -520,11 +551,11 @@ async def test_goal_concurrency_cap_reached_is_409_and_concurrency_cap_raises_it
 
 
 @pytest.mark.asyncio
-async def test_the_item_cap_is_advisory_over_http_and_the_read_flags_it():
-    """A create past ``item_cap`` is admitted; ``cap_exceeded`` turns true on the
-    read's ``conductor`` block, compact reads included, and a new goal clears it."""
+async def test_the_read_carries_the_goal_total_and_no_item_cap():
+    """``goal_items_used`` rides the read's ``conductor`` block, compact reads
+    included, and a new goal restarts it; ``item_cap`` and ``cap_exceeded`` are gone."""
     await two_by_two()
-    status, _ = await _record(CONDUCTOR_A, {"action": "goal", "item_cap": 2})
+    status, _ = await _record(CONDUCTOR_A, {"action": "goal", "goal": "g"})
     assert status == 200
     acceptance = {"kind": "human_approval"}
     # two_by_two already created one item on this board.
@@ -533,32 +564,31 @@ async def test_the_item_cap_is_advisory_over_http_and_the_read_flags_it():
     )
     assert status == 200
     status, read = await _read(CONDUCTOR_A)
-    assert (read["conductor"]["goal_items_used"], read["conductor"]["cap_exceeded"]) == (2, False)
+    assert read["conductor"]["goal_items_used"] == 2
     status, body = await _record(
         CONDUCTOR_A, {"action": "create", "title": "c", "acceptance": acceptance}
     )
     assert status == 200, body
     status, read = await _read(CONDUCTOR_A)
-    assert read["conductor"]["item_cap"] == 2
-    assert (read["conductor"]["goal_items_used"], read["conductor"]["cap_exceeded"]) == (3, True)
+    assert read["conductor"]["goal_items_used"] == 3
+    assert read["conductor"]["created_total"] == 3
+    assert "item_cap" not in read["conductor"] and "cap_exceeded" not in read["conductor"]
     status, compact = await _read_with(CONDUCTOR_A, "compact=true")
     assert status == 200
-    assert (compact["conductor"]["goal_items_used"], compact["conductor"]["cap_exceeded"]) == (
-        3,
-        True,
-    )
+    assert compact["conductor"]["goal_items_used"] == 3
     # A goal the user replaced, recorded with new_goal, starts the count again.
     status, _ = await _record(CONDUCTOR_A, {"action": "goal", "goal": "next", "new_goal": True})
     assert status == 200
     status, read = await _read(CONDUCTOR_A)
-    assert (read["conductor"]["goal_items_used"], read["conductor"]["cap_exceeded"]) == (0, False)
+    assert read["conductor"]["goal_items_used"] == 0
 
 
 @pytest.mark.asyncio
 async def test_a_cap_past_its_ceiling_is_refused_400():
     await two_by_two()
-    status, _ = await _record(CONDUCTOR_A, {"action": "goal", "item_cap": 257})
-    assert status == 400
+    # The removed ``item_cap`` is refused as an unknown field.
+    status, body = await _record(CONDUCTOR_A, {"action": "goal", "item_cap": 20})
+    assert status == 400 and "item_cap" in str(body)
     status, _ = await _record(
         CONDUCTOR_A, {"action": "goal", "concurrency_cap": wl.MAX_GOAL_CONCURRENCY_CAP + 1}
     )
@@ -571,13 +601,12 @@ def test_the_tool_schemas_spell_the_stores_cap_ceilings():
     from kiro_crew import mcp_work
 
     record = validation.WORK_LEDGER_RECORD_SCHEMA
-    item_cap = next(f for f in record.fields if f.name == "item_cap")
+    assert all(f.name != "item_cap" for f in record.fields)
     concurrency = next(f for f in record.fields if f.name == "concurrency_cap")
-    assert (item_cap.min_val, item_cap.max_val) == (1, wl.MAX_GOAL_ITEM_CAP)
     assert (concurrency.min_val, concurrency.max_val) == (1, wl.MAX_GOAL_CONCURRENCY_CAP)
     tool = next(t for t in mcp_work._tool_definitions() if t["name"] == "work_ledger_record")
     props = tool["inputSchema"]["properties"]
-    assert props["item_cap"]["maximum"] == wl.MAX_GOAL_ITEM_CAP
+    assert "item_cap" not in props and "item_cap" not in mcp_work._RECORD_FIELDS
     assert props["concurrency_cap"]["maximum"] == wl.MAX_GOAL_CONCURRENCY_CAP
     assert "concurrency_cap" in mcp_work._RECORD_FIELDS
 
@@ -651,6 +680,26 @@ async def test_invalid_action_is_400():
     status, body = await _record(CONDUCTOR_A, {"action": "delete"})
     assert status == 400
     assert body["code"] == wl.CODE_INVALID_ACTION
+
+
+@pytest.mark.asyncio
+async def test_an_unbound_session_is_told_what_not_bound_means():
+    """A bound worker reads its item; any other session gets ``not_bound`` with what
+    to do next in the refusal itself, so the caller has nothing to work out."""
+    ids = await two_by_two()
+    status, body = await _brief(WORKER_A)
+    assert status == 200, body
+    assert body["brief"]["item_id"] == ids["item_a"]
+
+    status, body = await _brief("chat-nobody-bound")
+    assert (status, body["code"]) == (403, "not_bound")
+    assert "the message you were given is your whole task" in body["error"]
+
+    # A refused report may come from a worker whose item moved on: it gets the
+    # code and no task.
+    status, body = await _report("chat-nobody-bound", {"status": "progress", "summary": "s"})
+    assert (status, body["code"]) == (403, "not_bound")
+    assert "whole task" not in body["error"]
 
 
 @pytest.mark.asyncio
@@ -828,10 +877,11 @@ async def test_a_done_item_waiting_on_the_conductor_is_not_stale():
 
 @pytest.mark.asyncio
 async def test_accept_is_a_route_action_not_a_store_action():
-    """The store's six are pinned by Phase 1, so the seventh lives one layer up."""
+    """The store's six are pinned by Phase 1, so accept and ask live one layer up."""
     assert "accept" not in wl.CONDUCTOR_ACTIONS
+    assert "ask" not in wl.CONDUCTOR_ACTIONS
     assert "accept" in routes.RECORD_ACTIONS
-    assert routes.RECORD_ACTIONS == wl.CONDUCTOR_ACTIONS | {"accept"}
+    assert routes.RECORD_ACTIONS == wl.CONDUCTOR_ACTIONS | {"accept", "ask", "retire"}
     assert routes.RECORD_ACTIONS == validation._WORK_RECORD_ACTIONS
 
 
@@ -998,7 +1048,14 @@ def test_the_schema_caps_restate_the_stores_own():
     pr = next(f for f in report.fields if f.name == "pr")
     assert (pr.min_val, pr.max_val) == (wl.MIN_PR, wl.MAX_PR)
     status = next(f for f in report.fields if f.name == "status")
-    assert status.allowed == wl.WORKER_STATUSES
+    assert status.allowed == frozenset(worker_statuses(False))
+    preview = validation.WORK_REPORT_REMOTE_DISPATCH_SCHEMA
+    assert next(f for f in preview.fields if f.name == "status").allowed == wl.WORKER_STATUSES
+    # Every field but ``status`` is the very same spec, so the two cannot drift.
+    assert [f for f in preview.fields if f.name != "status"] == [
+        f for f in report.fields if f.name != "status"
+    ]
+    assert preview.custom_validator is report.custom_validator
 
     record = validation.WORK_LEDGER_RECORD_SCHEMA
     assert next(f for f in record.fields if f.name == "title").max_len == wl.MAX_TITLE_CHARS
@@ -1011,7 +1068,7 @@ def test_the_schema_caps_restate_the_stores_own():
 def test_the_worker_schema_has_no_conductor_field():
     """The absence IS the guarantee — stronger than an allowlist kept correct by hand."""
     names = {f.name for f in validation.WORK_REPORT_SCHEMA.fields}
-    assert names == {"status", "summary", "artifacts", "pr", "reason"}
+    assert names == {"status", "summary", "artifacts", "pr", "reason", "wake_at", "discussion"}
     for forbidden in (
         "item_id",
         "session",
@@ -1230,57 +1287,6 @@ async def test_an_unreadable_parent_ledger_refuses_the_bootstrap_rather_than_res
     # Nothing was persisted at the wrong depth.
     assert wl.read_conductor(grandchild) is None
     assert ids
-
-
-@pytest.mark.asyncio
-async def test_a_worker_session_is_bound_once_and_never_rebound():
-    """The store permits replacing a binding whose item is terminal, so a session
-    COULD be reused — but a report already in flight from the old work resolves its
-    binding when it LANDS, and there is no unbind path to undo the overwrite. An idle
-    check cannot close that: a turn can start during the awaits before the commit.
-    So the route refuses reuse outright, which makes the race unrepresentable."""
-    ids = await two_by_two()
-    # Close A's item, so the STORE would now allow the binding to be replaced.
-    status, _ = await _record(
-        CONDUCTOR_A, {"action": "close", "item_id": ids["item_a"], "state": "accepted"}
-    )
-    assert status == 200
-    status, body = await _record(
-        CONDUCTOR_A,
-        {"action": "create", "title": "second", "acceptance": {"kind": "human_approval"}},
-    )
-    assert status == 200
-    second = body["item"]["item_id"]
-
-    status, body = await _record(
-        CONDUCTOR_A,
-        {"action": "bind", "item_id": second, "worker_session_key": WORKER_A},
-    )
-    assert status == 409
-    assert body["code"] == "worker_already_dispatched"
-    item = wl.read_work_item(CONDUCTOR_A, second)
-    assert item is not None and item.worker_session_key is None
-    # The original binding is untouched, so no report can be misrouted.
-    assert wl.read_binding(WORKER_A) == (CONDUCTOR_A, ids["item_a"])
-
-    # A FRESH session for the new item is the supported path.
-    _dispatched("chat-a-worker-2", CONDUCTOR_A)
-    status, body = await _record(
-        CONDUCTOR_A,
-        {"action": "bind", "item_id": second, "worker_session_key": "chat-a-worker-2"},
-    )
-    assert status == 200, body
-
-
-def test_the_binding_presence_check_fails_closed(monkeypatch):
-    """An unreadable store must not admit a rebind: the alternative is deciding the
-    one question the refusal exists for on a store that could not answer."""
-
-    def _boom(_key: str):
-        raise OSError("store unreadable")
-
-    monkeypatch.setattr(routes.work_ledger, "binding_path", _boom)
-    assert routes._has_binding("chat-whoever") is True
 
 
 @pytest.mark.asyncio
@@ -1579,6 +1585,45 @@ async def test_read_default_tail_is_the_ceiling_and_events_narrows_or_drops_it(m
 
 
 @pytest.mark.asyncio
+async def test_read_takes_every_event_tail_in_one_executor_hop(monkeypatch):
+    """The read holds the board lock the Crew board's build waits on, so its executor
+    hops must not grow with the board: five items cost the hops one does."""
+    hops: list[object] = []
+    real = asyncio.to_thread
+
+    async def counting(func, /, *args, **kwargs):
+        hops.append(func)
+        return await real(func, *args, **kwargs)
+
+    def create(title: str) -> None:
+        wl.ensure_conductor(CONDUCTOR_A, goal="drive the fleet")
+        wl.apply_conductor_action(
+            CONDUCTOR_A, "create", title=title, acceptance={"kind": "human_approval"}
+        )
+
+    async def hops_of_a_read() -> tuple[int, dict[str, Any]]:
+        # Counted on a second read of the same board, so a once-only load on a
+        # first read (the code-channel store) is never taken for a per-item cost.
+        assert (await _read(CONDUCTOR_A))[0] == 200
+        hops.clear()
+        status, body = await _read(CONDUCTOR_A)
+        assert status == 200
+        return len(hops), body
+
+    monkeypatch.setattr(asyncio, "to_thread", counting)
+    create("item 0")
+    one_item, _ = await hops_of_a_read()
+    for n in range(1, 5):
+        create(f"item {n}")
+    five_items, body = await hops_of_a_read()
+    assert len(body["items"]) == 5
+    assert five_items == one_item
+    for row in body["items"]:
+        tail = wl.read_events(CONDUCTOR_A, row["item_id"], limit=routes._MAX_EVENT_TAIL)
+        assert row["events"] == [event.to_dict() for event in tail]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "query,field",
     [
@@ -1629,6 +1674,9 @@ async def test_read_filters_by_item_id(monkeypatch):
 @pytest.mark.asyncio
 async def test_read_filters_by_state(monkeypatch):
     ids = await _three_dated_items(monkeypatch)
+    assert (
+        await _record(CONDUCTOR_A, {"action": "verdict", "item_id": ids[0], "verdict": "pass"})
+    )[0] == 200
     status, body = await _record(
         CONDUCTOR_A, {"action": "close", "item_id": ids[0], "state": "accepted", "decision": "ok"}
     )
@@ -1776,6 +1824,72 @@ async def test_a_compact_read_shows_a_stale_worker(monkeypatch):
     _, full = await _read(CONDUCTOR_A)
     full_row = next(r for r in full["items"] if r["item_id"] == ids["item_a"])
     assert (row["stale"], row["orphaned"]) == (full_row["stale"], full_row["orphaned"])
+
+
+@pytest.mark.asyncio
+async def test_a_report_the_harness_never_delivered_shows_on_both_reads():
+    """A worker whose ``work_report`` failed undelivered is not a silent stall: the
+    full and the compact read both carry ``report_undelivered`` for its item, the
+    other conductor's item carries none, and a report that then lands clears it."""
+
+    ids = await two_by_two()
+    assert wl.note_undelivered(WORKER_A, "work_report") is not None
+    _, full = await _read(CONDUCTOR_A)
+    row = next(r for r in full["items"] if r["item_id"] == ids["item_a"])
+    assert row["report_undelivered"]["tool"] == "work_report"
+    _, compact = await _read_with(CONDUCTOR_A, "compact=true")
+    assert compact["items"][0]["report_undelivered"] == row["report_undelivered"]
+    _, other = await _read(CONDUCTOR_B)
+    assert other["items"][0]["report_undelivered"] is None
+
+    status, _ = await _report(WORKER_A, {"status": "progress", "summary": "got through"})
+    assert status == 200
+    _, after = await _read(CONDUCTOR_A)
+    assert after["items"][0]["report_undelivered"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_close_deletes_the_items_undelivered_record():
+    """A closed item reads no flag, so its record must not stay behind forever."""
+
+    ids = await two_by_two()
+    wl.note_undelivered(WORKER_A, "work_report")
+    status, _ = await _record(
+        CONDUCTOR_A, {"action": "close", "item_id": ids["item_a"], "state": "abandoned"}
+    )
+    assert status == 200
+    assert not wl.undelivered_path(WORKER_A).exists()
+
+
+@pytest.mark.asyncio
+async def test_an_unrecorded_close_keeps_the_items_undelivered_flag(monkeypatch):
+    """The close is undone when the crew log does not confirm it, and the item it
+    leaves open still says its worker's report never arrived."""
+
+    ids = await two_by_two()
+    wl.note_undelivered(WORKER_A, "work_report")
+    monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: False)
+    status, _ = await _record(
+        CONDUCTOR_A, {"action": "close", "item_id": ids["item_a"], "state": "abandoned"}
+    )
+    assert status == 503
+    item = wl.read_work_item(CONDUCTOR_A, ids["item_a"])
+    assert not item.is_terminal
+    assert wl.read_undelivered(CONDUCTOR_A, item)["tool"] == "work_report"
+
+
+@pytest.mark.asyncio
+async def test_a_brief_that_gets_through_clears_a_failed_brief():
+    """The block tells a worker to retry with the qualified name at once, so a
+    retried ``work_brief`` clears the flag without waiting for a report."""
+
+    ids = await two_by_two()
+    wl.note_undelivered(WORKER_A, "work_brief")
+    status, _ = await _brief(WORKER_A)
+    assert status == 200
+    _, after = await _read(CONDUCTOR_A)
+    row = next(r for r in after["items"] if r["item_id"] == ids["item_a"])
+    assert row["report_undelivered"] is None
 
 
 @pytest.mark.asyncio

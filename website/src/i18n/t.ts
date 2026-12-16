@@ -32,37 +32,63 @@
  */
 
 import { i18next } from './index'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Translate `key`, returning the English fallback when it is missing and the
  * key itself only if English lacks it too.
  *
  * @param key   dotted catalog path, e.g. `pages.settings.displayPanel.view`
- * @param vars  interpolation values for `{{placeholders}}` in the string
+ * @param vars  interpolation values for `{{placeholders}}` in the string. Each
+ *              text value is displayed exactly as given and i18next never
+ *              parses it (see `showValuesLiterally` in `./index`).
  */
 export function i18nT(key: string, vars?: Record<string, unknown>): string {
-  if (vars !== undefined || !i18next.isInitialized) return i18next.t(key, vars ?? {}) as string
+  const cacheKey = vars === undefined ? key : valuesCacheKey(key, vars)
+  if (cacheKey === null || !i18next.isInitialized) return i18next.t(key, vars ?? {}) as string
   if (watchedStore !== i18next.store) watchStore()
   if (cachedLanguage !== i18next.language) {
     plainCache.clear()
     cachedLanguage = i18next.language
   }
-  let value = plainCache.get(key)
+  let value = plainCache.get(cacheKey)
   if (value === undefined) {
-    value = i18next.t(key, {}) as string
-    plainCache.set(key, value)
+    value = i18next.t(key, vars ?? {}) as string
+    if (vars !== undefined && plainCache.size >= MAX_CACHED_WITH_VALUES) plainCache.clear()
+    plainCache.set(cacheKey, value)
   }
   return value
 }
 
-/* Results of calls WITHOUT `vars`, for the active language.
+/* A call with `vars` is as pure as one without when every value is a string,
+ * a finite number or a boolean: the answer is then a function of (language,
+ * key, values, loaded catalogs), and `count`, `context` and the other i18next
+ * options are values in the cache key like any other. Any other value (an
+ * object, a function, NaN) is not keyed and goes to i18next. The key is the
+ * JSON of [key, name, value, ...], so no value can spell another set of values
+ * and `'1'` stays apart from `1`; it starts with `[`, which no catalog key
+ * does, so it never meets a call without `vars`. Values are unbounded (a path,
+ * a label), so the cache is dropped whole once it holds
+ * `MAX_CACHED_WITH_VALUES` entries. */
+const MAX_CACHED_WITH_VALUES = 5000
+function valuesCacheKey(key: string, vars: Record<string, unknown>): string | null {
+  const parts: unknown[] = [key]
+  for (const name of Object.keys(vars)) {
+    const value = vars[name]
+    if (typeof value !== 'string' && typeof value !== 'boolean' && !(typeof value === 'number' && Number.isFinite(value))) return null
+    parts.push(name, value)
+  }
+  return JSON.stringify(parts)
+}
+
+/* Results of calls without `vars`, and of calls whose values can be keyed
+ * (`valuesCacheKey`), for the active language.
  *
  * The composer and the message rows re-render on every keystroke, and each
  * i18next lookup allocates (option merging, key splitting, resource walk):
  * measured at about 0.9 MB and 5 ms per keystroke at 4x CPU throttle. A call
  * with no `vars` is a pure function of (language, key, loaded catalogs), so it
- * is cached here. A call with `vars` can depend on them (interpolation,
- * plurals via `count`, `context`) and always goes to i18next.
+ * is cached here.
  *
  * The cache is dropped whenever its answer could change: the active language
  * differs from the one it was filled under (checked on every call, so no event
@@ -78,6 +104,7 @@ let watchedStore: typeof i18next.store | undefined
 function dropPlainCache(): void {
   plainCache.clear()
 }
+registerModuleStateReset(dropPlainCache)
 function watchStore(): void {
   watchedStore?.off('added', dropPlainCache)
   watchedStore?.off('removed', dropPlainCache)

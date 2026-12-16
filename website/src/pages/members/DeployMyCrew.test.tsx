@@ -14,7 +14,7 @@
  * this panel can give that a reader would act on.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import DeployMyCrewDialog, {
   deployAge,
@@ -373,6 +373,11 @@ describe('deployAge', () => {
   it('drops a zero part rather than printing "2d 0h"', () => {
     expect(deployAge(NOW / 1000 - 2 * 24 * 3600, NOW)).not.toMatch(/0/)
   })
+
+  it('keeps the narrow unit for a stat card and says unit words for a sentence (#36611)', () => {
+    expect(deployAge(NOW / 1000 - 13 * 60, NOW)).toBe('13m')
+    expect(deployAge(NOW / 1000 - 13 * 60, NOW, 'short')).toBe('13\u00A0min')
+  })
 })
 
 describe('the panel', () => {
@@ -405,11 +410,9 @@ describe('the panel', () => {
     await waitFor(() => expect(screen.getByTestId('deploy-state-none')).toBeTruthy())
     expect(screen.queryByTestId('deploy-error')).toBeNull()
     expect(screen.queryByTestId('deploy-details')).toBeNull()
-    // The button only opens Settings, and its label says so; the line under
-    // it says the one thing the label cannot: nothing is created until the
-    // steps there are confirmed.
+    // The button only opens Settings, and its label says so.
     expect(screen.getByTestId('deploy-action-deploy').textContent).toContain('Settings')
-    expect(screen.getByTestId('deploy-action-hint').textContent).toContain('Nothing is created')
+    expect(screen.queryByTestId('deploy-action-hint')).toBeNull()
 
     fireEvent.click(screen.getByTestId('deploy-action-deploy'))
     expect(navigateSpy).toHaveBeenCalledWith('/settings/instances')
@@ -450,15 +453,15 @@ describe('the panel', () => {
     await waitFor(() => expect(screen.getByTestId('deploy-state-deploying')).toBeTruthy())
     expect(cloudLaunches).toHaveBeenCalledTimes(1)
 
-    await vi.advanceTimersByTimeAsync(4_100)
+    await act(() => vi.advanceTimersByTimeAsync(4_100))
     expect(cloudLaunches).toHaveBeenCalledTimes(2)
 
     // The second read says it finished: no third read follows.
     cloudLaunches.mockResolvedValue({ jobs: [job()] })
-    await vi.advanceTimersByTimeAsync(4_100)
+    await act(() => vi.advanceTimersByTimeAsync(4_100))
     await waitFor(() => expect(screen.getByTestId('deploy-state-deployed')).toBeTruthy())
     const settled = cloudLaunches.mock.calls.length
-    await vi.advanceTimersByTimeAsync(8_500)
+    await act(() => vi.advanceTimersByTimeAsync(8_500))
     expect(cloudLaunches).toHaveBeenCalledTimes(settled)
   })
 
@@ -611,10 +614,8 @@ describe('the panel', () => {
     expect(notice.textContent).toContain('the task role could not be assumed')
     // Never offered as reachable: the failed fixture still carries a machine.
     expect(screen.queryByTestId('deploy-address')).toBeNull()
-    // The same label and where-it-leads line as the not-deployed state, for
-    // the same button.
+    // The same label as the not-deployed state, for the same button.
     expect(screen.getByTestId('deploy-action-deploy').textContent).toContain('Settings')
-    expect(screen.getByTestId('deploy-action-hint').textContent).toContain('Nothing is created')
 
     fireEvent.click(screen.getByTestId('deploy-action-deploy'))
     expect(navigateSpy).toHaveBeenCalledWith('/settings/instances')
@@ -687,7 +688,6 @@ describe('the panel', () => {
     expect(screen.queryByTestId('deploy-check-console')).toBeNull()
     // The one thing to do is the same as with no launch: the set-up flow.
     expect(screen.getByTestId('deploy-action-deploy').textContent).toContain('Settings')
-    expect(screen.getByTestId('deploy-action-hint').textContent).toContain('Nothing is created')
     fireEvent.click(screen.getByTestId('deploy-action-deploy'))
     expect(navigateSpy).toHaveBeenCalledWith('/settings/instances')
     expect(onClose).toHaveBeenCalledTimes(1)
@@ -792,7 +792,9 @@ describe('the panel', () => {
     renderWithProviders(<DeployMyCrewDialog open={false} onClose={() => {}} members={MEMBERS} />)
 
     // Opening the page must not cost a request against the operator's account.
-    await new Promise((r) => setTimeout(r, 20))
+    // An enabled query fires from the mount effect; flushing the mount's effects
+    // and the boot reads they start inside act() is enough to see one.
+    await act(async () => {})
     expect(cloudLaunches).not.toHaveBeenCalled()
   })
 })

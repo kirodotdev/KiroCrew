@@ -6,7 +6,7 @@
  * them: the session filter rows and sort menu in `chat-sidebar/SearchDock.tsx`, and the
  * reasoning-effort levels in `lib/effort.ts` (the `强度 High` in the bug report).
  *
- * The Overview status tiles (`UPTIME` / `SESSIONS` / … above the big numbers) had a
+ * The Overview status tiles (`UPTIME` / `CRON JOBS` above the big numbers) had a
  * different cause with the same symptom: their labels sat in an inline array, so they
  * WERE counted — 6 `object-prop` findings against `pages/OverviewPage.tsx` — and were
  * simply deferred. Converting them here drives that file's ceiling to zero.
@@ -24,7 +24,6 @@ import { EFFORT_LABEL_KEY, effortLabel } from '../lib/effort'
 import { FILTER_LABEL_KEY, FILTER_DESCRIPTION_KEY, SORT_LABEL_KEY } from '../pages/ChatSidebar'
 import { STAT_LABEL_KEY } from '../pages/OverviewPage'
 import { NEW_MENU_LABEL_KEY, NEW_MENU_DESC_KEY } from '../pages/chat/SidePanel'
-import { STATE_LABEL_KEY } from '../apps/auto-research/ResearchLabPage'
 
 function flatten(obj: unknown, prefix = ''): Record<string, string> {
   const out: Record<string, string> = {}
@@ -40,7 +39,9 @@ function flatten(obj: unknown, prefix = ''): Record<string, string> {
 const en = flatten((CATALOGS.en as { translation: unknown }).translation)
 const zh = flatten((CATALOGS['zh-CN'] as { translation: unknown }).translation)
 
-const TABLES: Record<string, Record<string, string>> = {
+// `null` is a legitimate value in NEW_MENU_DESC_KEY: a row whose label already
+// says it all renders no second line, so there is no key to resolve.
+const TABLES: Record<string, Record<string, string | null>> = {
   EFFORT_LABEL_KEY,
   FILTER_LABEL_KEY,
   FILTER_DESCRIPTION_KEY,
@@ -48,13 +49,14 @@ const TABLES: Record<string, Record<string, string>> = {
   STAT_LABEL_KEY,
   NEW_MENU_LABEL_KEY,
   NEW_MENU_DESC_KEY,
-  STATE_LABEL_KEY,
 }
 
 describe('user-visible label tables hold catalog keys', () => {
   for (const [name, table] of Object.entries(TABLES)) {
+    const keys = Object.values(table).filter((key): key is string => key !== null)
+
     it(`${name}: every value is a key that exists in English`, () => {
-      const missing = Object.values(table).filter(key => !(key in en))
+      const missing = keys.filter(key => !(key in en))
       expect(missing).toEqual([])
     })
 
@@ -63,19 +65,17 @@ describe('user-visible label tables hold catalog keys', () => {
       // anything else identical to English means an untranslated catalog entry.
       const SYMBOLIC = new Set(['pages.chatSidebar.sort_name_asc', 'pages.chatSidebar.sort_name_desc'])
       // "Issues" is a borrowed product noun, not copy: it names GitHub's Issues
-      // surface. The shipped zh-CN catalog already leaves it verbatim at
-      // `apps.issueRadar.components.issueList.issues`,
-      // `apps.issueRadar.components.leftRail.issues` and
-      // `components.issuePanel.issues`, all of which predate this table. Demanding
-      // a translation here would make the side panel disagree with the three
-      // surfaces it navigates to, so the exemption follows the existing catalog
-      // rather than inventing a fourth spelling.
+      // surface. The shipped zh-CN catalog already leaves the English noun
+      // untranslated at `components.issuePanel.issues`, which predates this
+      // table. Demanding a translation here would make the side panel disagree
+      // with the surface it navigates to, so the exemption follows the existing
+      // catalog rather than inventing a second spelling.
       const BORROWED = new Set(['pages.chat.sidePanel.menu_issues',
         // "Git" is the version-control tool's proper name, not copy - every
         // locale ships it verbatim (matching components.gitPanel.title, which
         // the sidecar documents as do-not-translate).
         'pages.chat.sidePanel.menu_git'])
-      const untranslated = Object.values(table)
+      const untranslated = keys
         .filter(key => !SYMBOLIC.has(key) && !BORROWED.has(key))
         .filter(key => zh[key] === en[key])
       expect(untranslated).toEqual([])

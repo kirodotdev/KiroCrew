@@ -10,9 +10,13 @@ they raise on a failed call, for callers that need a hard signal.
 
 Auth has two modes, chosen by :meth:`_headers` from whether an OAuth access
 token was given at construction. With a token the client sends
-``Authorization: Bearer <token>`` on every call; without one it sends HTTP
-Basic with the API key as the username (WakaTime's own scheme):
-``Authorization: Basic base64(<api_key>:)``. WakaTime makes API keys write-only
+``Authorization: Bearer <token>`` on every call; without one it sends the API
+key in WakaTime's own Basic scheme, the base64 of the key alone:
+``Authorization: Basic base64(<api_key>)``. The key is the whole credential,
+not the username of a ``user:pass`` pair, so no trailing colon is appended.
+wakatime.com tolerates a trailing colon, but a self-hosted Wakapi/Hackatime
+backend base64-decodes and matches the value exactly, so a colon makes the key
+miss and the backend answers 401 (and 404 on the stats path). WakaTime makes API keys write-only
 on 1 November 2026 (https://wakatime.com/developers, Authentication), so after
 that date reading stats, summaries, or durations needs an OAuth token; the key
 still works for the heartbeat-send path and against a self-hosted
@@ -29,18 +33,34 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import math
 import platform
+import urllib.parse
 from typing import Any
 
 import aiohttp
 
 from kiro_crew import __version__ as _kirocrew_version
+from kiro_crew.dashboard.urls import is_loopback
+from kiro_crew.http_proxy import resolve_proxy
 
 logger = logging.getLogger(__name__)
 
 # Public WakaTime API. A self-hosted Wakapi/Hackatime backend overrides this via
 # config.wakatime.api_base_url; both expose the same v1 surface.
 DEFAULT_API_BASE = "https://wakatime.com/api/v1"
+
+
+def _proxy_for(url: str) -> str | None:
+    """The configured forward proxy for *url*, or ``None`` to dial it directly.
+
+    A self-hosted Wakapi on this machine (``api_base_url`` on a loopback host) is
+    never sent through a remote proxy: the request carries the API key, and a
+    loopback destination must not leave the machine.
+    """
+    host = urllib.parse.urlparse(url).hostname or ""
+    return None if is_loopback(host) else resolve_proxy(url)
+
 
 # WakaTime's own recommended cap on heartbeats per request. Callers batching
 # more than this should chunk; the client does not silently drop the tail.
@@ -130,7 +150,9 @@ class WakaTimeAuthError(Exception):
     The message says which. A 401/403 is a rejected credential: a bad API key
     or, under OAuth, a rejected or expired bearer token. Unlike the plain read
     verbs, which degrade to an empty result, :meth:`verify` raises on each of
-    these, so a caller validating a credential gets a hard signal.
+    these, so a caller validating a credential gets a hard signal. The strict
+    ``fetch_*`` reads raise it too, on a 401/403 only, so a caller can ask the
+    user to reconnect; their other failures raise :class:`WakaTimeUnavailableError`.
     """
 
 
@@ -143,6 +165,11 @@ class WakaTimeUnavailableError(Exception):
     billing export, where an empty result is a real figure — uses the strict verb
     instead and gets this exception on failure rather than a silent ``[]``.
     """
+
+
+def _raise_if_rejected(status: int | None) -> None:
+    if status == 401 or status == 403:
+        raise WakaTimeAuthError(f"WakaTime rejected the read credential: http={status}")
 
 
 class WakaTimeClient:
@@ -176,10 +203,18 @@ class WakaTimeClient:
         if self._oauth_access_token:
             auth = f"Bearer {self._oauth_access_token}"
         else:
-            # WakaTime Basic auth: the API key is the username, password empty.
-            token = base64.b64encode(f"{self._api_key}:".encode()).decode("ascii")
+            # WakaTime Basic auth: the whole API key is the credential, base64
+            # of the key alone. No trailing colon -- the key is not the username
+            # of a user:pass pair, and a colon makes a self-hosted Wakapi/
+            # Hackatime backend's exact-match decode reject the key.
+            token = base64.b64encode(self._api_key.encode()).decode("ascii")
             auth = f"Basic {token}"
         return {"Authorization": auth, "User-Agent": _user_agent()}
+
+    @property
+    def api_base(self) -> str:
+        """The API base this client reads from, without a trailing slash."""
+        return self._api_base
 
     # ── Session lifecycle ──
 
@@ -224,6 +259,21 @@ class WakaTimeClient:
         Honors a single 429 ``Retry-After`` back-off, clamped, then gives up —
         mirroring WebexClient._api.
         """
+        body, _status = await self._api_with_status(
+            method, path, params=params, payload=payload, timeout=timeout
+        )
+        return body
+
+    async def _api_with_status(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, str] | None = None,
+        payload: Any | None = None,
+        timeout: int = _DEFAULT_TIMEOUT_SECS,
+    ) -> tuple[Any, int | None]:
+        """Like :meth:`_api`, plus the last HTTP status (None on a transport error)."""
         session = await self._ensure_session()
         url = f"{self._api_base}{path}"
         for attempt in range(2):
@@ -234,6 +284,7 @@ class WakaTimeClient:
                     params=params,
                     json=payload,
                     headers=self._headers(),
+                    proxy=_proxy_for(url),
                     timeout=aiohttp.ClientTimeout(total=timeout),
                 ) as resp:
                     if resp.status == 429 and attempt == 0:
@@ -241,25 +292,28 @@ class WakaTimeClient:
                             retry_after = float(resp.headers.get("Retry-After", "1"))
                         except (TypeError, ValueError):
                             retry_after = 1.0
+                        if not math.isfinite(retry_after):
+                            # NaN survives the clamp and would sleep forever.
+                            retry_after = 1.0
                         await asyncio.sleep(min(max(retry_after, 0.5), 10.0))
                         continue
                     if 200 <= resp.status < 300:
                         if resp.status == 204:
-                            return {}
+                            return {}, resp.status
                         try:
-                            return await resp.json(content_type=None)
+                            return await resp.json(content_type=None), resp.status
                         except ValueError:
-                            return {}
+                            return {}, resp.status
                     # Never log the response body or the URL — either can carry
                     # the API key. Status only.
                     logger.warning("WakaTime API %s %s failed: http=%s", method, path, resp.status)
-                    return None
+                    return None, resp.status
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
                 logger.warning(
                     "WakaTime API %s %s transport error: %s", method, path, type(exc).__name__
                 )
-                return None
-        return None
+                return None, None
+        return None, None
 
     # ── Public verbs ──
 
@@ -280,6 +334,7 @@ class WakaTimeClient:
             async with session.get(
                 url,
                 headers=self._headers(),
+                proxy=_proxy_for(url),
                 timeout=aiohttp.ClientTimeout(total=_DEFAULT_TIMEOUT_SECS),
             ) as resp:
                 if resp.status in (401, 403):
@@ -352,7 +407,10 @@ class WakaTimeClient:
 
     async def _fetch_summary_days(self, params: dict[str, str]) -> list[dict]:
         """GET summaries for ``params``; raise unless the body has a data list."""
-        result = await self._api("GET", "/users/current/summaries", params=params)
+        result, status = await self._api_with_status(
+            "GET", "/users/current/summaries", params=params
+        )
+        _raise_if_rejected(status)
         data = result.get("data") if isinstance(result, dict) else None
         if not isinstance(data, list):
             raise WakaTimeUnavailableError("WakaTime summaries request failed or returned no data")
@@ -390,7 +448,10 @@ class WakaTimeClient:
             # day comes from summaries, folded into the stats shape.
             days = await self._fetch_summary_days({"range": summaries_range})
             return _stats_from_summaries(days)
-        result = await self._api("GET", f"/users/current/stats/{wakatime_range}")
+        result, status = await self._api_with_status(
+            "GET", f"/users/current/stats/{wakatime_range}"
+        )
+        _raise_if_rejected(status)
         data = result.get("data") if isinstance(result, dict) else None
         if not isinstance(data, dict):
             raise WakaTimeUnavailableError("WakaTime stats request failed or returned no data")

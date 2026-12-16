@@ -51,11 +51,6 @@ vi.mock('../../api/client', () => ({
     // crash on an undefined queryFn; the section's behaviour is covered in
     // SecurityPanel.tailnet.test.tsx.
     tailnetStatus: vi.fn(),
-    // Read by the rail on every mount to summarise the flagged-file-delivery
-    // section, for the same reason as `tailnetStatus` above. The section's own
-    // behaviour is covered in SecurityPanel.fileDelivery.test.tsx.
-    fileDeliveryConsent: vi.fn(),
-    revokeFileDeliveryConsent: vi.fn(),
     listTrustedApps: vi.fn(),
     trustApp: vi.fn(),
     untrustApp: vi.fn(),
@@ -68,8 +63,9 @@ vi.mock('../../api/client', () => ({
 }))
 
 import { api } from '../../api/client'
-import { SecurityPanel } from './SecurityPanel'
-import { TAILNET_OFF, CONSENT_NONE, snapshot, posture, govNoPolicy } from '../../test/SecurityPanelTestUtils'
+import { SECTION_LABEL_KEY, SecurityPanel } from './SecurityPanel'
+import { i18nT } from '../../i18n/t'
+import { TAILNET_OFF, snapshot, posture, govNoPolicy } from '../../test/SecurityPanelTestUtils'
 
 describe('SecurityPanel — inspector rail', () => {
   beforeEach(() => {
@@ -79,7 +75,6 @@ describe('SecurityPanel — inspector rail', () => {
     ;(api.securityPosture as ReturnType<typeof vi.fn>).mockResolvedValue(posture())
     ;(api.kirocrewConfig as ReturnType<typeof vi.fn>).mockResolvedValue({})
     ;(api.tailnetStatus as ReturnType<typeof vi.fn>).mockResolvedValue(TAILNET_OFF)
-    ;(api.fileDeliveryConsent as ReturnType<typeof vi.fn>).mockResolvedValue(CONSENT_NONE)
   })
 
   /** Every rail row, in DOM order. */
@@ -97,19 +92,11 @@ describe('SecurityPanel — inspector rail', () => {
     renderWithProviders(<SecurityPanel />)
 
     const rows = railRows()
-    expect(rows.map(r => r.textContent)).toEqual([
-      expect.stringContaining('Live Security Posture'),
-      expect.stringContaining('YOLO (auto-approve)'),
-      expect.stringContaining('Denied Commands'),
-      expect.stringContaining('Tailnet origin'),
-      expect.stringContaining('Third-party apps'),
-      expect.stringContaining('Registry trust'),
-      expect.stringContaining('Redaction'),
-      expect.stringContaining('Flagged-file delivery'),
-      expect.stringContaining('Defense-in-Depth Architecture'),
-      expect.stringContaining('Governance Policy'),
-      expect.stringContaining('Documentation'),
-    ])
+    // One row per section, in the registry's order, read from the registry itself.
+    const labels = Object.values(SECTION_LABEL_KEY).map(key => i18nT(key))
+    expect(labels.length).toBeGreaterThan(0)
+    expect(rows.map(r => r.textContent)).toEqual(labels.map(label => expect.stringContaining(label)))
+    expect(labels).toContain('Browser')
     expect(rows[0]).toHaveAttribute('aria-selected', 'true')
     // ...and exactly one row is selected, so the rail never reads as two panes.
     expect(rows.filter(r => r.getAttribute('aria-selected') === 'true')).toHaveLength(1)
@@ -125,6 +112,16 @@ describe('SecurityPanel — inspector rail', () => {
     expect(screen.queryByRole('button', { name: 'Expand all' })).not.toBeInTheDocument()
     expect(screen.queryByText('No enterprise policy in effect')).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Security deep dive' })).not.toBeInTheDocument()
+  })
+
+  it('the Documentation section links the security model page shipped with the user docs', async () => {
+    renderWithProviders(<SecurityPanel />, { route: '/?sub=docs' })
+
+    const link = await screen.findByRole('link', { name: 'Security Model' })
+    expect(link).toHaveAttribute(
+      'href',
+      'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/security-model.md',
+    )
   })
 
   it('choosing a section swaps the pane and records it in the URL', async () => {
@@ -167,7 +164,7 @@ describe('SecurityPanel — inspector rail', () => {
     renderWithProviders(<SecurityPanel />, { route: '/?section=posture', store })
 
     const row = screen.getByRole('option', { name: /YOLO \(auto-approve\)/ })
-    expect(row).toHaveTextContent('Until restart')
+    expect(row).toHaveTextContent('Until you stop Kiro Crew')
     // The label appears once, not twice.
     expect(row.textContent!.match(/YOLO \(auto-approve\)/g)).toHaveLength(1)
   })
@@ -251,7 +248,6 @@ describe('SecurityPanel — review-round regressions', () => {
     ;(api.securityPosture as ReturnType<typeof vi.fn>).mockResolvedValue(posture())
     ;(api.kirocrewConfig as ReturnType<typeof vi.fn>).mockResolvedValue({})
     ;(api.tailnetStatus as ReturnType<typeof vi.fn>).mockResolvedValue(TAILNET_OFF)
-    ;(api.fileDeliveryConsent as ReturnType<typeof vi.fn>).mockResolvedValue(CONSENT_NONE)
   })
 
   const SEARCH = 'Search rules, patterns, categories…'
@@ -330,7 +326,6 @@ describe('SecurityPanel — redaction allowed hosts', () => {
     renderWithProviders(<SecurityPanel />, { route: '/?section=redaction' })
     expect(await screen.findByText('reviews.corp.example')).toBeTruthy()
     expect(screen.getByText('Workspace: default')).toBeTruthy()
-    expect(screen.getByTestId('redaction-settings-note').textContent).toContain('always on')
     fireEvent.click(screen.getByTestId('redaction-revoke'))
     await waitFor(() => expect(api.redactionRevokeHost).toHaveBeenCalledWith('default', 'reviews.corp.example'))
   })

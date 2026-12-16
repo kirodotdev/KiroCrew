@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { unregisteredMarkers } from '../../test/guideTargets'
 import { cleanup, render, screen, fireEvent, within, act, waitFor } from '@testing-library/react'
 import type { MemberRosterRow } from '../../api/client'
-import type { LegacyGoalLoop, StructuredMonitor } from '../../monitoring/automation'
 import type { CronJob } from '../../types'
 
 /* The crewmate's profile card (crewmate-panel IA), in isolation from the page
@@ -25,9 +24,27 @@ vi.mock('../../components/crew/CrewMonitoredAvatar', () => ({
   ),
 }))
 
-import { useContext } from 'react'
+vi.mock('./CrewHeldLimits', () => ({
+  default: ({ member }: { member: { name: string } }) => <section data-testid="held-limits-stub">{member.name}</section>,
+}))
+
+vi.mock('./CrewExportView', () => ({
+  default: ({ slug, member, name, mode, onDirtyChange }: { slug: string; member: string; name?: string; mode?: string; onDirtyChange?: (d: boolean) => void }) => (
+    <div data-testid="export-view-stub" data-mode={mode ?? 'export'} data-name={name ?? ''}>
+      {slug}/{member}
+      <button type="button" data-testid="export-stub-type" onClick={() => onDirtyChange?.(true)}>type</button>
+    </div>
+  ),
+}))
+
+import { useContext, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { i18nT } from '../../i18n/t'
 import CrewProfilePanel, { PROFILE_TABS, ProfilePagePushContext } from './CrewProfilePanel'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
+
+/** The export view is `React.lazy`: the first open waits on its import. */
+const EXPORT_VIEW_WAIT_MS = 5000
 
 const member = (overrides: Partial<MemberRosterRow> = {}): MemberRosterRow => ({
   name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall', running: false,
@@ -41,24 +58,6 @@ const JOBS: CronJob[] = [
   { id: 'j1', name: 'triage new issues', message: 'go', enabled: true, schedule: '0 9 * * *', last_status: 'ok', next_run_ts: NOW + 600 } as CronJob,
   { id: 'j2', name: 'weekly digest', message: 'go', enabled: false, schedule: 'every 7d', last_status: '' } as CronJob,
 ]
-
-const ACTIVE_MONITOR: StructuredMonitor = {
-  kind: 'structured_monitor', id: 'monitor-1', slotKey: 'member-oncall', active: true,
-  actionable: true, version: 1, monitorKind: 'github_pull_request', objective: 'review_ready',
-  target: 'https://github.com/kirodotdev/KiroCrew/pull/42', createdAt: NOW - 3600,
-  cadenceSecs: 300, nextProbeAt: NOW + 300, wakeInstructions: '',
-  budgets: { maxRuntimeSecs: 14_400, maxAgentTurns: 8, maxTokens: 250_000, maxProviderErrors: 3 },
-  latest: { classification: 'pending', reasonCode: 'checks_pending', observedAt: NOW - 30, decision: 'no_change' },
-  usage: { probes: 5, wakes: 1, agentTurns: 1, inputTokens: 120, outputTokens: 20, providerErrors: 0, tokenUsageKnown: true },
-  action: { wakeInFlight: false, wakeDelivery: '' }, terminal: null,
-}
-
-const WORK_LEDGER_MONITOR: LegacyGoalLoop = {
-  kind: 'legacy_goal_loop', id: 'ledger-1', slotKey: 'member-oncall', message: '',
-  createdAt: NOW - 1200, idleSecs: 600, maxCycles: 300, cycleCount: 9,
-  active: true, lastFireAt: NOW - 600, nextDueAt: NOW + 600,
-  maxRuntimeSecs: 86_400, stoppedReason: '', monitorOutcome: '', monitorKind: 'work-ledger',
-}
 
 type Handlers = {
   onClose: ReturnType<typeof vi.fn>
@@ -80,9 +79,8 @@ function setup(overrides: Partial<Parameters<typeof CrewProfilePanel>[0]> = {}):
       member={member()}
       running={false}
       automation={null}
-      monitorReadState="ready"
       description="Watches the on-call queue and files what it finds. Escalates only when a page has gone unanswered."
-      memoryLabel="Private to this crewmate"
+      memoryLabel="Private to this bot"
       schedules={JOBS}
       schedulesLoading={false}
       nowTs={NOW}
@@ -153,152 +151,32 @@ describe('CrewProfilePanel rail (Tablist labels="active")', () => {
 })
 
 describe('CrewProfilePanel Profile tab', () => {
-  it('shows exact active monitor details and no controls', () => {
-    setup({ automation: ACTIVE_MONITOR })
-    const details = screen.getByTestId('crew-profile-monitor')
-    expect(details).toHaveAttribute('data-monitor-active', 'true')
-    expect(details).toHaveTextContent('Active')
-    expect(details).toHaveTextContent('Pull request')
-    expect(details).toHaveTextContent('https://github.com/kirodotdev/KiroCrew/pull/42')
-    expect(details).toHaveTextContent('5m')
-    expect(details).toHaveTextContent('5 / No limit')
-    expect(details).toHaveTextContent('1h / 4h')
-    expect(within(details).queryByRole('button')).toBeNull()
-    expect(within(details).queryByRole('textbox')).toBeNull()
-    expect(within(details).queryByRole('link')).toBeNull()
-    expect(screen.getByTestId('avatar-stub')).toHaveAttribute('data-monitor-active', 'true')
+  it('has one Credits used row, in its own box under the tiles, that pushes the spend page', () => {
+    setup({ spendBody: <div data-testid="host-spend">host spend</div>, spendValue: '42.4 credits' })
+    const row = screen.getByTestId('crew-profile-spend')
+    expect(row).toHaveTextContent('Credits used')
+    expect(row).toHaveTextContent('42.4 credits')
+    expect(screen.getByTestId('crew-profile-workspace').compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Its own box: the Notes group is a different one.
+    expect(row.parentElement).not.toContainElement(screen.getByTestId('crew-profile-notes'))
+    expect(screen.queryByTestId('host-spend')).toBeNull()
+    fireEvent.click(row)
+    expect(within(screen.getByTestId('crew-profile-page-spend')).getByTestId('host-spend')).toBeInTheDocument()
+    expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Credits used')
   })
 
-  it('shows exact work-ledger cycle and budget values', () => {
-    setup({ automation: WORK_LEDGER_MONITOR })
-    const details = screen.getByTestId('crew-profile-monitor')
-    expect(details).toHaveAttribute('data-monitor-active', 'true')
-    expect(details).toHaveTextContent('Task list')
-    expect(details).toHaveTextContent('10m')
-    expect(details).toHaveTextContent('9 / 300')
-    expect(details).toHaveTextContent('20m / 24h')
-  })
-
-  it('keeps a stopped legacy loop readable without an active avatar', () => {
-    setup({ automation: { ...WORK_LEDGER_MONITOR, active: false, cycleCount: 300, stoppedReason: 'cycle_cap' } })
-    const details = screen.getByTestId('crew-profile-monitor')
-    expect(details).toHaveAttribute('data-monitor-active', 'false')
-    expect(details).toHaveTextContent('Stopped')
-    expect(details).toHaveTextContent('300 / 300')
-    expect(details).toHaveTextContent('Unknown / 24h')
-    expect(details).toHaveTextContent('Check limit reached')
-  })
-
-  it('shows no monitor as one explicit state without inventing details', () => {
-    setup({ automation: null, monitorReadState: 'ready' })
-    const details = screen.getByTestId('crew-profile-monitor')
-    expect(details).toHaveTextContent('Not watching anything')
-    expect(within(details).queryByText('Type')).toBeNull()
-    expect(details).not.toHaveTextContent('—')
-    expect(within(details).queryByRole('alert')).toBeNull()
-  })
-
-  it('shows loading as a check, not as an error', () => {
-    setup({ automation: null, monitorReadState: 'loading' })
-    const details = screen.getByTestId('crew-profile-monitor')
-    expect(details).toHaveTextContent('Checking monitor status…')
-    expect(within(details).queryByText('Type')).toBeNull()
-    expect(within(details).queryByRole('alert')).toBeNull()
-  })
-
-  it('shows a stopped runtime budget as fully used', () => {
-    setup({ automation: { ...WORK_LEDGER_MONITOR, active: false, stoppedReason: 'runtime_budget' } })
-    expect(screen.getByTestId('crew-profile-monitor')).toHaveTextContent('24h / 24h')
-  })
-
-  it('uses a generic label for an unknown stop reason', () => {
-    setup({ automation: { ...WORK_LEDGER_MONITOR, active: false, stoppedReason: 'future_reason' } })
-    const details = screen.getByTestId('crew-profile-monitor')
-    expect(details).toHaveTextContent('Stopped')
-    expect(details).not.toHaveTextContent('future_reason')
-  })
-
-  it('fails closed when monitor state cannot be read', () => {
-    setup({ automation: ACTIVE_MONITOR, monitorReadState: 'error' })
-    const details = screen.getByTestId('crew-profile-monitor')
-    expect(details).toHaveAttribute('data-monitor-active', 'false')
-    expect(within(details).getByRole('alert')).toHaveTextContent('Monitor status unavailable')
-    expect(details).not.toHaveTextContent('Tries again')
-    expect(within(details).queryByText('Type')).toBeNull()
-  })
-
-  it('does not promise reconnect recovery for an unsupported monitor', () => {
-    setup({ automation: { ...ACTIVE_MONITOR, actionable: false }, monitorReadState: 'ready' })
-    const details = screen.getByTestId('crew-profile-monitor')
-    expect(details).toHaveTextContent('Monitor status unavailable')
-    expect(details).not.toHaveTextContent('Tries again when reconnected')
-  })
-
-  it.each([
-    ['session_start_failures', 'The session could not start'],
-    ['session_unavailable', 'The session could not start'],
-    ['structural_terminal', 'The last cycle failed'],
-    ['model_refused', 'The last cycle failed'],
-    ['interrupted_cycle', 'The last cycle failed'],
-    ['sentinel_dropped', 'The monitor could not continue'],
-    ['consecutive_failures', 'The last cycle failed'],
-  ])('shows failure stop %s through the error notice', (stoppedReason, message) => {
-    setup({ automation: { ...WORK_LEDGER_MONITOR, active: false, stoppedReason } })
-    const details = screen.getByTestId('crew-profile-monitor')
-    expect(within(details).getByRole('alert')).toHaveTextContent(message)
-  })
-
-  it.each([
-    ['user_stop', 'user_stop', 'You stopped it', false],
-    ['success', '', 'The watch finished', false],
-    ['budget', 'agent_turn_budget', 'Budget reached', false],
-    ['session_close', 'session_close', 'Session closed', false],
-    ['target_unavailable', 'not_found', 'Target unavailable', true],
-    ['blocked', 'future_block_reason', 'The monitor could not continue', true],
-    ['blocked', 'completion_evidence_unavailable', 'The monitor could not continue', true],
-  ])('keeps structured %s terminal evidence readable', (outcome, reason, message, failed) => {
-    setup({
-      automation: {
-        ...ACTIVE_MONITOR,
-        active: false,
-        terminal: { outcome, reason, stoppedAt: NOW },
-      },
-    })
-    const details = screen.getByTestId('crew-profile-monitor')
-    const rendered = failed ? within(details).getByRole('alert') : details
-    expect(rendered).toHaveTextContent(message)
-  })
-
-  it('never renders the prompt, wake text, banner, sentinel path or session key', () => {
-    setup({
-      automation: { ...ACTIVE_MONITOR, slotKey: 'member-SESSION-MARKER', wakeInstructions: 'WAKE-MARKER' },
-    })
-    const leaks = ['WAKE-MARKER', 'PROMPT-MARKER', 'BANNER-MARKER', 'SENTINEL-MARKER', 'SESSION-MARKER']
-    const structured = screen.getByTestId('crew-profile-monitor').textContent ?? ''
-    cleanup()
-    setup({
-      automation: {
-        ...WORK_LEDGER_MONITOR,
-        slotKey: 'member-SESSION-MARKER',
-        message: 'PROMPT-MARKER',
-        stopSentinelPath: '/tmp/SENTINEL-MARKER',
-        judge: { wake_when: 'WAKE-MARKER BANNER-MARKER' },
-      },
-    })
-    const legacy = screen.getByTestId('crew-profile-monitor').textContent ?? ''
-    for (const marker of leaks) {
-      expect(structured).not.toContain(marker)
-      expect(legacy).not.toContain(marker)
-    }
+  it('shows no Credits used row without a spend page', () => {
+    setup()
+    expect(screen.queryByTestId('crew-profile-spend')).toBeNull()
   })
 
   it('is a summary with doors: description, memory, workspace folder, notes', () => {
     const h = setup()
     expect(screen.getByTestId('crew-profile-name')).toHaveTextContent('oncall')
     expect(screen.getByTestId('crew-profile-description')).toHaveTextContent(/Watches the on-call queue/)
-    expect(screen.getByTestId('crew-profile-memory')).toHaveTextContent('Private to this crewmate')
-    // The workspace tile names the configured workspace as-is: the value is a
-    // NAME, not a path, so nothing is taken off it.
+    expect(screen.getByTestId('crew-profile-memory')).toHaveTextContent('Private to this bot')
+    // The workspace tile names a named workspace as-is: the value is a NAME,
+    // not a path, so nothing is taken off it.
     expect(screen.getByTestId('crew-profile-workspace')).toHaveTextContent('oncall-desk')
     expect(within(screen.getByTestId('crew-profile-workspace')).getByTitle('oncall-desk')).toBeInTheDocument()
 
@@ -315,8 +193,22 @@ describe('CrewProfilePanel Profile tab', () => {
     expect(workspace).not.toHaveClass('border-dashed')
     fireEvent.click(workspace)
     expect(h.onOpenFiles).toHaveBeenCalledTimes(1)
-    fireEvent.click(screen.getByRole('button', { name: 'Edit crewmate' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit bot' }))
     expect(h.onEdit).toHaveBeenCalledTimes(1)
+  })
+
+  // A renamed bot keeps the `member-<slug>` workspace it was made with, so the
+  // tile names exactly that one by the bot's current name. The key differs
+  // from the slug here, so a key-based or prefix match would fail a row.
+  it.each([
+    ['its own workspace, by its current name', 'member-research-writer', 'Blog Writer'],
+    ['a numbered copy of its own, as stored', 'member-research-writer-2', 'member-research-writer-2'],
+    ["another bot's workspace, as stored", 'member-atlas', 'member-atlas'],
+    ['default, as stored', 'default', 'default'],
+  ])('the Workspace tile names %s', (_case, workspace, shown) => {
+    setup({ member: member({ name: 'Research Writer', slug: 'research-writer', display_name: 'Blog Writer', workspace }) })
+    const tile = screen.getByTestId('crew-profile-workspace')
+    expect(within(tile).getByTitle(workspace)).toHaveTextContent(new RegExp(`^${shown}$`))
   })
 
   it('the Memory tile is a door, by click and by keyboard, once the host hands it one', () => {
@@ -342,9 +234,28 @@ describe('CrewProfilePanel Profile tab', () => {
     expect(screen.queryByTestId('crew-profile-model')).toBeNull()
   })
 
-  it('carries no guide marker: the permission picker it holds is answered in words, not guided', () => {
+  it('carries a guide marker on its Sessions, Schedules, Goals and Profile tabs and nowhere else', () => {
+    // Schedules and Goals are where a mate's welcome tour points; Profile is also
+    // the step a guide to the Settings row takes first, and Sessions the step to
+    // the bot's own Sessions-list switch. The permission picker the
+    // card holds is answered in words, not guided (it is a trust root); the
+    // settings body is a slot here, so its row is absent.
     setup()
-    expect(document.querySelectorAll('[data-ui-location]')).toHaveLength(0)
+    const marked = Array.from(document.querySelectorAll('[data-ui-location]'))
+    expect(marked.map(el => el.getAttribute('data-ui-location'))).toEqual([
+      'members.sessions-tab',
+      'members.schedule-tab',
+      'members.goals-tab',
+      'members.profile-tab',
+    ])
+    for (const el of marked) expect(el).toHaveAttribute('role', 'tab')
+    expect(marked[3]).toBe(screen.getByRole('tab', { name: 'Profile' }))
+  })
+
+  it('puts the bot\'s held limits directly under About', () => {
+    setup()
+    const held = screen.getByTestId('held-limits-stub')
+    expect(screen.getByTestId('crew-profile-about').nextElementSibling).toBe(held)
   })
 
   it('says there is no description instead of rendering an empty card', () => {
@@ -399,7 +310,7 @@ describe('CrewProfilePanel Profile tab', () => {
     expect(screen.queryByText('No description yet')).toBeNull()
   })
 
-  it('Read more and Notes push a page over the card with one back control naming the crewmate', async () => {
+  it('Read more and Notes push a page over the card with one back control naming the mate', async () => {
     setup()
     fireEvent.click(screen.getByTestId('crew-profile-read-more'))
     expect(screen.getByTestId('crew-profile-page-about')).toBeInTheDocument()
@@ -415,6 +326,68 @@ describe('CrewProfilePanel Profile tab', () => {
     expect(screen.getByTestId('host-notes')).toBeInTheDocument()
     expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Notes')
   })
+
+  it('Export as file sits under Notes and pushes the confirm view for this crewmate', async () => {
+    setup()
+    const notes = screen.getByTestId('crew-profile-notes')
+    const exportRow = screen.getByTestId('crew-profile-export')
+    expect(notes.parentElement).toBe(exportRow.parentElement)
+    expect(notes.compareDocumentPosition(exportRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(exportRow).toHaveTextContent('Export as file')
+    fireEvent.click(exportRow)
+    expect(screen.getByTestId('crew-profile-page-export')).toBeInTheDocument()
+    // The view is a lazy import loaded on first open; an explicit budget keeps a
+    // loaded shard from timing out while that import settles.
+    expect(await screen.findByTestId('export-view-stub', {}, { timeout: EXPORT_VIEW_WAIT_MS })).toHaveTextContent('oncall/oncall')
+    expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Export as file')
+    expect(document.activeElement).toBe(screen.getByTestId('crew-profile-back'))
+  })
+
+  it('Make a copy sits directly under Export as file and pushes the view in its copy mode', async () => {
+    setup({ canCopy: true, member: member({ display_name: 'On-call desk' }) })
+    const exportRow = screen.getByTestId('crew-profile-export')
+    const copyRow = screen.getByTestId('crew-profile-copy')
+    expect(exportRow.nextElementSibling).toBe(copyRow)
+    expect(copyRow).toHaveTextContent('Make a copy')
+    expect(copyRow).toHaveTextContent('A new bot set up like this one')
+    fireEvent.click(copyRow)
+    expect(screen.getByTestId('crew-profile-page-copy')).toBeInTheDocument()
+    const stub = await screen.findByTestId('export-view-stub', {}, { timeout: EXPORT_VIEW_WAIT_MS })
+    expect(stub).toHaveAttribute('data-mode', 'copy')
+    expect(stub).toHaveTextContent('oncall/oncall')
+    // The name the file carries is the display name, for the too-long line.
+    expect(stub).toHaveAttribute('data-name', 'On-call desk')
+    expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Make a copy')
+    expect(document.activeElement).toBe(screen.getByTestId('crew-profile-back'))
+  })
+
+  it('hands the copy view the first Bot by the name the roster shows, not its key', async () => {
+    setup({ canCopy: true, member: member({ name: 'mate', slug: 'mate', slot_key: 'member-mate' }) })
+    fireEvent.click(screen.getByTestId('crew-profile-copy'))
+    const stub = await screen.findByTestId('export-view-stub', {}, { timeout: EXPORT_VIEW_WAIT_MS })
+    expect(stub).toHaveAttribute('data-name', i18nT('components.assistantWelcome.default_name'))
+  })
+
+  it('shows Make a copy only where the host passes the copy door', () => {
+    setup({ canCopy: true })
+    expect(screen.getByTestId('crew-profile-copy')).toBeInTheDocument()
+    cleanup()
+    // Held (a teammate, a failed owner check, a held create): Export stays, Make a copy goes.
+    setup({ canCopy: false })
+    expect(screen.getByTestId('crew-profile-export')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-profile-copy')).toBeNull()
+  })
+
+  it('hands the Export view\'s typed lessons to the host, whose guard asks on every exit', async () => {
+    const onExportDraftChange = vi.fn()
+    const h = setup({ onExportDraftChange })
+    fireEvent.click(screen.getByTestId('crew-profile-export'))
+    fireEvent.click(await screen.findByTestId('export-stub-type', {}, { timeout: EXPORT_VIEW_WAIT_MS }))
+    expect(onExportDraftChange).toHaveBeenCalledWith(true)
+    // Back goes through the host's guard, not around it.
+    fireEvent.click(screen.getByTestId('crew-profile-back'))
+    expect(h.onRequestBack).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('CrewProfilePanel Schedules tab', () => {
@@ -428,6 +401,35 @@ describe('CrewProfilePanel Schedules tab', () => {
     expect(within(pane).queryByTestId('host-create-form')).toBeNull()
     // The rail carries no count: the Schedules tab is its icon (and its word when selected).
     expect(tab('Schedules')).toHaveTextContent(/^Schedules$/)
+    // Nothing wakes this mate on its own: the list stands alone, no headers
+    // naming a split the reader cannot see.
+    expect(within(pane).queryByTestId('crew-schedule-heading-self')).toBeNull()
+    expect(within(pane).queryByTestId('crew-schedule-heading-yours')).toBeNull()
+  })
+
+  it('puts what the host says wakes the mate on its own ABOVE the list, under two headers, Heartbeat first', () => {
+    setup({ initialTab: 'schedule', schedules: [], heartbeatBody: <div data-testid="host-heartbeat-row">host heartbeat row</div>, selfBody: <div data-testid="host-self-row">host patrol row</div> })
+    const pane = screen.getByTestId('crew-profile-pane-schedule')
+    const order = Array.from(pane.querySelectorAll('[data-testid]')).map((el) => el.getAttribute('data-testid'))
+    const at = (id: string) => order.indexOf(id)
+    expect(at('crew-schedule-heading-self')).toBeGreaterThanOrEqual(0)
+    // The Heartbeat and check-ins lead the Proactive section (decided 2026-12-02); the patrol follows.
+    expect(at('crew-schedule-heading-self')).toBeLessThan(at('host-heartbeat-row'))
+    expect(at('host-heartbeat-row')).toBeLessThan(at('host-self-row'))
+    expect(at('host-self-row')).toBeLessThan(at('crew-schedule-heading-yours'))
+    // With a patrol running, the empty list never claims nothing wakes the mate.
+    expect(within(pane).getByTestId('crew-schedule-empty')).toHaveTextContent('No schedules yet.')
+    expect(within(pane).getByTestId('crew-schedule-empty')).not.toHaveTextContent('Nothing wakes')
+    expect(at('crew-schedule-heading-yours')).toBeLessThan(at('crew-schedule-list'))
+    expect(within(pane).getByTestId('crew-schedule-heading-self')).toHaveTextContent('Proactive')
+    expect(within(pane).getByTestId('crew-schedule-heading-yours')).toHaveTextContent('Your schedules')
+  })
+
+  it('the Profile tab carries no monitor readout: the watch is the Schedules tab\'s business', () => {
+    setup({ initialTab: 'profile', selfBody: <div data-testid="host-self-row">host patrol row</div> })
+    const pane = screen.getByTestId('crew-profile-pane-profile')
+    expect(within(pane).queryByTestId('host-self-row')).toBeNull()
+    expect(pane).not.toHaveTextContent(/Monitor|Checks|Runtime started|Time used|Stopped because/)
   })
 
   it('a row hands the job to the host; New schedule pushes the host\'s create form as a page', async () => {
@@ -490,6 +492,27 @@ describe('CrewProfilePanel closing', () => {
     expect(h.onClose).toHaveBeenCalledTimes(2)
   })
 
+  it('one Escape inside the card pops or closes only the card, not a layer under it (#25202)', async () => {
+    const below: string[] = []
+    // A lower layer on the Escape stack, as the sidebar flyout registers one.
+    function Below() {
+      useEscapeLayer(true, () => { below.push('flyout'); return 'take' }, ESCAPE_PRIORITY.flyout)
+      return null
+    }
+    render(<Below />)
+    const h = setup()
+    fireEvent.click(screen.getByTestId('crew-profile-read-more'))
+    fireEvent.keyDown(screen.getByTestId('crew-profile-panel'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-page-about')).toBeNull())
+    fireEvent.keyDown(screen.getByTestId('crew-profile-panel'), { key: 'Escape' })
+    expect(h.onClose).toHaveBeenCalledTimes(1)
+    expect(below).toEqual([])
+    // A press outside the card is not the card's: it reaches the layer below.
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(below).toEqual(['flyout'])
+    expect(h.onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('pushing Notes lands focus on the back control, so Escape still pops; popping returns focus to the opener', async () => {
     // The covered tabs go `inert`, which would otherwise drop the opener's focus
     // onto the body — outside the card, where its Escape handler cannot see it.
@@ -543,6 +566,175 @@ describe('CrewProfilePanel tab pages', () => {
     )
   }
 
+  /** A tab whose opener leaves while its page is open: the page's own pick
+   *  folds the row that opened it (a settings row clearing a stale level). */
+  function FoldingStub() {
+    const push = useContext(ProfilePagePushContext)
+    const [row, setRow] = useState(true)
+    return (
+      <>
+        {row && <button type="button" onClick={() => push?.open('Effort', () => {})}>open page</button>}
+        {push?.host ? createPortal(
+          <button type="button" data-testid="stub-pick" onClick={() => { setRow(false); push.close() }}>clear</button>,
+          push.host,
+        ) : null}
+      </>
+    )
+  }
+
+  it('lands focus on the card itself when a page pops and its opener is gone, so Escape still closes', async () => {
+    const h = setup({ initialTab: 'goals', goalsBody: <FoldingStub /> })
+    const opener = screen.getByRole('button', { name: 'open page' })
+    opener.focus()
+    fireEvent.click(opener)
+    const pick = await screen.findByTestId('stub-pick')
+    pick.focus()
+    fireEvent.click(pick)
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-pushed-title')).toBeNull())
+    // The opener unmounted, so focus cannot go back to it; the body would take
+    // it, outside the card. The card takes it instead.
+    expect(screen.queryByRole('button', { name: 'open page' })).toBeNull()
+    expect(document.activeElement).toBe(screen.getByTestId('crew-profile-panel'))
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+    expect(h.onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('opening the card never pulls focus onto it', () => {
+    // The fallback above runs only after a pop; a freshly opened card leaves
+    // focus where it was (the composer, usually).
+    const before = document.createElement('button')
+    document.body.appendChild(before)
+    before.focus()
+    setup()
+    expect(document.activeElement).toBe(before)
+    before.remove()
+  })
+
+  /** A tab with two levels: a first page, and a second pushed from it (the
+   *  Profile tab's Settings page and a picker over it). */
+  function StackStub({ onPop0, onPop1 }: { onPop0: () => void; onPop1: () => void }) {
+    const push = useContext(ProfilePagePushContext)
+    return (
+      <>
+        <button type="button" onClick={() => push?.open('Settings', onPop0, 0)}>open settings</button>
+        {push?.hosts[0] ? createPortal(
+          <div data-testid="stub-level-0">
+            <button type="button" onClick={() => push.open('Permissions', onPop1, 1)}>open permissions</button>
+          </div>,
+          push.hosts[0],
+        ) : null}
+        {push?.hosts[1] ? createPortal(<div data-testid="stub-level-1">picker</div>, push.hosts[1]) : null}
+      </>
+    )
+  }
+
+  it('stacks a second page over the first: the title and the back control name each level, and back pops one', async () => {
+    const onPop0 = vi.fn(); const onPop1 = vi.fn()
+    setup({ initialTab: 'goals', goalsBody: <StackStub onPop0={onPop0} onPop1={onPop1} /> })
+    fireEvent.click(screen.getByRole('button', { name: 'open settings' }))
+    expect(await screen.findByTestId('stub-level-0')).toBeInTheDocument()
+    expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Settings')
+    expect(screen.getByTestId('crew-profile-back')).toHaveTextContent('oncall')
+
+    const openPermissions = screen.getByRole('button', { name: 'open permissions' })
+    openPermissions.focus()
+    fireEvent.click(openPermissions)
+    expect(await screen.findByTestId('stub-level-1')).toBeInTheDocument()
+    expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Permissions')
+    // One back control, naming the page under this one, not the crewmate.
+    expect(screen.getAllByTestId('crew-profile-back')).toHaveLength(1)
+    expect(screen.getByTestId('crew-profile-back')).toHaveTextContent('Settings')
+    // The first level goes inert under the second, like the card under the first.
+    expect(screen.getByTestId('crew-profile-page-tab-page')).toHaveAttribute('inert', '')
+    expect(screen.getByTestId('crew-profile-page-tab-page-1')).not.toHaveAttribute('inert')
+
+    // Back pops the picker only: the Settings page is current again.
+    fireEvent.click(screen.getByTestId('crew-profile-back'))
+    expect(onPop1).toHaveBeenCalledTimes(1)
+    expect(onPop0).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByTestId('stub-level-1')).toBeNull())
+    expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Settings')
+    expect(screen.getByTestId('crew-profile-back')).toHaveTextContent('oncall')
+    expect(screen.getByTestId('crew-profile-page-tab-page')).not.toHaveAttribute('inert')
+    // Focus goes back to the row that pushed the picker, on the page now on top.
+    expect(document.activeElement).toBe(openPermissions)
+
+    // Back again pops the Settings page and lands on the card.
+    fireEvent.click(screen.getByTestId('crew-profile-back'))
+    expect(onPop0).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-pushed-title')).toBeNull())
+    expect(screen.getByTestId('crew-profile-pane-goals')).toBeInTheDocument()
+  })
+
+  it('re-opening the level under an open page keeps that page and its opener', async () => {
+    // A tab's effect may call `open(..., 0)` again while level 1 is up (its
+    // dependencies moved). That must retitle in place, not rebuild level 1 with
+    // the back control, where focus just landed, as its opener.
+    function Reopener() {
+      const push = useContext(ProfilePagePushContext)
+      return (
+        <>
+          <button type="button" onClick={() => push?.open('Settings', () => {}, 0)}>open settings</button>
+          {push?.hosts[0] ? createPortal(
+            <button type="button" onClick={() => push.open('Permissions', () => {}, 1)}>open permissions</button>,
+            push.hosts[0],
+          ) : null}
+          {push?.hosts[1] ? createPortal(<div data-testid="stub-level-1">picker</div>, push.hosts[1]) : null}
+          <button type="button" onClick={() => push?.open('Settings', () => {}, 0)}>reopen settings</button>
+        </>
+      )
+    }
+    setup({ initialTab: 'goals', goalsBody: <Reopener /> })
+    fireEvent.click(screen.getByRole('button', { name: 'open settings' }))
+    const row = await screen.findByRole('button', { name: 'open permissions' })
+    row.focus()
+    fireEvent.click(row)
+    await screen.findByTestId('stub-level-1')
+    expect(document.activeElement).toBe(screen.getByTestId('crew-profile-back'))
+    // The re-run, with focus on the back control.
+    fireEvent.click(screen.getByRole('button', { name: 'reopen settings', hidden: true }))
+    expect(screen.getByTestId('stub-level-1')).toBeInTheDocument()
+    expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Permissions')
+    // Back still hands focus to the row that opened the picker.
+    fireEvent.click(screen.getByTestId('crew-profile-back'))
+    await waitFor(() => expect(screen.queryByTestId('stub-level-1')).toBeNull())
+    expect(document.activeElement).toBe(row)
+  })
+
+  it('Escape pops one level at a time', async () => {
+    const h = setup({ initialTab: 'goals', goalsBody: <StackStub onPop0={vi.fn()} onPop1={vi.fn()} /> })
+    fireEvent.click(screen.getByRole('button', { name: 'open settings' }))
+    await screen.findByTestId('stub-level-0')
+    fireEvent.click(screen.getByRole('button', { name: 'open permissions' }))
+    await screen.findByTestId('stub-level-1')
+    fireEvent.keyDown(screen.getByTestId('crew-profile-panel'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('stub-level-1')).toBeNull())
+    expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Settings')
+    fireEvent.keyDown(screen.getByTestId('crew-profile-panel'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-pushed-title')).toBeNull())
+    expect(h.onClose).not.toHaveBeenCalled()
+    fireEvent.keyDown(screen.getByTestId('crew-profile-panel'), { key: 'Escape' })
+    expect(h.onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('a tab closing from a depth drops that level and everything over it', async () => {
+    function Closer() {
+      const push = useContext(ProfilePagePushContext)
+      return (
+        <>
+          <button type="button" onClick={() => { push?.open('A', () => {}, 0); push?.open('B', () => {}, 1) }}>open two</button>
+          <button type="button" onClick={() => push?.close(0)}>close all</button>
+        </>
+      )
+    }
+    setup({ initialTab: 'goals', goalsBody: <Closer /> })
+    fireEvent.click(screen.getByRole('button', { name: 'open two' }))
+    expect(await screen.findByTestId('crew-profile-page-tab-page-1')).toBeInTheDocument()
+    // The tab's body is inert under the pages; the close comes from the tab's own code path.
+    fireEvent.click(screen.getByRole('button', { name: 'close all', hidden: true }))
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-pushed-title')).toBeNull())
+  })
+
   it('pushes a tab page over the card with its title, and back hands it back to the tab', async () => {
     const onPop = vi.fn()
     const h = setup({ initialTab: 'goals', goalsBody: <GoalsStub onPop={onPop} /> })
@@ -554,5 +746,24 @@ describe('CrewProfilePanel tab pages', () => {
     expect(h.onRequestBack).toHaveBeenCalledTimes(1)
     expect(onPop).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(screen.queryByTestId('crew-profile-pushed-title')).toBeNull())
+  })
+})
+
+describe('CrewProfilePanel pause control', () => {
+  afterEach(() => cleanup())
+
+  it("puts the Bot's Pause control in the head beside Fresh start", () => {
+    setup({ onFreshStart: vi.fn(), pauseControl: <button type="button" data-testid="host-pause">Pause</button> })
+    const pills = screen.getByTestId('crew-profile-head-pills')
+    expect(within(pills).getByTestId('crew-profile-fresh-start')).toBeTruthy()
+    expect(within(pills).getByTestId('host-pause')).toBeTruthy()
+  })
+
+  it('shows the Schedules notice above the lists on the Schedules tab only', () => {
+    setup({ initialTab: 'schedule', schedulesNotice: <p data-testid="host-paused-line">paused</p> })
+    expect(screen.getByTestId('host-paused-line')).toBeTruthy()
+    cleanup()
+    setup({ initialTab: 'profile', schedulesNotice: <p data-testid="host-paused-line">paused</p> })
+    expect(screen.queryByTestId('host-paused-line')).toBeNull()
   })
 })

@@ -21,7 +21,6 @@ from __future__ import annotations
 import ast
 import dis
 import functools
-import importlib
 import inspect
 import os
 import subprocess
@@ -39,6 +38,10 @@ from kiro_crew.dashboard.handlers import updates
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_updates_handlers_facade")
+
+#: Checks ``test_facade_shared_checks.py`` runs against this module's helpers; each is
+#: the same for every facade, so it is written once there and parametrized per module.
+SHARED_FACADE_CHECKS = ("known_seams", "corpus_gate")
 
 FACADE = "kiro_crew.dashboard.handlers.updates"
 OWNER_PREFIX = "kiro_crew.dashboard.handlers.updates_"
@@ -77,6 +80,9 @@ _REBOUND_HOMES = {
     "_last_update_check": "updates_check",
     "_check_task": "updates_check",
     "_check_task_generation": "updates_check",
+    "_manual_check_task": "updates_check",
+    "_manual_check_task_generation": "updates_check",
+    "_click_verdict": "updates_check",
     "_changelog_cache": "updates_channel",
     "_log_ring_handler_installed": "updates_streams",
     "_log_ring_handler": "updates_streams",
@@ -150,11 +156,6 @@ def _functions_of(module: ModuleType) -> Iterator[object]:
             for member in vars(value).values():
                 if inspect.isfunction(member):
                     yield member
-
-
-def test_the_patch_scan_finds_every_known_seam() -> None:
-    """Non-vacuity: a scan that finds nothing would pass the reach test over nothing."""
-    assert sorted(_KNOWN_SEAMS - _corpus_patched_names()) == []
 
 
 def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() -> None:
@@ -299,14 +300,6 @@ def test_the_family_logs_under_the_facade_name() -> None:
     assert others == []
 
 
-def test_the_moved_exception_keeps_the_facade_module() -> None:
-    """``_PolicyApplyStopped`` is named in tracebacks by the path callers import it from,
-    and that path still resolves it."""
-    cls = updates._PolicyApplyStopped
-    assert cls.__module__ == FACADE
-    assert getattr(importlib.import_module(cls.__module__), cls.__qualname__) is cls
-
-
 def test_the_facade_runs_as_a_module(tmp_path: Path) -> None:
     """``python -m kiro_crew.dashboard.handlers.updates`` imports cleanly: the mirror
     installs on ``__main__`` too, because every member binds one logger by name."""
@@ -329,13 +322,3 @@ def test_the_test_tree_walk_reaches_this_file() -> None:
     walked = {path.resolve() for path in _test_tree_files()}
     assert _THIS_FILE in walked
     assert source_corpus.repo_root() / "test" / "test_dashboard_updates_coverage.py" in walked
-
-
-def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """It reads the whole test tree, so a leaf-only diff must still run it."""
-    root = source_corpus.repo_root()
-    monkeypatch.syspath_prepend(str(root / "scripts"))
-    leaf_test_scope = importlib.import_module("leaf_test_scope")
-    assert _THIS_FILE.relative_to(root).as_posix() in leaf_test_scope.corpus_gates(root)

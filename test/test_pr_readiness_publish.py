@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -53,9 +54,15 @@ GH_STUB = r"""#!/usr/bin/env bash
 set -uo pipefail
 printf '%s\n' "$*" >> "$FIXTURES/calls.txt"
 
-# gh pr view <PR> --repo <REPO> --json headRefOid --jq .headRefOid
+# gh pr view <PR> --repo <REPO> --json headRefOid|baseRefName --jq .<field>
 if [ "$1 ${2:-}" = "pr view" ]; then
-  cat "$FIXTURES/head_sha.txt"
+  case "$*" in
+    *"--json baseRefName"*)
+      [ -f "$FIXTURES/fail_base" ] && { echo 'gh: Server Error (HTTP 500)' >&2; exit 1; }
+      cat "$FIXTURES/head_base.txt" ;;
+    *"--json headRefOid"*) cat "$FIXTURES/head_sha.txt" ;;
+    *) echo "gh stub: unhandled pr view: $*" >&2; exit 90 ;;
+  esac
   exit 0
 fi
 
@@ -114,6 +121,11 @@ if [ "$1" = "api" ]; then
     esac
   fi
   case "$*" in
+    *"/actions/runs?event=pull_request_target"*)
+      # Sensitive Change Review's own runs on the head. Matched ahead of the
+      # `event=pull_request` glob, which would answer it too.
+      [ -f "$FIXTURES/fail_pt_runs" ] && { echo 'gh: Server Error (HTTP 500)' >&2; exit 1; }
+      cat "$FIXTURES/pt_runs.json"; exit 0 ;;
     *"/actions/runs?event=pull_request"*)
       [ -f "$FIXTURES/fail_runs" ] && { echo 'gh: Server Error (HTTP 500)' >&2; exit 1; }
       cat "$FIXTURES/runs.json"; exit 0 ;;
@@ -123,13 +135,44 @@ if [ "$1" = "api" ]; then
     *"/check-runs?check_name=CodeQL"*)
       [ -f "$FIXTURES/fail_codeql_checks" ] && { echo 'gh: Server Error (HTTP 500)' >&2; exit 1; }
       cat "$FIXTURES/codeql_checks.json"; exit 0 ;;
+    *"/commits/"*"/check-runs?status="*)
+      # The hold step's two counts of the head's running check-runs. gh
+      # applies `--jq .total_count` itself, so the stub emits the number:
+      # check_runs_<status>.txt, 0 when absent, an error when fail_check_counts.
+      [ -f "$FIXTURES/fail_check_counts" ] && { echo 'gh: Server Error (HTTP 500)' >&2; exit 1; }
+      want="$*"
+      want="${want##*check-runs?status=}"
+      want="${want%%&*}"
+      if [ -f "$FIXTURES/check_runs_$want.txt" ]; then
+        cat "$FIXTURES/check_runs_$want.txt"
+      else
+        echo 0
+      fi
+      exit 0 ;;
     *"/commits/"*"/check-runs?per_page="*)
       # The head SHA's whole check-run list, read by the fork re-check. Recorded
       # in calls.txt like every other request, so a same-repo publish can be
       # shown never to make it.
       [ -f "$FIXTURES/fail_fork_checks" ] && { echo 'gh: Server Error (HTTP 500)' >&2; exit 1; }
+      # What the endpoint's default filter (latest) returns, when a test
+      # supplies it, answers a read that does not ask for filter=all.
+      if [ -f "$FIXTURES/fork_checks_latest.json" ] && [[ "$*" != *"filter=all"* ]]; then
+        cat "$FIXTURES/fork_checks_latest.json"; exit 0
+      fi
       cat "$FIXTURES/fork_checks.json"; exit 0 ;;
+    *"/actions/runs/"*"/jobs"*)
+      # One run attempt's jobs, read for a red PR Policy run.
+      [ -f "$FIXTURES/fail_jobs" ] && { echo 'gh: Server Error (HTTP 500)' >&2; exit 1; }
+      cat "$FIXTURES/jobs.json"; exit 0 ;;
     *"/actions/runs/"[0-9]*)
+      # One run by id, read when a head_sha listing came back empty and the
+      # head's check-runs name the run: run_<id>.json is that run object.
+      rid="$*"
+      rid="${rid##*/actions/runs/}"
+      rid="${rid%%[/? ]*}"
+      if [ -f "$FIXTURES/run_$rid.json" ]; then
+        cat "$FIXTURES/run_$rid.json"; exit 0
+      fi
       # The triggering lane's run, read by the hold step. `--jq .status` is
       # applied by gh itself, so the stub emits the final value.
       [ -f "$FIXTURES/fail_lane_run" ] && { echo 'gh: Server Error (HTTP 500)' >&2; exit 1; }
@@ -141,6 +184,15 @@ if [ "$1" = "api" ]; then
 fi
 echo "gh stub: unhandled: $*" >&2
 exit 90
+"""
+
+# ``sleep`` stub on the same PATH as the ``gh`` stub. The retry helper's backoff
+# is a real shell ``sleep``, so each retry-exhausting read would cost 2+4 s of
+# wall clock. Recording the requested seconds instead keeps the backoff
+# schedule assertable (``Result.backoff``) without waiting it out.
+SLEEP_STUB = r"""#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$FIXTURES/sleeps"
+exit 0
 """
 
 
@@ -205,6 +257,12 @@ class Result:
         path = self._fixtures / "calls.txt"
         return path.read_text().splitlines() if path.exists() else []
 
+    @property
+    def backoff(self) -> list[int]:
+        """Seconds the retry helper asked to sleep, in order."""
+        path = self._fixtures / "sleeps"
+        return [int(line) for line in path.read_text().split()] if path.exists() else []
+
 
 class Runner:
     """Executes one readiness step against one fixture repository state."""
@@ -217,9 +275,10 @@ class Runner:
         bindir = root / "bin"
         for d in (self.fixtures, self.work, self.tmp, bindir):
             d.mkdir(parents=True)
-        stub = bindir / "gh"
-        stub.write_text(GH_STUB)
-        stub.chmod(0o755)
+        for name, body in (("gh", GH_STUB), ("sleep", SLEEP_STUB)):
+            stub = bindir / name
+            stub.write_text(body)
+            stub.chmod(0o755)
         (self.tmp / "pr-readiness-summary.md").write_text("## summary\n")
         self.summary = root / "step-summary.md"
         self.summary.write_text("")
@@ -238,6 +297,7 @@ class Runner:
             "REPO": "kirodotdev/KiroCrew",
             "PR": "2064",
             "SHA": SHA,
+            "BASE_REF": "main",
             "URL": "https://github.com/kirodotdev/KiroCrew/actions/runs/1",
             "RUNNER_TEMP": str(self.tmp),
             "GITHUB_STEP_SUMMARY": str(self.summary),
@@ -257,24 +317,28 @@ class Runner:
             "readiness: passed",
         ),
         head_sha: str = SHA,
+        head_base: str = "main",
         fail_label_delete: bool = False,
         fail_label_create: bool = False,
         fail_status: bool = False,
+        fail_base: bool = False,
     ) -> Result:
         (self.fixtures / "head_sha.txt").write_text(head_sha + "\n")
+        (self.fixtures / "head_base.txt").write_text(head_base + "\n")
         (self.fixtures / "pr_labels.txt").write_text("\n".join(pr_labels) + "\n")
         (self.fixtures / "repo_labels.txt").write_text("\n".join(repo_labels) + "\n")
         for name, on in (
             ("fail_label_delete", fail_label_delete),
             ("fail_label_create", fail_label_create),
             ("fail_status", fail_status),
+            ("fail_base", fail_base),
         ):
             flag = self.fixtures / name
             flag.unlink(missing_ok=True)
             if on:
                 flag.write_text("1")
         (self.fixtures / "status_post_attempts.txt").unlink(missing_ok=True)
-        for stale in ("calls.txt", "deleted.txt", "added.txt", "published_status.json"):
+        for stale in ("calls.txt", "deleted.txt", "added.txt", "published_status.json", "sleeps"):
             (self.fixtures / stale).unlink(missing_ok=True)
 
         proc = subprocess.run(  # noqa: S603 - fixed argv, test-local stub
@@ -287,6 +351,7 @@ class Runner:
                 "DESCRIPTION": description,
             },
             text=True,
+            encoding="utf-8",
             capture_output=True,
         )
         return Result(proc, self.fixtures)
@@ -325,6 +390,27 @@ def test_a_stale_revision_publishes_nothing(runner: Runner) -> None:
     assert result.published is None
     assert result.deleted == []
     assert result.added == ""
+
+
+def test_a_verdict_scored_for_an_older_base_publishes_nothing(runner: Runner) -> None:
+    """A success scored while the base was main never lands once the base changed."""
+    result = runner.run(head_base="release/0.9.0")
+    assert result.ok, result.proc.stderr
+    assert result.published is None
+    assert result.deleted == []
+    assert result.added == ""
+    assert "Ignoring publish for stale base main" in result.proc.stdout
+
+
+def test_an_unreadable_base_publishes_a_stamped_pending(runner: Runner) -> None:
+    """A failed base read must not leave the SHA's earlier green standing."""
+    result = runner.run(fail_base=True, pr_labels=("readiness: passed",))
+    assert result.ok, result.proc.stderr
+    assert result.published is not None
+    assert result.published["state"] == "pending"
+    assert result.published["description"].startswith(READ_FAILURE_TOKEN)
+    assert "readiness: checking" in result.added
+    assert result.backoff == [2, 4]
 
 
 # ── Losing a label race must not withhold the verdict ────────────────────────
@@ -460,12 +546,11 @@ def _recheck_runner(
     fork_rows_attempt: int = 1,
     fast_gate_attempt: int = 1,
     ci_cancelled_twin: bool = False,
+    ci_queued_twin: bool = False,
     fail_fork_checks: bool = False,
-    renamed_rows: str = "current",
-    legacy_status: str = "completed",
-    legacy_conclusion: str | None = "success",
-    current_conclusion: str = "success",
     codeql_pr_runs: tuple[dict[str, object], ...] = (),
+    sensitive_status: str = "completed",
+    sensitive_conclusion: str = "success",
 ) -> Runner:
     spec = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     job_env = spec["jobs"]["readiness"]["env"]
@@ -475,7 +560,6 @@ def _recheck_runner(
             "HEAD_REPO": "octo/KiroCrew" if fork else "kirodotdev/KiroCrew",
             "HEAD_REF": "feat/x",
             "MONITORED_LANES": job_env["MONITORED_LANES"],
-            "LEGACY_LANE_NAMES": job_env["LEGACY_LANE_NAMES"],
         }
     )
     head_repo = "octo/KiroCrew" if fork else "kirodotdev/KiroCrew"
@@ -522,10 +606,42 @@ def _recheck_runner(
                 "head_branch": "feat/x",
             }
         )
+    if ci_queued_twin:
+        # Runs of one event burst can enter their concurrency group out of id
+        # order: the max-id twin, started later, was cancelled while it waited
+        # for the lower-id run that went on to pass.
+        workflow_runs[0]["updated_at"] = "2026-08-07T19:03:00Z"
+        workflow_runs.append(
+            {
+                "id": 6,
+                "name": "CI",
+                "path": ".github/workflows/ci.yml",
+                "status": "completed",
+                "conclusion": "cancelled",
+                "run_started_at": "2026-08-07T19:00:12Z",
+                "updated_at": "2026-08-07T19:00:14Z",
+                "head_repository": {"full_name": head_repo},
+                "head_branch": "feat/x",
+            }
+        )
     # The checked-in CodeQL workflow's runs (advanced setup) sit on the
     # same pull_request runs page.
     workflow_runs.extend(codeql_pr_runs)
     (runner.fixtures / "runs.json").write_text(json.dumps({"workflow_runs": workflow_runs}))
+    # Sensitive Change Review is read from its own `pull_request_target` run on
+    # the head, green by default.
+    sensitive_run = {
+        "id": 8,
+        "name": "Sensitive Change Review",
+        "event": "pull_request_target",
+        "path": ".github/workflows/sensitive-change-review.yml",
+        "status": sensitive_status,
+        "conclusion": sensitive_conclusion if sensitive_status == "completed" else None,
+        "run_started_at": "2026-08-07T19:00:20Z",
+        "head_repository": {"full_name": head_repo},
+        "head_branch": "feat/x",
+    }
+    (runner.fixtures / "pt_runs.json").write_text(json.dumps({"workflow_runs": [sensitive_run]}))
     # CodeQL is a `dynamic` run and its security verdict is a separate exact-SHA
     # check-run, so both pages back the publish re-check. Green by default, so a
     # test that says nothing about CodeQL keeps its own subject.
@@ -569,12 +685,6 @@ def _recheck_runner(
         ("First Principles Review", "first-principles-pr-"),
         ("Security Scope Review", "scope-pr-"),
     )
-    # `renamed_rows` reshapes the two renamed lanes: "current" posts them
-    # under today's names only, "legacy" only under the names a pre-rename head
-    # carries, and "both" posts each under both names, the legacy row NEWER (a
-    # higher check-run id) so that "the newest row wins" and "the current name
-    # wins" give different answers.
-    legacy = {new: old for old, new in json.loads(job_env["LEGACY_LANE_NAMES"]).items()}
     fork_checks: list[dict[str, object]] = []
     for offset, (name, prefix) in enumerate(fork_lanes):
         status, verdict = "completed", "success"
@@ -582,20 +692,6 @@ def _recheck_runner(
             status = fork_lane_status
             verdict = fork_lane_conclusion if fork_lane_status == "completed" else None
         external_id = f"{prefix}2064-77-{fork_rows_attempt}"
-        if name in legacy:
-            verdict = current_conclusion
-            if renamed_rows != "current":
-                fork_checks.append(
-                    {
-                        "id": 70 + offset,
-                        "name": legacy[name],
-                        "external_id": external_id,
-                        "status": legacy_status,
-                        "conclusion": legacy_conclusion if legacy_status == "completed" else None,
-                    }
-                )
-            if renamed_rows == "legacy":
-                continue
         fork_checks.append(
             {
                 "id": 40 + offset,
@@ -645,6 +741,100 @@ def test_a_success_with_every_lane_done_still_publishes_success(runner: Runner) 
     result = _recheck_runner(runner, "completed").run()
     assert result.published is not None
     assert result.published["state"] == "success"
+
+
+@pytest.mark.parametrize(
+    ("status", "conclusion", "state", "label"),
+    [
+        ("completed", "failure", "failure", "readiness: action required"),
+        ("in_progress", "success", "pending", "readiness: checking"),
+    ],
+)
+def test_a_sensitive_review_re_run_since_the_evaluation_holds_the_success(
+    runner: Runner, status: str, conclusion: str, state: str, label: str
+) -> None:
+    """Sensitive Change Review is a `pull_request_target` run, so the
+    `pull_request` page cannot see a re-run of it. A green `pull_request` run of
+    the same path (a PR's own copy) on that page does not mask its verdict."""
+    _recheck_runner(runner, "completed", sensitive_status=status, sensitive_conclusion=conclusion)
+    page = json.loads((runner.fixtures / "runs.json").read_text())
+    page["workflow_runs"].append(
+        {
+            "id": 99,
+            "name": "Sensitive Change Review",
+            "event": "pull_request",
+            "path": ".github/workflows/sensitive-change-review.yml",
+            "status": "completed",
+            "conclusion": "success",
+            "run_started_at": "2026-08-07T19:00:30Z",
+            "head_repository": {"full_name": "kirodotdev/KiroCrew"},
+            "head_branch": "feat/x",
+        }
+    )
+    (runner.fixtures / "runs.json").write_text(json.dumps(page))
+    result = runner.run(pr_labels=("readiness: passed",))
+    assert result.published is not None
+    assert result.published["state"] == state
+    assert "Sensitive Change Review" in result.published["description"]
+    assert label in result.added
+
+
+def _listing_empty_but_check_runs_name(runner: Runner, run: dict[str, object]) -> None:
+    """The head_sha listing answers no runs while the head's own check-runs name
+    ``run`` through an Actions job's ``details_url``."""
+    (runner.fixtures / "runs.json").write_text(json.dumps({"workflow_runs": []}))
+    checks = json.loads((runner.fixtures / "fork_checks.json").read_text())
+    checks["check_runs"].append(
+        {
+            "id": 900,
+            "name": "test",
+            "status": "in_progress",
+            "conclusion": None,
+            "details_url": (
+                f"https://github.com/kirodotdev/KiroCrew/actions/runs/{run['id']}/job/901"
+            ),
+        }
+    )
+    (runner.fixtures / "fork_checks.json").write_text(json.dumps(checks))
+    (runner.fixtures / f"run_{run['id']}.json").write_text(json.dumps(run))
+
+
+def test_a_lane_restarted_behind_an_empty_listing_still_holds_the_success(
+    runner: Runner,
+) -> None:
+    """An empty head_sha listing is not proof no lane is running: the run its
+    check-runs name answers for it, so the restarted lane holds the publish."""
+    _recheck_runner(runner, "completed")
+    _listing_empty_but_check_runs_name(
+        runner,
+        {
+            "id": 5,
+            "name": "CI",
+            "event": "pull_request",
+            "head_sha": SHA,
+            "path": ".github/workflows/ci.yml",
+            "status": "in_progress",
+            "conclusion": None,
+            "run_started_at": "2026-08-07T19:00:10Z",
+            "head_repository": {"full_name": "kirodotdev/KiroCrew"},
+            "head_branch": "feat/x",
+        },
+    )
+    result = runner.run()
+    assert result.published is not None
+    assert result.published["state"] == "pending"
+    assert "CI" in result.published["description"]
+
+
+def test_a_named_run_that_cannot_be_read_does_not_publish_success(runner: Runner) -> None:
+    _recheck_runner(runner, "completed")
+    _listing_empty_but_check_runs_name(runner, {"id": 5})
+    (runner.fixtures / "run_5.json").unlink()
+    (runner.fixtures / "fail_lane_run").touch()
+    result = runner.run()
+    assert result.published is not None
+    assert result.published["state"] == "pending"
+    assert result.backoff == [2, 4]
 
 
 # ── The fork re-check ────────────────────────────────────────────────────────
@@ -700,6 +890,30 @@ def test_a_sibling_pull_requests_fork_row_never_answers_for_this_one(runner: Run
     assert result.published["state"] == "success"
 
 
+def test_a_siblings_newer_row_does_not_hide_this_pull_requests_own(runner: Runner) -> None:
+    """Two PRs share the fork head and the sibling's red UX Review row
+    completed last. The endpoint's default listing can omit an older completed
+    row of a name, so a re-check that does not ask for every row never sees this
+    PR's own green verdict and holds the publish at pending."""
+    _recheck_runner(runner, "completed", fork=True)
+    rows = json.loads((runner.fixtures / "fork_checks.json").read_text())["check_runs"]
+    sibling = {
+        "id": 99,
+        "name": "UX Review",
+        "external_id": "ux-pr-9-77-1",
+        "status": "completed",
+        "conclusion": "failure",
+    }
+    latest = [r for r in rows if r["name"] != "UX Review"] + [sibling]
+    (runner.fixtures / "fork_checks.json").write_text(json.dumps({"check_runs": rows + [sibling]}))
+    (runner.fixtures / "fork_checks_latest.json").write_text(json.dumps({"check_runs": latest}))
+
+    result = runner.run()
+
+    assert result.published is not None
+    assert result.published["state"] == "success"
+
+
 def test_a_fast_gate_re_run_holds_the_publish_until_every_lane_reports_on_the_new_attempt(
     runner: Runner,
 ) -> None:
@@ -733,70 +947,10 @@ def test_a_cancelled_max_id_twin_on_a_fork_head_does_not_red_a_green_lane(runner
     assert result.published["state"] == "success"
 
 
-# A fork head reviewed under the old lane names `Opus 5 Review` / `GPT 5.6 Review`
-# carries those verdicts under the old names, bound to the same external_id. The
-# re-check binds by name too, so the alias table is what lets those rows answer
-# for their lanes instead of reading as "(not started)" and holding at pending.
-
-
-def test_a_pre_rename_fork_head_with_green_legacy_rows_publishes_success(runner: Runner) -> None:
-    result = _recheck_runner(runner, "completed", fork=True, renamed_rows="legacy").run()
-    assert result.published is not None
-    assert result.published["state"] == "success"
-
-
-def test_a_red_legacy_row_publishes_failure_under_the_current_lane_name(runner: Runner) -> None:
-    result = _recheck_runner(
-        runner, "completed", fork=True, renamed_rows="legacy", legacy_conclusion="failure"
-    ).run()
-    assert result.published is not None
-    assert result.published["state"] == "failure"
-    assert "Opus 5.5 Review" in result.published["description"]
-    assert "GPT 6.1 Review" in result.published["description"]
-
-
-def test_a_legacy_row_still_running_holds_the_publish(runner: Runner) -> None:
-    result = _recheck_runner(
-        runner, "completed", fork=True, renamed_rows="legacy", legacy_status="in_progress"
-    ).run()
-    assert result.published is not None
-    assert result.published["state"] == "pending"
-    # Held because the bound row is running, not because no row was found.
-    assert "Opus 5.5 Review" in result.published["description"]
-    assert "(not started)" not in result.published["description"]
-
-
-def test_a_legacy_row_from_a_previous_fast_gate_attempt_is_still_not_current(
-    runner: Runner,
-) -> None:
-    """The alias relaxes the NAME only; the external_id binding to this pull
-    request and to Fast Gate's newest attempt still decides which row is current."""
-    result = _recheck_runner(
-        runner,
-        "completed",
-        fork=True,
-        renamed_rows="legacy",
-        fork_rows_attempt=1,
-        fast_gate_attempt=2,
-    ).run()
-    assert result.published is not None
-    assert result.published["state"] == "pending"
-    assert "Opus 5.5 Review (not started)" in result.published["description"]
-
-
-def test_a_current_name_row_wins_over_a_newer_legacy_row(runner: Runner) -> None:
-    """When the head has a bound row under the current name, only that row
-    answers -- even against a newer, green legacy row."""
-    result = _recheck_runner(
-        runner, "completed", fork=True, renamed_rows="both", current_conclusion="failure"
-    ).run()
-    assert result.published is not None
-    assert result.published["state"] == "failure"
-    assert "Opus 5.5 Review" in result.published["description"]
-
-    result = _recheck_runner(
-        runner, "completed", fork=True, renamed_rows="both", legacy_conclusion="failure"
-    ).run()
+def test_a_cancelled_max_id_twin_yields_to_the_run_it_waited_for(runner: Runner) -> None:
+    """The verdict step reads a max-id run cancelled while an earlier-started
+    twin was still in flight as that twin; this re-check reads it the same way."""
+    result = _recheck_runner(runner, "completed", ci_queued_twin=True).run()
     assert result.published is not None
     assert result.published["state"] == "success"
 
@@ -806,6 +960,7 @@ def test_an_unreadable_fork_check_list_publishes_a_stamped_pending(runner: Runne
     assert result.published is not None
     assert result.published["state"] == "pending"
     assert result.published["description"].startswith(READ_FAILURE_TOKEN)
+    assert result.backoff == [2, 4]
 
 
 def test_a_same_repo_success_never_reads_the_fork_check_list(runner: Runner) -> None:
@@ -841,10 +996,20 @@ def _hold(
     lane_status: str = "in_progress",
     fail_lane_read: bool = False,
     fail_status: bool = False,
+    running: tuple[int, int] = (0, 0),
+    fail_counts: bool = False,
 ) -> Result:
-    """Run the hold step in the publish harness: same stub, same fixtures."""
+    """Run the hold step in the publish harness: same stub, same fixtures.
+
+    ``running`` is the head's (in_progress, queued) check-run counts."""
     (runner.fixtures / "lane_run_status.txt").write_text(lane_status + "\n")
-    for name, on in (("fail_lane_run", fail_lane_read), ("fail_status", fail_status)):
+    for status, count in zip(("in_progress", "queued"), running, strict=True):
+        (runner.fixtures / f"check_runs_{status}.txt").write_text(f"{count}\n")
+    for name, on in (
+        ("fail_lane_run", fail_lane_read),
+        ("fail_status", fail_status),
+        ("fail_check_counts", fail_counts),
+    ):
         flag = runner.fixtures / name
         flag.unlink(missing_ok=True)
         if on:
@@ -889,9 +1054,61 @@ def test_an_in_progress_trigger_holds_the_verdict_at_pending(
     assert "CI" in result.published["description"]
     assert not result.published["description"].startswith(READ_FAILURE_TOKEN)
     assert _held(runner)
-    # Two requests and no more: the lane's run, then the status POST.
-    assert [c for c in result.calls if "/statuses/" in c or "/actions/runs/" in c] == result.calls
+    # The lane's run, the two running-check counts, then the status POST.
+    assert [c for c in result.calls if "/statuses/" in c or "/actions/runs/" in c] == [
+        c for c in result.calls if "/check-runs?status=" not in c
+    ]
+    assert sum("/check-runs?status=" in c for c in result.calls) == 2
     assert sum("/statuses/" in c for c in result.calls) == 1
+
+
+def _sweep_recheck_hold_prefix() -> str:
+    """The prefix the sweep matches a hold by, read from the sweep itself."""
+    sweep = (WORKFLOW.parent / "pr-readiness-sweep.yml").read_text(encoding="utf-8")
+    (prefix,) = re.findall(r'^\s*RECHECK_HOLD_PREFIX="([^"]+)"$', sweep, re.MULTILINE)
+    return prefix
+
+
+def test_the_hold_says_how_many_checks_are_still_running(runner: Runner, hold_script: str) -> None:
+    """The hold replaces a verdict that may have listed every pending check and
+    stands until the sweep recomputes, so naming only the lane that started
+    reads as a head stuck on that one lane."""
+    result = _hold(runner, hold_script, running=(12, 3))
+    assert result.ok, result.proc.stderr
+    description = result.published["description"]
+    assert description.endswith("re-checking CI; 15 check(s) still running"), description
+    assert len(description) <= 140
+
+
+def test_the_hold_text_still_matches_the_sweep_prefix(runner: Runner, hold_script: str) -> None:
+    """Writer against matcher: the description the hold actually posts opens
+    with the prefix the sweep reads to retry a settled hold."""
+    prefix = _sweep_recheck_hold_prefix()
+    for running in ((0, 0), (4, 1)):
+        result = _hold(runner, hold_script, running=running)
+        assert result.published["description"].startswith(prefix), running
+
+
+@pytest.mark.parametrize(
+    ("running", "fail_counts"), [((0, 0), False), ((7, 0), True)], ids=["none", "unreadable"]
+)
+def test_the_hold_omits_a_count_it_does_not_have(
+    runner: Runner, hold_script: str, running: tuple[int, int], fail_counts: bool
+) -> None:
+    """No running check, or counts the API would not give: the hold is written
+    as before, with no number, and the failed count is not retried."""
+    result = _hold(runner, hold_script, running=running, fail_counts=fail_counts)
+    assert result.ok, result.proc.stderr
+    assert result.published["description"].endswith("re-checking CI")
+    assert _held(runner)
+    assert result.backoff == []
+
+
+def test_a_read_failure_hold_spends_no_count_reads(runner: Runner, hold_script: str) -> None:
+    result = _hold(runner, hold_script, fail_lane_read=True, running=(5, 0))
+    assert result.published["description"].startswith(READ_FAILURE_TOKEN + " ")
+    assert "check(s) still running" not in result.published["description"]
+    assert not any("/check-runs?status=" in c for c in result.calls)
 
 
 def test_a_hold_that_arrives_after_the_lane_completed_writes_nothing(
@@ -937,6 +1154,7 @@ def test_an_unreadable_lane_run_holds_anyway_and_stamps_the_read_failure(
     assert result.published["state"] == "pending"
     assert result.published["description"].startswith(READ_FAILURE_TOKEN + " ")
     assert _held(runner)
+    assert result.backoff == [2, 4]
 
 
 def test_a_failed_hold_fails_the_run_loud_and_does_not_retry(
@@ -987,6 +1205,7 @@ def test_an_unreadable_re_check_publishes_a_stamped_pending(runner: Runner) -> N
     assert result.published is not None
     assert result.published["state"] == "pending"
     assert result.published["description"].startswith("[read-failed]")
+    assert result.backoff == [2, 4]
 
 
 def test_a_codeql_rerun_in_flight_holds_the_success(runner: Runner) -> None:
@@ -1058,6 +1277,28 @@ def test_no_dynamic_codeql_run_holds_nothing(runner: Runner) -> None:
     assert result.published["state"] == "success"
 
 
+def test_no_dynamic_run_does_not_refetch_the_runs_page_in_hand(runner: Runner) -> None:
+    """The head's check-runs name its CI run, already on the pull_request page
+    the re-check holds. With no dynamic run, that known run is not read again;
+    only a run the page does not hold is."""
+    _recheck_runner(runner, "completed", codeql_runs_present=False)
+    checks = json.loads((runner.fixtures / "fork_checks.json").read_text())
+    checks["check_runs"].append(
+        {
+            "id": 901,
+            "name": "test",
+            "status": "completed",
+            "conclusion": "success",
+            "details_url": "https://github.com/kirodotdev/KiroCrew/actions/runs/5/job/902",
+        }
+    )
+    (runner.fixtures / "fork_checks.json").write_text(json.dumps(checks))
+    result = runner.run()
+    assert result.published is not None
+    assert result.published["state"] == "success"
+    assert not [c for c in result.calls if "/actions/runs/5" in c], result.calls
+
+
 def _checked_in_codeql(
     run_id: int,
     status: str = "completed",
@@ -1112,6 +1353,28 @@ def test_the_checked_in_codeql_run_is_re_checked_when_default_setup_is_off(
         assert "CodeQL" in result.published["description"]
 
 
+def test_a_cancelled_checked_in_twin_yields_to_a_twin_in_flight_at_the_cancel(
+    runner: Runner,
+) -> None:
+    result = _recheck_runner(
+        runner,
+        "completed",
+        codeql_runs_present=False,
+        codeql_pr_runs=(
+            {
+                **_checked_in_codeql(31, conclusion="cancelled", started="2026-08-07T19:00:20Z"),
+                "updated_at": "2026-08-07T19:00:22Z",
+            },
+            {
+                **_checked_in_codeql(30, started="2026-08-07T19:00:18Z"),
+                "updated_at": "2026-08-07T19:04:00Z",
+            },
+        ),
+    ).run()
+    assert result.published is not None
+    assert result.published["state"] == "success"
+
+
 def test_a_cancelled_checked_in_twin_yields_to_the_later_started_run(runner: Runner) -> None:
     result = _recheck_runner(
         runner,
@@ -1148,6 +1411,7 @@ def test_an_unreadable_codeql_page_publishes_a_stamped_pending(runner: Runner) -
     assert result.published is not None
     assert result.published["state"] == "pending"
     assert result.published["description"].startswith("[read-failed]")
+    assert result.backoff == [2, 4]
 
 
 def test_an_unreadable_codeql_check_publishes_a_stamped_pending(runner: Runner) -> None:
@@ -1155,6 +1419,7 @@ def test_an_unreadable_codeql_check_publishes_a_stamped_pending(runner: Runner) 
     assert result.published is not None
     assert result.published["state"] == "pending"
     assert result.published["description"].startswith("[read-failed]")
+    assert result.backoff == [2, 4]
 
 
 def test_the_codeql_re_check_is_skipped_once_a_lane_already_downgraded(runner: Runner) -> None:

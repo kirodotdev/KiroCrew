@@ -8,6 +8,8 @@ model.
 from __future__ import annotations
 
 import asyncio
+from threading import get_ident
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -59,12 +61,124 @@ class TestStartEmbeddings:
             ) as mock_start,
         ):
             await orch._start_embeddings()
-        # embed_fn stays unbound (lazy rebind picks it up once the model lands)
-        # but the factory is wired and the background download task is stored.
+        # embed_fn stays unbound until the download lands, but the factory is
+        # wired and the background download task is stored.
         assert orch.vector_memory.embed_fn is None
         assert orch.vector_memory.embed_fn_factory is not None
         mock_start.assert_called_once_with()
         assert orch._model_download_task is fake_task
+
+    @pytest.mark.asyncio
+    async def test_a_landed_download_binds_embed_fn_on_every_open_store(self):
+        """A store opened while the model file was missing is bound when the download lands."""
+        orch = _make_orchestrator()
+        global_store = SimpleNamespace(embed_fn=None, embed_fn_factory=None)
+        member_store = SimpleNamespace(embed_fn=None, embed_fn_factory=object())
+        orch.vector_memory = global_store
+        download = asyncio.get_running_loop().create_future()
+        fake_embed_fn = lambda text: [0.1]  # noqa: E731
+        with (
+            patch("kiro_crew.slack.gateway.model_file_present", return_value=False),
+            patch("kiro_crew.slack.gateway.make_sync_embed_fn", return_value=fake_embed_fn),
+            patch("kiro_crew.slack.gateway.start_background_model_download", return_value=download),
+            patch(
+                "kiro_crew.context.cached_vector_store_entries",
+                return_value=(("mate", member_store),),
+            ),
+        ):
+            await orch._start_embeddings()
+            assert global_store.embed_fn is None
+            assert member_store.embed_fn is None
+            download.set_result(True)
+            await asyncio.sleep(0)  # one loop turn runs the future's done-callback
+        assert global_store.embed_fn is fake_embed_fn
+        assert member_store.embed_fn is fake_embed_fn
+
+    @pytest.mark.parametrize("outcome", ["not installed", "raised", "cancelled"])
+    @pytest.mark.asyncio
+    async def test_a_download_that_did_not_land_binds_nothing(self, outcome):
+        orch = _make_orchestrator()
+        orch.vector_memory = SimpleNamespace(embed_fn=None, embed_fn_factory=None)
+        download = asyncio.get_running_loop().create_future()
+        with (
+            patch("kiro_crew.slack.gateway.model_file_present", return_value=False),
+            patch("kiro_crew.slack.gateway.start_background_model_download", return_value=download),
+            patch("kiro_crew.context.cached_vector_store_entries", return_value=()),
+        ):
+            await orch._start_embeddings()
+            if outcome == "not installed":
+                download.set_result(False)
+            elif outcome == "raised":
+                download.set_exception(OSError("disk full"))
+            else:
+                download.cancel()
+            await asyncio.sleep(0)  # one loop turn runs the future's done-callback
+        assert orch.vector_memory.embed_fn is None
+        assert orch.vector_memory.embed_fn_factory is not None
+
+    @pytest.mark.asyncio
+    async def test_a_landed_download_leaves_bound_and_factoryless_stores_alone(self):
+        """A store something else bound keeps its function; a store with no factory stays off."""
+        orch = _make_orchestrator()
+        already_bound = lambda text: [0.2]  # noqa: E731
+        fake_embed_fn = lambda text: [0.1]  # noqa: E731
+        bound_store = SimpleNamespace(embed_fn=already_bound, embed_fn_factory=object())
+        degraded_store = SimpleNamespace(embed_fn=None, embed_fn_factory=None)
+        orch.vector_memory = SimpleNamespace(embed_fn=None, embed_fn_factory=None)
+        download = asyncio.get_running_loop().create_future()
+        with (
+            patch("kiro_crew.slack.gateway.model_file_present", return_value=False),
+            patch("kiro_crew.slack.gateway.make_sync_embed_fn", return_value=fake_embed_fn),
+            patch("kiro_crew.slack.gateway.start_background_model_download", return_value=download),
+            patch(
+                "kiro_crew.context.cached_vector_store_entries",
+                return_value=(("bound", bound_store), ("degraded", degraded_store)),
+            ),
+        ):
+            await orch._start_embeddings()
+            download.set_result(True)
+            await asyncio.sleep(0)  # one loop turn runs the future's done-callback
+        # The Global store was bound, so the callback ran over these two as well.
+        assert orch.vector_memory.embed_fn is fake_embed_fn
+        assert bound_store.embed_fn is already_bound
+        assert degraded_store.embed_fn is None
+
+    @pytest.mark.asyncio
+    async def test_session_start_recall_embeds_once_the_download_lands(self, tmp_path):
+        """The session-start read embeds only through a bound embed_fn, so it ranks by
+        keyword before the download lands and embeds the query after it."""
+        from kiro_crew.vector_memory import VectorMemoryStore
+
+        orch = _make_orchestrator()
+        store = VectorMemoryStore(db_path=tmp_path / "mem.db")
+        store.init()
+        orch.vector_memory = store
+        embedded: list[str] = []
+
+        def fake_embed_fn(text, **_kwargs):
+            embedded.append(text)
+            return [1.0] + [0.0] * (store.embedding_dim - 1)
+
+        download = asyncio.get_running_loop().create_future()
+        try:
+            with (
+                patch("kiro_crew.slack.gateway.model_file_present", return_value=False),
+                patch("kiro_crew.slack.gateway.make_sync_embed_fn", return_value=fake_embed_fn),
+                patch(
+                    "kiro_crew.slack.gateway.start_background_model_download",
+                    return_value=download,
+                ),
+                patch("kiro_crew.context.cached_vector_store_entries", return_value=()),
+            ):
+                await orch._start_embeddings()
+                store.get_episodic_context(query_text="what did we decide about the release")
+                assert embedded == []
+                download.set_result(True)
+                await asyncio.sleep(0)  # one loop turn runs the future's done-callback
+                store.get_episodic_context(query_text="what did we decide about the release")
+            assert embedded == ["what did we decide about the release"]
+        finally:
+            store.close()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -178,12 +292,35 @@ class TestAutoMigrateMemory:
         assert "semantic=0 episodic=0 skipped=0" in store._log_event.call_args[0][4]
 
     @pytest.mark.asyncio
+    async def test_the_migration_audit_event_is_written_off_the_event_loop(self):
+        """The audit write takes the store's writer lock, so on the loop thread it
+        logs a lock warning on every fresh install's first start."""
+        orch, store = self._orch_with_store(migrated=False)
+        written_on: list[int] = []
+        store._log_event = MagicMock(side_effect=lambda *a: written_on.append(get_ident()))
+        not_ready = MagicMock(
+            wait_ready=MagicMock(return_value=False), is_ready=MagicMock(return_value=False)
+        )
+        with (
+            patch("kiro_crew.slack.gateway.model_file_present", return_value=True),
+            patch("kiro_crew.slack.gateway.make_sync_embed_fn", return_value=(lambda t: [0.1])),
+            patch("kiro_crew.slack.gateway.get_shared_embedder", return_value=not_ready),
+            patch("kiro_crew.memory.legacy_memory_present", return_value=False),
+            patch.object(orch, "_set_memory_migrated", AsyncMock()),
+        ):
+            await orch._auto_migrate_memory()
+        assert written_on and written_on[0] != get_ident()
+
+    @pytest.mark.asyncio
     async def test_model_absent_awaits_download_then_sweeps(self):
         orch, store = self._orch_with_store(migrated=False)
         # Model absent at migrate time, present after the download task resolves.
         presence = iter([False, False, True, True])
-        # flake-ok: pre-existing event-loop yield standing in for the download task, moved verbatim; tracked for a de-flake pass
-        orch._model_download_task = asyncio.ensure_future(asyncio.sleep(0))
+        # The download task is a real task the test completes on an event;
+        # the production await on it is the wait, not a loop-turn count.
+        download_done = asyncio.Event()
+        orch._model_download_task = asyncio.ensure_future(download_done.wait())
+        download_done.set()
         with (
             patch(
                 "kiro_crew.slack.gateway.model_file_present",
@@ -198,6 +335,7 @@ class TestAutoMigrateMemory:
         ):
             await orch._auto_migrate_memory()
         # Migrated even though the model was absent; sweep ran after the wait.
+        assert orch._cfg.memory.migrated is True
         store.migrate_from_markdown.assert_called_once()
         store.backfill_missing_embeddings.assert_called_once()
 
@@ -237,12 +375,8 @@ class TestAutoMigrateMemory:
 class _LoadRecordingEmbedder:
     """A backend that records whether the model load was kicked.
 
-    Mirrors ``LlamaCppEmbedder``: ``wait_ready()`` kicks the background load (the
-    ~700MB GGUF mmap plus its KV/compute buffers) before joining the loader
-    thread, so a call to ``wait_ready`` IS the cost this sweep must avoid paying
-    on a boot with nothing to embed. ``model_id``/``dim`` are set at construction
-    and readable without a load, which is what lets the staleness probe run
-    ahead of it.
+    Like ``LlamaCppEmbedder``, ``wait_ready()`` kicks the load, while ``model_id``/``dim``
+    are readable without it, so the staleness probe can run first.
     """
 
     def __init__(self, *, model_id: str = "qwen3-embedding:0.6b", dim: int = 1024) -> None:
@@ -266,11 +400,8 @@ class _LoadRecordingEmbedder:
 class TestReembedSweepDefersTheModelLoad:
     """The sweep must probe with SQL before it loads a ~700MB embedding model.
 
-    ``wait_ready()`` is not a free question: it kicks the GGUF load, costing
-    ~1GB RSS for the process's lifetime (measured: VmRSS +1069 MiB — RssAnon
-    +455 MiB private buffers, RssFile +614 MiB mmap'd weights). Steady state has
-    nothing to embed, so a boot that loads the model to discover that is pure
-    waste. These tests pin the load itself, not a proxy for it.
+    ``wait_ready()`` kicks the GGUF load, ~1GB RSS for the process's life (measured
+    VmRSS +1069 MiB), and steady state has nothing to embed.
     """
 
     def _orch(self, *, pending: bool):
@@ -387,7 +518,7 @@ class TestReembedSweepDefersTheModelLoad:
         src = inspect.getsource(emb.make_sync_embed_fn)
         assert "_kick_background_load" not in src
         assert "wait_ready" not in src
-        # The kick lives on the embed path instead.
-        assert "_kick_background_load()" in inspect.getsource(emb.LlamaCppEmbedder.embed_batch)
+        # The kick lives on the embed path instead (embed_batch's body, past its in-flight count).
+        assert "_kick_background_load()" in inspect.getsource(emb.LlamaCppEmbedder._embed_batch)
         # And wait_ready() is what makes the sweep's question expensive.
         assert "_kick_background_load()" in inspect.getsource(emb.LlamaCppEmbedder.wait_ready)

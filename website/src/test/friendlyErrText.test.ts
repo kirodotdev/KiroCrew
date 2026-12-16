@@ -35,24 +35,56 @@ describe('friendlyErrText', () => {
     expect(friendlyErrText(429, JSON.stringify({ detail: 'slow down' }))).toBe('slow down')
   })
 
-  it('keeps the tunnel-edge 429 message for an edge throttle or a 429 with no reason', () => {
-    for (const body of ['{"message":"Rate exceeded","throttlingReasons":null}', '', '{"error":"  "}', '{"code":"rate_limited"}']) {
+  it('names the tunnel edge only for its own throttle body', () => {
+    const out = friendlyErrText(429, '{"message":"Rate exceeded","throttlingReasons":null}')
+    expect(out).toContain('Rate limited by the tunnel edge')
+  })
+
+  it('names the Kiro relay for its rate_limited body', () => {
+    const out = friendlyErrText(429, '{"reason":"rate_limited","message":"Too many requests. Slow down."}')
+    expect(out).toContain('Kiro relay')
+    expect(out).not.toContain('tunnel edge')
+  })
+
+  it('keeps a 429 whose sender it cannot tell neutral', () => {
+    for (const body of ['', '{"error":"  "}', '{"code":"rate_limited"}', '<html>429</html>']) {
       const out = friendlyErrText(429, body)
-      expect(out).toContain('Rate limited by the tunnel edge')
+      expect(out).toContain('HTTP 429')
+      expect(out).not.toContain('tunnel edge')
+      expect(out).not.toContain('Kiro relay')
       expect(out).not.toContain('session')
     }
   })
 
-  it('shows the close-old-sessions guidance for both live-slot cap codes', () => {
+  it.each([409, 429])('shows the close-old-sessions guidance for both live-slot cap codes on a %i', (status) => {
     // Duplicate/Fork hit the live-slot ceiling; the generic "wait and reload" is
-    // a dead end there (a reload re-opens the same tabs), so these 429s branch to
-    // actionable guidance. Both the global and per-caller cap codes qualify.
+    // a dead end there (a reload re-opens the same tabs), so these refusals branch
+    // to actionable guidance. Both the global and per-caller cap codes qualify.
+    // The gateway answers 409; an older gateway or remote crew still answers 429.
     for (const code of ['slot_cap_reached', 'creator_slot_cap_reached']) {
-      const out = friendlyErrText(429, JSON.stringify({ error: 'slot cap reached (500)', code }))
+      const out = friendlyErrText(status, JSON.stringify({ error: 'slot cap reached (500)', code }))
       expect(out).toContain('Too many sessions are open')
       expect(out).toContain('Close')
       expect(out).not.toContain('tunnel edge')
     }
+  })
+
+  it('names what keeps the slot attached under a sub-agent refusal', () => {
+    const refusal = (detail: object) => JSON.stringify({ error: 'sub-agents are running', code: 'slot_subagents_running', ...detail })
+    expect(friendlyErrText(409, refusal({
+      runs: [{ id: 'r1', state: 'stalled' }], queued: [{ id: 'q1', state: 'retry_wait' }], queued_partial: false,
+    }))).toBe('sub-agents are running\nStill running or queued: r1 (stalled) and q1 (retry_wait).')
+    expect(friendlyErrText(409, refusal({ runs: null, queued: [], queued_partial: false })))
+      .toBe('sub-agents are running\nSome sub-agents could not be checked.')
+    expect(friendlyErrText(409, refusal({ runs: [], queued: [{ id: 'q1', state: 'queued' }], queued_partial: true })))
+      .toBe('sub-agents are running\nStill running or queued: q1 (queued).\nSome sub-agents could not be checked.')
+    // A body that names nothing (an older gateway) keeps its reason alone.
+    expect(friendlyErrText(409, refusal({}))).toBe('sub-agents are running')
+  })
+
+  it('leaves an unrelated 409 its own reason', () => {
+    const out = friendlyErrText(409, JSON.stringify({ error: 'resume in progress', code: 'resume_in_progress' }))
+    expect(out).toBe('resume in progress')
   })
 
   it('matches the slot-cap code exactly, not a substring of the body', () => {
@@ -80,10 +112,14 @@ describe('friendlyErrText', () => {
 })
 
 describe('isSlotCapError', () => {
-  it('is true only for a 429 whose parsed code is a live-slot cap', () => {
+  it('is true only for a 409 or 429 whose parsed code is a live-slot cap', () => {
+    expect(isSlotCapError(409, '{"code":"slot_cap_reached"}')).toBe(true)
+    expect(isSlotCapError(409, ' {"code":"creator_slot_cap_reached"} ')).toBe(true)
     expect(isSlotCapError(429, '{"code":"slot_cap_reached"}')).toBe(true)
     expect(isSlotCapError(429, ' {"code":"creator_slot_cap_reached"} ')).toBe(true)
     expect(isSlotCapError(503, '{"code":"slot_cap_reached"}')).toBe(false)
+    expect(isSlotCapError(400, '{"code":"slot_cap_reached"}')).toBe(false)
+    expect(isSlotCapError(409, '{"code":"resume_in_progress","error":"slot_cap_reached"}')).toBe(false)
     expect(isSlotCapError(429, '{"code":"throttled","error":"slot_cap_reached"}')).toBe(false)
     expect(isSlotCapError(429, 'slot_cap_reached')).toBe(false)
     expect(isSlotCapError(429, '{not json')).toBe(false)

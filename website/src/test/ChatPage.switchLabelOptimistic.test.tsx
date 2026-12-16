@@ -81,6 +81,7 @@ Object.defineProperty(window, 'matchMedia', {
 
 import ChatPage from '../pages/ChatPage'
 import { api } from '../api/client'
+import { pressMouse } from './mousePress'
 
 function makeStore() {
   return configureStore({
@@ -218,7 +219,7 @@ describe('ChatPage — switch labels update without a slot-list round trip (#452
     const chip = screen.getByTitle('Project: /home/user/old-proj')
     await act(async () => { fireEvent.click(chip) })
     const row = await waitFor(() => screen.getByRole('option', { name: /proj-x/ }))
-    await act(async () => { fireEvent.mouseDown(row) })
+    await act(async () => { pressMouse(row) })
 
     await waitFor(() => expect(api.chatSlotProject).toHaveBeenCalled())
     expect(store.getState().dashboard.slots.find(s => s.key === 'slot-a')?.project).toBe('/home/user/old-proj')
@@ -231,7 +232,7 @@ describe('ChatPage — switch labels update without a slot-list round trip (#452
     await act(async () => { fireEvent.click(chip) })
     // ProjectPicker recent tab: rows are role=option buttons acting on mousedown.
     const row = await waitFor(() => screen.getByRole('option', { name: /proj-x/ }))
-    await act(async () => { fireEvent.mouseDown(row) })
+    await act(async () => { pressMouse(row) })
 
     await waitFor(() => expect(api.chatSlotProject).toHaveBeenCalledWith('slot-a', '/home/user/proj-x'))
     // Store carries the response's realpath-normalized spelling; the chip
@@ -325,7 +326,7 @@ describe('ChatPage — a model pick returns focus to the composer only if it had
   const pressChip = async (chip: HTMLElement) => {
     await act(async () => {
       fireEvent.pointerDown(chip, { pointerType: 'mouse', button: 0 })
-      fireEvent.mouseDown(chip)
+      pressMouse(chip)
       chip.focus()
       fireEvent.click(chip, { detail: 1 })
     })

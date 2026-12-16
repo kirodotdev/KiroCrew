@@ -20,9 +20,10 @@ from kiro_crew.dashboard.chat_utils import _MAX_TOOL_PURPOSE, _redact_tool_field
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot, row_mid
 from kiro_crew.history import ConversationLog
+from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.wait import async_wait_until
 
 _WAIT_SECS = 30.0
-_POLL_SECS = 0.01
 
 
 def _record(approval_id: str, slot: str, *, tool: str = "spawn_run(t)") -> dict:
@@ -56,35 +57,70 @@ async def _register(state: DashboardState, approval_id: str, slot_key: str) -> a
     task = asyncio.get_running_loop().create_task(
         state.request_approval(approval_id, "subagent", "spawn_run(t)", slot=slot_key)
     )
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + _WAIT_SECS
-    while approval_id not in state._pending_approvals:
-        assert loop.time() < deadline, f"approval {approval_id!r} never registered"
-        await asyncio.sleep(_POLL_SECS)
+    await async_wait_until(
+        lambda: approval_id in state._pending_approvals,
+        timeout=_WAIT_SECS,
+        describe=lambda: f"approval {approval_id!r} never registered",
+    )
     return task
 
 
-# --------------------------------------------------------------------------- #
 # Projection: the slot dict reads coordinator records for its own key.
-# --------------------------------------------------------------------------- #
 
 
 def test_projection_reads_coordinator_record_for_this_slot() -> None:
     slot = _ChatSlot("parent")
-    slot._coordinator_approvals = lambda key: [_record("spawn:a1", key)]
+    slot._coordinator_approvals = lambda key: [{**_record("spawn:a1", key), "instance": "a1b2"}]
 
     payload = slot.to_dict()
 
     assert payload["pending_approval"] is True
+    # ``request_instance`` pins a Crew Mode card decision to this record.
     assert payload["pending_approval_info"] == {
         "origin": "coordinator",
         "tool": "spawn_run(t)",
         "tool_input": "task text",
         "tool_kind": "spawn",
         "request_id": "spawn:a1",
+        "request_instance": "a1b2",
     }
     # A parked slot is not "waiting for input": the user has a decision, not a turn.
     assert payload["waiting_for_input"] is False
+
+
+def test_projection_carries_the_first_use_aws_mark_from_either_registry() -> None:
+    # A form that relays the card reads the mark here: it shows the card's text
+    # beside its approving choice, or offers none.
+    slot = _ChatSlot("parent")
+    slot._coordinator_approvals = lambda key: [
+        {**_record("req-8", key), "instance": "inst-8", "aws_first_use": "1"}
+    ]
+    assert slot.to_dict()["pending_approval_info"]["aws_first_use"] == "1"
+
+    own = _ChatSlot("own")
+    meta = json.dumps({"tool_input": "card text", "request_id": "r1", "aws_first_use": "1"})
+    row = own.append("permission", "Ask for AWS access", meta)
+    loop = asyncio.new_event_loop()
+    try:
+        own.register_approval("r1", loop.create_future(), row)
+        info = own.to_dict()["pending_approval_info"]
+    finally:
+        loop.close()
+    assert info["origin"] == "native"
+    assert info["aws_first_use"] == "1"
+
+
+def test_projection_names_the_coordinator_request_instance() -> None:
+    # The id is the caller's and recurs; a client decides through the slot and
+    # this instance, so a stale card cannot decide a later request under the id.
+    slot = _ChatSlot("parent")
+    slot._coordinator_approvals = lambda key: [{**_record("req-7", key), "instance": "inst-7"}]
+
+    info = slot.to_dict()["pending_approval_info"]
+
+    assert info["origin"] == "coordinator"
+    assert info["request_id"] == "req-7"
+    assert info["request_instance"] == "inst-7"
 
 
 def test_projection_without_coordinator_records_is_unchanged() -> None:
@@ -136,8 +172,8 @@ def test_projection_bounds_coordinator_purpose_without_splitting_text(character,
 def test_projection_redacts_full_coordinator_purpose_before_the_display_cut(monkeypatch):
     from kiro_crew.dashboard import state as state_module
 
-    secret = "ghp_" + "A" * 36
-    purpose = "x" * (_MAX_TOOL_PURPOSE - 12) + secret + " tail" * 10
+    secret = github_classic(seed=128)  # a ghp_ without a valid checksum is no token
+    purpose = "x" * (_MAX_TOOL_PURPOSE - 13) + " " + secret + " tail" * 10
     original_redact = state_module._redact
     seen = []
 
@@ -156,7 +192,7 @@ def test_projection_redacts_full_coordinator_purpose_before_the_display_cut(monk
 
 
 def test_projection_preserves_native_upstream_cap_and_one_intact_notice():
-    raw = "x" * (_MAX_TOOL_PURPOSE - 50) + "ghp_" + "A" * 36 + " tail" * 100
+    raw = "x" * (_MAX_TOOL_PURPOSE - 51) + " " + github_classic(seed=129) + " tail" * 100
     purpose = _redact_tool_field(raw, limit=_MAX_TOOL_PURPOSE)
     slot = _ChatSlot("parent")
     loop = asyncio.new_event_loop()
@@ -303,9 +339,7 @@ def test_projection_reads_only_the_oldest_record() -> None:
     assert info["request_id"] == "spawn:first"
 
 
-# --------------------------------------------------------------------------- #
 # State lookup: which records count for which slot.
-# --------------------------------------------------------------------------- #
 
 
 def test_pending_coordinator_approvals_filters_by_slot_and_liveness(tmp_path) -> None:
@@ -342,9 +376,7 @@ def test_state_created_slot_is_wired_to_the_lookup(tmp_path) -> None:
     assert slot._coordinator_approvals == state.pending_coordinator_approvals
 
 
-# --------------------------------------------------------------------------- #
 # End to end through the coordinator: request, resolve, expire.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -388,15 +420,11 @@ async def test_expired_spawn_approval_clears_the_lane_and_pushes(tmp_path, monke
 
 @pytest.mark.asyncio
 async def test_expired_older_request_leaves_its_same_id_replacement_live(tmp_path, monkeypatch):
-    """A caller's id can recur while an earlier wait on it is open. The earlier
-    wait's exit removes only its own record and future: the replacement keeps
-    both, stays in the lane, and its buttons still resolve it. Nothing is
-    broadcast for the earlier wait, whose card the replacement's frame already
-    took over, but its undecided end is still audited. Negative control: a wait
-    that is not replaced retires and clears the lane on expiry as before.
+    """A recurring caller id leaves the replacement wait's record and lane alone.
 
-    The earlier wait ends by cancellation, a named point, not by racing a short
-    real timeout against the replacement's."""
+    The earlier wait's exit removes only its own record and future, broadcasts nothing,
+    and still audits its undecided end. Negative control: an unreplaced wait clears the
+    lane on expiry. The earlier wait ends by cancellation, not a raced short timeout."""
     state = _make_state(tmp_path)
     parent = state.get_or_create_slot("parent")
     monkeypatch.setattr(state, "_APPROVAL_TIMEOUT", 3600)
@@ -410,10 +438,11 @@ async def test_expired_older_request_leaves_its_same_id_replacement_live(tmp_pat
     # _register returns once the id has a record, which the older wait's already
     # is; wait for the replacement to have written its own.
     replacement = await _register(state, "same", parent.key)
-    deadline = asyncio.get_running_loop().time() + _WAIT_SECS
-    while state._pending_approvals["same"]["instance"] == older_instance:
-        assert asyncio.get_running_loop().time() < deadline, "replacement never registered"
-        await asyncio.sleep(_POLL_SECS)
+    await async_wait_until(
+        lambda: state._pending_approvals["same"]["instance"] != older_instance,
+        timeout=_WAIT_SECS,
+        describe=lambda: "replacement never registered",
+    )
     live = state._approval_futures["same"]
     state.push_slots_update.reset_mock()
 
@@ -437,6 +466,54 @@ async def test_expired_older_request_leaves_its_same_id_replacement_live(tmp_pat
     assert "lone" not in state._approval_futures
     assert any(a[1] == "lone" for a in resolved)
     assert state.serialize_slot(parent)["pending_approval"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slot_key", ["parent", ""])
+async def test_a_same_id_takeover_names_its_own_instance_and_retires_nothing(tmp_path, slot_key):
+    """A request that takes over a live request's id raises one ``approval``
+    frame naming its own instance and broadcasts no resolution for the request
+    it replaced. A card left on screen for the replaced request cannot decide
+    the replacement: its press names the old instance and the server refuses
+    it, which retires that card. Negative control: an id whose earlier request
+    already ended broadcasts no resolution on reuse either."""
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("parent").key if slot_key else ""
+
+    older = await _register(state, "same", slot)
+    older_instance = state._pending_approvals["same"]["instance"]
+    state.broadcast_ws.reset_mock()
+    replacement = await _register(state, "same", slot)
+    await async_wait_until(
+        lambda: state._pending_approvals["same"]["instance"] != older_instance,
+        describe=lambda: "replacement never registered",
+    )
+    new_instance = state._pending_approvals["same"]["instance"]
+
+    # The shared-decision record the takeover writes is its own frame family;
+    # only the approval frames are this test's concern.
+    frames = [
+        (c.args[0], c.args[1])
+        for c in state.broadcast_ws.call_args_list
+        if c.args[0].startswith("approval")
+    ]
+    assert [kind for kind, _ in frames] == ["approval"]
+    assert frames[0][1]["instance"] == new_instance
+
+    older.cancel()
+    assert await asyncio.wait_for(older, _WAIT_SECS) is False
+    assert [
+        c.args[0] for c in state.broadcast_ws.call_args_list if c.args[0].startswith("approval")
+    ] == ["approval"]
+    assert state.resolve_state_approval("same", True) is True
+    assert await asyncio.wait_for(replacement, _WAIT_SECS) is True
+
+    state.broadcast_ws.reset_mock()
+    reused = await _register(state, "same", slot)
+    kinds = [c.args[0] for c in state.broadcast_ws.call_args_list]
+    assert "approval_resolved" not in kinds
+    reused.cancel()
+    await asyncio.wait_for(reused, _WAIT_SECS)
 
 
 @pytest.mark.asyncio
@@ -474,11 +551,11 @@ async def test_a_huge_coordinator_purpose_is_bounded_before_it_is_retained(tmp_p
             "big", "subagent", "shell", slot=parent.key, tool_purpose="p" * (4 * 1024 * 1024)
         )
     )
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + _WAIT_SECS
-    while "big" not in state._pending_approvals:
-        assert loop.time() < deadline, "approval never registered"
-        await asyncio.sleep(_POLL_SECS)
+    await async_wait_until(
+        lambda: "big" in state._pending_approvals,
+        timeout=_WAIT_SECS,
+        describe=lambda: "approval never registered",
+    )
     retained = state._pending_approvals["big"]["tool_purpose"]
     assert len(retained.encode("utf-8")) <= _MAX_TOOL_PURPOSE + 200
     task.cancel()

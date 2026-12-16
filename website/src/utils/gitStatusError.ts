@@ -18,10 +18,23 @@ export function gitErrorCode(error: unknown): string | undefined {
   return typeof body === 'string' ? parseErrorCode(body) : undefined
 }
 
-/** True when this failure is the repo-config filter refusal, on either route. */
+/**
+ * True when git itself refused the repository because another user owns it, on
+ * any Git panel route. One code for the three routes, the same one worktree
+ * creation answers: the cause is git's `safe.directory` guard, and the remedy
+ * (trusting the folder there) is the user's, so the copy names both. A retry
+ * can clear it once they have, so it is rendered as an outage notice with its
+ * own sentence rather than as the standing filter refusal.
+ */
+export function isGitDubiousOwnership(error: unknown): boolean {
+  return gitErrorCode(error) === 'git_dubious_ownership'
+}
+
+/** True when this failure is the repo-config filter refusal, on any Git panel route. */
 export function isGitFilterRefusal(error: unknown): boolean {
   const code = gitErrorCode(error)
   return code === 'git_status_filter_refused' || code === 'git_log_filter_refused'
+    || code === 'git_branch_diff_filter_refused'
 }
 
 /**

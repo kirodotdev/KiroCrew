@@ -15,13 +15,14 @@ import time
 from typing import TYPE_CHECKING, Any, NoReturn, Optional
 
 from kiro_crew.mcp_caller import CallerContext
+from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
 from kiro_crew.mcp_gateway import hazards, tool_surface
 from kiro_crew.mcp_gateway.admission import Admission, SpawnGateClosed, SpawnGateTimeout
 from kiro_crew.mcp_gateway.backend import _DEFAULT_INITIALIZE_TIMEOUT_SECS, Backend, BackendGone
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.daemon.control_plane import _caller_for_backend
 from kiro_crew.mcp_gateway.daemon.identity import _StubConn
-from kiro_crew.mcp_gateway.daemon.launch import TargetResolver, _TargetUnknown
+from kiro_crew.mcp_gateway.daemon.launch import OwnerPortUnproven, TargetResolver, _TargetUnknown
 from kiro_crew.mcp_gateway.host_budget import HostBudgetExhausted
 from kiro_crew.mcp_gateway.pool import BackendPool, BackendUnavailable, PoolAtCapacity, PoolKey
 
@@ -199,10 +200,11 @@ async def _respawn_backend_for_stub_unrecorded(
     in the spawn gate up to the daemon's queue budget, during which the caller
     keeps answering the stub's bridge pings.
 
-    Never re-forwards the in-flight request itself: a ``tools/call`` may have
-    executed on the old backend before it died, so replaying it could
-    double-execute a non-idempotent tool. The caller fails just that one
-    request with a retryable error instead.
+    Never re-forwards the in-flight request itself. The caller sends it to the
+    replacement only when the old backend is known never to have received it
+    (a precheck, or a backend already dead when the forward started); a write
+    that failed may have run a non-idempotent ``tools/call`` there, so that
+    request gets a retryable error instead.
     """
     # Stop the old inbox drain first so it cannot race the new writer task
     # onto the same socket, then flush whatever the dying backend already
@@ -280,7 +282,7 @@ async def _respawn_backend_for_stub_unrecorded(
     # digest this respawn never reserved and drop a concurrent pooled
     # connection's eviction protection.
     respawn_exclusive_uuid = stub_uuid if old_backend.exclusive_token else ""
-    if not respawn_exclusive_uuid and hazards.observed_codes(
+    if not respawn_exclusive_uuid and hazards.retreat_codes(
         pool_key.server_name,
         hazards.launch_identity(
             pool_key.command_args_hash,
@@ -323,6 +325,7 @@ async def _respawn_backend_for_stub_unrecorded(
         HostBudgetExhausted,
         SpawnGateTimeout,
         SpawnGateClosed,
+        OwnerPortUnproven,
         OSError,
     ) as exc:
         logger.info(
@@ -346,6 +349,9 @@ async def _respawn_backend_for_stub_unrecorded(
     # leaking a pool slot for every key that ever mid-call respawned.
     try:
         try:
+            # The chat's folder is known before the replayed handshake, which
+            # may ask for roots before this stub attaches.
+            _scope_hooks.seed_caller_folder(new_backend, caller)
             # The backend's own bound, so the replay expires together with the
             # first-handshake deadline the daemon configured this backend with.
             await new_backend.prime_initialize(captured_init, timeout=_init_timeout_of(new_backend))

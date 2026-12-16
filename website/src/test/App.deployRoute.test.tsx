@@ -10,6 +10,8 @@ import notificationsReducer from '../store/notificationsSlice'
 import instancesReducer from '../store/instancesSlice'
 import App from '../App'
 import { ThemeProvider } from '../hooks/useTheme'
+import { namedCeiling } from './namedCeiling'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 
 // Mock pages to isolate routing
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
@@ -26,7 +28,6 @@ vi.mock('../pages/HooksPage', () => ({ default: () => <div data-testid="hooks-pa
 vi.mock('../pages/CapabilitiesPage', () => ({ default: () => <div data-testid="capabilities-page">CapabilitiesPage</div> }))
 vi.mock('../pages/KnowledgePage', () => ({ default: () => <div data-testid="knowledge-page">KnowledgePage</div> }))
 vi.mock('../pages/DeveloperPage', () => ({ default: () => <div data-testid="developer-page">DeveloperPage</div> }))
-vi.mock('../pages/AppsPage', () => ({ default: () => <div data-testid="apps-page">AppsPage</div> }))
 vi.mock('../pages/AppPage', () => ({ default: () => <div data-testid="app-page">AppPage</div> }))
 vi.mock('../pages/AppDetailPage', () => ({ default: () => <div data-testid="app-detail-page">AppDetailPage</div> }))
 vi.mock('../pages/MigrationPage', () => ({ default: () => <div data-testid="migration-page">MigrationPage</div> }))
@@ -95,21 +96,23 @@ describe('F5: /deploy route (artifact slug "deploy" no longer shadowed)', () => 
     renderAt('/deploy')
     await waitFor(() => {
       expect(screen.getByTestId('artifact-deploy-page')).toBeInTheDocument()
-    })
+    }, LAZY_ROUTE_CHUNK)
   })
 
   it('/artifacts/deploy redirects to /deploy', async () => {
     renderAt('/artifacts/deploy')
     await waitFor(() => {
       expect(screen.getByTestId('artifact-deploy-page')).toBeInTheDocument()
-    })
+    }, LAZY_ROUTE_CHUNK)
   })
 
-  it('an artifact with slug "deploy" resolves to ArtifactDetailPage', async () => {
+  it('an artifact with slug "deploy" is redirected to the deploy page', async () => {
     renderAt('/artifacts/deploy')
-    // The redirect takes us to /deploy which renders deploy page.
-    // But /artifacts/:slug where slug != "deploy" should render detail page.
-    // Let's test /artifacts/my-widget goes to detail:
+    // Chain: /artifacts/deploy -> <Navigate> to /deploy -> lazyPage() imports ArtifactDeployPage -> it mounts.
+    await waitFor(() => {
+      expect(screen.getByTestId('artifact-deploy-page')).toBeInTheDocument()
+    }, namedCeiling('DEPLOY_PAGE_AFTER_SLUG_REDIRECT', 5000))
+    // /artifacts/:slug for any other slug renders the detail page (next test).
   })
 
   it('/artifacts/:slug renders ArtifactDetailPage for non-deploy slugs', async () => {

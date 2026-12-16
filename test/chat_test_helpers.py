@@ -6,15 +6,21 @@ import asyncio
 import itertools
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from aiohttp import web
 
+from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import ConversationLog
 from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
 from kiro_crew.messaging.link import ChannelLink, binding_token
+from kiro_crew.testing.wait import await_until
 
 #: Draining is a LOOP because a drained task may register another -- not because any
 #: current one does (``chat_slack`` has a single ``create_task``, and the backfill
@@ -61,13 +67,8 @@ def pin_kiro_cli_harness() -> None:
 def move_transcript_past(log: ConversationLog, key: str, sig: float) -> None:
     """Deterministically advance a transcript's mtime past *sig*.
 
-    Two consecutive filesystem writes can land inside one timestamp tick
-    (~15.6 ms on Windows), leaving the second write with an mtime identical
-    to the first -- a staged "transcript moved on" then has not moved on at
-    all, and any staleness assertion keyed on the mtime signature becomes a
-    coin flip. Pinning the mtime makes the test
-    exercise the signature COMPARISON rather than the platform's clock
-    resolution (testing-conventions.md § Determinism).
+    Two writes can share one mtime tick (~15.6 ms on Windows), so the mtime is pinned
+    (testing-conventions.md § Determinism).
     """
     path = log._path(key)
     os.utime(path, (sig + 1, sig + 1))
@@ -76,15 +77,13 @@ def move_transcript_past(log: ConversationLog, key: str, sig: float) -> None:
 def close_before_resume(log: ConversationLog, key: str) -> None:
     """Backdate a closed session's ``closed_at`` so it predates any resume that follows.
 
-    A resume clears ``closed`` only when ``closed_at`` is strictly earlier than the
-    moment the resume started (``clear_closed(only_if_closed_before=...)``); a tie
-    keeps the marker on purpose and the resume answers ``resume_conflict``. Both
-    values come from ``time.time()``, which moves every ~15.6 ms on Windows CPython
-    3.12, so a close followed at once by a resume ties there and not on Linux. The
-    precondition a close-then-resume test means is "closed BEFORE the resume
-    begins", so it is stated here rather than left to clock granularity, the way
-    ``session_control_revive_helpers._archive`` states it.
+    A resume clears ``closed`` only when ``closed_at`` is strictly earlier; a tie answers
+    ``resume_conflict``. ``time.time()`` ticks every ~15.6 ms on Windows, so it ties there.
+    The write's rename gets no Windows retry on the event loop, so a coroutine awaits
+    ``asyncio.to_thread(close_before_resume, log, key)``.
     """
+    if on_event_loop():
+        raise RuntimeError("close_before_resume called on the event loop: use asyncio.to_thread")
     meta = log.get_metadata(key)
     assert meta.get("closed"), f"{key} is not closed"
     assert meta.get("closed_at") is not None, f"{key} is closed but carries no closed_at stamp"
@@ -94,31 +93,10 @@ def close_before_resume(log: ConversationLog, key: str) -> None:
 async def drain_background_tasks(state) -> None:
     """Await every task *state* spawned, so an assertion cannot race one.
 
-    Handlers that must answer the request before their work finishes hand it to
-    ``asyncio.create_task`` and register it in ``state._background_tasks`` — the
-    Slack link-time backfill (``_spawn_slack_backfill``) is the one this exists for.
-    The response arriving therefore proves only that the task was CREATED, so reading
-    the Slack mock straight afterwards races it: it usually wins on an idle machine and
-    loses under load. That flake surfaces as a plain count mismatch (``assert 0 == 2``)
-    or as ``'NoneType' object has no attribute 'args'``, on a DIFFERENT test in the
-    class each run, and names neither the task nor the race.
-
-    Awaiting the not-yet-done members is an exact wait on the real completion
-    condition rather than a sleep. An empty set means the task already finished; a
-    done-callback discards each task, so the set is snapshotted before awaiting.
-
-    Never a ``sleep``: a sleep long enough to be reliable on the slowest runner is
-    paid by every run, and it is still only a guess.
-
-    Exceptions are re-raised, so a task that died silently fails its own test
-    instead of surfacing later as an unretrieved-exception warning.
-
-    Scope: this awaits EVERY task in ``state._background_tasks``, which several other
-    handlers also register (``handlers/sessions.py``, ``taskrunner.py``,
-    ``handlers/mcp.py``). That is right for a state a test built and will discard, and
-    wrong for one carrying a long-lived task -- a subscription or a poller would never
-    complete and the wait would run to the pytest timeout. Drain a specific task
-    directly in that case.
+    A response proves only that a task like ``_spawn_slack_backfill`` was CREATED, so
+    reading the mock straight after races it. A done-callback discards each task, so the
+    set is snapshotted first; exceptions are re-raised so the owning test fails. It awaits
+    EVERY task, so for a state holding a long-lived poller, drain that one task directly.
     """
     for _ in range(_DRAIN_ROUNDS):
         pending = [t for t in list(getattr(state, "_background_tasks", ())) if not t.done()]
@@ -148,7 +126,7 @@ async def run_as_slot_task(slot, coro) -> "asyncio.Task":
     """Run *coro* as ``slot.task``, the way a dispatcher does, and await it."""
     task = asyncio.ensure_future(coro)
     slot.task = task
-    await asyncio.wait_for(task, timeout=TURN_WAIT_SECS)
+    await await_until(task, what="the slot's turn")
     return task
 
 
@@ -156,7 +134,7 @@ async def await_successor(slot, predecessor) -> "asyncio.Task":
     """Await the turn *predecessor*'s queue hand-off published in ``slot.task``."""
     successor = slot.task
     assert successor is not None and successor is not predecessor, "no successor dispatched"
-    await asyncio.wait_for(successor, timeout=TURN_WAIT_SECS)
+    await await_until(successor, what="the successor turn")
     return successor
 
 
@@ -183,12 +161,8 @@ def _make_ready_kiro_prerequisite() -> KiroPrerequisiteService:
 def stub_readonly_spec_publisher(monkeypatch) -> list[tuple[str, str | None]]:
     """Stand in for the side turn's derived-spec publisher.
 
-    ``_run_side_turn`` derives ``<agent>--readonly`` from the live kiro agent
-    registry before it creates the side session; under a test home that
-    registry holds no base spec, so the real publisher would refuse every turn
-    (``base_spec_missing``). The stub answers with the derived name and a fixed
-    digest and records the base it was asked for. The real derivation and
-    publication are covered by ``test_side_readonly_spec.py``.
+    A test home holds no base spec, so the real publisher refuses (``base_spec_missing``).
+    The real one is covered by ``test_side_readonly_spec.py``.
     """
     from kiro_crew.dashboard.side_readonly_spec import PublishedSpec
 
@@ -218,6 +192,9 @@ def _make_state(tmp_path, **kwargs):
     # awaited for the second. Tests that want a live provider set it explicitly.
     sessions.get_provider = MagicMock(return_value=None)
     sessions.destroy = AsyncMock()
+    # A free turn lease: a live effort or model push takes it without waiting and
+    # awaits the take. Tests of a held lease answer False.
+    sessions.try_acquire = AsyncMock(return_value=True)
     # Real in-memory Slack-link store rather than bare MagicMocks. The unlink
     # path unpacks get_slack_link into (thread_ts, channel_id) and branches on
     # whether a link is PRESENT, and a MagicMock satisfies neither: it iterates
@@ -237,7 +214,7 @@ def _make_state(tmp_path, **kwargs):
     def _mint_nonce():
         return f"nonce-{next(_nonce_counter):04d}"
 
-    def _set_slack_link(key, thread_ts, channel_id):
+    def _set_slack_link(key, thread_ts, channel_id, *, owner_dm_mark=""):
         if thread_ts or channel_id:
             if _slack_links.get(key) != (thread_ts, channel_id) or key not in _slack_nonces:
                 _slack_nonces[key] = _mint_nonce()
@@ -368,6 +345,7 @@ def _make_state(tmp_path, **kwargs):
     sessions.mirror_link_nonce = MagicMock(side_effect=_mirror_link_nonce)
     sessions.clear_mirror_link_if = MagicMock(side_effect=_clear_mirror_link_if)
     sessions.find_mirror_sessions = MagicMock(side_effect=_find_mirror_sessions)
+    sessions.mirror_accepts_inbound = MagicMock(side_effect=lambda key: key in _inbound_keys)
     state = DashboardState(
         sessions=sessions,
         crons=MagicMock(list_jobs=MagicMock(return_value=[]), status=MagicMock(return_value={})),
@@ -389,7 +367,9 @@ def _make_app(state: DashboardState) -> web.Application:
         api_chat_slot_color,
         api_chat_slot_delete,
         api_chat_slot_detail,
+        api_chat_slot_discard,
         api_chat_slot_fork,
+        api_chat_slot_promote,
         api_chat_slot_regenerate,
         api_chat_slot_rename,
         api_chat_slot_resume,
@@ -435,11 +415,13 @@ def _make_app(state: DashboardState) -> web.Application:
     app.router.add_post("/api/chat/slots/{slot}/approve", api_chat_slot_approve)
     app.router.add_post("/api/chat/slots/{slot}/stop", api_chat_slot_stop)
     app.router.add_delete("/api/chat/slots/{slot}", api_chat_slot_delete)
+    app.router.add_post("/api/chat/slots/{slot}/discard", api_chat_slot_discard)
     app.router.add_post("/api/chat/slots/{slot}/resume", api_chat_slot_resume)
     app.router.add_patch("/api/chat/slots/{slot}/title", api_chat_slot_rename)
     app.router.add_patch("/api/chat/slots/{slot}/color", api_chat_slot_color)
     app.router.add_post("/api/chat/slots/{slot}/regenerate", api_chat_slot_regenerate)
     app.router.add_post("/api/chat/slots/{slot}/fork", api_chat_slot_fork)
+    app.router.add_post("/api/chat/slots/{slot}/promote", api_chat_slot_promote)
     app.router.add_post("/api/chat/slots/{slot}/rewind", api_chat_slot_rewind)
     app.router.add_post("/api/chat/slots/{slot}/switch-variant", api_chat_slot_switch_variant)
     app.router.add_post("/api/chat/mode", api_chat_mode)
@@ -577,3 +559,23 @@ class AsyncIterator:
         item = self._items[self._index]
         self._index += 1
         return item
+
+
+@contextmanager
+def store_unlistable(log: ConversationLog) -> Iterator[list[str]]:
+    """``os.scandir`` of the session store fails, as a transient read or permission
+    error does; yields each refused call, so a test shows the listing was tried."""
+    store = os.path.normcase(os.fspath(log._dir))
+    real = os.scandir
+    refused: list[str] = []
+
+    def _scandir(path: Any = ".", *args: Any, **kwargs: Any) -> Any:
+        # An open directory descriptor (``shutil.rmtree`` scans by fd) is not the store.
+        if not isinstance(path, int) and os.path.normcase(os.fspath(path)) == store:
+            refused.append(store)
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real(path, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "scandir", _scandir)
+        yield refused

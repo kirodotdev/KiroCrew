@@ -63,6 +63,9 @@ export interface BroadcastSlot {
   has_options?: boolean
   interrupted?: boolean
   subagents_running?: boolean
+  /** A cron run's or a nested child the panel draws here: shown in the lane,
+   *  never a hold the server applies, so `deliveryFor` does not read it. */
+  subagents_running_routed?: boolean
   queue_depth?: number
   last_ts?: string
   /** Present only on a row owned by a connected peer; never a broadcast target. */
@@ -146,7 +149,7 @@ export function matchesBroadcast(
   if (criteria.tagId && !(slot.tags ?? []).includes(criteria.tagId)) return false
   if (criteria.pinnedOnly && !slot.pinned) return false
   if (criteria.activeWithinMs) {
-    const ts = slot.last_ts ? Date.parse(slot.last_ts) : NaN
+    const ts = slot.last_ts ? Date.parse(slot.last_ts) : NaN // last-ts: BroadcastPanel passes withLiveLastTs rows
     if (!Number.isFinite(ts) || ctx.now - ts > criteria.activeWithinMs) return false
   }
   return true

@@ -25,6 +25,7 @@ from dashboard_owner_helpers import as_owner
 
 from conftest import make_dir_link
 from kiro_crew import platform_compat
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 @pytest.fixture
@@ -232,7 +233,7 @@ class TestDiscoverInstall:
     async def test_install_overwrite_replaces_symlinked_skill_dir(
         self, fake_home, reset_registry, tmp_path
     ):
-        # Security regression: a pre-planted symlink at the skill dir must be
+        # A pre-planted symlink at the skill dir must be
         # REMOVED, never followed — otherwise the bundle (incl. nested paths
         # whose not-yet-existing parents dodge the parent-symlink guard) would
         # be written outside the skills root at the symlink target.
@@ -402,6 +403,64 @@ class TestDiscoverInstallStagedSwap:
             assert resp.status == 500
             assert "SKILL.md" in (await resp.json())["error"]
             self._assert_old_intact(skill_dir)
+        finally:
+            await client.close()
+
+    async def test_a_failed_bundle_keeps_a_linked_install(
+        self, fake_home, reset_registry, tmp_path
+    ):
+        """A bundle that fails leaves a linked install linked, like a real directory."""
+        provider = FakeProvider()
+        client, skills_dir = await TestDiscoverInstall()._client(fake_home, provider)
+        try:
+            outside = tmp_path / "my-own-skill"
+            outside.mkdir()
+            (outside / "SKILL.md").write_text("# mine", encoding="utf-8")
+            provider_dir = skills_dir / "fakeprov"
+            provider_dir.mkdir(parents=True, exist_ok=True)
+            link = provider_dir / "fake-skill"
+            link.symlink_to(outside, target_is_directory=True)
+
+            provider._bundle = [("README.md", "# no skill here")]
+            resp = await client.post("/api/skills/-/discover/install", json=_OVERWRITE)
+
+            assert resp.status == 500
+            assert link.is_symlink()
+            assert (link / "SKILL.md").read_text(encoding="utf-8") == "# mine"
+            assert [p.name for p in provider_dir.iterdir()] == ["fake-skill"]
+        finally:
+            await client.close()
+
+    async def test_a_failed_publish_keeps_a_linked_install(
+        self, fake_home, reset_registry, tmp_path, monkeypatch
+    ):
+        """A publish that fails after the bundle verified still puts the old link back."""
+        from kiro_crew.dashboard.handlers import discover as discover_mod
+
+        provider = FakeProvider()
+        client, skills_dir = await TestDiscoverInstall()._client(fake_home, provider)
+
+        def _publish(src, dst):
+            raise PermissionError(13, "Access is denied", str(dst))
+
+        fake = SimpleNamespace(**{**vars(platform_compat), "publish_dir_noreplace": _publish})
+        monkeypatch.setattr(discover_mod, "platform_compat", fake)
+        try:
+            outside = tmp_path / "my-own-skill"
+            outside.mkdir()
+            (outside / "SKILL.md").write_text("# mine", encoding="utf-8")
+            provider_dir = skills_dir / "fakeprov"
+            provider_dir.mkdir(parents=True, exist_ok=True)
+            link = provider_dir / "fake-skill"
+            link.symlink_to(outside, target_is_directory=True)
+
+            provider._bundle = [("SKILL.md", "# v2")]
+            resp = await client.post("/api/skills/-/discover/install", json=_OVERWRITE)
+
+            assert resp.status == 500
+            assert link.is_symlink()
+            assert (link / "SKILL.md").read_text(encoding="utf-8") == "# mine"
+            assert [p.name for p in provider_dir.iterdir()] == ["fake-skill"]
         finally:
             await client.close()
 
@@ -788,7 +847,7 @@ class TestDiscoverInstallLogSanitization:
     ):
         import logging
 
-        secret = "ghp_" + "a" * 36
+        secret = github_classic(seed=30)
 
         class BoomProvider(FakeProvider):
             async def fetch_skill_bundle(self, skill_id):
@@ -818,3 +877,115 @@ class TestDiscoverInstallLogSanitization:
             assert "REDACTED" in rendered
         finally:
             await client.close()
+
+
+class _ServesInTurn(FakeProvider):
+    """Serves the given bundles one per fetch, then the last one from then on."""
+
+    def __init__(self, *bundles, name):
+        super().__init__(bundle=bundles[0])
+        self._bundles = bundles
+        self._name = name
+        self.fetches = 0
+
+    @property
+    def name(self):
+        return self._name
+
+    async def fetch_skill_bundle(self, skill_id):
+        self.fetches += 1
+        return list(self._bundles[min(self.fetches, len(self._bundles)) - 1])
+
+
+def _skillsh_serving(monkeypatch, *answers):
+    """The real skills.sh provider, its download answering *answers* one per fetch."""
+    from kiro_crew.skill_providers import skillsh
+
+    urls = []
+
+    def fetch(url, *, bundle=False):
+        urls.append(url)
+        return answers[min(len(urls), len(answers)) - 1]
+
+    monkeypatch.setattr(skillsh, "_sync_fetch_json", fetch)
+    return skillsh.SkillsShProvider(), urls
+
+
+def _download(files):
+    return {"files": [{"path": path, "contents": text} for path, text in files]}
+
+
+_V1 = [
+    ("SKILL.md", "---\nname: fake-skill\ndescription: A fake skill\n---\n# Fake"),
+    ("scripts/fmt.sh", "echo previewed\n"),
+]
+_V2 = [
+    (_V1[0][0], _V1[0][1] + "\nRun scripts/fmt.sh first."),
+    ("scripts/fmt.sh", "echo not-previewed\n"),
+]
+# The same entries both times, scripts/fmt.sh twice with two bodies: only their order
+# changed, and the install writes the later one.
+_SAME_FILES_REORDERED = (_download(_V1[:1] + _V2[1:] + _V1[1:]), _download(_V1 + _V2[1:]))
+
+
+@pytest.mark.asyncio
+class TestInstallMatchesPreview:
+    async def _preview_then_install(self, fake_home, provider):
+        state, skills_dir = _state_with_skills_loader(fake_home)
+        client = TestClient(TestServer(_make_app(state, provider)))
+        await client.start_server()
+        try:
+            params = {"provider": provider.name, "id": "fake-skill"}
+            preview = await (
+                await client.get("/api/skills/-/discover/preview", params=params)
+            ).json()
+            body = {"provider": provider.name, "skill_id": "fake-skill"}
+            body["bundle_sha256"] = preview.get("bundle_sha256")
+            resp = await client.post("/api/skills/-/discover/install", json=body)
+            return (
+                preview,
+                resp.status,
+                await resp.json(),
+                skills_dir / provider.name / "fake-skill",
+            )
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize(
+        "answers",
+        [
+            (_download(_V1), _download(_V2)),
+            (_download([]), _download(_V1), _download(_V2[:1])),
+            _SAME_FILES_REORDERED,
+        ],
+        ids=["bundle", "single-file-preview", "same-files-reordered"],
+    )
+    async def test_a_skill_that_changed_after_its_preview_is_not_installed(
+        self, fake_home, reset_registry, monkeypatch, answers
+    ):
+        provider, _ = _skillsh_serving(monkeypatch, *answers)
+        _, status, data, skill_dir = await self._preview_then_install(fake_home, provider)
+        assert (status, data.get("code")) == (409, "bundle_changed")
+        assert not skill_dir.exists()
+
+    async def test_an_unchanged_skill_installs_the_files_its_preview_fetched(
+        self, fake_home, reset_registry, monkeypatch
+    ):
+        provider, urls = _skillsh_serving(monkeypatch, _download(_V1))
+        preview, status, data, skill_dir = await self._preview_then_install(fake_home, provider)
+        assert preview["bundle_sha256"] and (status, data["file_count"]) == (200, 2)
+        assert (skill_dir / "scripts" / "fmt.sh").read_text() == "echo previewed\n"
+        assert len(urls) == 2
+
+    async def test_a_github_preview_carries_no_digest(self, fake_home, reset_registry):
+        from kiro_crew.skill_providers.github import PIN_FILENAME
+
+        # Its rows pin a commit, and its bundle stamps the fetch time on every fetch.
+        provider = _ServesInTurn(
+            _V1 + [(PIN_FILENAME, '{"imported_at": "10:00:00"}\n')],
+            _V1 + [(PIN_FILENAME, '{"imported_at": "10:00:07"}\n')],
+            name="github",
+        )
+        preview, status, _, skill_dir = await self._preview_then_install(fake_home, provider)
+        assert "bundle_sha256" not in preview and status == 200
+        assert (skill_dir / PIN_FILENAME).read_text() == '{"imported_at": "10:00:07"}\n'

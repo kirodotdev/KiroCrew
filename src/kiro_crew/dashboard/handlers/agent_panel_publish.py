@@ -64,7 +64,7 @@ def _live_session_key(state: DashboardState, sk: str) -> str:
     ``KIROCREW_SESSION_KEY``, the HMAC host-pid sidecar -- yields one, and that
     gate requires its caller to send back the key it returned. Passing it through
     is also what every other reader of an allocation's selection does
-    (``messaging``, ``solo_spawn``, ``subagent`` and the admission gate all hand
+    (``messaging``, ``subagent`` and the admission gate all hand
     over the session key as they received it).
 
     A bare slot name therefore resolves to nothing and the publish is refused
@@ -131,6 +131,32 @@ async def _resolve_publishing_crew(
         )
         return None, web.json_response(
             {"error": "forbidden", "code": "internal_secret_required"}, status=403
+        )
+    # Imported here rather than at module level, so the facade does not serve it.
+    from kiro_crew.member_memory_auth import session_key_is_attested
+
+    # The secret says only that the caller is local. Any process holding it can
+    # name another session's key over TCP loopback, where there is no kernel
+    # peer check, so every route through here, the publish routes and the
+    # dynamic dashboard's alike, takes the key only behind an attestation: the
+    # Unix-socket peer check or the signed per-session token, which every
+    # ``kirocrew-panel`` call carries. Off the loop: the token branch reads a
+    # mapping file.
+    if not await asyncio.to_thread(session_key_is_attested, request, sk):
+        sel().log_api_access(
+            caller=sk,
+            operation=operation,
+            outcome="denied",
+            source="dashboard",
+            resources=request.path,
+            error="session key not attested",
+        )
+        return None, web.json_response(
+            {
+                "error": "this session could not be verified as the caller",
+                "code": "session_unattested",
+            },
+            status=403,
         )
     # The operator ceiling, read HERE and synchronously, right before the act.
     # The mount sites read it too, but a mount answers only for a session being

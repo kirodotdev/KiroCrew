@@ -65,7 +65,7 @@ import math
 import os
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 
@@ -243,7 +243,9 @@ class Observation:
             the same key describe the same anomaly, and the kernel fires it
             at most once per re-alert window.
         severity: See :class:`Severity`.
-        brief: Operator-facing text delivered if this observation wakes.
+        brief: Operator-facing text delivered if this observation wakes. A
+            brief that is not text is delivered as its ``str()``, and a falsy
+            one (``None``, ``0``) as an empty brief is.
         resets_on: What clears this observation, and therefore whether a new
             revision of the subject wipes its dedupe memory or it outlives one.
             See :class:`ResetsOn`. Defaults to :attr:`ResetsOn.REVISION`, the
@@ -268,7 +270,10 @@ class Tick:
         epoch: Identity token of the subject as observed *this* tick. When it
             differs from the persisted epoch the kernel wipes all dedupe
             memory before evaluating. Empty means "this subject has no
-            identity token", which disables epoch resets for it.
+            identity token", which disables epoch resets for it, and so does
+            any falsy epoch (``None``, ``0``). Any other epoch is compared and
+            stored as its ``str()``, so a number (a deploy or build id) works
+            as well as text.
         observations: Everything seen this tick.
         pending: Count of sub-observations not yet settled. Drives the coalescing
             window's convergence close.
@@ -681,6 +686,19 @@ def run(
         if not save_state(path, state):
             persist_ok = False
 
+    # The state as loaded, serialized the way ``save_state`` serializes it. An
+    # empty load also stands for a missing or unreadable file, so it never
+    # matches and that tick writes as before.
+    loaded = json.dumps(state) if state else ""
+
+    def persist_if_changed() -> None:
+        # Only for the exits that hold no window. Skipping there is safe because
+        # the next ``load_state`` returns this same state either way. An exit
+        # that holds a window calls ``persist`` instead: its write also tells
+        # ``persist_ok`` whether the window can be remembered.
+        if json.dumps(state) != loaded:
+            persist()
+
     tick = probe.observe(ctx)
 
     if not tick.fetch_ok:
@@ -747,7 +765,18 @@ def run(
         # alerts promptly instead of inheriting up to realert_secs of dedupe.
         state.get("alerted", {}).pop("blind", None)
 
-    epoch_changed = bool(tick.epoch and state.get("epoch") != tick.epoch)
+    # The epoch and every brief are compared and stored as TEXT, the only type
+    # ``load_state`` reads back. Stored as given, a number (a deploy, build or run
+    # id) is gone on the next read, so every tick reads as a new epoch and wipes
+    # the REVISION dedupe memory, and a window entry whose brief is not text is
+    # reopened on every tick and never fires. Joining such a brief into a wake
+    # raises, too.
+    epoch = str(tick.epoch) if tick.epoch else ""
+    observations = [
+        o if isinstance(o.brief, str) else replace(o, brief=str(o.brief) if o.brief else "")
+        for o in tick.observations
+    ]
+    epoch_changed = bool(epoch and state.get("epoch") != epoch)
     if epoch_changed:
         # The subject became a different subject: fresh epoch, fresh memory.
         #
@@ -786,7 +815,7 @@ def run(
             and isinstance(row, dict)
             and isinstance(row.get("brief"), str)
         }
-        state = {"epoch": tick.epoch, "alerted": carried, "errors": 0}
+        state = {"epoch": epoch, "alerted": carried, "errors": 0}
         if carried_window:
             state["coalescing"] = carried_window
 
@@ -821,7 +850,7 @@ def run(
     def with_warning(body: str) -> str:
         return body if persist_ok else f"{body}\n\n{_PERSIST_WARNING}"
 
-    terminal = [o for o in tick.observations if o.severity is Severity.TERMINAL]
+    terminal = [o for o in observations if o.severity is Severity.TERMINAL]
     if terminal:
         persist()
         done = Done(with_warning(body([o.brief for o in terminal if o.brief])))
@@ -834,25 +863,33 @@ def run(
         done.keys = tuple(o.key for o in terminal)  # type: ignore[attr-defined]
         raise done
 
-    for obs in tick.observations:
-        if obs.severity is Severity.IMMEDIATE and should_alert(_dedupe_key(obs)):
-            alerted[_dedupe_key(obs)] = now
-            persist()
-            raise Report(with_warning(body([obs.brief])))
+    immediate = [
+        o for o in observations if o.severity is Severity.IMMEDIATE and should_alert(_dedupe_key(o))
+    ]
+    if immediate:
+        alerted[_dedupe_key(immediate[0])] = now
+        persist()
+        if persist_ok:
+            raise Report(with_warning(body([immediate[0].brief])))
+    # Past here an IMMEDIATE is still fresh only when its mark could not be saved,
+    # so the next tick finds it fresh again. Delivered alone it would come first on
+    # every tick while it lasts, and nothing behind it -- another IMMEDIATE, a WAKE,
+    # an open window -- would ever be read. It rides with what this tick delivers.
+    immediate_briefs = [o.brief for o in immediate]
 
     fresh_wakes = {
         _dedupe_key(o): o.brief
-        for o in tick.observations
+        for o in observations
         if o.severity is Severity.WAKE and should_alert(_dedupe_key(o))
     }
 
     if coalesce_secs <= 0:
-        if fresh_wakes:
+        if fresh_wakes or immediate_briefs:
             for key in fresh_wakes:
                 alerted[key] = now
             persist()
-            raise Report(with_warning(body(list(fresh_wakes.values()))))
-        persist()
+            raise Report(with_warning(body(immediate_briefs + list(fresh_wakes.values()))))
+        persist_if_changed()
         raise Skip(tick.detail or f"{tick.pending} pending")
 
     # Prune before extending: an anomaly that CLEARED while the window was
@@ -880,7 +917,7 @@ def run(
     # alongside its successor rather than vanishing. Both land in one brief and
     # the woken agent reads live state regardless, which is strictly better than
     # never being told a human had blocked the PR.
-    observed_wakes = {_dedupe_key(o) for o in tick.observations if o.severity is Severity.WAKE}
+    observed_wakes = {_dedupe_key(o) for o in observations if o.severity is Severity.WAKE}
     window: dict[str, dict] = {
         key: row
         for key, row in (state.get("coalescing") or {}).items()
@@ -918,33 +955,32 @@ def run(
         # start stamp behind, or the NEXT anomaly would inherit this window's
         # age and could fire without any settling time of its own.
         _install_window(state, window)
-        persist()
+        persist_if_changed()
+        if immediate_briefs:
+            raise Report(with_warning(body(immediate_briefs)))
         raise Skip(tick.detail or f"{tick.pending} pending")
 
     converged = tick.pending == 0
     ages = {key: now - float(row["opened_at"]) for key, row in window.items()}
     oldest = max(ages.values(), default=0.0)
-    # The cap is an ABSOLUTE wall, and it stays a WINDOW-level one that flushes
-    # everything. It must not be gated behind the floor -- written as
-    # `age >= floor and (converged or age >= cap)` it was, a caller passing a
+    # The cap is an ABSOLUTE wall, and a WINDOW-level one that flushes
+    # everything. It is not gated behind the floor: gated as
+    # `age >= floor and (converged or age >= cap)`, a caller passing a
     # floor above the cap (legal, both finite and positive) plus a pending count
-    # that never drains meant the cap could never be reached first, and the
+    # that never drains could never reach the cap first, and the
     # guarantee it exists to make -- a delayed wake rather than a dropped one --
-    # was quietly void for those values.
+    # would be void for those values.
     #
-    # Making the cap per entry too was tried and reverted: withholding an
+    # The cap is not per entry: withholding an
     # unconverged neighbour from a cap wake turns ONE flush into one wake per
     # entry for a subject whose ``pending`` never drains, which is the per-wake
     # cost this window exists to remove and the opposite of what the payload rule
-    # below is for. So the cap's PAYLOAD is what it always was: everything.
+    # below is for. So the cap's PAYLOAD is everything.
     #
-    # Its CLOCK does move, and the one scenario is worth naming. Base measured
-    # the cap from a window stamp deliberately retained across a partial fire;
-    # this reads the oldest SURVIVING entry, so a partial fire that delivers the
+    # Its CLOCK is the oldest SURVIVING entry, so a partial fire that delivers the
     # entry which opened the window defers the cap wake by that entry's head
-    # start. Keeping the delivered entry's stamp alive just to preserve the old
-    # instant would rebuild the very conflation this change removes -- a later
-    # joiner would then flush on a clock it never spent. What the cap actually
+    # start. Keeping the delivered entry's stamp alive would make
+    # a later joiner flush on a clock it never spent. What the cap actually
     # promises is a bound, and the bound survives per entry: ``oldest`` is never
     # below any single entry's age, so no entry outlives the cap measured from
     # its own arrival. The shift is therefore always toward a LATER wake, never
@@ -1028,7 +1064,9 @@ def run(
         # operator is about to see repeats. Without coalescing this hazard did
         # not exist (an unwritable directory only caused duplicate wakes), so it
         # arrived with the window and is guarded where the window is.
-        raise Report(with_warning(body([row["brief"] for row in window.values()])))
+        raise Report(
+            with_warning(body(immediate_briefs + [row["brief"] for row in window.values()]))
+        )
 
     persist()
     raise Skip(

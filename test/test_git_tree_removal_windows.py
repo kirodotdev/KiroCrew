@@ -9,26 +9,36 @@ locally.
 Rule 1: removing a tree git produced clears the read-only bit and retries.
 Rule 2: a restore into a path whose replacement could not be removed still lands.
 Rule 3: every site that removes a git-produced tree routes through the one helper.
+Rule 4: the settled removal waits out a file another process still holds open.
+Rule 5: an entry past 260 characters, which git writes under ``core.longpaths``, goes too.
 
 Rule 1 runs against ``windows_sim.readonly_unlink_refused`` on every OS and, for the
-``real`` parameter, against the real file attribute on a Windows runner. Rule 2 holds a
-file back with ``windows_sim.unlink_sharing_violation``. Rule 3 reads the source.
+``real`` parameter, against the real file attribute on a Windows runner. Rules 2 and 4
+hold a file back with ``windows_sim.unlink_sharing_violation``. Rule 3 reads the source.
+Rule 5 runs on a Windows runner only: the 260-character limit is Win32's.
 """
 
 from __future__ import annotations
 
 import ast
+import errno
+import logging
 import os
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 import pytest
+from snapshot_helpers import unpinnable_argv
 from windows_sim import readonly_unlink_refused, unlink_sharing_violation
 
 import kiro_crew
 from kiro_crew import platform_compat
+from kiro_crew import platform_compat_files as pcf
+from kiro_crew import snapshot as snap
 from kiro_crew.apps import registry
 from kiro_crew.apps.builtins.auto_improvement.backend import pr_watchers as W
+from kiro_crew.pod import runtime as pod_runtime
+from kiro_crew.pod.config import PodConfig
 
 #: The real read-only attribute exists only on Windows, so that parameter is collected
 #: only there. The simulated one runs everywhere.
@@ -86,6 +96,7 @@ class TestRule1RemovingAGitTreeClearsTheReadOnlyBit:
             "demo",
             pkg,
             log,
+            git_url="https://github.com/acme/demo.git",
             checkout_preexisted=False,
             pre_pull_commit="",
             restore_from=stale,
@@ -97,38 +108,6 @@ class TestRule1RemovingAGitTreeClearsTheReadOnlyBit:
         # Removed, not merely set aside: a `.partial-*` sibling is what a survivor becomes.
         assert [p.name for p in tmp_path.iterdir() if ".partial-" in p.name] == []
         assert any("Restored the previous checkout" in line for line in log)
-
-    @pytest.mark.asyncio
-    async def test_a_refused_vault_clone_leaves_no_checkout(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_only_objects: None
-    ) -> None:
-        from kiro_crew.apps.builtins.md_notebook import server
-
-        monkeypatch.setattr(server, "_HOME", tmp_path / "home")
-
-        async def _clone(*, dir_: str, vault_id: str, **_kwargs: object) -> dict:
-            _plant_checkout(Path(dir_))
-            return {"id": vault_id, "localPath": dir_}
-
-        async def _refuse(_vault: dict, _rel: object = None) -> Path:
-            raise server.ApiError("subfolder escapes the vault", 400, code="bad_subfolder")
-
-        async def _no_auth() -> None:
-            return None
-
-        class _Request:
-            async def read(self) -> bytes:
-                return b'{"url": "https://example.invalid/notes.git"}'
-
-        monkeypatch.setattr(server.git_ops, "clone_vault", _clone)
-        monkeypatch.setattr(server, "vault_path", _refuse)
-        monkeypatch.setattr(server, "resolve_auth", _no_auth)
-
-        with pytest.raises(server.ApiError):
-            await server.api_vault_clone(_Request())  # type: ignore[arg-type]
-
-        clone_root = server._clone_root()
-        assert not clone_root.exists() or list(clone_root.iterdir()) == []
 
     def test_a_watchers_clone_is_removed_with_its_objects(
         self, tmp_path: Path, read_only_objects: None
@@ -155,6 +134,77 @@ class TestRule1RemovingAGitTreeClearsTheReadOnlyBit:
         assert W._delete_clone_if_unowned(reg, orphan) is True
         assert not orphan.exists()
 
+    def test_a_replace_restore_replaces_a_live_checkout(
+        self, tmp_path: Path, read_only_objects: None
+    ) -> None:
+        # The mutation phase alone: the simulator reads every platform branch as Windows.
+        bundle = tmp_path / "bundle"
+        (bundle / "workspace" / "proj").mkdir(parents=True)
+        (bundle / "workspace" / "proj" / "notes.md").write_text("bundled", encoding="utf-8")
+        home = tmp_path / "home"
+        _plant_checkout(home / "workspace" / "proj")
+
+        snap._do_replace_mutations(
+            bundle,
+            home,
+            tmp_path / "rollback",
+            ["workspace"],
+            [],
+            set(),
+            allow_unpinned=bool(unpinnable_argv()),
+        )
+
+        assert sorted(p.name for p in (home / "workspace" / "proj").iterdir()) == ["notes.md"]
+
+    def test_a_rollback_removes_the_checkout_a_failed_restore_installed(
+        self, tmp_path: Path, read_only_objects: None
+    ) -> None:
+        backup = tmp_path / "rollback"
+        (backup / "workspace").mkdir(parents=True)
+        (backup / "workspace" / "note.md").write_text("saved", encoding="utf-8")
+        home = tmp_path / "home"
+        _plant_checkout(home / "workspace" / "proj")
+
+        failed = snap._restore_everything_from_rollback(
+            backup, home, ["workspace"], {"workspace"}, allow_unpinned=bool(unpinnable_argv())
+        )
+
+        assert failed == []
+        assert sorted(p.name for p in (home / "workspace").iterdir()) == ["note.md"]
+
+    def test_a_pod_home_goes_with_the_clones_its_gateway_adopted_apps_from(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_only_objects: None
+    ) -> None:
+        monkeypatch.setenv("KIROCREW_POD_ROOT", str(tmp_path / "pods"))
+        cfg = PodConfig.load()
+        home = cfg.home_dir("served")
+        _plant_checkout(home / "app-sources" / "demoapp")
+
+        assert pod_runtime.cleanup_home(cfg, "served") == 0
+        assert not home.exists()
+
+    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="POSIX walks the tree by descriptor")
+    def test_a_posix_restore_removal_never_retries_a_refused_unlink_by_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A retry by full path resolves every component again, so a directory swapped for
+        # a symlink after the refusal would aim the unlink outside the tree.
+        root = tmp_path / "workspace"
+        (root / "proj").mkdir(parents=True)
+        (root / "proj" / "security_policy.json").write_text("{}", encoding="utf-8")
+        by_path: list[str] = []
+
+        def _refusing(path: str, *args: object, dir_fd: int | None = None, **kw: object) -> None:
+            if dir_fd is None:
+                by_path.append(os.fspath(path))
+            raise PermissionError(errno.EACCES, "refused", os.fspath(path))
+
+        monkeypatch.setattr(os, "unlink", _refusing)
+        with pytest.raises(PermissionError):
+            snap._rmtree_or_raise(root)
+
+        assert by_path == []
+
 
 class TestRule2TheRestoreLandsWhenTheReplacementSurvives:
     """A file another process holds open still refuses to unlink after the read-only bit
@@ -178,6 +228,7 @@ class TestRule2TheRestoreLandsWhenTheReplacementSurvives:
                 "demo",
                 pkg,
                 log,
+                git_url="https://github.com/acme/demo.git",
                 checkout_preexisted=False,
                 pre_pull_commit="",
                 restore_from=stale,
@@ -190,14 +241,88 @@ class TestRule2TheRestoreLandsWhenTheReplacementSurvives:
         assert any("Restored the previous checkout" in line for line in log)
 
 
-#: (file under src/kiro_crew, function, the tree it removes as written at the call).
+class TestRule4TheSettledRemovalWaitsOutAHeldFile:
+    """Windows refuses to delete a file another process holds open until it lets go, so a
+    clone removed right after its git was killed can stay. While an entry that
+    stayed is held open, ``_rmtree_force_settled`` tries again, ``_RMTREE_MAX_ATTEMPTS``
+    times; any other refusal gets one more try. The last try logs what stays and why."""
+
+    @staticmethod
+    def _scratch(tmp_path: Path) -> Path:
+        tree = tmp_path / "kirocrew-store-art-x"
+        _plant_checkout(tree / "branch")
+        (tree / "branch" / ".git" / "objects" / "pack" / "tmp_pack_x").write_bytes(b"")
+        return tree
+
+    @pytest.mark.asyncio
+    async def test_the_tree_goes_once_the_holder_lets_go(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        tree = self._scratch(tmp_path)
+        monkeypatch.setattr(pcf, "_RMTREE_BACKOFF_SECONDS", 0)
+        monkeypatch.setattr(
+            platform_compat, "file_held_open_elsewhere", lambda p: Path(p).name == "tmp_pack_x"
+        )
+
+        # The first removal is refused twice (rmtree, then the hook's own retry).
+        with (
+            caplog.at_level(logging.WARNING, logger=pcf.logger.name),
+            unlink_sharing_violation(match="tmp_pack_x", times=2),
+        ):
+            await registry._rmtree_force_settled(tree)
+
+        assert not tree.exists()
+        assert not [r for r in caplog.records if "Cannot remove" in r.getMessage()]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("held", "tries"),
+        [
+            pytest.param(True, pcf._RMTREE_MAX_ATTEMPTS, id="held-open"),
+            pytest.param(False, 2, id="other-refusal"),
+        ],
+    )
+    async def test_a_refusal_that_stays_stops_at_its_budget_and_says_why(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        held: bool,
+        tries: int,
+    ) -> None:
+        tree = self._scratch(tmp_path)
+        monkeypatch.setattr(pcf, "_RMTREE_BACKOFF_SECONDS", 0)
+        monkeypatch.setattr(platform_compat, "file_held_open_elsewhere", lambda _p: held)
+        real = pcf.rmtree_force
+        calls: list[object] = []
+
+        def _counted(path: str | os.PathLike[str], **kwargs: Any) -> bool:
+            calls.append(path)
+            return real(path, **kwargs)
+
+        monkeypatch.setattr(platform_compat, "rmtree_force", _counted)
+
+        with (
+            caplog.at_level(logging.WARNING, logger=pcf.logger.name),
+            unlink_sharing_violation(match="tmp_pack_x", times=10**6),
+        ):
+            await registry._rmtree_force_settled(tree)
+
+        assert len(calls) == tries
+        assert (tree / "branch" / ".git" / "objects" / "pack" / "tmp_pack_x").exists()
+        warnings = [r.getMessage() for r in caplog.records if "Cannot remove" in r.getMessage()]
+        assert len(warnings) == 1, warnings
+        assert "(PermissionError: [WinError 32] simulated sharing violation" in warnings[0]
+
+
+#: (file under src/kiro_crew, function, the tree it removes as written at the call, where
+#: ``str(x)`` is written ``x``).
 #: Each tree is one git produced: a clone, a ``--local`` clone, or a ``.git`` directory.
 _GIT_TREE_SITES = [
-    ("apps/builtins/md_notebook/server.py", "api_vault_clone", "str(clone_dir)"),
     ("apps/registry_pipeline/recovery.py", "_sweep_stale_checkouts_sync", "child"),
     ("apps/registry_pipeline/install_rollback.py", "_unpoison_rejected_checkout", "pkg_dir"),
     ("apps/registry_pipeline/install_clone.py", "_clone_build_app_locked", "pkg_dir"),
-    ("apps/routes.py", "_run_uninstall", "ws_dir"),
+    ("apps/routes_uninstall.py", "_run_uninstall", "ws_dir"),
     ("apps/builtins/auto_improvement/backend/pr_watchers.py", "setup_isolated_clone", "dest"),
     (
         "apps/builtins/auto_improvement/backend/pr_watchers.py",
@@ -208,12 +333,22 @@ _GIT_TREE_SITES = [
     ("apps/builtins/auto_improvement/spine/gate.py", "Gate.run_bug", "base_src.parent"),
     ("apps/builtins/auto_improvement/spine/gate.py", "Gate._stage_test_only_base", "base_tree"),
     ("apps/builtins/auto_improvement/spine/gate.py", "Gate._stage_test_only_base", "gitlink"),
-    ("apps/builtins/design_critique/backend/routes.py", "_sweep_clones", "child"),
-    ("apps/builtins/design_critique/backend/routes.py", "_discover_repo_job", "target"),
     ("dashboard/handlers/themes.py", "_do_install", "tmp_root"),
+    # A restored component tree can hold a git checkout (`workspace/` usually does).
+    ("snapshot_restore.py", "_clear_store_directories", "entry"),
+    ("snapshot_restore.py", "_do_replace_mutations", "d"),
+    ("snapshot_restore.py", "_restore_everything_from_rollback", "target"),
+    # `workspace create --copy-from` stages a copy that keeps the source's `.git`.
+    ("cli_commands_workspace.py", "_handle_workspace", "staging"),
+    ("cli_commands_workspace.py", "_handle_workspace._drop_staging", "staged_path"),
+    ("cli_commands_workspace.py", "_handle_workspace._rollback_install", "staged_path"),
+    ("dashboard/file_api/workspaces.py", "api_workspaces_create._drop_staging", "staging"),
+    ("dashboard/file_api/workspaces.py", "api_workspaces_create", "staged_path"),
+    # A pod HOME holds the clones its gateway adopts apps from (`app-sources/`).
+    ("pod/runtime_home.py", "_rmtree_bounded", "unresolved"),
 ]
 
-_HELPERS = frozenset({"rmtree_force", "_rmtree_force_settled"})
+_HELPERS = frozenset({"rmtree_force", "_rmtree_force_settled", "_rmtree_or_raise"})
 
 
 def _names(node: ast.AST, wanted: frozenset[str] | set[str]) -> bool:
@@ -239,6 +374,13 @@ def _find_function(tree: ast.AST, qualname: str) -> ast.AST | None:
     return walk(tree, "")
 
 
+def _tree(node: ast.expr) -> str:
+    """The tree a removal names: ``str(x)`` names the same one as ``x``."""
+    if isinstance(node, ast.Call) and _names(node.func, {"str"}) and len(node.args) == 1:
+        node = node.args[0]
+    return ast.unparse(node)
+
+
 def _removed_trees(scope: ast.AST) -> tuple[list[str], list[str]]:
     """(trees ``shutil.rmtree`` removes, trees the helper removes) written inside *scope*.
 
@@ -254,9 +396,9 @@ def _removed_trees(scope: ast.AST) -> tuple[list[str], list[str]]:
             if not rest:
                 continue
             if _names(reference, {"rmtree"}):
-                bare.append(ast.unparse(rest[0]))
+                bare.append(_tree(rest[0]))
             elif _names(reference, _HELPERS):
-                routed.append(ast.unparse(rest[0]))
+                routed.append(_tree(rest[0]))
     return bare, routed
 
 
@@ -280,11 +422,25 @@ class TestRule3EverySiteUsesTheOneHelper:
 
     def test_the_scan_sees_each_spelling(self) -> None:
         scope = ast.parse(
-            "async def f(a, b, c, d):\n"
+            "async def f(a, b, c, d, e):\n"
             "    shutil.rmtree(a, ignore_errors=True)\n"
             "    await asyncio.to_thread(shutil.rmtree, b, True)\n"
+            "    await asyncio.to_thread(shutil.rmtree, str(e))\n"
             "    platform_compat.rmtree_force(c)\n"
             "    await loop.run_in_executor(None, _rmtree_force_settled, d)\n"
         )
 
-        assert _removed_trees(scope) == (["a", "b"], ["c", "d"])
+        assert _removed_trees(scope) == (["a", "b", "e"], ["c", "d"])
+
+
+class TestRule5AnEntryPastTheWindowsPathLimitIsRemoved:
+    @pytest.mark.skipif(not platform_compat.IS_WINDOWS, reason="the 260-character limit is Win32's")
+    def test_a_checkout_with_a_deep_path_is_removed(self, tmp_path: Path) -> None:
+        clone = tmp_path / "clone"
+        deep = os.path.join(os.path.abspath(clone), *["level-of-a-deeply-nested-tree"] * 10)
+        os.makedirs("\\\\?\\" + deep)
+        with open("\\\\?\\" + os.path.join(deep, "f.txt"), "w", encoding="utf-8") as fh:
+            fh.write("deep")
+
+        assert platform_compat.rmtree_force(clone) is True
+        assert not clone.exists()

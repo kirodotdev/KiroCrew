@@ -4,6 +4,7 @@ import {
   APP_NAV_ID_PREFIX,
   APP_SOURCE_PREFIX,
   MAX_APP_BADGE_COUNT,
+  appAttentionNoteTimestamps,
   appNotificationBadges,
   isAppNavId,
   mergeAppBadges,
@@ -191,7 +192,7 @@ describe('isAppNavId', () => {
 
 describe('appNotificationBadges: passive notes are not attention', () => {
   it('excludes a passive note, matching the host unread definition', () => {
-    // notification_coordinator.py increments _unread_count only when
+    // notification_coordinator.unread_count() counts a note only when
     // priority != "passive", and the feed dims a passive note as non-attention.
     // Counting one here would contradict the subsystem this derives from.
     const notes: BadgeNote[] = [
@@ -221,7 +222,7 @@ describe('appNotificationBadges: passive notes are not attention', () => {
 describe('appNotificationBadges: muted channels are not attention', () => {
   it('excludes a silenced note, completing the host three-clause definition', () => {
     // The host's own predicate is `!acked && priority !== 'passive' && !silenced`
-    // (App.tsx, "mirroring the backend's _unread_count semantics"; the same
+    // (App.tsx, "mirroring the backend's unread_count semantics"; the same
     // expression again in useWebSocket.ts, and an existing test pins it).
     // Omitting any one clause invents a second definition of unread.
     const notes: BadgeNote[] = [
@@ -278,13 +279,31 @@ describe('isAppNavId agrees with the id appNav actually builds', () => {
     // A native builtin keeps its bare name as its id, which is exactly the
     // class that must NOT receive a derived count.
     const target = appNavTarget({
-      name: 'projects',
+      name: 'dev-fleet',
       enabled: true,
       origin: 'builtin',
-      manifest: { ui: { pages: [{ route: '/projects' }] } },
+      manifest: { ui: { pages: [{ route: '/fleet' }] } },
     })
 
     expect(target).not.toBeNull()
     expect(isAppNavId(target!.id)).toBe(false)
+  })
+})
+
+describe('appAttentionNoteTimestamps', () => {
+  it('returns exactly the notes behind the app\'s derived count, and no other app\'s', () => {
+    const notes = [
+      { ts: '1', source: `${APP_SOURCE_PREFIX}alpha` },
+      { ts: '2', source: `${APP_SOURCE_PREFIX}alpha`, acked: true },
+      { ts: '3', source: `${APP_SOURCE_PREFIX}alpha`, priority: 'passive' },
+      { ts: '4', source: `${APP_SOURCE_PREFIX}alpha`, silenced: true },
+      { ts: '5', source: `${APP_SOURCE_PREFIX}alphabet` },
+      { ts: '6', source: `${APP_SOURCE_PREFIX}beta` },
+      { ts: '7', source: `${APP_SOURCE_PREFIX}alpha` },
+      { ts: '8' },
+    ]
+
+    expect(appAttentionNoteTimestamps(notes, 'alpha')).toEqual(['1', '7'])
+    expect(appAttentionNoteTimestamps(notes, 'alpha')).toHaveLength(appNotificationBadges(notes).alpha)
   })
 })

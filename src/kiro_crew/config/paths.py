@@ -33,39 +33,37 @@ import os
 import stat
 import sys
 import tempfile
+import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# KiroCrew's data root nests UNDER kiro-cli's own home ``~/.kiro/`` (Labs product
-# decision: all Kiro-family apps share the ``~/.kiro/`` base so a user has a
-# single place to secure). ``config_dir()`` therefore resolves to
-# ``~/.kiro/crew`` by default. ``CONFIG_DIR_NAME`` is the segment(s) appended to
-# ``~/`` — kept as a POSIX-style relative literal so downstream string checks
-# (e.g. the security keystone) can match it uniformly.
+# The data root nests under kiro-cli's own home ``~/.kiro/`` so all Kiro-family
+# apps share one base for a user to secure; ``config_dir()`` defaults to
+# ``~/.kiro/crew``. ``CONFIG_DIR_NAME`` stays a POSIX-style relative literal so
+# string checks (e.g. the security keystone) can match it uniformly.
 KIRO_BASE_DIR_NAME = ".kiro"
 CONFIG_DIR_LEAF = "crew"
 CONFIG_DIR_NAME = f"{KIRO_BASE_DIR_NAME}/{CONFIG_DIR_LEAF}"  # ".kiro/crew"
 
-# The pre-move top-level home (``~/.kirocrew``). Retained as a constant (not an
-# inline literal) so the security keystone, autonudge, seed and the other
-# legacy-path consumers reference the same source of truth.
+# The pre-move top-level home (``~/.kirocrew``). One constant so the security
+# keystone, autonudge, seed and other legacy-path readers share it.
 LEGACY_CONFIG_DIR_NAME = ".kirocrew"
 
-# Recovery-pointer breadcrumb written at the TOP-LEVEL home (``~/.kirocrew.breadcrumb``),
-# deliberately OUTSIDE ``~/.kiro/``. The data home now nests under kiro-cli's
-# ``~/.kiro/`` base, so a hypothetical Kiro-family uninstaller that wipes
-# ``~/.kiro/`` would take Kiro Crew's data with it. This tiny, non-secret
-# pointer survives such a wipe (it lives beside ``~/.kiro``, not inside it) and
-# records where the data
-# home is, so a user/support script can find any surviving data or understand
-# what was lost. It is NOT a backup — just a durable signpost. Only written on
-# the default (non-override) path; a ``KIROCREW_HOME`` override is the user's own chosen
-# location and carries no ``~/.kiro/`` wipe risk.
+# Recovery-pointer breadcrumb at ``~/.kirocrew.breadcrumb``, deliberately OUTSIDE
+# ``~/.kiro/``: an uninstaller that wipes ``~/.kiro/`` would take the data home
+# with it, and this non-secret pointer survives to say where the data was. Not a
+# backup. Written on the default path only; a ``KIROCREW_HOME`` override is the
+# user's own location and has no ``~/.kiro/`` wipe risk.
 RECOVERY_BREADCRUMB_NAME = ".kirocrew.breadcrumb"
 
 OUTBOX_DIR_NAME = "outbox"
+
+#: The data-home leaf an ACP process with no caller work directory starts in. Kept
+#: empty and apart from ``workspace``: kiro-cli holds handles per directory under its
+#: cwd, so starting in a large tree costs a long-lived runtime gigabytes.
+KEYLESS_WORK_DIR_NAME = "bg-runtime"
 
 # Cross-platform workspace root for LLM working directories.
 # Override: KIROCREW_WORKSPACE env var or <config_dir>/workspace_dir
@@ -79,18 +77,13 @@ _WORKSPACE_DIR_NAME = "kirocrew-workspace"
 _resolved_home: Path | None = None
 
 # Memo for ``config_dir()``: ``(raw KIROCREW_HOME, the home the entry was built
-# from, result)``. ``config_dir()`` is called from 323 sites and each uncached
-# call does a ``Path.resolve()`` + ``mkdir`` and, on the default path, a
-# breadcrumb read/write — measured 94.9us per call. Keying on the RAW env value
-# keeps the override honoured the moment it changes (``KIROCREW_HOME`` is
-# repointed per test by the suite's isolation fixture, and by pods/worktrees at
-# runtime), and keying on the resolved home by identity ties the default-path
-# entry to the resolution cache above — so clearing ``_resolved_home`` (which
-# the test suite does per test) invalidates this memo too instead of pinning a
-# stale home. For that invalidation to hold, the default path stores the home it
-# RETURNED rather than a re-read of the global; see ``config_dir``. In a real
-# process both keys are stable after the first call, which is what makes the
-# breadcrumb write effectively once-per-process rather than once-per-call.
+# from, result)``. ``config_dir()`` is hot, and an uncached call does a
+# ``Path.resolve()``, a ``mkdir`` and, on the default path, a breadcrumb
+# read/write. Keying on the RAW env value honours an override the moment it
+# changes (tests, pods and worktrees repoint ``KIROCREW_HOME``); keying on the
+# resolved home by identity means clearing ``_resolved_home`` invalidates this
+# memo too. In a real process both keys are stable after the first call, so the
+# breadcrumb write happens once per process.
 _config_dir_memo: tuple[str | None, Path | None, Path] | None = None
 
 #: The mode :func:`config_dir` creates the data home with. ``0o700`` on POSIX.
@@ -207,17 +200,10 @@ _UNSAFE_HOME_PREFIXES = frozenset(
 
 # macOS resolves ``/etc`` to ``/private/etc``, so an override spelled ``/etc``
 # reaches the guard already resolved and would otherwise miss the check above.
-#
-# Matched as a THREE-component prefix, so the whole ``/private/etc`` TREE is
-# refused — not just the bare directory. ``("/", "etc")`` above is a prefix on
-# Linux and refuses ``/etc/anything``; an exact match here would have left
-# ``KIROCREW_HOME=/etc/kirocrew`` accepted on macOS only, so the two platforms
-# would disagree about the same path.
-#
-# Deliberately scoped to ``/private/etc`` rather than all of ``/private``:
-# ``tempfile.gettempdir()`` resolves under ``/private/var/folders/<...>/T`` on
-# macOS, so refusing that tree would reject every legitimate temp-dir data home
-# that tests, pods and worktree previews rely on.
+# A THREE-component prefix, so the whole ``/private/etc`` tree is refused, the
+# same as ``/etc/anything`` on Linux. Not all of ``/private``: macOS temp dirs
+# resolve under ``/private/var/folders/...``, which tests, pods and worktree
+# previews use as a data home.
 _UNSAFE_RESOLVED_PREFIXES = frozenset(
     {
         ("/", "private", "etc"),
@@ -232,46 +218,46 @@ def _is_unsafe_home(p: Path) -> bool:
     Windows drive root is its own parent (``/`` -> ``/``, ``C:\\`` -> ``C:\\``),
     so this refuses a bare "/" on every OS (not just POSIX).
 
-    Both system-directory checks are PREFIX matches, so a system directory and
-    everything under it are refused together. That symmetry is the point: the
-    ``("/", "etc")`` entry already refuses ``/etc/anything`` on Linux, so the
-    macOS-resolved form has to cover ``/private/etc/anything`` too, or the same
-    override would be rejected on one platform and accepted on the other.
+    Both POSIX system-directory checks are PREFIX matches, so a system directory
+    and everything under it are refused together, on Linux and macOS alike. Callers
+    pass an already-``resolve()``d path, so on macOS ``KIRO_HOME=/etc`` arrives
+    as ``/private/etc``; see ``_UNSAFE_RESOLVED_PREFIXES`` for why only that
+    subtree of ``/private`` is refused. On Windows a system folder ITSELF is
+    refused too (:func:`_is_windows_system_folder`), never a folder inside one.
 
-    The macOS case exists because callers pass an already-``resolve()``d path:
-    ``KIRO_HOME=/etc`` arrives here as ``/private/etc``, whose ``parts[:2]`` is
-    ``("/", "private")``. A check that knew only the unresolved spelling let it
-    through, and KiroCrew would then create agent JSON inside ``/etc``.
-
-    Deliberately NOT refusing the whole ``/private`` tree: on macOS
-    ``tempfile.gettempdir()`` resolves under ``/private/var/folders/...``, so a
-    prefix match there would reject every temp-dir data home — which tests, pods
-    and worktree previews legitimately use.
-
-    Shared by :func:`_valid_override_home` (``KIROCREW_HOME``) and
-    :func:`kiro_home` (``KIRO_HOME``) so both overrides refuse the same targets.
+    Shared by :func:`_valid_override_home` (``KIROCREW_HOME``), :func:`kiro_home`
+    (``KIRO_HOME``) and :func:`kiro_oauth_cache_home` (``KIROCREW_OS_HOME``) so the
+    overrides refuse the same targets.
     """
     if p == p.parent:
         return True
     if p.parts[:2] in _UNSAFE_HOME_PREFIXES:
         return True
-    return p.parts[:3] in _UNSAFE_RESOLVED_PREFIXES
+    if p.parts[:3] in _UNSAFE_RESOLVED_PREFIXES:
+        return True
+    return sys.platform == "win32" and _is_windows_system_folder(p)
+
+
+def _windows_system_root() -> str:
+    """``%SystemRoot%`` (else ``%WINDIR%``), defaulting to ``C:\\Windows``."""
+    return os.environ.get("SystemRoot") or os.environ.get("WINDIR") or "C:\\Windows"
 
 
 def _windows_system_dirs() -> list[Path]:
-    """The Windows system directories a relocated scratch root must never be, or sit under.
+    """The Windows system directories no relocated home or scratch root may be.
 
     Read from the environment with the standard defaults as fallback: ``%SystemRoot%`` /
     ``%WINDIR%`` (``C:\\Windows``), ``%ProgramData%`` (``C:\\ProgramData``), ``%ProgramFiles%``
     (``C:\\Program Files``) and ``%ProgramFiles(x86)%`` (``C:\\Program Files (x86)``). These are
     owned by ``SYSTEM`` / ``Administrators`` / ``TrustedInstaller``, so the owner trust check
     would accept one under an elevated gateway and the owner-only lock would then REWRITE its
-    ACL -- stripping ordinary users' access to shared application data. The POSIX-shaped
-    :func:`_is_unsafe_home` predicate does not know these paths, so this is the Windows arm of
-    the same "never adopt a system directory" rule, applied only to the scratch override.
+    ACL -- stripping ordinary users' access to shared application data. This is the Windows
+    arm of the "never adopt a system directory" rule: the scratch override refuses each of them
+    and everything under them (:func:`_is_windows_system_dir`), while the data-home overrides
+    refuse each folder itself (:func:`_is_windows_system_folder`).
     """
     raw = [
-        os.environ.get("SystemRoot") or os.environ.get("WINDIR") or "C:\\Windows",
+        _windows_system_root(),
         os.environ.get("ProgramData") or "C:\\ProgramData",
         os.environ.get("ProgramFiles") or "C:\\Program Files",
         os.environ.get("ProgramFiles(x86)") or "C:\\Program Files (x86)",
@@ -287,15 +273,43 @@ def _windows_system_dirs() -> list[Path]:
     return dirs
 
 
+def _windows_path_parts(
+    value: "str | os.PathLike[str]", *, resolve: bool = True
+) -> list[str] | None:
+    """*value*'s ``\\``-delimited components, lowered, for comparing Windows paths.
+
+    Case-insensitive (Windows paths are case-insensitive, so a lowercase
+    ``c:\\programdata`` must match ``C:\\ProgramData``): the text is run through
+    :func:`os.path.normcase` AND lowered, since ``normcase`` only lowercases on Windows and
+    the predicates are exercised by tests that pin ``sys.platform`` on a POSIX runner.
+    ``resolve=False`` keeps the spelling as given. Returns ``None`` when *value* cannot be
+    read.
+    """
+    try:
+        path = Path(os.fspath(value)).expanduser()
+        if resolve:
+            path = path.resolve()
+        text = os.path.normcase(str(path)).lower().replace("/", "\\")
+        # Strip the Windows extended-length namespace prefix before splitting. On real
+        # Windows ``resolve()`` can keep a ``\\?\`` (or ``\\?\unc\``) prefix, which would
+        # otherwise leave ``?`` as the leading component so ``\\?\c:\programdata\...`` never
+        # matches the protected ``c:\programdata`` list and its ACL rewrite is not refused.
+        # Normalising both sides the same way keeps the comparison exact.
+        if text.startswith("\\\\?\\unc\\"):
+            text = "\\\\" + text[len("\\\\?\\unc\\") :]
+        elif text.startswith("\\\\?\\"):
+            text = text[len("\\\\?\\") :]
+        text = text.rstrip("\\")
+    except Exception:  # pragma: no cover - defensive
+        return None
+    return [part for part in text.split("\\") if part]
+
+
 def _is_windows_system_dir(p: Path) -> bool:
     """Whether *p* equals, or sits inside, any Windows system directory.
 
-    Case-insensitive (Windows paths are case-insensitive, so a lowercase
-    ``c:\\programdata`` must match ``C:\\ProgramData``): both sides are run through
-    :func:`os.path.normcase` AND lowered, since ``normcase`` only lowercases on Windows and
-    this predicate is exercised by tests that pin ``sys.platform`` on a POSIX runner. Prefix
-    match on the ``\\``-delimited components, so everything under a system directory is refused
-    with it.
+    Prefix match on the components :func:`_windows_path_parts` gives, so everything under a
+    system directory is refused with it.
 
     *p* arrives already ``resolve()``-d (the validator resolves the override once). The
     system directories are resolved the SAME way before comparing, so on a POSIX runner --
@@ -304,50 +318,86 @@ def _is_windows_system_dir(p: Path) -> bool:
     holds, while on real Windows ``resolve()`` is a no-op on an absolute ``C:\\`` path and the
     comparison is exact. Returns ``False`` when *p* cannot be compared.
     """
-
-    def _norm_parts(value: "str | os.PathLike[str]") -> list[str] | None:
-        try:
-            resolved = Path(os.fspath(value)).expanduser().resolve()
-            text = os.path.normcase(str(resolved)).lower().replace("/", "\\")
-            # Strip the Windows extended-length namespace prefix before splitting. On real
-            # Windows ``resolve()`` can keep a ``\\?\`` (or ``\\?\unc\``) prefix, which would
-            # otherwise leave ``?`` as the leading component so ``\\?\c:\programdata\...`` never
-            # matches the protected ``c:\programdata`` list and its ACL rewrite is not refused.
-            # Normalising both sides the same way keeps the suffix comparison exact.
-            if text.startswith("\\\\?\\unc\\"):
-                text = "\\\\" + text[len("\\\\?\\unc\\") :]
-            elif text.startswith("\\\\?\\"):
-                text = text[len("\\\\?\\") :]
-            text = text.rstrip("\\")
-        except Exception:  # pragma: no cover - defensive
-            return None
-        return [part for part in text.split("\\") if part]
-
-    target = _norm_parts(p)
+    target = _windows_path_parts(p)
     if target is None:
         return False
     for system_dir in _windows_system_dirs():
-        base = _norm_parts(system_dir)
+        base = _windows_path_parts(system_dir)
         if base and target[: len(base)] == base:
             return True
     return False
 
 
+def _is_windows_system_folder(p: Path) -> bool:
+    """Whether *p* IS a Windows system folder: one :func:`_windows_system_dirs` lists, or
+    ``%SystemRoot%\\System32``.
+
+    Exact, unlike :func:`_is_windows_system_dir`: a folder inside one stays a valid data home
+    (``C:\\ProgramData\\<app>``, or the SYSTEM account's own profile and temp folder, which
+    sit under ``%SystemRoot%``), since refusing it would move an existing home to another one.
+    Lexical: *p* arrives resolved, and the listed folders are compared as the environment
+    spells them, since :func:`kiro_home` asks on every call.
+    """
+    target = _windows_path_parts(p, resolve=False)
+    if not target:
+        return False
+    folders = [*_windows_system_dirs(), Path(_windows_system_root()) / "System32"]
+    return any(_windows_path_parts(folder, resolve=False) == target for folder in folders)
+
+
+#: Process-lifetime pin for :func:`_valid_override_home`: ``(raw KIROCREW_HOME,
+#: validated result)``. ``data_home()`` asks for the override on every call, and a
+#: fresh ``realpath`` each time costs tens of microseconds -- one ``Path.resolve``
+#: per row on a listing route. Keyed on the raw env string like
+#: ``_scratch_root_override_pin``: a CHANGED value is resolved and validated afresh,
+#: while a repoint of the SAME string's symlink target is frozen out, so every
+#: caller in the process agrees on one home. A relative or ``~`` value is likewise
+#: anchored to the cwd and ``HOME`` of the first call. ``None`` means "not yet
+#: computed"; tests reset it with ``_resolved_home``.
+_override_home_pin: tuple[str, Path | None] | None = None
+
+#: The data homes :func:`run_with_data_home` pinned, by thread ident.
+_pinned_homes: dict[int, Path] = {}
+
+
+def run_with_data_home(home: Path, target: Callable[..., object], *args: object) -> None:
+    """Call ``target(*args)`` with the data home resolved to *home* on this thread.
+
+    The entry of a worker thread whose dispatcher resolved the home while its own
+    ``KIROCREW_HOME`` was in force: until *target* returns, :func:`config_dir`,
+    :func:`data_home` and :func:`peek_data_home` answer *home* on this thread
+    without reading the variable, which a test can clear in between
+    (``patch.dict``'s exit, an empty pin). Other threads are unaffected.
+    """
+    ident = threading.get_ident()
+    _pinned_homes[ident] = home
+    try:
+        target(*args)
+    finally:
+        del _pinned_homes[ident]
+
+
 def _valid_override_home() -> Path | None:
     """Return the resolved ``KIROCREW_HOME`` override iff it is set AND valid.
 
-    A filesystem/drive root (``/`` on POSIX, ``C:\\`` on Windows) or a known
-    POSIX system directory (``/usr``, ``/System``, ``/etc``) is refused —
+    A filesystem/drive root (``/`` on POSIX, ``C:\\`` on Windows), a known
+    POSIX system directory (``/usr``, ``/System``, ``/etc``) or a Windows system
+    folder itself (``C:\\Windows``, ``C:\\ProgramData``, ...) is refused —
     ``config_dir()`` ignores it and falls back to the default home. Shared by
     ``config_dir()`` and ``data_home()`` so both agree on when an override is
-    actually selected.
+    actually selected. Resolved once per distinct raw value; see
+    :data:`_override_home_pin`.
     """
+    global _override_home_pin
     override = os.environ.get("KIROCREW_HOME")
     if not override:
         return None
-    p = Path(override).expanduser().resolve()
-    if _is_unsafe_home(p):
-        return None
+    pin = _override_home_pin
+    if pin is not None and pin[0] == override:
+        return pin[1]
+    resolved = Path(override).expanduser().resolve()
+    p = None if _is_unsafe_home(resolved) else resolved
+    _override_home_pin = (override, p)
     return p
 
 
@@ -392,13 +442,26 @@ def valid_scratch_root_override() -> Path | None:
     return _resolve_scratch_root_override()
 
 
+def scratch_root_override_path_hint() -> Path | None:
+    """Read the pinned override, or its unvalidated spelling, without filesystem I/O.
+
+    Path gates must not allocate or validate scratch while checking a file. Before
+    allocation pins the override, the gate resolves this hint through its own bounded
+    resolver; a hint is never authorization to allocate at that path.
+    """
+    raw = os.environ.get(SCRATCH_ROOT_ENV) or ""
+    pin = _scratch_root_override_pin
+    if isinstance(pin, tuple) and pin[0] == raw:
+        return pin[1]
+    return Path(raw) if raw else None
+
+
 def _resolve_scratch_root_override() -> Path | None:
     """Validate the override once and pin ``(raw, resolved)`` for the process.
 
-    The time-of-use defence (resolve/validate exactly ONCE, then freeze) and its rationale
-    live in :func:`valid_scratch_root_override`'s docstring. The refusal reason is not pinned
-    -- no caller reads it back -- but it is still logged once, at compute time, so an operator
-    can tell WHY the override was dropped.
+    See :func:`valid_scratch_root_override` for why it resolves once and freezes. The
+    refusal reason is not pinned (no caller reads it back) but is logged once, so an
+    operator can tell why the override was dropped.
     """
     global _scratch_root_override_pin
     raw = os.environ.get(SCRATCH_ROOT_ENV) or ""
@@ -407,11 +470,8 @@ def _resolve_scratch_root_override() -> Path | None:
         return pin[1]
     resolved, reason = _validate_scratch_root_override()
     _scratch_root_override_pin = (raw, resolved)
-    # Warn exactly once per distinct raw value when a SET override was refused: the pin is
-    # keyed on the raw string and recomputed only when that string changes, so emitting the
-    # warning here -- at compute time -- fires once per offending value even though
-    # ``scratch_root()`` is called on every allocation, sweep and log-cap pass. A repointed
-    # (changed) value recomputes and warns again, which is what an operator fixing it needs.
+    # Warn here, at compute time, so a refused value warns once per distinct raw string
+    # even though ``scratch_root()`` runs on every allocation, sweep and log-cap pass.
     if raw and resolved is None and reason is not None:
         logger.warning("%s=%s is %s, ignoring", SCRATCH_ROOT_ENV, raw, reason)
     return resolved
@@ -423,20 +483,17 @@ def scratch_root_owner_refusal(root: Path) -> str | None:
     This is the PRE-ADOPT, owner-only half of the two-step adoption the relocated root goes
     through (:func:`agent_scratch.allocate_scratch`): decide the owner here, apply the
     owner-only lock, then run the writer check (:func:`scratch_root_writer_refusal`) AFTER
-    the lock. The writer check is deliberately NOT run here: a fresh directory under a
-    secondary NTFS drive inherits ``Authenticated Users: Modify`` (a replaceable-writer
-    right), which the writer check would refuse -- but the lock removes that ACE, so the
-    writer question is only meaningful once the directory is locked. Running it before the
-    lock refused the documented ``D:\\kirocrew-scratch`` case and silently kept scratch on
-    ``C:``.
+    the lock. The writer check must NOT run here: a fresh directory on a secondary NTFS
+    drive inherits ``Authenticated Users: Modify``, which the writer check refuses, and only
+    the lock removes that ACE. Checking before the lock would refuse the documented
+    ``D:\\kirocrew-scratch`` case and silently keep scratch on ``C:``.
 
     ``None`` means the owner is safe to adopt: the current user, OR ``BUILTIN\\Administrators``
     (``S-1-5-32-544``) when the volume is LOCAL -- a root an elevated session created on this
-    host. This is the SAME owner-trust rule the workflow allocator applies
-    (:func:`workflow_memory._allocator_owner`), reused verbatim so there is ONE rule for this
-    question rather than two that can drift apart: the identical Administrators SID on a
-    UNC/mapped share belongs to the FILE SERVER, not this machine, so a share root owned by
-    that remote Administrators group is refused. Everything else is refused by owner:
+    host. This is the same owner-trust rule the workflow allocator applies
+    (:func:`workflow_memory._allocator_owner`), so the two cannot drift. The same
+    Administrators SID on a UNC/mapped share belongs to the FILE SERVER, so a share root
+    owned by it is refused. Everything else is refused by owner:
 
     * ``"volume has no access control (FAT/exFAT)"`` -- the descriptor is unreadable or
       carries a NULL DACL. Such a volume cannot be owner-locked by
@@ -466,22 +523,13 @@ def scratch_root_owner_refusal(root: Path) -> str | None:
     owner_sid = security.owner_sid
 
     current_sid = platform_compat.current_user_sid()
-    # The ONE shared owner-trust rule (:func:`windows_acl.owner_is_trusted_allocator`), the
-    # same definition the workflow allocator calls (:func:`workflow_memory._allocator_owner`),
-    # so the two cannot drift: the current user's own SID, OR ``BUILTIN\Administrators``
-    # (``S-1-5-32-544``) WHEN the volume is LOCAL. An elevated session's new directory is owned
-    # by Administrators rather than the user's own SID, so a strict ``owner == me`` compare
-    # would refuse a root this host just created and silently keep scratch on C:;
-    # ``volume_is_local`` keeps that trust honest, because the identical Administrators SID on
-    # a UNC/mapped share belongs to the FILE SERVER, a different machine.
+    # An elevated session's new directory is owned by Administrators, not the user's SID,
+    # so a strict ``owner == me`` compare would refuse a root this host just created.
     if windows_acl.owner_is_trusted_allocator(
         owner_sid, security.volume_is_local, current_sid or ""
     ):
         return None
-    # Everything else -- a different ordinary account, SYSTEM, TrustedInstaller, an
-    # Administrators-owned root on a non-local volume (a UNC/mapped share), or a SID that
-    # cannot be read -- is refused. Fail-closed: an owner that cannot be verified as this
-    # host's current user or local Administrators is never trusted.
+    # Fail-closed: any other owner, or one that cannot be read, is never trusted.
     return "not owned by current user"
 
 
@@ -502,8 +550,8 @@ def scratch_root_writer_refusal(root: Path) -> str | None:
     The check runs over *root* AND its RESOLVED ANCESTOR CHAIN, not the leaf alone: locking
     the scratch leaf owner-only protects nothing above it, so a parent a foreign principal can
     rename aside (a nested override under an operator-created directory that still carries an
-    inherited ``Authenticated Users: Modify`` ACE) is a swap vector the walk now catches. The
-    volume-root node keeps its exception, since a drive root cannot be renamed.
+    inherited ``Authenticated Users: Modify`` ACE) is a swap vector. The volume-root node is
+    exempt, since a drive root cannot be renamed.
     """
     from kiro_crew import github_runner, platform_compat
 
@@ -511,16 +559,11 @@ def scratch_root_writer_refusal(root: Path) -> str | None:
     if not me_sid:
         return "not owned by current user"
     resolved = root.resolve()
-    # The leaf first, then each resolved ancestor up to and including the drive root. Locking
-    # the leaf owner-only does nothing for a PARENT above it: a nested override like
-    # ``D:\shared\scratch`` under an operator-created ``D:\shared`` leaves that parent with its
-    # inherited ``Authenticated Users: Modify`` ACE, so another local user who can replace
-    # ``D:\shared`` can rename it aside after validation and recreate the path, redirecting
-    # every later child-scratch read and write into peer-controlled storage. Walk the resolved
-    # parents with the same component validator; a swappable component refuses and allocation
-    # falls back to the guarded default. A component that is its own anchor (``D:\``) is a
-    # VOLUME ROOT: it cannot be renamed or deleted, so a plain DELETE grant on it is no swap
-    # vector -- the same exception the source-tarball staging walk gives the drive-root node.
+    # The leaf first, then each resolved ancestor up to the drive root. E.g. another local
+    # user who can replace ``D:\shared`` could rename it aside under ``D:\shared\scratch``
+    # and recreate the path, redirecting later scratch I/O into storage they control. A
+    # component that is its own anchor (``D:\``) is a volume root and cannot be renamed, so
+    # a DELETE grant on it is no swap vector (the source-tarball staging walk agrees).
     components = [resolved, *github_runner.path_parents(resolved)]
     for component in components:
         try:
@@ -546,22 +589,14 @@ def demote_scratch_root_override(reason: str) -> None:
     :func:`agent_scratch.allocate_scratch` therefore re-runs the owner decision AFTER its
     own ``mkdir`` via :func:`scratch_root_owner_refusal`, and when the created directory
     reads as foreign it falls allocation back to ``config_dir()/scratch``. That re-check is
-    the ONLY place the refusal can be made, so this is where the pin must learn it: without
-    this, the still-accepting pin keeps :func:`valid_scratch_root_override` (and thus
-    ``scratch_root()``) returning the override, and the sweep, the log cap and the
-    shared-window join all read ``scratch_root()`` and keep operating on the refused
-    directory while allocations land in the default -- a split root.
+    the ONLY place the refusal can be made, so the pin must learn it here; otherwise the
+    sweep, the log cap and the shared-window join keep using the refused directory while
+    allocations land in the default -- a split root.
 
-    Rewrites the pin to ``(raw, None)``, keyed on the CURRENT raw env string, so
-    ``scratch_root()`` returns the default from here on. Keying on the raw string keeps the
-    normal recompute-on-change contract intact: a later legitimately CHANGED
-    ``KIROCREW_SCRATCH_ROOT`` has a different raw string, misses this pin and is validated
-    afresh. *reason* is the operator-facing phrase from :func:`scratch_root_owner_refusal`
-    (or the lock/writer refusal); it is not stored -- no caller reads a refusal reason back --
-    but it is logged here so an operator can tell why the override was dropped at allocation
-    time, the same visibility the validation path gets in :func:`_resolve_scratch_root_override`.
-    This is the small helper :mod:`kiro_crew.agent_scratch` calls instead of poking the
-    private pin name, so the two stay in one module.
+    Rewrites the pin to ``(raw, None)`` for the CURRENT raw env string, so a later CHANGED
+    ``KIROCREW_SCRATCH_ROOT`` misses this pin and is validated afresh. *reason* (from
+    :func:`scratch_root_owner_refusal` or the lock/writer refusal) is logged, not stored.
+    :mod:`kiro_crew.agent_scratch` calls this rather than touching the private pin.
     """
     global _scratch_root_override_pin
     raw = os.environ.get(SCRATCH_ROOT_ENV) or ""
@@ -642,8 +677,8 @@ def _validate_scratch_root_override() -> tuple[Path | None, str | None]:
     # %ProgramFiles(x86)%) are owned by SYSTEM / Administrators / TrustedInstaller, which the
     # owner trust check accepts -- so without this an elevated gateway pointed at e.g.
     # C:\ProgramData would adopt it and the owner-only lock would rewrite its ACL, stripping
-    # ordinary users' access to shared application data. _is_unsafe_home is POSIX-shaped and
-    # does not know these paths, so refuse them here, BEFORE any adopt or lock.
+    # ordinary users' access to shared application data. _is_unsafe_home refuses only each
+    # folder itself, so refuse everything under them here, BEFORE any adopt or lock.
     if _is_windows_system_dir(p):
         return None, "a system directory"
     # Refuse a SYMLINKED or JUNCTIONED override NAME. The override is used AS the managed
@@ -655,19 +690,12 @@ def _validate_scratch_root_override() -> tuple[Path | None, str | None]:
     # entirely. The resolve-ONCE pin in :func:`valid_scratch_root_override` is the second
     # half of the same defence.
     #
-    # Detect the link with ``platform_compat.is_link_or_junction`` on the override name,
-    # NOT a ``realpath`` vs ``abspath`` compare: on Windows ``ntpath.realpath`` normalises
-    # the on-disk casing, upper-cases the drive letter and expands short 8.3 names, so a
-    # plain REAL directory typed as ``d:\scratch`` resolves to ``D:\scratch`` and the
-    # lexical compare refused it -- silently keeping scratch on the system drive, on the
-    # one platform this override exists for. It also treated an ordinary SYSTEM symlink in
-    # an ancestor (e.g. ``/home`` -> ``/local/home``, macOS ``/tmp`` -> ``/private/tmp``)
-    # as grounds to refuse a perfectly real relocation. ``os.path.islink`` alone reports
-    # False for a Windows junction, so pairing it with the junction check keeps symlink AND
-    # junction refusal fail-safe on every OS while a real directory -- whatever its casing,
-    # and wherever ordinary system links sit above it -- is accepted. The repoint attack is
-    # a link AT the name the operator controls, which is exactly what this tests. A lazy,
-    # in-function import keeps this module an import-time leaf (see the module docstring).
+    # Test the override NAME with ``platform_compat.is_link_or_junction``, NOT a
+    # ``realpath`` vs ``abspath`` compare: ``ntpath.realpath`` normalises casing, the drive
+    # letter and 8.3 names, so a real ``d:\scratch`` would compare unequal, and a system
+    # symlink in an ancestor (``/home`` -> ``/local/home``) would too. ``os.path.islink``
+    # alone misses a Windows junction. The repoint attack is a link AT the name, which is
+    # what this tests. Imported lazily to keep this module an import-time leaf.
     from kiro_crew import platform_compat
 
     if platform_compat.is_link_or_junction(os.path.abspath(os.path.expanduser(override))):
@@ -693,22 +721,29 @@ def _validate_scratch_root_override() -> tuple[Path | None, str | None]:
     # the override's own -- and the redundant nested mask aborts the launcher's mount pin.
     # Refusing an override at, under, or above any of these homes closes that at the source
     # (the module that owns the override) and falls back to the safe default.
+    #
+    # Both sides are compared with the Windows extended-length prefix folded off: on Windows
+    # ``resolve()`` keeps a ``\\?\`` prefix the operator typed while each home and the
+    # workspace base resolve plain, so an unfolded compare would accept the prefixed
+    # spelling of a path whose plain spelling is refused. The fold is lexical and applies to
+    # the comparison only; the returned ``p`` keeps the spelling the operator chose.
+    p_cmp = platform_compat.strip_extended_length_prefix(p)
     crew_homes: list[Path] = []
     for home_fn in (config_dir, _default_home, _legacy_home):
         try:
-            crew_homes.append(home_fn().resolve())
+            crew_homes.append(platform_compat.strip_extended_length_prefix(home_fn().resolve()))
         except Exception:  # pragma: no cover - defensive; never block resolution on this
             continue
-    for home_resolved in crew_homes:
-        if p == home_resolved or p in home_resolved.parents or home_resolved in p.parents:
+    for home_cmp in crew_homes:
+        if p_cmp == home_cmp or p_cmp in home_cmp.parents or home_cmp in p_cmp.parents:
             return None, "a crew home"
     try:
-        workspace_resolved = _default_workspace_base().resolve()
+        workspace_cmp: Path | None = platform_compat.strip_extended_length_prefix(
+            _default_workspace_base().resolve()
+        )
     except Exception:  # pragma: no cover - defensive
-        workspace_resolved = None
-    if workspace_resolved is not None and (
-        p == workspace_resolved or p in workspace_resolved.parents
-    ):
+        workspace_cmp = None
+    if workspace_cmp is not None and (p_cmp == workspace_cmp or p_cmp in workspace_cmp.parents):
         return None, "the workspace"
     # Refuse an EXISTING override root the current user does not own. The relocated root is
     # locked to its owner at allocation (``restrict_dir_to_owner``), but that pins whatever
@@ -716,15 +751,20 @@ def _validate_scratch_root_override() -> tuple[Path | None, str | None]:
     # first (the documented ``D:\\kirocrew-scratch`` example) and own it, so adopting it
     # would cement THEIR control over every session's scratch. Deciding this HERE -- in the
     # validator -- makes ``scratch_root()`` the single place that resolves the override, so a
-    # refusal falls back to the guarded default consistently for allocation, the sweep, the
-    # log cap and the shared-window join alike. A not-yet-created root has no foreign owner
-    # to inherit (allocation creates it owner-only), so only an existing one is checked.
-    # Fail-closed: an owner that cannot be read is an owner that cannot be trusted. A lazy,
-    # in-function import keeps this module an import-time leaf (see the module docstring).
-    if p.exists():
-        reason = scratch_root_owner_refusal(p)
-        if reason is not None:
-            return None, reason
+    # refusal falls back to the guarded default for allocation, the sweep, the log cap and
+    # the shared-window join alike. A not-yet-created root has no foreign owner (allocation
+    # creates it owner-only), so only an existing one is checked. Fail-closed.
+    #
+    # ``Path.exists()`` swallows only "not found", so a denied stat (on Windows a
+    # ``::$DATA`` spelling raises ``WinError 5``) is caught here and refused like an
+    # unreadable owner.
+    try:
+        if p.exists():
+            reason = scratch_root_owner_refusal(p)
+            if reason is not None:
+                return None, reason
+    except OSError:
+        return None, "unreadable"
     return p, None
 
 
@@ -795,6 +835,9 @@ def shared_kiro_agents_writable() -> bool:
 
 def config_dir() -> Path:
     global _config_dir_memo
+    # Before the memo, which is process-wide: a thread's pin must not enter it.
+    if _pinned_homes and (pinned := _pinned_homes.get(threading.get_ident())) is not None:
+        return pinned
     override_raw = os.environ.get("KIROCREW_HOME")
     memo = _config_dir_memo
     if memo is not None and memo[0] == override_raw and memo[1] is _resolved_home:
@@ -803,7 +846,8 @@ def config_dir() -> Path:
     if p is not None:
         # 0o700 at creation: the home is owner-only from the moment it exists,
         # not only after ``ensure_data_home`` tightens it. Applies to the leaf
-        # only -- missing parents are not the data home and keep their default.
+        # only -- an override's missing parents are the operator's layout and
+        # keep their default.
         p.mkdir(parents=True, exist_ok=True, mode=_HOME_CREATE_MODE)
         _config_dir_memo = (override_raw, _resolved_home, p)
         return p
@@ -813,22 +857,21 @@ def config_dir() -> Path:
             os.environ.get("KIROCREW_HOME"),
         )
     d = _resolve_default_home()
-    d.mkdir(parents=True, exist_ok=True, mode=_HOME_CREATE_MODE)  # as above
+    # Unlike an override, the missing parent here is ``~/.kiro``, which then
+    # holds the agent specs and ``mcp.json`` kiro-cli runs commands from, so it
+    # is born owner-only too. An existing ``~/.kiro`` keeps its mode. Imported
+    # here: this module imports no ``kiro_crew`` package at load.
+    from kiro_crew.owner_only_files import mkdirs_owner_only
+
+    mkdirs_owner_only(d)
     # Drop the recovery-pointer breadcrumb outside ~/.kiro/ (default path only).
     # Best-effort + idempotent; guarded so a breadcrumb failure never blocks the
     # data-home resolution the whole app depends on.
     _write_recovery_breadcrumb(d)
-    # Key on ``d``, the home this call actually resolved, NOT on a re-read of
-    # ``_resolved_home``. The two normally hold the same object, but not always:
-    # the global is written only by ``_resolve_default_home``, so a resolution
-    # that bypasses it (a stubbed resolver in a test, or a reset of the global
-    # landing between the resolve above and this line) leaves the global ``None``
-    # while ``d`` is a real path. Storing that ``None`` as the key records an
-    # entry whose key is satisfied by every later "no override, home not yet
-    # resolved" call — the state the suite's isolation fixture recreates per
-    # test — so the unrelated ``d`` would be served as if freshly resolved.
-    # Keying on ``d`` keeps the invariant above literal: the entry is live only
-    # while the resolution cache still holds the same home.
+    # Key on ``d``, the home this call resolved, NOT a re-read of ``_resolved_home``:
+    # a resolution that bypasses the global (a stubbed resolver, or a reset landing
+    # between the resolve and this line) leaves it ``None``, and a ``None`` key would
+    # match every later "home not yet resolved" call and serve a stale ``d``.
     _config_dir_memo = (override_raw, d, d)
     return d
 
@@ -839,11 +882,9 @@ def data_home() -> Path:
     :func:`config_dir` is *resolve + maintain*: besides resolving the home it
     also ``mkdir``s it and refreshes the recovery breadcrumb (a stat + a read).
     That work belongs to process start -- :func:`ensure_data_home` is the startup
-    hook -- not to every caller that merely needs a path. While callers bound the
-    result to a module constant at import the distinction did not matter;
-    resolving per call makes it load-bearing, because a request handler would
-    otherwise refresh the breadcrumb on the event loop as a side effect of asking
-    where a directory is.
+    hook -- not to every caller that merely needs a path; otherwise a request
+    handler would refresh the breadcrumb on the event loop just by asking where a
+    directory is.
 
     Use this from any hot or async path. Three cases, in order:
 
@@ -868,6 +909,8 @@ def data_home() -> Path:
     the same ``_resolved_home`` that :func:`config_dir` populates, so there is
     one source of truth for where the home is.
     """
+    if _pinned_homes and (pinned := _pinned_homes.get(threading.get_ident())) is not None:
+        return pinned
     if _valid_override_home() is not None:
         return config_dir()
     if _resolved_home is not None:
@@ -893,10 +936,26 @@ def peek_data_home() -> Path:
     (the ``mkdir`` and the recovery breadcrumb). That matters because the
     owner-only file helpers peek on every write that might be in the data home.
     """
+    if _pinned_homes and (pinned := _pinned_homes.get(threading.get_ident())) is not None:
+        return pinned
     override = _valid_override_home()
     if override is not None:
         return override
     return _resolved_home if _resolved_home is not None else _default_home()
+
+
+def data_home_display(*parts: str) -> str:
+    """A path under the data home, as an operator would type it (``~`` for home).
+
+    Read through :func:`peek_data_home`, so it follows ``KIROCREW_HOME`` and creates
+    nothing: a message that tells an operator which file to edit or read must name the
+    one that is used. With the default home this is ``~/.kiro/crew/<parts>``.
+    """
+    path = peek_data_home().joinpath(*parts)
+    try:
+        return "~/" + path.relative_to(Path.home()).as_posix()
+    except (ValueError, RuntimeError):
+        return str(path)
 
 
 def ensure_data_home() -> Path:
@@ -1048,27 +1107,20 @@ def config_package_dir() -> Path:
 def _in_ephemeral_tree(path: Path, env: Mapping[str, str] | None = None) -> bool:
     """Whether *path* lives inside an AppImage's ephemeral runtime mount.
 
-        An AppImage runs from a squashfs the runtime mounts under a randomized
-        ``/tmp/.mount_<name>XXXXXX`` directory and unmounts on exit, so anything
-        resolved there is valid ONLY for the life of that process. A machine-wide
-        launcher aimed into it dangles the moment the app quits — the same hazard as
-        :func:`_in_linked_git_worktree`, from a different direction.
+    An AppImage runs from a squashfs the runtime mounts under a randomized
+    ``/tmp/.mount_<name>XXXXXX`` directory and unmounts on exit, so anything
+    resolved there is valid ONLY for the life of that process. A machine-wide
+    launcher aimed into it dangles the moment the app quits.
 
-    ``$APPDIR`` (the mount point) is exported by the AppImage runtime and is the
-        authoritative signal; ``$APPIMAGE`` names the outer image file rather than the
-        mount, so it cannot answer an ancestry test. The ``.mount_`` path component is
-        the fallback for a child process that inherited no environment, matched on the
-        RESOLVED path so a symlink into the mount cannot slip past.
+    ``$APPDIR`` (the mount point) is the authoritative signal; ``$APPIMAGE`` names
+    the outer image file, so it cannot answer an ancestry test. The ``.mount_``
+    path component is the fallback for a child that inherited no environment.
 
-        Deliberately NOT "anything under the temp directory". A scratch tree in
-        ``/tmp`` is every bit as ephemeral, but a blanket temp-dir rule cannot tell a
-        reaped work directory from a legitimate install a developer or test placed
-        there, and the launcher those produce is caught precisely by
-        :func:`_bin_is_usable` instead — by the interpreter being gone, which is the
-        property that actually breaks the command.
+    Deliberately NOT "anything under the temp directory": that cannot tell a
+    reaped work directory from a legitimate install placed there, and a launcher
+    whose interpreter is gone is caught by :func:`_bin_is_usable` instead.
 
-        Stdlib-only and subprocess-free for the same reason as the worktree guard:
-        this runs on the gateway start path.
+    Stdlib-only and subprocess-free: this runs on the gateway start path.
     """
     env = os.environ if env is None else env
     appdir = (env.get("APPDIR") or "").strip()
@@ -1115,10 +1167,9 @@ def _under_system_tmp(path: Path) -> bool:
     rest of this module treats redirected environments — but on macOS launchd
     sets ``$TMPDIR`` to a per-user ``/var/folders/.../T``, so ``gettempdir()``
     alone does NOT contain ``/tmp``, and ``/tmp/<scratch clone>`` would read as
-    durable there. POSIX ``/tmp`` is
-    therefore checked as well: it is reaped on reboot by contract, so nothing
-    durable lives under it. ``/var/tmp`` deliberately is not: POSIX has it
-    PRESERVED across reboots, which is the opposite claim.
+    durable there. POSIX ``/tmp`` is therefore checked as well: it is reaped on
+    reboot by contract, so nothing durable lives under it. ``/var/tmp``
+    deliberately is not: POSIX has it PRESERVED across reboots, which is the opposite claim.
 
     That literal is added on POSIX ONLY. ``Path("/tmp")`` is drive-RELATIVE on
     Windows, so ``.resolve()`` anchors it to the current drive and yields
@@ -1136,16 +1187,9 @@ def _under_system_tmp(path: Path) -> bool:
             roots.append(Path(candidate).resolve())
         except (OSError, ValueError):  # pragma: no cover - defensive: unusable root
             continue
-    # The PATH is resolved too, not just the roots. Resolving one side only makes the
-    # comparison cross namespaces on exactly the platform this rule exists for:
-    # macOS resolves `/tmp` to `/private/tmp`, so a checkout at `/tmp/<scratch clone>`
-    # keeps `/tmp` among its parents, matches nothing, and reads as DURABLE. The guard
-    # then stamps a machine-wide agent spec from a tree the OS reaps at reboot, which
-    # is the outcome it exists to prevent.
-    #
-    # Resolving is also the safe direction for a symlink pointing OUT of the temp tree:
-    # the checkout really lives at the target, so a durable target correctly stops
-    # matching rather than being declined for the shape of its path.
+    # Resolve the PATH too, not just the roots: on macOS `/tmp` resolves to
+    # `/private/tmp`, so an unresolved `/tmp/<clone>` would match nothing and read as
+    # durable. A symlink pointing OUT of the temp tree is judged by its real target.
     try:
         target = path.resolve()
     except (OSError, ValueError):  # pragma: no cover - defensive: unresolvable path
@@ -1202,17 +1246,18 @@ def kiro_home() -> Path:
     WHOLE user directory (agents, prompts, skills, steering, settings, sessions),
     but KiroCrew currently resolves the host ``~/.kiro`` for most of those readers
     (session transcripts in ``session_map.py`` / ``acp/*`` / ``providers/acp_*.py``
-    / ``dashboard/handlers/usage_sessions.py``, and the ``settings/mcp.json`` registry).
+    / ``dashboard/handlers/usage_sessions.py``). The global ``settings/mcp.json``
+    follows it: the agent spec builder, the MCP page's reader and its writer.
     Setting ``KIRO_HOME`` therefore moves where kiro-cli WRITES sessions without
     moving where KiroCrew READS them, which breaks session resume. Only the agents
-    directory follows it today, so this is not yet a supported way to isolate an
+    directory and that MCP file follow it today, so this is not yet a supported way to isolate an
     instance. (``build_pod_env()`` does set it, to ``<pod home>/kiro``.) Bringing
     the remaining readers through this resolver is the prerequisite.
 
     Rejects the same unsafe targets as :func:`_valid_override_home` (a
-    filesystem/drive root, or a known POSIX system directory) so a malformed
-    override degrades to the default rather than scattering agent JSON across
-    ``/`` or ``/usr``.
+    filesystem/drive root, a known POSIX system directory, or a Windows system
+    folder itself) so a malformed override degrades to the default rather than
+    scattering agent JSON across ``/`` or ``/usr``.
     """
     override = os.environ.get("KIRO_HOME")
     if not override:
@@ -1288,9 +1333,9 @@ def kiro_oauth_cache_home() -> Path:
     paired gate costs nothing and removes the asymmetry.
 
     Rejects the same unsafe targets as :func:`kiro_home` (a filesystem/drive
-    root, or a known POSIX system directory), degrading to :func:`Path.home` so
-    a malformed override cannot scatter OAuth artifacts across ``/`` or
-    ``/usr``.
+    root, a known POSIX system directory, or a Windows system folder itself),
+    degrading to :func:`Path.home` so a malformed override cannot scatter OAuth
+    artifacts across ``/`` or ``/usr``.
     """
     if os.environ.get("KIROCREW_POD") != "1":
         return Path.home()
@@ -1322,13 +1367,11 @@ def isolated_agents_dir(data_home: Path) -> Path:
 #: caller can decide per call — the suite's own redirect defers to a test that
 #: moved ``Path.home`` or ``$KIRO_HOME`` itself, which it cannot know in advance.
 #:
-#: Why it lives HERE rather than as a per-module hook: 16 modules bind
-#: ``kiro_agents_dir`` by name (``from ... import kiro_agents_dir``), and that
-#: copies the function OBJECT, so patching this module's attribute never reaches
-#: them. A value read inside the function BODY does reach them, because a
-#: function's globals are always its defining module's -- so one assignment here
-#: redirects every consumer, present and future, with no per-module registration
-#: to keep in sync.
+#: Why it lives HERE rather than as a per-module hook: many modules bind
+#: ``kiro_agents_dir`` by name (``from ... import kiro_agents_dir``), which copies
+#: the function OBJECT, so patching this module's attribute never reaches them. A
+#: value read inside the function BODY does, because a function's globals are its
+#: defining module's, so one assignment here redirects every consumer.
 _agents_dir_override: Callable[[], Path] | None = None
 
 
@@ -1393,6 +1436,40 @@ def project_agents_dir(project_dir: str | Path) -> Path:
     return Path(project_dir) / ".kiro" / "agents"
 
 
+#: A replacement resolver for :func:`mate_agents_dir`, ``None`` = live. The same
+#: shape as :data:`_agents_dir_override`, read inside the body for the same reason;
+#: the test floor installs one so no test reaches the operator's real crewmate
+#: folder, which holds the generated mate conductor and worker specs too.
+_mate_agents_dir_override: Callable[[], Path] | None = None
+
+
+def mate_agents_dir() -> Path:
+    """The Crew-owned crewmate custom-agent folder (``<kiro home>/mates/agents``).
+
+    ``rfc-mate-owned-agent-config``: a crewmate's own file, in the
+    :func:`kiro_agents_dir` format, and the mate conductor and worker specs live
+    here, a sibling of that folder that resolution reads and the agent picker
+    does not. Outside the data home and its sandbox keystone on purpose: only
+    unsandboxed gateway handlers write it, sessions get it as a projected KAS
+    payload, and the ceiling re-applies at projection. Honours ``KIRO_HOME`` and
+    :data:`_mate_agents_dir_override`.
+    """
+    if _mate_agents_dir_override is not None:
+        return _mate_agents_dir_override()
+    return kiro_home() / "mates" / "agents"
+
+
+def spec_dir_for(name: object, agents_dir: Path | None = None) -> Path:
+    """The folder a by-name read of *name*'s spec uses: this folder for the mate
+    conductor and worker, which Crew writes here, else *agents_dir* (default: the
+    user level). The one resolver every by-name spec reader shares."""
+    from kiro_crew.agent_files import is_mate_service_agent
+
+    if is_mate_service_agent(name):
+        return mate_agents_dir()
+    return agents_dir if agents_dir is not None else kiro_agents_dir()
+
+
 def project_kiro_dir(project_dir: str | Path) -> Path:
     """The ``<project>/.kiro`` directory itself, which also holds agent specs.
 
@@ -1413,4 +1490,6 @@ def _default_workspace_base() -> Path:
 
 def _safe_dir_name(key: str) -> str:
     """Sanitize a session key into a safe directory name."""
-    return key.replace("/", "_").replace("\\", "_").replace(":", "_").replace(" ", "_")
+    name = key.replace("/", "_").replace("\\", "_").replace(":", "_").replace(" ", "_")
+    # A key of "." or ".." would otherwise name the folder itself or its parent.
+    return f"_{name}" if name in (".", "..") else name

@@ -11,11 +11,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from chat_test_helpers import _make_state
+from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import _make_app, _make_state
 
 from kiro_crew.dashboard import slot_retention
 from kiro_crew.dashboard.chat_persistence import (
@@ -25,6 +28,14 @@ from kiro_crew.dashboard.chat_persistence import (
 )
 from kiro_crew.dashboard.chat_utils import _history_key_for
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
+from kiro_crew.mcp_gateway.resource_subscription_store import (
+    STORE_DIR_LEAF,
+    STORE_LEAF,
+    HolderRecord,
+    ResourceSubscriptionStore,
+)
+
+_EN_CATALOG = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
 
 # ── Restore budget ──
 
@@ -68,18 +79,34 @@ def _assert_budget_kept(state, log, restored: int) -> None:
     # Left in history, not deleted and not carried as unreadable.
     assert all(log.has_log(_history_key_for(k)) for k in left)
     assert not set(left) & set(state.unrestored_slot_keys)
-    _assert_one_history_notice(state, len(left))
+    _assert_one_history_notice(state, "moved_to_history_startup", count=len(left), limit=budget)
 
 
 def _history_notices(state) -> list[dict]:
     return [n for n in state._notification_log if n.get("url") == slot_retention.HISTORY_URL]
 
 
-def _assert_one_history_notice(state, count: int) -> None:
+def _assert_one_history_notice(state, copy_id: str, **params: int) -> None:
+    """One notice, naming its dashboard copy, whose stored English is that copy's."""
     notes = _history_notices(state)
     assert len(notes) == 1
-    assert notes[0]["count"] == count
-    assert str(count) in notes[0]["body"]
+    note = notes[0]
+    assert note["count"] == params["count"]
+    assert note.get("i18n") == {"id": copy_id, "params": params}
+    copy = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["components"]["notifications"]
+    body = copy["systemNote"][f"{copy_id}_body_{'one' if params['count'] == 1 else 'other'}"]
+    for name, value in params.items():
+        body = body.replace("{{" + name + "}}", str(value))
+    assert note["title"] == copy["systemNote"]["moved_to_history_title"]
+    assert note["body"] == body
+
+
+def test_every_history_note_english_is_its_catalog_copy():
+    copy = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["components"]["notifications"]
+    for copy_id, forms in slot_retention._HISTORY_NOTE_BODY.items():
+        for form, english in zip(("one", "other"), forms):
+            catalog = copy["systemNote"][f"{copy_id}_body_{form}"]
+            assert english.replace("{", "{{").replace("}", "}}") == catalog
 
 
 def test_sync_restore_stops_at_the_budget_and_keeps_pinned_and_looped(tmp_path, monkeypatch):
@@ -156,6 +183,200 @@ def _sweep_state(tmp_path, monkeypatch, *, fill_to: int):
     return state, never_done
 
 
+# ── Resource subscriptions ──
+
+#: The idle tab whose session the rows subscribe, and an idle tab none subscribes.
+_SUBSCRIBED_TAB = "idle"
+_FREE_TAB = "idle-other"
+_KEPT = {_SUBSCRIBED_TAB}
+_BOTH_ARCHIVED = [_SUBSCRIBED_TAB, _FREE_TAB]
+
+
+def _holder(session_key: str) -> HolderRecord:
+    return HolderRecord(
+        session_key=session_key,
+        channel_id="",
+        server="files",
+        register={},
+        initialize={},
+        uris=["file:///watched"],
+    )
+
+
+class _ServiceDouble:
+    """What the idle selection reads off ``ResourceSubscriptionService``."""
+
+    def __init__(self, *, started: bool, store_unreadable: bool, subscribed: bool) -> None:
+        self.started = started
+        self.store_unreadable = store_unreadable
+        self._records = [_holder(f"dashboard:{_SUBSCRIBED_TAB}")] if subscribed else []
+
+    def records(self) -> list[HolderRecord]:
+        return list(self._records)
+
+
+def _subscription_world(tmp_path, monkeypatch, *, enabled: bool, store: str):
+    """Set the switch, and leave the data home's store absent, empty, holding a record or unreadable."""
+    from kiro_crew.config import live
+
+    config = MagicMock()
+    config.mcp_gateway.resource_subscriptions.enabled = enabled
+    monkeypatch.setattr(live, "snapshot", lambda: config)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_api.slot_lifecycle._retire_resource_subscriptions",
+        AsyncMock(),
+    )
+    home = tmp_path / "data-home"
+    home.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    path = home / STORE_DIR_LEAF / STORE_LEAF
+    if store == "unreadable":
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"\xff not a subscription store")
+    elif store in ("empty", "record"):
+        disk = ResourceSubscriptionStore(path)
+        disk.put(_holder(f"dashboard:{_SUBSCRIBED_TAB}"))
+        if store == "empty":
+            disk.remove(f"dashboard:{_SUBSCRIBED_TAB}")
+
+
+def _idle_tab(state, name: str) -> None:
+    slot = state.get_or_create_slot(name)
+    slot.append("user", "msg", ts=(_NOW - timedelta(days=30)).isoformat())
+    slot.drain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("module_loaded", "enabled", "service", "store", "expected_keys", "expected_archived"),
+    [
+        pytest.param(False, False, "", "record", set(), _BOTH_ARCHIVED, id="module-absent"),
+        pytest.param(True, False, "", "record", set(), _BOTH_ARCHIVED, id="switch-off"),
+        pytest.param(True, True, "started", "absent", _KEPT, [_FREE_TAB], id="started-service"),
+        pytest.param(True, True, "", "record", _KEPT, [_FREE_TAB], id="no-service-store-record"),
+        pytest.param(True, True, "", "empty", set(), _BOTH_ARCHIVED, id="no-service-store-empty"),
+        pytest.param(True, True, "", "absent", set(), _BOTH_ARCHIVED, id="no-service-no-store"),
+        pytest.param(True, True, "", "unreadable", None, [], id="no-service-store-unreadable"),
+        pytest.param(True, True, "starting", "record", _KEPT, [_FREE_TAB], id="service-starting"),
+        pytest.param(
+            True, True, "unreadable-start", "record", _KEPT, [_FREE_TAB], id="unreadable-start"
+        ),
+        pytest.param(False, True, "", "record", _KEPT, [_FREE_TAB], id="module-absent-switch-on"),
+    ],
+)
+async def test_resource_subscription_state_controls_idle_archival(
+    tmp_path, monkeypatch, module_loaded, enabled, service, store, expected_keys, expected_archived
+):
+    """Archival never takes a tab whose session holds a stored subscription.
+
+    A started service that read its store answers from memory. Otherwise, with
+    the switch on, the store on disk answers, and only a store that cannot be
+    read keeps every tab. With the switch off nothing is imported or read.
+    """
+    _subscription_world(tmp_path, monkeypatch, enabled=enabled, store=store)
+    module_name = slot_retention._RESOURCE_SUBSCRIPTIONS_MODULE
+    if module_loaded:
+        from kiro_crew.mcp_gateway import resource_subscriptions
+
+        double = None
+        if service:
+            double = _ServiceDouble(
+                started=service != "starting",
+                store_unreadable=service == "unreadable-start",
+                subscribed=service == "started",
+            )
+        monkeypatch.setattr(resource_subscriptions, "active_service", lambda: double)
+    else:
+        import kiro_crew.mcp_gateway as mcp_gateway
+
+        monkeypatch.delitem(sys.modules, module_name, raising=False)
+        monkeypatch.delattr(mcp_gateway, "resource_subscriptions", raising=False)
+
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=slot_retention.SWEEP_HIGH_WATER)
+    _idle_tab(state, _FREE_TAB)
+    subscribed = await slot_retention.resource_subscribed_slot_keys()
+    if not enabled:
+        assert (module_name in sys.modules) is module_loaded
+    archived = await slot_retention.sweep_idle_slots(state, 7, now=_NOW.timestamp())
+    never_done.cancel()
+
+    assert archived == expected_archived
+    for name in _BOTH_ARCHIVED:
+        assert (name in state._slots) is (name not in expected_archived)
+    assert subscribed == expected_keys
+
+
+@pytest.mark.asyncio
+async def test_sweep_keeps_a_tab_subscribed_after_the_selection(tmp_path, monkeypatch):
+    """A service that starts mid-pass and takes a subscribe is read again before the pop."""
+    from kiro_crew.mcp_gateway import resource_subscriptions
+
+    _subscription_world(tmp_path, monkeypatch, enabled=True, store="absent")
+    services: list[_ServiceDouble | None] = [None]
+    monkeypatch.setattr(resource_subscriptions, "active_service", lambda: services[0])
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=slot_retention.SWEEP_HIGH_WATER)
+    real_select = slot_retention.select_idle_slot_keys
+
+    def _select_then_subscribe(*args, **kwargs):
+        picked = real_select(*args, **kwargs)
+        services[0] = _ServiceDouble(started=True, store_unreadable=False, subscribed=True)
+        return picked
+
+    monkeypatch.setattr(slot_retention, "select_idle_slot_keys", _select_then_subscribe)
+    archived = await slot_retention.sweep_idle_slots(state, 7, now=_NOW.timestamp())
+    never_done.cancel()
+    assert archived == []
+    assert _SUBSCRIBED_TAB in state._slots
+
+
+@pytest.mark.asyncio
+async def test_cleanup_selects_with_the_stored_subscriptions_while_no_service_runs(
+    tmp_path, monkeypatch
+):
+    from kiro_crew.mcp_gateway import resource_subscriptions
+
+    _subscription_world(tmp_path, monkeypatch, enabled=True, store="record")
+    monkeypatch.setattr(resource_subscriptions, "active_service", lambda: None)
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    _idle_tab(state, _FREE_TAB)
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post(
+            "/api/chat/slots/cleanup", json={"max_inactive_days": 3, "dry_run": True}
+        )
+        data = await resp.json()
+    never_done.cancel()
+    assert _FREE_TAB in data["keys"]
+    assert _SUBSCRIBED_TAB not in data["keys"]
+
+
+@pytest.mark.asyncio
+async def test_cleanup_keeps_a_tab_subscribed_after_the_selection(tmp_path, monkeypatch):
+    """A subscribe that commits while Clean up archives other tabs is read before each pop."""
+    from kiro_crew.dashboard import chat_handlers
+    from kiro_crew.mcp_gateway import resource_subscriptions
+
+    _subscription_world(tmp_path, monkeypatch, enabled=True, store="absent")
+    services: list[_ServiceDouble | None] = [None]
+    monkeypatch.setattr(resource_subscriptions, "active_service", lambda: services[0])
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    _idle_tab(state, _FREE_TAB)
+    real_select = chat_handlers.select_idle_slot_keys
+
+    def _select_then_subscribe(*args, **kwargs):
+        picked = real_select(*args, **kwargs)
+        services[0] = _ServiceDouble(started=True, store_unreadable=False, subscribed=True)
+        return picked
+
+    monkeypatch.setattr(chat_handlers, "select_idle_slot_keys", _select_then_subscribe)
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/cleanup", json={"max_inactive_days": 3})
+        data = await resp.json()
+    never_done.cancel()
+    assert _FREE_TAB in data["keys"]
+    assert _SUBSCRIBED_TAB not in data["keys"]
+    assert _SUBSCRIBED_TAB in state._slots
+
+
 @pytest.mark.asyncio
 async def test_sweep_archives_only_the_idle_slot_above_high_water(tmp_path, monkeypatch):
     state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=slot_retention.SWEEP_HIGH_WATER)
@@ -167,7 +388,41 @@ async def test_sweep_archives_only_the_idle_slot_above_high_water(tmp_path, monk
         assert kept in state._slots
     meta = state.conversation_log.get_metadata(_history_key_for("idle"))
     assert meta.get("closed") is True
-    _assert_one_history_notice(state, 1)
+    _assert_one_history_notice(
+        state, "moved_to_history_idle", count=1, days=7, limit=MAX_LIVE_SLOTS
+    )
+
+
+@pytest.mark.asyncio
+async def test_sweep_hands_nothing_up_from_an_archived_manager(tmp_path, monkeypatch):
+    """An idle archive leaves the sessions it managed naming it, so a revive gets them back."""
+    from kiro_crew.dashboard import session_control
+
+    hand_back = AsyncMock(return_value=[])
+    monkeypatch.setattr(session_control, "hand_back_on_close", hand_back)
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=slot_retention.SWEEP_HIGH_WATER)
+    archived = await slot_retention.sweep_idle_slots(state, 7, now=_NOW.timestamp())
+    never_done.cancel()
+    assert archived == ["idle"]
+    hand_back.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sweep_keeps_an_archived_workers_own_worktrees(tmp_path, monkeypatch):
+    """An idle archive is revivable, so a worker's own worktrees stay for it."""
+    from kiro_crew.dashboard import crewmate_worktree_scope
+
+    released: list[str] = []
+    monkeypatch.setattr(
+        crewmate_worktree_scope,
+        "release_closed_worker",
+        lambda _s, slot, _key: released.append(slot.key),
+    )
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=slot_retention.SWEEP_HIGH_WATER)
+    archived = await slot_retention.sweep_idle_slots(state, 7, now=_NOW.timestamp())
+    never_done.cancel()
+    assert archived == ["idle"]
+    assert released == []
 
 
 @pytest.mark.asyncio
@@ -200,9 +455,9 @@ async def test_sweep_keeps_a_slot_that_turns_active_before_the_pop(tmp_path, mon
 
     real_close = chat_handlers.close_slot
 
-    async def _pin_then_close(state_, slot, name, *, pre_pop_check=None):
+    async def _pin_then_close(state_, slot, name, *, pre_pop_check=None, **kwargs):
         slot.pinned = True
-        await real_close(state_, slot, name, pre_pop_check=pre_pop_check)
+        await real_close(state_, slot, name, pre_pop_check=pre_pop_check, **kwargs)
 
     monkeypatch.setattr(chat_handlers, "close_slot", _pin_then_close)
     archived = await slot_retention.sweep_idle_slots(state, 7, now=_NOW.timestamp())
@@ -322,7 +577,9 @@ def _select(state, **kwargs) -> list[str]:
 def _recheck_keeps(state, name: str) -> bool:
     from kiro_crew.dashboard.chat_handlers import SlotCloseError
 
-    check = slot_retention._still_idle_check(state, state._slots[name], name, _CUTOFF)
+    check = slot_retention._still_idle_check(
+        state, state._slots[name], name, _CUTOFF, subscribed=set()
+    )
     try:
         check()
     except SlotCloseError:
@@ -442,6 +699,59 @@ async def test_attached_subagents_keep_the_slot_in_selection_and_recheck(
     never_done.cancel()
 
 
+class _FakeKasRouter:
+    """The router rows ``idle_held_sessions`` reads: one run of the ``idle`` chat."""
+
+    def __init__(self, status: str, attention: list[dict]) -> None:
+        self._row = {
+            "workflowId": "w1",
+            "status": status,
+            "attention": attention,
+            "driven": True,
+            "slotKey": "idle",
+        }
+
+    def rows(self) -> list[dict]:
+        return [dict(self._row)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,attention",
+    [("running", []), ("paused", [{"kind": "question", "nodeId": "ask"}])],
+    ids=["working", "waiting_on_a_person"],
+)
+async def test_a_live_kas_workflows_run_keeps_its_chat_in_selection_and_recheck(
+    tmp_path, monkeypatch, status, attention
+):
+    """The run lives in the chat's process: archiving the chat would end it for good."""
+    from kiro_crew.kas_workflows import router as kas_router
+
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    assert "idle" in _select(state, skip_busy=True)
+    monkeypatch.setattr(kas_router, "_ROUTER", _FakeKasRouter(status, attention))
+    assert "idle" in _select(state)
+    assert "idle" not in _select(state, skip_busy=True)
+    assert _recheck_keeps(state, "idle")
+    never_done.cancel()
+
+
+class _BrokenKasRouter:
+    def rows(self) -> list[dict]:
+        raise RuntimeError("rows gone")
+
+
+@pytest.mark.asyncio
+async def test_unreadable_kas_run_rows_keep_the_chat(tmp_path, monkeypatch):
+    from kiro_crew.kas_workflows import router as kas_router
+
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    monkeypatch.setattr(kas_router, "_ROUTER", _BrokenKasRouter())
+    assert "idle" not in _select(state, skip_busy=True)
+    assert _recheck_keeps(state, "idle")
+    never_done.cancel()
+
+
 @pytest.mark.asyncio
 async def test_a_result_still_delivering_keeps_the_slot(tmp_path, monkeypatch):
     state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
@@ -527,7 +837,36 @@ def test_crew_bound_tab_past_the_budget_is_built(tmp_path, monkeypatch, driver):
     assert restored == 2
     assert {"chat-1-new", "chat-2-worker"} <= set(state._slots)
     assert "chat-3-old" not in state._slots
-    _assert_one_history_notice(state, 1)
+    _assert_one_history_notice(state, "moved_to_history_startup", count=1, limit=1)
+
+
+@pytest.mark.parametrize("driver", ["sync", "async"])
+def test_a_tab_a_restart_record_names_is_built_past_the_budget(tmp_path, monkeypatch, driver):
+    """The resume acts only on built tabs: a recorded chat left in History never resumes."""
+    from kiro_crew.dashboard import restart_resume
+
+    monkeypatch.setattr("kiro_crew.autonudge.get_instance", lambda: None)
+    monkeypatch.setattr("kiro_crew.dashboard.chat_persistence.RESTORE_SLOT_BUDGET", 1)
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    seed = _make_state(tmp_path / "sessions")
+    log = seed.conversation_log
+    keys = ["chat-1-new", "chat-2-cut", "chat-3-old"]
+    for i, key in enumerate(keys):
+        log.append(_history_key_for(key), "user", "hello")
+        mtime = 1_700_000_000 - i
+        os.utime(log._path(_history_key_for(key)), (mtime, mtime))
+    (tmp_path / "open_slots.json").write_text(json.dumps({"keys": keys, "ts": 0.0}))
+    restart_resume.write_intent(["chat-2-cut"])
+    state = _make_state(tmp_path / "sessions")
+    if driver == "sync":
+        restored = restore_open_slots(state)
+    else:
+        restored = asyncio.run(restore_open_slots_async(state))
+    assert restored == 2
+    assert {"chat-1-new", "chat-2-cut"} <= set(state._slots)
+    assert "chat-3-old" not in state._slots
+    # Read, not taken: the resume still finds its record.
+    assert restart_resume.take_intent() == {"chat-2-cut"}
 
 
 def test_crew_bound_reads_an_open_item_bound_to_the_worker(monkeypatch):
@@ -598,4 +937,4 @@ def test_foldered_tab_past_the_budget_is_built_and_not_counted(tmp_path, monkeyp
     state = _make_state(tmp_path / "sessions")
     assert restore_open_slots(state) == 2
     assert "chat-2-foldered" in state._slots
-    _assert_one_history_notice(state, 1)
+    _assert_one_history_notice(state, "moved_to_history_startup", count=1, limit=1)

@@ -47,7 +47,7 @@ async def test_add_sets_and_persists_deadline(svc, tmp_path):
     loop = await svc.add(slot_key="chat-1-123", message="go", idle_secs=100)
     after = time.time()
     assert before + 100 <= loop.next_due_ts <= after + 100
-    raw = json.loads((tmp_path / "autonudge.json").read_text())
+    raw = json.loads((tmp_path / "autonudge.json").read_text(encoding="utf-8"))
     assert raw["loops"][0]["next_due_ts"] == loop.next_due_ts
     svc.stop()
 
@@ -104,12 +104,100 @@ async def test_delivered_fire_clears_deadline_then_turn_end_starts_fresh(svc, mo
     assert loop.next_due_ts == 0.0  # cleared on delivery
     # Persisted too — a restart during the nudge turn must not resume a spent
     # countdown.
-    raw = json.loads((svc._path).read_text())
+    raw = json.loads((svc._path).read_text(encoding="utf-8"))
     assert raw["loops"][0]["next_due_ts"] == 0.0
     # The nudge turn's end starts the next full cycle.
     before = time.time()
     svc.notify_turn_complete("chat-1-123")
     assert loop.next_due_ts >= before + 100
+    svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_turn_end_after_fire_announces_the_new_deadline(svc):
+    """The ``fired`` frame carries a cleared deadline; the re-arm must publish one.
+
+    Without a frame the dashboard keeps the 0 and reads "not yet scheduled" until reload.
+    Resuming an unchanged countdown after a user turn publishes nothing.
+    """
+
+    async def on_fire(loop):
+        return True
+
+    svc._on_fire = on_fire
+    events: list[tuple[str, float]] = []
+    svc.subscribe(lambda event, loop: events.append((event, loop.next_due_ts if loop else -1)))
+    await svc.start()
+    loop = await svc.add(slot_key="chat-1-123", message="go", idle_secs=100)
+    svc._arm_timer(loop, delay=0)
+    await svc._timers[loop.id]
+    assert ("fired", 0.0) in events
+    events.clear()
+    svc.notify_turn_complete("chat-1-123")
+    assert events == [("updated", loop.next_due_ts)]
+    assert loop.next_due_ts > 0
+    events.clear()
+    svc.notify_user_input("chat-1-123")
+    svc.notify_turn_complete("chat-1-123")
+    assert events == []
+    svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_quiet_gated_tick_announces_the_new_deadline(svc):
+    """A quiet tick spends no turn, so no turn end announces the deadline it sets.
+
+    Without a frame the dashboard keeps the old deadline and reads "due" once it
+    passes. A pushed quiet tick that keeps the earlier deadline publishes nothing.
+    """
+
+    async def on_fire(loop):  # pragma: no cover - a quiet tick spends no turn
+        raise AssertionError("a quiet tick must not fire")
+
+    async def quiet(loop):
+        return True
+
+    svc._on_fire = on_fire
+    svc._monitor_tick_is_quiet = quiet  # type: ignore[method-assign]
+    events: list[tuple[str, float]] = []
+    svc.subscribe(lambda event, loop: events.append((event, loop.next_due_ts if loop else -1)))
+    await svc.start()
+    loop = await svc.add(slot_key="chat-1-123", message="go", idle_secs=100)
+    stale = loop.next_due_ts - 50
+    loop.next_due_ts = stale
+    events.clear()
+    await svc._timer(loop, delay=0)
+    assert loop.next_due_ts > stale
+    assert events == [("updated", loop.next_due_ts)]
+    events.clear()
+    svc._pushed_ticks.add(loop.id)
+    await svc._timer(loop, delay=0)
+    assert events == []
+    svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_deferred_turn_end_rearm_announces_the_new_deadline(svc):
+    """A turn that ends inside the fire window is re-armed when the window closes.
+
+    That deferred re-arm sets the deadline too, so it must publish it as well.
+    """
+    events: list[tuple[str, float]] = []
+
+    async def on_fire(loop):
+        # The nudge turn ends while the fire window is still open.
+        svc.notify_turn_complete("chat-1-123")
+        return True
+
+    svc._on_fire = on_fire
+    svc.subscribe(lambda event, loop: events.append((event, loop.next_due_ts if loop else -1)))
+    await svc.start()
+    loop = await svc.add(slot_key="chat-1-123", message="go", idle_secs=100)
+    events.clear()
+    svc._arm_timer(loop, delay=0)
+    await svc._timers[loop.id]
+    assert loop.next_due_ts > 0
+    assert events[-1] == ("updated", loop.next_due_ts)
     svc.stop()
 
 
@@ -121,12 +209,14 @@ async def test_restart_resumes_persisted_countdown(tmp_path):
     await svc1.add(slot_key="chat-1-123", message="go", idle_secs=200)
     svc1.stop()
     # Simulate elapsed downtime by rewriting the persisted deadlines.
-    raw = json.loads((tmp_path / "autonudge.json").read_text())
+    raw = json.loads((tmp_path / "autonudge.json").read_text(encoding="utf-8"))
     raw["loops"][0]["next_due_ts"] = time.time() + 42
     raw["loops"].append(
         dict(raw["loops"][0], id="deadbeef", slot_key="chat-2-456", next_due_ts=time.time() - 99)
     )
-    (tmp_path / "autonudge.json").write_text(json.dumps(raw))
+    (tmp_path / "autonudge.json").write_text(json.dumps(raw), encoding="utf-8")
+    # No digest record, so the next start adopts the rewritten rows.
+    svc1._store.row_digests_path.unlink()
 
     svc2 = AutoNudgeService(base_dir=tmp_path)
     delays = _capture_arm_delays(svc2)
@@ -136,6 +226,83 @@ async def test_restart_resumes_persisted_countdown(tmp_path):
     assert in_future is not None and 40 <= in_future <= 43
     assert overdue == float(_OVERDUE_REARM_SECS)
     svc2.stop()
+
+
+@pytest.mark.asyncio
+async def test_loops_overdue_at_boot_queue_in_order_for_the_boot_pacer(tmp_path):
+    """Overdue loops do not all wake their sessions at once after a restart.
+
+    Each overdue loop is queued, in order, on the boot pacer ahead of its overdue
+    beat; a loop whose deadline is still ahead keeps its own countdown and is not
+    queued. How fast the queue drains is ``test_autonudge_boot_pacer.py``.
+    """
+    svc1 = AutoNudgeService(base_dir=tmp_path)
+    await svc1.start()
+    await svc1.add(slot_key="chat-1-123", message="go", idle_secs=200)
+    svc1.stop()
+    raw = json.loads((tmp_path / "autonudge.json").read_text(encoding="utf-8"))
+    first = raw["loops"][0]
+    # Fixed instants, so the test reads no clock: 1.0 is long past, 4102444800 is 2100.
+    raw["loops"] = [
+        dict(first, id="a1", slot_key="chat-1-1", next_due_ts=1.0),
+        dict(first, id="b2", slot_key="chat-2-2", next_due_ts=4102444800.0),
+        dict(first, id="c3", slot_key="chat-3-3", next_due_ts=1.0),
+        dict(first, id="d4", slot_key="chat-4-4", next_due_ts=1.0),
+    ]
+    (tmp_path / "autonudge.json").write_text(json.dumps(raw), encoding="utf-8")
+    # No digest record, so the next start adopts the rewritten rows.
+    svc1._store.row_digests_path.unlink()
+
+    svc2 = AutoNudgeService(base_dir=tmp_path)
+    delays = _capture_arm_delays(svc2)
+    await svc2.start()
+    beat = float(_OVERDUE_REARM_SECS)
+    # Every countdown is the loop's own; the pacing is a turn ahead of it, so a
+    # countdown that ends early on a subject read cannot undo it.
+    assert delays == [beat, 200.0, beat, beat]
+    assert svc2._boot_pacer._order == ["a1", "c3", "d4"]
+    svc2.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_queued_loop_waits_its_turn_before_the_countdown(svc, monkeypatch):
+    """The boot turn comes ahead of the countdown, and is used once.
+
+    The countdown may end early on a subject read; the turn cannot, so a queued
+    loop never fires before its place in the boot order.
+    """
+    import asyncio as _asyncio
+
+    from kiro_crew.autonudge_service import firing
+
+    await svc.start()
+    loop = await svc.add(slot_key="chat-1-123", message="go", idle_secs=100)
+    svc._cancel_timer(loop.id)
+    calls: list[tuple[str, float]] = []
+
+    async def _turn(loop_id: str) -> None:
+        calls.append(("turn", 0.0))
+
+    async def _countdown(_svc, _loop, secs: float) -> None:
+        calls.append(("countdown", secs))
+        raise _asyncio.CancelledError
+
+    monkeypatch.setattr(svc._boot_pacer, "wait_turn", _turn)
+    monkeypatch.setattr(firing, "sleep_until_cycle", _countdown)
+    await svc._timer(loop, delay=10.0)
+    assert calls == [("turn", 0.0), ("countdown", 10.0)]
+    svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_timer_leaves_the_boot_queue(svc):
+    """A user turn that cancels a queued timer takes it out, so the next moves up."""
+    await svc.start()
+    loop = await svc.add(slot_key="chat-1-123", message="go", idle_secs=100)
+    svc._boot_pacer.queue([loop.id])
+    svc.notify_user_input("chat-1-123")
+    assert not svc._boot_pacer.queued(loop.id)
+    svc.stop()
 
 
 @pytest.mark.asyncio
@@ -155,7 +322,8 @@ async def test_legacy_store_entry_without_deadline_starts_fresh(tmp_path):
                     }
                 ],
             }
-        )
+        ),
+        encoding="utf-8",
     )
     svc = AutoNudgeService(base_dir=tmp_path)
     delays = _capture_arm_delays(svc)
@@ -281,7 +449,8 @@ async def test_malformed_persisted_deadline_degrades_to_fresh(tmp_path):
                     },
                 ],
             }
-        )
+        ),
+        encoding="utf-8",
     )
     svc = AutoNudgeService(base_dir=tmp_path)
     await svc.start()  # must not raise
@@ -366,6 +535,6 @@ async def test_turn_complete_fresh_deadline_is_persisted(svc, monkeypatch):
     assert loop.next_due_ts >= before + 100
     for task in list(svc._inflight_adds):
         await task
-    raw = json.loads((svc._path).read_text())
+    raw = json.loads((svc._path).read_text(encoding="utf-8"))
     assert raw["loops"][0]["next_due_ts"] == loop.next_due_ts
     svc.stop()

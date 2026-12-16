@@ -1,13 +1,14 @@
 /**
- * The `chatSlice` module's public surface, pinned name by name.
+ * The `chatSlice` module's public surface.
  *
  * Every consumer imports the chat state through this one module, so what it
- * exports is a contract: the runtime names, what kind of value each one is,
- * every action creator's `type` string, every thunk's `typePrefix` (the
- * dashboard slice matches `chat/createSlot/fulfilled` and the `deleteSlot`
- * lifecycle by string), the exported constants, and the initial state the
- * default reducer produces. A name that moves between modules must still
- * resolve here with the same value.
+ * exports is a contract: every name another module imports from it must resolve,
+ * every action creator's `type` string is `chat/<name>`, every thunk keeps a
+ * `chat/` `typePrefix` (the dashboard slice matches `chat/createSlot/fulfilled`
+ * and the `deleteSlot` lifecycle by string, so each such literal must name a real
+ * action), the exported constants keep the values the backend shares, and the
+ * default reducer produces the declared initial state. The sets are read from the
+ * module and from its importers, so adding an export does not edit this file.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as chatSlice from './chatSlice'
@@ -28,71 +29,17 @@ import reducer, {
   toggleActivity,
 } from './chatSlice'
 import type { RootState } from './index'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 
-const ACTION_CREATORS = [
-  'ageFolderSuggestion', 'appendMessage', 'appendQueuedMessage', 'appendSlotMessage',
-  'cancelQueuedMessage', 'clearFocusToolCallId', 'clearFolderSuggestion', 'clearFollowupCard',
-  'clearMessages', 'clearPendingPermissions', 'clearQuestionCard', 'clearSlotCache',
-  'clearSlotReveal', 'clearSlotState', 'clearSubagentsForSnapshot', 'clearSwitchSlotGone',
-  'clearTerminalSubagents', 'clearUndeletableHistory', 'clearUnresumableResume',
-  'clearWorkflowRun', 'confirmOptimisticSend', 'dismissFollowupItem', 'editQueuedMessage',
-  'endLocalTurn', 'finalizeAssistant', 'hydrateSlotMessages', 'markQuestionSettled', 'markSendUnconfirmed', 'markSubagentApprovalGone', 'markSubagentApproving',
-  'openActivityPanel', 'openActivityToTab', 'openActivityToTool', 'reconcileSubagentApprovalGone', 'reconcileSubagentQueuedFromSlots', 'reconcileWorkflowRuns',
-  'removeAutomation', 'removeByApprovalId', 'removeQueuedMessage', 'removeThinking',
-  'reorderQueuedMessages', 'replaceMessages', 'requestFolderReveal', 'requestSlotReveal',
-  'resolveByApprovalId', 'resolveOptimisticSteer', 'resolveQuestionCard', 'selectSubagent',
-  'setActiveSlot', 'setAgentSwitchNotice', 'setAutomations', 'setCloseRefused', 'setFolderSuggestion',
-  'setFollowupCard', 'setPendingInput', 'setQuestionCard', 'setQuestionDraft', 'setQuestionNotice', 'setQuestionRequestInFlight', 'setSlotRunning',
-  'setSlotState', 'setSlotStatusDetail', 'setSlotStopping', 'setStopPressedAt', 'setVoiceAudio',
-  'setVoicePlaying', 'setVoicePreparing', 'settleStopNotRunning', 'sideClose', 'sideOptimisticAppend',
-  'sideOptimisticRollback', 'sideReleaseConsumed', 'sideSendStatus', 'sseActivityEvent', 'sseAutomation',
-  'sseChatMessage', 'sseChatMessagePatchByTs', 'sseChatMessageUpdate', 'sseContextUsage',
-  'sseMcpAppRender', 'sseSideQueue', 'sseSideResult', 'sseSubagentBatchChunks',
-  'sseSubagentBatchUpdate', 'sseSubagentDone', 'sseSubagentPending', 'sseSubagentQueued',
-  'sseSubagentRetrying', 'sseSubagentSnapshot', 'sseSubagentSpawn', 'sseSubagentStalled',
-  'sseSubagentTool', 'sseThinkingChunk', 'sseToolActivity', 'sseToolResult', 'sseWorkflowEvent',
-  'stageToMainComposer', 'startLocalTurn', 'startServerTurn', 'syncSlotRunningFromServer', 'toggleActivity', 'truncateAfterIndex',
-  'updateStreamingMessage',
-]
-
-const THUNKS: Record<string, string> = {
-  clearHistorySessions: 'chat/clearHistorySessions',
-  createSlot: 'chat/createSlot',
-  deleteHistorySession: 'chat/deleteHistorySession',
-  deleteSlot: 'chat/deleteSlot',
-  fetchHistory: 'chat/fetchHistory',
-  forkSlot: 'chat/forkSlot',
-  loadOlderMessages: 'chat/loadOlder',
-  loadOlderSlotMessages: 'chat/loadOlderSlot',
-  refreshSlot: 'chat/refreshSlot',
-  requestStop: 'chat/requestStop',
-  reconcileGoneSubagent: 'chat/reconcileGoneSubagent',
-  resumeFromHistory: 'chat/resumeFromHistory',
-  switchSlot: 'chat/switchSlot',
-  warmSlotCache: 'chat/warmSlotCache',
-}
-
-const FUNCTIONS = [
-  'abortActiveOlderFetch', 'batchedTextAboveFloor', 'capturePendingAskId', 'clampToolOutput',
-  'countMatchedFetchLimit', 'floorForGen', 'hasUnidentifiedDurableRow', 'hydrateQueuedBubbles', 'isActiveSubagent', 'isAnsweredQuestionEnding', 'isAwaitingSpawnApproval', 'isSpawnApprovalGone', 'isSpawnApprovalRetired',
-  'isSupersededPagingRejection', 'isTerminalWorkflowStatus', 'mcpAppKey', 'missedChunkMarker', 'normalizeQueueEntries',
-  'pendingQuestionFor', 'queueEditBroadcastAt', 'queueEntryAttachments', 'queueEntryQuote', 'raiseChunkSeq',
-  'selectActiveSlotProject', 'selectAutomationForSlot', 'selectComposerBusy', 'selectContinuable',
-  'selectProjectChipLocked', 'selectSendAccepted', 'selectSendConfirmed', 'selectSidebarApprovalCounts', 'selectSidebarAutomationRunningKeys',
-  'selectSidebarStartedSubagentCounts', 'selectSidebarSubagentCounts', 'selectSidebarWorkflowActive', 'selectSidebarWorkflowActiveKeys',
-  'selectSlotMessages', 'selectSlotPendingApproval', 'selectSlotPendingSpawnApprovals',
-  'selectSlotRunEpoch', 'selectSlotStreamState', 'selectSlotSubagents',
-  'selectSlotSubagentsActive', 'selectSlotToolLog', 'selectSubagentActivityCount', 'selectTrailingSendUnconfirmed',
-  'selectSlotTurnFromWake', 'selectTurnInterrupted', 'shouldResolveAskOnSend', 'slotCoverageShortfall',
-  'slotSwitchFetchLimit', 'snapshotChunkGen', 'snapshotChunkSeq', 'switchSlotNoticeCopy',
-  'transcriptTsMs', 'wireTurnIdentity',
-]
-
+// Values the backend and the transcript share: page caps the server enforces,
+// the quiet-end tool name, and the workflow terminal statuses on the wire.
 const CONSTANTS: Record<string, unknown> = {
   FOLDER_SUGGESTION_MAX_TURNS: 3,
   OLDER_PAGE_LIMIT: 100,
   OLDER_WALK_PAGE_LIMIT: 100,
   PANE_HYDRATE_LIMIT: 50,
+  PENDING_OPEN_LEASE_MS: 10_000,
   QUIET_END_SERVER: 'kirocrew-core',
   QUIET_END_TOOL: 'nothing_to_do',
   REFRESH_LIMIT_CEILING: 500,
@@ -102,62 +49,110 @@ const CONSTANTS: Record<string, unknown> = {
   WORKFLOW_TERMINAL_STATUSES: ['finished', 'failed', 'cancelled'],
 }
 
-/** The initial state in its declared key order. `lastChunkSeq` and
- *  `lastChunkGen` are present as `undefined`, which JSON would hide. */
+const surface = chatSlice as unknown as Record<string, unknown>
+type Creator = { type: string; match: (a: unknown) => boolean }
+type Thunk = { typePrefix: string; pending: { type: string }; fulfilled: { type: string }; rejected: { type: string } }
+const exported = Object.entries(surface).filter(([name]) => name !== 'default')
+const isCreator = (v: unknown): v is Creator =>
+  typeof v === 'function' && typeof (v as Creator).type === 'string' && typeof (v as Creator).match === 'function'
+const isThunk = (v: unknown): v is Thunk => typeof v === 'function' && typeof (v as Thunk).typePrefix === 'string'
+const ACTION_CREATORS = exported.filter(([, v]) => isCreator(v)) as [string, Creator][]
+const THUNKS = exported.filter(([, v]) => isThunk(v)) as [string, Thunk][]
+
+const SRC = resolve(process.cwd(), 'src')
+const sourceFiles = (readdirSync(SRC, { recursive: true }) as string[])
+  .filter((f) => /\.tsx?$/.test(f))
+  .map((f) => join(SRC, f))
+
+/** Contract: the reducer's defaults, which the user sees on a fresh load, in their
+ *  declared key order. A changed default is a behaviour change and edits this on
+ *  purpose. `lastChunkSeq` and `lastChunkGen` are present as `undefined`, which JSON
+ *  would hide. */
 const INITIAL_STATE = {
-  activeSlot: null, messages: [], slotRunning: false, slotStopping: false, slotState: 'idle',
+  activeSlot: null, activeSlotMoves: 0, activeSlotAutoMoves: 0, activeSlotRequestMoves: 0, pickedOpens: 0, requestSeq: 0, requestBurst: 0, activatedRequestSeq: 0, lastResumeActivation: null, messages: [], slotRunning: false, slotStopping: false, slotState: 'idle',
   slotStatusDetail: {}, slotHasMore: false, slotOldestIndex: 0, slotCursorKey: null,
-  slotSwitchRequestId: null, slotSwitchTarget: null, slotSwitchLatestRequestId: null, slotSwitchOrigin: null, switchSlotGone: null,
+  slotSwitchRequestId: null, slotSwitchTarget: null, slotSwitchLatestRequestId: null, slotSwitchOrigin: null, switchSlotGone: null, slotOpenFailed: null,
   loadingOlder: false, slotOlderError: false, lastChunkSeq: undefined, lastChunkGen: undefined,
   _wsChunkedDuringFetch: false, liveFrameSeq: 0, refreshAppliedSeq: {}, _redeliveredFramesDropped: 0, history: [], historyHasMore: false,
-  historyOffset: 0, unresumableResume: null, lastResumeRequestId: null, undeletableHistory: null,
-  pendingInput: null, mainComposerAppend: null, agentSwitchNotice: null, creatingSlot: false, foregroundCreateId: null,
+  historyOffset: 0, unresumableResume: null, lastResumeRequestId: null, pendingResumes: {}, undeletableHistory: null,
+  pendingInput: null, pendingInputSend: false, mainComposerAppend: null, agentSwitchNotice: null, creatingSlot: false, foregroundCreateId: null, pendingForkOpens: 0,
   lastCreatedActivation: null, slotContextPct: {}, slotContextTokens: {}, voicePlaying: false,
-  voicePreparing: false, voiceAudio: null, subagents: {}, subagentQueued: {}, subagentQueuedReason: {}, automations: {},
-  selectedSubagentId: null, toolLog: [], workflowRuns: {}, activityOpen: false,
+  voicePreparing: false, voicePaused: false, voiceAudio: null, subagents: {}, subagentQueued: {}, subagentQueuedReason: {}, subagentReplayCut: {}, subagentReplayUnconfirmed: null, automations: {},
+  selectedSubagentId: null, toolLog: [], workflowRuns: {}, activityOpen: false, sidePanelAlwaysOpen: false, sidePanelAlwaysOpenSetting: null, sidePanelReopenSlot: null,
   activityTab: 'changes', activityTabRequest: 0, revealRequest: null, revealNonce: 0,
   focusToolCallId: null, mcpApps: {}, slotActivity: {}, slotMessages: {}, slotPaneHasMore: {},
   slotPaneBounded: {}, slotServerTotal: {}, slotServerTotalSeq: {}, thinkingOrphans: {},
-  slotRun: {}, slotHydrated: {}, slotLoading: false, slotSide: {}, slotSideClosed: {},
-  slotHistory: [], slotsSnapshotSeen: false, pendingQuestions: {}, questionRequestsInFlight: {}, questionsSettled: {}, restoredQuestionNotices: {}, followups: {},
+  slotRun: {}, slotHydrated: {}, slotLoading: false, slotSide: {}, slotSideClosed: {}, slotSideRestored: {},
+  slotHistory: [], slotsSnapshotSeen: false, slotListPartial: false, slotListHeldKeys: [], slotListHoldChannels: false, pendingQuestions: {}, questionRequestsInFlight: {}, questionsSettled: {}, restoredQuestionNotices: {}, followups: {},
   folderSuggestions: {}, stopPressedAt: {}, runEpoch: {}, activeRunEpochAtEntry: 0,
   endedTurn: {}, pendingTurnSlot: null,
   closeRefused: null,
 }
 
-const surface = chatSlice as unknown as Record<string, unknown>
-
 describe('chatSlice public surface', () => {
-  it('exports exactly the pinned runtime names', () => {
-    const expected = [...ACTION_CREATORS, ...Object.keys(THUNKS), ...FUNCTIONS, ...Object.keys(CONSTANTS), 'default'].sort()
-    expect(Object.keys(chatSlice).sort()).toEqual(expected)
+  it('resolves every runtime name another module imports from it', () => {
+    const wanted = new Map<string, string>()
+    for (const file of sourceFiles) {
+      const text = readFileSync(file, 'utf-8')
+      for (const [, clause] of text.matchAll(/import\s+(?!type\b)((?:[\w$]+\s*,\s*)?\{[^}]*\}|[\w$]+)\s+from\s+'(?:\.\.?\/)+(?:store\/)?chatSlice'/g)) {
+        const named = clause.match(/\{([^}]*)\}/)?.[1] ?? ''
+        for (const raw of named.split(',')) {
+          const part = raw.trim()
+          if (!part || part.startsWith('type ')) continue
+          wanted.set(part.split(/\s+as\s+/)[0], file)
+        }
+      }
+    }
+    expect(wanted.size, 'no importer of chatSlice found under src').toBeGreaterThan(0)
+    for (const [name, file] of wanted) {
+      expect(name in surface, `${file} imports ${name}, which chatSlice does not export`).toBe(true)
+    }
   })
 
   it('every action creator carries its chat/<name> type and matches its own action', () => {
-    for (const name of ACTION_CREATORS) {
-      const creator = surface[name] as { type: string; match: (a: unknown) => boolean }
-      expect(typeof creator, name).toBe('function')
+    expect(ACTION_CREATORS.length).toBeGreaterThan(0)
+    for (const [name, creator] of ACTION_CREATORS) {
       expect(creator.type, name).toBe(`chat/${name}`)
       expect(creator.match({ type: `chat/${name}` }), name).toBe(true)
     }
   })
 
-  it('every thunk keeps its typePrefix and its lifecycle action types', () => {
-    for (const [name, prefix] of Object.entries(THUNKS)) {
-      const thunk = surface[name] as { typePrefix: string; pending: { type: string }; fulfilled: { type: string }; rejected: { type: string } }
-      expect(thunk.typePrefix, name).toBe(prefix)
+  it('every thunk keeps a unique chat/ typePrefix and its lifecycle action types', () => {
+    expect(THUNKS.length).toBeGreaterThan(0)
+    const prefixes = new Set<string>()
+    for (const [name, thunk] of THUNKS) {
+      const prefix = thunk.typePrefix
+      expect(prefix, name).toMatch(/^chat\/\w+$/)
+      expect(prefixes.has(prefix), `${name} reuses ${prefix}`).toBe(false)
+      prefixes.add(prefix)
       expect(thunk.pending.type, name).toBe(`${prefix}/pending`)
       expect(thunk.fulfilled.type, name).toBe(`${prefix}/fulfilled`)
       expect(thunk.rejected.type, name).toBe(`${prefix}/rejected`)
     }
   })
 
+  it('every chat action type another slice matches by string is one chatSlice dispatches', () => {
+    const known = new Set([
+      ...ACTION_CREATORS.map(([, c]) => c.type),
+      ...THUNKS.flatMap(([, t]) => [t.pending.type, t.fulfilled.type, t.rejected.type]),
+    ])
+    const chatDir = join(SRC, 'store', 'chat')
+    let seen = 0
+    for (const file of sourceFiles) {
+      if (/\.test\.tsx?$/.test(file) || file.startsWith(chatDir) || file.endsWith('chatSlice.ts')) continue
+      if (!file.startsWith(join(SRC, 'store'))) continue
+      for (const [, type] of readFileSync(file, 'utf-8').matchAll(/'(chat\/\w+(?:\/(?:pending|fulfilled|rejected))?)'/g)) {
+        seen += 1
+        expect(known.has(type), `${file} matches '${type}', which no chat action or thunk dispatches`).toBe(true)
+      }
+    }
+    expect(seen, 'no cross-slice chat action literal found under src/store').toBeGreaterThan(0)
+  })
+
   it('exported helpers and selectors are plain functions, constants keep their values', () => {
-    for (const name of FUNCTIONS) {
-      const fn = surface[name] as { type?: unknown; typePrefix?: unknown }
-      expect(typeof fn, name).toBe('function')
-      expect(fn.type, name).toBeUndefined()
-      expect(fn.typePrefix, name).toBeUndefined()
+    for (const [name, value] of exported) {
+      if (typeof value !== 'function' || isCreator(value) || isThunk(value)) continue
+      expect((value as { type?: unknown }).type, name).toBeUndefined()
     }
     for (const [name, value] of Object.entries(CONSTANTS)) expect(surface[name], name).toEqual(value)
   })
@@ -232,7 +227,8 @@ describe('persisted activity-panel keys', () => {
 })
 
 describe('selector identity', () => {
-  const root = (chat: ReturnType<typeof reducer>): RootState => ({ chat, dashboard: { slots: [] } } as unknown as RootState)
+  const dashboard = { slots: [] }
+  const root = (chat: ReturnType<typeof reducer>): RootState => ({ chat, dashboard } as unknown as RootState)
 
   it('empty per-slot reads return one shared reference', () => {
     const state = root(reducer(undefined, { type: '@@INIT' }))

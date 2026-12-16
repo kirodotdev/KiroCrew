@@ -96,6 +96,14 @@ _DISPATCHERS = frozenset(
         "nice",
         "ionice",
         "chrt",
+        "taskset",
+        "prlimit",
+        "flock",
+        "unshare",
+        "nsenter",
+        "setpriv",
+        "sg",
+        "chroot",
         "stdbuf",
         "unbuffer",
         "setsid",
@@ -148,10 +156,33 @@ _WINDOWS_DISPATCHERS = frozenset(
         "msiexec",
         "schtasks",
         "wsl",
+        # `wslg -d <distro> <program>` runs the named program in the distribution,
+        # the same job as `wsl`.
+        "wslg",
         "runas",
         "explorer",
         "conhost",
         "powershell_ise",
+    }
+)
+
+
+#: The Store launchers of the common WSL distributions. `<distro>.exe run <line>`
+#: and `<distro>.exe -c <line>` pass the rest of the line to the distribution's
+#: shell, so each is a dispatcher like `wsl`. A launcher has no fixed name, so
+#: these are only the names known ahead of time; a launcher of any other
+#: registered distribution is found from its package instead
+#: (``name_grant._wsl_launcher_keys``). Windows only, like the table above.
+_WSL_DISTRIBUTION_LAUNCHERS = frozenset(
+    {
+        "ubuntu",
+        "ubuntu1604",
+        "ubuntu1804",
+        "ubuntu2004",
+        "ubuntu2204",
+        "ubuntu2404",
+        "debian",
+        "kali",
     }
 )
 
@@ -166,7 +197,17 @@ _WINDOWS_DISPATCHERS = frozenset(
 #: `_EXEC_ENV_VARS` already refuses, arriving through the process environment
 #: instead. Neither is visible in the command line, so the check reads its own
 #: environment -- the one a child shell inherits by default.
-_ENV_PRELOAD_VARS = ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS")
+#:
+#: `ENV` is not listed because no shell that runs an agent command reads it. Only
+#: an INTERACTIVE POSIX shell sources it (sh, dash, ksh, bash in posix mode or run
+#: as sh, zsh emulating sh or ksh), and kiro-cli starts its shell tool with `-c`
+#: and no `-i`: `$SHELL -c` (falling back to /bin/bash, then /bin/sh) or `bash -c`.
+#: A granted line cannot start an interactive shell either, because every shell
+#: name is in `_DISPATCHERS`. Container images export `ENV` for their interactive
+#: logins, so refusing on it would decline every name grant on such a host for a
+#: file that never runs. Written as a command-line prefix it is still refused, by
+#: `_EXEC_ENV_VARS`, since there the command itself picks the start-up file.
+_ENV_PRELOAD_VARS = ("BASH_ENV", "SHELLOPTS", "BASHOPTS")
 
 
 #: An EXPORTED SHELL FUNCTION, which shadows a program name directly rather than
@@ -227,15 +268,16 @@ _INERT_BUILTINS = frozenset(
 
 # ── Windows: PowerShell's resolution order ──
 #
-# The shell kiro-cli spawns on Windows is PowerShell (`powershell -Command`), and
-# PowerShell resolves a command word in a fixed order: alias, function, cmdlet,
-# then the executables on `PATH`. The first three come from the session itself,
-# so a name in one of those tables runs a BUILT-IN whatever `PATH` holds --
+# The agent's shell on Windows is PowerShell (Windows PowerShell 5.1, or pwsh 7
+# where the engine finds it), and PowerShell resolves a command word in a fixed
+# order: alias, function, cmdlet, then the executables on `PATH`. The first
+# three come from the session itself, so a name in one of those tables runs a
+# BUILT-IN whatever `PATH` holds --
 # `sort` is Sort-Object with `sort.exe` sitting right there in System32, and
 # `curl` is Invoke-WebRequest. Resolving such a name from `PATH` would vouch for
 # a file the shell never runs. The tables below are the default alias and
-# function names of Windows PowerShell 5.1 (`Get-Alias`, plus the functions a
-# `-NoProfile` session defines), so a name in them is judged as the built-in it
+# function names of both shells (`Get-Alias`, plus the functions a `-NoProfile`
+# session defines), so a name in them is judged as the built-in it
 # is: allowed when the built-in is inert, refused otherwise. Module auto-loading
 # does not enter into this: measured, an application found on `PATH` wins over
 # an auto-loadable module function, and a name found nowhere is refused anyway.
@@ -245,16 +287,17 @@ _INERT_BUILTINS = frozenset(
 #: two places have to mean the same shell: these tables, and the derivation check
 #: that enumerates a live session to prove they are not stale.
 #:
-#: ``-NoProfile`` is here and NOT in what kiro-cli spawns, deliberately. The
-#: tables record the shell's DEFAULT names, which is what a profile-free session
+#: ``-NoProfile`` is here whatever the session's shell is started with,
+#: deliberately. The tables record the shell's DEFAULT names, which is what a profile-free session
 #: reports; a profile's own functions are not table material because a profile
-#: existing refuses every grant outright (:func:`windows_environment_refusal`).
+#: existing refuses every grant (:func:`windows_environment_refusal`), unless the
+#: session's engine is one measured to start its shell with ``-NoProfile``. That
+#: engine prefers pwsh 7 when installed, so the derivation check runs there too.
 #:
-#: This is also ``name_grant``'s single point of exposure to kiro-cli's choice of
-#: shell (kirodotdev/Kiro#9537). If that ever becomes pwsh 7, changing it here
-#: re-points the derivation check at the new shell, and the check then fails on
-#: every name whose behaviour the tables get wrong -- which is the loud failure a
-#: hand-written mirror of another program's state needs.
+#: The derivation check runs against this shell and, where it is installed, the
+#: same session under pwsh 7, and fails on every name whose behaviour the tables
+#: get wrong -- which is the loud failure a hand-written mirror of another
+#: program's state needs.
 MODELLED_WINDOWS_SHELL: tuple[str, ...] = ("powershell", "-NoProfile", "-NonInteractive")
 
 #: PowerShell default aliases and session functions that are INERT in this
@@ -273,9 +316,8 @@ MODELLED_WINDOWS_SHELL: tuple[str, ...] = ("powershell", "-NoProfile", "-NonInte
 #: `-Property` or `-GroupBy` argument contains and are absent for the same
 #: reason. Measured on 5.1 with object input (scalar input makes the format
 #: engine ignore `-Property`, which hides this): the block runs 2-3 times per
-#: two-object pipeline for each of them, while `measure-object` types
-#: `-Property` as `String[]`, so it coerces the block to its source text and
-#: never evaluates it -- it stays. A name is judged as a whole command, so
+#: two-object pipeline for each of them. `measure`/`measure-object` are absent
+#: too: the derivation check against pwsh 7 rejects them. A name is judged as a whole command, so
 #: `select` is absent even though its `-ExpandProperty` is `String`-typed: the
 #: same command's `-Property` evaluates, and the check sees the name, not which
 #: parameter a given line happens to use.
@@ -303,8 +345,6 @@ _WINDOWS_INERT_BUILTINS = frozenset(
         "write",
         "write-output",
         "write-host",
-        "measure",
-        "measure-object",
         "gm",
         "get-member",
         "oh",
@@ -370,7 +410,8 @@ _WINDOWS_INERT_BUILTINS = frozenset(
 #: ``test_the_builtin_tables_cover_every_name_this_shell_resolves`` enumerates the
 #: live shell and fails if any name it resolves would reach the `PATH` walk
 #: unrefused. That test is what caught `cfs` (-> ConvertFrom-String) and the
-#: `get-verb` function, both of which an earlier hand-transcribed list had missed.
+#: `get-verb` function, both of which an earlier hand-transcribed list had missed,
+#: and, run against pwsh 7.6.10, its `gerr` alias and `cd~` function.
 _POWERSHELL_DEFAULT_ALIASES = frozenset("""
     % ? ac asnp cat cd cfs chdir clc clear clhy cli clp cls clv cnsn compare copy
     cp cpi cpp curl cvpa dbp del diff dir dnsn ebp echo epal epcsv epsn erase
@@ -382,6 +423,7 @@ _POWERSHELL_DEFAULT_ALIASES = frozenset("""
     sajb sal saps sasv sbp sc select set shcm si sl sleep sls sort sp spjb spps
     spsv start sujb sv swmi tee trcm type wget where wjb write
     cd.. help mkdir more oss pause prompt tabexpansion2 importsystemmodules
+    gerr cd~
     """.split())
 # `cd\` and the 26 drive functions `a:`..`z:` are 5.1 session functions too, but a
 # backslash or a colon makes each of them a PATH in this walk, and each is refused

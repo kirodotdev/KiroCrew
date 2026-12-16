@@ -18,13 +18,13 @@ from __future__ import annotations
 import ast
 import asyncio
 import logging
-import time
 from unittest.mock import MagicMock
 
 import pytest
 from source_corpus import candidate_sources, src_root
 
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.messaging import turn_ceiling
 from kiro_crew.messaging.renderer import TEXT_CHUNK, OutputEvent
 from kiro_crew.messaging.turn_ceiling import (
     DEFAULT_MAX_TURNS,
@@ -46,7 +46,7 @@ from kiro_crew.messaging.turn_ceiling import (
     surface_of,
 )
 from kiro_crew.session import SessionManager
-from kiro_crew.slack.renderer import _split_trailing_word
+from kiro_crew.testing.clock import ManualClock
 
 # ───────────────────────── behaviour ─────────────────────────
 
@@ -90,28 +90,34 @@ def test_conversations_are_counted_independently() -> None:
     assert not ceiling.is_latched("telegram:999")
 
 
-def test_turns_older_than_the_window_do_not_count() -> None:
+def test_turns_older_than_the_window_do_not_count(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The window rolls, so a slow conversation is never refused."""
-    ceiling = _ceiling(max_turns=2, window_secs=0.05)
+    manual_clock.install(monkeypatch, turn_ceiling)
+    ceiling = _ceiling(max_turns=2)
     ceiling.check("slack:C1:T1")
     ceiling.check("slack:C1:T1")
-    time.sleep(0.08)
+    manual_clock.advance(ceiling.window_secs + 1)
     ceiling.check("slack:C1:T1")  # both earlier turns have aged out
     assert not ceiling.is_latched("slack:C1:T1")
 
 
-def test_the_latch_outlives_the_window() -> None:
+def test_the_latch_outlives_the_window(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The discriminating test for latching.
 
     A rolling window alone bounds the burn RATE but never ends a loop: it
     resumes the moment the window slides. Once latched, waiting is not a way
     back in.
     """
-    ceiling = _ceiling(max_turns=1, window_secs=0.05)
+    manual_clock.install(monkeypatch, turn_ceiling)
+    ceiling = _ceiling(max_turns=1)
     ceiling.check("slack:C1:T1")
     with pytest.raises(TurnCeilingExceeded):
         ceiling.check("slack:C1:T1")
-    time.sleep(0.08)  # long enough that the window would have cleared
+    manual_clock.advance(ceiling.window_secs + 1)  # the window would have cleared
     with pytest.raises(TurnCeilingExceeded):
         ceiling.check("slack:C1:T1")
 
@@ -416,6 +422,8 @@ class TestAGeneratedTurnIsNotCounted:
         with generated_turn():
             composed()  # the loop's own cycle, not counted
         composed()  # the human's first real turn is still the first one counted
+        with pytest.raises(TurnCeilingExceeded):
+            composed()  # and the ceiling still holds after it
 
     def test_only_the_first_gate_in_the_span_is_exempt(self) -> None:
         """The exemption is spent, not span-wide, and this is the whole point.
@@ -758,16 +766,19 @@ class TestDiscardingTheConversationReleasesTheLatch:
             ceiling.reset(key)
 
 
-class _HoldbackRenderer:
-    """A renderer double that keeps the product's OWN streaming contract.
+def _split_trailing_word(text: str) -> tuple[str, str]:
+    """Split off the run after the last whitespace, for the holdback double below."""
+    cut = max(text.rfind(" "), text.rfind("\n")) + 1
+    return text[:cut], text[cut:]
 
-    An append is final on the wire, so a throttled flush holds the trailing word
-    back rather than risk appending half of one. The rule here IS the Slack
-    renderer's ``_split_trailing_word``, imported rather than restated, so the
-    double cannot drift into a friendlier contract than production has. Only the
-    final flush in ``on_done`` releases a held tail; ``close()`` tears the turn
-    down and flushes nothing, which is exactly what production's ``close()``
-    does.
+
+class _HoldbackRenderer:
+    """A renderer double with the strictest streaming contract a channel may have.
+
+    An append is final on the wire, so a streaming renderer may hold the
+    trailing word back rather than risk appending half of one, and release it
+    only at the final flush in ``on_done``; ``close()`` tears the turn down and
+    flushes nothing. A notice must arrive whole even through such a renderer.
     """
 
     def __init__(self, *, fail_on_done: bool = False) -> None:
@@ -1123,7 +1134,12 @@ def test_a_gated_site_leaves_no_progress_block_behind(relative: str) -> None:
     if "_working_ts = await" not in text:
         return
     branch = _ceiling_branch_source(ast.parse(text))
-    assert "delete_message(channel, _working_ts)" in branch, (
+    # The Slack turn routes the delete through its shared helper, which deletes
+    # the same block (``_SlackTurn.clear_working_indicators`` reads ``_working_ts``).
+    assert (
+        "delete_message(channel, _working_ts)" in branch
+        or "turn.clear_working_indicators()" in branch
+    ), (
         f"{relative} posts a working block before the gate but its ceiling "
         "branch returns without deleting it"
     )

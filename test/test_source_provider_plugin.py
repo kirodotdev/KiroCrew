@@ -18,8 +18,12 @@ import pytest
 from kiro_crew import history, history_search
 from kiro_crew.dashboard.handlers import source_providers as source
 from kiro_crew.dashboard.slot_projection import SlotProjection
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 CR_URL = "https://review.acme.example/cr/123"
+
+#: A GitHub token with a valid checksum, which the redactor masks.
+_TOKEN = github_classic(seed=152)
 
 
 @pytest.fixture(autouse=True)
@@ -28,7 +32,7 @@ def _mock_source_sel(monkeypatch):
 
 
 class FakeAcmePlugin:
-    """Stand-in for an enterprise edition's internal code-review system."""
+    """Stand-in for an LTS edition's internal code-review system."""
 
     id = "acme"
 
@@ -64,7 +68,7 @@ class FakeAcmePlugin:
             "number": ref.number,
             "title": "Widen the seam",
             # A credential the shared redaction layer must scrub before caching.
-            "description": "token=ghp_0123456789abcdefghijklmnopqrstuvwxyz",
+            "description": f"token={_TOKEN}",
             "state": "open",
             "checks": [],
             "commits": [],
@@ -239,6 +243,73 @@ async def test_chip_status_projects_only_ci_and_state(plugin) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        # A plugin is not a provider whose chip read computes the marker, and
+        # the write-through drops it for one too, so the chip read drops it.
+        ({"ci": "failed", "ciPending": "1"}, {"ci": "failed"}),
+        ({"ci": "passed", "ciPending": "1"}, {"ci": "passed"}),
+        ({"ci": "failed", "ciPending": "yes"}, {"ci": "failed"}),
+    ],
+)
+async def test_chip_status_drops_the_still_running_marker_for_a_plugin(
+    plugin, monkeypatch, reply, expected
+) -> None:
+    async def fetch_check_status(_ref):
+        return reply
+
+    monkeypatch.setattr(plugin, "fetch_check_status", fetch_check_status)
+    assert await source._fetch_check_status(CR_URL) == expected
+
+
+@pytest.mark.asyncio
+async def test_chip_status_drops_the_ci_unavailable_marker_for_a_plugin(
+    plugin, monkeypatch
+) -> None:
+    # Only a core provider's chip read may say its CI read failed, so a
+    # plugin's chip status keeps only the fields it already projects.
+    async def fetch_check_status(_ref):
+        return {"state": "open", source._CHIP_CI_UNAVAILABLE: "1"}
+
+    monkeypatch.setattr(plugin, "fetch_check_status", fetch_check_status)
+    assert await source._fetch_check_status(CR_URL) == {"state": "open"}
+
+
+@pytest.mark.asyncio
+async def test_a_plugin_returning_only_ci_and_state_stays_steady_while_checks_run(
+    plugin, monkeypatch
+) -> None:
+    """A failed check beside a running one must not make the chip flap.
+
+    The full fetch writes the chip entry through ``status_from_full_payload``;
+    the next chip read must match it, or every refresh reads a change, drops
+    the full payload and refetches it.
+    """
+    from kiro_crew.dashboard.source_providers import chip_status
+
+    monkeypatch.setattr(chip_status, "_check_cache", {})
+    monkeypatch.setattr(chip_status, "_status_delta_sinks", [])
+    monkeypatch.setattr(chip_status, "schedule_visibility_refresh", lambda *a, **k: None)
+    full = await plugin.fetch_full(plugin.parse(CR_URL))
+
+    async def fetch_full(ref, *, refresh: bool = False):
+        return {**full, "checks": [{"bucket": "failed"}, {"bucket": "pending"}]}
+
+    async def fetch_check_status(_ref):
+        return {"ci": "failed", "state": "open"}
+
+    monkeypatch.setattr(plugin, "fetch_full", fetch_full)
+    monkeypatch.setattr(plugin, "fetch_check_status", fetch_check_status)
+
+    await source.fetch_pull_request(CR_URL)
+    written = chip_status._check_cache[CR_URL][1]
+
+    assert written == {"ci": "failed", "state": "open"}
+    assert await source._fetch_check_status(CR_URL) == written
+
+
+@pytest.mark.asyncio
 async def test_plugin_error_text_is_redacted_before_it_reaches_the_client(plugin) -> None:
     """A plugin's EXCEPTION goes through the scrubber its payload goes through.
 
@@ -248,7 +319,7 @@ async def test_plugin_error_text_is_redacted_before_it_reaches_the_client(plugin
     built-in cannot leak this way because every built-in failure path runs its
     provider's stderr through `_safe_error` first.
     """
-    secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+    secret = _TOKEN
 
     async def fetch_full(ref, *, refresh: bool = False):
         raise source.SourceProviderError(f"acme said: token={secret}")
@@ -274,7 +345,7 @@ async def test_plugin_error_text_is_redacted_before_it_reaches_the_client(plugin
 async def test_plugin_setup_message_is_redacted_too(plugin) -> None:
     # `setup_message()` is edition-authored guidance, but it is still provider
     # text on the same 503 route, so it gets the same treatment.
-    secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+    secret = _TOKEN
     plugin.not_configured = True
     plugin.setup_message = lambda: f"Set ACME_TOKEN (currently token={secret})"
     with pytest.raises(source.SourceProviderError) as exc:
@@ -293,7 +364,7 @@ async def test_not_configured_from_a_mutation_hook_is_redacted(plugin) -> None:
     as every other plugin exception, while keeping its subclass so the caller's
     handling is unchanged.
     """
-    secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+    secret = _TOKEN
 
     async def comment(ref, body: str) -> None:
         raise source.SourceProviderNotConfigured(f"acme not configured: token={secret}")
@@ -326,9 +397,7 @@ async def test_confirmation_required_from_a_plugin_keeps_its_answerable_type(plu
     # it to the plain-`ValueError` arm (which would render a dead-end error),
     # and its message is scrubbed like any other plugin failure text.
     async def enable_auto_merge(ref, *, confirm_immediate_merge: bool = False):
-        raise source.ConfirmationRequired(
-            "would merge now; token=ghp_0123456789abcdefghijklmnopqrstuvwxyz"
-        )
+        raise source.ConfirmationRequired(f"would merge now; token={_TOKEN}")
 
     plugin.enable_auto_merge = enable_auto_merge
     with pytest.raises(source.ConfirmationRequired) as excinfo:
@@ -795,9 +864,6 @@ def test_the_seam_finds_a_transcript_that_cited_the_item_only_by_url(plugin, tmp
     assert keys == {"by_url"}, keys
     # The control: the transcript spells the id `cr/123`, never `cr-123`, so the
     # hit came from the plugin's spelling. Withhold the hook and it disappears.
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr(plugin, "search_ref", None)
-    try:
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(plugin, "search_ref", None)
         assert log.search_sessions("cr-123", 10) == []
-    finally:
-        monkeypatch.undo()

@@ -32,6 +32,9 @@ One trap worth knowing before you trust a green run:
 - **`npm test` is wider than it looks.** It runs the Electron suite as well as the
   website suite, and the `pretest` hook runs a jscpd duplication check first, so
   `npm test` can fail on copy-paste before a single test executes.
+- **One vitest spec needs Python.** `src/test/releasesFixtures.feedNotes.test.ts`
+  runs `scripts/feed_release_notes.py`, so `python3` (or `PYTHON=<interpreter>`)
+  must be on PATH.
 
 ## Choosing a layer
 
@@ -62,10 +65,12 @@ bug, not proof of anything. A story file is development-only — it is excluded 
 coverage, jscpd, and the hardcoded-string gate the same way a test file is, and
 the production bundle never imports it.
 
-Stories live in `src/stories/` (one file per component, `title:
-'Primitives/<Name>'`) rather than beside `ui.tsx`, because that file is a barrel of
-two dozen primitives and one story file per barrel would collide on title. Seven
-primitives have a story; the rest do not, and nothing requires one yet. Whether
+Stories live in `src/stories/`, one file per component, rather than beside
+`ui.tsx`, because that file is a barrel of two dozen primitives and one story file
+per barrel would collide on title. A shared primitive's story is titled
+`'Primitives/<Name>'`; the other stories group by surface (`Chat/`, `App Store/`,
+`AppSdk/`, `Evidence/`). Seven primitives have a story; the rest do not, and
+nothing requires one yet. Whether
 every shared primitive must carry a story is decided by the change that makes CI
 render them — a requirement the tree does not meet has no gate behind it, so it is
 not stated here until it can be enforced.
@@ -161,6 +166,52 @@ the harness gateway runs with `KIROCREW_SKIP_APP_STORE_FETCH=1`, so Discover
 renders the bundled seed, not the live catalog, and a spec's verdict never waits
 on the CDN. A gateway you start by hand for a local run does not set it.
 
+## Render benchmark
+
+`npm run bench:render` builds the SPA with react-dom/profiling into
+`node_modules/.cache/kc-perf/dist` and runs `scripts/bench-render.mjs` against it,
+gateway-free. Four scenarios replay seeded websocket traffic into a 222-session
+sidebar for 30 s each: `idle`, `s1x1` and `s1x5` (1 or 5 background slots running
+agentic turns) and `s2` (the open chat streams a long answer). For each one it
+reports React commits, component renders, store dispatches and `useAppSelector`
+calls over 3 runs, and fails when one is more than 15% over its budget in
+`perf-budgets.json`. Commits and renders are checked on the lowest run, since
+timing can split one commit into two and a single extra commit high in the tree
+re-renders hundreds of components; dispatches and selector calls on the median.
+A run with more commits than the lowest prints which commit roots and
+components the extra ones came from.
+
+Counts, not milliseconds, are gated: a scenario sends the same frames every run,
+so a count moves when render behaviour does. A PR that adds renders on purpose
+raises the budget and says why; a PR that removes them lowers it. To see why a
+component renders, pass `--why Name,Other`: the JSON report then lists each
+render's cause (mount, a changed hook or selector, a context, which props
+changed and whether only their identity did, or a parent re-render). Run one
+scenario with `node scripts/bench-render.mjs --scenario s2 --runs 1` after the
+first build; `--viewport mobile --cpu 4` approximates a phone.
+
+The benchmark hooks into the store through `window.__kcPerfMw` (a middleware
+that counts dispatches) and `window.__kcSelWrap` (a wrapper around every
+`useAppSelector` selector), read in `src/store/index.ts`. Only the profiling
+build defines `VITE_KC_PERF`, so other builds drop both seams.
+
+CI runs the same command in the `bench-render` job when a diff touches
+`website/src/**` or the benchmark's own files, on the `kirocrew-linux-4-core`
+runner the budgets were measured on, and uploads the JSON report as the
+`bench-render-report` artifact. The job is report-only for now
+(`continue-on-error`): an overrun reddens its own check but blocks no merge.
+Take new budgets from that report's per-run
+counts, not from a local run. Commits and renders depend on the host: a slower
+one batches more frames per commit and counts fewer, a faster one counts more.
+So the kirocrew-prepare-pr gate floor, which runs the benchmark when the diff
+touches the same inputs, passes `--fail-on dispatches,selectorCalls`. Those two
+follow the frames sent, so they mean the same on any host; commits and renders
+are printed as report only. A counter listed in a scenario's
+`report` array varies between runs on the runner by more than the tolerance; it
+is printed but never fails the job. Today that is `s1x5` selector calls, which
+follow how the five streams' frames batch into dispatches, and `s2` dispatches and
+selector calls.
+
 ## CI gates
 
 - **jscpd** duplication check: copy-pasted code fails the build.
@@ -171,13 +222,67 @@ on the CDN. A gateway you start by hand for a local run does not set it.
   coordinator, coverage maps, happy-dom state, and the operating system on a
   standard hosted runner; without it one fork per core exceeds host RAM and the
   kernel OOM-kills a worker, which surfaces as "Worker exited unexpectedly"
-  even though every test passed.
+  even though every test passed. CI's `frontend-test` job overrides the cap
+  with `--maxWorkers`, sized to its runner: cores minus one, and at most one
+  fork per 1.5 GiB of RAM (3 on a hosted runner, 7 on the 8-core fleet).
+- **A test file a dead fork never started is run once, on its own, and must
+  pass.** With `pool: 'forks'` and `isolate: true` every test file gets a fresh
+  Node process. Rarely, on Linux CI, one exits after the pool handed it a file
+  but before the file was queued, with no output of its own. The shard
+  then shows one unhandled error, `[vitest-pool]: Worker forks emitted error.`
+  caused by `Worker exited unexpectedly`, every reported test passes, and the
+  lost file is in no count (`1005 passed (1005)` for a 1006-file shard).
+  What is known about it, from the Vitest 4.1.12 source:
+  - The child process really ended: the error comes from the `ChildProcess`
+    `exit` event, which Vitest stops listening to before it stops a worker
+    itself. Neither side's RPC has a timeout (both pass `timeout: -1`), and
+    Vitest's start and stop timeouts raise different errors.
+  - It died before the suite's own code ran. A file enters the counts when its
+    worker queues it (`onCollectStart`), and the worker does that before it
+    runs `setupFiles` or imports the file.
+  - The cause cannot be named yet: Vitest 4.1 drops the exit code and signal,
+    and the kernel log cannot rule out a native crash, because Node re-raises
+    SIGSEGV from its own handler and the kernel then logs no `segfault at`
+    line. Vitest 5 puts the exit code, signal and file in the error.
+  - The long pause before the error is printed is not the death. Vitest
+    builds the shard's coverage (about 70 s) before it prints the summary and
+    errors, on green shards as well.
+
+  The `frontend-test` shard step recovers exactly this case and nothing else.
+  `.github/scripts/frontend-lost-files.mjs` runs as an extra reporter and
+  writes a run manifest: the files the pool was handed (its own sharding call),
+  the files it reported, and each unhandled error's message, which the blob
+  does not keep. When the shard fails, `plan` names the lost files only if
+  every reported file passed, Vitest judged the run passed apart from its
+  unhandled errors, every unhandled error is a worker exit, each exit lost
+  exactly one file, at most two were lost, the pool is isolated forks, and no
+  coverage threshold is configured. The step runs those files again with the
+  shard's own flags (coverage included) into
+  `blob-<shard>-<count>.recovery.json`, which joins the merge like any shard
+  blob. Only when that run exits 0 does `finalize` check its blob (exactly the
+  lost files, all passed, no unhandled error, coverage collected exactly when
+  the shard collected it) and then drop the matching worker-exit errors from
+  the shard blob; the job prints a warning naming the file. A failed re-run, a
+  refused check, a file that started and then lost its worker, or any other
+  failure leaves the shard red and the shard blob's errors in place, so
+  `--merge-reports` fails on them as well. Two files are never recovered:
+  `src/test/useGatewayPlatform.test.ts` and `src/test/useTouchedFiles.test.ts`
+  each have a `.tsx` twin that the CLI's substring file filter also runs, so
+  `finalize` refuses and the shard stays red. The re-run is the file's first run,
+  not a retry, which is why it does not break the rule below. The job warns
+  with the file's name; a file lost again and again gets its own `Flaky:` issue.
+  `src/test/frontendLostFiles.test.ts` pins every refusal and runs the whole
+  loop against the installed Vitest, a fork killed on its file's run request
+  included, and checks that `--merge-reports` stays red after a failed re-run
+  or without `finalize`. Run it after a Vitest upgrade: the pool error text and
+  the blob layout it relies on are private.
 
 Backend-side test determinism and suite-speed rules (they apply to the same CI run)
 are in
 [../../docs/system-specs/common/testing-conventions.md](../../docs/system-specs/common/testing-conventions.md).
 The short version holds here too: never fix a flake with a rerun, a longer timeout,
-or a weakened assertion. Poll for the condition you actually care about.
+or a weakened assertion. Poll for the condition you actually care about. (A file a
+dead fork never started, above, has not run at all, so running it is not a rerun.)
 
 ### Two front-end gates scan the WHOLE tree, so a diff-relevance run misses them
 
@@ -262,6 +367,31 @@ Object.defineProperty(scroller, 'scrollTop', {
 fireEvent.scroll(scroller)
 ```
 
+**A click is not a render.** A control backed by an external store
+(`useRowDisclosure` and anything else built on `useSyncExternalStore`) subscribes in
+a passive effect. When the row arrived through a poll or a `waitFor`, that effect may
+still be pending as the test clicks: the store takes the value, nothing is listening
+yet, and the DOM catches up only once the subscription runs. A synchronous `getBy*`
+straight after the click reads the old DOM:
+
+```tsx
+// WRONG: the card committed during `waitFor`, so its store subscription can still
+// be pending; under load the toggle's value is stored but not yet rendered.
+fireEvent.click(screen.getByTestId('skill-load-card-toggle'))
+fireEvent.click(screen.getByRole('button', { name: 'alpha' }))
+
+// RIGHT: wait for the element the click is meant to reveal.
+fireEvent.click(screen.getByTestId('skill-load-card-toggle'))
+fireEvent.click(await screen.findByRole('button', { name: 'alpha' }))
+```
+
+The WRONG shape in `ChatEmbed.cardArtifactOpen.test.tsx` passed alone and failed
+70 of 144 runs with 24 copies of the file on 24 workers; the RIGHT one passed 144
+of 144 on the same load. On an 8-core Linux host the WRONG shape failed 61 of 96
+runs and the RIGHT one 0 of 96. `ChatPane.cardArtifactOpen.test.tsx` drives the same
+card and awaits the same way. Rule: after a click, find the element it reveals with `await findBy*`, never
+a synchronous `getBy*`.
+
 **Reproduce before you fix.** Both examples above were confirmed by *forcing* the
 race locally — an `await new Promise(r => setTimeout(r, 400))` before the assertion,
 or a `mockImplementation` that resolves on a timer — which turns a CI-only flake
@@ -339,9 +469,46 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   a test that turns such inherited fake timers OFF leaves them off for the tests after
   it, so restore them yourself.
   `unstubEnvs` resets every `vi.stubEnv` before each test, a `beforeAll` one included,
-  so stub env in `beforeEach` or the test. Globals are not restored, so undo your own
-  `vi.stubGlobal`. A test that reads storage an earlier test wrote fails here; the one
+  so stub env in `beforeEach` or the test. `restoreMocks` does the same for every
+  `vi.spyOn` spy, so a spy never carries its calls into the next test: create spies
+  in `beforeEach` or the test, never in `beforeAll` or at module level. Globals are
+  not restored, so undo your own `vi.stubGlobal`. A test that reads storage an earlier test wrote fails here; the one
   file that still does is listed in `STORAGE_CARRYOVER_FILES` until it is fixed.
+- **A test waits for the focus moves it scheduled.** A Radix menu, select or dialog
+  hands focus back on a zero-delay timer after it closes, and a menu mock or a
+  composer hand-back does it on an animation frame. A test that ends first lets that
+  move land in the next test. `integration/setup.ts` runs every pending frame and
+  zero-delay timer after each test and fails the test when one it scheduled calls
+  `focus()` or `blur()`; a restore that RTL's cleanup caused by unmounting an open
+  menu just runs there. After a close, wait for the restored focus with `waitFor`, or
+  `await waitForMenuFocusRestore()` from `src/test/focusRestore.ts` when focus goes
+  back to the page body.
+- **Every mouse press ends.** A `mousedown` with no `mouseup` after it leaves React
+  DOM's onSelect plugin believing the mouse is still down, so every later `onSelect`
+  in the file is dropped. `integration/setup.ts` fails a test that ends with a press
+  open and names the line that fired it. Use `pressMouse(el)` from
+  `src/test/mousePress.ts` for a press-and-release, or fire `mouseUp` yourself after
+  the gesture, for example at the end of a drag. A release on the window or the
+  document, or on an element the press removed, counts: a browser sends it to the
+  pressed element.
+- **A production check that acts on a measured box is off under test.** happy-dom
+  lays nothing out, so every `getBoundingClientRect()` reads 0 x 0, and a check
+  that closes what it measures as empty acts in every test, after a delay a loaded
+  shard can outlast. The side panel's on-screen check (`useSidePanelHealth`) closed
+  the open panel about half a second in, before a lazy tab chunk had mounted.
+  `integration/setup.ts` mocks that hook to a no-op for every file; its own spec
+  `vi.unmock`s it and sizes each box by hand. A new check of that kind gets the
+  same treatment in setup, not a mock per file.
+- **Module state starts fresh in every test.** A module that keeps state at module
+  level (a cache, a queue, a latch) exports a `__reset…ForTests` seam and registers it
+  with `registerModuleStateReset` from `src/lib/moduleStateReset.ts` when it loads.
+  `integration/setup.ts` runs every registered reset before each test, so a test that
+  needs such state sets it up in its own `beforeEach` or body, never in `beforeAll`.
+  `src/lib/moduleStateReset.test.ts` fails when a seam in `src/` is not registered; a
+  seam that undoes what the module sets up at load is listed there instead, and only
+  the tests that need it call it. A request whose answer writes module state is wrapped
+  in `settleInThisTest` before anything is chained on it, so an answer that arrives
+  after the next test's reset settles nothing.
 - **No absolute time budget under `--coverage`.** Instrumentation multiplies every
   executed line, so `expect(elapsed).toBeLessThan(N)` measures the instrumentation and
   the host. Assert the work (calls, items, frames) instead.
@@ -354,6 +521,19 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   - Keep the count of flaky specs at zero. CI's `retries` let a flaky spec pass its
     retry, and the gate's `MAX_FLAKY_SPECS` ceiling then fails the run naming it: it
     gets fixed, never given more retries ([e2e-gate](../../docs/ci/e2e-gate.md)).
+  - Before fixing a spec that passed only on a retry, read its `Received` value and
+    name who wrote it. It is usually the page, after the action: a replace navigation
+    from a stale render, a read applied after the spec's API write, or a real layout
+    miss. A longer wait or a looser assertion hides those. When Received is nothing
+    at all on the first assertion after `goto`, check whether the route was still
+    loading its lazy chunks; then wait for the first request only that route sends. Worked cases are in
+    `docs/system-specs/common/testing-conventions.md` § A Playwright spec that passed
+    only on a retry.
+  - A spec that changes a slot after `goto('/chat')` and then asserts the page shows
+    the change waits for the page's first `GET /api/chat/slots` to finish before the
+    change. A row on screen is not that barrier: the socket snapshot renders it
+    first. When you add this wait to one test, add it to every test with the same shape,
+    in the file and its sibling specs (same section of the testing spec).
   - A spec cleans up only the ids it created. A global reset races every other spec
     sharing the gateway.
 
@@ -420,10 +600,10 @@ one is a rule:
   (15 of 22 red from one edit). Install fake timers after the last real-timer wait,
   and restore them in an `afterEach` that runs whether or not the test threw.
 - **A synchronous simulation is CPU time, and a file-wide ceiling does not know
-  that.** `MissionControlSceneCoverage`'s errand tests step the scene frame by frame
-  through its own 1800+-frame idle timer with a full canvas draw per frame — ~8s of
-  pure CPU on an idle laptop and past 15s the moment the host is shared. Nothing in
-  them waits on a timer or a promise, so no `waitFor` change helps: give exactly
+  that.** A test that steps a canvas scene frame by frame through an 1800+-frame
+  idle timer, with a full draw per frame, spends ~8s of pure CPU on an idle laptop
+  and past 15s the moment the host is shared. Nothing in such tests waits on a timer
+  or a promise, so no `waitFor` change helps: give exactly
   those tests an explicit `it(name, { timeout }, fn)` ceiling, say in a comment why
   the work is real and how it is bounded (the frame budgets), and leave the file-wide
   `testTimeout` alone for everything else.
@@ -443,12 +623,14 @@ floor (`engines.node >=22.12.0`), while CI runs 24 — and added two rules:
 - **`require("electron")` in a Node test process downloads the binary.** Outside
   Electron, `node_modules/electron/index.js` returns the executable path and, when
   `dist/` is absent, runs `install.js` — a network download and an extract into
-  `node_modules`. Electron 43 has no postinstall, so a fresh `npm ci` leaves `dist/`
+  `node_modules`. The `electron` package declares no postinstall, so a fresh `npm ci` leaves `dist/`
   absent and four test files raced the download concurrently ("File exists (os error
   17)"). The `test` script preloads `website/electron/test/_preload.cjs` via
   `node --require`, which sets `ELECTRON_OVERRIDE_DIST_PATH` before any source loads;
   with that variable set `index.js` returns a path without touching the network. A test
   never needs the real binary — if yours seems to, it is testing Electron, not our code.
+  The same preload exits 2 before any spec loads when a package `electron/package.json`
+  declares is not installed, and names the `npm ci` to run in `website/electron`.
 
 ### What a second set of full runs found
 
@@ -471,8 +653,9 @@ argument configures matching and does not change the wait timeout.
   a row existed, not that it was the row the assertion was about. Wait for the debounced
   key's fetch to have been ISSUED (`toHaveBeenCalledWith`), then for its row.
 - **A one-shot rejection armed after the edit races the autosave debounce.** The
-  notebook test edited, then armed `saveNote.mockRejectedValueOnce`; under load the
-  `SAVE_DEBOUNCE_MS` autosave fired first against the default resolved mock, the buffer
+  notebook test (since moved to the Notes app's repository) edited, then armed the save
+  mock's one-shot rejection; under load the debounced
+  autosave fired first against the default resolved mock, the buffer
   read clean, and the vault was legitimately forgotten. Arm the outcome BEFORE the action
   that starts the timer, and make it persistent when either of two paths may consume it.
 
@@ -481,7 +664,7 @@ The remaining case was pure CPU (201 real sidebar rows in one synchronous render
 
 ### What eight dashboard suites found
 
-Six more CI reds (#17237) added two shapes to the ones above:
+Six more CI reds added two shapes to the ones above:
 
 - **A key sent before the listener exists.** A dialog's Escape handler, a focus
   trap's window `keydown`, or a tab's re-armed listener is installed in a PASSIVE
@@ -494,6 +677,22 @@ Six more CI reds (#17237) added two shapes to the ones above:
   (`MISSING_FILE_RETRY_MS`, `RUNTIME_POLL_MS`, `CACHE_WARM_BOUND_MS`), never a literal
   that silently stops matching when the value changes. Every case starts from reset
   mocks and restored window stubs, so a file never passes only in file order.
+- **A placeholder row is not a settled search.** `FilePickerMenu` keeps the PREVIOUS
+  payload's rows on screen (`placeholderData`) while a re-rooted query is in flight,
+  and a row's rendered name is root-independent, so `findByText('main.ts')` resolves
+  on the stale rows and a click there relativizes against the OLD root. Waiting for
+  the mock to have been CALLED, or for its promise plus a `setTimeout(0)`, is a timing
+  barrier, not a state one. The listbox is `aria-busy` exactly while the fetch is in
+  flight; wait for the re-rooted call AND for `aria-busy` to clear
+  (`ChatPage.dirStaging.test.tsx`).
+- **A one-shot init effect is a latch that lags its source.** `SttSettings` seeded
+  its editable rows and the custom-model intent from the served config in an effect,
+  so the commit that first showed the model select was one frame short of the
+  explanation the config implied, and a `getBy` right after `waitFor(select)` read
+  `null`. The seed now runs during render (React's set-state-during-render shape, which
+  re-renders before committing), and a `<Profiler onRender>` probe pins that the first
+  commit with the select already carries the explanation. Derive what a value implies
+  in the render that has it; an effect is for work the DOM must exist for.
 
 ## Manual procedures
 

@@ -1,20 +1,28 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useRef, useState, type FocusEvent, type SyntheticEvent } from 'react'
 import { motion } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
-import { ShieldCheck, BookOpen, Handshake, Rocket, Check, Clock } from 'lucide-react'
+import { QueryClientContext } from '@tanstack/react-query'
+import { ShieldCheck, BookOpen, Handshake, Rocket, Check, BadgeCheck, Info } from 'lucide-react'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from './ui/dropdown-menu'
 import { Popover, PopoverAnchor, PopoverContent } from './ui/popover'
 import { useAppDispatch, useAppSelector } from '../store'
 import { changeApprovalMode } from '../store/dashboardSlice'
+import { api } from '../api/client'
+import { ApiError } from '../api/apiError'
 import { safeSetItem } from '../utils/safeStorage'
 import { settingsPath } from './settingsPath'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
+import { InstantTip, useInstantTip } from './InstantTip'
+import { lastInputIsPointer } from '../lib/quietFocusReturn'
 
 import { i18nT } from '../i18n/t'
 import { uiLocation } from '../uiLocations/uiLocation'
 import { activeElementIsEditable } from '../utils/editableTarget'
 import { slotTrustIsScoped } from '../utils/slotApprovalMode'
 import { guideTrustRoot, GuideTrustRootProvider } from '../guide/trustRoot'
+import { useYoloAcknowledgement, YoloConfirmationText, YoloUnlockedDenyRulesNote } from './yoloConfirmation'
+import TrustDefaultTip from './TrustDefaultTip'
+import { recordManualTrustPick } from './trustDefaultTipRecord'
 /** Single source of truth for approval-mode presentation.
  *
  *  Only the language-INDEPENDENT metadata (key, icon, colour) lives at module
@@ -24,56 +32,170 @@ import { guideTrustRoot, GuideTrustRootProvider } from '../guide/trustRoot'
 export const APPROVAL_SEGMENTS = [
   { key: 'normal' as const, icon: <ShieldCheck size={13} />, color: '' },
   { key: 'trust_reads' as const, icon: <BookOpen size={13} />, color: 'text-accent' },
+  // Offered only while the slot's KAS session offers it (the `approveForMe` prop).
+  // Placed by how much it lets through: past Reads, before Trust.
+  { key: 'approve_for_me' as const, icon: <BadgeCheck size={13} />, color: 'text-warn' },
   { key: 'trust' as const, icon: <Handshake size={13} />, color: 'text-ok' },
   { key: 'yolo' as const, icon: <Rocket size={13} />, color: 'text-danger' },
 ]
 
 export type ApprovalModeKey = (typeof APPROVAL_SEGMENTS)[number]['key']
 
-/** Localized name for a configured ad-hoc duration, so no raw config token
- *  reaches user-facing copy. Static literal keys keep the dead-key and
- *  dynamic-key i18n guards happy. */
-function durationLabel(token: string | undefined): string {
-  switch (token) {
-    case '30m': return i18nT('pages.settings.securityPanel.yolo_duration_30m')
-    case '1h': return i18nT('pages.settings.securityPanel.yolo_duration_1h')
-    case '12h': return i18nT('pages.settings.securityPanel.yolo_duration_12h')
-    case '24h': return i18nT('pages.settings.securityPanel.yolo_duration_24h')
-    default: return i18nT('pages.settings.securityPanel.yolo_duration_6h')
-  }
+/** The caveats the Approve for me row lists under its description, in order. */
+function approveForMeDetails(): string[] {
+  return [
+    i18nT('components.approvalModePicker.approve_for_me_detail_skip'),
+    i18nT('components.approvalModePicker.approve_for_me_detail_direct'),
+    i18nT('components.approvalModePicker.approve_for_me_detail_kept'),
+    i18nT('components.approvalModePicker.approve_for_me_detail_blocked'),
+    i18nT('components.approvalModePicker.approve_for_me_detail_off'),
+    i18nT('components.approvalModePicker.approve_for_me_detail_logged'),
+  ]
 }
 
 /** Localized label / tooltip / description for a segment, read at call time.
  *  Static literal keys (no runtime assembly) keep the dead-key and dynamic-key
  *  i18n guards happy. */
-function segmentText(key: ApprovalModeKey): { label: string; tooltip: string; desc: string } {
+function segmentText(key: ApprovalModeKey): { label: string; desc: string } {
   switch (key) {
     case 'trust_reads':
       return {
         label: i18nT('components.approvalModePicker.reads_label'),
-        tooltip: i18nT('components.approvalModePicker.reads_tooltip'),
         desc: i18nT('components.approvalModePicker.reads_desc'),
       }
     case 'trust':
       return {
         label: i18nT('components.approvalModePicker.trust_label'),
-        tooltip: i18nT('components.approvalModePicker.trust_tooltip'),
         desc: i18nT('components.approvalModePicker.trust_desc'),
       }
     case 'yolo':
       return {
         label: i18nT('components.approvalModePicker.yolo_label'),
-        tooltip: i18nT('components.approvalModePicker.yolo_tooltip'),
         desc: i18nT('components.approvalModePicker.yolo_desc'),
+      }
+    case 'approve_for_me':
+      return {
+        label: i18nT('components.approvalModePicker.approve_for_me_label'),
+        desc: i18nT('components.approvalModePicker.approve_for_me_desc'),
       }
     case 'normal':
     default:
       return {
         label: i18nT('components.approvalModePicker.normal_label'),
-        tooltip: i18nT('components.approvalModePicker.normal_tooltip'),
         desc: i18nT('components.approvalModePicker.normal_desc'),
       }
   }
+}
+
+const stopAtMark = (e: SyntheticEvent) => { e.stopPropagation() }
+
+/** One mode row: icon, name, the check when picked, and an info mark.
+ *
+ *  The description is not row text. The row is described by a `hidden` copy
+ *  that is always in the DOM, and the same words open in a bubble at the mark
+ *  while the row has keyboard focus, while a mouse rests on the mark, or once
+ *  a finger taps it. The mark is not a control: Tab does not move inside a
+ *  menu, and a button in a menu item is a control inside a control. A release
+ *  or click on it stops at the mark, so it never picks the row.
+ *
+ *  Approve for me lists its caveats under its description, so every one of
+ *  them is read with the row and shows on the same three gestures.
+ *
+ *  A row the policy blocks takes no pointer, so it has no mark: its reason
+ *  stays row text. */
+function ModeRow({ segment, selected, blocked, onSelect }: {
+  segment: (typeof APPROVAL_SEGMENTS)[number]
+  selected: boolean
+  blocked: boolean
+  onSelect: (e: Event) => void
+}) {
+  const t = segmentText(segment.key)
+  const descId = useId()
+  const markRef = useRef<HTMLSpanElement>(null)
+  // The menu focuses the row a mouse moves onto. That focus is not the keyboard's.
+  const mouseMovedOn = useRef(false)
+  const { tip, tipHandlers, tipId } = useInstantTip({ openOnTouchRelease: true })
+  // The spaces keep the lines apart where the description is read as one string.
+  const description = (
+    <>
+      {t.desc}
+      {segment.key === 'yolo' && <>{' '}<YoloUnlockedDenyRulesNote className="mt-1" /></>}
+      {segment.key === 'approve_for_me' && (
+        <ul className="mt-1 list-disc space-y-0.5 pl-4">
+          {approveForMeDetails().map(line => <li key={line}>{' '}{line}</li>)}
+        </ul>
+      )}
+    </>
+  )
+  return (
+    <>
+      <DropdownMenuItem
+        disabled={blocked}
+        onSelect={onSelect}
+        className={selected ? 'text-accent' : ''}
+        aria-describedby={blocked ? undefined : descId}
+        // Only a focus the keyboard gave: a press focuses the row too, and so
+        // does a mouse moving onto it, and the bubble must not follow the
+        // mouse down the rows. Opened at the mark, not at the row: a bubble
+        // that starts at the row's left edge lies over the rows next to it.
+        onPointerMove={e => { mouseMovedOn.current = e.pointerType === 'mouse' }}
+        onFocus={() => {
+          const mark = markRef.current
+          const byMouse = mouseMovedOn.current || lastInputIsPointer()
+          if (mark && !byMouse) tipHandlers.onFocus({ currentTarget: mark } as FocusEvent<HTMLElement>)
+        }}
+        onBlur={() => { mouseMovedOn.current = false; tipHandlers.onBlur() }}
+      >
+        <span className={segment.key === 'approve_for_me' ? `shrink-0 ${segment.color}` : 'shrink-0'}>{segment.icon}</span>
+        <span className="flex flex-col min-w-0 flex-1">
+          <span className="font-medium">{t.label}</span>
+          {blocked && (
+            <span className="text-[11px] font-normal text-muted leading-snug">
+              {i18nT('components.approvalModePicker.mode_disabled_by_policy')}
+            </span>
+          )}
+        </span>
+        {selected && <Check size={12} className="shrink-0 text-accent" />}
+        {!blocked && (
+          // As tall as the row and wider than the glyph, so a finger can hit it.
+          // The release and the click stop here, so neither picks the row. The
+          // press goes on up: the menu's outside-press check has to see it end.
+          <span
+            ref={markRef}
+            role="presentation"
+            data-testid="approval-mode-info"
+            className="-my-1.5 -mr-3 flex shrink-0 items-center self-stretch pl-1.5 pr-3 text-muted"
+            onPointerEnter={tipHandlers.onPointerEnter}
+            onPointerDown={tipHandlers.onPointerDown}
+            onPointerUp={e => { tipHandlers.onPointerUp(e); stopAtMark(e) }}
+            onMouseEnter={tipHandlers.onMouseEnter}
+            onMouseLeave={tipHandlers.onMouseLeave}
+            onClick={stopAtMark}
+          >
+            <Info size={12} aria-hidden="true" />
+          </span>
+        )}
+      </DropdownMenuItem>
+      {!blocked && (
+        <>
+          <div id={descId} hidden>{description}</div>
+          <InstantTip tip={tip} tipId={tipId} arrow className="w-max max-w-[min(18rem,calc(100vw-1rem))] whitespace-normal break-words">
+            {/* The bubble itself takes no pointer, so a press on it would land
+                on what lies under it: another row, or the page, which closes
+                the menu. This layer takes the press and leaves focus alone;
+                the hint stays open for a press inside its own bubble. */}
+            <div
+              role="presentation"
+              className="pointer-events-auto -mx-2.5 -my-1.5 px-2.5 py-1.5"
+              onMouseDown={e => e.preventDefault()}
+            >
+              {description}
+            </div>
+          </InstantTip>
+        </>
+      )}
+    </>
+  )
 }
 
 /** Approval-mode picker (Normal / Reads / Trust / YOLO) for the chat footer.
@@ -88,7 +210,10 @@ function segmentText(key: ApprovalModeKey): { label: string; tooltip: string; de
  *  reveals a confirm section below a separator in the same panel.
  *  `mc-yolo-ack` is committed ONLY when the user confirms via Enable with
  *  the checkbox ticked — never on checkbox change, so check-then-Cancel
- *  cannot silently disable the confirm. */
+ *  cannot silently disable the confirm. For the machine owner the same Enable
+ *  also records the acknowledgement on the gateway (`/api/chat/yolo-ack`, an
+ *  owner-only record the agent cannot write), so a fresh browser profile skips
+ *  the confirm too; a teammate keeps the per-browser copy only. */
 /** Set once the user has ever OPENED the approval-mode picker (any route:
  *  trigger click, the approval bar's hint link, or the nudge). The approval
  *  bar's discoverability hint keys off this: discoverability is achieved the
@@ -140,6 +265,9 @@ type ApprovalModePickerProps = {
    *  the composer should hide the one-time callout for this sitting, not
    *  spend it forever unseen. Falls back to onNudgeDismiss when unset. */
   onNudgeHide?: () => void
+  /** The slot's KAS approve-for-me read-back. `undefined` while its session
+   *  offers no such option, which keeps the row out of the menu. */
+  approveForMe?: boolean
 }
 
 /** The approval mode is the agent's own ceiling: the picker and what it portals are a trust-root region. */
@@ -147,7 +275,7 @@ export default function ApprovalModePicker(props: ApprovalModePickerProps) {
   return <GuideTrustRootProvider><ApprovalModePickerBody {...props} /></GuideTrustRootProvider>
 }
 
-function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onNudgeDismiss, onNudgeHide, onPicked, remote }: ApprovalModePickerProps) {
+function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onNudgeDismiss, onNudgeHide, onPicked, remote, approveForMe }: ApprovalModePickerProps) {
   const policyRefusedId = useId()
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
@@ -168,12 +296,31 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // stays, disabled and labelled, until the user picks something else.
   // Remotely, YOLO is never a row, and while the other machine is IN YOLO no
   // row is offered: a Normal pick there would end YOLO for all its sessions.
-  const isModeVisible = (k: string) => (!remote || (k !== 'yolo' && mode !== 'yolo')) && (!isModeBlocked(k) || k === mode)
+  // Approve for me is a local KAS session's own option: never a remote row, and
+  // drawn only while the session offers it (or still reads it on).
+  const isModeVisible = (k: string) => (k !== 'approve_for_me' || (!remote && (approveForMe !== undefined || mode === k)))
+    && (!remote || (k !== 'yolo' && mode !== 'yolo')) && (!isModeBlocked(k) || k === mode)
+  // Absent outside a QueryClientProvider (a bare picker in a test): nothing to refresh.
+  const queryClient = useContext(QueryClientContext)
   // Set when the gateway refuses a pick with 403 `mode_disabled_by_policy`.
   // Reachable in the load race before the first status frame arrives, when
   // `disabled_approval_modes` is still undefined and every mode renders: without
   // this the click does nothing at all, silently.
   const [policyRefused, setPolicyRefused] = useState('')
+  // Why turning Approve for me on failed (a running turn, a refused write, the
+  // network): shown in the menu, which re-opens, so the click never does nothing.
+  const [approveForMeFailed, setApproveForMeFailed] = useState('')
+  const approveForMeFailedId = useId()
+  // The YOLO confirmation's acknowledgement (`yoloConfirmation.tsx`, shared with
+  // Settings > Security's YOLO card). A failed gateway write re-opens the menu to
+  // report it, as a policy refusal does.
+  const yoloAckFailureId = useId()
+  const {
+    acknowledged: yoloAcknowledged,
+    remember: rememberYoloAck,
+    setSaveFailed: setYoloAckSaveFailed,
+    failure: yoloAckFailureText,
+  } = useYoloAcknowledgement({ remote: !!remote, onSaveFailed: () => onOpenChange(true) })
   const [open, setOpen] = useState(false)
   const [yoloConfirm, setYoloConfirm] = useState(0)
   const [yoloDontAsk, setYoloDontAsk] = useState(false)
@@ -236,17 +383,40 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
 
   const pick = (m: ApprovalModeKey) => {
     setPolicyRefused('')
+    setApproveForMeFailed('')
+    setYoloAckSaveFailed(false)
     if (remote) {
       // YOLO is never offered remotely. Every other pick is written, even one
       // matching the shown mode: an earlier pick may still be on its way.
-      if (m !== 'yolo') {
+      if (m !== 'yolo' && m !== 'approve_for_me') {
         remote.write(m).catch(() => { setPolicyRefused(m); onOpenChange(true) })
       }
       closingFromPickRef.current = true
       onOpenChange(false)
       return
     }
+    // The slot's selection-capabilities read carries approve-for-me: refresh it so
+    // the trigger shows what the session reads back after this pick.
+    const refreshSession = () => { void queryClient?.invalidateQueries({ queryKey: ['slot-selection-capabilities', slotKey] }) }
+    if (m === 'approve_for_me') {
+      api.chatSlotApproveForMe(slotKey, true).then(refreshSession, (e: unknown) => {
+        const body = e instanceof ApiError ? e.body : ''
+        let code = ''
+        try { code = JSON.parse(body || '{}')?.code ?? '' } catch { /* not JSON */ }
+        if (code === 'mode_disabled_by_policy') setPolicyRefused(m)
+        else if (code === 'turn_in_flight') setApproveForMeFailed(i18nT('components.approvalModePicker.approve_for_me_busy'))
+        else if (code === 'approve_for_me_not_owners') setApproveForMeFailed(i18nT('components.approvalModePicker.approve_for_me_not_owners'))
+        else setApproveForMeFailed(i18nT('components.approvalModePicker.approve_for_me_failed'))
+        onOpenChange(true)
+        refreshSession()
+      })
+      closingFromPickRef.current = true
+      onOpenChange(false)
+      return
+    }
     void dispatch(changeApprovalMode({ mode: m, slot: slotKey })).then(r => {
+      if (approveForMe !== undefined) refreshSession()
+      if (m === 'trust' && mode !== 'trust' && r.meta.requestStatus === 'fulfilled') recordManualTrustPick(slotKey)
       // Only a POLICY refusal is held open and reported here. Any other failure
       // keeps the existing close-and-move-on behaviour: it is transient and
       // retrying the same click is the natural response, whereas a policy denial
@@ -265,6 +435,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
     closingFromPickRef.current = true
     onOpenChange(false)
   }
+  const yoloAckFailure = yoloAckFailureText(yoloConfirm > 0)
 
   return (
     // B2 callout: a Radix Popover anchored to the picker, portalled and
@@ -272,6 +443,8 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
     // row clips absolute children, and hand-rolled fixed positioning had to
     // re-derive the clamping Radix already owns — this component already
     // trusts the same machinery for its own menu).
+    <>
+    <TrustDefaultTip anchorRef={triggerBtnRef} slotKey={slotKey} remote={!!remote} busy={open || !!nudge} />
     <Popover open={!!nudge && !open}>
       <PopoverAnchor asChild>
         <div className="inline-flex shrink-0">
@@ -309,37 +482,27 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
             Server-side enforcement (api_chat_mode 403, the slot-approve gate,
             safety_override arming) stays the source of truth. */}
         {APPROVAL_SEGMENTS.filter(s => isModeVisible(s.key)).map(s => {
-          const t = segmentText(s.key)
           const blocked = isModeBlocked(s.key)
           return (
-          <DropdownMenuItem
+          <ModeRow
             key={s.key}
-            disabled={blocked}
-            title={s.key === 'trust' && scopedTooltip ? scopedTooltip : t.tooltip}
+            segment={s}
+            selected={s.key === mode}
+            blocked={blocked}
             onSelect={e => {
               // Belt-and-braces with `disabled`: a denied mode must never reach
               // `pick()`, whose PUT the gateway answers with 403.
               if (blocked) { e.preventDefault(); return }
               if (s.key === 'yolo') {
                 if (mode === 'yolo') { e.preventDefault(); return }
-                if (localStorage.getItem('mc-yolo-ack')) { pick('yolo'); return }
+                if (yoloAcknowledged()) { pick('yolo'); return }
                 e.preventDefault()
                 setYoloConfirm(c => c + 1)
                 return
               }
               pick(s.key)
             }}
-            className={s.key === mode ? 'text-accent' : ''}
-          >
-            <span className="shrink-0">{s.icon}</span>
-            <span className="flex flex-col min-w-0 flex-1">
-              <span className="font-medium">{t.label}</span>
-              <span className="text-[11px] font-normal text-muted leading-snug">
-                {blocked ? i18nT('components.approvalModePicker.mode_disabled_by_policy') : t.desc}
-              </span>
-            </span>
-            {s.key === mode && <Check size={12} className="shrink-0 text-accent" />}
-          </DropdownMenuItem>
+          />
           )
         })}
         {/* The shared error surface, not a hand-written line. A 403 from the
@@ -363,6 +526,37 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
             />
           </>
         )}
+        {approveForMeFailed && (
+          <>
+            <ErrorNotice
+              id={approveForMeFailedId}
+              variant="inline"
+              className="px-2 py-1.5"
+              message={approveForMeFailed}
+            />
+            <ErrorNoticeMenuItem
+              Item={DropdownMenuItem}
+              message={approveForMeFailed}
+              describedBy={approveForMeFailedId}
+            />
+          </>
+        )}
+        {yoloAckFailure && (
+          <>
+            <ErrorNotice
+              id={yoloAckFailureId}
+              variant="inline"
+              impact="partial"
+              className="px-2 py-1.5"
+              message={yoloAckFailure}
+            />
+            <ErrorNoticeMenuItem
+              Item={DropdownMenuItem}
+              message={yoloAckFailure}
+              describedBy={yoloAckFailureId}
+            />
+          </>
+        )}
         {yoloConfirm > 0 && (
           <>
             <DropdownMenuSeparator />
@@ -374,21 +568,12 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               onClick={e => e.stopPropagation()}
               onKeyDown={e => e.stopPropagation()}
             >
-              <p className="font-medium text-text">{i18nT('components.approvalModePicker.yolo_mode_is_an_app_wide_setting')}</p>
-              <p className="text-muted mt-0.5">{i18nT('components.approvalModePicker.all_tools_will_get_auto_approved_across_all_sess')}</p>
-              <p className="text-muted mt-1 flex items-center gap-1">
-                <Clock size={11} className="shrink-0" />
-                {yoloDuration === 'until_shutdown'
-                  ? i18nT('components.approvalModePicker.yolo_expiration_until_shutdown')
-                  : i18nT('components.approvalModePicker.yolo_expiration_timed', {
-                      duration: durationLabel(yoloDuration),
-                    })}
-              </p>
+              <YoloConfirmationText duration={yoloDuration} />
               <div className="flex items-center gap-2 mt-1.5">
                 <button
                   autoFocus
                   className="px-2.5 py-1 rounded-md bg-card border border-border text-danger font-medium hover:bg-bg-hover cursor-pointer"
-                  onClick={() => { if (yoloDontAsk) safeSetItem('mc-yolo-ack', '1'); pick('yolo') }}
+                  onClick={() => { if (yoloDontAsk) rememberYoloAck(); pick('yolo') }}
                 >
                   {i18nT('components.approvalModePicker.enable')}
                 </button>
@@ -465,5 +650,6 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
         </div>
       </PopoverContent>
     </Popover>
+    </>
   )
 }

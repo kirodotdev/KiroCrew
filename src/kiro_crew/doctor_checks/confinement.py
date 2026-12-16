@@ -7,6 +7,8 @@ host where the sandbox is broken.
 
 from __future__ import annotations
 
+import contextlib
+import os
 import shlex
 import sys
 from pathlib import Path
@@ -114,6 +116,28 @@ def _doctor_vantage_confined() -> bool:
     return _process_userns_vantage_confined() is True
 
 
+def _crew_vault_hidden() -> str | None:
+    """The sign-in vault file a sandbox keeps this shell from reading, else ``None``.
+
+    The agent sandbox hides the data home's ``kas`` leaf, and on macOS that is a
+    refused read. The vault then fails closed as a sign-in that may not be usable, so
+    the sign-in rows would tell the user to sign in again or sign out of a sign-in
+    that is fine. Only a refused read from a confined shell
+    (:func:`_doctor_vantage_confined`) answers: a vault read and found empty or
+    lapsed, and an unreadable vault outside a sandbox, keep their rows.
+    """
+    try:
+        from kiro_crew.auth.bridge import default_token_store
+
+        default_token_store().holds_no_identity()
+    except PermissionError as exc:
+        if render._known_confined(_doctor_vantage_confined):
+            return render._safe_display(os.fsdecode(exc.filename or "the sign-in vault"))
+    except Exception:  # noqa: BLE001 - any other failure keeps the row's own verdict
+        return None
+    return None
+
+
 def _service_profile_applies(profile_path: Path, profile_name: str) -> bool:
     """True when the installed profile is ATTACHED to the launcher script this
     host currently resolves, and no ``AppArmorProfile=`` directive overrides it.
@@ -124,7 +148,7 @@ def _service_profile_applies(profile_path: Path, profile_name: str) -> bool:
     """
     return (
         cli_doctor.apparmor.service_profile_attachment(
-            cli_doctor.service_linux.kirocrew_bin(),
+            cli_doctor.service_linux.service_attach_path(cli_doctor.service_linux.kirocrew_bin()),
             cli_doctor.service_linux.UNIT_PATH,
             profile_path,
             profile_name,
@@ -212,9 +236,14 @@ def _doctor_sandbox_apparmor(reason: str, issues: list[str]) -> None:
     # install path containing spaces or shell metacharacters must arrive as one
     # argument, not execute.
     try:
-        launcher = str(Path(cli_doctor.service_linux.kirocrew_bin()).resolve(strict=True))
+        attach = cli_doctor.service_linux.service_attach_path(
+            cli_doctor.service_linux.kirocrew_bin()
+        )
+        launcher = str(Path(attach).resolve(strict=True))
     except OSError:
-        launcher = cli_doctor.service_linux.kirocrew_bin()
+        launcher = cli_doctor.service_linux.service_attach_path(
+            cli_doctor.service_linux.kirocrew_bin()
+        )
     print(f"{render._INDENT}  {shlex.quote(launcher)} doctor")
     render._print_wrapped(
         "and read its Sandbox section: launched through the attached path, the "
@@ -237,57 +266,20 @@ def _doctor_kiro_internal_sandbox() -> None:
 
     Not an issue: delegation is a working, audited configuration, so it must not
     add to the ``issues`` list. It is reported because it changes which paths the
-    agent can reach, not because anything is broken.
+    agent can reach, not because anything is broken. The one failure this setting
+    does cause, Kiro Crew's MCP servers not starting under kiro-cli's sandbox, is
+    reported by :func:`_doctor_kiro_sandbox_blocks_crew_mcp` in the MCP Tools
+    section, which knows which harnesses are selected.
 
-    The remedy is conditional on the tier Kiro Crew would ACTUALLY apply
-    (:func:`sandbox.effective_sandbox_mode`, which includes the governance
-    clamp). Telling an operator to disable kiro-cli's sandbox while
-    ``agent.sandbox`` is ``"off"`` would remove the only layer confining the
-    spawn and make ``~/.aws`` and ``~/.ssh`` readable, and the two settings
-    correlate rather than being independently unlikely: ``"off"`` exists to defer
-    isolation to kiro-cli. A tier that cannot be read gets the cautious wording,
-    never the bare recommendation.
+    The remedy is conditional on the tier Kiro Crew would ACTUALLY apply; the one
+    copy of that decision is :func:`kiro_sandbox_conflict.self_sandbox_remedy`,
+    shared with the MCP Tools row and the session-start hint.
     """
-    if sys.platform != "darwin":
-        return
-    try:
-        delegated = cli_doctor.sandbox.kiro_internal_sandbox_enabled()
-    except Exception:  # noqa: BLE001 — doctor must survive an unreadable setting
-        return
-    if not delegated:
+    conflict = cli_doctor.kiro_sandbox_conflict
+    if not conflict.kiro_cli_self_sandboxes():
         return
     settings_path, key = cli_doctor.sandbox.kiro_internal_sandbox_switch()
-    try:
-        own_tier = cli_doctor.sandbox.effective_sandbox_mode(
-            cli_doctor.sandbox.configured_sandbox_mode()
-        )
-    except Exception:  # noqa: BLE001 — an unreadable tier must not shape the advice
-        own_tier = None
-    if own_tier is not None and own_tier != "off":
-        remedy = (
-            f'Set "{key}" to false to hand isolation back to Kiro Crew\'s own profile '
-            f'(agent.sandbox="{own_tier}"), which masks credential paths and leaves the '
-            "rest of your home readable; the value is re-read per spawn, so no restart "
-            "is needed."
-        )
-    elif own_tier == "off":
-        # The remedy inverts here. Recommending the internal sandbox off while
-        # agent.sandbox is also off would remove the ONLY layer confining the
-        # spawn, and the two settings correlate: "off" exists precisely to defer
-        # isolation to kiro-cli. Name the order that keeps a layer at all times.
-        remedy = (
-            f'Do NOT just set "{key}" to false here: agent.sandbox is "off" too, so Kiro '
-            "Crew builds no profile and turning this key off would leave the spawn with "
-            "no OS confinement at all, making credential paths such as ~/.aws and ~/.ssh "
-            'readable. Set agent.sandbox to "auto" first, then either layer owns isolation.'
-        )
-    else:
-        remedy = (
-            f'Before setting "{key}" to false, check that agent.sandbox is not "off": with '
-            "both off the spawn runs with no OS confinement at all and credential paths "
-            "such as ~/.aws and ~/.ssh become readable. Kiro Crew's own tier could not be "
-            "read from here."
-        )
+    remedy = conflict.self_sandbox_remedy()
     print("  kiro-cli:    ⚠️  confined by kiro-cli's own sandbox, not the backend above")
     render._print_wrapped(
         f'{settings_path} sets "{key}": true, so kiro-cli confines itself and Kiro Crew '
@@ -297,6 +289,41 @@ def _doctor_kiro_internal_sandbox() -> None:
         'can fail with "Operation not permitted" while files the session created stay '
         "readable. That is a Seatbelt profile, not macOS privacy: granting the app Full "
         f"Disk Access cannot restore those reads. {remedy}"
+    )
+
+
+def _doctor_kiro_sandbox_blocks_crew_mcp(issues: list[str], *, required: bool) -> None:
+    """Report kiro-cli's own sandbox when it stops Kiro Crew's MCP servers starting.
+
+    With ``"sandbox": true`` in kiro-cli's settings on macOS, kiro-cli confines the
+    MCP servers it starts, ``kirocrew-core`` fails to start there, and every kiro-cli
+    session fails with ``mcp-client(kirocrew-core): initial connection or tool
+    synchronization failed``. The MCP probe above starts the server outside
+    that sandbox, so it passes on that host; this row is the one that can say why
+    sessions still fail.
+
+    *required* is whether a harness selected for either role spawns kiro-cli (the
+    Kiro CLI backend, or KAS through kiro-cli's relay). Then every session on that
+    role fails, so the row is fatal. Otherwise the same finding is advisory and stays
+    out of ``issues``: failing doctor over a backend the host does not use would make
+    a working host red. Silent off macOS and while the setting is off or unreadable.
+    """
+    if not cli_doctor.kiro_sandbox_conflict.kiro_cli_self_sandboxes():
+        return
+    explanation = cli_doctor.kiro_sandbox_conflict.conflict_explanation()
+    if not required:
+        print(
+            "  kiro-cli sandbox: ⚠️  blocks Kiro Crew's MCP servers "
+            "(not used by the selected backends)"
+        )
+        render._print_wrapped(explanation)
+        return
+    print("  kiro-cli sandbox: ❌ blocks Kiro Crew's MCP servers, so sessions fail to start")
+    render._print_wrapped(explanation)
+    settings_path, key = cli_doctor.sandbox.kiro_internal_sandbox_switch()
+    issues.append(
+        f"kiro-cli's own sandbox ({settings_path} \"{key}\": true) stops Kiro Crew's "
+        "MCP servers from starting"
     )
 
 
@@ -312,6 +339,48 @@ def _doctor_sandbox(issues: list[str]) -> None:
     print("\nSandbox")
     _doctor_sandbox_backend(issues)
     _doctor_kiro_internal_sandbox()
+    _doctor_ssh_agent_forward()
+
+
+def _doctor_ssh_agent_forward() -> None:
+    """Name the agents that start without the ssh-agent socket for lack of consent.
+
+    Silent unless this shell runs an ssh-agent (``SSH_AUTH_SOCK`` is set) and at
+    least one harness, under the configured tier, keeps the socket only with the
+    ``ssh_auth_sock_consent.json`` consent, which is not granted. Each line comes
+    from ``sandbox.ssh_auth_sock_consent_notice``, the same reader the gateway uses
+    at that harness's spawn. Doctor judges the configured tier and each harness's
+    declared mask; a per-session mode override can differ.
+
+    Not an issue: a scrubbed socket is the configured behaviour, so it must not add
+    to the ``issues`` list. It is reported because the agent can only say that no
+    ssh keys are available, which does not point at the setting.
+    """
+    if cli_doctor.platform_compat.IS_WINDOWS or not os.environ.get("SSH_AUTH_SOCK"):
+        return
+    try:
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_ROUTING
+        from kiro_crew.agent_sdk.tool_gate import adapter_hidden_credential_dirs
+        from kiro_crew.config.loader import ssh_auth_sock_consent_path
+
+        mode = cli_doctor.sandbox.configured_sandbox_mode()
+        withheld: list[tuple[str, str]] = []
+        for backend in sorted(ACP_BACKEND_ROUTING):
+            notice = cli_doctor.sandbox.ssh_auth_sock_consent_notice(
+                backend, mode, tuple(adapter_hidden_credential_dirs(backend))
+            )
+            if notice:
+                withheld.append((backend, notice))
+    except Exception as exc:  # noqa: BLE001 — doctor must survive a broken probe
+        print(f"  ssh-agent:   ⚠️  could not check ({render._safe_display(exc)})")
+        return
+    if not withheld:
+        return
+    names = ", ".join(backend for backend, _ in withheld)
+    print(f"  ssh-agent:   ⚠️  not forwarded to {names}")
+    # One harness's full line carries the remedy; it is the same for each. It names
+    # the consent file to write, so that path prints whole.
+    render._print_wrapped(withheld[0][1], keep=(str(ssh_auth_sock_consent_path()),))
 
 
 def _doctor_sandbox_backend(issues: list[str]) -> None:
@@ -343,6 +412,22 @@ def _doctor_sandbox_backend(issues: list[str]) -> None:
         return
 
     reason = cli_doctor.sandbox.unavailable_reason() or "no probe detail recorded"
+    remedy = cli_doctor.sandbox.unavailable_remedy()
+    if remedy == cli_doctor.sandbox.REMEDY_USERNS_CAP_ZERO:
+        # The cap read as 0, so the cause is certain even on the uncached ENOSPC
+        # verdict: a broken backend with its fix, never the transient row.
+        print(
+            "  backend:     ❌ none — user namespaces are disabled on this host "
+            "(user.max_user_namespaces=0)"
+        )
+        print(f"{render._INDENT}({reason})")
+        guidance = cli_doctor.sandbox.remedy_guidance(remedy)
+        # The odd segments between backticks are the commands; each prints on one
+        # line, so it pastes as it reads.
+        render._print_wrapped(guidance, keep=tuple(guidance.split("`")[1::2]))
+        render._print_wrapped(cli_doctor.sandbox.remedy_recovery(remedy, kind == "transient"))
+        issues.append("sandbox backend")
+        return
     if kind == "transient":
         print("  backend:     ⚠️  probe failed transiently — not cached; the next spawn re-probes")
         print(f"{render._INDENT}({reason})")
@@ -364,7 +449,6 @@ def _doctor_sandbox_backend(issues: list[str]) -> None:
         )
         return
 
-    remedy = cli_doctor.sandbox.unavailable_remedy()
     if remedy == cli_doctor.sandbox.REMEDY_APPARMOR_USERNS:
         _doctor_sandbox_apparmor(reason, issues)
         return
@@ -432,6 +516,37 @@ def _doctor_sandbox_backend(issues: list[str]) -> None:
                 "servers, app backends and the provider CLIs will report a "
                 "sandbox error. Remove the key to accept this platform's "
                 "default, or set it to true to allow unconfined execution."
+            )
+            return
+        # No config file was read, so the gate keeps its fail-closed default even
+        # where the platform default allows. Name the file, as the spawn refusal in
+        # sandbox_wrap does, rather than asking for an opt-in that may already be set.
+        from kiro_crew.config.paths import data_home_display
+
+        config_file = data_home_display("config.json")
+        config_state = cli_doctor.sandbox._config_not_read()
+        if config_state == cli_doctor.sandbox.CONFIG_UNREADABLE:
+            render._print_wrapped(
+                f"Kiro Crew could not read {config_file} (or "
+                "config.local.json), so it refuses unsandboxed execution "
+                "(agent.sandbox_allow_unsandboxed_exec) and MCP servers, app "
+                "backends and the provider CLIs will report a sandbox error. Make "
+                "the file readable, valid JSON (the log says why after 'Failed to "
+                "load config' or 'Config is not a JSON object').",
+                keep=(config_file,),
+            )
+        elif (
+            config_state == cli_doctor.sandbox.CONFIG_MISSING
+            and cli_doctor.sandbox._platform_allows_unsandboxed()
+        ):
+            render._print_wrapped(
+                f"There is no {config_file}, so Kiro Crew cannot tell "
+                "whether unsandboxed execution (agent.sandbox_allow_unsandboxed_exec) "
+                "is allowed and refuses it: MCP servers, app backends and the "
+                "provider CLIs will report a sandbox error. Restart the gateway "
+                "(`kirocrew restart`), which writes a default config.json when "
+                "none exists.",
+                keep=(config_file,),
             )
         else:
             # Undeclared AND fail-closed: a platform with no backend whose default
@@ -511,8 +626,12 @@ def _doctor_live_target_pointer(issues: list[str]) -> None:
     else:
         print(f"  pointer:     ⚠️  unfit, and will refuse spawns once confined — {unfit.path}")
     # Whole tokens: the remedy names a path and a ``find`` invocation the operator copies,
-    # and the default wrap splits both.
-    render._print_wrapped(unfit.detail)
+    # and the default wrap splits both. A data home can hold a space, so each path the
+    # sentence names (the pointer, its directory, a symlink's target) is kept whole.
+    shown = [unfit.path, os.path.dirname(unfit.path)]
+    with contextlib.suppress(OSError):
+        shown.append(os.readlink(unfit.path))
+    render._print_wrapped(unfit.detail, keep=tuple(shown))
     if confined:
         render._print_wrapped(
             "Until this is fixed every agent spawn on this host fails closed, and the "
@@ -597,14 +716,16 @@ def _doctor_masked_credential_aliases(issues: list[str]) -> None:
             outside_live_any = True
             print(f"  alias:       ⚠️  reported, spawns proceed — {path} ({links} links)")
         # Whole tokens: the remedy names a path and a ``find`` invocation the operator
-        # copies, and the default wrap splits both.
+        # copies, and the default wrap splits both. The command searches the data home the
+        # leaf was found under, and a data home can hold a space, so both paths are kept.
         # An accounted leaf gets the search command WITHOUT the refusal sentence. The full
         # detail opens with "cannot mask", which is what a spawn raises with and the direct
         # contradiction of the "masked for each spawn" line above it.
         if accounted:
-            render._print_wrapped(cli_doctor.sandbox._masked_leaf_alias_search_hint(path))
+            remedy = cli_doctor.sandbox._masked_leaf_alias_search_hint(path)
         else:
-            render._print_wrapped(cli_doctor.sandbox._masked_leaf_multilink_detail(path, links))
+            remedy = cli_doctor.sandbox._masked_leaf_multilink_detail(path, links)
+        render._print_wrapped(remedy, keep=(path, root))
     if refusing:
         render._print_wrapped(
             "Until this is fixed every agent spawn on this host fails closed, and the "

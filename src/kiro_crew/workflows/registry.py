@@ -18,9 +18,13 @@ to callers are plain dicts (JSON-serializable, never the live objects).
 from __future__ import annotations
 
 import asyncio
+import math
+import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
+
+from kiro_crew.strict_json import json_plain, json_portable
 
 from . import WorkflowEvent
 
@@ -32,6 +36,16 @@ STATUS_FAILED = "failed"
 STATUS_CANCELLED = "cancelled"
 ACTIVE_STATUSES = frozenset({STATUS_RUNNING, STATUS_PAUSED})
 _TERMINAL_EVENT_TYPES = frozenset({"run_finished", "run_failed", "run_cancelled"})
+
+# Hard caps on the retained fallback-slot fields, applied where they are stored:
+# a direct POST /api/workflows/run can bypass the MCP tool's bound, and the value
+# would otherwise live in memory, every checkpoint and every run-list poll. The
+# folder-id cap holds a 12-hex sidebar folder id with margin. FALLBACK_TITLE_MAX
+# is the one source of the title cap: the injector's cleaner and the
+# WORKFLOW_RUN_SCHEMA ``title`` field import it
+# (the ``a-bound-bounds-every-field-it-retains`` rule).
+FALLBACK_TITLE_MAX = 200
+_FALLBACK_FOLDER_ID_MAX = 64
 
 # Max concurrently-tracked runs kept in memory (oldest finished evicted first).
 DEFAULT_MAX_RUNS = 200
@@ -58,6 +72,23 @@ async def _await_owned(task: "asyncio.Task[Any]") -> Any:
     if cancelled:
         raise asyncio.CancelledError
     return result
+
+
+def _stored_limit(value: Any) -> Optional[int]:
+    """A stored run limit, or None when absent or not a non-negative int (old records)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _stored_time(value: Any) -> Optional[float]:
+    """A stored epoch time, or None when absent or not a positive finite number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return float(value) if math.isfinite(value) and value > 0 else None
+    except OverflowError:  # an integer too large for a float is no time at all
+        return None
 
 
 def _int_key(k: Any) -> Any:
@@ -100,6 +131,23 @@ class RunHandle:
     execution_context: Any = None
     memory_mode: str = "persistent"
     args: dict = field(default_factory=dict)
+    # Opt-in titling/filing for the fallback ``workflow-<run_id>`` slot a run
+    # falls back to when its originating session is gone. Both are empty by
+    # default, which keeps the ``Workflow: <name>`` title and the unfiled
+    # default. ``fallback_folder_id`` is an ALREADY-RESOLVED folder id (the
+    # workflow_run tool resolves a path to an id up front); the injector files
+    # the fallback slot under it only when that folder still exists.
+    fallback_title: str = ""
+    fallback_folder_id: str = ""
+    # The limits the run was launched with, kept so a rerun runs under them too.
+    timeout_secs: Optional[int] = None
+    budget_total: Optional[int] = None
+    # When the run was admitted (epoch seconds): the one start time every run has, kept
+    # across a restart so the run list keeps its order. None on an older record.
+    admitted_at: Optional[float] = field(default_factory=time.time)
+    # The run's ``ctx.now``, kept so a rerun that replays calls sees the same prompts
+    # (and so the same fingerprints) the prior run built. "" on an older record.
+    now: str = ""
     agent_results: dict = field(default_factory=dict)  # call_index → result (resume cache)
     # call_index → bounded reason that call failed. Kept next to agent_results so a
     # missing payload always comes with an explanation instead of a bare ok=False.
@@ -128,6 +176,43 @@ class RunHandle:
     _persist_generation: int = field(default=0, init=False, repr=False, compare=False)
     # Live durability health, separate from the workflow function's outcome.
     _persistence_error: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    # ``(events, length, last event, status, (phase, last_log, ended_at))`` as
+    # :meth:`_progress` last walked them.
+    _progress_memo: Optional[
+        tuple[
+            list[WorkflowEvent],
+            int,
+            Optional[WorkflowEvent],
+            str,
+            tuple[str, str, Optional[str]],
+        ]
+    ] = field(default=None, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        # Bound the retained fallback-slot fields at the one point every
+        # construction path passes through (start, restore, rerun, tests), so a
+        # body value that skipped the MCP schema cannot be stored, checkpointed
+        # or polled back unbounded. Non-strings are coerced to "" rather than
+        # trusted. REDACT the full title BEFORE the length cap: cutting first
+        # could slice a credential below the redactor's matching threshold, so a
+        # partial token would then survive checkpoint and snapshot redaction and
+        # reach disk/the dashboard. Redacting the whole string first closes that.
+        if isinstance(self.fallback_title, str) and self.fallback_title:
+            from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+            try:
+                cleaned, _ = redact_exfiltration_urls(self.fallback_title)
+                cleaned, _ = redact_credentials(cleaned)
+            except Exception:
+                cleaned = ""
+            self.fallback_title = cleaned[:FALLBACK_TITLE_MAX]
+        else:
+            self.fallback_title = ""
+        self.fallback_folder_id = (
+            self.fallback_folder_id[:_FALLBACK_FOLDER_ID_MAX]
+            if isinstance(self.fallback_folder_id, str)
+            else ""
+        )
 
     @property
     def allows_persistence(self) -> bool:
@@ -146,6 +231,7 @@ class RunHandle:
         injection (``on_done``) and the single-run endpoints keep the default
         and still see the full result.
         """
+        phase, last_log, ended_at = self._progress()
         snap: dict[str, Any] = {
             "run_id": self.run_id,
             "name": self.name,
@@ -165,6 +251,8 @@ class RunHandle:
             "task_id": self.task_id,
             "capabilities": list(self.capabilities),
             "completion_injection": self.completion_injection,
+            "fallback_title": self.fallback_title,
+            "fallback_folder_id": self.fallback_folder_id,
             "workflow_id": self.workflow_id,
             "workflow_slug": self.workflow_slug,
             "workflow_revision": self.workflow_revision,
@@ -180,36 +268,37 @@ class RunHandle:
             # Live progress for the compact list view (sidebar + chat indicator):
             # the current phase title and most recent narrator line, derived from
             # the event stream so no extra plumbing is needed.
-            "phase": self._current_phase(),
-            "last_log": self._last_log(),
+            "phase": phase,
+            "last_log": last_log,
+            # When the run reached its terminal state, so a reader can tell a
+            # failure from minutes ago from one weeks old. None while active.
+            "ended_at": ended_at,
         }
         if self._persistence_error and not self.error:
             snap["error_code"] = "workflow_checkpoint_failed"
         if include_result:
             snap["result"] = self.result
-        # Work that outlived a run which ENDED WITHOUT a usable return value
-        # (ceiling / cancel / crash). Keyed on STATUS, not on ``result is None``:
-        # a run can finish and legitimately return None (a script with no return,
-        # or whose last statement is a failed agent call), and a still-running run
-        # has no result yet — neither lost anything, so reporting partials for them
-        # would both mislead the reader and re-send every payload on every poll.
-        # The COUNTS ride in the compact view so a completion message can say the
-        # work survived; the payloads themselves ride only in the detail view.
+        # Partials are work that outlived a run which ENDED WITHOUT a usable return
+        # value (ceiling / cancel / crash). Keyed on STATUS, not ``result is None``:
+        # a finished run may legitimately return None, and an active run has no
+        # result yet. Counts ride in the compact view, payloads only in detail.
         ended_without_result = self.status not in ACTIVE_STATUSES | {STATUS_FINISHED}
-        partials = self.agent_results if ended_without_result else {}
+        # A failed call keeps its agent_results slot (the resume cache) but its
+        # reason is under agent_errors, so partials cover only calls with no
+        # recorded failure and never double-count one.
+        partials = (
+            {k: v for k, v in self.agent_results.items() if k not in self.agent_errors}
+            if ended_without_result
+            else {}
+        )
         if partials:
             snap["partial_result_count"] = len(partials)
         if self.agent_errors:
             snap["agent_error_count"] = len(self.agent_errors)
-        # Settled per-call outputs of a FINISHED run. ``partial_results`` above is
-        # the channel for runs that ended WITHOUT a usable result
-        # (failed/cancelled); a finished run exposes its per-call outputs here
-        # instead — the COUNT in the compact view, the payloads only in the FULL
-        # detail view (mirroring result/events/partial_results). An active run
-        # omits both (still accumulating, so reporting would re-send churning
-        # state every poll), and a failed/cancelled run keeps partial_results (no
-        # double report). This is a factual record of the calls that settled, NOT
-        # a claim the run produced a validated business artifact.
+        # Settled per-call outputs of a FINISHED run: the count in the compact
+        # view, payloads only in detail. An active run omits them (still churning)
+        # and a failed/cancelled run reports partial_results instead. A record of
+        # settled calls, not a claim the run produced a validated artifact.
         finished_results = self.agent_results if self.status == STATUS_FINISHED else {}
         if finished_results:
             snap["agent_result_count"] = len(finished_results)
@@ -227,6 +316,32 @@ class RunHandle:
                 snap["agent_results"] = _str_keyed(finished_results)
         return snap
 
+    def _progress(self) -> tuple[str, str, Optional[str]]:
+        """``(phase, last_log, ended_at)``, walked from the events once per change.
+
+        The run list rebuilds every retained run's compact view on each poll, and
+        the walk visits every event past the latest phase and log. Events are only
+        appended (or a reopened host run's terminal event popped), so a walk is
+        reused while the list, its length, its last event and the status are the
+        ones it read. Identity, not equality: comparing lists by value walks them.
+        """
+        events = self.events
+        length = len(events)
+        last = events[-1] if events else None
+        status = self.status
+        memo = self._progress_memo
+        if (
+            memo is not None
+            and memo[0] is events
+            and memo[1] == length
+            and memo[2] is last
+            and memo[3] == status
+        ):
+            return memo[4]
+        progress = (self._current_phase(), self._last_log(), self._ended_at())
+        self._progress_memo = (events, length, last, status, progress)
+        return progress
+
     def _latest(self, event_type: str, key: str) -> str:
         """``data[key]`` of the most recent event of ``event_type``, else ``""``."""
         for e in reversed(self.events):
@@ -237,6 +352,17 @@ class RunHandle:
     def _current_phase(self) -> str:
         """Title of the most recent ``phase_started`` event (live progress)."""
         return self._latest("phase_started", "title")
+
+    def _ended_at(self) -> str | None:
+        """Terminal-event timestamp, or last activity for an ended run without one."""
+        for e in reversed(self.events):
+            if e.type in _TERMINAL_EVENT_TYPES:
+                return e.ts
+        # Restored interruptions and driver exceptions can lack a terminal event;
+        # their last recorded activity stays stable across gateway restarts.
+        if self.status not in ACTIVE_STATUSES and self.events:
+            return self.events[-1].ts
+        return None
 
     def _last_log(self) -> str:
         """Most recent narrator ``log`` message (live progress)."""
@@ -267,6 +393,12 @@ class RunHandle:
             "task_id": self.task_id,
             "capabilities": list(self.capabilities),
             "completion_injection": self.completion_injection,
+            "fallback_title": self.fallback_title,
+            "fallback_folder_id": self.fallback_folder_id,
+            "timeout_secs": self.timeout_secs,
+            "budget_total": self.budget_total,
+            "admitted_at": self.admitted_at,
+            "now": self.now,
             "workflow_id": self.workflow_id,
             "workflow_slug": self.workflow_slug,
             "workflow_revision": self.workflow_revision,
@@ -291,6 +423,9 @@ class RunHandle:
     def from_store_json(cls, obj: dict) -> "RunHandle":
         from kiro_crew.execution_context import execution_from_record
 
+        # A run stored before records were kept strict JSON can hold Infinity/NaN,
+        # which Python reads back but the dashboard cannot parse.
+        obj = json_portable(obj)
         status = obj.get("status", STATUS_FINISHED)
         error = obj.get("error")
         derived_from = obj.get("derived_from") or {}
@@ -318,6 +453,12 @@ class RunHandle:
             task_id=obj.get("task_id", ""),
             capabilities=tuple(obj.get("capabilities") or ()),
             completion_injection=obj.get("completion_injection", True) is True,
+            fallback_title=obj.get("fallback_title", ""),
+            fallback_folder_id=obj.get("fallback_folder_id", ""),
+            timeout_secs=_stored_limit(obj.get("timeout_secs")),
+            budget_total=_stored_limit(obj.get("budget_total")),
+            admitted_at=_stored_time(obj.get("admitted_at")),
+            now=obj["now"] if isinstance(obj.get("now"), str) else "",
             workflow_id=obj.get("workflow_id", ""),
             workflow_slug=obj.get("workflow_slug", ""),
             workflow_revision=int(obj.get("workflow_revision") or 0),
@@ -500,7 +641,7 @@ class RunRegistry:
         h = self._runs.get(run_id)
         if h is None:
             return
-        h.agent_results[call_index] = result
+        h.agent_results[call_index] = json_portable(result)
         if fingerprint:
             h.agent_fingerprints[call_index] = fingerprint
         if error or not ok:
@@ -513,7 +654,7 @@ class RunRegistry:
         if h is None or h.status not in ACTIVE_STATUSES:
             return None  # idempotent: only the first terminal transition counts
         h.status = status
-        h.result = result
+        h.result = json_plain(result)
         h.error = error
         return h
 
@@ -576,23 +717,29 @@ class RunRegistry:
         handle = self._runs.get(run_id)
         if handle is None or self._store is None or not handle.allows_persistence:
             return
-        payload = handle.to_store_json()
         handle._persist_generation += 1
         generation = handle._persist_generation
         if handle._persist_lock is None:
             handle._persist_lock = asyncio.Lock()
         lock = handle._persist_lock
+        # With no write in flight the record is copied now, as of this moment,
+        # and that copy is written even if a newer checkpoint arrives before its
+        # turn. Behind a write in flight it is copied only once this checkpoint
+        # holds the lock and is still the newest, so a replaced one copies nothing.
+        payload = None if lock.locked() else handle.to_store_json()
 
         async def _write_latest() -> None:
             async with lock:
-                if (
-                    generation != handle._persist_generation
-                    or self._runs.get(run_id) is not handle
-                    or not handle.allows_persistence
-                ):
+                if self._runs.get(run_id) is not handle or not handle.allows_persistence:
+                    return
+                if payload is not None:
+                    record = payload
+                elif generation == handle._persist_generation:
+                    record = handle.to_store_json()
+                else:
                     return
                 handle._persistence_error = await asyncio.to_thread(
-                    self._persist_snapshot, run_id, payload
+                    self._persist_snapshot, run_id, record
                 )
 
         # A worker cannot be stopped after dispatch. Retain its lock and drain
@@ -688,15 +835,10 @@ class RunRegistry:
             if handle is None:
                 continue
             loaded += 1
-            # Idempotent restart writeback: a record stored as "running" is
-            # demoted to failed by from_store_json (it cannot resume in a new
-            # process). Persist the corrected state so the durable record
-            # matches memory and an external reader does not keep seeing
-            # "running". Only running->failed writes; an already-terminal
-            # record is left untouched, so repeated restarts converge.
-            # to_store_json carries the full record, so payloads
-            # (agent_results / agent_errors), source, provenance and args
-            # survive the writeback.
+            # from_store_json demoted a stored "running" record to failed; persist
+            # that so the durable record matches memory. Only running->failed
+            # writes, so repeated restarts converge, and to_store_json carries the
+            # full record so nothing is lost in the writeback.
             if obj.get("status") == STATUS_RUNNING:
                 self._persist(handle)
                 self._ended_by_restart.append(handle)
@@ -815,7 +957,14 @@ async def start_background_run(
     workflow_id: str = "",
     workflow_slug: str = "",
     workflow_revision: int = 0,
+    derived_from_workflow_id: str = "",
+    derived_from_revision: int = 0,
+    fallback_title: str = "",
+    fallback_folder_id: str = "",
     admission_closed: Optional[Callable[[], bool]] = None,
+    timeout_secs: Optional[int] = None,
+    budget_total: Optional[int] = None,
+    now: str = "",
 ) -> str:
     """Schedule a workflow run on the loop, register a handle, return its run_id.
 
@@ -840,6 +989,13 @@ async def start_background_run(
         workflow_id=workflow_id,
         workflow_slug=workflow_slug,
         workflow_revision=workflow_revision,
+        derived_from_workflow_id=derived_from_workflow_id,
+        derived_from_revision=derived_from_revision,
+        fallback_title=fallback_title,
+        fallback_folder_id=fallback_folder_id,
+        timeout_secs=timeout_secs,
+        budget_total=budget_total,
+        now=now,
     )
     await registry.register_async(handle)
     if admission_closed is not None and admission_closed():
@@ -858,12 +1014,19 @@ async def start_background_run(
             # while the run was executing, and a terminal path that hands back a
             # partial (or empty) map must not erase them.
             if agent_results:
-                handle.agent_results.update(agent_results)
+                handle.agent_results.update(json_portable(agent_results))
         except asyncio.CancelledError:
             await registry.mark_terminal_async(run_id, STATUS_CANCELLED, error="cancelled")
             raise
-        except Exception as exc:  # noqa: BLE001 - capture, never crash the loop
+        except BaseException as exc:  # noqa: BLE001 - capture, never crash the loop
+            # Never leave the run "running" with a dead driver: Cancel would then
+            # report success on a task that is already gone. A closing coroutine
+            # must not await; an interrupt or exit is marked, then goes on up.
+            if isinstance(exc, GeneratorExit):
+                raise
             await registry.mark_terminal_async(run_id, STATUS_FAILED, error=repr(exc))
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
         else:
             # The runner has already selected its outcome. Cancellation while
             # flushing must drain that outcome, not reinterpret success as cancel.

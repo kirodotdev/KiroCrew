@@ -2,7 +2,7 @@
 
 Resident and peak memory, heap trimming and the malloc arena cap, open descriptors,
 CPU time, one-pass process-subtree samples, and the host's total and available
-memory, CPU load and memory pressure.
+memory, CPU load, memory pressure and power source (mains or battery).
 
 One of the owners ``kiro_crew.platform_compat`` is split into: every name here stays
 readable and patchable as ``kiro_crew.platform_compat.<name>``.
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes.util
+import functools
 import logging
 import os
 import sys
@@ -20,7 +21,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Callable, Mapping, NamedTuple, Optional
 
-from kiro_crew.platform_compat_identity import _windows_process_handle_identity, process_matches
+from kiro_crew.platform_compat_identity import process_matches
 from kiro_crew.platform_compat_liveness import process_thread_count
 from kiro_crew.platform_compat_native import (
     _PROCESS_QUERY_LIMITED_INFORMATION,
@@ -40,11 +41,7 @@ from kiro_crew.platform_compat_proctable import (
     _proc_cpu_jiffies,
     _proc_status_rss_kb,
 )
-from kiro_crew.platform_compat_winproc import (
-    _open_process_termination_handle,
-    close_process_handle,
-    descendant_termination_handles,
-)
+from kiro_crew.platform_compat_winproc import windows_lineage_tree_pids
 
 if IS_POSIX:
     import resource
@@ -318,6 +315,13 @@ def proc_rss_bytes() -> int:
 HEAP_TRIM_INTERVAL_SECONDS = 10 * 60.0
 HEAP_TRIM_RSS_THRESHOLD_BYTES = 1536 * 1024 * 1024
 HEAP_TRIM_LOG_THRESHOLD_BYTES = 16 * 1024 * 1024
+# A gateway counts as quiet while its own CPU stays under this many cores; one
+# trim runs once it has been quiet this long after work. The RSS floor for that
+# pass is lower than the periodic one: a quiet trim costs nothing on the request
+# path, and a gateway without a local embedding model rarely reaches 1.5 GB.
+HEAP_TRIM_IDLE_SECONDS = 30.0
+HEAP_TRIM_IDLE_CPU_CORES = 0.1
+HEAP_TRIM_IDLE_RSS_THRESHOLD_BYTES = 512 * 1024 * 1024
 # Must remain below the heartbeat interval.  A queued or wedged default-executor
 # worker forfeits this maintenance pass instead of starving the liveness beat.
 HEAP_TRIM_TIMEOUT_SECONDS = 2.0
@@ -332,7 +336,8 @@ def _malloc_trim() -> bool:
         trim.argtypes = [ctypes.c_size_t]
         trim.restype = ctypes.c_int
         return bool(trim(0))
-    except (AttributeError, OSError):
+    except (AttributeError, OSError, TypeError):
+        # TypeError: on Windows ``ctypes.CDLL(None)`` fails on ``'/' in None``.
         return False
 
 
@@ -342,9 +347,15 @@ def _malloc_trim() -> bool:
 # ~90 such heaps holding ~2.2 GB. A/B on paired seeded pods:
 # a cap of 4 cut peak RSS ~4.0 -> ~3.1 GB and heap RSS ~2.2 -> ~1.1 GB with no
 # throughput or p95 regression; a cap of 2 saved slightly more but cost ~3%
-# throughput and +5-7% p95 on /api/sessions under saturation, so 4 is the default.
+# throughput and +5-7% p95 on /api/sessions under pod saturation.
+# Later paired runs (6 + 6, interleaved, real data copy) measured 2 against 4:
+# on 8 cores with 8 concurrent dashboard clients, steady PSS 1330 -> 1160 MiB and
+# peak 1390 -> 1230 MiB; on 32 cores with 16 and 64 closed-loop clients
+# saturating the gateway, PSS after load fell 90-110 MiB and throughput and p95
+# stayed inside cap 4's own run-to-run spread. So 2 is the default;
+# KIROCREW_MALLOC_ARENA_MAX=4 restores the old cap.
 _M_ARENA_MAX = -8
-GATEWAY_MALLOC_ARENA_MAX = 4
+GATEWAY_MALLOC_ARENA_MAX = 2
 #: Operator override for the gateway's arena cap: a positive integer replaces the
 #: default, ``0`` (or any non-positive value) leaves glibc's own default alone.
 MALLOC_ARENA_MAX_ENV = "KIROCREW_MALLOC_ARENA_MAX"
@@ -431,6 +442,46 @@ def limit_malloc_arenas(
         return MallocArenaCap()
 
 
+#: Arena cap handed to Crew's own KAS engine (Node) as ``MALLOC_ARENA_MAX``.
+#: Paired runs (default / 2 / default again, 3-7 rounds, one engine per session,
+#: 1-4 sessions loading 14-66 MB histories) on 4-core/16 GB and 8-core/32 GB
+#: hosts: each engine 15-31 MiB smaller after its sessions close, smaller or
+#: inside the default's own spread while idle or loaded, and session ready and
+#: history load times inside the default's own spread.
+ENGINE_MALLOC_ARENA_MAX = 2
+
+#: glibc mmap threshold (bytes) handed to Crew's own KAS engine as
+#: ``MALLOC_MMAP_THRESHOLD_``. Allocations of this size and up get their own
+#: mapping, which ``free`` unmaps. Without it the engine keeps ~95 MB (0.66.117)
+#: to ~104 MB (0.66.157) of freed start-up memory in its brk heap for its whole
+#: life: V8's malloc peaks near 100 MB while it parses the 16.9 MB bundle and is
+#: back to ~2 MB after. Measured on 0.66.157, one engine, 3 sessions x 7 servers,
+#: 30 s idle, 3 interleaved runs: settled RSS 316 -> 212 MB, brk heap 104 -> 9 MB,
+#: CPU-s and init time inside the unchanged run's own spread. 65536 left the brk
+#: heap as it was (0.66.117).
+ENGINE_MALLOC_MMAP_THRESHOLD = 32768
+
+
+def engine_malloc_arena_env(env: dict[str, str]) -> None:
+    """Set glibc malloc limits in a child about to be spawned, through *env*.
+
+    The child is another program (Crew's KAS engine, a Node process), so
+    ``mallopt`` cannot reach it: glibc reads ``MALLOC_ARENA_MAX`` and
+    ``MALLOC_MMAP_THRESHOLD_`` once, at the child's first allocation. Processes
+    that child spawns in turn inherit them. Each is set on its own: an
+    operator's own variable (any value, empty included) or its
+    ``glibc.malloc.arena_max`` / ``glibc.malloc.mmap_threshold`` tunable is left
+    as it is. Set only on Linux; a non-glibc libc (musl) ignores both variables.
+    """
+    if not IS_LINUX:
+        return
+    tunables = env.get("GLIBC_TUNABLES", "")
+    if "MALLOC_ARENA_MAX" not in env and "glibc.malloc.arena_max" not in tunables:
+        env["MALLOC_ARENA_MAX"] = str(ENGINE_MALLOC_ARENA_MAX)
+    if "MALLOC_MMAP_THRESHOLD_" not in env and "glibc.malloc.mmap_threshold" not in tunables:
+        env["MALLOC_MMAP_THRESHOLD_"] = str(ENGINE_MALLOC_MMAP_THRESHOLD)
+
+
 def log_malloc_arena_cap(result: MallocArenaCap) -> None:
     """Log *result* once logging is configured; silent when nothing was asked."""
     if result.applied:
@@ -448,6 +499,7 @@ def trim_heap_if_needed(
     *,
     rss_reader: Callable[[], int | None] | None = None,
     trimmer: Callable[[], bool] | None = None,
+    threshold: int = HEAP_TRIM_RSS_THRESHOLD_BYTES,
 ) -> int:
     """Return bytes released from a large Linux gateway heap.
 
@@ -464,7 +516,7 @@ def trim_heap_if_needed(
         before = read_rss()
         if before is None:
             return 0
-        if before < HEAP_TRIM_RSS_THRESHOLD_BYTES:
+        if before < threshold:
             return 0
         if not (trimmer or _malloc_trim)():
             return 0
@@ -485,6 +537,12 @@ class HeapTrimMaintainer:
     thread; ``_inflight`` prevents another from being submitted until that
     worker returns. If cancellation wins before the worker starts, maintenance
     remains disabled for this object, which is the safe failure mode.
+
+    Besides the periodic pass, one trim runs when the gateway goes quiet after
+    work: its own CPU stayed under ``HEAP_TRIM_IDLE_CPU_CORES`` for
+    ``HEAP_TRIM_IDLE_SECONDS``. Busy work leaves free pages inside the heap;
+    trimming while requests run makes the next ones fault those pages back in,
+    so the quiet moment is when giving them back costs nothing.
     """
 
     def __init__(
@@ -492,11 +550,31 @@ class HeapTrimMaintainer:
         *,
         clock: Callable[[], float] = time.monotonic,
         trim: Callable[[], int] = trim_heap_if_needed,
+        idle_trim: Callable[[], int] | None = None,
+        cpu_clock: Callable[[], float] = time.process_time,
     ) -> None:
         self._clock = clock
         self._trim = trim
-        self._next_trim = clock() + HEAP_TRIM_INTERVAL_SECONDS
+        self._idle_trim = idle_trim or _idle_heap_trim
+        self._cpu_clock = cpu_clock
+        now = clock()
+        self._next_trim = now + HEAP_TRIM_INTERVAL_SECONDS
         self._inflight = False
+        # Boot is work, so the first quiet stretch after it owes a trim.
+        self._idle_owed = True
+        self._quiet_since = now
+        self._last_tick = now
+        self._last_cpu = cpu_clock()
+
+    def _idle_due(self, now: float) -> bool:
+        """Track quiet ticks; true once a quiet stretch after work is long enough."""
+        cpu = self._cpu_clock()
+        span = now - self._last_tick
+        if span > 0 and (cpu - self._last_cpu) / span >= HEAP_TRIM_IDLE_CPU_CORES:
+            self._idle_owed = True
+            self._quiet_since = now
+        self._last_tick, self._last_cpu = now, cpu
+        return self._idle_owed and now - self._quiet_since >= HEAP_TRIM_IDLE_SECONDS
 
     async def maybe_trim(self) -> int:
         """Return bytes released, or zero when skipped, timed out, or failed."""
@@ -504,13 +582,17 @@ class HeapTrimMaintainer:
             if not IS_LINUX:
                 return 0
             now = self._clock()
-            if now < self._next_trim or self._inflight:
+            idle = self._idle_due(now)
+            if self._inflight or (now < self._next_trim and not idle):
                 return 0
             self._next_trim = now + HEAP_TRIM_INTERVAL_SECONDS
+            self._idle_owed = False
             self._inflight = True
             try:
                 return await asyncio.wait_for(
-                    asyncio.to_thread(self._run_trim),
+                    asyncio.to_thread(
+                        functools.partial(self._run_trim, self._idle_trim if idle else self._trim)
+                    ),
                     timeout=HEAP_TRIM_TIMEOUT_SECONDS,
                 )
             except (asyncio.TimeoutError, TimeoutError):
@@ -520,12 +602,17 @@ class HeapTrimMaintainer:
             logger.debug("gateway heap trim failed", exc_info=True)
             return 0
 
-    def _run_trim(self) -> int:
+    def _run_trim(self, trim: Callable[[], int]) -> int:
         """Worker-thread wrapper that releases the single in-flight slot."""
         try:
-            return self._trim()
+            return trim()
         finally:
             self._inflight = False
+
+
+def _idle_heap_trim() -> int:
+    """The quiet-time pass: the same trim with the lower idle RSS floor."""
+    return trim_heap_if_needed(threshold=HEAP_TRIM_IDLE_RSS_THRESHOLD_BYTES)
 
 
 def proc_peak_rss_bytes() -> int:
@@ -573,20 +660,34 @@ def count_open_fds() -> int | None:
             continue
     if not IS_WINDOWS:
         return None
+    return _windows_handle_count()
+
+
+def _windows_handle_count(process_handle: int | None = None) -> int | None:
+    """``GetProcessHandleCount`` of *process_handle*, or of this process when None.
+
+    The one ctypes setup behind :func:`count_open_fds` and
+    :func:`proc_handle_count_for_pid`. Windows only; None on any failure. The
+    caller owns *process_handle* and closes it.
+    """
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-        # argtypes/restype are load-bearing on 64-bit: without them ctypes
-        # defaults GetCurrentProcess's return to a 32-bit int and TRUNCATES the
-        # pseudo-handle (see _windows_memory_counters).
-        kernel32.GetCurrentProcess.argtypes = []
-        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        if process_handle is None:
+            # argtypes/restype are load-bearing on 64-bit: without them ctypes
+            # defaults GetCurrentProcess's return to a 32-bit int and TRUNCATES
+            # the pseudo-handle (see _windows_memory_counters).
+            kernel32.GetCurrentProcess.argtypes = []
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            target = kernel32.GetCurrentProcess()
+        else:
+            target = wintypes.HANDLE(process_handle)
         kernel32.GetProcessHandleCount.argtypes = [
             wintypes.HANDLE,
             ctypes.POINTER(wintypes.DWORD),
         ]
         kernel32.GetProcessHandleCount.restype = wintypes.BOOL
         handle_count = wintypes.DWORD()
-        if kernel32.GetProcessHandleCount(kernel32.GetCurrentProcess(), ctypes.byref(handle_count)):
+        if kernel32.GetProcessHandleCount(target, ctypes.byref(handle_count)):
             return int(handle_count.value)
         return None
     except Exception:
@@ -641,6 +742,23 @@ def proc_rss_bytes_for_pid(pid: int) -> int | None:
         return None
 
 
+def proc_handle_count_for_pid(pid: int) -> int | None:
+    """Kernel HANDLE count of an ARBITRARY *pid* on Windows, or None.
+
+    The per-pid twin of the Windows branch of :func:`count_open_fds`. None on
+    every other platform, for an unopenable pid, and on any failure.
+    """
+    if not IS_WINDOWS or type(pid) is not int or pid <= 0:
+        return None
+    handle = _open_process_query_handle(pid)
+    if handle is None:
+        return None
+    try:
+        return _windows_handle_count(handle)
+    finally:
+        _close_process_handle(handle)
+
+
 # --- /proc process-subtree sampling ----------------------------------------
 #
 # ONE walk for its two callers, ``mcp_gateway.pool`` and ``subagent``: a
@@ -691,15 +809,16 @@ def proc_cpu_nanos_for_pid(pid: int) -> int | None:
 
     - Linux: ``_proc_cpu_jiffies`` scaled by ``SC_CLK_TCK``. Never None — an
       unreadable pid reads 0 there, which a delta correctly sees as flat.
-    - macOS: ``libproc.proc_pidinfo(PROC_PIDTASKINFO)``, already nanoseconds.
+    - macOS: ``libproc.proc_pidinfo(PROC_PIDTASKINFO)``, scaled from Mach
+      ticks to nanoseconds by ``hw.tbfrequency``.
     - Windows: ``GetProcessTimes`` kernel+user (100-ns units) over a query-only
       handle.
     - Any other platform: None.
 
     Root pid ONLY — deliberately no subtree walk here: this probe runs on a read
     loop's cadence and Windows has no child enumeration cheap enough for that. A
-    caller that needs the subtree total uses :func:`proc_subtree_sample` on Linux,
-    or walks :func:`darwin_child_pids` and sums this per pid on macOS (the
+    caller that needs the subtree total uses :func:`proc_subtree_sample` on Linux
+    and Windows, or walks :func:`darwin_child_pids` and sums this per pid on macOS (the
     liveness oracle's darwin backend does exactly that).
     """
     if type(pid) is not int or pid <= 0:
@@ -776,10 +895,15 @@ class SubtreeSample(NamedTuple):
     pss_kb: int = -1
 
 
-def _proc_pss_kb(pid: int) -> int:
-    """Proportional set size (KiB) of one *pid* from ``smaps_rollup``, or -1."""
+def _proc_pss_kb(pid: int, *, proc_root: "Path | None" = None) -> int:
+    """Proportional set size (KiB) of one *pid* from ``smaps_rollup``, or -1.
+
+    -1 is "no reading" (gone, denied, malformed), never zero. *proc_root*
+    substitutes a fixture process table.
+    """
+    root = proc_root if proc_root is not None else "/proc"
     try:
-        with open(f"/proc/{pid}/smaps_rollup", encoding="ascii") as fh:
+        with open(f"{root}/{pid}/smaps_rollup", encoding="ascii") as fh:
             for line in fh:
                 if line.startswith("Pss:"):
                     return int(line.split()[1])
@@ -825,6 +949,11 @@ def proc_subtree_sample(
     tables, so it costs far more than a ``status`` read: for an occasional
     one-off reading, never a periodic sweep.
 
+    Windows has no ``/proc``: there the tree is the lineage-validated one
+    :func:`descendant_termination_handles` returns (two Toolhelp snapshots), RSS
+    is the members' summed working sets and CPU their summed ``GetProcessTimes``
+    in 100 Hz ticks. :func:`proc_rss_tree_mb_for_pid` reads this same walk.
+
     Coverage caveat for a new caller: the walk reads
     ``/proc/<pid>/task/<tid>/children``, which needs ``CONFIG_PROC_CHILDREN`` and
     is documented as reliable only for frozen tasks, so a live tree can come back
@@ -838,6 +967,25 @@ def proc_subtree_sample(
     """
     if not pid:
         return SubtreeSample(-1, 0, None, None)
+    if IS_WINDOWS:
+        if type(pid) is not int or pid <= 1 or not (rss or jiffies):
+            return SubtreeSample(-1, 0, None, None)
+        rss_bytes: int | None = None
+        cpu_nanos = 0
+        # An unanchored root, one whose identity shows a recycled PID, or a failed
+        # enumeration (a transient snapshot race) is measured alone rather than
+        # as an unvalidated tree.
+        with windows_lineage_tree_pids(pid) as tree:
+            for member in tree or (pid,):
+                member_rss = proc_rss_bytes_for_pid(member) if rss else None
+                if member_rss is not None:
+                    rss_bytes = (rss_bytes or 0) + member_rss
+                if jiffies:
+                    cpu_nanos += proc_cpu_nanos_for_pid(member) or 0
+        # CPU in ticks of 100 Hz, the clock rate callers assume where
+        # ``SC_CLK_TCK`` does not exist, so their CPU math holds.
+        rss_kb = -1 if rss_bytes is None else rss_bytes // 1024
+        return SubtreeSample(rss_kb, cpu_nanos // 10_000_000, None, None)
     # The counts share RSS's liveness probe: a root pid whose own status cannot
     # be read has nothing to attribute, so there is nothing to count either.
     own_rss = _proc_status_rss_kb(pid) if (rss or counts) else -1
@@ -903,36 +1051,8 @@ def proc_rss_tree_mb_for_pid(pid: int) -> float | None:
         return None
     if type(pid) is not int or pid <= 1:
         return None
-    root_handle = _open_process_termination_handle(pid)
-    if root_handle is None:
-        # Cannot even anchor the root — fall back to the single-process read so a
-        # readable self still yields a number rather than a spurious None.
-        rss = proc_rss_bytes_for_pid(pid)
-        return None if rss is None else rss / (1024 * 1024)
-    descendants: dict[int, int] = {}
-    try:
-        identity = _windows_process_handle_identity(root_handle)
-        if identity is None or identity[0] != pid:
-            rss = proc_rss_bytes_for_pid(pid)
-            return None if rss is None else rss / (1024 * 1024)
-        try:
-            descendants = descendant_termination_handles(pid, root_handle=root_handle)
-        except Exception:
-            # Enumeration failed (transient snapshot race): measure the root
-            # alone rather than an unvalidated tree.
-            descendants = {}
-        total_bytes = 0
-        found = False
-        for member in (pid, *descendants):
-            member_rss = proc_rss_bytes_for_pid(member)
-            if member_rss is not None:
-                total_bytes += member_rss
-                found = True
-        return total_bytes / (1024 * 1024) if found else None
-    finally:
-        for handle in descendants.values():
-            close_process_handle(handle)
-        close_process_handle(root_handle)
+    rss_kb = proc_subtree_sample(pid, jiffies=False).rss_kb
+    return None if rss_kb < 0 else rss_kb / 1024
 
 
 def proc_cpu_seconds() -> float:
@@ -995,6 +1115,19 @@ def proc_cpu_seconds() -> float:
 _prev_win_sys_cpu: dict[str, float] = {"idle": 0.0, "total": 0.0}
 
 
+def _memory_status() -> "_MemoryStatusEx | None":
+    """One ``GlobalMemoryStatusEx`` reading; ``None`` off Windows or on any failure."""
+    if not IS_WINDOWS:
+        return None
+    try:
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        stat = _MemoryStatusEx()
+        stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
+        return stat if kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)) else None
+    except Exception:
+        return None
+
+
 def system_memory() -> "tuple[int, int] | None":
     """Return (total_bytes, available_bytes) of physical RAM on Windows.
 
@@ -1002,18 +1135,19 @@ def system_memory() -> "tuple[int, int] | None":
     callers read ``/proc/meminfo`` or ``sysctl hw.memsize`` themselves) or on
     any failure, so the caller can fall back.
     """
-    if not IS_WINDOWS:
-        return None
-    try:
+    stat = _memory_status()
+    return None if stat is None else (int(stat.ullTotalPhys), int(stat.ullAvailPhys))
 
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-        stat = _MemoryStatusEx()
-        stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
-        if kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-            return int(stat.ullTotalPhys), int(stat.ullAvailPhys)
-        return None
-    except Exception:
-        return None
+
+def system_commit() -> "tuple[int, int] | None":
+    """Return (commit_limit_bytes, commit_available_bytes) on Windows, ``None`` as above.
+
+    ``ullTotalPageFile`` and ``ullAvailPageFile``: the commit limit and what is left
+    before the commit charge reaches it. Windows bounds both by this process's own
+    limit when a Job object sets a lower one.
+    """
+    stat = _memory_status()
+    return None if stat is None else (int(stat.ullTotalPageFile), int(stat.ullAvailPageFile))
 
 
 def system_cpu_percent() -> "float | None":
@@ -1250,6 +1384,33 @@ def _linux_available_mib() -> int:
     return 0
 
 
+#: The kernel's memory pressure-stall file (PSI), Linux 4.20 and later.
+_LINUX_MEMORY_PSI_PATH = "/proc/pressure/memory"
+
+
+def linux_memory_psi_full_avg10(path: str = _LINUX_MEMORY_PSI_PATH) -> float | None:
+    """The ``full avg10`` figure of the memory PSI file, or None when unreadable.
+
+    The share of the last 10 seconds in which every runnable task stalled on
+    memory. On a swapless host reclaim stalls begin while ``MemAvailable`` still
+    reads high, because it counts page cache the kernel is already fighting to
+    keep, so this sees the start of thrash earlier. None (an older kernel, macOS,
+    Windows, a malformed line) means "no reading", never "no pressure".
+    """
+    try:
+        with open(path, encoding="ascii") as handle:
+            for line in handle:
+                if not line.startswith("full "):
+                    continue
+                for field in line.split()[1:]:
+                    name, _, value = field.partition("=")
+                    if name == "avg10":
+                        return float(value)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    return None
+
+
 def host_total_mib() -> int:
     """Total physical RAM in MiB, or 0 when it cannot be determined.
 
@@ -1267,8 +1428,28 @@ def host_total_mib() -> int:
             return pages * page_size // _MIB_BYTES
     except (AttributeError, OSError, ValueError):
         pass
+    if IS_MACOS:
+        # macOS builds without ``SC_PHYS_PAGES`` in ``os.sysconf_names``: the kernel's
+        # own byte count, through the same in-process sysctl handle as below.
+        return _darwin_memsize_bytes() // _MIB_BYTES
     mem = system_memory()  # GlobalMemoryStatusEx: (total, available)
     return (mem[0] // _MIB_BYTES) if mem else 0
+
+
+def _darwin_memsize_bytes() -> int:
+    """``hw.memsize`` (physical memory in bytes) on macOS, or 0 on any failure."""
+    libc = _darwin_sysctl_handle()
+    if libc is None:
+        return 0
+    value = ctypes.c_uint64(0)
+    size = ctypes.c_size_t(ctypes.sizeof(value))
+    try:
+        result = libc.sysctlbyname(b"hw.memsize", ctypes.byref(value), ctypes.byref(size), None, 0)
+    except (OSError, ValueError, ctypes.ArgumentError):
+        return 0
+    if result != 0 or size.value != ctypes.sizeof(value):
+        return 0
+    return int(value.value)
 
 
 def host_available_mib() -> int:
@@ -1288,8 +1469,20 @@ def host_available_mib() -> int:
     if IS_MACOS:
         return _macos_available_mib()
     if IS_WINDOWS:
-        mem = system_memory()  # GlobalMemoryStatusEx: (total, available)
-        return (mem[1] // _MIB_BYTES) if mem else 0
+        # A new process must commit what it maps, so free physical RAM is capped
+        # by commit headroom (ullAvailPageFile: commit limit minus commit charge).
+        # After a successful call the answer is at least 1 MiB: 0 means "unknown"
+        # here, and an exhausted host must read as full, not as unmeasured.
+        try:
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            stat = _MemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            if not kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                return 0
+            avail, commit = int(stat.ullAvailPhys), int(stat.ullAvailPageFile)
+        except Exception:
+            return 0
+        return max(1, min(avail, commit) // _MIB_BYTES)
     return 0
 
 
@@ -1355,3 +1548,134 @@ def memory_pressure_level() -> int | None:
 def memory_pressure_name(level: int | None) -> str:
     """``"NORMAL"`` / ``"WARN"`` / ``"CRITICAL"`` for *level*, ``""`` when unknown."""
     return _MEMORY_PRESSURE_NAMES.get(level, "") if level is not None else ""
+
+
+# ---------------------------------------------------------------------------
+# Power source
+# ---------------------------------------------------------------------------
+
+#: What ``power_source`` reports: mains present, running on battery, or not knowable.
+POWER_AC = "ac"
+POWER_BATTERY = "battery"
+POWER_UNKNOWN = "unknown"
+
+_LINUX_POWER_SUPPLY_ROOT = "/sys/class/power_supply"
+
+#: ``SYSTEM_POWER_STATUS.ACLineStatus``: 0 offline, 1 online, 255 unknown.
+_WIN_AC_OFFLINE = 0
+_WIN_AC_ONLINE = 1
+
+
+def _linux_supply_attr(base: str, attr: str) -> str | None:
+    try:
+        with open(os.path.join(base, attr), encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return None
+
+
+def _linux_power_source(sysfs_root: str = _LINUX_POWER_SUPPLY_ROOT) -> str:
+    """Read the external supplies under *sysfs_root*.
+
+    A host exposes several supplies: an AC brick (``type == "Mains"``), USB-C
+    ports (``type == "USB"``, e.g. ``ucsi-source-psy-*``), the battery itself,
+    and peripheral batteries (``scope == "Device"``). External power is a Mains
+    supply or a USB supply that is not a peripheral's, and ANY online one
+    means wall power, so a USB-C PD charger counts even where the kernel
+    reports it only on the USB-C port. A tree with no external supply at all
+    is unknown, not battery: a desktop whose only supply is a wireless mouse's
+    battery must never read as a laptop on battery. Battery also needs EVERY
+    external supply read offline: one whose state cannot be read may be the
+    charger, so the answer is unknown unless another supply reads online.
+    Battery also needs a system battery (``type == "Battery"``, ``scope`` not
+    ``Device``): a desktop whose only external supply is an idle USB-C port
+    has every external supply offline and no battery, and is unknown.
+    """
+    try:
+        names = sorted(os.listdir(sysfs_root))
+    except OSError:
+        return POWER_UNKNOWN
+    saw_offline = False
+    saw_unreadable = False
+    saw_battery = False
+    for name in names:
+        base = os.path.join(sysfs_root, name)
+        kind = _linux_supply_attr(base, "type")
+        if kind == "Battery":
+            if _linux_supply_attr(base, "scope") != "Device":
+                saw_battery = True
+            continue
+        if kind not in ("Mains", "USB"):
+            continue
+        if kind == "USB" and _linux_supply_attr(base, "scope") == "Device":
+            continue
+        online = _linux_supply_attr(base, "online")
+        if not online:
+            # Not evidence either way; keep looking for an online supply.
+            saw_unreadable = True
+            continue
+        # sysfs ABI: 0 offline, 1 online fixed, 2 online programmable (a
+        # tcpm USB-C PPS charger). Only an explicit 0 counts as offline.
+        if online != "0":
+            return POWER_AC
+        saw_offline = True
+    if saw_offline and saw_battery and not saw_unreadable:
+        return POWER_BATTERY
+    return POWER_UNKNOWN
+
+
+class _SystemPowerStatus(ctypes.Structure):
+    _fields_ = [
+        ("ACLineStatus", ctypes.c_ubyte),
+        ("BatteryFlag", ctypes.c_ubyte),
+        ("BatteryLifePercent", ctypes.c_ubyte),
+        ("SystemStatusFlag", ctypes.c_ubyte),
+        ("BatteryLifeTime", ctypes.c_ulong),
+        ("BatteryFullLifeTime", ctypes.c_ulong),
+    ]
+
+
+def _windows_ac_line_status() -> int | None:
+    """``GetSystemPowerStatus``'s ``ACLineStatus``, or None when the call fails."""
+    try:
+        status = _SystemPowerStatus()
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        if not kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+            return None
+        return int(status.ACLineStatus)
+    except Exception:  # noqa: BLE001 - a power probe never fails its caller
+        logger.debug("GetSystemPowerStatus failed", exc_info=True)
+        return None
+
+
+def _windows_power_source() -> str:
+    line = _windows_ac_line_status()
+    if line == _WIN_AC_ONLINE:
+        return POWER_AC
+    if line == _WIN_AC_OFFLINE:
+        return POWER_BATTERY
+    return POWER_UNKNOWN
+
+
+def power_source() -> str:
+    """``POWER_AC``, ``POWER_BATTERY`` or ``POWER_UNKNOWN`` for this host.
+
+    For deferring OPTIONAL background work while a laptop runs on battery.
+    Three rules make that safe:
+
+    * **Unknown is never battery.** A desktop, a container, a BSD, a kernel
+      that exposes no supplies and a failed probe all answer
+      ``POWER_UNKNOWN``, and every caller MUST treat it as ``POWER_AC``:
+      deferring on an unreadable probe is a silent, permanent work stoppage
+      that looks exactly like "there was nothing to do".
+    * **It never raises.** Probing power is not worth failing a sweep over.
+    * **It is not cached.** The answer changes when a cable moves; callers
+      read it once per unit of work (a sweep), never per item.
+    """
+    if IS_LINUX:
+        return _linux_power_source()
+    if IS_WINDOWS:
+        return _windows_power_source()
+    # macOS (IOKit's providing power type) has no reader until one is verified
+    # on a Mac; unknown keeps it behaving exactly as a host with no policy.
+    return POWER_UNKNOWN

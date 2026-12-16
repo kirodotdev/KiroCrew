@@ -98,6 +98,8 @@ describe('composer liquid glass', () => {
     // wrapper box), carrying the radius, the caller's class and the effect
     // layers, with the children rendered directly after them.
     expect(dock.classList.contains('liquid-glass')).toBe(true)
+    // The composer keeps the default `thin` step (maintainer direction on #16299).
+    expect(dock.classList.contains('glass-thin')).toBe(true)
     expect(dock.style.isolation).toBe('isolate')
     // The tint rides the oversized frost box inside the clipping effect layer.
     const boxes = Array.from(dock.querySelectorAll<HTMLElement>(':scope > span[aria-hidden="true"] > span'))
@@ -128,9 +130,11 @@ describe('composer liquid glass', () => {
     // a bright band under the pane), above the transcript and below the chips;
     // that wrapper is also its containing block, so it spans the dock root --
     // which stops short of the scrollbar gutter -- and ChatInput hands it the
-    // shelf's height. Nothing paints inside the pane.
+    // shelf's height. Nothing paints inside the pane. While an on-screen
+    // keyboard lifts the composer, the fade's bottom rises by the same lift
+    // (`--glass-shelf-lift`, 0 otherwise) so it stays under the shelf.
     expect(INDEX_CSS).not.toMatch(/\.glass-shelf \{/)
-    expect(INDEX_CSS).toMatch(/\.glass-shelf::before \{[^}]*position: absolute; left: 0; right: 0; bottom: 0; height: calc\(var\(--glass-shelf-h, 32px\) \+ 4px\);[^}]*linear-gradient\(to bottom, transparent, var\(--bg\) 6px\);[^}]*z-index: -1;/)
+    expect(INDEX_CSS).toMatch(/\.glass-shelf::before \{[^}]*position: absolute; left: 0; right: 0; bottom: var\(--glass-shelf-lift, 0px\); height: calc\(var\(--glass-shelf-h, 32px\) \+ 4px\);[^}]*linear-gradient\(to bottom, transparent, var\(--bg\) 6px\);[^}]*z-index: -1;/)
     expect(INDEX_CSS).not.toMatch(/\.glass-shelf::before \{[^}]*100vw/)
     // The containing-block contract: neither the shelf nor ChatInput's
     // `input-area` root may become positioned, or the fade would resolve
@@ -141,11 +145,11 @@ describe('composer liquid glass', () => {
   })
 
   it('lets the follow-up chips keep their top and bottom hairline', () => {
-    // The chip row is overflow-x:auto, which makes overflow-y auto too, and the
-    // glass hairline is drawn 0.5px OUTSIDE each chip's box -- a row exactly one
-    // chip tall clipped it top and bottom. One pixel of padding, cancelled by
-    // the negative margin, lets the line through at the same row height.
-    expect(FOLLOW_UP_BAR_SRC).toMatch(/className=\{`flex \$\{CHIP_ROW_GAP\} overflow-x-auto items-end py-px -my-px`\}/)
+    // The chip row is overflow-x:auto, which makes overflow-y auto too, so a row
+    // exactly one chip tall clipped the glass hairline and the focus ring top and
+    // bottom. Block-axis padding, cancelled by the negative margin, leaves room
+    // at the same row height; the inline axis stays flush with the edge fades.
+    expect(FOLLOW_UP_BAR_SRC).toMatch(/className=\{`flex \$\{CHIP_ROW_GAP\} overflow-x-auto items-end py-1 -my-1`\}/)
   })
 
   it('gives every solidified pane the same 1px --border outline, unchanged on focus', () => {
@@ -163,12 +167,12 @@ describe('composer liquid glass', () => {
       // the glass BUTTONS (chips, memory chip, jump pill), so each block
       // re-asserts the global `:focus-visible` ring -- the app's existing one,
       // which those buttons already wear in glass mode.
-      expect(rule, String(block)).toContain('.liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:2px !important }')
+      expect(rule, String(block)).toContain('.liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:var(--lg-focus-offset, 2px) !important }')
     }
   })
 
   it('offers an opt-in Translucent panels switch whose off state mirrors the OS fallback rule for rule', () => {
-    // Glass is opt-in. The switch (Settings -> Display -> View) keeps
+    // Glass is opt-in. The switch (Settings -> Display -> Appearance) keeps
     // data-reduce-transparency="on" on <html> until the user turns glass on;
     // index.css applies exactly the rules it applies under the OS's
     // prefers-reduced-transparency query. A media query and an attribute cannot
@@ -196,14 +200,12 @@ describe('composer liquid glass', () => {
     // the Display panel shows the switch.
     expect(INDEX_HTML).toMatch(/var lg = false; try \{ lg = localStorage\.getItem\('mc-liquid-glass'\) === 'on'; \} catch \(e\) \{\}\n\s+if \(!lg\) document\.documentElement\.dataset\.reduceTransparency = 'on';/)
     expect(INDEX_HTML).not.toContain('mc-reduce-transparency')
-    // On the View card beside the interface style, not at the foot of the
-    // Theme card (stacked fields under captions, where a switch row read as a
-    // different kind of control). The user-facing name is never the primitive's.
-    expect(DISPLAY_PANEL_SRC).toMatch(/onChange=\{v => setUIMode\(v as 'chat' \| 'cli'\)\} \/>\n(?:\s+\{\/\*[\s\S]*?\*\/\}\n)?\s+<SettingsToggle\n\s+label=\{i18nT\('pages\.settings\.displayPanel\.translucent_panels'\)/)
-    expect(DISPLAY_PANEL_SRC).toMatch(/<SettingsToggle\n\s+label=\{i18nT\('pages\.settings\.displayPanel\.translucent_panels'\)\}\n\s+hint=\{i18nT\('pages\.settings\.displayPanel\.translucent_panels_desc'\)\}\n\s+checked=\{liquidGlass\}\n\s+onChange=\{setLiquidGlass\}/)
+    // On the Appearance card, right under the light/dark mode picker and beside
+    // the live look preview (the first-run "Pick your look" layout), not at the
+    // foot of the theme chips. The user-facing name is never the primitive's.
+    expect(DISPLAY_PANEL_SRC).toMatch(/<LookPreview className="[^"]*" \/>\n\s+<div[^>]*>\n\s+<SettingsButtonGroup label=\{i18nT\('pages\.settings\.displayPanel\.mode'\)\}[\s\S]*?onChange=\{v => setTheme\(v as ModePreference\)\} \/>\n\s+<SettingsToggle\n\s+label=\{i18nT\('pages\.settings\.displayPanel\.translucent_panels'\)/)
+    expect(DISPLAY_PANEL_SRC).toMatch(/<SettingsToggle\n\s+label=\{i18nT\('pages\.settings\.displayPanel\.translucent_panels'\)\}\n\s+description=\{i18nT\('components\.onboardingFlow\.translucent_panels_short_desc'\)\}\n\s+checked=\{liquidGlass\}\n\s+onChange=\{setLiquidGlass\}/)
     expect(DISPLAY_PANEL_SRC).not.toMatch(/liquid_glass/)
-    // The live preview follows the row: the real primitive over a skeleton transcript.
-    expect(DISPLAY_PANEL_SRC).toMatch(/onChange=\{setLiquidGlass\}\n\s+\/>\n\s+<TranslucentPanelsPreview placeholder=\{i18nT\('components\.chatInput\.message_placeholder', \{ bot: botName \}\)\} \/>/)
   })
 
   // Every glass surface, the session composer included, wears the neutral

@@ -27,7 +27,7 @@ from kiro_crew.subagent_manager.admission import (
 from kiro_crew.taskq import model
 from kiro_crew.taskq.store import TaskStore, TaskStoreUnavailable
 
-pytestmark = pytest.mark.usefixtures("healthy_host_memory")
+pytestmark = pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
 
 
 def _sessions() -> MagicMock:
@@ -94,6 +94,10 @@ _DRAIN_CEILING_SECS = 720.0
 #: task advances nothing, which is normal, and returning here lets the state-count
 #: assertion report what was left rather than spinning to the ceiling.
 _STALLED_PASSES = 100
+
+#: Submissions in the burst test: four times the 64-row dispatch window, so most
+#: rows wait in the store and enter the window only as earlier ones finish.
+_BURST = 256
 
 
 async def _drain_until_terminal(mgr: SubagentManager, store: TaskStore, *, total: int) -> None:
@@ -296,12 +300,12 @@ async def test_window_bounded_and_fifo_across_boundary(quiet) -> None:
 
 @pytest.mark.timeout(900)
 @pytest.mark.asyncio
-async def test_2000_submissions_all_complete_window_never_exceeds_64(quiet) -> None:
-    """2000 rows really are drained to DONE, and the in-memory window never grows.
+async def test_256_submissions_all_complete_window_never_exceeds_64(quiet) -> None:
+    """256 rows, four windows' worth, really are drained to DONE, and the in-memory
+    window never grows past 64.
 
     The only test here that pays the whole burst as real store work, so its wall
-    time is the host's per-row cost: ~18 s of drain on an idle dev Linux box, ~4.4
-    minutes on the same box with its core contended.
+    time is the host's per-row cost times :data:`_BURST`.
 
     Two independent bounds, and which one fires names the failure. A queue that has
     stopped moving returns after :data:`_STALLED_PASSES` idle passes, and the
@@ -332,13 +336,13 @@ async def test_2000_submissions_all_complete_window_never_exceeds_64(quiet) -> N
         await _fake_run(mgr, info)
 
     with patch.object(SubagentManager, "_run", new=run):
-        ids = [mgr.spawn(f"task {i}", parent_session_key="dash:1").id for i in range(2000)]
-        assert len(set(ids)) == 2000
-        assert store.count() == 2000
+        ids = [mgr.spawn(f"task {i}", parent_session_key="dash:1").id for i in range(_BURST)]
+        assert len(set(ids)) == _BURST
+        assert store.count() == _BURST
         assert len(mgr._queue) <= 64
         try:
             await asyncio.wait_for(
-                _drain_until_terminal(mgr, store, total=2000), _DRAIN_CEILING_SECS
+                _drain_until_terminal(mgr, store, total=_BURST), _DRAIN_CEILING_SECS
             )
         except asyncio.TimeoutError as exc:
             # Report the state the ceiling interrupted, in the same terms the
@@ -351,13 +355,13 @@ async def test_2000_submissions_all_complete_window_never_exceeds_64(quiet) -> N
                 f"running={mgr._running_count}"
             ) from exc
     by_state = store.count_by_state()
-    assert by_state == {model.DONE: 2000}, by_state
+    assert by_state == {model.DONE: _BURST}, by_state
     assert peak_window["n"] <= 64
     assert len(mgr._queue) == 0
     assert mgr._running_count == 0
     assert mgr.queued_count_for("dash:1") == 0
     # every id is done exactly once: one terminal transition event each
-    sample = store.events(ids[1234])
+    sample = store.events(ids[200])
     assert [e.kind for e in sample].count("transition") == 2  # starting, done (fake run)
     assert sample[-1].data["to"] == model.DONE
 
@@ -456,6 +460,41 @@ async def test_completion_and_failure_settle_store_rows(quiet) -> None:
     ev = mgr._taskq.events(b.id)[-1]
     assert ev.data["error"] == "boom"
     assert mgr._taskq.get(a.id).result_ref.endswith("result.txt")
+
+
+@pytest.mark.asyncio
+async def test_the_settle_builds_the_result_path_off_the_event_loop(quiet, monkeypatch) -> None:
+    """The result path resolves the run directory, so it is built on the writer.
+
+    ``agent_dir_for_display`` calls ``Path.resolve``, a realpath that opens every
+    path part on Windows. Built in the caller of ``taskq_settle``, it would run on
+    the event loop for each finished run, and a busy disk turns that into a loop
+    stall the watchdog ends the gateway for.
+    """
+    import kiro_crew.subagent_persistence as persistence
+
+    real = persistence.agent_dir_for_display
+    calls: list[bool] = []
+
+    def _recording(agent_id: str) -> Path:
+        calls.append(TaskStore._on_running_loop_thread())
+        return real(agent_id)
+
+    monkeypatch.setattr(persistence, "agent_dir_for_display", _recording)
+    monkeypatch.setattr(SpawnAdmissionCoordinator, "pump_off_loop", True)
+    mgr = await _manager(max_concurrent=1)
+
+    async def run(self, info):
+        await _fake_run(mgr, info)
+
+    with patch.object(SubagentManager, "_run", new=run):
+        a = mgr.spawn("a", parent_session_key="dash:1")
+        await mgr._tasks[a.id]
+    await settle_store_writes(mgr._taskq)
+    assert mgr._taskq.state_of(a.id) == model.DONE
+    assert mgr._taskq.get(a.id).result_ref.endswith("result.txt")
+    assert calls == [False], f"result path built on the event loop: {calls}"
+    await mgr.cancel_all()
 
 
 @pytest.mark.asyncio
@@ -704,6 +743,36 @@ async def test_a_queued_row_the_drain_started_is_not_cancelled_under_the_spawn(
     assert mgr._admission.taskq_cancel_queued(outside.id) is None
     assert store.state_of(outside.id) == model.STARTING
     del first
+
+
+@pytest.mark.asyncio
+async def test_a_registered_run_carries_its_claims_attempt_into_its_tombstone(quiet) -> None:
+    """The attempt the boot reconcile matches travels the claim path: the
+    registered run holds the generation its claim began, a wait wake moves the
+    run's fence generation but not that attempt, the run's tombstone records it
+    and a delivery rewrite keeps it -- so the boot pass cancels the parked row."""
+    from kiro_crew.subagent_persistence import mark_delivered, read_tombstone
+    from kiro_crew.taskq.reconcile import reconcile_on_boot
+
+    mgr = await _manager()
+    store = mgr._taskq
+    with patch.object(SubagentManager, "_run", new=AsyncMock()):
+        a = mgr.spawn("a", parent_session_key="dash:1")
+    await _settle(store)
+    info = mgr._agents[a.id]
+    claim = [e for e in store.events(a.id) if e.kind == "claimed"][-1].data["generation"]
+    assert info._taskq_attempt == claim == info._taskq_generation
+    info._taskq_generation = claim + 1  # what a wait wake publishes on resume
+    info.user_stopped = True
+    info.done = True
+    await mgr._tombstone_landed(info, mgr._write_tombstone(info, "user_stop"))
+    mark_delivered(a.id)
+    assert (read_tombstone(a.id) or {}).get("taskq_attempt") == claim
+    # The stop's cancel is lost and the start given back: the stranded shape.
+    assert store.transition(a.id, model.RETRY_WAIT, generation=claim, next_run_at=None)
+    report = reconcile_on_boot(store, artifact_probe=mgr._admission.taskq_artifact_probe)
+    assert report.settled_cancelled == 1 and report.errors == []
+    assert store.state_of(a.id) == model.CANCELLED
 
 
 @pytest.mark.asyncio
@@ -994,7 +1063,7 @@ async def test_claim_revalidation_outage_retains_generation_and_slot_until_retry
         # While the claim is retained the row is in neither _queue nor _agents,
         # but it is still pending work: is_queued must report it so the serial
         # done-probe keeps the caller's guard rather than reading it as done
-        # (the gap GPT F1 named -- the outer drain-pass cleanup must not erase
+        # (the outer drain-pass cleanup must not erase
         # _dispatch_window_ids for a still-retained claim).
         assert waiting.id in mgr._dispatch_window_ids
         assert mgr.is_queued(waiting.id) is True

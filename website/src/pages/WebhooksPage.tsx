@@ -26,6 +26,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Trans } from 'react-i18next'
 import {
   AlertTriangle, Check, ChevronDown, ChevronRight, Circle, Clock, Copy, KeyRound,
   Minus, Play, Power, ShieldAlert, ShieldCheck, Trash2, Webhook, X, PanelLeftOpen,
@@ -39,7 +40,7 @@ import type {
   WebhookTestResult, WebhookTokenCreated, WebhookTokenEntry, WebhooksView,
 } from '../api/client'
 import AgentSelector, { type KiroCrewAgent } from '../components/AgentSelector'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import { copyToClipboard, copyCode } from '../utils/clipboard'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import Tablist, { type TablistTab } from '../components/Tablist'
@@ -48,6 +49,7 @@ import { Badge, Btn, Checkbox, IconButton, Input, PageHeader, SearchInput, Skele
 import { useColumnResize, type CollapseConfig } from '../hooks/useColumnResize'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { timeAgo } from '../utils/timeAgo'
+import { queryReadFailed } from '../utils/queryReadFailed'
 
 import { fmtBytes, fmtDateTime, fmtDuration, fmtNumber, fmtUnit } from '../i18n/format'
 import { i18nT } from '../i18n/t'
@@ -183,12 +185,13 @@ function usedAgo(ts: number | null | undefined): string {
 function durationLabel(ms: number): string {
   if (!ms) return '—'
   if (ms < 1000) return fmtUnit(ms, 'millisecond')
-  if (ms < 60_000) {
+  // Round to whole seconds once, before the minute test and the split, so 59.6s
+  // reads `1m 0s` (not `60s`) and 119.6s reads `2m 0s` (not `1m 60s`).
+  const secs = Math.round(ms / 1000)
+  if (secs < 60) {
     return fmtUnit(ms / 1000, 'second', { maximumFractionDigits: ms < 10_000 ? 1 : 0 })
   }
-  return fmtDuration(
-    [[Math.floor(ms / 60_000), 'minute'], [Math.round((ms % 60_000) / 1000), 'second']],
-  )
+  return fmtDuration([[Math.floor(secs / 60), 'minute'], [secs % 60, 'second']])
 }
 
 function sizeLabel(chars: number): string {
@@ -473,6 +476,12 @@ export default function WebhooksPage() {
   const agents = agentsQuery.data ?? []
   // A roster that failed to LOAD must not look like an install with no agents,
   // so the failure is rendered at page level (below), with its own Retry.
+  // queryReadFailed, not `isError`: with no roster cached a Retry clears `error`
+  // and returns to pending, so a row keyed on `isError` alone would unmount its
+  // own Retry -- and the keyboard focus on it -- for the whole retry. The row
+  // stays mounted through the retry and shows a loading line in place of the
+  // error message while `error` is briefly cleared.
+  const rosterFailed = queryReadFailed(agentsQuery)
   const rosterError = agentsQuery.isError
     ? (agentsQuery.error instanceof Error ? agentsQuery.error.message : String(agentsQuery.error))
     : null
@@ -555,8 +564,11 @@ export default function WebhooksPage() {
     onError: (e: Error) => setTestResult({ ok: false, status: 0, error: e.message }),
   })
 
-  const mutationError = createToken.error || updateToken.error || revokeToken.error
-    || deleteContext.error || setSwitch.error
+  // The banner reports the most recently started action only: a later action
+  // that succeeds clears an older failure, and a newer failure replaces it.
+  const latestMutation = [createToken, updateToken, revokeToken, deleteContext, setSwitch]
+    .reduce((a, m) => (m.submittedAt > a.submittedAt ? m : a))
+  const mutationError = latestMutation.error
   const mutationMessage = mutationError instanceof Error ? mutationError.message : null
 
   /* filter applies to every group at once */
@@ -621,7 +633,7 @@ export default function WebhooksPage() {
               onClick={() => select({ kind: 'token', id: token.id })}
               dot={<Dot className={token.enabled !== false ? 'bg-ok' : 'bg-muted'} />}
               title={token.label}
-              subtitle={`${i18nT('pages.channelPage.agent')}: ${token.agent || '—'}`}
+              subtitle={i18nT('pages.webhooksPage.token_agent', { agent: token.agent || '—' })}
               age={usedAgo(token.last_used_at)}
               testId={`webhook-row-token-${token.id}`}
             />
@@ -787,7 +799,7 @@ export default function WebhooksPage() {
                 onClick={() => { setRevealed(null); setDismissArmed(false) }}
                 data-testid="webhook-reveal-dismiss-confirm"
               >
-                <X size={13} /> {i18nT('pages.webhooksPage.confirm_hide')} {i18nT('pages.webhooksPage.permanently')}
+                <X size={13} /> {i18nT('pages.webhooksPage.confirm_hide_permanently')}
               </Btn>
             )
             : (
@@ -868,7 +880,7 @@ export default function WebhooksPage() {
           <div className="min-w-0">
             <div className="text-[14px] font-semibold text-text-strong truncate">{selectedToken.label}</div>
             <div className="text-[12px] text-muted truncate">
-              {i18nT('pages.channelPage.agent')}: {selectedToken.agent || '—'}
+              {i18nT('pages.webhooksPage.token_agent', { agent: selectedToken.agent || '—' })}
             </div>
           </div>
           <Badge variant={selectedToken.enabled !== false ? 'ok' : 'muted'} className="ml-auto shrink-0">
@@ -919,7 +931,7 @@ export default function WebhooksPage() {
                   agents={agents}
                   defaultAgent={selectedToken.agent
                     ? agents[0]?.name ?? ''
-                    : i18nT('apps.meetings.taskSidebar.unassigned')}
+                    : i18nT('pages.webhooksPage.unassigned')}
                   value={selectedToken.agent}
                   onChange={agent => updateToken.mutate({ id: selectedToken.id, patch: { agent } })}
                 />
@@ -1040,7 +1052,7 @@ export default function WebhooksPage() {
           {FRESHNESS[selectedContext.freshness].label()}
         </Badge>}
       >
-        {FRESHNESS[selectedContext.freshness].effect()} {i18nT('pages.webhooksPage.context_goes_stale_after_1_hour_and_expires_afte')}
+        {i18nT('pages.webhooksPage.context_freshness_note', { effect: FRESHNESS[selectedContext.freshness].effect() })}
       </Banner>
 
       <Section
@@ -1049,6 +1061,7 @@ export default function WebhooksPage() {
           <Btn
             danger
             data-testid="webhook-delete-context"
+            onKeyDown={ignoreHeldActivation}
             onClick={() => (confirmDelete === selectedContext.hook_id
               ? deleteContext.mutate(selectedContext.hook_id)
               : setConfirmDelete(selectedContext.hook_id))}
@@ -1070,7 +1083,7 @@ export default function WebhooksPage() {
               <span className="text-muted">{FRESHNESS[selectedContext.freshness].effect()}</span>
             </span>
           )],
-          [i18nT('pages.webhooksPage.stored_size'), `${fmtNumber(selectedContext.context_chars)} chars`],
+          [i18nT('pages.webhooksPage.stored_size'), i18nT('pages.webhooksPage.stored_chars', { count: selectedContext.context_chars, n: fmtNumber(selectedContext.context_chars) })],
         ]}
         />
         {confirmDelete === selectedContext.hook_id && (
@@ -1082,7 +1095,7 @@ export default function WebhooksPage() {
 
       <Section
         title={i18nT('pages.webhooksPage.stored_context_summary')}
-        right={<Badge variant="muted">{fmtNumber(selectedContext.context_chars)} {i18nT('pages.webhooksPage.chars')}</Badge>}
+        right={<Badge variant="muted">{i18nT('pages.webhooksPage.stored_chars', { count: selectedContext.context_chars, n: fmtNumber(selectedContext.context_chars) })}</Badge>}
       >
         {selectedContext.context_summary
           ? (
@@ -1095,7 +1108,7 @@ export default function WebhooksPage() {
           )
           : <div className="text-[13px] text-muted">{i18nT('pages.webhooksPage.no_summary_stored_for_this_hook')}</div>}
         <Hint>
-          {i18nT('pages.webhooksPage.written_by_the')} <code className="font-mono">{i18nT('pages.webhooksPage.register_hook')}</code> {i18nT('pages.webhooksPage.tool_the_agent_reads_it_before_the_inbound_messa')}
+          <Trans i18nKey="pages.webhooksPage.context_written_by_tool" components={{ tool: <code className="font-mono">{i18nT('pages.webhooksPage.register_hook')}</code> }} />
         </Hint>
       </Section>
 
@@ -1366,7 +1379,7 @@ export default function WebhooksPage() {
         />
       )}
 
-      <main className={`flex-1 min-w-0 min-h-0 flex-col bg-bg ${mobileRailOpen ? 'hidden' : 'flex'}`}>
+      <div className={`flex-1 min-w-0 min-h-0 flex-col bg-bg ${mobileRailOpen ? 'hidden' : 'flex'}`}>
         <div className="h-[46px] shrink-0 flex items-center gap-2 px-4 border-b border-border bg-bg-accent">
           {/* Just the selected entity. PageHeader carries "Webhooks" directly
               above this bar, so a "Webhooks /" prefix here printed the word
@@ -1390,27 +1403,38 @@ export default function WebhooksPage() {
                   message={loadError}
                   askAgent={!hasSourceDraft}
                 />
-                <Btn onClick={reload} className="shrink-0">{i18nT('pages.webhooksPage.retry')}</Btn>
+                <HiddenWhileWaiting message={loadError}><Btn onClick={reload} className="shrink-0">{i18nT('pages.webhooksPage.retry')}</Btn></HiddenWhileWaiting>
               </div>
               <p className="text-[12px] text-muted">
                 {i18nT('pages.webhooksPage.reference_below_still_describes_the_endpoint')}
               </p>
             </div>
           )}
-          {rosterError && (
+          {rosterFailed && (
             <div className="flex items-start gap-2.5 px-4 py-3 border-b border-border" data-testid="webhooks-roster-error">
               {/* Hand-off only while the new-source draft is empty (hasSourceDraft):
                   the destination-agent picker below is part of that draft. Retry
                   stays a sibling — retry and hand-off are different next steps. */}
-              <ErrorNotice
-                className="flex-1"
-                title={i18nT('components.agentSelector.roster_load_failed')}
-                message={rosterError}
-                askAgent={!hasSourceDraft}
-              />
-              <Btn onClick={() => { void agentsQuery.refetch() }} disabled={agentsQuery.isFetching} className="shrink-0">
-                {i18nT('pages.webhooksPage.retry')}
-              </Btn>
+              {/* The error text is briefly cleared while a retry reads (ErrorNotice
+                  renders nothing without a message), so show a loading line in its
+                  place rather than leaving the Retry alone with no context. */}
+              {rosterError ? (
+                <ErrorNotice
+                  className="flex-1"
+                  title={i18nT('components.agentSelector.roster_load_failed')}
+                  message={rosterError}
+                  askAgent={!hasSourceDraft}
+                />
+              ) : (
+                <p role="status" className="flex-1 text-[13px] text-muted">{i18nT('components.agentSelector.retrying')}</p>
+              )}
+              {/* busy, not native `disabled`: a disabled button leaves the tab
+                  order, dropping a keyboard user to the page body for the retry. */}
+              <HiddenWhileWaiting message={rosterError}>
+                <Btn busy={agentsQuery.isFetching} onClick={() => { void agentsQuery.refetch() }} className="shrink-0">
+                  {i18nT('pages.webhooksPage.retry')}
+                </Btn>
+              </HiddenWhileWaiting>
             </div>
           )}
           {mutationMessage && (
@@ -1436,7 +1460,7 @@ export default function WebhooksPage() {
                   title={i18nT('pages.webhooksPage.test_request_accepted_http', { status: testResult.status })}
                   right={<Btn onClick={() => setTestResult(null)}><X size={13} /> {i18nT('pages.webhooksPage.dismiss')}</Btn>}
                 >
-                  {i18nT('pages.webhooksPage.session')} <code className="font-mono">{testResult.session_key}</code> {i18nT('pages.webhooksPage.started_the_agent_s_answer_arrives_in_notificati')}
+                  <Trans i18nKey="pages.webhooksPage.test_session_started" components={{ session: <code className="font-mono">{testResult.session_key}</code> }} />
                 </Banner>
               )
               : (
@@ -1464,7 +1488,7 @@ export default function WebhooksPage() {
                 ? contextPane
                 : pane === 'run' ? runPane : activityEmptyPane}
         </div>
-      </main>
+      </div>
       </div>
     </div>
   )
@@ -1492,6 +1516,14 @@ function SigningBadge({ required, tokenId }: { required: boolean; tokenId: strin
   )
 }
 
+/** A two-step destructive button arms in place, so the key that armed it is
+ *  still on it. A held Enter or Space repeats, and each repeat clicks a
+ *  focused button, which would confirm with no second press. Ignore repeats;
+ *  a fresh press still works. */
+function ignoreHeldActivation(e: React.KeyboardEvent) {
+  if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault()
+}
+
 /** Picks which form the shared request example is shown in. Static labels, no
  *  motion — the snippet below it is what changes. */
 function RevokeButton({ token, confirming, onArm, onConfirm, onCancel }: {
@@ -1501,6 +1533,14 @@ function RevokeButton({ token, confirming, onArm, onConfirm, onCancel }: {
   onConfirm: () => void
   onCancel: () => void
 }) {
+  // Keep unmounts itself, which would drop focus to the page: hand it back to
+  // Revoke, only after a Keep press so nothing is stolen on render.
+  const revokeRef = useRef<HTMLButtonElement>(null)
+  const keptRef = useRef(false)
+  useEffect(() => {
+    if (!confirming && keptRef.current) revokeRef.current?.focus()
+    keptRef.current = false
+  }, [confirming])
   if (token.legacy) {
     return (
       <span className="text-[12px] text-muted">
@@ -1514,13 +1554,15 @@ function RevokeButton({ token, confirming, onArm, onConfirm, onCancel }: {
         <span className="w-full text-right text-[12px] text-muted">{i18nT('pages.webhooksPage.calls_using_it_start_failing_with_401')}</span>
       )}
       <Btn
+        ref={revokeRef}
         danger
         data-testid={`webhook-revoke-${token.id}`}
         onClick={() => (confirming ? onConfirm() : onArm())}
+        onKeyDown={ignoreHeldActivation}
       >
         <Trash2 size={13} /> {confirming ? i18nT('pages.webhooksPage.confirm_revoke') : i18nT('pages.webhooksPage.revoke')}
       </Btn>
-      {confirming && <Btn onClick={onCancel}>{i18nT('pages.webhooksPage.keep')}</Btn>}
+      {confirming && <Btn onClick={() => { keptRef.current = true; onCancel() }}>{i18nT('pages.webhooksPage.keep')}</Btn>}
     </span>
   )
 }

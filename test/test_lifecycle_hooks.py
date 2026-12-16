@@ -9,19 +9,26 @@ import asyncio
 import re
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+import kiro_crew.apps.lifecycle as lifecycle_mod
 from kiro_crew.apps.lifecycle import LifecycleDispatcher
 from kiro_crew.apps.manifest import app_name_error
 from kiro_crew.testing.wait import async_wait_until, await_until
 
-# ---------------------------------------------------------------------------
 # Helpers
-# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _clear_detached_hook_tasks() -> Iterator[None]:
+    # The registry is module-global and outlives each test's loop.
+    lifecycle_mod._DETACHED_HOOK_TASKS.clear()
+    yield
+    lifecycle_mod._DETACHED_HOOK_TASKS.clear()
 
 
 async def _thread_event_set(event: threading.Event, what: str) -> bool:
@@ -51,9 +58,7 @@ def _make_app_info(name: str, *, on_startup: str = "", on_shutdown: str = "") ->
     }
 
 
-# ---------------------------------------------------------------------------
 # Strategies
-# ---------------------------------------------------------------------------
 
 def _app_names() -> st.SearchStrategy[list[str]]:
     """Generate lists of unique app names the admission contract actually accepts.
@@ -92,9 +97,7 @@ def test_generator_cannot_sample_an_inadmissible_app_name() -> None:
     assert app_name_error("null-app") is None, "ordinary names stay in the domain"
 
 
-# ---------------------------------------------------------------------------
 # Property 9: Lifecycle hook invocation order is deterministic
-# ---------------------------------------------------------------------------
 
 
 class TestLifecycleHookOrdering:
@@ -167,9 +170,7 @@ class TestLifecycleHookOrdering:
         assert invocation_order == sorted(names, reverse=True)
 
 
-# ---------------------------------------------------------------------------
 # Property 14: Shell-before-Python hook ordering
-# ---------------------------------------------------------------------------
 
 
 class TestShellBeforePython:
@@ -177,7 +178,7 @@ class TestShellBeforePython:
 
     **Validates: Requirements 7.4**
 
-    This property is enforced by handle_enable_app in routes.py which:
+    This property is enforced by handle_enable_app in routes_enable.py which:
     1. Runs _run_lifecycle_script(on_enable) first (shell)
     2. Then calls on_app_enable() (Python hooks)
     """
@@ -189,7 +190,6 @@ class TestShellBeforePython:
         Mocks both _run_lifecycle_script and on_app_enable in the
         handle_enable_app flow and asserts shell is called first.
         """
-        import sys
         from unittest.mock import MagicMock, patch
 
         from dashboard_owner_helpers import owner_claims
@@ -211,10 +211,6 @@ class TestShellBeforePython:
             "enabled": True,
         }
 
-        # Pre-mock dashboard.server to avoid circular import with mimir
-        if "kiro_crew.dashboard.server" not in sys.modules:
-            sys.modules["kiro_crew.dashboard.server"] = MagicMock()
-
         with (
             patch("kiro_crew.apps.routes.get_app", return_value=fake_app_info),
             patch("kiro_crew.apps.routes.enable_app", return_value=MagicMock(ok=True, to_dict=lambda: {"ok": True})),
@@ -226,7 +222,6 @@ class TestShellBeforePython:
         ):
             from kiro_crew.apps.routes import handle_enable_app
 
-            # Build a minimal fake request
             request = MagicMock()
             request.match_info = {"name": "test-app"}
             request.app = {"state": MagicMock(owner_id="")}
@@ -239,9 +234,7 @@ class TestShellBeforePython:
         assert call_order == ["shell", "python"], f"Expected shell before python, got: {call_order}"
 
 
-# ---------------------------------------------------------------------------
 # Additional unit tests
-# ---------------------------------------------------------------------------
 
 
 class TestLifecycleDispatcherEdgeCases:
@@ -270,9 +263,7 @@ class TestLifecycleDispatcherEdgeCases:
             loop.close()
 
 
-# ---------------------------------------------------------------------------
 # Per-hook timeout at the dispatch boundary
-# ---------------------------------------------------------------------------
 
 
 class TestLifecycleHookTimeout:
@@ -1238,7 +1229,7 @@ class TestGatewayShutdownBackendSweep:
 
     @pytest.mark.asyncio
     async def test_the_sweep_shares_one_deadline_instead_of_stacking_waits(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A wedged backend's stop cannot hold the sweep past its shared
         budget: the sweep returns (logging a warning) so the rest of gateway
@@ -1270,6 +1261,13 @@ class TestGatewayShutdownBackendSweep:
         finally:
             # Unblock the executor thread so it does not outlive the test.
             release.set()
+        overruns = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.apps.hooks_integration"
+            and "did not finish within" in r.getMessage()
+        ]
+        assert len(overruns) == 1 and overruns[0].endswith(": wedged")
 
     @pytest.mark.asyncio
     async def test_sweep_runs_even_when_hook_dispatch_fails_or_is_cancelled(
@@ -1376,9 +1374,7 @@ class TestGatewayShutdownBackendSweep:
             pool.shutdown(wait=True)
 
 
-# ---------------------------------------------------------------------------
 # Shutdown resolves the LOADED code, not disk (reconciler teardown)
-# ---------------------------------------------------------------------------
 
 
 class TestShutdownResolvesLoadedCode:

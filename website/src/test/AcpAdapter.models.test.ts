@@ -9,8 +9,9 @@ vi.mock('../api/client', () => ({
 }))
 
 import { api } from '../api/client'
-import { AcpAdapter, clearCachedModels } from '../providers/adapters/acp'
+import { AcpAdapter, clearCachedModels, noteKiroAccount } from '../providers/adapters/acp'
 import {
+  markModelsCold,
   markModelsDegraded,
   modelsDegraded,
   modelListRefetchInterval,
@@ -19,7 +20,7 @@ import type { ModelInfo } from '../providers/types'
 
 /** The /api/models rows these fixtures feed the adapter. The adapter's own
  *  RawModel is module-private, so mirror only the fields set here. */
-type ModelRow = { model_name: string; description?: string }
+type ModelRow = { model_name: string; display_name?: string; description?: string; cold?: boolean }
 
 /** `api.models` as replaced by vi.mock above. The resolved type is a union
  *  because the endpoint has both shapes: rows on success, and the error object
@@ -43,6 +44,17 @@ describe('AcpAdapter.fetchAvailableModels', () => {
     expect(models[0].name).toBe('auto')
     expect(models[1].name).toBe('claude-opus-4.8')
     expect(models[2].description).toBe('Everyday tasks')
+  })
+
+  it('keeps the catalog label for the auto row, never a backend display name', async () => {
+    ;(api.models as ModelsMock).mockResolvedValue([
+      { model_name: 'auto', display_name: 'Auto', description: 'Let the provider pick' },
+      { model_name: 'claude-opus-4.8', display_name: 'Opus 5.5', description: 'Most capable' },
+    ])
+    const models = await new AcpAdapter().fetchAvailableModels()
+    expect(models[0].name).toBe('auto')
+    expect(models[0].displayName).toBeUndefined()
+    expect(models[1].displayName).toBe('Opus 5.5')
   })
 
   it('falls back to AUTO-ONLY when API returns non-array (e.g. error object)', async () => {
@@ -69,11 +81,12 @@ describe('AcpAdapter.fetchAvailableModels', () => {
     expect(models[0].name).toBe('auto')
   })
 
-  it('auto-only fallback carries a sensible context window', async () => {
+  it('auto-only fallback claims no window that nothing reported', async () => {
     ;(api.models as ModelsMock).mockRejectedValue(new Error('boom'))
     const models = await new AcpAdapter().fetchAvailableModels()
     expect(models[0].name).toBe('auto')
-    expect(models[0].contextWindow).toBeGreaterThan(0)
+    // No list ever reported auto's window here: the meter reads it as unknown.
+    expect(models[0].contextWindow).toBeUndefined()
   })
 
   it('persists a good live list to localStorage', async () => {
@@ -174,11 +187,134 @@ describe('AcpAdapter.fetchAvailableModels', () => {
   })
 })
 
+describe('last-good model list is scoped to the signed-in account', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  const opusList = [
+    { model_name: 'auto', description: 'a' },
+    { model_name: 'claude-opus-5', description: 'b' },
+  ]
+
+  async function primeFor(account: string, adapter: AcpAdapter) {
+    noteKiroAccount(account)
+    ;(api.models as ModelsMock).mockResolvedValueOnce(opusList)
+    await adapter.fetchAvailableModels()
+  }
+
+  it('a switch to another account drops the list, so a server blip shows auto-only', async () => {
+    const adapter = new AcpAdapter()
+    await primeFor('acct-free', adapter)
+    expect(noteKiroAccount('acct-power')).toBe(true)
+    expect(localStorage.getItem('kc.acp.models.v1')).toBeNull()
+    ;(api.models as ModelsMock).mockRejectedValue(new Error('503'))
+    expect((await adapter.fetchAvailableModels()).map(m => m.name)).toEqual(['auto'])
+  })
+
+  it('the same account, or no tag at all, keeps the list and asks for no refetch', async () => {
+    const adapter = new AcpAdapter()
+    await primeFor('acct-a', adapter)
+    expect(noteKiroAccount('acct-a')).toBe(false)
+    expect(noteKiroAccount(undefined)).toBe(false)
+    expect(noteKiroAccount('')).toBe(false)
+    ;(api.models as ModelsMock).mockRejectedValue(new Error('503'))
+    expect((await adapter.fetchAvailableModels()).map(m => m.name)).toEqual(['auto', 'claude-opus-5'])
+  })
+
+  it('a list cached for another account is not served after a reload', async () => {
+    // Written by an earlier page for account A; storage now names B.
+    await primeFor('acct-a', new AcpAdapter())
+    localStorage.setItem('kc.acp.account.v1', 'acct-b')
+    ;(api.models as ModelsMock).mockRejectedValue(new Error('503'))
+    expect((await new AcpAdapter().fetchAvailableModels()).map(m => m.name)).toEqual(['auto'])
+  })
+
+  it('the first tag a page sees re-reads a list fetched before any account was known', async () => {
+    vi.resetModules()
+    const fresh = await import('../providers/adapters/acp')
+    const { api: freshApi } = await import('../api/client')
+    ;(freshApi.models as ModelsMock).mockResolvedValueOnce(opusList)
+    await new fresh.AcpAdapter().fetchAvailableModels()
+    expect(fresh.noteKiroAccount('acct-b')).toBe(true)
+    // Once known, the same tag asks for nothing more.
+    expect(fresh.noteKiroAccount('acct-b')).toBe(false)
+  })
+
+  it('a new tab re-reads its first list when another tab handled a switch meanwhile', async () => {
+    localStorage.setItem('kc.acp.account.v1', 'acct-a')
+    vi.resetModules()
+    const fresh = await import('../providers/adapters/acp')
+    const { api: freshApi } = await import('../api/client')
+    ;(freshApi.models as ModelsMock).mockResolvedValueOnce(opusList)
+    await new fresh.AcpAdapter().fetchAvailableModels()
+    localStorage.setItem('kc.acp.account.v1', 'acct-b')
+    localStorage.removeItem('kc.acp.models.v1')
+    expect(fresh.noteKiroAccount('acct-b')).toBe(true)
+  })
+
+  it('a second tab still learns of the switch after the first tab handled it', async () => {
+    await primeFor('acct-a', new AcpAdapter())
+    // The other tab's poll saw B first: it wrote B and dropped the stored list.
+    localStorage.setItem('kc.acp.account.v1', 'acct-b')
+    localStorage.removeItem('kc.acp.models.v1')
+    expect(noteKiroAccount('acct-b')).toBe(true)
+  })
+
+  it('a list that was in flight across the switch is not cached', async () => {
+    const adapter = new AcpAdapter()
+    noteKiroAccount('acct-free')
+    let resolve: (rows: ModelRow[]) => void = () => {}
+    ;(api.models as ModelsMock).mockReturnValueOnce(new Promise(r => { resolve = r }))
+    const inFlight = adapter.fetchAvailableModels()
+    noteKiroAccount('acct-power')
+    // The request that replaced it failed and marked the list degraded.
+    markModelsDegraded('acp', true)
+    resolve([{ model_name: 'auto' }])
+    await inFlight
+    expect(localStorage.getItem('kc.acp.models.v1')).toBeNull()
+    // The obsolete success must not clear that and stop the recovery polling.
+    expect(modelsDegraded('acp')).toBe(true)
+    markModelsDegraded('acp', false)
+  })
+})
+
 describe('model-list liveness (self-heal signal)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
     markModelsDegraded('acp', false)
+    markModelsCold('acp', false)
+  })
+
+  it('a cold answer is shown but not saved over the last-good list, and keeps polling with no failure', async () => {
+    ;(api.models as ModelsMock).mockResolvedValueOnce([
+      { model_name: 'auto', description: 'a' },
+      { model_name: 'claude-opus-4.8', description: 'b' },
+    ])
+    const adapter = new AcpAdapter()
+    await adapter.fetchAvailableModels()
+    // The gateway restarts: a failed read, then no session has recorded this account's list yet.
+    ;(api.models as ModelsMock).mockRejectedValueOnce(new Error('503'))
+    await adapter.fetchAvailableModels()
+    expect(modelsDegraded('acp')).toBe(true)
+    ;(api.models as ModelsMock).mockResolvedValueOnce([
+      { model_name: 'auto', description: 'Backend default', cold: true },
+    ])
+    const served = await adapter.fetchAvailableModels()
+    expect(served.map(m => m.name)).toEqual(['auto'])
+    const cached = JSON.parse(localStorage.getItem('kc.acp.models.v1') as string)
+    expect(cached.models.map((m: ModelInfo) => m.name)).toEqual(['auto', 'claude-opus-4.8'])
+    expect(modelsDegraded('acp')).toBe(false)
+    expect(modelListRefetchInterval({ queryKey: ['available-models', 'acp'] })).toBe(8_000)
+    // The first recorded list ends the cold state, and the polling with it.
+    ;(api.models as ModelsMock).mockResolvedValueOnce([
+      { model_name: 'auto', description: 'a' },
+      { model_name: 'claude-opus-4.8', description: 'b' },
+    ])
+    await adapter.fetchAvailableModels()
+    expect(modelListRefetchInterval({ queryKey: ['available-models', 'acp'] })).toBe(false)
   })
 
   it('marks degraded on failure and clears it on a live success', async () => {

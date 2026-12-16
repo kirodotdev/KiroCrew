@@ -35,10 +35,13 @@ def is_unc_shape(raw: str) -> bool:
     and other extended namespaces (``\\\\?\\GLOBALROOT\\...``, ``\\\\?\\Volume{guid}\\...``,
     device paths) stay shaped-as-UNC so they are refused fail-closed rather than admitted as
     local. The fold is case-insensitive because the OS honours the ``UNC`` component that way.
+
+    The NT-namespace prefix ``\\??\\`` gets the same answer: ``\\??\\UNC\\server\\share`` names
+    a share and ``\\??\\C:\\...`` a local drive, so only a drive-absolute remainder is local.
     """
-    if len(raw) >= 4 and raw[:4] == "\\\\?\\":
-        # Extended-length prefix. A drive-absolute remainder is a plain local path, not a share;
-        # ``\\?\UNC\...`` and every other extended namespace remain UNC-shaped (refused).
+    if len(raw) >= 4 and raw[:4] in ("\\\\?\\", "\\??\\"):
+        # Extended-length or NT-namespace prefix. A drive-absolute remainder is a plain local
+        # path, not a share; ``UNC\...`` and every other namespace remain UNC-shaped (refused).
         return not _DRIVE_ABS_RE.match(raw[4:])
     return len(raw) >= 2 and raw[0] in "\\/" and raw[1] in "\\/"
 
@@ -78,13 +81,6 @@ def unc_probe_allowed(raw: str) -> bool:
     The comparison is purely lexical (``normpath``/``normcase``) and BOTH
     resolving roots are memoized per configuration (``_unc_data_home_root``,
     ``_unc_agents_root``), so this check never touches the network itself.
-
-    The data home is memoized for the same reason as the agents dir, and the
-    omission was load-bearing rather than cosmetic: ``data_home()`` resolves
-    ``KIROCREW_HOME`` on every call when that override is set, which is
-    precisely the roaming-profile configuration in which the override names a
-    share. Calling it per gate check put an SMB round-trip inside a predicate
-    documented as lexical.
     """
     try:
         cand = os.path.normcase(os.path.normpath(raw))

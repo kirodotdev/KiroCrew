@@ -63,6 +63,7 @@ must carry a reason so the exception is auditable in review and greppable
 later. (In practice the deterministic tier should need none -- none of these
 calls has a legitimate on-loop use.)
 """
+
 from __future__ import annotations
 
 import ast
@@ -70,7 +71,7 @@ import io
 import pathlib
 import tokenize
 
-from source_corpus import parsed_candidates, src_root
+from source_corpus import parsed_candidates, src_root, untraced
 
 # module name -> attribute names that block when run on the loop AND have no
 # legitimate on-loop use (so a hard failure is always correct).
@@ -249,21 +250,20 @@ def collect_repo_violations() -> list[tuple[str, int, str]]:
     """Scan every ``kiro_crew/**/*.py`` for on-loop blocking calls."""
     base = _src_root().parent
     out: list[tuple[str, int, str]] = []
-    for py, src, tree in parsed_candidates(_REQUIRE_ALL):
-        # A syntactically-invalid module is the compiler's problem, not this
-        # gate's, so `parsed_candidates` skips it rather than masking the real
-        # build error.
-        try:
-            rel = str(py.relative_to(base))
-        except ValueError:
-            rel = str(py)
-        out.extend(find_violations(src, rel, tree=tree))
+    with untraced():
+        for py, src, tree in parsed_candidates(_REQUIRE_ALL):
+            # A syntactically-invalid module is the compiler's problem, not this
+            # gate's, so `parsed_candidates` skips it rather than masking the real
+            # build error.
+            try:
+                rel = str(py.relative_to(base))
+            except ValueError:
+                rel = str(py)
+            out.extend(find_violations(src, rel, tree=tree))
     return out
 
 
-# --------------------------------------------------------------------------- #
 # The gate                                                                     #
-# --------------------------------------------------------------------------- #
 def test_no_blocking_call_on_event_loop() -> None:
     violations = collect_repo_violations()
     if violations:
@@ -284,9 +284,7 @@ def test_no_blocking_call_on_event_loop() -> None:
         )
 
 
-# --------------------------------------------------------------------------- #
 # Meta-tests: prove the gate detects/allows the right things                   #
-# --------------------------------------------------------------------------- #
 def test_flags_inline_subprocess_run() -> None:
     src = "import subprocess\nasync def f():\n    subprocess.run(['x'])\n"
     assert [v[2] for v in find_violations(src)] == ["subprocess.run"]
@@ -455,7 +453,6 @@ def test_heartbeat_beat_has_no_inline_blocking_calls() -> None:
     for call in _scope_calls(beat_fn):
         func = call.func
         if isinstance(func, ast.Attribute) and func.attr in banned_methods:
-            # Check it's not inside asyncio.to_thread(...)
             violations.append(f"line {call.lineno}: bare .{func.attr}() call")
 
     assert violations == [], (

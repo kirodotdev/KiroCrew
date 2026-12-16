@@ -48,9 +48,7 @@ _REFRESH_STATUSES = (
 )
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Helpers
-# ──────────────────────────────────────────────────────────────────────────
 
 
 def _doc(marker: str = "", **extra: object) -> dict:
@@ -159,14 +157,11 @@ _DECLARED = governance.PolicyDistribution(
 )
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Fixtures
-# ──────────────────────────────────────────────────────────────────────────
 
 
 @pytest.fixture(autouse=True)
-# nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- the family's hermetic governance globals, moved verbatim; tracked for a de-flake pass
-def _hermetic_governance_globals(monkeypatch):
+def _hermetic_governance_globals(_floor_monkeypatch):
     """Pin the three process globals this module perturbs.
 
     ``governance_health`` records the last incident and ``governance_profiles``
@@ -180,8 +175,8 @@ def _hermetic_governance_globals(monkeypatch):
     which leaves the first test in a worker exposed to whatever ran before pytest
     installed that guard.
     """
-    monkeypatch.delenv("KIROCREW_SECURITY_POLICY", raising=False)
-    monkeypatch.delenv("KIROCREW_ADMISSION_POLICY", raising=False)
+    _floor_monkeypatch.delenv("KIROCREW_SECURITY_POLICY", raising=False)
+    _floor_monkeypatch.delenv("KIROCREW_ADMISSION_POLICY", raising=False)
     # Every per-process latch and memo the ladder keeps (last bundled document, the
     # absence audit, the env-inversion warning, the intersect pairs) is reset as one
     # unit so a test states its own tiers and reads its own audit rows.
@@ -209,8 +204,9 @@ def transport_fixture():
             # Assigned directly rather than through ``register_policy_fetcher``: a test
             # that walks several fetchers (each failure mode in turn) re-registers the
             # same scheme, and the public seam RAISES on that by design — the behaviour
-            # ``test_a_conflicting_fetcher_registration_raises_rather_than_shadowing``
-            # pins. The table is snapshotted and restored below, so this cannot leak.
+            # ``test_a_conflicting_registration_raises_rather_than_shadowing``
+            # (test_governance_distribution.py) pins. The table is snapshotted and
+            # restored below, so this cannot leak.
             with pd._FETCHER_LOCK:
                 pd._FETCHERS[scheme] = fetcher
             return f"{scheme}://policy.example/security_policy.json"

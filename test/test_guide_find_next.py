@@ -8,27 +8,28 @@ answered in words; a miss on the control's own words is said plainly.
 from __future__ import annotations
 
 import pytest
+from ui_index_planted_app import plant_packaged_app
 
 from kiro_crew import mcp_guide, ui_index
 
 
 @pytest.mark.parametrize(
-    "query,lang",
+    "template,lang",
     [
-        ("uninstall Command Bar", "en"),
-        ("remove the Command Bar app", "en"),
-        ("卸载 Command Bar", "zh-CN"),
-        ("删除 Task Runner 应用", "zh-CN"),
+        ("uninstall {app}", "en"),
+        ("remove the {app} app", "en"),
+        ("卸载 {app}", "zh-CN"),
+        ("删除 {app} 应用", "zh-CN"),
     ],
 )
 def test_uninstalling_a_named_app_reaches_the_uninstall_guide_with_that_app_as_pick(
-    query: str, lang: str
+    template: str, lang: str, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
+    # The app is planted, so the case does not depend on which built-ins ship.
+    query = template.format(app=plant_packaged_app(monkeypatch, tmp_path))
     d = ui_index.find_ui(query, lang)
     assert d["status"] == "ok" and not d["ambiguous"], d
     top = d["results"][0]
-    # "Command Bar" is also what the top bar's search box is called: the
-    # question names the app, so the search must not land on the search box.
     assert top["id"] == "apps.library.tile-uninstall"
     assert top["guide_ref"]["action_id"] == "ui.show"
     named = d["named_item"]
@@ -59,6 +60,19 @@ def test_a_preview_feature_is_answered_in_words_without_offering_to_show_it() ->
         nxt = mcp_guide._find_ui_next(ui_index.find_ui(query, lang))
         assert nxt == mcp_guide._PREVIEW_NOTE, query
         assert "Never say you can show" in nxt and "preview" in nxt
+
+
+def test_a_setting_on_a_preview_gated_settings_tab_is_answered_in_words() -> None:
+    # Session Environments' tab renders only with its preview on, so a guide to
+    # one of its settings would open Settings without the control on it.
+    d = ui_index.find_ui("coder url", "en")
+    hit = next(r for r in d["results"] if r.get("setting_id") == "session-environments.coder-url")
+    assert any(
+        q.get("kind") == "preview_flag" and q.get("setting_id") == "developer.session-environments"
+        for p in hit["placements"]
+        for q in p["requires"]
+    )
+    assert mcp_guide._find_ui_next(d) == mcp_guide._PREVIEW_NOTE
 
 
 def test_a_miss_is_said_plainly_once_the_retry_misses_too() -> None:

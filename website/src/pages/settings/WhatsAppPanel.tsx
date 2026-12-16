@@ -11,13 +11,15 @@ import {
 import { WhatsAppLogo } from '../../components/WhatsAppLogo'
 import SimpleSelect from '../../components/SimpleSelect'
 import { Btn, IconButton, PanelSectionHeader } from '../../components/ui'
-import { SettingsInput, SettingsSelect, SettingsToggle } from '../../components/settings'
+import { SettingsCard, SettingsInput, SettingsSelect, SettingsToggle } from '../../components/settings'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import { useChannelFolderSave } from '../../hooks/useChannelFolderSave'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { parseErrorCode } from '../../utils/errorReport'
 import { TagListEditor } from './SlackPanel'
 
+import { Trans } from 'react-i18next'
 import { i18nT } from '../../i18n/t'
 import { ChannelFolderBackfill } from './ChannelFolderBackfill'
 import { OptionalSdkCard } from './OptionalSdkCard'
@@ -148,15 +150,6 @@ function statusBadge(config: WhatsAppConfigData): { text: string; textCls: strin
 }
 
 /**
- * Which lifecycle states are a FAILURE. The gateway writes `connect_error` as
- * `"<state>: <detail>"` for EVERY non-connected state (`whatsapp/gateway.py`
- * `_on_state`), so during a healthy pairing it reads "pairing: scan the QR code
- * from your phone" — an instruction, not an error. Only these states mean the
- * link is broken; everything else stays a hint.
- */
-const FAILED_STATES = new Set(['error', 'banned', 'logged_out'])
-
-/**
  * `connect_error`, minus the gateway's missing-dependency note while the SDK is
  * still absent: the {@link OptionalSdkCard} explains that gap with the
  * gateway's own install command. Once the SDK is installed the note stays,
@@ -170,21 +163,14 @@ function gatewayError(config: WhatsAppConfigData): string {
  * The gateway's connection failure, kept apart from {@link connectionHint}: it
  * is the outcome of something that FAILED, so it renders through `ErrorNotice`,
  * while the hint describes a state that has not gone wrong yet. A populated
- * `connect_error` alone is not the test (see FAILED_STATES): it is a failure
- * when the lifecycle state says so, or when the message carries no state prefix
- * at all — the missing-extra hint and the startup exception path write it that
- * way, and neither is a lifecycle state.
+ * `connect_error` alone is not the test: the gateway fills it for every
+ * non-connected state, so during a healthy pairing it holds the scan
+ * instruction. `connect_failed` is the gateway's own verdict, written beside
+ * the text by the same writer.
  */
 function connectError(config: WhatsAppConfigData): string {
   const error = gatewayError(config)
-  if (config.connected || !error) return ''
-  // The prefix is read as well as `state`: the two come from different
-  // snapshots (the error string is written by the state callback, `state` by
-  // the config read), so "error: dial tcp timeout" is a failure even if the
-  // config read still says `unpaired`.
-  const prefix = /^([a-z_]+): /.exec(error)?.[1]
-  const failed = FAILED_STATES.has(config.state ?? '') || (prefix ? FAILED_STATES.has(prefix) : true)
-  if (!failed) return ''
+  if (config.connected || !error || !config.connect_failed) return ''
   return i18nT('pages.settings.whatsAppPanel.whatsapp_did_not_connect', {
     error,
   })
@@ -270,10 +256,12 @@ function GroupRow({
     if (next !== group.rules) onChange({ ...group, rules: next })
   }
   const commitCooldown = () => {
-    const next = Math.max(0, Math.floor(Number(cooldown)))
+    const raw = cooldown.trim()
+    const next = Math.max(0, Math.floor(Number(raw)))
     // A field emptied or filled with text is not a zero cooldown, zero means
     // "no rate limit at all", which is the opposite of a cautious default.
-    if (!Number.isFinite(next)) {
+    // `Number('')` is 0, so the empty case needs its own check.
+    if (raw === '' || !Number.isFinite(next)) {
       setCooldown(String(group.cooldown_s))
       return
     }
@@ -283,7 +271,7 @@ function GroupRow({
 
   return (
     <div
-      className="rounded-lg border border-border bg-card p-3 flex flex-col gap-1"
+      className="flex flex-col gap-1 py-2"
       data-testid={`whatsapp-group-${group.jid}`}
     >
       <div className="flex items-start justify-between gap-2">
@@ -672,9 +660,11 @@ export function WhatsAppPanel() {
         </div>
       </div>
 
-      {/* status */}
+      {/* One group box: pairing state, pairing, unlink and who can reach the
+          agent are rows of it, never boxes of their own inside the pane. */}
+      <SettingsCard>
       <div
-        className="flex flex-col gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2.5"
+        className="flex flex-col gap-1.5"
         data-testid="whatsapp-status"
       >
         {isError ? (
@@ -727,12 +717,12 @@ export function WhatsAppPanel() {
       )}
 
       {/* pairing */}
-      <div className="rounded-lg border border-border bg-card p-3.5">
+      <div>
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="min-w-0">
-            <div className="text-[13px] font-semibold text-text-strong">{i18nT('pages.settings.whatsAppPanel.pair_with_whatsapp')}</div>
-            <div className="text-[11.5px] text-muted mt-0.5">
-              {i18nT('pages.settings.whatsAppPanel.scan_the_code_from_linked_devices')}
+            <div className="flex items-center gap-1.5">
+              <div className="text-[13px] font-semibold text-text-strong">{i18nT('pages.settings.whatsAppPanel.pair_with_whatsapp')}</div>
+              <InfoTip text={i18nT('pages.settings.whatsAppPanel.scan_the_code_from_linked_devices')} placement="top" />
             </div>
             {/* Beside the Pair control, in warn tone, because this is the one
                 decision on the panel that can cost the operator their personal
@@ -757,6 +747,7 @@ export function WhatsAppPanel() {
                 !codeAvailable || phase === 'starting' || phase === 'waiting' || phase === 'scanned'
               }
               data-testid="whatsapp-connect"
+              className="whitespace-nowrap"
             >
               {phase === 'starting' ? (
                 <Loader2 className="lucide-inline animate-spin" aria-hidden="true" />
@@ -858,7 +849,7 @@ export function WhatsAppPanel() {
           that leave work to do, so an attempt that changed nothing cannot read
           as a revoke. */}
       {!readOnly && (
-        <div className="rounded-lg border border-border bg-card p-3.5" data-testid="whatsapp-unlink">
+        <div data-testid="whatsapp-unlink">
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <div className="min-w-0">
               <div className="text-[13px] font-semibold text-text-strong">{i18nT('pages.settings.whatsAppPanel.unlink_this_device')}</div>
@@ -930,12 +921,10 @@ export function WhatsAppPanel() {
           as the switch's accessible name) and the keyboard/AT semantics.
           data-testid lives on this wrapper because SettingsToggle exposes only
           data-setting-label — same move as whatsapp-dm-policy below. */}
-      {/* max-w: this panel has no SettingsCard, so an uncapped row would make
-          the whole pane width a Clickable save surface (this panel autosaves —
-          a stray click in the empty gap would silently disable the channel)
-          and push the switch far from its label. Content-scaling matches the
-          dm-policy select below. */}
-      <div data-testid="whatsapp-enabled" className="max-w-[380px]">
+      {/* A row of the group box above, so the box's 720px content width caps
+          the Clickable save surface (this panel autosaves; an uncapped row would
+          let a stray click in the empty gap disable the channel). */}
+      <div data-testid="whatsapp-enabled">
         <SettingsToggle
           label={i18nT('pages.settings.whatsAppPanel.enable_the_whatsapp_channel')}
           checked={!!data?.enabled}
@@ -950,7 +939,7 @@ export function WhatsAppPanel() {
             neighbouring control stays content-scaled. data-testid stays on this
             wrapper so the Playwright drive (scripts/test-whatsapp-panel.mjs)
             still finds the field. */}
-        <div className="block" data-testid="whatsapp-dm-policy" style={{ maxWidth: 280 }}>
+        <div className="block" data-testid="whatsapp-dm-policy">
           <SettingsSelect
             label={i18nT('pages.settings.whatsAppPanel.who_can_message_the_bot')}
             // Kept as paired entries: as two positional arrays these drifted,
@@ -1052,10 +1041,10 @@ export function WhatsAppPanel() {
           button) pass neither. Renaming does not strand the folder it creates:
           the channel's folder is found by its stamp, so a new name relabels that
           same folder instead of building a second one. */}
-      <div className="border-t border-border mt-4 pt-4" data-testid="whatsapp-session-folder">
+      <div data-testid="whatsapp-session-folder">
         <SettingsToggle
           label={i18nT('pages.settings.botChannelPanel.file_sessions_in_folder')}
-          description={i18nT('pages.settings.botChannelPanel.file_sessions_in_folder_desc', { channel: CHANNEL_NAME })}
+          hint={i18nT('pages.settings.botChannelPanel.file_sessions_in_folder_desc', { channel: CHANNEL_NAME })}
           checked={folderOn}
           disabled={readOnly}
           onChange={toggleFolder}
@@ -1064,7 +1053,7 @@ export function WhatsAppPanel() {
           <div className="mt-4">
             <SettingsInput
               label={i18nT('pages.settings.botChannelPanel.session_folder_name')}
-              description={i18nT('pages.settings.whatsAppPanel.created_for_you_when_you_turn_this_on_if_it_does')}
+              hint={i18nT('pages.settings.whatsAppPanel.created_for_you_when_you_turn_this_on_if_it_does')}
               value={folderName}
               disabled={readOnly}
               placeholder={CHANNEL_NAME}
@@ -1110,17 +1099,24 @@ export function WhatsAppPanel() {
           testId="whatsapp-session-folder-error"
         />
       </div>
+      </SettingsCard>
 
-      <p className="text-[11.5px] text-muted m-0">
-        {i18nT('pages.settings.whatsAppPanel.group_participation_is_opt_in_per_group')}{' '}
-        <a
-          href={SETUP_GUIDE}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-accent hover:underline"
-        >
-          {i18nT('pages.settings.whatsAppPanel.setup_guide')}
-        </a>
+      <p className="text-[11.5px] text-muted m-0 px-4 max-w-[720px]">
+        <Trans
+          i18nKey="pages.settings.whatsAppPanel.group_participation_setup_guide"
+          components={{
+            link: (
+              <a
+                href={SETUP_GUIDE}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-accent hover:underline"
+              >
+                {i18nT('pages.settings.whatsAppPanel.setup_guide')}
+              </a>
+            ),
+          }}
+        />
       </p>
     </div>
   )

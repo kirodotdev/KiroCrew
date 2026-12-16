@@ -21,6 +21,7 @@ import pytest
 from kiro_crew.acp.runtime import AcpRuntime, JsonRpcMessage
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.metrics import events as metric_events
+from kiro_crew.testing.wait import async_wait_until
 
 
 def _make_runtime():
@@ -106,8 +107,11 @@ def test_dropped_frame_emits_method_class(recorded):
     rt._note_dropped_frame("s-x", "session/request_permission")
     rt._note_dropped_frame("s-x", "session/update")
     rt._note_dropped_frame("s-x", "weird/method")
+    rt._note_dropped_frame("s-x", "session/update", replay=True)
     classes = [a["method_class"] for n, a in recorded if n == metric_events.DROPPED_FRAMES]
-    assert classes == ["permission", "update", "other"]
+    assert classes == ["permission", "update", "other", "replay"]
+    # A load's own replay is not a frame lost on its way to a session.
+    assert rt.unrouted_child_frames() == 2
 
 
 def test_handle_reject_emits_child_permission_denied(recorded):
@@ -177,10 +181,7 @@ async def test_routed_child_permission_emits_routed(recorded):
             ).encode()
         )
         # Let the reader route the frame.
-        for _ in range(20):
-            await asyncio.sleep(0.01)
-            if not queues["parent-session"].empty():
-                break
+        await async_wait_until(lambda: not queues["parent-session"].empty())
         routed = [a for n, a in recorded if n == metric_events.CHILD_PERMISSION_ROUTED]
         assert routed == [{"surface": "runtime"}]
         assert not queues["parent-session"].empty()  # actually delivered
@@ -213,6 +214,7 @@ async def test_subagent_child_reject_emits_denied(recorded):
             SubagentInfo(id="a1", task="t"),
             spec=TurnSpecHooks([], None, False, False),
             parent_policy="",
+            ask_key="",
             consult=lambda event: ToolHookResult(action=TOOL_DENY, reason="denied"),
             sel=MagicMock(),
             log=logging.getLogger("kiro_crew.subagent"),

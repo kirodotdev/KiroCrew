@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useQueries } from '@tanstack/react-query'
+import { useRef, useState } from 'react'
+import { type Query, useQueries } from '@tanstack/react-query'
 import { ChevronRight } from 'lucide-react'
 
 import { api } from '../api/client'
@@ -37,6 +37,10 @@ function nodeStatus(s: SubagentActivity['status']): NodeStatus {
   if (s === 'error' || s === 'stopped') return 'error'
   return 'running'
 }
+
+const TRACE_POLL_MS = 15_000
+/** Reads after which an ended sub-agent whose trace stayed empty stops polling. */
+const FINISHED_READS = 4
 
 const STATUS_KEY: Record<NodeStatus, string> = {
   running: 'pages.sessionBreakdown.status_running',
@@ -112,14 +116,21 @@ function Trace({ segs }: { segs: MiniSeg[] }) {
 }
 
 function Gauge({ frac }: { frac: number }) {
+  const label = i18nT('pages.sessionBreakdown.occupancy', { pct: fmtNumber(Math.round(frac * 100)) })
+  // The `title` reaches a pointer and nothing else, so the figure is also
+  // spoken text: a keyboard, touch or screen reader user otherwise never
+  // learns how full this node's window got.
   return (
-    <span
-      className="relative inline-block w-[38px] h-3.5 rounded-[2px] overflow-hidden border border-[var(--border-strong)] bg-bg shrink-0"
-      title={i18nT('pages.sessionBreakdown.occupancy', { pct: fmtNumber(Math.round(frac * 100)) })}
-      aria-hidden="true"
-    >
-      <i className="absolute left-0 top-0 bottom-0 bg-accent/25 border-r border-accent" style={{ width: `${Math.max(2, frac * 100)}%` }} />
-    </span>
+    <>
+      <span
+        className="relative inline-block w-[38px] h-3.5 rounded-[2px] overflow-hidden border border-[var(--border-strong)] bg-bg shrink-0"
+        title={label}
+        aria-hidden="true"
+      >
+        <i className="absolute left-0 top-0 bottom-0 bg-accent/25 border-r border-accent" style={{ width: `${Math.max(2, frac * 100)}%` }} />
+      </span>
+      <span className="sr-only">{` ${label} `}</span>
+    </>
   )
 }
 
@@ -180,7 +191,7 @@ function SubNode({
         <ErrorNotice variant="inline" message={traceError} askAgent testId="session-breakdown-trace-error" />
         {typeof node.toolCount === 'number' && node.toolCount > 0 ? (
           <span className="font-mono text-[10px] text-muted shrink-0 tabular-nums">
-            {i18nT('pages.sessionBreakdown.tool_count', { count: fmtNumber(node.toolCount) })}
+            {i18nT('pages.sessionBreakdown.tool_count', { count: node.toolCount, n: fmtNumber(node.toolCount) })}
           </span>
         ) : null}
         <span className={`font-mono text-[10px] font-bold uppercase tracking-wider shrink-0 ${STATUS_CLASS[status]}`}>
@@ -201,7 +212,12 @@ function SubNode({
             const tsegs = nodeSegments(t.blocks)
             return (
               <div key={i} className="grid grid-cols-[2rem_1fr_3rem] gap-2.5 items-center py-[2px]">
-                <span className="font-mono text-[10px] text-muted text-right">t{i + 1}</span>
+                {/* The short mark fits the 2rem column; a screen reader hears the
+                    whole word instead of a bare "t1". */}
+                <span className="font-mono text-[10px] text-muted text-right">
+                  <span aria-hidden="true">{i18nT('pages.sessionBreakdown.turn_short', { n: fmtNumber(i + 1) })}</span>
+                  <span className="sr-only">{i18nT('pages.sessionBreakdown.turn_n', { n: fmtNumber(i + 1) })}</span>
+                </span>
                 <div className="h-4 flex rounded-[2px] overflow-hidden outline-solid outline-1 outline-[var(--border)] bg-bg" style={{ width: `${Math.max(8, Math.sqrt(t.total_chars / maxTurn) * 100)}%` }}>
                   {tsegs.map(s => <span key={s.key} className="h-full" style={{ width: `${s.pct}%`, background: s.fill }} />)}
                 </div>
@@ -229,18 +245,32 @@ export function SessionBreakdownTree({
   // Fetch each sub-agent's OWN context-trace by its child session key. Hooks
   // must run unconditionally, so this runs before the early return; with no
   // nodes the query list is empty and useQueries is a no-op.
-  const childKeys = nodes.map(n => n.childSession || '')
+  const endedAt = useRef(new Map<string, number>())
   const childQueries = useQueries({
-    queries: childKeys.map(key => ({
-      queryKey: ['context-trace', key],
-      queryFn: () => api.telemetryContextTrace(key),
-      enabled: !!key,
-      // A sub-agent's rows appear a turn or two after it spawns, so a node
-      // fetched too early comes back empty; refetch on the same cadence the
-      // main panel uses so the composition fills in without a manual reopen.
-      refetchInterval: 15_000,
-      staleTime: 10_000,
-    })),
+    queries: nodes.map(n => {
+      const key = n.childSession || ''
+      if (nodeStatus(n.status) === 'running') endedAt.current.delete(key)
+      else if (!endedAt.current.has(key)) endedAt.current.set(key, Date.now())
+      return {
+        queryKey: ['context-trace', key],
+        queryFn: () => api.telemetryContextTrace(key),
+        enabled: !!key,
+        // A sub-agent's rows appear a turn or two after it spawns, so a node
+        // fetched too early comes back empty; a running node is re-read every
+        // 15 s so the composition fills in without a manual reopen. An ended
+        // node's trace no longer grows: it stops once a read taken after it
+        // ended held a turn, or after FINISHED_READS reads in case none arrives.
+        refetchInterval: (q: Query) => {
+          const ended = endedAt.current.get(key)
+          if (ended === undefined) return TRACE_POLL_MS
+          const { data, dataUpdatedAt, dataUpdateCount } = q.state
+          const held = ((data as ContextTrace | undefined)?.turns.length ?? 0) > 0
+          const settled = held || dataUpdateCount >= FINISHED_READS
+          return dataUpdatedAt >= ended && settled ? false : TRACE_POLL_MS
+        },
+        staleTime: 10_000,
+      }
+    }),
   })
   const traceFor = (i: number): ContextTrace | undefined =>
     (childQueries[i]?.data as ContextTrace | undefined) ?? undefined

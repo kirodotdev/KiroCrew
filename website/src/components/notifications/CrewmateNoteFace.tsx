@@ -28,6 +28,7 @@ import ErrorNotice from '../ErrorNotice'
 import { Btn } from '../ui'
 import { i18nT } from '../../i18n/t'
 import type { Notification } from '../../types'
+import { queryReadFailed } from '../../utils/queryReadFailed'
 
 export interface NoteMember { slug: string; name: string }
 
@@ -41,8 +42,11 @@ export function noteMember(n: Pick<Notification, 'member'>): NoteMember | null {
 }
 
 function useCrewmateRoster() {
-  const { data, isError, refetch, isFetching } = useQuery(membersRosterQuery)
-  return { rows: Array.isArray(data) ? data : [], failed: isError, retry: refetch, retrying: isFetching }
+  const query = useQuery(membersRosterQuery)
+  const { data, refetch, isFetching } = query
+  // queryReadFailed, not `isError`: a retry with nothing cached clears `error`,
+  // which would unmount the error and its Retry under the reader's focus.
+  return { rows: Array.isArray(data) ? data : [], failed: queryReadFailed(query), retry: refetch, retrying: isFetching }
 }
 
 function useCrewmateRow(member: NoteMember): MemberRosterRow | null {
@@ -71,7 +75,15 @@ export function CrewmateRosterError({ className = '' }: { className?: string }) 
         message={i18nT('components.notifications.crewmateNoteFace.roster_load_failed')}
         testId="notification-crewmate-roster-error"
       />
-      <Btn onClick={() => void retry()} disabled={retrying} data-testid="notification-crewmate-roster-retry">
+      {/* The error stays up while its retry runs (see `useCrewmateRoster`),
+          so `aria-disabled` plus the guard, NOT `disabled`, which leaves the
+          tab order and drops a keyboard user's focus out of the overlay. */}
+      <Btn
+        onClick={() => { if (!retrying) void retry() }}
+        aria-disabled={retrying || undefined}
+        className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed"
+        data-testid="notification-crewmate-roster-retry"
+      >
         <RotateCw className="lucide-inline" aria-hidden />
         {i18nT('components.notifications.crewmateNoteFace.retry')}
       </Btn>
@@ -91,10 +103,21 @@ export function CrewmateNoteFace({ member, size, fallback }: { member: NoteMembe
   )
 }
 
+/** Hands `children` the crewmate's display label, or `fallback` while the
+ *  roster loads or when the crewmate is gone. */
+export function CrewmateNoteLabel({ member, fallback, children }: { member: NoteMember; fallback: string; children: (label: string) => ReactNode }) {
+  const row = useCrewmateRow(member)
+  return <>{children(row ? crewDisplayName(row) : fallback)}</>
+}
+
 /** The crewmate's display label, or nothing while the roster loads or when the
  *  crewmate is gone. */
-export function CrewmateNoteName({ member, className = '' }: { member: NoteMember; className?: string }) {
+export function CrewmateNoteName({ member, title, className = '' }: { member: NoteMember; title?: string; className?: string }) {
   const row = useCrewmateRow(member)
   if (!row) return null
-  return <span data-testid="notification-crewmate-name" className={className}>{crewDisplayName(row)}</span>
+  const name = crewDisplayName(row)
+  // A note titled with the crewmate's own name would say it twice, once small
+  // above the title and once bold as the title: the label adds nothing there.
+  if (title !== undefined && name === title) return null
+  return <span data-testid="notification-crewmate-name" className={className}>{name}</span>
 }

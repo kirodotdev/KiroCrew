@@ -49,6 +49,7 @@ vi.mock('../api/client', () => ({
     fileSearch: vi.fn().mockResolvedValue({ root: '/repo', results: [] }),
     chatSlotAgent: vi.fn().mockResolvedValue(undefined),
     editQueuedMessage: vi.fn().mockResolvedValue({ ok: true }),
+    holdQueuedMessageEdit: vi.fn().mockResolvedValue({ ok: true }),
     cancelQueuedMessage: vi.fn().mockResolvedValue({ ok: true }),
     interruptSlot: vi.fn().mockResolvedValue({ ok: true }),
     reorderQueuedMessages: vi.fn().mockResolvedValue({ ok: true }),
@@ -126,7 +127,7 @@ describe('ChatPane queue inline edit (issue #2240)', () => {
     fireEvent.change(input, { target: { value: 'edited from split pane' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(api.editQueuedMessage).toHaveBeenCalledTimes(1))
-    expect(api.editQueuedMessage).toHaveBeenCalledWith('pane-edit', 'q-77', 'edited from split pane')
+    expect(api.editQueuedMessage).toHaveBeenCalledWith('pane-edit', 'q-77', 'edited from split pane', expect.any(String))
     // Optimistic store update mirrors ChatPage.handleEditQueued.
     const msgs = selectSlotMessages(store.getState() as RootState, 'pane-edit')
     const card = msgs.find((m) => m.meta?.queueId === 'q-77')
@@ -142,6 +143,6 @@ describe('ChatPane queue inline edit (issue #2240)', () => {
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(api.editQueuedMessage).toHaveBeenCalledTimes(1))
     // QueueStack hands the raw value through; ChatPane's callback owns the trim.
-    expect(api.editQueuedMessage).toHaveBeenCalledWith('pane-edit-2', 'q-77', 'padded edit')
+    expect(api.editQueuedMessage).toHaveBeenCalledWith('pane-edit-2', 'q-77', 'padded edit', expect.any(String))
   })
 })

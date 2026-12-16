@@ -59,6 +59,14 @@ describe('service worker skip rules', () => {
     expect(intercepts('/sandbox-doc/abc123/1700000000.mac')).toBe(false)
   })
 
+  it('never intercepts a relayed pane or its documents', () => {
+    // Each carries its own opaque CSP sandbox; the cached hub shell served as a
+    // navigation fallback would run on the hub origin under the pane's URL.
+    expect(intercepts('/instance-pane/cap123/')).toBe(false)
+    expect(intercepts('/instance-pane/cap123/chat')).toBe(false)
+    expect(intercepts('/instance-doc/doc456/sandbox-doc/d1/t1')).toBe(false)
+  })
+
   it('still owns the SPA shell, which is the reason it exists', () => {
     // The mirror of the assertion above: if this ever goes false the worker has
     // stopped doing its job and the skip test would pass vacuously.
@@ -71,9 +79,23 @@ describe('service worker skip rules', () => {
     expect(intercepts('/apps/dev-fleet/api/state')).toBe(false)
   })
 
+  it('leaves the Crew API to the browser, like /api', () => {
+    // The roster read is a `fetch`, so its mode is 'cors', never 'navigate'.
+    expect(intercepts('/v1/crew/owner/bots', 'cors')).toBe(false)
+    expect(intercepts('/v1/chat/completions', 'cors')).toBe(false)
+    // A page route that only shares the letters is still the shell's.
+    expect(intercepts('/v1x')).toBe(true)
+  })
+
   it('never substitutes the cached dashboard shell for an app window', () => {
     expect(intercepts('/app-windows/mochi/pet.html')).toBe(false)
     expect(intercepts('/app-windows/crew-companion/panel.html')).toBe(false)
+  })
+
+  it('leaves a guide link to the browser, so the person\'s press keeps its mark', () => {
+    // The gateway starts a guide link's guide only for `Sec-Fetch-User: ?1`,
+    // which a worker's re-fetch never carries.
+    expect(intercepts('/go/setting/browser.which-browser')).toBe(false)
   })
 
   it('DOES take hashed assets over, so a 5xx can be retried', () => {

@@ -42,12 +42,14 @@ from kiro_crew.mcp_gateway.backend import Backend
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_backend_bindings")
 
+SHARED_BINDINGS_CHECKS = ("the_class_only_scan_can_fail",)
+
 #: Member -> (kind, coroutine, signature digest, owning module). Frozen at the split: the
 #: kind, coroutine flag and signature are BASE's; the owner is where the member lives now.
 #: A dataclass field is "data" when it has a plain default (a class attribute) and
 #: "annotation" when it has none or a ``default_factory``.
 _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
-    "__init__": ("function", False, "5a1d3bbc33ff", "backend"),
+    "__init__": ("function", False, "3931c60b07ed", "backend"),
     "__post_init__": ("function", False, "b60c5fea256e", "backend"),
     "_apply_inflight_report": ("function", False, "44c5cabfd721", "backend_routing"),
     "_apps_declared_uris": ("annotation", False, "", ""),
@@ -64,16 +66,18 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_drain_replacement_subscribes": ("function", True, "ae52d10d808b", "backend_leases"),
     "_enqueue_to_stub": ("function", True, "1c7ff33f6400", "backend_stubs"),
     "_fail_claimed_request": ("function", True, "c35a6d7d959b", "backend_routing"),
-    "_fail_init": ("function", True, "98b3eb208330", "backend_handshake"),
+    "_fail_init": ("function", True, "4fe1733b5652", "backend_handshake"),
     "_fail_oversize_request": ("function", True, "b410c0f7cf09", "backend_routing"),
     "_fail_unparseable_response": ("function", True, "3a5d34ab8233", "backend_routing"),
     "_fetch_and_deliver_ui": ("function", True, "7a07cdb6d3e6", "backend_mcp_apps"),
     "_forward_id_seq": ("data", False, "", ""),
+    "_gateway_ending": ("data", False, "", ""),
     "_gone_broadcast": ("data", False, "", ""),
     "_gone_replay_uris": ("annotation", False, "", ""),
     "_grant_callers": ("annotation", False, "", ""),
     "_handle_initialize": ("function", True, "5c4ede43d497", "backend_handshake"),
     "_handle_resource_subscription": ("function", True, "62a32d39421c", "backend_leases"),
+    "_hold_identity_release": ("function", False, "df0a6af3d640", "backend_leases"),
     "_handle_stdout_line": ("function", True, "3a5d34ab8233", "backend_routing"),
     "_heartbeat_once": ("function", True, "88f7fd52fdeb", "backend_liveness"),
     "_inbox_lock": ("annotation", False, "", ""),
@@ -83,6 +87,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_init_first_id": ("data", False, "", ""),
     "_init_first_stub": ("data", False, "", ""),
     "_init_pending": ("annotation", False, "", ""),
+    "_init_refused": ("data", False, "", ""),
     "_init_result": ("data", False, "", ""),
     "_init_state": ("data", False, "", ""),
     "_isolate_stdout_line": ("function", True, "8429f76851d1", "backend_routing"),
@@ -98,15 +103,17 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_notification_owner": ("function", False, "b9965eeb1d4b", "backend_routing"),
     "_now": ("staticmethod", False, "68f8b223e000", "backend"),
     "_on_resource_subscription_response": ("function", True, "54ff2e0a03d4", "backend_leases"),
-    "_on_upstream_initialize": ("function", True, "548096ba86f3", "backend_handshake"),
+    "_on_upstream_initialize": ("function", True, "538924a7ad71", "backend_handshake"),
     "_orphaned_leases": ("annotation", False, "", ""),
     "_parse_ui_contents": ("function", False, "cfabfdc984f2", "backend_mcp_apps"),
     "_pending_requests": ("annotation", False, "", ""),
     "_read_ui_resource": ("function", True, "ad837865fef2", "backend_mcp_apps"),
-    "_record_hazard": ("function", False, "bdef4dec7d1f", "backend_routing"),
+    "_record_hazard": ("function", False, "398422c29dc6", "backend_routing"),
     "_rekey_generation": ("annotation", False, "", ""),
+    "_reply_to_server_request": ("function", True, "5635e4d22766", "backend_routing"),
     "_release_upstream_subscriptions": ("function", True, "cc3d421ddfc2", "backend_leases"),
     "_reply_locally": ("function", True, "f8a4fcb66c0f", "backend_stubs"),
+    "_report_backend_exit": ("function", True, "4decff571a3a", "backend_liveness"),
     "_resource_subscriptions": ("annotation", False, "", ""),
     "_resource_update_targets": ("function", False, "0b53913c1bee", "backend_leases"),
     "_retry_after_rehandshake": ("function", True, "a4278c137cf6", "backend_handshake"),
@@ -114,9 +121,12 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_route_backend_message": ("function", True, "90b4f8210134", "backend_routing"),
     "_served_tool_surfaces": ("annotation", False, "", ""),
     "_settle": ("function", True, "54ff2e0a03d4", "backend_routing"),
+    "_settling": ("data", False, "", ""),
     "_shutdown_lock": ("annotation", False, "", ""),
     "_spawn_metric_task": ("function", False, "13f007277a39", "backend_routing"),
+    "_stderr_tail": ("annotation", False, "", ""),
     "_stderr_task": ("data", False, "", ""),
+    "_sandbox_cleanup_task": ("data", False, "", ""),
     "_stdout_task": ("data", False, "", ""),
     "_stub_agents": ("annotation", False, "", ""),
     "_stub_inboxes": ("annotation", False, "", ""),
@@ -136,12 +146,13 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "detach_stub": ("function", True, "b2d36fe0080b", "backend_stubs"),
     "evict_stub_subscriptions": ("function", True, "b2d36fe0080b", "backend_leases"),
     "exclusive_token": ("data", False, "", ""),
-    "forward_from_stub": ("function", True, "99b43ef920a3", "backend_stubs"),
+    "forward_from_stub": ("function", True, "e2972ae48d4d", "backend_stubs"),
     "initialize_timeout_secs": ("data", False, "", ""),
     "is_alive": ("property", False, "a6632a57e602", "backend"),
     "last_used_at": ("annotation", False, "", ""),
     "lifecycle_fields": ("function", False, "5e8e0b6328bb", "backend"),
     "outstanding_work": ("property", False, "fa6cfecd5574", "backend"),
+    "owner_port": ("data", False, "", ""),
     "pid": ("property", False, "fcad3a249a2d", "backend"),
     "pinned": ("data", False, "", ""),
     "pool_key": ("annotation", False, "", ""),
@@ -162,7 +173,9 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "stdout": ("annotation", False, "", ""),
     "storage_digest": ("property", False, "bb418bb7ece8", "backend"),
     "supports_caller_identity": ("data", False, "", ""),
+    "temp_dir": ("data", False, "", ""),
     "touch": ("function", False, "ffb9b3a10afb", "backend"),
+    "unshareable_reason": ("data", False, "", ""),
 }
 
 _PACKAGE = "kiro_crew.mcp_gateway"
@@ -171,14 +184,16 @@ _FACADE = backend_mod.__name__
 #: What ``from kiro_crew.mcp_gateway.backend import *`` bound before the split: every
 #: public name of the unsplit module's namespace.
 _BASE_STAR_NAMES = frozenset("""
-    Any Awaitable Backend BackendGone CALLER_CAPABILITY_KEY CALLER_META_KEY
+    Any Awaitable Backend BackendGone BackendSandboxRefused CALLER_CAPABILITY_KEY CALLER_META_KEY
+    ForwardWithdrawn
     CANONICAL_TEMP_KEYS CallerContext HARD_WEDGE_CEILING_SECS HEARTBEAT_PING_ID
     HEARTBEAT_TIMEOUT_SECS ID_PROBE_BYTES INFLIGHT_CAPABILITY_KEY INFLIGHT_NOTIFICATION
-    INTERNAL_STUB_PREFIXES KIROCREW_SPAWNED_ENV KIROCREW_SPAWNED_VALUE MCP_APPS_ENV_FALSE
-    MCP_APPS_ENV_FLAG MCP_APPS_ENV_TRUE MCP_APPS_EXTENSION_KEY MCP_APPS_MIME_TYPE Mapping
+    INITIALIZE_DEADLINE_REASON INTERNAL_STUB_PREFIXES KIROCREW_SPAWNED_ENV
+    KIROCREW_SPAWNED_VALUE MCP_APPS_ENV_FALSE MCP_APPS_ENV_FLAG MCP_APPS_ENV_TRUE
+    MCP_APPS_EXTENSION_KEY MCP_APPS_MIME_TYPE Mapping
     Optional PING_STALE_SECS POOLED_BACKEND_ENV POOLED_BACKEND_VALUE
     POOLED_RESPAWN_COMMAND_ENV PROGRESS_WEDGE_CEILING_SECS Path READ_BUFFER_LIMIT_BYTES
-    RESPONSE_SPILL_THRESHOLD_BYTES SUBAGENT_TIMEOUT_SECS SecurityEventLog TENANT_META_KEY
+    RESOURCE_URI_MAX_LEN RESPONSE_SPILL_THRESHOLD_BYTES SUBAGENT_TIMEOUT_SECS SecurityEventLog TENANT_META_KEY
     TOOL_SURFACE_STUB_PREFIX ToolSurface WithheldTools allocate_backend_tmp annotations
     append_marker asyncio base64 binascii build_caller_meta build_tenant_meta
     classify_declared_temp_env contextlib dataclass declared_temp_refusal_reasons
@@ -289,11 +304,6 @@ def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[s
         if isinstance(spelled, str) and spelled.startswith("__") and not spelled.endswith("__"):
             found.append(spelled)
     return found
-
-
-def test_the_class_only_scan_can_fail() -> None:
-    tree = ast.parse("def f(self):\n    super().g()\n    return __class__, self.__hidden\n")
-    assert sorted(_class_only_constructs(tree.body[0])) == ["__class__", "__hidden", "super()"]
 
 
 @pytest.mark.parametrize("owner", backend_mod._BACKEND_OWNERS)

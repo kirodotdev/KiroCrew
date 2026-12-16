@@ -1,110 +1,61 @@
 """Detect stored config values that still hold a superseded dataclass default.
 
-Why this module exists
-----------------------
-``config.json`` is written as a FULL materialization of the schema: every field
-lands on disk, including ones the operator never set. The loader then resolves
-each field as ``data.get(key, DEFAULT)``, so a stored value always beats the
-dataclass default. The consequence is that changing a shipped
-default only reaches installs created after the change -- every pre-existing
-install keeps whatever value was materialized the last time it wrote config, and
-nothing tells anyone.
+``config.json`` is written as a FULL materialization of the schema, and the loader
+resolves each field as ``data.get(key, DEFAULT)``, so a stored value always beats the
+dataclass default. A changed shipped default therefore reaches only new installs;
+existing ones keep the value materialized at their last write, silently.
 
 Why this mostly REPORTS rather than rewrites
 --------------------------------------------
-An early revision corrected every stored value. That cannot be done safely for a
-key that also has a documented escape hatch, and at least one does:
-``test_a_real_false_still_turns_it_off`` in the gateway env suite pins that an
-explicitly stored ``forward_declared_env: false`` is honoured, and calls it "the
-escape hatch for a server that must not share a backend". On disk that escape
-hatch and a stale materialized default are the SAME BYTES, so no rewrite can tell
-them apart -- correcting one necessarily overrides the other.
+On disk, a stale materialized default and a deliberate choice of the same value are
+the same bytes. For some keys the old value is a documented escape hatch (an
+explicit ``mcp_gateway.forward_declared_env: false``, pinned by
+``test_a_real_false_still_turns_it_off``), so a rewrite would override it. Entries
+are report-only unless they say ``auto_adopt``.
 
-So the default stayed REPORT-ONLY, and it still is: an entry rewrites nothing
-unless it says ``auto_adopt``.
+Which entries adopt themselves
+------------------------------
+``auto_adopt`` is set only where the old value is not something an operator sets on
+purpose AND holding it is harmful: the two agent timeout budgets (a stored
+``agent.subagent_timeout_secs: 1800`` reaps every subagent at 30 minutes), the spawn
+memory floor (``agent.spawn_min_memory_gb: 4.0`` stalls the queue on a 16 GB laptop),
+``agent.kas_persist_mcp_sign_in: false`` (every remote MCP sign-in asked again per
+session), ``memory.index.mode: "off"`` in a file a pre-0.16 build wrote (every
+recall on a large store reads the whole store) and, on Windows only,
+``agent.sandbox_allow_unsandboxed_exec: false`` (it refuses every KAS spawn there,
+where an undeclared key resolves to true). A wide
+numeric range is not the test: ``instances.warm_set_cap`` 5 is an ordinary config.
+Rows whose old value another suite pins as supported stay report-only:
+``test_a_real_false_still_turns_it_off``,
+``test_a_persisted_ceiling_value_is_left_alone``,
+``test_explicit_desktop_default_is_preserved_for_managed_service`` and
+``test_put_persists_streaming``. Every other report-only row states its reason.
 
-Why THREE entries adopt themselves anyway
------------------------------------------
-Reporting is the right answer only while the two readings of the stored value are
-genuinely indistinguishable AND holding the old value is survivable. On the two
-agent timeout budgets neither holds: an install carrying
-``agent.subagent_timeout_secs: 1800`` reaps every subagent at 30 minutes and the
-operator sees timeouts instead of results, having never chosen 1800 at all, and
-telling them to run a command they have no reason to know about is not a fix. The
-spawn memory floor is the third: a materialized ``agent.spawn_min_memory_gb: 4.0``
-holds every subagent in the queue on a 16 GB laptop, where 4 GB plus a start
-rarely stays free.
-
-The set is deliberately SMALL, and what keeps it small is not a judgment about how
-wide the value's range is. That test was tried and is wrong: ``instances.warm_set_cap``
-is numeric with a range, and an operator running five crews who types 5 stores
-exactly the old default -- an ordinary config, not a coincidence. The test that
-holds is whether the old value is something an operator sets on purpose. For four
-rows another suite already pins it as a supported configuration:
-``test_a_real_false_still_turns_it_off`` (``mcp_gateway.forward_declared_env``),
-``test_a_persisted_ceiling_value_is_left_alone`` (``session.autocompact_pct``),
-``test_explicit_desktop_default_is_preserved_for_managed_service``
-(``dashboard.loop_stall_exit_after_secs``), and ``test_put_persists_streaming``
-(``stt.streaming``). Every other report-only row states its plain reason beside
-it. A row whose old value is a supported configuration is not stale noise,
-whatever its type.
-
-Two things make the rewrite safe on the rows that remain, without the per-key
-provenance the config layer still lacks:
-
-* ``auto_adopt`` is per ENTRY, so the judgment is made once, by name, in the
-  registry -- not inferred by a rule that would eventually sweep up a key like
-  ``forward_declared_env``;
-* adoption is ONE-SHOT, recorded in the sidecar's ``adopted`` map. A key is
-  adopted at most once per install, so a value the operator sets back afterwards is
-  their choice and is never touched again. Without that record the mechanism would
-  re-remove a restored value on every load, which is the one behaviour worse than
-  saying nothing.
-
-``--keep`` still wins: an acknowledged value is not drift, so affirming a key
-before it is adopted keeps it, and the ack is what an operator who DID choose 1800
-uses to say so.
-
-Adoption is an un-materialization, not a write of the new value: the stored key is
-removed, so the field resolves through ``data.get(key, DEFAULT)`` to whatever the
-running build ships. That lasts only until the next FULL rewrite of ``config.json``
--- any settings save re-materializes the current number -- so a later default move
-on the same key still needs its own registry row rather than riding along.
+Adoption is ONE-SHOT per key, recorded in the sidecar's ``adopted`` map, so a value
+the operator restores afterwards is never touched again. ``--keep`` still wins: an
+acknowledged value is not drift. Adoption removes the stored key rather than writing
+the new value, so the field resolves to whatever the running build ships until the
+next full rewrite re-materializes it; a later default move on the same key needs its
+own registry row.
 
 Why the report is acknowledgeable
 ---------------------------------
-Value equality alone cannot falsify a report, so an operator who deliberately
-chose a value that happens to equal a superseded default would be told about it
-on every load, forever, with no way to answer. Worse, the registry is
-append-only: each new entry adds another permanent line, and a section that is
-mostly unanswerable noise is a section operators learn to skip -- which costs
-exactly the genuine drift the mechanism exists to surface.
+An operator who chose a value equal to a superseded default would otherwise be told
+on every load, forever, and an append-only registry of unanswerable lines teaches
+operators to skip the section. :func:`acked_superseded` reads an acknowledgment file
+of ``<dotted key> -> acked value``; a key whose stored value still equals its acked
+value is not reported, and changing the value brings the report back. The file lives
+outside ``config.json`` because a full ``to_dict()`` rewrite keeps only schema fields
+and would drop it. Losing it changes only whether one line is printed.
 
-So the report is falsifiable. :func:`acked_superseded` reads an
-acknowledgment file recording ``<dotted key> -> the value that was acked``, and a
-key whose STORED value still equals its acked value is not reported. The value is
-recorded rather than a bare key name so the acknowledgment covers the choice, not
-the key: change the value later and the report returns.
-
-The acknowledgment lives in its own file, NOT in ``config.json``, because a full
-``to_dict()`` rewrite carries only schema fields -- the same materialization
-behaviour that created this whole problem would silently drop an ack stored
-anywhere in the config document. Losing the file is harmless by construction: it
-changes no runtime behaviour, only whether one line is printed.
-
-Scope discipline
------------------
-Nothing here writes to CONFIGURATION. Detection is pure; :func:`drop_drifted_keys`
-mutates a dict handed to it by a caller that already owns the config lock;
-:func:`record_acks` opens ``config.json`` only to READ it, under that same lock,
-because acknowledging a value it did not just read would record a stale one. The
-one file this module writes is the acknowledgment file, which holds no settings.
-
-Rendering splits by who asked. ``doctor``'s section lives HERE, reading
-``config.json`` directly, so the config package stays the one place that knows what
-the stored document means. ``kirocrew config defaults`` lives in ``cli_config``,
-because deciding what to DO about drift -- adopt, affirm, or just look -- is the
-CLI's job, and it calls into the helpers above rather than reimplementing them.
+Scope
+-----
+Nothing here writes configuration. Detection is pure; :func:`drop_drifted_keys`
+mutates a dict from a caller that already holds the config lock; :func:`record_acks`
+reads ``config.json`` under that lock so it never acks a stale value. The only file
+written is the acknowledgment file. ``doctor``'s section lives here so the config
+package stays the one reader of the stored document; ``kirocrew config defaults``
+lives in ``cli_config`` because choosing adopt, affirm or look is the CLI's job.
 """
 
 from __future__ import annotations
@@ -127,41 +78,28 @@ logger = logging.getLogger(__name__)
 class SupersededDefault:
     """One shipped default change that already-materialized installs never saw.
 
-    ``dotted_key`` addresses a scalar field as ``<section>.<field>`` (the only
-    shape the current entries need). ``old_default`` and ``new_default`` are the
+    ``dotted_key`` addresses a scalar field as ``<section>.<field>``, or through
+    nested sections (``memory.index.mode``). ``old_default`` and ``new_default`` are the
     literal values before and after the change; an install is reported as drifted
     only when its stored value equals ``old_default``. ``changed_in`` names the
     PR the change shipped in, so the report can say when the divergence started.
 
-    ``auto_adopt`` opts ONE entry into the one-shot adoption the load path performs
-    (see :func:`auto_adoptable`). It is per-entry rather than global because the
-    reason a rewrite is unsafe is per-key, not universal: set it only where the old
-    value carries no second meaning, so that un-materializing it cannot override a
-    documented escape hatch. ``mcp_gateway.forward_declared_env`` is the standing
-    counter-example -- its stored ``False`` is also the opt-out for a server that
-    must not share a backend -- and it stays report-only. The default is False, so
-    an appended entry is report-only until someone states otherwise.
+    ``auto_adopt`` opts this entry into the load path's one-shot adoption (see
+    :func:`auto_adoptable`). Set it only where the old value carries no second
+    meaning; ``mcp_gateway.forward_declared_env``'s stored ``False`` is also an
+    opt-out, so it stays report-only. Default False.
 
-    ``note`` is one extra sentence that ``doctor``, ``kirocrew config defaults``
-    and the ``--keep`` confirmation append to the row. Set it when choosing between
-    ``--adopt`` and ``--keep`` needs a fact the bare old/new values do not carry:
-    the stored value's meaning moved, or adopting this key alone does not reach the
-    new behaviour.
+    ``note`` is one sentence that ``doctor``, ``kirocrew config defaults`` and the
+    ``--keep`` confirmation append, for a fact the bare old/new values do not carry
+    (the meaning moved, or adopting this key alone does not reach the new behaviour).
+    ``meaning_moved`` also puts it on the one-line load-path warning, for a stored
+    value that now selects a different behaviour, so ``--keep`` is not mistaken for
+    keeping the old one. Other notes stay off that line so it does not grow.
 
-    ``meaning_moved`` also puts the ``note`` on the one-line load-path warning. It
-    is for a row whose stored value now selects a DIFFERENT behaviour from the one
-    an operator who chose it got: without the note there, someone who never opens
-    ``config defaults`` would ``--keep`` it believing they keep what they chose.
-    Every other note stays off that line, which is one line precisely so it does
-    not grow with the registry.
-
-    ``applies`` narrows a row to the installs where the old and new defaults
-    actually behave differently. It receives the stored base document and returns
-    whether the row can drift there; ``None`` means everywhere. Set it when another
-    field decides whether the default change is observable, so an install where
-    adopting would change nothing is not told to act. Only the row's own value is
-    detected on the base alone; the predicate decides on whatever the deciding
-    field EFFECTIVELY is, overlay included, because that is what runs.
+    ``applies`` gets the stored base document and returns whether the row can drift
+    on this install (``None`` means everywhere), for when another field decides
+    whether the change is observable. It reads that field's EFFECTIVE value, overlay
+    included, because that is what runs.
     """
 
     dotted_key: str
@@ -178,6 +116,66 @@ class SupersededDefault:
 _ABSENT = object()
 
 
+def _stamp(base: dict) -> str:
+    """``meta.lastTouchedVersion``: the build that last wrote *base*, or ``""``."""
+    meta = base.get("meta")
+    stamp = meta.get("lastTouchedVersion") if isinstance(meta, dict) else None
+    return stamp if isinstance(stamp, str) else ""
+
+
+def _written_before_default_sharing(base: dict) -> bool:
+    """Whether a build older than 0.15 last wrote *base* (its ``meta`` stamp says so).
+
+    Only such a file can hold ``mcp_gateway.enabled: false`` as the old default a
+    full rewrite materialized. A file a 0.15+ build wrote, or one with no stamp,
+    holds a choice, so it is never adopted.
+    """
+    parts = _stamp(base).split(".")
+    if len(parts) < 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+        return False
+    return (int(parts[0]), int(parts[1])) < (0, 15)
+
+
+def _stamp_before_release(stamp: str, release: tuple[int, int, int]) -> bool:
+    """Whether *stamp* names a build before *release*, counting its pre-releases.
+
+    The shapes ``__version__`` takes, and so the stamp: ``0.16.0`` (a release),
+    ``0.16.0.7`` (a ``BUILD_VERSION`` build of it), ``0.16.0.dev20261203120000``
+    (nightly wheel), ``0.16.0-nightly.20261203t120000`` (nightly desktop),
+    ``0.16.0rc4`` (insider wheel), ``0.16.0-insider.4`` / ``0.16.0-rc.2`` (insider
+    desktop). The last four are before ``0.16.0``. A stamp none of these reads as
+    is False: a file no build is known to have written holds choices.
+    """
+    parts = stamp.split(".")
+    if len(parts) < 3 or not (parts[0].isdigit() and parts[1].isdigit()):
+        return False
+    patch = parts[2]
+    digits = len(patch) - len(patch.lstrip("0123456789"))
+    if not digits:
+        return False
+    version = (int(parts[0]), int(parts[1]), int(patch[:digits]))
+    if version != release:
+        return version < release
+    tail = patch[digits:]
+    if tail:
+        return tail.startswith(("-", "rc"))  # a semver pre-release, or PEP 440 rc
+    return len(parts) > 3 and parts[3].startswith("dev")
+
+
+def _written_before_memory_index_on(base: dict) -> bool:
+    """Whether a build before 0.16.0 last wrote *base*, 0.16.0 pre-releases included:
+    only such a file can hold ``memory.index.mode: "off"`` as the default a full
+    rewrite materialized (main and its nightly and insider builds said 0.16.0 and
+    still shipped ``off``). A file a 0.16.0 release or later wrote, or one with no
+    stamp, holds a choice.
+
+    shortcut: a pre-release built after the default turned on reads as before too,
+    so on it an ``off`` nobody acknowledged (a hand edit) is replaced once, with the
+    restore line; drop the pre-release case once no 0.16.0 pre-release is in use.
+    """
+    return _stamp_before_release(_stamp(base), (0, 16, 0))
+
+
 def _overlay_stt_provider() -> object:
     """``stt.provider`` as ``config.local.json`` states it, or ``_ABSENT``.
 
@@ -188,13 +186,16 @@ def _overlay_stt_provider() -> object:
     loop and opening a FIFO there would block it.
     """
     # Imported at call time: the loader imports this module.
-    from kiro_crew.config.loader import config_local_path, read_config_text
+    from kiro_crew.config.loader import config_local_path, read_endorsed_config_text
 
     try:
         local_path = config_local_path()
-        if not local_path.is_file():
+        # A name that exists but is not a regular file (a FIFO) is never opened. A
+        # MISSING one is still read: its endorsed copy, if any, is what the load
+        # merges, and the reader opens nothing at the name then.
+        if local_path.exists() and not local_path.is_file():
             return _ABSENT
-        raw = json.loads(read_config_text(local_path))
+        raw = json.loads(read_endorsed_config_text(local_path))
     except (OSError, ValueError):
         # ValueError covers malformed JSON and invalid UTF-8 alike.
         return _ABSENT
@@ -202,6 +203,19 @@ def _overlay_stt_provider() -> object:
     if isinstance(stt, dict) and "provider" in stt:
         return stt["provider"]
     return _ABSENT
+
+
+#: Rows a load could not judge because the edition had not been installed yet.
+#: Boot reloads the config once it is, so the row is judged then
+#: (``bootstrap._refresh_stt_for_edition``).
+_DEFERRED_ROWS: set[str] = set()
+
+
+def take_deferred_rows() -> set[str]:
+    """Return and forget the rows a pre-boot load left unjudged."""
+    rows = set(_DEFERRED_ROWS)
+    _DEFERRED_ROWS.clear()
+    return rows
 
 
 def _stt_resolves_auto_locally(base_data: dict) -> bool:
@@ -219,13 +233,49 @@ def _stt_resolves_auto_locally(base_data: dict) -> bool:
     """
     # Imported at call time: config.sections is the whole schema and its
     # dependencies, and this module is otherwise import-light.
+    from kiro_crew import speech_providers
     from kiro_crew.config.sections import STT_PROVIDER_LOCAL, stt_provider_resolution
 
     provider = _overlay_stt_provider()
     if provider is _ABSENT:
         stt = base_data.get("stt")
         provider = stt.get("provider") if isinstance(stt, dict) else None
+    if provider is None and speech_providers.registry_pending():
+        # No provider stored, so the edition default picks it, and the edition is
+        # not installed yet: the CLI loads config once before boot. Judging now
+        # against the built-in default warns about a value the post-boot answer
+        # ('kirocrew config defaults') calls fine. Boot reloads and judges it.
+        _DEFERRED_ROWS.add("stt.language_code")
+        return False
     return stt_provider_resolution(provider) == STT_PROVIDER_LOCAL
+
+
+def _small_memory_host_applies(_base_data: dict) -> bool:
+    """Whether ``"auto"`` differs from a stored 3600 here: only on a small machine.
+
+    Elsewhere ``"auto"`` resolves to 3600 (``embeddings_settings``), so a stored
+    3600 already behaves like the default and is not drift.
+    """
+    # Imported at call time: keeps the embedding runtime out of the loader's import.
+    from kiro_crew.embeddings_settings import small_memory_host
+
+    return small_memory_host()
+
+
+def _stale_unsandboxed_exec_false_applies(_base_data: dict) -> bool:
+    """Whether a stored ``agent.sandbox_allow_unsandboxed_exec: false`` may be stale here.
+
+    True only on Windows, read through the loader's own resolver so tests that pin
+    the platform verdict pin this row too. Never inside a pod: every pod home is
+    fresh, and its seed floor (``pod.runtime._force_seed_agent_security``) writes
+    that false on purpose.
+    """
+    if os.environ.get("KIROCREW_POD") == "1":
+        return False
+    # Imported at call time: the loader imports this module.
+    from kiro_crew.config.loader_document import unsandboxed_exec_platform_default
+
+    return unsandboxed_exec_platform_default()
 
 
 # The session handle waits min(suspect, hard cap) before acting on a tool stall, so
@@ -244,90 +294,69 @@ _TOOL_STALL_PAIR_NOTE = (
 # known cost of an explicit list. It is accepted because the alternative -- deriving
 # "was this value chosen or merely materialized" automatically -- is exactly the
 # provenance the config layer does not have.
+# Both metrics disk caps carry the same caveat: 0 is a real setting, and adopting
+# deletes the shards past the new cap.
+_METRICS_CAP_NOTE = (
+    "0 means no limit and is a supported setting; it only matters while local "
+    "metric recording is on, and adopting the new cap deletes the metric shards "
+    "past it."
+)
+
+
 SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
-    # forward_declared_env's False default costs env-declaring servers their
-    # pooling, so the shipped default is True. The change carried no migration, so
-    # an install materialized while the default was still False keeps resolving
-    # False and never receives the fix.
+    # False costs env-declaring servers their pooling, so the default is True.
     #
-    # REPORT-ONLY, and the reason ``auto_adopt`` is per-entry rather than a global
-    # switch. A stored ``False`` here is ALSO the documented opt-out for a server
-    # that must not share a backend (``test_a_real_false_still_turns_it_off`` in the
-    # gateway env suite pins it), so un-materializing it would turn pooling ON for an
-    # operator who deliberately turned it off -- a behaviour change, not a budget.
+    # REPORT-ONLY: a stored ``False`` is also the documented opt-out for a server
+    # that must not share a backend (``test_a_real_false_still_turns_it_off``), so
+    # un-materializing it would turn pooling ON for an operator who turned it off.
     SupersededDefault(
         dotted_key="mcp_gateway.forward_declared_env",
         old_default=False,
         new_default=True,
         changed_in="#4566",
     ),
-    # session.autocompact_pct defaults to 70.0, not 90.0: 90.0 is also the maximum
-    # its own validator accepts, so 90.0 is the most expensive value an operator
-    # could hold: credits scale with context and steepen near the ceiling, and
-    # compacting AT the ceiling pays that rate repeatedly before acting. The change
-    # carried no migration -- on disk, "chose 90" and "90 was the default when this
-    # file was written" are the same bytes -- so an install materialized before it
-    # still compacts at 90 and nothing tells anyone.
+    # 90.0 is the validator's maximum and the most expensive value: credits scale
+    # with context and steepen near the ceiling, so the default is 70.0.
     #
     # REPORT-ONLY: ``test_a_persisted_ceiling_value_is_left_alone`` pins that a
-    # stored 90.0 keeps resolving 90.0, and says in its own docstring that changing
-    # it must be a conscious act. 90.0 is also the validator's maximum, so "max the
-    # slider out" is an ordinary deliberate choice landing on exactly these bytes --
-    # and the cost of holding it is money, not a broken feature.
+    # stored 90.0 keeps resolving 90.0; maxing the slider out is a deliberate choice,
+    # and holding it costs money, not a broken feature.
     SupersededDefault(
         dotted_key="session.autocompact_pct",
         old_default=90.0,
         new_default=70.0,
         changed_in="#4388",
     ),
-    # stt.streaming defaults to True: every provider produces partial results, so
-    # the reason the default was off (only two of the six providers could stream)
-    # does not hold. An install materialized before the change keeps resolving False
-    # and sees text only after it stops speaking, which reads as the feature being
-    # missing rather than switched off.
+    # Every provider produces partial results, so streaming defaults to True. A
+    # stored False shows text only after the speaker stops.
     #
-    # REPORT-ONLY: the field has two possible values, so EVERY user who deliberately
-    # turns streaming off stores exactly the old default -- the collision is certain,
-    # not unlikely, and the dashboard has a control that produces it.
-    # ``test_put_persists_streaming`` PUTs ``streaming: false`` and pins that it
-    # survives a fresh load, which an adoption would break.
+    # REPORT-ONLY: every user who turns streaming off stores exactly the old
+    # default, and ``test_put_persists_streaming`` pins that it survives a load.
     SupersededDefault(
         dotted_key="stt.streaming",
         old_default=False,
         new_default=True,
         changed_in="0.5.0",
     ),
-    # 0.5.0 changed stt.model from turbo to base. The stored name is still honoured
-    # (it resolves onto large-v3-turbo), so this is not a broken value -- it is a
-    # 1.6 GB first-use download where the current default is 148 MB, on an install
-    # that materialized the name back when the model was fetched by a separate
-    # whisper CLI the user had already installed themselves.
+    # A stored turbo still works (it resolves onto large-v3-turbo) but is a 1.6 GB
+    # first-use download where base is 148 MB.
     #
-    # REPORT-ONLY on the same collision reasoning as ``stt.streaming``: the value is
-    # one of a short list of model names shown in a picker, so an operator who wants
-    # the larger model stores precisely the old default. Adopting it would also be a
-    # transcription-accuracy change made without asking.
+    # REPORT-ONLY: the picker offers turbo, so wanting the larger model stores these
+    # bytes, and adopting would change transcription accuracy without asking.
     #
-    # stt.provider is deliberately NOT registered even though its default moved to
-    # ``local``: a stored retired provider is coerced at parse time, so the stored
-    # value does not win and there is no drift to report.
+    # stt.provider is not registered: a stored retired provider is coerced at parse
+    # time, so the stored value does not win and there is no drift.
     SupersededDefault(
         dotted_key="stt.model",
         old_default="turbo",
         new_default="base",
         changed_in="0.5.0",
     ),
-    # The watchdog budget is a nullable, launch-class default: 25 seconds for
-    # desktop/foreground and 90 seconds for managed services. A stored 25 may be
-    # either the old default or a deliberate operator pin, so report it instead of
-    # rewriting it.
+    # The budget is nullable and launch-class: 25 s desktop, 90 s managed service.
     #
-    # REPORT-ONLY, and pinned twice:
-    # ``test_legacy_materialized_desktop_default_is_reported_not_rewritten`` and
-    # ``test_explicit_desktop_default_is_preserved_for_managed_service``. The second
-    # is the substantive one -- a managed service storing 25 KEEPS 25, deliberately,
-    # so the value an adoption would remove is a supported configuration rather than
-    # stale noise.
+    # REPORT-ONLY: ``test_explicit_desktop_default_is_preserved_for_managed_service``
+    # pins that a managed service storing 25 keeps 25, a supported configuration
+    # (``test_legacy_materialized_desktop_default_is_reported_not_rewritten`` too).
     SupersededDefault(
         dotted_key="dashboard.loop_stall_exit_after_secs",
         old_default=25,
@@ -335,41 +364,53 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         changed_in="#6651",
         new_default_display="unset (automatic: 25s desktop / 90s managed service)",
     ),
-    # instances.warm_set_cap moved from a materialized 5 to 0 (automatic: as many
-    # panes as there are crews registered). A stored 5 keeps evicting the 6th crew,
-    # and eviction is indistinguishable from a disconnect at the pane -- so the
-    # symptom of holding the old default is a connection that looks like it flaps
-    # on tab switch.
+    # 0 means automatic, which now also resolves to 5 (the five most recently
+    # opened Crews, SSH and relay together), so a stored 5 behaves the same.
     #
-    # REPORT-ONLY: the plausible values here are roughly 1..10, so an operator with
-    # five crews who types 5 stores exactly the old default. That is an ordinary
-    # config, not a coincidence, which is the same collision the boolean rows above
-    # are excluded for -- the range being numeric does not widen it.
+    # REPORT-ONLY: plausible values are about 1..10, so an operator with five crews
+    # who types 5 stores exactly the old default.
     SupersededDefault(
         dotted_key="instances.warm_set_cap",
         old_default=5,
         new_default=0,
         changed_in="#7248",
-        new_default_display="0 (automatic: as many as are registered)",
+        new_default_display="0 (automatic: the 5 most recently opened)",
     ),
-    # A stored False keeps every peer-session tool disabled, including a
-    # conductor whose agent spec deliberately mounts the dashboard server. False
-    # is also the supported global withdrawal, so this stays report-only: Doctor
-    # can name the stale-default possibility without overriding an operator's
-    # explicit security choice.
+    # A stored False withdraws session control from every ordinary agent. Crew
+    # members and the owner-tab Conductor keep a creator-fenced dispatch bypass
+    # unless agent.member_dispatch is also False. False is a supported operator
+    # withdrawal, so this stays report-only: Doctor can name the stale-default
+    # possibility without overriding an operator's explicit security choice.
+    # ``meaning_moved`` puts the ``note`` on the load-path line, so an operator
+    # who chose False to withdraw it from every agent reads what still dispatches
+    # before choosing ``--keep``.
     SupersededDefault(
         dotted_key="agent.session_control",
         old_default=False,
         new_default=True,
         changed_in="#8375",
+        meaning_moved=True,
+        note=(
+            "false still lets a Bot's DM session and the Conductor in your own "
+            "dashboard tab drive the workers they created; set "
+            "agent.member_dispatch to false to withdraw that too"
+        ),
     ),
-    # A stored 7200 cuts a turn at two hours, which is BELOW the longest turn the
-    # shipped budgets legitimately produce, so the turn ends mid-work and reads as
-    # the agent
-    # stopping for no reason. auto_adopt: the field is a runaway backstop with a
-    # single meaning -- a bigger number is a longer ceiling and nothing else -- so
-    # un-materializing it cannot override a second, opt-out reading the way
-    # forward_declared_env's False can.
+    # MCP sharing is on by default so every stdio server shares one backend. A
+    # stored False in a file a pre-0.15 build wrote may be the old default a full
+    # rewrite wrote out, or the owner's own off from the Settings switch; the bytes
+    # are the same. Report-only: an off the owner chose is never turned back on.
+    SupersededDefault(
+        dotted_key="mcp_gateway.enabled",
+        old_default=False,
+        new_default=True,
+        changed_in="0.15.0",
+        note="A shared server's backend runs in the global sandbox (outside it on Windows).",
+        applies=_written_before_default_sharing,
+    ),
+    # A stored 7200 cuts a turn at two hours, below the longest turn the shipped
+    # budgets produce, so the agent stops mid-work. auto_adopt: a runaway backstop
+    # with a single meaning, so un-materializing it overrides no opt-out.
     SupersededDefault(
         dotted_key="agent.chat_turn_timeout_secs",
         old_default=7200,
@@ -379,8 +420,7 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
     ),
     # A stored 1800 reaps every subagent at 30 minutes, which is what a wide fan-out
     # of ordinary work exceeds, so the parent collects timeouts instead of results.
-    # Same
-    # single-meaning reasoning as the turn ceiling above, so it auto-adopts too.
+    # Single meaning, like the turn ceiling above, so it auto-adopts too.
     SupersededDefault(
         dotted_key="agent.subagent_timeout_secs",
         old_default=1800,
@@ -398,11 +438,8 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         changed_in="#12203",
     ),
     # A stored 4.0 means 4 GB must stay free AFTER every start, which a 16 GB
-    # laptop rarely has, so subagents wait in the queue and essentially never
-    # start -- not survivable, the same class as the timeout budgets. No suite
-    # pins a stored 4.0 as a supported configuration (the 4.0 inputs in the
-    # admission tests set a floor, they do not guarantee one is preserved), and
-    # the opt-out is 0, not the old default. One-shot: a 4.0 set back is kept.
+    # laptop rarely has, so subagents never leave the queue. No suite pins a stored
+    # 4.0 as supported, and the opt-out is 0. One-shot: a 4.0 set back is kept.
     SupersededDefault(
         dotted_key="agent.spawn_min_memory_gb",
         old_default=4.0,
@@ -410,17 +447,12 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         changed_in="#15890",
         auto_adopt=True,
     ),
-    # 0.7.0 made the bounded ranked skill index the default, and the meaning of
-    # False moved with it: on 0.6.0 and earlier False was the default full skills
-    # dump, and now it selects the shorter entry naming only the eight hottest
-    # skills. A 0.6.0 install may therefore hold a materialized False, and an
-    # operator who chose False on 0.6.0 chose the full dump, not the short entry.
+    # False meant the full skills dump on 0.6.0 and earlier; it now selects the
+    # short entry naming the eight hottest skills.
     #
-    # REPORT-ONLY on the ``stt.streaming`` reasoning: the field has two values and
-    # False is the supported switch to the short entry, so a deliberate choice on
-    # this build stores exactly these bytes. The ``note`` says what False means now
-    # wherever the row is shown, the load-path line included (``meaning_moved``),
-    # so keeping it is never mistaken for keeping the 0.6.0 behaviour.
+    # REPORT-ONLY: False is the supported switch to the short entry. ``meaning_moved``
+    # puts the ``note`` on the load-path line too, so keeping False is not mistaken
+    # for keeping the 0.6.0 behaviour.
     SupersededDefault(
         dotted_key="skills.lazy_load",
         old_default=False,
@@ -433,9 +465,8 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
             "keeping it keeps that shorter entry"
         ),
     ),
-    # The same PR as the turn budget above cut the spawn stagger from 2.0 to 0.25
-    # seconds. A stored 2.0 is not broken, only slow: a 16-wide fan-out takes half a
-    # minute to fill instead of four seconds.
+    # A stored 2.0 is not broken, only slow: a 16-wide fan-out takes half a minute
+    # to fill instead of four seconds.
     #
     # REPORT-ONLY: the field is documented as the knob to raise when the host or the
     # provider is the bottleneck, so 2.0 is an ordinary deliberate value.
@@ -445,10 +476,9 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         new_default=0.25,
         changed_in="#12203",
     ),
-    # Session recycling is off by default. An install materialized while the
-    # default was 1536 MiB of process-tree RSS still recycles any idle session
-    # whose tree passes 1536 MiB, which an agent with several MCP servers reaches
-    # after one heavy turn.
+    # A stored 1536 MiB recycles any idle session whose process tree passes it,
+    # which an agent with several MCP servers reaches after one heavy turn. A stored
+    # 0 is the documented off switch, not drift.
     #
     # REPORT-ONLY: 1536 is an ordinary deliberate ceiling, and holding it is
     # survivable -- a recycled session keeps its history and restarts its process
@@ -456,14 +486,13 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
     SupersededDefault(
         dotted_key="session.watchdog_rss_max_mb",
         old_default=1536,
-        new_default=0,
+        new_default=4096,
         changed_in="#16393",
     ),
     # The language default is auto-detect. On the local recogniser a stored 'en-US'
     # keeps forcing English, so dictation in any other language is recognised as
-    # English. Every other provider resolves 'auto' to 'en-US', so there the stored
-    # value already behaves like the default and ``applies`` keeps the row quiet.
-    # ``applies`` asks about the effective provider, overlay included.
+    # English. Every other provider resolves 'auto' to 'en-US', so ``applies`` keeps
+    # the row quiet there, judged on the effective provider, overlay included.
     #
     # REPORT-ONLY: 'en-US' is a locale an operator picks on purpose, and adopting
     # would change what the recogniser listens for without asking.
@@ -474,16 +503,12 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         changed_in="#9246",
         applies=_stt_resolves_auto_locally,
     ),
-    # The decision seam's prior-turn budget defaults to 2000 characters, and 0.7.x
-    # materialized 0. The gate sends min(this budget, the history ceiling the owner
-    # consented to), so a stored 0 sends no earlier turns whatever that consent
-    # allows, while adopting raises the budget only up to the consented ceiling and
-    # changes nothing where the consent recorded none.
+    # The gate sends min(this budget, the owner's consented history ceiling), so a
+    # stored 0 sends no earlier turns whatever the consent allows.
     #
-    # REPORT-ONLY: 0 is a supported setting below the consented ceiling, an owner's
-    # way to send less than they agreed to, and those are the same bytes as the old
-    # default. The ``note`` is an adoption caveat, not a moved meaning, so it stays
-    # off the load-path line.
+    # REPORT-ONLY: 0 is a supported way to send less than the owner agreed to. The
+    # ``note`` is an adoption caveat, not a moved meaning, so it stays off the
+    # load-path line.
     SupersededDefault(
         dotted_key="decisions.history_budget_chars",
         old_default=0,
@@ -494,27 +519,17 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
             "recorded, and changes nothing where that consent recorded none"
         ),
     ),
-    # The same change as the chat turn ceiling above widened the four
-    # UNKNOWN-verdict watchdog windows. An install materialized before it probes a
-    # silent think and cancels a silent tool sooner than this build would. None of
-    # them acts on a session the liveness oracle attests as WORKING.
+    # The four UNKNOWN-verdict watchdog windows; none acts on a session the liveness
+    # oracle attests as WORKING. A short stale or silent-think window cancels and
+    # regenerates a live think. A short tool-stall window cancels an unattested tool
+    # after an hour, and recovery does not re-run it, so its work is lost; 5400
+    # clears the task runner's ninety-minute test command.
     #
-    # The costs differ. A short stale or silent-think window probes a live think,
-    # which cancels and regenerates it. A short tool-stall window costs more: it
-    # cancels a tool the oracle cannot attest after an hour instead of ninety
-    # minutes (or two hours under the cap), and recovery nudges the turn on without
-    # re-running that tool, so its work is lost. The current 5400 exists to clear
-    # the task runner's ninety-minute test command.
+    # REPORT-ONLY: each window is a knob an operator tightens on purpose (the
+    # tool-stall pair has a per-agent override), so a stored value is deliberate.
     #
-    # REPORT-ONLY all the same, unlike that ceiling: each window is a tuning knob an
-    # operator tightens on purpose (a per-agent override exists for the tool-stall
-    # pair), so a stored 3600 is an ordinary deliberate value and adopting would
-    # override it. The report names the cost; the operator chooses.
-    #
-    # The tool-stall pair is coupled: the session handle waits min(suspect, hard
-    # cap), so adopting one while the other still holds 3600 leaves the window at an
-    # hour. Both rows carry that ``note``, so neither is adopted or kept alone in
-    # the belief that it moves the window.
+    # The tool-stall pair is coupled through min(suspect, hard cap), so both rows
+    # carry ``_TOOL_STALL_PAIR_NOTE``: adopting one alone does not move the window.
     SupersededDefault(
         dotted_key="watchdog.stale_window_secs",
         old_default=300.0,
@@ -554,20 +569,181 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         new_default="auto",
         changed_in="#17055",
     ),
+    # A stored false asks for a fresh OAuth sign-in to every remote MCP server in
+    # every new KAS session, and KAS is the backend an install that never chose one
+    # runs, so its owner sees a sign-in that never sticks. auto_adopt: while false
+    # was the default the only value an owner had reason to write was true, so a
+    # stored false is the materialized default, and no suite pins it. One-shot: a
+    # false set back after the adoption is the owner's opt-out and is kept.
+    SupersededDefault(
+        dotted_key="agent.kas_persist_mcp_sign_in",
+        old_default=False,
+        new_default=True,
+        changed_in="#28630",
+        auto_adopt=True,
+    ),
+    # A stored false refuses every KAS agent spawn on Windows. Old full saves
+    # (``asdict(agent)``) wrote it on every host without asking, and a stored key
+    # outranks the Windows platform default of true. Kiro CLI sessions delegate to
+    # kiro-cli's own sandbox and never read the value; KAS sessions do.
+    #
+    # auto_adopt, on Windows only, by owner decision: with KAS the default, a
+    # stored false leaves Crew unable to start any session, whether it was written
+    # unasked or on purpose, and kiro-cli confines no KAS process on Windows, so the
+    # false bought no isolation there. Adopting gives the posture a new Windows
+    # install already has. The one-shot ledger keeps a false set after the
+    # adoption, and setup, ``config set`` and Settings saves ack the false they
+    # write. Pods and non-Windows hosts are excluded by ``applies``.
+    SupersededDefault(
+        dotted_key="agent.sandbox_allow_unsandboxed_exec",
+        old_default=False,
+        new_default=True,
+        changed_in="#9758",
+        new_default_display="true on Windows",
+        auto_adopt=True,
+        note=(
+            "without this false, agent subprocesses on this Windows host run without "
+            "OS isolation, the same as on new installs; old versions saved the false "
+            "on every save, and on Windows it blocks every agent session"
+        ),
+        applies=_stale_unsandboxed_exec_false_applies,
+    ),
+    # The local metrics disk caps went from 0 (no limit) to 30 days and 100 MB
+    # when local recording became on by default. Older builds' first-boot save
+    # wrote the whole telemetry section, so most upgraded installs store 0 / 0
+    # without having chosen it.
+    #
+    # REPORT-ONLY: 0 is the documented way to turn each cap off, so a stored 0
+    # may be a choice, and adopting a cap prunes shards past it, which cannot be
+    # undone. The report says so and the user decides.
+    SupersededDefault(
+        dotted_key="telemetry.retention_days",
+        old_default=0,
+        new_default=30,
+        changed_in="#22397",
+        note=_METRICS_CAP_NOTE,
+    ),
+    SupersededDefault(
+        dotted_key="telemetry.max_total_mb",
+        old_default=0,
+        new_default=100,
+        changed_in="#22397",
+        note=_METRICS_CAP_NOTE,
+    ),
+    # A machine with 16 GiB or less now releases the embedding model after ten idle
+    # minutes ("auto"); see docs/request-for-change/rfc-small-machine-embedding-release.md.
+    #
+    # REPORT-ONLY: an hour is a value an operator sets on purpose, and a stored
+    # number is always kept, so the report tells the owner and the owner decides.
+    SupersededDefault(
+        dotted_key="memory.embedding_idle_evict_secs",
+        old_default=3600,
+        new_default="auto",
+        changed_in="#36969",
+        new_default_display='"auto" (600 on a machine with 16 GiB or less)',
+        note="a stored number, 3600 included, is kept as your choice; auto picks by memory size",
+        applies=_small_memory_host_applies,
+    ),
+    # Remote Crew went from off to on by default. Old full saves wrote false on
+    # every install, so most upgraded installs still store it without having chosen it.
+    #
+    # REPORT-ONLY: false is also the owner's way to keep this gateway from opening
+    # SSH or SSM tunnels to other hosts, and adopting would start doing that without
+    # consent. The report says how to turn it on; the owner decides.
+    SupersededDefault(
+        dotted_key="instances.enabled",
+        old_default=False,
+        new_default=True,
+        changed_in="#39300",
+        note=(
+            "this setting lets this gateway connect to remote crews over SSH or SSM; "
+            "to turn it on, run `kirocrew config set instances.enabled true`, then "
+            "restart the gateway"
+        ),
+    ),
+    # The memory index answers recall from candidates instead of reading every row.
+    # Builds before 0.16 shipped it "off" and wrote every default into config.json,
+    # so an upgraded install keeps it off with bytes nobody chose. auto_adopt: "off"
+    # was the only value those builds offered as the default, and holding it makes
+    # every recall on a large store read the whole store. An "off" written since
+    # (the stamp is 0.16+, or a Settings save or `config set` acks it) is kept.
+    SupersededDefault(
+        dotted_key="memory.index.mode",
+        old_default="off",
+        new_default="on",
+        changed_in="0.16.0",
+        auto_adopt=True,
+        applies=_written_before_memory_index_on,
+    ),
+    # The lesson origin gate went from off to enforce. Builds before 0.16 wrote
+    # "off" into every full save, so an upgraded install keeps lessons from turns
+    # no person sent becoming standing rules with bytes nobody chose.
+    #
+    # REPORT-ONLY: "off" is the documented rollback of the gate, so a stored off may
+    # be the owner's choice; the report names it so `--keep` reads as one. No stamp
+    # gate: the gateway restamps config.json on start, which would end the report
+    # before anyone answered it, so only `--keep` (or a changed value) silences it.
+    SupersededDefault(
+        dotted_key="memory.lesson_origin_gate",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#48470",
+        note=(
+            "off is the gate's rollback, and with it lessons from turns no person "
+            "sent (another session, an auto-nudge, a cron run) can become standing rules"
+        ),
+    ),
+    # The fact origin gate and the private lesson dedup went from off to enforce. Older
+    # full saves wrote "off" for both, so an upgraded install keeps writing facts from
+    # turns no person sent, and keeps every copy of a lesson, with bytes nobody chose.
+    #
+    # REPORT-ONLY, no stamp gate, for the reasons of memory.lesson_origin_gate above.
+    SupersededDefault(
+        dotted_key="memory.fact_origin_gate",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#53167",
+        note=(
+            "off is the gate's rollback, and with it facts about you (pref.* and user.*) "
+            "can be written from turns no person sent"
+        ),
+    ),
+    SupersededDefault(
+        dotted_key="memory.member_lesson_dedup",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#53167",
+        note=(
+            "off is the dedup's rollback, and with it a private store keeps every copy "
+            "of a lesson it already holds"
+        ),
+    ),
 )
 
 
-def _split_dotted(dotted_key: str) -> tuple[str, str]:
-    """Split ``"<section>.<field>"`` into its two parts.
+def _split_dotted(dotted_key: str) -> tuple[tuple[str, ...], str]:
+    """Split ``"<section>[.<subsection>...].<field>"`` into its sections and field.
 
-    Only the two-level shape is supported, which is all the current entries need;
-    a malformed key raises so a bad registry entry fails loudly in tests rather
-    than silently reporting nothing in production.
+    ``agent.subagent_timeout_secs`` is ``(("agent",), "subagent_timeout_secs")``;
+    ``memory.index.mode`` is ``(("memory", "index"), "mode")``. A malformed key (no
+    section, or an empty part) raises so a bad registry entry fails loudly in tests
+    rather than silently reporting nothing in production.
     """
-    section, _, field = dotted_key.partition(".")
-    if not section or not field or "." in field:
-        raise ValueError("superseded-default key must be '<section>.<field>': " + repr(dotted_key))
-    return section, field
+    parts = dotted_key.split(".")
+    if len(parts) < 2 or not all(parts):
+        raise ValueError(
+            "superseded-default key must be '<section>[.<subsection>...].<field>': "
+            + repr(dotted_key)
+        )
+    return tuple(parts[:-1]), parts[-1]
+
+
+def _section_of(data: dict, sections: tuple[str, ...]) -> dict | None:
+    """The nested object *sections* names in *data*, or ``None`` when one is missing."""
+    node: object = data
+    for name in sections:
+        node = node.get(name) if isinstance(node, dict) else None
+    return node if isinstance(node, dict) else None
 
 
 #: Name of the acknowledgment file inside the data home. Its own file rather than
@@ -839,7 +1015,7 @@ def _update_map(
         raise AckPathRefused(f"refusing to write through a link at {ACK_FILE_NAME}")
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.parent / (path.name + ".lock")
-    fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+    fd = platform_compat.open_create_or_existing(str(lock_path), os.O_RDWR, 0o600)
     try:
         with platform_compat.file_lock(fd, exclusive=True, wait=wait_for_lock):
             document, readable = _read_ack_document_status()
@@ -967,11 +1143,24 @@ def ack_explicit_write(dotted_key: str, value: object) -> bool:
     return False
 
 
+def ack_explicit_write_tree(dotted_key: str, value: object) -> None:
+    """:func:`ack_explicit_write` for *value* and, when it is a section, every key in it.
+
+    A whole-section write (``config set memory '{...}'``, a Settings save of one
+    section) carries ``memory.index.mode`` as a child, not as the key it names. Same
+    caller contract: under the config lock, before the write, and a failure aborts it.
+    """
+    ack_explicit_write(dotted_key, value)
+    if isinstance(value, dict):
+        for child, child_value in value.items():
+            ack_explicit_write_tree(f"{dotted_key}.{child}", child_value)
+
+
 def _stored_value(base_data: dict, dotted_key: str) -> object:
     """Return what *base_data* stores at *dotted_key*, or ``_ABSENT``."""
-    section, field = _split_dotted(dotted_key)
-    section_data = base_data.get(section)
-    if not isinstance(section_data, dict) or field not in section_data:
+    sections, field = _split_dotted(dotted_key)
+    section_data = _section_of(base_data, sections)
+    if section_data is None or field not in section_data:
         return _ABSENT
     return section_data[field]
 
@@ -1033,9 +1222,9 @@ def superseded_default_drift(
         acked = acked_superseded()
     drifted: list[SupersededDefault] = []
     for entry in SUPERSEDED_DEFAULTS:
-        section, field = _split_dotted(entry.dotted_key)
-        section_data = base_data.get(section)
-        if not isinstance(section_data, dict) or field not in section_data:
+        sections, field = _split_dotted(entry.dotted_key)
+        section_data = _section_of(base_data, sections)
+        if section_data is None or field not in section_data:
             continue
         stored = section_data[field]
         if type(stored) is not type(entry.old_default) or stored != entry.old_default:
@@ -1046,6 +1235,29 @@ def superseded_default_drift(
             continue
         drifted.append(entry)
     return drifted
+
+
+#: Set by :func:`hold_auto_adoption`; read by :func:`auto_adoptable`.
+_adoption_held = False
+
+
+def hold_auto_adoption(held: bool = True) -> None:
+    """Adopt nothing, and write nothing back, on this process's loads while held.
+
+    For ``kirocrew config defaults``, where an operator answers these rows by name:
+    the CLI loads the config several times before the command runs, and if one of
+    those loads adopted first, ``--keep`` could never keep the stored value. Any
+    other write-back would restamp the file, and the old stamp is what
+    ``memory.index.mode``'s ``applies`` reads. ``--adopt`` writes by name itself.
+    The CLI entry point releases it when the command returns.
+    """
+    global _adoption_held
+    _adoption_held = held
+
+
+def adoption_held() -> bool:
+    """Whether :func:`hold_auto_adoption` holds this process's loads."""
+    return _adoption_held
 
 
 def auto_adoptable(
@@ -1077,7 +1289,11 @@ def auto_adoptable(
     re-arms the one-shot over a value the operator restored, which is the one outcome
     the ledger exists to prevent; declining to adopt this load costs at most a
     deferral to the next one.
+
+    Returns nothing while :func:`hold_auto_adoption` holds.
     """
+    if _adoption_held:
+        return []
     if adopted is None:
         adopted = adopted_superseded_if_readable()
         if adopted is None:
@@ -1161,8 +1377,10 @@ class CoercedValue:
     #: setting is the one thing the command promises never to do.
     resolves_to: Callable[[object], str]
     #: Section default for the key, so an adoption whose resolution IS the default
-    #: can delete the key (an absent key resolves to it) rather than write it.
-    default: str
+    #: can delete the key (an absent key resolves to it) rather than write it. A
+    #: callable when the absent-key answer can move at runtime (an edition's
+    #: ``default_stt()``): deleting the key must land where the stored value did.
+    default: "str | Callable[[], str]"
     reason: str
     is_coerced: Callable[[object], bool]
 
@@ -1170,7 +1388,15 @@ class CoercedValue:
         """What ``--adopt`` should leave in the file for *stored*: a value to
         write, or ``None`` to delete the key because the default already answers."""
         resolved = self.resolves_to(stored)
-        return None if resolved == self.default else resolved
+        default = self.default() if callable(self.default) else self.default
+        return None if resolved == default else resolved
+
+
+def _stt_provider_default() -> str:
+    """What an absent ``stt.provider`` resolves to, the edition's default included."""
+    from kiro_crew.config.sections_stt import default_stt_provider  # circular import
+
+    return default_stt_provider()
 
 
 def _stt_provider_is_coerced(value: object) -> bool:
@@ -1205,7 +1431,7 @@ COERCED_VALUES: tuple[CoercedValue, ...] = (
     CoercedValue(
         dotted_key="stt.provider",
         resolves_to=_stt_provider_resolution,
-        default="local",
+        default=_stt_provider_default,
         reason=(
             "names a retired speech provider (voice input runs on 'local') or an "
             "unknown one (no recogniser runs, as if it were 'off')"
@@ -1219,9 +1445,9 @@ def coerced_value_drift(base_data: dict) -> list[tuple[CoercedValue, object]]:
     """Return ``(entry, stored value)`` for each registered key the loader coerces."""
     found: list[tuple[CoercedValue, object]] = []
     for entry in COERCED_VALUES:
-        section, field = _split_dotted(entry.dotted_key)
-        section_data = base_data.get(section)
-        if not isinstance(section_data, dict) or field not in section_data:
+        sections, field = _split_dotted(entry.dotted_key)
+        section_data = _section_of(base_data, sections)
+        if section_data is None or field not in section_data:
             continue
         stored = section_data[field]
         if entry.is_coerced(stored):
@@ -1250,9 +1476,9 @@ def adopt_coerced_keys(base_data: dict, entries: list[tuple[CoercedValue, object
     """
     adopted: list[str] = []
     for entry, stored in entries:
-        section, field = _split_dotted(entry.dotted_key)
-        section_data = base_data.get(section)
-        if not isinstance(section_data, dict) or field not in section_data:
+        sections, field = _split_dotted(entry.dotted_key)
+        section_data = _section_of(base_data, sections)
+        if section_data is None or field not in section_data:
             continue
         replacement = entry.adopted_value(stored)
         if replacement is None:
@@ -1276,9 +1502,9 @@ def drop_drifted_keys(base_data: dict, dotted_keys: list[str]) -> list[str]:
     """
     removed: list[str] = []
     for dotted in dotted_keys:
-        section, field = _split_dotted(dotted)
-        section_data = base_data.get(section)
-        if isinstance(section_data, dict) and field in section_data:
+        sections, field = _split_dotted(dotted)
+        section_data = _section_of(base_data, sections)
+        if section_data is not None and field in section_data:
             del section_data[field]
             removed.append(dotted)
     return removed
@@ -1341,10 +1567,11 @@ def adoption_summary(dotted_key: str, removed: object) -> str:
     # A bool is spelled as JSON, the way config.json and every doc spell it.
     old = vouched.old_default
     typed = json.dumps(old) if isinstance(old, bool) else old
+    note = f" Note: {vouched.note}." if vouched.note else ""
     return (
         f"{key}: stored value {shown} was removed from config.json on upgrade (if that "
-        f"write failed the value is still stored and still listed as drift). Restore it "
-        f"with: kirocrew config set {vouched.dotted_key} {typed}"
+        f"write failed the value is still stored and still listed as drift).{note} "
+        f"Restore it with: kirocrew config set {vouched.dotted_key} {typed}"
     )
 
 
@@ -1416,7 +1643,7 @@ def render_doctor_section(issues: list[str]) -> None:
     except FileNotFoundError:
         print("  drift:       ✅ no config file yet (current defaults apply)")
         return
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
         print(f"  drift:       ⚠️  could not read {path}: {e}")
         issues.append("stored defaults unreadable")
         return

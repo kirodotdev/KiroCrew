@@ -24,7 +24,10 @@ import { useEffect, useRef, useState } from 'react'
 import { useAppSelector } from '../store'
 import { packSoundUrl } from '../lib/appearancePacks/library'
 import type { AvatarFaceState, AvatarSounds, AvatarState } from '../lib/crewAvatarState'
-import { loadSoundSettings, playPreset, playSoundFile } from './useNotificationSound'
+import { isSoundMuted, loadSoundSettings, playPreset, playSoundFile } from './useNotificationSound'
+import { slotRowByKey } from '../store/slotIndex'
+import { turnRunning } from '../pages/chat/sessionLane'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** How long `done` / `error` shows before the face returns to rest. */
 export const AVATAR_FLASH_MS = 4000
@@ -51,6 +54,7 @@ const lastPlayedAt = new Map<string, number>()
 export function __resetCrewAvatarSoundForTests(): void {
   lastPlayedAt.clear()
 }
+registerModuleStateReset(__resetCrewAvatarSoundForTests)
 
 /** Monotonic-ish clock that also works where `performance` is stubbed away. */
 function now(): number {
@@ -122,12 +126,12 @@ export function useCrewAvatarState({
     return ''
   })
   const liveRunning = useAppSelector((s) =>
-    resolvedKey ? !!s.dashboard.slots.find((x) => x.key === resolvedKey)?.running : false,
+    resolvedKey ? turnRunning(slotRowByKey(s.dashboard.slots, resolvedKey)) : false,
   )
   // `interrupted` is the backend's own reading of the transcript and is always
   // false while running, so it is only ever consulted on the stopping edge.
   const interrupted = useAppSelector((s) =>
-    resolvedKey ? !!s.dashboard.slots.find((x) => x.key === resolvedKey)?.interrupted : false,
+    resolvedKey ? !!slotRowByKey(s.dashboard.slots, resolvedKey)?.interrupted : false,
   )
 
   const isWorking = running ?? liveRunning
@@ -219,7 +223,7 @@ export function useCrewAvatarState({
     // Read fresh: the global toggle and volume live in localStorage and the
     // user may have changed them since this component mounted.
     const settings = loadSoundSettings()
-    if (!settings.enabled || settings.volume <= 0) return
+    if (!settings.enabled || settings.volume <= 0 || isSoundMuted(settings)) return
     // NUL-joined rather than interpolated, the same idiom CrewAvatar's cache
     // key uses: the separator cannot occur in either part.
     const key = [identity, state].join('\u0000')

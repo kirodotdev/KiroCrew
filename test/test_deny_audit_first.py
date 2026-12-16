@@ -32,6 +32,7 @@ is an unmeetable compliance guarantee.
 from __future__ import annotations
 
 import asyncio
+import json
 import pathlib
 import re
 from unittest import mock
@@ -61,6 +62,8 @@ class _Slot:
 class _Event:
     request_id = "req-1"
     tool_call_id = "call-1"
+    tool_purpose = ""
+    tool_input = ""
     title = "bash"
     tool_kind = "execute"
 
@@ -75,7 +78,7 @@ class _StalledRejectClient:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         return True
 
@@ -87,7 +90,7 @@ class _StalledRejectClient:
 class _StalledSteerClient(_StalledRejectClient):
     """The stall can hit the FIRST wire await of the path: the steer."""
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         await asyncio.Event().wait()
         return True
@@ -100,12 +103,27 @@ class _HealthyClient(_StalledRejectClient):
         super().__init__()
         self._order = order
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self._order.append("steer")
         return True
 
     async def reject_tool(self, request_id) -> None:
         self._order.append("reject")
+
+
+def _real_audit(tmp_path, monkeypatch) -> mock.MagicMock:
+    """A real SecurityEventLog under *tmp_path*, wrapped so the mock checks still read."""
+    from kiro_crew.sel import SecurityEventLog
+
+    monkeypatch.setattr(SecurityEventLog, "_instance", None)
+    monkeypatch.setattr(SecurityEventLog, "_initialized", False)
+    return mock.MagicMock(wraps=SecurityEventLog(base_dir=tmp_path, sync=True))
+
+
+def _audit_rows(tmp_path) -> list[tuple[str, str]]:
+    path = tmp_path / "security_events.jsonl"
+    text = path.read_text("utf-8") if path.exists() else ""
+    return [(row["outcome"], row["request_id"]) for row in map(json.loads, text.splitlines())]
 
 
 async def _cancelled_at_the_turn_deadline(coro) -> None:
@@ -147,9 +165,9 @@ class TestAuditSurvivesStalledPipe:
             assert kwargs["request_id"] == "req-1"
 
     @pytest.mark.asyncio
-    async def test_invalid_tool_audit_lands_before_the_stalled_reject(self):
+    async def test_invalid_tool_audit_lands_before_the_stalled_reject(self, tmp_path, monkeypatch):
         with mock.patch.object(chat_runner, "sel") as sel_factory:
-            audit = sel_factory.return_value
+            audit = sel_factory.return_value = _real_audit(tmp_path, monkeypatch)
             await _cancelled_at_the_turn_deadline(
                 _reject_invalid_tool(
                     _StalledRejectClient(),
@@ -161,13 +179,14 @@ class TestAuditSurvivesStalledPipe:
                     refusal_notices=None,
                 )
             )
+            assert _audit_rows(tmp_path) == [("denied", "req-1")]
             assert audit.log_tool_invocation.called
             assert audit.log_tool_invocation.call_args.kwargs["outcome"] == "denied"
 
     @pytest.mark.asyncio
-    async def test_hook_error_audit_lands_before_the_stalled_reject(self):
+    async def test_hook_error_audit_lands_before_the_stalled_reject(self, tmp_path, monkeypatch):
         with mock.patch.object(chat_runner, "sel") as sel_factory:
-            audit = sel_factory.return_value
+            audit = sel_factory.return_value = _real_audit(tmp_path, monkeypatch)
             await _cancelled_at_the_turn_deadline(
                 _reject_hook_error(
                     _StalledRejectClient(),
@@ -179,15 +198,18 @@ class TestAuditSurvivesStalledPipe:
                     refusal_notices=None,
                 )
             )
+            assert _audit_rows(tmp_path) == [("hook_error", "req-1")]
             assert audit.log_tool_invocation.called
             assert audit.log_tool_invocation.call_args.kwargs["outcome"] == "hook_error"
 
     @pytest.mark.asyncio
-    async def test_audit_lands_even_when_the_steer_is_the_await_that_stalls(self):
+    async def test_audit_lands_even_when_the_steer_is_the_await_that_stalls(
+        self, tmp_path, monkeypatch
+    ):
         # The steer is wire I/O for the same decision and runs FIRST on notice
         # paths, so audit-after-reject and audit-between would both lose here.
         with mock.patch.object(chat_runner, "sel") as sel_factory:
-            audit = sel_factory.return_value
+            audit = sel_factory.return_value = _real_audit(tmp_path, monkeypatch)
             await _cancelled_at_the_turn_deadline(
                 _reject_hook_blocked(
                     _StalledSteerClient(),
@@ -199,6 +221,7 @@ class TestAuditSurvivesStalledPipe:
                     refusal_notices=[],
                 )
             )
+            assert _audit_rows(tmp_path) == [("hook_blocked", "req-1")]
             assert audit.log_tool_invocation.called, (
                 "the stall hit the steer (the decision's first wire await) and the "
                 "audit record is missing -- the SEL write must precede ALL wire I/O"
@@ -393,5 +416,5 @@ class TestEveryDenySiteAuditsBeforeTheWire:
         assert not unaudited, (
             "these deny sites answer the wire before their SEL audit write -- a "
             "stalled reader cancels the coroutine and the decision is never "
-            f"audited (issue #8621 invariant): lines {unaudited}"
+            f"audited: lines {unaudited}"
         )

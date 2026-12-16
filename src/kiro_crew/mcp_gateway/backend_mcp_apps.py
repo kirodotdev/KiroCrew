@@ -18,9 +18,6 @@ Instance fields read: ``pool_key``, ``stdin``.
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
-import logging
 import os
 import time
 from typing import TYPE_CHECKING, Any
@@ -33,6 +30,7 @@ from kiro_crew.mcp_gateway.apps import (
     strip_model_hidden_tools,
     write_spool,
 )
+from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_wire import (
     INTERNAL_STUB_PREFIXES,
     _PendingRequest,
@@ -43,9 +41,6 @@ from kiro_crew.sel import SecurityEventLog
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
-
-#: The facade's logger: log capture and filters select this code's records by that name.
-logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 
 # MCP Apps (SEP-1865): extension key + MIME profile the gateway advertises to
@@ -99,42 +94,23 @@ def mcp_apps_env_override() -> bool | None:
 def _mcp_apps_enabled() -> bool:
     """Feature gate for MCP Apps. **Tightest-wins**: any explicit off disables.
 
-    Capability follows the STUB, not a new preference. This function only ever
-    runs inside a backend, and a backend only exists because a stub reached the
-    broker for a server the operator stubbed, so the opt-in has already happened
-    by the time control is here. That is why there is no *forward-facing* apps
-    switch any more: a preference could not grant the feature (with no stub there
-    is no render or callback path to grant).
+    Capability follows the STUB: this runs only inside a backend, which exists
+    only because the operator stubbed the server, so the opt-in has happened.
+    Two ways to say **no** remain:
 
-    What survives is the two ways an operator can still say **no**:
+    1. ``KIROCREW_MCP_APPS`` off: absolute kill switch.
+    2. A stored ``mcp_gateway.apps_enabled = false``, EVEN with the env flag on.
+       Nothing writes or surfaces the key, but an existing ``false`` is a real
+       opt-out. It defaults True when absent.
 
-    1. ``KIROCREW_MCP_APPS`` off -> disabled. Absolute kill switch, for tests,
-       the e2e harness, and an operator who wants a stubbed server's backend
-       shared without its server-authored UI.
-    2. A stored ``mcp_gateway.apps_enabled = false`` -> disabled, EVEN with the
-       env flag on. This key is retired going forward — nothing writes it, the
-       MCP Management page does not surface it, and the docs do not teach it —
-       but a released version honoured it as a trustworthy opt-out, so a config
-       that already carries ``false`` keeps its opt-out. Dropping it here would
-       silently start executing server-authored UI for the one operator who took
-       the trouble to turn it off. It defaults True when absent, so this fires
-       only on a value someone actually wrote: "not configured" is not an opt-out.
+    ``mcp_gateway.enabled`` is not checked: ``enabled: false`` yields an empty
+    stub set, so this gate never runs there.
 
-    The released gate had a third leg — it also required ``mcp_gateway.enabled``,
-    because back then the broker existed only when sharing was on. That leg is
-    deliberately gone, and it costs no released behaviour: under the current
-    migration ``enabled: false`` resolves to an EMPTY stub set, so no stub, no
-    backend, and this gate never runs for such an install.
-
-    Fails CLOSED: if config cannot be read, the feature is disabled. An
-    unreadable config in gatewayd is an abnormal state, and silently disabling an
-    optional rendering feature is the low-harm outcome versus rendering against
-    an operator preference we could not confirm.
-
-    Read per-call (``KiroCrewConfig.load`` is fingerprint-cached, so this is a
-    dict lookup in the common case) so the gateway reflects a config change
-    without a daemon restart — including a daemon this gateway merely adopted and
-    therefore cannot restart.
+    Fails CLOSED when config cannot be read, and while a config file does not
+    parse or ``mcp_gateway`` is not an object: those loads hold the default, not
+    a stored ``false``. Read per call (the load is fingerprint-cached) so a
+    config change applies without a daemon restart, including on an adopted
+    daemon.
     """
     override = mcp_apps_env_override()
     if override is False:
@@ -142,36 +118,46 @@ def _mcp_apps_enabled() -> bool:
     try:
         from kiro_crew.config.loader import KiroCrewConfig
 
-        gw = KiroCrewConfig.load().mcp_gateway
+        cfg = KiroCrewConfig.load()
     except Exception:  # pragma: no cover - defensive; fail closed
         logger.debug("mcp-apps: config unreadable; treating feature as disabled", exc_info=True)
         return False
-    return bool(gw.apps_enabled)
+    if cfg._base_unreadable or cfg._overlay_unreadable or "mcp_gateway" in cfg.degraded_sections:
+        return False
+    return bool(cfg.mcp_gateway.apps_enabled)
 
 
 def _inject_client_extensions(msg: dict[str, Any]) -> dict[str, Any]:
     """Return ``msg`` with ``capabilities.extensions["io.modelcontextprotocol/ui"]``
     deep-merged into an ``initialize`` frame — or ``msg`` unchanged when the
-    MCP Apps flag is off or the frame is not a well-formed initialize.
+    frame is not a well-formed initialize.
+
+    With the MCP Apps gate off, a ui-extension entry the client declared (a
+    KAS engine declaring its own MCP Apps host) is removed instead, so the
+    gate alone decides whether a stubbed server sees the extension; a frame
+    without one is returned unchanged.
 
     Copy discipline mirrors :func:`_strip_caller_meta`: every dict on the
     mutated path (``params`` → ``capabilities`` → ``extensions``) is shallow-
     copied before mutation so the stub's captured frame is never aliased.
-    Pre-existing extension entries are preserved; an existing ui-extension
-    entry is left untouched (the caller declared it deliberately).
+    Pre-existing extension entries are preserved; with the gate on, an existing
+    ui-extension entry is left untouched (the caller declared it deliberately).
     """
-    if not _mcp_apps_enabled():
-        return msg
+    enabled = _mcp_apps_enabled()
     params = msg.get("params")
     if not isinstance(params, dict):
         return msg
+    caps_raw = params.get("capabilities")
+    ext_raw = caps_raw.get("extensions") if isinstance(caps_raw, dict) else None
+    if not enabled and not (isinstance(ext_raw, dict) and MCP_APPS_EXTENSION_KEY in ext_raw):
+        return msg
     out = dict(msg)
     params = dict(params)
-    caps_raw = params.get("capabilities")
     caps = dict(caps_raw) if isinstance(caps_raw, dict) else {}
-    ext_raw = caps.get("extensions")
     extensions = dict(ext_raw) if isinstance(ext_raw, dict) else {}
-    if MCP_APPS_EXTENSION_KEY not in extensions:
+    if not enabled:
+        del extensions[MCP_APPS_EXTENSION_KEY]
+    elif MCP_APPS_EXTENSION_KEY not in extensions:
         extensions[MCP_APPS_EXTENSION_KEY] = {"mimeTypes": [MCP_APPS_MIME_TYPE]}
     caps["extensions"] = extensions
     params["capabilities"] = caps
@@ -311,8 +297,6 @@ async def _maybe_intercept_ui_result(
             self._apps_declared_uris = declared
         return False
     # Everything below is the RENDER path, which the feature gate owns.
-    if not _mcp_apps_enabled():
-        return False
     if pending.method != "tools/call":
         return False
     result = msg.get("result")
@@ -333,6 +317,11 @@ async def _maybe_intercept_ui_result(
         # SEP-1865 primary form real servers use).
         resource_uri = self._apps_declared_uris.get(pending.tool_name)
     if resource_uri is None:
+        return False
+    # The gate comes last because it loads the whole config, and almost every
+    # reply names no ui:// resource. It is still read on each reply that could
+    # render, so an off switch stops the next render without a restart.
+    if not _mcp_apps_enabled():
         return False
     task = asyncio.create_task(self._fetch_and_deliver_ui(pending, msg, resource_uri))
     self._apps_tasks.add(task)
@@ -477,6 +466,10 @@ async def _read_ui_resource(self: Backend, resource_uri: str) -> list[Any]:
         # Resolved path already popped it in _route_backend_line; this
         # covers the timeout/write-failure path so no stale entry lingers.
         self._pending_requests.pop(fid, None)
+        if fut.done() and not fut.cancelled():
+            # The backend-gone broadcast can fail the read while its frame is still
+            # being written; read that failure, or asyncio logs it as never retrieved.
+            fut.exception()
     if "error" in response:
         raise RuntimeError(f"resources/read error: {response['error']}")
     result = response.get("result")
@@ -489,28 +482,9 @@ async def _read_ui_resource(self: Backend, resource_uri: str) -> list[Any]:
 
 
 def _parse_ui_contents(self: Backend, contents: list[Any]) -> tuple[str, Any, Any]:
-    """Extract ``(html, csp, permissions)`` from a resources/read
-    ``contents`` list. Requires ``contents[0].mimeType`` to equal
-    :data:`MCP_APPS_MIME_TYPE`; reads inline ``text`` or base64 ``blob``;
-    pulls ``csp``/``permissions`` from ``contents[0]._meta.ui``."""
-    first = contents[0]
-    if not isinstance(first, dict):
-        raise RuntimeError("resources/read contents[0] is not an object")
-    mime = first.get("mimeType")
-    if mime != MCP_APPS_MIME_TYPE:
-        raise RuntimeError(f"unexpected mimeType {mime!r} (want {MCP_APPS_MIME_TYPE!r})")
-    text = first.get("text")
-    if isinstance(text, str):
-        html = text
-    elif isinstance(first.get("blob"), str):
-        try:
-            html = base64.b64decode(first["blob"], validate=True).decode("utf-8")
-        except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
-            raise RuntimeError(f"invalid base64 blob: {exc}") from exc
-    else:
-        raise RuntimeError("resources/read contents[0] has neither text nor blob")
-    meta = first.get("_meta")
-    ui = meta.get("ui") if isinstance(meta, dict) else None
-    if not isinstance(ui, dict):
-        ui = {}
-    return html, ui.get("csp"), ui.get("permissions")
+    """Extract ``(html, csp, permissions)`` from a resources/read ``contents``
+    list, by :func:`~kiro_crew.mcp_gateway.apps.parse_ui_contents`."""
+    # lazy: a module-level import would add a name to the facade's star import.
+    from kiro_crew.mcp_gateway.apps import parse_ui_contents
+
+    return parse_ui_contents(contents)

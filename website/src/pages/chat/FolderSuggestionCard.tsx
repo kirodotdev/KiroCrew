@@ -5,8 +5,11 @@ import { motion } from 'framer-motion'
 import { i18nT } from '../../i18n/t'
 import type { ChatFolder } from '../../types'
 import { orderFoldersWithPaths, type FolderSortMode } from '../../utils/folderTree'
+import { isMateManaged } from '../../utils/mateFolders'
 import { NativeSelect, NativeSelectOption } from '../../components/ui/native-select'
 import { Glass } from '../../components/Glass'
+import { COMPOSER_RADIUS } from '../../components/composerRadius'
+import TruncatedText from '../../components/TruncatedText'
 
 export interface FolderSuggestionCardProps {
   /** The folder the backend suggested — preselected in the dropdown. */
@@ -26,8 +29,14 @@ export interface FolderSuggestionCardProps {
   folders: readonly ChatFolder[]
   /** File the session into the folder the dropdown currently shows. */
   onAccept: (folderId: string) => void
+  /** An applied card's Undo: move the session back to the top. The caller clears
+   *  the card once the server acknowledged the move; a failed move keeps it. */
+  onUndo: () => void
   /** Leave the session where it is. The card is not re-offered either way. */
   onDecline: () => void
+  /** The backend already filed the session here (auto-apply on): say where it
+   *  went and offer Undo / Keep instead of asking. */
+  applied?: boolean
   /** The sidebar's folder sort mode, so the option list reads in the order the
    *  sidebar draws the same tree. A prop, passed by ChatPage from
    *  `useFolderSortMode`, so this card stays a pure function of its props. */
@@ -53,6 +62,10 @@ export interface FolderSuggestionCardProps {
  * undo from the sidebar. There is deliberately no "No folder (root)" entry in
  * the dropdown: staying at root IS the decline button.
  *
+ * With auto-apply on (`applied`), the backend has already filed the session, so
+ * the same card reports "Filed in <folder>" with Keep and Undo: the move stays
+ * visible after the fact, and a wrong one is one click to reverse.
+ *
  * Answering is not the only way out: an untouched card ages out after
  * FOLDER_SUGGESTION_MAX_TURNS of the user's own confirmed sends made while this
  * card was on screen (chatSlice's `ageFolderSuggestion`, dispatched by the
@@ -64,8 +77,8 @@ export interface FolderSuggestionCardProps {
  * against the previous card can never leak onto the new one.
  */
 export default function FolderSuggestionCard({
-  suggestedFolderId, suggestedFolderName, suggestedFolderBreadcrumb, folders, onAccept, onDecline,
-  folderSortMode = 'custom',
+  suggestedFolderId, suggestedFolderName, suggestedFolderBreadcrumb, folders, onAccept, onUndo, onDecline,
+  folderSortMode = 'custom', applied = false,
 }: FolderSuggestionCardProps) {
   const selectId = useId()
   const [selectedId, setSelectedId] = useState(suggestedFolderId)
@@ -76,7 +89,8 @@ export default function FolderSuggestionCard({
   // closed <select> shows ONLY the chosen option's text, so the path is what
   // keeps same-named subfolders under different parents unambiguous — and it
   // replaces the old card's separate breadcrumb line.
-  const options = orderFoldersWithPaths(folders, folderSortMode).map(o => ({
+  // A mate's folder takes no chat a person files, so it is not offered.
+  const options = orderFoldersWithPaths(folders, folderSortMode).filter(o => !isMateManaged(o.folder, folders)).map(o => ({
     id: o.folder.id,
     label: o.depth > 0 ? o.path : o.folder.name,
   }))
@@ -94,6 +108,7 @@ export default function FolderSuggestionCard({
   // follow the visible choice, never a stale id the user can no longer see.
   const effectiveId = options.some(o => o.id === selectedId) ? selectedId : options[0].id
   const selectedLabel = options.find(o => o.id === effectiveId)?.label ?? suggestedFolderName
+  const suggestionLabel = options.find(o => o.id === suggestedFolderId)?.label ?? suggestedFolderName
 
   return (
     <motion.div
@@ -112,8 +127,8 @@ export default function FolderSuggestionCard({
         Glass card, same material and primitive as TipCard (components/Glass.tsx). */}
     <Glass
       variant="chip"
-      radius={6}
-      className="glass-accent glass-shadow w-full flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-4 py-2 rounded-md text-xs"
+      radius={COMPOSER_RADIUS}
+      className="glass-accent glass-shadow w-full flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-4 py-2 text-xs"
       role="complementary"
       aria-label={i18nT('components.folderSuggestionCard.folder_suggestion')}
       data-testid="folder-suggestion-card"
@@ -124,6 +139,15 @@ export default function FolderSuggestionCard({
           icon would stop tracking the theme. */}
       <FolderInput size={14} className="shrink-0" aria-hidden="true" style={{ color: 'var(--accent)' }} />
 
+      {applied ? (
+        <TruncatedText
+          full={suggestionLabel}
+          className="text-[12px] leading-tight flex-auto min-w-0 text-text"
+          data-testid="folder-suggestion-applied"
+        >
+          {i18nT('components.folderSuggestionCard.filed_in_folder', { folder: suggestionLabel })}
+        </TruncatedText>
+      ) : (<>
       {/* A real <label htmlFor>, not aria-label: the visible sentence IS the
           select's accessible name, and clicking it focuses the control. */}
       <label
@@ -155,11 +179,14 @@ export default function FolderSuggestionCard({
           <NativeSelectOption key={o.id} value={o.id}>{o.label}</NativeSelectOption>
         ))}
       </NativeSelect>
+      </>)}
 
+      {/* Applied: the accent button keeps the filing, the quiet one undoes it
+          (back to the top level, where the session was). */}
       <div className="flex items-center gap-1.5 shrink-0 ml-auto">
         <button
-          onClick={() => onAccept(effectiveId)}
-          data-testid="folder-suggestion-accept"
+          onClick={applied ? onDecline : () => onAccept(effectiveId)}
+          data-testid={applied ? 'folder-suggestion-keep' : 'folder-suggestion-accept'}
           className="px-2.5 py-1 rounded text-[11px] font-medium hover:brightness-110 transition"
           style={{
             color: 'var(--accent)',
@@ -167,15 +194,15 @@ export default function FolderSuggestionCard({
             border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)',
           }}
         >
-          {i18nT('components.folderSuggestionCard.yes_move_it')}
+          {applied ? i18nT('components.folderSuggestionCard.keep_it_here') : i18nT('components.folderSuggestionCard.yes_move_it')}
         </button>
         <button
-          onClick={onDecline}
-          data-testid="folder-suggestion-decline"
+          onClick={applied ? onUndo : onDecline}
+          data-testid={applied ? 'folder-suggestion-undo' : 'folder-suggestion-decline'}
           className="px-2.5 py-1 rounded text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
           style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}
         >
-          {i18nT('components.folderSuggestionCard.no_thanks')}
+          {applied ? i18nT('components.folderSuggestionCard.undo_filing') : i18nT('components.folderSuggestionCard.no_thanks')}
         </button>
       </div>
     </Glass>

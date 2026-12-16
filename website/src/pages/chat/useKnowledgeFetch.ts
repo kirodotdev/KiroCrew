@@ -26,23 +26,34 @@ interface SearchResponse {
 
 const PREFIXES = ['@knowledge ', '@kb ', '/kb '] as const
 
+/** Split a message that starts with a knowledge fetch prefix into the query (the
+ *  rest of that first line) and the lines after it, which are the person's own
+ *  draft: a palette knowledge row puts its prefix in front of it. Null without a prefix. */
+export function splitKnowledgeQuery(text: string): { query: string; rest: string } | null {
+  const lower = text.toLowerCase()
+  const p = PREFIXES.find(prefix => lower.startsWith(prefix))
+  if (p === undefined) return null
+  const end = text.indexOf('\n')
+  if (end < 0) return { query: text.slice(p.length).trim(), rest: '' }
+  return { query: text.slice(p.length, end).trim(), rest: text.slice(end + 1).replace(/^\r?\n/, '') }
+}
+
 /** Detect if message starts with a knowledge fetch prefix. Returns stripped query or null. */
 export function extractKnowledgeQuery(text: string): string | null {
-  const lower = text.toLowerCase()
-  for (const p of PREFIXES) {
-    if (lower.startsWith(p)) return text.slice(p.length).trim()
-  }
-  return null
+  return splitKnowledgeQuery(text)?.query ?? null
 }
+
+const KNOWLEDGE_OPEN = '[KNOWLEDGE CONTEXT — injected by user from knowledge library]'
+const KNOWLEDGE_CLOSE = '[END KNOWLEDGE CONTEXT]'
 
 /** Format knowledge block for LLM context (expanded at send time). */
 export function expandKnowledgeBlock(block: KnowledgeBlock): string {
   return [
-    '[KNOWLEDGE CONTEXT — injected by user from knowledge library]\n',
+    KNOWLEDGE_OPEN + '\n',
     ...block.items.map(item =>
       `## ${item.title}${item.source ? ` (${item.source})` : ''}\n${item.content}\n`
     ),
-    '[END KNOWLEDGE CONTEXT]\n',
+    KNOWLEDGE_CLOSE + '\n',
   ].join('\n')
 }
 
@@ -76,6 +87,15 @@ export function useKnowledgeFetch(slotKey?: string | null) {
     queryKey: ['knowledge-search', searchQuery],
     queryFn: () => api.knowledgeSearch(searchQuery!) as Promise<SearchResponse>,
     enabled: !!searchQuery,
+    // The client default never goes stale and no server event invalidates this
+    // key, so sending the same `@kb` query again would show the first answer:
+    // an edited document's old text, a deleted one, or no hit for one added
+    // since. Stale at once, so each send asks the gateway. A stale open picker
+    // would also refetch on tab focus or reconnect and swap its list for the
+    // Searching state under the person's selection; it searches on send only.
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
   // A refused search used to fall through to the picker's "no knowledge found"
   // empty state, which is a claim the failed request cannot back. Exposed as the

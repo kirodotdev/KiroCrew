@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import { useRef } from 'react'
 import SelectionToolbar, { useSelectionActions, type SelectionAction } from '../src/components/SelectionToolbar'
+import { pressMouse } from '../src/test/mousePress'
 
 // isTouchDevice gates the touch-only `selectionchange` trigger (mobile selection
 // via long-press + drag handles never fires `mouseup`). Default false so the
@@ -131,7 +132,9 @@ describe('SelectionToolbar', () => {
     act(() => { vi.advanceTimersByTime(60) })
 
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
-    fireEvent.keyUp(document, { key: 'Escape' })
+    // A real press: the toolbar answers the keydown, through the Escape stack (#25202).
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    fireEvent.keyUp(document.body, { key: 'Escape' })
     expect(screen.queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument()
   })
 
@@ -145,7 +148,7 @@ describe('SelectionToolbar', () => {
     act(() => { vi.advanceTimersByTime(60) })
 
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument()
   })
 
@@ -159,7 +162,7 @@ describe('SelectionToolbar', () => {
     act(() => { vi.advanceTimersByTime(60) })
 
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
-    fireEvent.mouseDown(container)
+    pressMouse(container)
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
   })
 
@@ -195,6 +198,7 @@ describe('SelectionToolbar', () => {
     const event = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
     const prevented = !btn.dispatchEvent(event)
     expect(prevented).toBe(true)
+    fireEvent.mouseUp(btn)
   })
 
   it('renders multiple actions', () => {
@@ -272,7 +276,7 @@ describe('SelectionToolbar', () => {
     expect(screen.queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument()
   })
 
-  it('calls copyToClipboard via useSelectionActions copy action', () => {
+  it('calls copyToClipboard via useSelectionActions copy action', async () => {
     // Mock clipboard. happy-dom defines navigator.clipboard as getter-only, so
     // a plain assignment throws; defineProperty (configurable) replaces it.
     const writeText = vi.fn().mockResolvedValue(undefined)
@@ -294,7 +298,9 @@ describe('SelectionToolbar', () => {
     fireEvent.mouseUp(document, { clientX: 100, clientY: 50 })
     act(() => { vi.advanceTimersByTime(60) })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    })
     expect(writeText).toHaveBeenCalledWith('Hello World')
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
   })

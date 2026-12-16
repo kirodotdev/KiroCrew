@@ -8,7 +8,6 @@ import { sourceProviderMeta, sourceTabQualifier } from '../../utils/sourceProvid
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { platformShortcut } from '../../utils/platform'
-import { usePendingSourceUnlinks } from '../../components/SourceLinksSubmenu'
 import { i18nT } from '../../i18n/t'
 import type { SourceLinkState, SidebarSourceLink } from './types'
 import { chipLabel } from './rows'
@@ -37,7 +36,7 @@ const TERMINAL_SOURCE_LINK_STATES: ReadonlySet<SourceLinkState> = new Set<Source
  * means the provider status has not been read yet (or the payload predates the
  * field), which is not terminal — such a chip keeps rendering CI exactly as it
  * always did. */
-function showsChipCi(state: SourceLinkState | undefined): boolean {
+export function showsChipCi(state: SourceLinkState | undefined): boolean {
   return state === undefined || !TERMINAL_SOURCE_LINK_STATES.has(state)
 }
 
@@ -60,9 +59,12 @@ function showsChipCi(state: SourceLinkState | undefined): boolean {
  */
 function chipStatusGlyph(
   link: SidebarSourceLink,
-): 'failed' | 'conflict' | 'running' | 'passed' | null {
+): 'failed' | 'failed_running' | 'conflict' | 'running' | 'passed' | null {
   if (!showsChipCi(link.state)) return null
-  if (link.ci === 'failed') return 'failed'
+  // Failure wins, but "failed with checks still in flight" is its own state:
+  // the bare red × reads as a finished run, so the user could not tell that
+  // CI was still moving.
+  if (link.ci === 'failed') return link.ciPending === '1' ? 'failed_running' : 'failed'
   // GitHub can settle `mergeStateStatus: dirty` while `mergeable` is still
   // `unknown` (the two fields are recorded independently, each only once it is
   // real), and GitLab's `conflict` normalizes into both — so either field
@@ -119,7 +121,6 @@ export function SessionSourceChips({ slotKey, links, total, connected, isActive,
   onActivateSlot: () => void
 }) {
   const [wantsExpanded, setWantsExpanded] = useState(false)
-  const pendingUnlinks = usePendingSourceUnlinks(slotKey)
 
   /** What the slots payload currently says this row's links are.
    *
@@ -173,16 +174,10 @@ export function SessionSourceChips({ slotKey, links, total, connected, isActive,
     ;(want === 'collapse' ? collapseRef : expandRef).current?.focus()
   }, [isExpanded])
 
-  const shownAll = isExpanded && fetchedLinks ? fetchedLinks : links
-  // Pending mutations from any session menu hide chips; failure restores them.
-  const shown = shownAll.filter(link => !link.identity || !pendingUnlinks.includes(link.identity))
-  // Derived from the UNFILTERED set, so the optimistic-unlink filter only
-  // removes visible chips and never inflates the overflow count: computing this
-  // against `shown` would subtract an already-hidden chip from the stale server
-  // `total` and render a phantom "+1 more" for the round-trip window until the
-  // slots push refreshes `total`. Lands on 0 once expanded and self-corrects if
-  // a payload ever reports a total below the links it carries.
-  const hidden = typeof total === 'number' ? Math.max(0, total - shownAll.length) : 0
+  const shown = isExpanded && fetchedLinks ? fetchedLinks : links
+  // Lands on 0 once expanded and self-corrects if a payload ever reports a
+  // total below the links it carries.
+  const hidden = typeof total === 'number' ? Math.max(0, total - shown.length) : 0
   const changeLinks = shown.filter(link => (link.kind ?? 'change') !== 'issue')
   const issueLinks = shown.filter(link => (link.kind ?? 'change') === 'issue')
   // Qualify chip labels when the visible strip spans more than one project, so
@@ -317,6 +312,19 @@ export function SessionSourceChips({ slotKey, links, total, connected, isActive,
                 return <Check className="lucide-inline shrink-0 text-ok" aria-label={i18nT('pages.chatSidebar.checks_passed')} />
               case 'failed':
                 return <X className="lucide-inline shrink-0 text-danger" aria-label={i18nT('pages.chatSidebar.checks_failed')} />
+              case 'failed_running': {
+                // The failure glyph plus the same static pending dot, never a
+                // spinner (see above). One labelled group so a screen reader
+                // hears the combined state once; the group is icon-only, so
+                // like the merged glyph it carries a title as well.
+                const failedRunningLabel = i18nT('components.pullRequestPanel.checks_failed_others_still_running')
+                return (
+                  <span className="inline-flex shrink-0 items-center" role="img" aria-label={failedRunningLabel} title={failedRunningLabel}>
+                    <X className="lucide-inline shrink-0 text-danger" aria-hidden="true" />
+                    <Circle className="lucide-inline shrink-0 text-warn scale-75" fill="currentColor" strokeWidth={0} aria-hidden="true" />
+                  </span>
+                )
+              }
               case 'conflict':
                 // The panel's own conflict-banner key, reused rather than
                 // duplicated: the chip and the banner describe one pull

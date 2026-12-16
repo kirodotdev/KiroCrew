@@ -2,7 +2,6 @@ import { useRef, useMemo, useState, type MutableRefObject, type Dispatch, type S
 import { useNavigate, useNavigationType, useLocation, useSearchParams } from 'react-router-dom'
 import { useQueryClient, useQuery } from '@tanstack/react-query'
 import { useIsMobile } from '../../../hooks/useIsMobile'
-import { useIsTouchDevice } from '../../../hooks/useIsTouchDevice'
 import { useShellSlot } from '../../../hooks/useShellSlot'
 import { useMobileNavRail } from '../../../components/MobileNavRailContext'
 import { useVisualViewport } from '../../../hooks/useVisualViewport'
@@ -10,18 +9,62 @@ import { useAppDispatch, useAppSelector, useAppStore } from '../../../store'
 import { useConnected } from '../../../hooks/useConnected'
 import { useChatPopouts } from '../../../hooks/useChatPopouts'
 import { mcpAppKey } from '../../../store/chatSlice'
-import { useDeleteTerminalSession } from '../../../components/CliPanel'
+import { useDeleteTerminalSession } from '../../../components/terminalSessions'
 import { useProvider } from '../../../providers'
 import { useJevAutoSend } from '../useJevAutoSend'
 import { useLanguageGeneration } from '../../../i18n/useLanguageGeneration'
 import { useComposerArrivals } from '../../../utils/composerSendHolds'
 import { useMoveSlotToFolder } from '../../../hooks/useMoveSlotToFolder'
 import { setFileDraft } from '../../../utils/chatFileDrafts'
-import type { ChatMessage } from '../../../types'
+import { perMessage } from '../../../utils/perMessage'
+import type { ChatMessage, ChatSlot } from '../../../types'
+import { crewModeView } from '../../../lib/crewMode'
+import { useCrewMode } from '../../../hooks/usePreviewFlag'
+import { selectMateThreadsHidingSessions } from '../../../store/dashboardSlice'
 import { useConnectionsUiEnabled } from '../../../hooks/useConnectionsUi'
 import { isChatPageSurface } from '../../../utils/channelOrigin'
 import { useGuidePredicate, useGuideSelection } from '../../../guide/guidePredicates'
 import { fetchDashboardConfig } from '../../../api/dashboardConfigQuery'
+
+/** Each message's own `plan_task_id` marker ('' when it has none), kept per
+ *  message object (`perMessage`): the walk below runs again on each streamed
+ *  frame until a row matches. */
+const planTaskIdOfRow = perMessage(m => m.content?.match(/<!-- plan_task_id:(\S+) -->/)?.[1] ?? '')
+
+/** The task id of the first message carrying a `<!-- plan_task_id:… -->` marker, or ''. */
+export function planTaskIdOf(messages: readonly ChatMessage[]): string {
+  for (const m of messages) {
+    const id = planTaskIdOfRow(m)
+    if (id) return id
+  }
+  return ''
+}
+
+/** The chat page's session rows: every chat-surface slot, a Crew Mode root's crew
+ *  members INCLUDED. The page's active-slot rules read this list, and a crew member
+ *  opened from its root's Crew panel is the active chat in the main pane, so it
+ *  must stay listed here or the page would drop it and pick another session. */
+export function chatPageSlots<T extends ChatSlot>(slots: T[], bound?: string | null): T[] {
+  return slots.filter(s => s.key === bound || isChatPageSurface(s.surface ?? s.mode))
+}
+
+/** The person's rows of that list: crew members, and a live mate thread's
+ *  sessions its Bot does not show in this list, left out (`crewModeView`; the
+ *  server keeps them in the slot frame under `?crew=all`, and their root's Crew
+ *  panel shows them). What the collapsed-sidebar flyout lists and the unread count
+ *  counts; the sidebar applies the same function at its own door. *activeKey*
+ *  is the open session, which keeps its row (`slackRowHidden`). */
+export function personChatPageSlots<T extends ChatSlot>(slots: T[], mateThreads?: ReadonlySet<string>, activeKey?: string | null): T[] {
+  return crewModeView(slots, false, mateThreads, activeKey)
+}
+
+/** The unread keys among *visible* rows: a crew member's unread never counts on
+ *  the person's surface, because it is not one of its rows. */
+export function surfaceUnreadKeys(unread: string[], visible: readonly { key: string }[]): string[] {
+  if (unread.length === 0) return []
+  const visibleKeys = new Set(visible.map(s => s.key))
+  return unread.filter(k => visibleKeys.has(k))
+}
 
 /** Stable empty set so the mcpApps-derived selector returns a referentially
  *  equal value when the slot has no app renders (avoids useless re-renders). */
@@ -64,9 +107,6 @@ export function useChatPageEnvironment({
   // effect reads it (mobile replaces rather than pushes a session switch), and
   // ChatPage defines that effect well before the layout hooks start.
   const isMobile = useIsMobile()
-  // Width alone cannot tell a phone from a narrow desktop pane, which still has
-  // Enter: only a narrow TOUCH device forces Ctrl+Enter over the saved choice.
-  const isTouch = useIsTouchDevice()
   /**
    * Phone: the App shell's top bar is the ONE bar, and this page's title row
    * lives in it. The shell renders `#mobile-topbar-slot` (centre cell) and
@@ -114,12 +154,27 @@ export function useChatPageEnvironment({
   // A user-facing switch gesture hit a session the server no longer has
   // (#6372); rendered through the pane ErrorNotice in ChatPage (errors-use-error-notice).
   const switchSlotGone = useAppSelector(s => s.chat.switchSlotGone)
-  // Unified chat view: show default and crew slots together.
-  // App-owned worker slots (s.app) are excluded by the sidebar itself.
-  const filteredSlots = useMemo(
-    () => slots.filter(s => isChatPageSurface(s.surface ?? s.mode)),
-    [slots],
-  )
+  // Unified chat view: show default and crew slots together, crew members included
+  // (`chatPageSlots`), so a crew member opened in the main pane stays the active
+  // slot. App-owned worker slots (s.app) are excluded by the sidebar itself.
+  const activeSlot = useAppSelector(s => s.chat.activeSlot)
+  // An app's embedded chat (`ChatPanel`) is bound to its one slot, and a pop-out
+  // window to the chat its `?sid=` names. Either may be a chat an app keeps out of
+  // the session lists (`permissions.hiddenSessions`), so that slot stays listed
+  // here; the sidebar and Sessions page filter for themselves.
+  const bound = popout ? searchParams.get('sid') || searchParams.get('slot') : embedded ? activeSlot : null
+  const filteredSlots = useMemo(() => chatPageSlots(slots, bound), [slots, bound])
+  // The person's rows: what the collapsed-sidebar flyout lists and the unread
+  // count counts. The sidebar filters its own prop the same way.
+  // Keyed on whether this build offers conductor mode too, which decides whether
+  // crew members are left out. The mate threads come from the full store, since
+  // `chatPageSlots` leaves them out.
+  const crewMode = useCrewMode()
+  const mateThreads = useAppSelector(selectMateThreadsHidingSessions)
+  // The open session keeps its row even when the Slack list setting leaves its
+  // conversation out (`crewModeView`), so the flyout always lists what is open.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- crewMode stands for the read crewModeView makes
+  const personSlots = useMemo(() => personChatPageSlots(filteredSlots, mateThreads, activeSlot), [filteredSlots, crewMode, mateThreads, activeSlot])
   const filteredSlotsRef = useRef(filteredSlots)
   filteredSlotsRef.current = filteredSlots
   // Live guide predicates the sessions sidebar toggle needs to be drawn (see
@@ -129,15 +184,8 @@ export function useChatPageEnvironment({
   useGuidePredicate('full_dashboard', embedMode !== 'chat' && embedMode !== 'sessions')
   const unreadSlots = useAppSelector(s => s.dashboard.unreadSlots)
   // Unified view: unread keys for all chat-like slots.
-  const surfaceUnreadSlots = useMemo(
-    () => {
-      if (unreadSlots.length === 0) return []
-      const visibleKeys = new Set(filteredSlots.map(s => s.key))
-      return unreadSlots.filter(k => visibleKeys.has(k))
-    },
-    [unreadSlots, filteredSlots],
-  )
-  const refreshTrigger = useAppSelector(s => s.dashboard.refreshTrigger)
+  const surfaceUnreadSlots = useMemo(() => surfaceUnreadKeys(unreadSlots, personSlots), [unreadSlots, personSlots])
+  const catalogRefreshTrigger = useAppSelector(s => s.dashboard.catalogRefreshTrigger)
   const connected = useConnected()
   // Create-in-flight, so the flyout's New button can go inert exactly like the
   // sidebar's does instead of accepting a second click.
@@ -153,7 +201,6 @@ export function useChatPageEnvironment({
   // above the composer, which is the only place all of them can see.
   const unresumableResume = useAppSelector(s => s.chat.unresumableResume)
   const undeletableHistory = useAppSelector(s => s.chat.undeletableHistory)
-  const activeSlot = useAppSelector(s => s.chat.activeSlot)
   // The session picker's selection fact for a guide's "choose the session"
   // step: whether one is open here, whether any is listed, and which one by
   // its key, so a choice made there stays bound to that session. The key
@@ -189,7 +236,7 @@ export function useChatPageEnvironment({
   // MCP Apps in the side panel (dashboard.mcp_app_panel, opt-in). When on, a new
   // render opens the panel to its own `app` tab instead of drawing inline in the
   // bubble — same auto-open path the web-preview marker uses.
-  const { data: appPanelCfg, isError: appPanelCfgError } = useQuery<{ mcp_app_panel?: boolean; auto_open_git_panel?: boolean }>({
+  const { data: appPanelCfg, isError: appPanelCfgError } = useQuery<{ mcp_app_panel?: boolean; auto_open_git_panel?: boolean; side_panel_always_open?: boolean; side_panel_pin_summary?: boolean; auto_open_conductor_board?: boolean }>({
     queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, staleTime: 30_000,
   })
   const mcpAppPanel = appPanelCfg?.mcp_app_panel === true
@@ -204,11 +251,32 @@ export function useChatPageEnvironment({
   // default (off) — otherwise a config endpoint that is down would withhold the
   // Git tab itself, which the flag does not govern.
   const autoOpenGitPanelKnown = appPanelCfg !== undefined || appPanelCfgError
+  // Opt-in side panel settings (Settings → Chat → Side panel): open the panel in
+  // every chat, and pin Summary first in it. Strict reads, so a failed or
+  // pending config read leaves both off, which is what an unconfigured install
+  // gets. The page does not report that off to the store as the user's setting
+  // (see `sidePanelAlwaysOpenKnown`).
+  const sidePanelAlwaysOpen = appPanelCfg?.side_panel_always_open === true
+  const sidePanelPinSummary = appPanelCfg?.side_panel_pin_summary === true
+  // Whether the read has returned data, which is when the page reports Keep side
+  // panel open to the store. Unlike `autoOpenGitPanelKnown`, a FAILED read with
+  // no data does not count: the store would keep its off as the user's setting,
+  // so a later answer that is on would look like a turn-on and open a panel the
+  // user closed meanwhile. A failed refetch keeps the data it had, which still
+  // counts.
+  const sidePanelAlwaysOpenKnown = appPanelCfg !== undefined
+  // On unless set off (dashboard.auto_open_conductor_board): a conductor mode
+  // chat's first entry opens the side panel on its Board. `undefined` until the
+  // read settles, so that entry waits for it. A FAILED read settles on the
+  // default (on), the way `autoOpenGitPanelKnown` settles on its default (off).
+  const autoOpenConductorBoard = appPanelCfg !== undefined || appPanelCfgError
+    ? appPanelCfg?.auto_open_conductor_board !== false
+    : undefined
   return {
-    dispatch, moveSlotToFolder, navigate, navigationType, location, queryClient, provider, deleteTerminalSessionRef, searchParams, setSearchParams, isMobile, isTouch, topbarSlot, topbarTrailSlot,
-    mobileNavRail, titleInTopbar, langGen, vv, keyboardInset, slots, switchSlotGone, filteredSlots, filteredSlotsRef, surfaceUnreadSlots, refreshTrigger, connected, creatingSlot, foregroundCreateId,
+    dispatch, moveSlotToFolder, navigate, navigationType, location, queryClient, provider, deleteTerminalSessionRef, searchParams, setSearchParams, isMobile, topbarSlot, topbarTrailSlot,
+    mobileNavRail, titleInTopbar, langGen, vv, keyboardInset, slots, switchSlotGone, filteredSlots, filteredSlotsRef, personSlots, surfaceUnreadSlots, catalogRefreshTrigger, connected, creatingSlot, foregroundCreateId,
     foregroundCreateIdRef, lastCreatedActivationRef, unresumableResume, undeletableHistory, activeSlot, boundStore, voiceRecoverySlot, setVoiceRecoverySlot, appToolCallIds, mcpAppPanel,
-    autoOpenGitPanel, autoOpenGitPanelKnown,
+    autoOpenGitPanel, autoOpenGitPanelKnown, sidePanelAlwaysOpen, sidePanelAlwaysOpenKnown, sidePanelPinSummary, autoOpenConductorBoard,
   }
 }
 
@@ -227,7 +295,7 @@ interface PageFlagsOptions {
 
 /**
  * The dashboard-config switches this page reads (split view, link previews, social
- * share, Auto (Jev) send, the Connections gallery), the composer's file arrivals (held
+ * share, Auto (decision model) send, the Connections gallery), the composer's file arrivals (held
  * while split view owns the composers), the pop-out state for the title bar, and the
  * plan task id the transcript carries.
  *
@@ -276,7 +344,7 @@ export function usePageFlags({
   // entry stays hidden until it says true — the endpoint is the authority, the
   // frontend never guesses (same posture as the mobile-connect rail row).
   const socialShareOn = dashCfg?.social_share_enabled === true
-  // Whether the split send button may offer `Auto (Jev)`: the fleet ceiling and
+  // Whether the split send button may offer `Auto (decision model)`: the fleet ceiling and
   // the owner's consent, both the gateway's answers (see useJevAutoSend).
   const jevAutoConsented = useJevAutoSend()
   // Connections cards own consent for the providers they render, so chat drops
@@ -285,13 +353,7 @@ export function usePageFlags({
   // Pop-out state for the title-bar control (shared singleton — same channel the menus use).
   const { isPoppedOut: isSlotPoppedOut, open: openActivePopout, focus: focusActivePopout, returnSelfToMain } = useChatPopouts()
   const activePoppedOut = !!activeSlot && isSlotPoppedOut(activeSlot)
-  const planTaskId = useMemo(() => {
-    for (const m of messages) {
-      const match = m.content?.match(/<!-- plan_task_id:(\S+) -->/)
-      if (match) return match[1]
-    }
-    return ''
-  }, [messages])
+  const planTaskId = useMemo(() => planTaskIdOf(messages), [messages])
   return {
     dashCfg, splitFeatureEnabled, linkPreviewsOn, socialShareOn, jevAutoConsented, connectionsUiOn, openActivePopout, focusActivePopout, returnSelfToMain, activePoppedOut, planTaskId,
   }

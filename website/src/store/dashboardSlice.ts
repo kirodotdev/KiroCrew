@@ -1,337 +1,44 @@
-import { safeSetItem, safeSetSessionItem } from '../utils/safeStorage'
+import { savePrefExplicitly } from '../lib/uiPrefs'
 import { newerTs } from '../lib/slotReadRelay'
 import { jsonEqual } from '../utils/structuralEqual'
-import { createSlice, createAsyncThunk, createSelector, type PayloadAction } from '@reduxjs/toolkit'
+import { slotSurfaceKey } from './slotIdentity'
+import { createSlice, createAsyncThunk, createSelector, current as currentPlain, isDraft, type PayloadAction } from '@reduxjs/toolkit'
 import { api } from '../api/client'
+import { streamFlush } from './streamFlush'
 import { ApiError } from '../api/apiError'
-import { sanitizeLlmOutput, isUnsafeKey } from '../utils/sanitize'
+import { isUnsafeKey } from '../utils/sanitize'
 import type { StatusData, ChatSlot, TodoList, McpSessionReport } from '../types'
+import { bumpLastTsOverlay, dropCaughtUpLastTs, pruneLastTsOverlay, slotLastTsOf } from './slotLastTs'
 import type { SessionColorMode, PaletteName, DefaultColorSetting, IntensityName } from '../utils/sessionColors'
 import { isChatPageSurface } from '../utils/channelOrigin'
+import { slotListHoldTest } from '../utils/slotListHold'
+import { crewModeEnabled } from '../lib/crewMode'
+import { closeWatchReducer, isCloseWatchAction } from './dashboard/closeWatch'
+import { MANUAL_UNREAD, _relayUnreadToParent, clearSharedUnreadIfCovered, crewMemberKeys, drainUnreadKeys, dropQueuedSharedUnreadCoveredBy, dropUnreadFrom, persistUnreadFrom, restoreUnreadFrom, hasUnreadRelayHold, heldOrphanTest, persistManualSentinels, persistSharedUnread, queueSharedUnread, readCovers, relayUnreadCount, relayUnreadIfHolding, relayedUnreadKeys, restoreUnreadBadges, restoreUnreadSince, retireSharedUnreadIfUnchanged, sharedUnreadWatermark } from './dashboard/unread'
+import type { DashboardState } from './dashboard/state'
 
-export interface SubagentDetail {
-  id: string; task: string; agent: string; turns: number; last_tool: string; startedAt: number
-}
+/** A dashboard socket that the Kiro relay ended for a reason a reconnect cannot
+ *  fix on its own: its token could not be renewed (`session_ended`), or the
+ *  relay refused it with a code from its own block (`refused`). */
+export type OfflineCause = 'session_ended' | 'refused' | 'remote_off'
+export { selectFoldersHoldingSessions, selectMateThreadsHidingSessions, selectPersonSlots } from './personSlots'
 
-/** A close tombstone entry (see `applySlots`). */
-interface CloseHold {
-  /** The `deleteSlot` attempt that owns this hold. A stale attempt's lifecycle
-   *  actions (a `rejected` trailing a slow peer navigation) must not touch a
-   *  newer attempt's hold on the same key. */
-  requestId: string
-  /** Deadline while the DELETE is in flight; `null` once the server has answered. */
-  inFlightUntil: number | null
-  /** This attempt received 404 because another close popped the key; wait for
-   *  that close's durable removal or rollback signal. */
-  awaitingOutcome?: true
-  /** Straggler lists an awaiting or confirmed hold still survives. The same
-   *  counter carries across a durable `removed` outcome. */
-  graceFrames: number
-  /** `fetchSlots` requests that were already in flight when the server
-   *  confirmed the close. Their replies may predate the pop, so the hold
-   *  outlives them however many frames arrive first. */
-  awaitingFetches: string[]
-  /** Wall-clock deadline for the confirmed phase. `chatSlots()` carries no
-   *  deadline either, so an `awaitingFetches` entry that never settles would
-   *  otherwise pin the tombstone until a reload. Set at confirmation. */
-  confirmedUntil: number | null
-}
-
-/** The two user-owned mute flags on a slot. */
-export type MuteFlag = 'mutes_opened' | 'muted'
+/** The user-owned per-session flags the session menu toggles: the two mutes
+ *  and the per-session PR and Issue chip switch. */
+export type MuteFlag = 'mutes_opened' | 'muted' | 'source_links_off'
 /** The `slotMuteFlagError` key for one flag on one slot. */
 export const muteFlagErrorKey = (flag: MuteFlag, slotKey: string) => `${flag}:${slotKey}`
 
-interface DashboardState {
-  status: StatusData | null
-  /** The ad-hoc auto-approve duration this tab last saved in Settings, or
-   *  undefined when it has saved none. Applied over every status write: the
-   *  save is the newest fact this tab holds, and a status reply that began
-   *  before it (the boot read, a slow earlier request) can carry the older
-   *  value. Reset by a page load, whose boot read then reads the stored one. */
-  savedYoloDuration?: NonNullable<StatusData['yolo_duration']>
-  connected: boolean
-  slots: ChatSlot[]
-  /** Increments for every accepted authoritative full-slot frame/reply. */
-  slotsGeneration: number
-  /** Highest pinned-order revision (`pin_rev`) whose ranks the rows hold. A
-   *  frame or answer with a lower one was serialized before a write whose
-   *  ranks are already applied, so its ranks are ignored. */
-  pinOrderRev?: number
-  /** The latest reorder gesture while its write is queued or in flight. It
-   *  lives here, not in the sidebar, so a sidebar that remounts mid-write
-   *  derives the next gesture from it rather than from an earlier answer. */
-  pendingPinOrder?: string[] | null
-  /** Why the last pinned-order write failed, shown above the sidebar list
-   *  until dismissed or the next reorder; '' when there is nothing to show. */
-  pinOrderError?: string
-  /** The manual order's counterparts of the three fields above (sort
-   *  "Manual"): the highest `manual_rev` applied, the latest gesture's whole
-   *  order while its writes are queued, and the last write's failure text. */
-  manualOrderRev?: number
-  pendingManualOrder?: string[] | null
-  manualOrderError?: string
-  /** Per-key optimistic/reconciliation pin writes, independent of other slot fields. */
-  slotPinGenerations: Record<string, number>
-  /** Last failed mute toggle, one record for both user-owned mute flags
-   *  (`mutes_opened` and `muted`), keyed by `muteFlagErrorKey(flag, slot)`.
-   *  Kept so the menu can render it through ErrorNotice even after the kebab
-   *  closed and reopened. Set on the mutation's onError (after the optimistic
-   *  flip is rolled back), cleared when a later toggle of that flag starts. */
-  slotMuteFlagError: Record<string, string>
-  /** Keys whose close is in flight, awaiting another close's outcome, or just
-   *  confirmed. An ordinary in-flight key is held out of `slots`; an awaiting
-   *  key also survives `CLOSE_CONFIRMED_GRACE_FRAMES` lists before a WebSocket
-   *  membership can release it, while a post-404 HTTP reply may release it at
-   *  once. Bounded by the wall clock and that shared list budget. */
-  closingSlots: Record<string, CloseHold>
-  /** Keys this tab saw leave through the server's durable `removed` patch.
-   *  History rewrites may trust this immediately; slot-list visibility still
-   *  follows `closingSlots` and its straggler budget. */
-  durablyRemoved: Record<string, true>
-  /** `fetchSlots` requests currently in flight, by thunk requestId — read by
-   *  a confirmed close to know which replies could still predate its pop. */
-  slotFetchesInFlight: string[]
-  /** `fetchSlots` requests a confirmed close was still waiting on when its
-   *  wall-clock cap expired, mapped to the closed keys each must not restore.
-   *  Such a reply is known to predate those pops, so on arrival the closed rows
-   *  are filtered out of it and the REST of the payload still applies — an
-   *  unrelated change it carries is not thrown away. Entries leave when the
-   *  request settles. */
-  staleSlotFetches: Record<string, string[]>
-  /** Monotonic counter of single-slot row writes, bumped by `patchSlotRow` —
-   *  the one path by which a reducer may change a field of an existing row.
-   *  Ordering is all this needs to express, so a counter is used rather than a
-   *  clock: two writes in the same millisecond must still be distinguishable,
-   *  and no wall clock is involved in comparing them. */
-  slotWriteSeq: number
-  /** Per key, the value of `slotWriteSeq` at that row's last single-slot write.
-   *  Compared against a `fetchSlots` request's own mark to decide whether the
-   *  reply predates what is on screen for that key. Pruned with the rest of the
-   *  per-slot state when an authoritative frame drops the key. */
-  slotWrittenAt: Record<string, number>
-  /** Per key, the value of `slotWriteSeq` at that row's last MEMBERSHIP write (a
-   *  create / resume / fork / companion-open — every `addSlotOptimistic` and
-   *  `createSlot.fulfilled`). Compared against a `fetchSlots` request's mark the
-   *  same way `slotWrittenAt` is, but it drives the RE-ADD of a key the reply
-   *  OMITS, where `slotWrittenAt` drives only the substitution of a key the
-   *  reply contains: a content write must never resurrect a row the reply
-   *  dropped (that would revive a foreign-deleted chat), while a membership
-   *  write the server confirmed must survive a reply serialized before it.
-   *  Only a reply dispatched BEFORE the add can re-add the key: `membersOutranking`
-   *  re-adds when `slotMemberAt` exceeds the request's mark, and a reply
-   *  dispatched after the add carries a mark at or above the stamp, so it never
-   *  re-adds — no consumption step is needed. Pruned with the rest of the
-   *  per-slot state when an authoritative frame drops the key. */
-  slotMemberAt: Record<string, number>
-  /** Per in-flight `fetchSlots` requestId, the value of `slotWriteSeq` when the
-   *  request was dispatched. The server serialized its reply after that instant,
-   *  so any key whose `slotWrittenAt` is HIGHER was written locally while the
-   *  reply travelled and the reply is older than the screen for that key.
-   *  Entries leave when the request settles. */
-  slotFetchWriteMark: Record<string, number>
-  // Slot keys in the order the session sidebar actually DISPLAYS them
-  // (pinned-first + the user's sort, flat-view aware). Published by
-  // ChatSidebar; consumed by the chat-jump / chat-cycle keyboard shortcuts and
-  // by deleteSlot's close-landing pick after row identities map to slot keys.
-  // Keep the complete displayed order: truncating it to the shortcut count
-  // would break adjacent-row close landing. Empty until the sidebar first
-  // renders — consumers fall back to `slots` order then.
-  sidebarOrder: string[]
-  approvalMode: string
-  channelTrusted: boolean
-  refreshTrigger: number
-  unreadSlots: string[]
-  /** Watermarks for relayed clears: slot -> newest message ts that marked it
-   *  unread. A cross-window `slot_read` clears the badge only when its read
-   *  watermark chronologically covers this value, so an in-flight relay
-   *  cannot erase a badge a NEWER message lit. A manual mark-as-unread
-   *  records the MANUAL_UNREAD sentinel, which no watermark covers — the
-   *  deliberate note to self answers only to this window. Message watermarks
-   *  are persisted in the SHARED store next to the badges they protect: any
-   *  window that boots — a reload OR a brand-new tab — restores each badge
-   *  with its watermark, so a stale relay can never clear a badge lit by a
-   *  message the reader had not seen, in any window. Sentinels persist
-   *  per-tab and never publish shared state. Badge and watermark persist
-   *  as ONE shared record entry written atomically, so the pair can never
-   *  tear apart and there are no orphans to reconcile at boot. */
-  unreadSince: Record<string, string>
-  slotsLoaded: boolean
-  updateProgress: { step: string; detail: string } | null
-  // Desktop updater: an update is discoverable/staged (found|downloading|
-  // downloaded). Drives the Settings nav dot + the About tab dot. Mirrored
-  // from the Electron update-state events by useUpdateSubscription.
-  desktopUpdateAvailable: boolean
-  subagentRunning: Record<string, number>
-  subagentDetails: Record<string, SubagentDetail[]>
-  subagentText: Record<string, Record<string, string>>
-  sessionDefaultColor: DefaultColorSetting
-  sessionColorsMode: SessionColorMode
-  sessionColorsPalette: PaletteName
-  sessionColorsIntensity: IntensityName
-  enabledAppIds: string[]
-}
+export type { DashboardState } from './dashboard/state'
 
 const safeGet = (key: string, fallback: string) => { try { return localStorage.getItem(key) ?? fallback } catch { return fallback } }
-/** unreadSince sentinel for a manual mark-as-unread. It parses as an invalid
- *  instant, so the conservative comparison below can never treat any relayed
- *  read watermark as covering it. A bare non-letter char, never rendered —
- *  the constant name carries the meaning. */
-export const MANUAL_UNREAD = '\uffff'
-
-/** True when `read` chronologically covers `since`. Timestamps are parsed as
- *  instants — mixed-offset server strings make lexical order lie about time
- *  order — and ANY unparseable side answers false, so an invalid watermark
- *  can never clear a badge (and the manual sentinel never parses). */
-const readCovers = (read: string | undefined, since: string): boolean => {
-  if (read === undefined) return false
-  const r = Date.parse(read)
-  const s = Date.parse(since)
-  return Number.isFinite(r) && Number.isFinite(s) && r >= s
-}
-
-
-/** THE shared unread record ('mc-unread-shared' in localStorage): slot ->
- *  message watermark, or '' for a badge no watermark guards (any relayed
- *  read clears it). Badge presence and watermark are one key in one JSON
- *  document written by ONE setItem, so a sibling tab can never observe a
- *  badge without its watermark or a watermark without its badge — there is
- *  no torn state to reconcile at boot. That guarantee is single-WRITE
- *  atomicity only: localStorage has no cross-process transaction, so two
- *  windows' simultaneous RMWs race last-writer-wins on the whole document.
- *  Per-slot deltas keep any lost update slot-local, and it self-heals on
- *  that slot's next arrival or relay. Writes are per-slot DELTAS with
- *  newest-parseable-ts-wins: two windows writing the same slot settle on
- *  the newest instant, keys this window never touched pass through, and a
- *  ''-arrival never demotes a real watermark. MANUAL_UNREAD sentinels are
- *  deliberately NOT here: the reminder answers only to its own window, so
- *  sentinels persist to per-tab sessionStorage via persistManualSentinels.
- *  'mc-unread-slots' is kept as a write-only PROJECTION of the record's
- *  keys — the pre-existing hub relay (safeSet) and tabs still running
- *  older code read it; nothing in this file does. */
-const persistSharedUnread = (add: Record<string, string>, remove: readonly string[]): void => {
-  try {
-    let stored: Record<string, string>
-    try { stored = JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}') as Record<string, string> } catch { stored = {} }
-    for (const k of remove) delete stored[k]
-    for (const [k, v] of Object.entries(add)) {
-      if (v === MANUAL_UNREAD) continue  // sentinels never publish
-      const prev = stored[k]
-      if (prev === undefined) { stored[k] = v; continue }
-      if (v === '') continue  // presence already recorded; never demote a watermark
-      stored[k] = prev === '' ? v : (newerTs(prev, v) ?? prev)
-    }
-    // safeSetItem, not a raw setItem: this write runs on the websocket
-    // onmessage -> dispatch -> re-render path, so a QuotaExceededError here
-    // would escape a React ErrorBoundary and white-screen the app. The helper
-    // reclaims a disposable tier and retries, so the record survives a full
-    // quota instead of being dropped beside reclaimable cache.
-    //
-    // The return value is load-bearing, and it is the one thing a plain
-    // conversion from the old raw call loses. The raw setItem THREW on a full
-    // quota, so the surrounding catch swallowed it and the projection write
-    // below never ran. A helper that reports the same failure by returning
-    // false does not stop the function, and the projection is strictly smaller
-    // than the record (keys only, no timestamps) — so on a quota it can free
-    // space and succeed where the record just failed, leaving the two persisted
-    // records disagreeing. restoreUnreadSince trusts the record; older tabs and
-    // the hub relay read the projection. Bail out before that can happen.
-    if (!safeSetItem('mc-unread-shared', JSON.stringify(stored))) return
-    // Projection write bypasses safeSet's hub relay: the shared keys omit
-    // this window's manual sentinels, so relaying their count would under-
-    // report the hub switcher chip. The reducers relay the window's own
-    // unreadSlots count after every unread mutation instead.
-    safeSetItem('mc-unread-slots', JSON.stringify(Object.keys(stored)))
-  } catch { /* SecurityError / quota */ }
-}
-/** Clear one slot's SHARED unread record only when `readTs` covers the
- *  watermark CURRENTLY PERSISTED — the live stored value, read inside this
- *  call, never this window's in-memory view, which can be stale across a
- *  reconnect gap. A ''-record (badge, no watermark) accepts any read.
- *  Returns undefined when the record was cleared; returns the surviving
- *  watermark when a sibling advanced it past this read — the caller then
- *  keeps the badge and adopts that watermark instead of erasing a newer
- *  window's state. */
-const clearSharedUnreadIfCovered = (slot: string, readTs: string | undefined): string | undefined => {
-  let sharedW: string | undefined
-  try {
-    sharedW = (JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}') as Record<string, string>)[slot]
-  } catch { sharedW = undefined }
-  if (sharedW !== undefined && sharedW !== '' && !readCovers(readTs, sharedW)) return sharedW
-  persistSharedUnread({}, [slot])
-  return undefined
-}
-/** This window's manual reminders, per-tab (sessionStorage): a deliberate
- *  mark-as-unread answers only to the window that made it, so a shared key
- *  would clobber siblings' reminder sets. */
-const persistManualSentinels = (unreadSince: Record<string, string>): void => {
-  const manual = Object.fromEntries(Object.entries(unreadSince).filter(([, v]) => v === MANUAL_UNREAD))
-  safeSetSessionItem('mc-unread-since', JSON.stringify(manual))
-}
-/** Boot restore for unreadSince (exported for tests): message watermarks
- *  from the ONE shared record, joined with this window's per-tab manual
- *  sentinels. A ''-entry is a badge no watermark guards — it restores the
- *  badge (restoreUnreadBadges below) but records no watermark, so any
- *  relayed read clears it. An ABSENT record beside a legacy
- *  'mc-unread-slots' list means older code persisted badges before the
- *  record existed: each seeds once as '' so no badge is lost on upgrade.
- *  Sentinels: no other window's read may clear the deliberate reminder,
- *  and neither reload nor the shared record may demote it — the sentinel
- *  wins a key collision, and restoreUnreadBadges() re-seeds its badge
- *  without writing shared state. */
-export const restoreUnreadSince = (): Record<string, string> => {
-  try {
-    const raw = localStorage.getItem('mc-unread-shared')
-    let record: Record<string, string>
-    try { record = JSON.parse(raw ?? '{}') as Record<string, string> } catch { record = {} }
-    if (raw === null) {
-      let legacy: string[]
-      try { legacy = JSON.parse(localStorage.getItem('mc-unread-slots') ?? '[]') as string[] } catch { legacy = [] }
-      for (const k of legacy) record[k] = ''
-      if (legacy.length > 0) safeSetItem('mc-unread-shared', JSON.stringify(record))
-    }
-    const since: Record<string, string> = {}
-    for (const [k, v] of Object.entries(record)) if (v !== '') since[k] = v
-    let manual: Record<string, string>
-    try { manual = JSON.parse(sessionStorage.getItem('mc-unread-since') ?? '{}') as Record<string, string> } catch { manual = {} }
-    for (const [k, v] of Object.entries(manual)) if (v === MANUAL_UNREAD) since[k] = MANUAL_UNREAD
-    return since
-  } catch { return {} }
-}
-/** Boot restore for unreadSlots: every key of the shared record (badge
- *  presence IS record membership), plus this window's manual reminders —
- *  the reminder answers only to this window, so its badge comes back here
- *  without writing shared state. */
-export const restoreUnreadBadges = (since: Record<string, string>): string[] => {
-  let badges: string[]
-  try { badges = Object.keys(JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}') as Record<string, string>) } catch { badges = [] }
-  for (const [k, v] of Object.entries(since)) {
-    if (v === MANUAL_UNREAD && !badges.includes(k)) badges.push(k)
-  }
-  return badges
-}
-// When running embedded inside the Instances hub (an iframe), relay unread-count
-// changes to the parent so it can badge this instance's switcher chip (§5.3).
-// Only the count (a non-secret number) is sent; the parent validates event.origin
-// against its known tunnel origins before trusting it (§5.4). Posting to the
-// referrer's origin (the hub) when known, else '*', avoids broadcasting widely.
-const _relayUnreadToParent = (slotsJson: string): void => {
-  try {
-    if (typeof window === 'undefined' || window.parent === window) return
-    const count = (JSON.parse(slotsJson) as string[]).length
-    let target = '*'
-    try { if (document.referrer) target = new URL(document.referrer).origin } catch { /* keep '*' */ }
-    window.parent.postMessage({ source: 'kirocrew', type: 'mc-unread-slots', count }, target)
-  } catch { /* never let the relay break a state update */ }
-}
-const safeSet = (key: string, value: string) => {
-  try { safeSetItem(key, value) } catch { /* QuotaExceededError / SecurityError */ }
-  if (key === 'mc-unread-slots') _relayUnreadToParent(value)
-}
+export { MANUAL_UNREAD, restoreUnreadBadges, restoreUnreadFrom, restoreUnreadSince } from './dashboard/unread'
 
 const initialState: DashboardState = {
   status: null,
   connected: false,
+  offlineCause: null,
+  firstSocketPending: true,
   slots: [],
   slotsGeneration: 0,
   pinOrderRev: 0,
@@ -344,31 +51,67 @@ const initialState: DashboardState = {
   slotMuteFlagError: {},
   closingSlots: {},
   durablyRemoved: {},
+  closeConfirmations: {},
   slotFetchesInFlight: [],
   staleSlotFetches: {},
   slotWriteSeq: 0,
   slotWrittenAt: {},
+  slotLastTs: {},
   slotMemberAt: {},
   slotFetchWriteMark: {},
   sidebarOrder: [],
   approvalMode: 'normal',
   channelTrusted: false,
   refreshTrigger: 0,
-  ...(() => { const since = restoreUnreadSince(); return { unreadSlots: restoreUnreadBadges(since), unreadSince: since } })(),
+  liveRefreshTrigger: 0,
+  catalogRefreshTrigger: 0,
+  cronRefreshTrigger: 0,
+  ...(() => { const since = restoreUnreadSince(); return { unreadSlots: restoreUnreadBadges(since), unreadSince: since, unreadFrom: restoreUnreadFrom(since) } })(),
+  unreadDrainHeld: true,
+  slotsListPartial: false,
+  slotsHeldKeys: [],
+  slotsHoldChannels: false,
   slotsLoaded: false,
+  slotsFetchFailed: false,
   updateProgress: null,
   desktopUpdateAvailable: false,
-  subagentRunning: {},
-  subagentDetails: {},
-  subagentText: {},
   sessionDefaultColor: (() => { try { return (JSON.parse(localStorage.getItem('mc-session-default-color') ?? 'null') as DefaultColorSetting) ?? null } catch { return null } })(),
   sessionColorsMode: safeGet('mc-session-colors-mode', 'tint') as SessionColorMode,
   sessionColorsPalette: safeGet('mc-session-colors-palette', 'horizon') as PaletteName,
   sessionColorsIntensity: safeGet('mc-session-colors-intensity', 'clear') as IntensityName,
+  sessionHeaderBand: safeGet('mc-session-header-band', '1') !== '0',
   enabledAppIds: [],
 }
 
 export const fetchSlots = createAsyncThunk('dashboard/fetchSlots', () => api.chatSlots())
+
+/** After a local read, check whether the shared watermark that read could
+ *  not cover is an ORPHAN: newer than every saved row the gateway has for an
+ *  idle session. Builds before #15014 left such records (the watermark was a
+ *  turn's unsaved `done` row, which a gateway restart drops). No read can
+ *  ever cover one, so without this check the dot comes back on every relayed
+ *  read and every reload.
+ *
+ *  This window's own slot row cannot decide it: it may lag a sibling that
+ *  just watermarked a real reply. So the gateway is asked, AFTER the
+ *  watermark is read: a real reply is a saved row the gateway already holds,
+ *  so its fresh `last_ts` covers it. The fulfilled reducer then removes the
+ *  record only if it still holds that same watermark. Does nothing (and
+ *  sends nothing) when the read already cleared the record. */
+export const confirmOrphanUnread = createAsyncThunk(
+  'dashboard/confirmOrphanUnread',
+  async (slot: string): Promise<{ slot: string; watermark: string } | null> => {
+    const watermark = sharedUnreadWatermark(slot)
+    if (watermark === undefined) return null
+    let rows: ChatSlot[]
+    try { rows = await api.chatSlots() } catch { return null }
+    const row = Array.isArray(rows) ? rows.find(r => r.key === slot) : undefined
+    // Unknown or mid-turn: rows still being written may cover it soon.
+    if (!row || row.running) return null
+    if (readCovers(row.last_ts, watermark)) return null // last-ts: the gateway's fresh reply, not this window's row
+    return { slot, watermark }
+  },
+)
 
 /** Switch the approval mode, carrying a policy refusal back to the caller.
  *
@@ -410,53 +153,38 @@ export const changeApprovalMode = createAsyncThunk<
   },
 )
 
-/** Drop one slot's live sub-agent state.
- *
- *  These three maps are keyed by the bare slot key and are otherwise cleared
- *  only wholesale on reconnect, so a departed slot's counters and rows would
- *  otherwise survive for the tab's lifetime.
- *
- *  Driven by the AUTHORITATIVE slot-list writers — `sseSlots` and
- *  `fetchSlots.fulfilled` — and deliberately NOT by `removeSlotOptimistic`: that
- *  reducer runs before the delete is confirmed, and `sseSubagentText` drops every
- *  frame for a slot with no `subagentRunning` entry, so evicting optimistically
- *  would leave a slot whose delete failed alive but permanently mute. */
 /** Reconcile per-slot dashboard state against an authoritative slot list. Both
  *  authoritative writers (`sseSlots`, `fetchSlots.fulfilled`) drive teardown
  *  through here, so the two cannot drift apart the way the eviction lists this
  *  PR unified once did. `unreadSlots` is written back only when it actually
  *  shrank, since the live-frame writer runs on every slots frame. */
-const reconcileSlots = (state: DashboardState, liveKeys: Set<string>, evictStale = true): void => {
+const reconcileSlots = (
+  state: DashboardState,
+  liveKeys: Set<string>,
+  evictStale = true,
+  unreadDrainHeld = state.unreadDrainHeld,
+  heldKeys = state.slotsHeldKeys,
+  holdChannels = state.slotsHoldChannels,
+): void => {
   // `countUnreadByMode` deliberately keeps orphan unread keys contributing to
   // the badge, on the premise that a reconcile drains them shortly. Draining on
   // both writers is what keeps that premise true. Always run: a wrongly drained
   // badge self-heals on the next unread event, and the refetch is the documented
   // route by which a remotely deleted slot's badge is cleared.
-  const unread = state.unreadSlots ?? []
-  const drained = unread.filter(k => liveKeys.has(k))
-  if (drained.length !== unread.length) {
-    // unreadSince tolerates partial preloaded test state, like `?? []` above.
-    if (state.unreadSince) {
-      let droppedManual = false
-      for (const k of unread) if (!liveKeys.has(k)) {
-        if (state.unreadSince[k] === MANUAL_UNREAD) droppedManual = true
-        delete state.unreadSince[k]
-      }
-      if (droppedManual) persistManualSentinels(state.unreadSince)
-    }
-    state.unreadSlots = drained
-    persistSharedUnread({}, unread.filter(k => !liveKeys.has(k)))
-    _relayUnreadToParent(JSON.stringify(state.unreadSlots))
-  }
+  //
+  // The one exception is a list the gateway labelled partial (`unreadDrainHeld`):
+  // a session it has not restored yet is absent from that list without having
+  // been deleted, and a drain here would be the lossy direction. The hold covers
+  // a GET reply too, since it goes through this same path. Deferring the drain
+  // is safe: the next complete list drains whatever is genuinely gone.
+  const holds = slotListHoldTest({ partial: unreadDrainHeld, heldKeys: heldKeys ?? [], holdChannels })
+  drainUnreadKeys(state, new Set((state.unreadSlots ?? []).filter(key => !liveKeys.has(key) && !holds(key))))
   // Eviction is NOT recoverable, so it is skipped when the caller cannot vouch
   // for the list's freshness: an HTTP reply in flight can be older than the live
   // frames that arrived while it travelled, and would then delete a slot the
   // stream has since created.
   if (!evictStale) return
-  for (const key of Object.keys(state.subagentRunning ?? {})) {
-    if (!liveKeys.has(key)) evictSlotSubagents(state, key)
-  }
-  // Same guard, same reason: a write stamp for a key the authoritative list has
+  // A write stamp for a key the authoritative list has
   // dropped protects nothing, and keeping it would let the record grow for the
   // tab's lifetime. Pruned only when the caller vouches for the list, so an HTTP
   // reply that merely predates a newly created slot cannot strip its protection.
@@ -466,12 +194,7 @@ const reconcileSlots = (state: DashboardState, liveKeys: Set<string>, evictStale
   for (const stamped of Object.keys(state.slotMemberAt ?? {})) {
     if (!liveKeys.has(slotKeyOfStamp(stamped))) delete state.slotMemberAt[stamped]
   }
-}
-
-const evictSlotSubagents = (state: DashboardState, slotKey: string): void => {
-  delete state.subagentRunning[slotKey]
-  delete state.subagentDetails[slotKey]
-  delete state.subagentText[slotKey]
+  pruneLastTsOverlay(state, liveKeys)
 }
 
 /** Apply an authoritative slot list, reusing the object identity of every row
@@ -562,6 +285,9 @@ const evictSlotSubagents = (state: DashboardState, slotKey: string): void => {
  *  the rest of the reply still applies. */
 /** Wall-clock cap on the in-flight hold; well past any healthy close, short of a reload. */
 const CLOSE_IN_FLIGHT_MAX_MS = 30_000
+/** `deleteSlot`'s argument (`DeleteSlotArg` in chatSlice), restated for the type-string matchers. */
+type DeleteSlotArgShape = string | { key: string }
+const deleteSlotArgKey = (arg: DeleteSlotArgShape): string => (typeof arg === 'string' ? arg : arg.key)
 /** Wall-clock cap on the confirmed hold: however many straggler lists or
  *  unsettled pre-confirmation fetches remain, the row is shown again past this
  *  if the server still lists it. A pre-pop reply cannot legitimately trail the
@@ -622,6 +348,11 @@ const confirmHold = (state: DashboardState, key: string, requestId: string): voi
   hold.inFlightUntil = null
   hold.awaitingFetches = [...(state.slotFetchesInFlight ?? [])]
   hold.confirmedUntil = Date.now() + CLOSE_CONFIRMED_MAX_MS
+  countCloseConfirmation(state, key)
+}
+const countCloseConfirmation = (state: DashboardState, key: string): void => {
+  if (!state.closeConfirmations) state.closeConfirmations = {}
+  state.closeConfirmations[key] = (state.closeConfirmations[key] ?? 0) + 1
 }
 /** Arm a tombstone directly in its confirmed phase for a removal the server
  *  already acknowledged. Pre-removal fetches remain paired with the hold so
@@ -636,6 +367,7 @@ const armConfirmedHold = (state: DashboardState, key: string): void => {
     awaitingFetches: [...(state.slotFetchesInFlight ?? [])],
     confirmedUntil: Date.now() + CLOSE_CONFIRMED_MAX_MS,
   }
+  countCloseConfirmation(state, key)
 }
 /** A `fetchSlots` request settled: no confirmed hold need wait for it any more.
  *  Runs AFTER that reply's own `applySlots`, so the reply itself is still held. */
@@ -697,7 +429,108 @@ const stampSlotMember = (state: DashboardState, key: string): void => {
   state.slotWriteSeq = (state.slotWriteSeq ?? 0) + 1
   if (!state.slotMemberAt) state.slotMemberAt = {}
   state.slotMemberAt[stampKey(key)] = state.slotWriteSeq
+  if (!state.slotMemberUnlisted) state.slotMemberUnlisted = {}
+  state.slotMemberUnlisted[stampKey(key)] = { seq: state.slotWriteSeq, at: Date.now(), verifying: false }
 }
+
+/** An entry of `slotMemberUnlisted`. `verifying` is set once a `fetchSlots`
+ *  has been asked for, so a run of stale frames sends one request, not one
+ *  per frame. */
+export interface UnlistedMember { seq: number; at: number; verifying: boolean }
+
+/** How long a membership add may outlive full frames that omit it while no
+ *  `fetchSlots` answer arrives (the request failed or never settled). Past it,
+ *  the frame wins, as it did before the add was tracked. */
+const UNLISTED_MEMBER_MAX_MS = 15_000
+
+/** The rows a full `slots` frame should be applied as, given the membership
+ *  adds no frame has listed yet.
+ *
+ *  A frame the gateway serialized before a create or fork can reach the tab
+ *  after the op's HTTP response. It omits the new key, and applying it as a
+ *  whole-list replace would drop the row the tab just opened; the chat page
+ *  then clears the active session and reopens the remembered one. So a key
+ *  still in `slotMemberUnlisted` is kept, with its live row appended after the
+ *  frame's rows, and a `fetchSlots` is requested. That fetch is dispatched
+ *  after the add, so its reply is serialized after the server registered the
+ *  key: a reply that omits it means the chat was deleted elsewhere, and ends
+ *  the entry (`settleUnlistedMembers`). Such a chat is shown for at most one
+ *  GET round trip after the frame that omitted it.
+ *
+ *  A frame or reply that lists the key does not end the entry: an older
+ *  frame can still be in flight behind it, on the socket or against the HTTP
+ *  reply. The entry runs out on its time cap instead. */
+const retainUnlistedMembers = (state: DashboardState, rows: ChatSlot[]): ChatSlot[] => {
+  const unlisted = state.slotMemberUnlisted
+  if (!unlisted) return rows
+  const stampedKeys = Object.keys(unlisted)
+  if (!stampedKeys.length) return rows
+  const listed = new Set(rows.map(s => s.key))
+  const now = Date.now()
+  let kept: ChatSlot[] | null = null
+  for (const stamped of stampedKeys) {
+    const key = slotKeyOfStamp(stamped)
+    const entry = unlisted[stamped]
+    const live = (state.slots ?? []).find(s => s.key === key) // row-read: membership carry-over, the live row is kept unchanged
+    if (!live || state.closingSlots?.[key] || now - entry.at > UNLISTED_MEMBER_MAX_MS) {
+      delete unlisted[stamped]
+      continue
+    }
+    if (listed.has(key)) continue
+    if (!kept) kept = [...rows]
+    kept.push(live)
+    if (!entry.verifying) {
+      entry.verifying = true
+      state.slotMemberReadWanted = true
+    }
+  }
+  return kept ?? rows
+}
+
+/** A `fetchSlots` request settled. Its reply was serialized after every add
+ *  stamped at or below its mark, so for those keys it is the answer
+ *  `retainUnlistedMembers` waited for: their entries end, and the reply's own
+ *  list decides whether the row stays. A failed request (`listed` null)
+ *  answers nothing, so it only re-arms the request for the next omitting
+ *  frame. Runs before `settleSlotFetch`, which drops the mark. */
+const settleUnlistedMembers = (state: DashboardState, requestId: string | undefined, listed: Set<string> | null): void => {
+  const unlisted = state.slotMemberUnlisted
+  const mark = requestId === undefined ? undefined : state.slotFetchWriteMark?.[requestId]?.writeSeq
+  if (!unlisted || mark === undefined) return
+  for (const stamped of Object.keys(unlisted)) {
+    if (unlisted[stamped].seq > mark) continue
+    // A failed read, or one that lists the key, settles nothing about frames
+    // still in flight on the socket: the entry stays, and the next frame that
+    // omits the key asks again.
+    if (!listed || listed.has(slotKeyOfStamp(stamped))) { unlisted[stamped].verifying = false; continue }
+    delete unlisted[stamped]
+    // A reply newer than the add that omits the key is the server saying it
+    // is gone. Drop the membership stamp too, so a reply sent before the add
+    // and still in flight cannot re-add it through `membersOutranking`.
+    delete state.slotMemberAt?.[stamped]
+  }
+}
+
+/** Whether a full frame omits a key `slotMemberUnlisted` still tracks. The
+ *  frame handler must then run `sseSlots` even for a byte-identical repeat:
+ *  that run is what applies the time cap and, after a failed read, asks for
+ *  the read again. Skipping it would keep the row with no end. */
+export const omitsUnlistedMember = (dashboard: DashboardState, rows: unknown): boolean => {
+  const unlisted = dashboard.slotMemberUnlisted
+  if (!unlisted || !Array.isArray(rows)) return false
+  const stamped = Object.keys(unlisted)
+  if (!stamped.length) return false
+  const listed = new Set((rows as ChatSlot[]).map(s => s.key))
+  return stamped.some(k => !listed.has(slotKeyOfStamp(k)))
+}
+
+/** Send the `fetchSlots` that `sseSlots` asked for when it kept a session a
+ *  stale frame omitted (see `retainUnlistedMembers`). Dispatched by the frame
+ *  handler right after `sseSlots`. */
+export const readUnlistedMembers = () =>
+  (dispatch: (action: ReturnType<typeof fetchSlots>) => unknown, getState: () => { dashboard: DashboardState }): void => {
+    if (getState().dashboard.slotMemberReadWanted) dispatch(fetchSlots())
+  }
 
 /** A single-slot mutation. Returning `false` means the writer's own guard
  *  declined and the row was left alone, so no write is stamped. */
@@ -746,6 +579,40 @@ const patchSlotRow = (state: DashboardState, key: string, patch: RowPatch): void
   stampSlotWrite(state, key)
 }
 
+/** The `touchSlotActivity` write, shared with the per-frame `streamFlush`.
+ *  An unsettled bump on a row that has `last_turn_ts` goes to the
+ *  `slotLastTs` overlay instead of the row (see `store/slotLastTs`). */
+const applySlotActivity = (state: DashboardState, { key, ts, settled }: { key: string; ts: string; settled?: boolean }): void => {
+  const row = state.slots.find(s => s.key === key) // row-read: picks the overlay or a row write
+  if (row && !settled && row.last_turn_ts) {
+    // Stamped like a row write, so an older fetchSlots reply cannot undo it.
+    if (bumpLastTsOverlay(state, key, ts)) stampSlotWrite(state, key)
+    return
+  }
+  patchSlotRow(state, key, slot => {
+    const t = Date.parse(ts)
+    let moved = false
+    const lastTsMoved = !slot.last_ts || Date.parse(slot.last_ts) <= t // last-ts: the row writer
+    if (lastTsMoved) { slot.last_ts = ts; moved = true } // last-ts: the row writer
+    if (settled && (!slot.last_turn_ts || Date.parse(slot.last_turn_ts) <= t)) { slot.last_turn_ts = ts; moved = true }
+    // Advance last_activity_ts only for settled events (user-sent prompts):
+    // unsettled bumps are streamed tool calls on a running session, and
+    // advancing on every one would re-rank running sessions mid-turn in the
+    // session grid — the same problem that last_turn_ts avoids.
+    if (settled && lastTsMoved) {
+      const prevActivity = slot.last_activity_ts ? Date.parse(slot.last_activity_ts) : NaN
+      if (!slot.last_activity_ts || !Number.isFinite(prevActivity) || t > prevActivity) {
+        slot.last_activity_ts = ts
+      }
+    }
+    // A bump both guards rejected changed nothing, so it is not a write and
+    // must not outrank a reply: stamping it would withhold a server row on
+    // the strength of a no-op.
+    return moved
+  })
+  if (row) dropCaughtUpLastTs(state, [row])
+}
+
 /** `patchSlotRow` for a writer that is not keyed by slot: a `source_status`
  *  delta names a URL and may touch every row that links it. Same stamp, so a
  *  URL-keyed write is protected exactly like a key-keyed one. */
@@ -766,13 +633,13 @@ const patchSlotRowsWhere = (state: DashboardState, patch: RowPatch): void => {
  *  server's serialization is counted too, because the client cannot tell those
  *  two instants apart without a server-minted stamp on the reply. The cost of
  *  that is bounded and self-correcting — the withheld row is re-delivered by the
- *  next authoritative frame (a live push, or the 5 s Worlds poll) — whereas a
+ *  next authoritative frame (a live push, or a later slot list read), whereas a
  *  clobbered local write has no re-delivery path at all, which is the asymmetry
  *  that decides the direction to err in. */
 const localWritesOutranking = (state: DashboardState, requestId: string | undefined): Set<string> => {
   const outranked = new Set<string>()
   if (requestId === undefined) return outranked
-  const mark = state.slotFetchWriteMark?.[requestId]
+  const mark = state.slotFetchWriteMark?.[requestId]?.writeSeq
   if (mark === undefined) return outranked
   const writtenAt = state.slotWrittenAt ?? {}
   for (const stamped of Object.keys(writtenAt)) {
@@ -797,7 +664,7 @@ const localWritesOutranking = (state: DashboardState, requestId: string | undefi
 const membersOutranking = (state: DashboardState, requestId: string | undefined): Set<string> => {
   const added = new Set<string>()
   if (requestId === undefined) return added
-  const mark = state.slotFetchWriteMark?.[requestId]
+  const mark = state.slotFetchWriteMark?.[requestId]?.writeSeq
   if (mark === undefined) return added
   const memberAt = state.slotMemberAt ?? {}
   for (const stamped of Object.keys(memberAt)) {
@@ -865,6 +732,10 @@ const paintOrder = (
 const gatePinOrder = (state: DashboardState, rows: ChatSlot[]): ChatSlot[] =>
   ORDER_GATES.reduce((gated, gate) => gateOrder(state, gated, gate), rows)
 
+/** *rows* as plain objects: the base row for every row no reducer in this
+ *  update touched, a plain copy for one it did (see `applySlots`). */
+const plainSlots = (rows: ChatSlot[]): ChatSlot[] => (isDraft(rows) ? currentPlain(rows) : rows)
+
 const applySlots = (state: DashboardState, rawRows: ChatSlot[]): void => {
   const incomingRows = gatePinOrder(state, rawRows)
   // `durablyRemoved` is the durable fast path for browser-history rewrites: a
@@ -927,14 +798,20 @@ const applySlots = (state: DashboardState, rawRows: ChatSlot[]): void => {
     }
     if (held.size) next = incomingRows.filter(s => !held.has(s.key))
   }
-  const prev = state.slots ?? []
+  // Compare plain values, never drafts. `state.slots` is an Immer draft, and so
+  // are rows a reducer read out of it (the removal path passes them back in).
+  // Walking a draft row field by field goes through a proxy trap for every key
+  // and mints a child draft for every nested object, which made this compare
+  // the most expensive step of a slot update. Immer's `current` hands back the base
+  // object for every row nothing in this reducer touched (and a plain copy of
+  // one it did), so the compare reads plain objects and an untouched row still
+  // keeps its identity.
+  const prev = plainSlots(state.slots ?? [])
   const byKey = new Map(prev.map(s => [s.key, s]))
   let changed = prev.length !== next.length
-  const merged = next.map((incoming, i) => {
+  const merged = next.map((rawIncoming, i) => {
+    const incoming = isDraft(rawIncoming) ? currentPlain(rawIncoming) : rawIncoming
     const existing = byKey.get(incoming.key)
-    // Reusing a draft row inside a freshly assigned array is fine: Immer
-    // finalizes drafts found in the assigned value within the same scope, so an
-    // untouched row resolves back to its base object and keeps its identity.
     // CONTRACT (leaned on cross-slice): a row keeps its object identity iff
     // it is jsonEqual to the incoming one; any changed or replaced row gets a
     // fresh object. chatSlice's switchSlot 404 eviction captures a row at
@@ -947,7 +824,12 @@ const applySlots = (state: DashboardState, rawRows: ChatSlot[]): void => {
     if (reused !== prev[i]) changed = true
     return reused
   })
-  if (changed) state.slots = merged
+  if (changed) {
+    state.slots = merged
+    // Slot visibility changes and returning held orphans can change the hub count.
+    relayUnreadCount(state)
+  }
+  dropCaughtUpLastTs(state, merged)
 }
 
 const dashboardSlice = createSlice({
@@ -969,6 +851,7 @@ const dashboardSlice = createSlice({
     // began before the save can carry the older token. The live-grant fields
     // (`yolo_expires_at`, `yolo_until_shutdown`) are deliberately NOT carried:
     // they change on every activation, and a stale expiry is worse than none.
+    // Never touches `connected`: only the socket helpers in gatewayConnectivity move it.
     sseStatus(state, action: PayloadAction<StatusData>) {
       const prev = state.status
       const next: StatusData = { ...action.payload }
@@ -977,8 +860,12 @@ const dashboardSlice = createSlice({
       if (next.yolo_until_shutdown_permitted === undefined && prev?.yolo_until_shutdown_permitted !== undefined) {
         next.yolo_until_shutdown_permitted = prev.yolo_until_shutdown_permitted
       }
+      // Every frame carries a fresh `disabled_approval_modes` array; keep the
+      // stored one when equal so its selector (one per composer) stays put.
+      if (prev?.disabled_approval_modes && jsonEqual(prev.disabled_approval_modes, next.disabled_approval_modes)) {
+        next.disabled_approval_modes = prev.disabled_approval_modes
+      }
       state.status = next
-      state.connected = true
       // Sync YOLO from backend (authoritative source)
       if (action.payload.yolo !== undefined) {
         state.approvalMode = action.payload.yolo ? 'yolo' : (state.approvalMode === 'yolo' ? 'normal' : state.approvalMode)
@@ -1004,9 +891,56 @@ const dashboardSlice = createSlice({
       state.savedYoloDuration = action.payload
       if (state.status) state.status.yolo_duration = action.payload
     },
-    sseConnected(state) { state.connected = true; state.slotsLoaded = false; state.subagentRunning = {}; state.subagentDetails = {}; state.subagentText = {} },
-    sseDisconnected(state) { state.connected = false },
+    sseConnected(state) {
+      const hadUnreadRelayHold = hasUnreadRelayHold(state)
+      state.connected = true
+      state.firstSocketPending = false
+      state.offlineCause = null
+      state.slotsLoaded = false
+      state.unreadDrainHeld = true
+      state.slotsListPartial = false
+      state.slotsHeldKeys = []
+      state.slotsHoldChannels = false
+      relayUnreadIfHolding(state, hadUnreadRelayHold)
+    },
+    sseDisconnected(state, action: PayloadAction<OfflineCause | null | undefined>) { state.connected = false; state.firstSocketPending = false; state.offlineCause = action.payload ?? null; state.unreadDrainHeld = true },
+    /** The `slotsPartial` label on a `slots` frame (see `unreadDrainHeld`).
+     *  Dispatched for every frame, before its list: an absent field is an
+     *  older gateway and reads as complete. */
+    sseSlotsPartial(state, action: PayloadAction<boolean>) {
+      state.unreadDrainHeld = action.payload
+      if (state.slotsListPartial === action.payload) return
+      state.slotsListPartial = action.payload
+      _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
+    },
+    sseSlotListHolds(
+      state,
+      action: PayloadAction<{ heldKeys: string[]; holdChannels: boolean }>,
+    ) {
+      // Assigned only on a real change: this runs for every slots frame, and a
+      // fresh array each time would break the unread-count selectors' memo.
+      const { heldKeys, holdChannels } = action.payload
+      const current = state.slotsHeldKeys ?? []
+      const keysChanged = heldKeys.length !== current.length || heldKeys.some((key, i) => key !== current[i])
+      if (!keysChanged && holdChannels === state.slotsHoldChannels) return
+      if (keysChanged) state.slotsHeldKeys = heldKeys
+      state.slotsHoldChannels = holdChannels
+      _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
+    },
     sseSlots(state, action: PayloadAction<ChatSlot[]>) {
+      // A frame the gateway labelled complete (`sseSlotsPartial` ran first) is
+      // the authority every GET reply still in flight defers to for its unread
+      // drain, so its key set is recorded on each of them. Recorded before the
+      // empty-frame return below: a complete empty list is exactly the case
+      // where the reply must drain, and that return applies nothing itself.
+      // A frame the socket drops as an exact repeat never reaches here, so the
+      // mark keeps its hold until the next differing frame; that errs toward
+      // keeping a dot.
+      if (!state.unreadDrainHeld) {
+        for (const mark of Object.values(state.slotFetchWriteMark ?? {})) {
+          mark.completeKeys = action.payload.map(s => s.key)
+        }
+      }
       // Read before `slotsLoaded` is set: an empty frame is ambiguous, and this
       // is what disambiguates it. Not yet loaded means a reconnect delivered it
       // before the first real snapshot, so treating it as authoritative would
@@ -1017,10 +951,11 @@ const dashboardSlice = createSlice({
       // the sidebar until restoration finishes, and marking it loaded would
       // claim a snapshot arrived when none has.
       if (action.payload.length === 0 && !state.slotsLoaded) return
-      applySlots(state, action.payload)
+      const rows = retainUnlistedMembers(state, action.payload)
+      applySlots(state, rows)
       state.slotsGeneration = (state.slotsGeneration ?? 0) + 1
       state.slotsLoaded = true
-      reconcileSlots(state, new Set(action.payload.map(s => s.key)))
+      reconcileSlots(state, new Set(rows.map(s => s.key)))
     },
     // Sidebar → shortcut and close-landing order feed (see
     // DashboardState.sidebarOrder). The dispatch site diff-guards, so every
@@ -1031,7 +966,9 @@ const dashboardSlice = createSlice({
     // reconnect snapshot can never disagree about a slot's list. A delta for an
     // unknown slot is dropped — the next sseSlots push carries it anyway.
     sseTodoUpdate(state, action: PayloadAction<{ slot: string; todo: TodoList | null }>) {
-      patchSlotRow(state, action.payload.slot, slot => { slot.todo = action.payload.todo })
+      patchSlotRow(state, action.payload.slot, slot => {
+        if (!jsonEqual(slot.todo, action.payload.todo)) slot.todo = action.payload.todo
+      })
     },
     // Live MCP session-report delta, same merge discipline as sseTodoUpdate. A
     // null payload is meaningful and must be stored: it is what the gateway
@@ -1042,7 +979,9 @@ const dashboardSlice = createSlice({
       state,
       action: PayloadAction<{ slot: string; mcp_report: McpSessionReport | null }>,
     ) {
-      patchSlotRow(state, action.payload.slot, slot => { slot.mcp_report = action.payload.mcp_report })
+      patchSlotRow(state, action.payload.slot, slot => {
+        if (!jsonEqual(slot.mcp_report, action.payload.mcp_report)) slot.mcp_report = action.payload.mcp_report
+      })
     },
     // Bump a slot's recency timestamps on live message activity so the sidebar
     // re-ranks immediately off the finer-grained chat_message stream (vs waiting
@@ -1060,17 +999,7 @@ const dashboardSlice = createSlice({
     // shared check would discard a legitimate settling bump. Reducer stays pure —
     // the caller supplies ts (falling back to now at the dispatch site).
     touchSlotActivity(state, action: PayloadAction<{ key: string; ts: string; settled?: boolean }>) {
-      const { key, ts, settled } = action.payload
-      patchSlotRow(state, key, slot => {
-        const t = Date.parse(ts)
-        let moved = false
-        if (!slot.last_ts || Date.parse(slot.last_ts) <= t) { slot.last_ts = ts; moved = true }
-        if (settled && (!slot.last_turn_ts || Date.parse(slot.last_turn_ts) <= t)) { slot.last_turn_ts = ts; moved = true }
-        // A bump both guards rejected changed nothing, so it is not a write and
-        // must not outrank a reply: stamping it would withhold a server row on
-        // the strength of a no-op.
-        return moved
-      })
+      applySlotActivity(state, action.payload)
     },
     setChannelTrusted(state, action: PayloadAction<boolean>) { state.channelTrusted = action.payload },
     sseSlotTitle(state, action: PayloadAction<{ key: string; title: string }>) {
@@ -1116,8 +1045,12 @@ const dashboardSlice = createSlice({
           Object.assign(slot, fields)
         })
       }
-      if (removed?.length && state.slotsLoaded) {
-        const gone = new Set(removed)
+      const gone = new Set((removed ?? []).filter(key => !isUnsafeKey(key)))
+      // A removal names a slot the server has durably deleted. Unlike a key
+      // merely absent from a partial list, it is safe to drain during restart
+      // and before the first complete snapshot.
+      drainUnreadKeys(state, gone)
+      if (gone.size && state.slotsLoaded) {
         for (const key of gone) {
           if (!isUnsafeKey(key) && !state.closingSlots?.[key]) {
             markStaleSlotFetches(state, key, [...(state.slotFetchesInFlight ?? [])])
@@ -1140,6 +1073,8 @@ const dashboardSlice = createSlice({
       // snapshot and confirm any awaiting hold. History may trust this at once;
       // the hold still spends its list budget before the row can reappear.
       for (const key of removed ?? []) {
+        // A server-confirmed removal ends any retention of the key.
+        delete state.slotMemberUnlisted?.[stampKey(key)]
         if (isUnsafeKey(key)) continue
         if (!state.durablyRemoved) state.durablyRemoved = {}
         state.durablyRemoved[key] = true
@@ -1148,6 +1083,7 @@ const dashboardSlice = createSlice({
         hold.inFlightUntil = null
         hold.awaitingFetches = [...(state.slotFetchesInFlight ?? [])]
         hold.confirmedUntil = Date.now() + CLOSE_CONFIRMED_MAX_MS
+        countCloseConfirmation(state, key)
         delete hold.awaitingOutcome
       }
     },
@@ -1160,10 +1096,11 @@ const dashboardSlice = createSlice({
       }
       if (!state.slots.find(s => s.key === action.payload.key)) { // row-read: membership test, adds a row rather than changing one
         state.slots.push(action.payload)
+        relayUnreadIfHolding(state)
       }
       // Every add site routes through this reducer (resume, fork, companion
-      // chat, Papyrus), so stamping membership here covers them all by
-      // construction: a `fetchSlots` serialized before the add omits the key,
+      // chat, an app's chat panel), so stamping membership here covers them all
+      // by construction: a `fetchSlots` serialized before the add omits the key,
       // and the stamp lets `membersOutranking` re-add the row the whole-list
       // replace would drop (issue #14831). Stamped even when the row is already
       // present — the add still asserts the key is current as of now.
@@ -1213,6 +1150,25 @@ const dashboardSlice = createSlice({
     confirmCloseHold(state, action: PayloadAction<{ key: string; requestId: string }>) {
       confirmHold(state, action.payload.key, action.payload.requestId)
     },
+    /** A close of ours is in flight through another request than the row's DELETE
+     *  (the folder cleanup's bulk close): arm the same in-flight hold
+     *  `deleteSlot.pending` arms, then `confirmCloseHold` or `releaseCloseHold`
+     *  it with the same `requestId` when the server answers. */
+    armInFlightCloseHold(state, action: PayloadAction<{ key: string; requestId: string }>) {
+      const { key, requestId } = action.payload
+      if (isUnsafeKey(key)) return
+      if (!state.closingSlots) state.closingSlots = {}
+      state.closingSlots[key] = { requestId, inFlightUntil: Date.now() + CLOSE_IN_FLIGHT_MAX_MS, graceFrames: CLOSE_CONFIRMED_GRACE_FRAMES, awaitingFetches: [], confirmedUntil: null }
+    },
+    /** Push out the in-flight deadline of a hold `armInFlightCloseHold` armed,
+     *  while its request still runs: a long bulk close outlasts one deadline.
+     *  A hold another close took over (another `requestId`) is left alone. */
+    extendInFlightCloseHold(state, action: PayloadAction<{ key: string; requestId: string }>) {
+      const { key, requestId } = action.payload
+      const hold = isUnsafeKey(key) ? undefined : state.closingSlots?.[key]
+      if (!hold || hold.requestId !== requestId || hold.inFlightUntil === null) return
+      hold.inFlightUntil = Date.now() + CLOSE_IN_FLIGHT_MAX_MS
+    },
     /** A removal the server already confirmed (no DELETE of ours in flight): arm
      *  the tombstone straight in its confirmed phase so a pre-pop straggler list cannot re-add the row. */
     armConfirmedCloseHold(state, action: PayloadAction<string>) {
@@ -1220,14 +1176,16 @@ const dashboardSlice = createSlice({
     },
     removeSlotOptimistic(state, action: PayloadAction<string>) {
       state.slots = state.slots.filter(s => s.key !== action.payload)
+      delete state.slotMemberUnlisted?.[stampKey(action.payload)]
       state.unreadSlots = state.unreadSlots.filter(k => k !== action.payload)
       if (state.unreadSince?.[action.payload] !== undefined) {
         const wasManual = state.unreadSince[action.payload] === MANUAL_UNREAD
         delete state.unreadSince[action.payload]
         if (wasManual) persistManualSentinels(state.unreadSince)
       }
+      dropUnreadFrom(state, [action.payload])
       persistSharedUnread({}, [action.payload])
-      _relayUnreadToParent(JSON.stringify(state.unreadSlots))
+      _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
     },
     updateSlot(state, action: PayloadAction<Partial<ChatSlot> & { key: string }>) {
       patchSlotRow(state, action.payload.key, slot => { Object.assign(slot, action.payload) })
@@ -1241,7 +1199,7 @@ const dashboardSlice = createSlice({
     // is keyed by URL and may touch any slot that links that PR.
     patchSlotSourceLinks(
       state,
-      action: PayloadAction<{ url: string; state?: NonNullable<ChatSlot['source_links']>[number]['state']; ci?: NonNullable<ChatSlot['source_links']>[number]['ci'] }>,
+      action: PayloadAction<{ url: string; state?: NonNullable<ChatSlot['source_links']>[number]['state']; ci?: NonNullable<ChatSlot['source_links']>[number]['ci']; ciPending?: string }>,
     ) {
       const { url } = action.payload
       if (!url) return
@@ -1251,7 +1209,14 @@ const dashboardSlice = createSlice({
         for (const link of slot.source_links) {
           if (link.url !== url) continue
           if (action.payload.state !== undefined) { link.state = action.payload.state; touched = true }
-          if (action.payload.ci !== undefined) { link.ci = action.payload.ci; touched = true }
+          if (action.payload.ci !== undefined) {
+            link.ci = action.payload.ci
+            // The marker describes the same rollup as `ci`, so a delta that
+            // carries `ci` without it means nothing is still running.
+            if (action.payload.ciPending) link.ciPending = action.payload.ciPending
+            else delete link.ciPending
+            touched = true
+          }
         }
         // A row that links no matching URL was not written, so it is not stamped
         // — otherwise one delta would outrank a reply for every slot on screen.
@@ -1346,11 +1311,12 @@ const dashboardSlice = createSlice({
         state.slotPinGenerations[action.payload.key] = (state.slotPinGenerations[action.payload.key] ?? 0) + 1
       })
     },
-    /** Optimistic toggle of a user-owned mute flag: the "mute sessions it
-     *  opens" rule (`mutes_opened`) or the per-row mute (`muted`). Unlike pin
-     *  neither bears on sidebar ordering, so they need none of the pin
-     *  batch/order machinery -- just flip the row and let the authoritative
-     *  `slot_patch` frame reconcile. */
+    /** Optimistic toggle of a user-owned per-session flag: the "mute sessions
+     *  it opens" rule (`mutes_opened`), the per-row mute (`muted`) or the
+     *  per-session chip switch (`source_links_off`). None bears on sidebar
+     *  ordering, so they need none of the pin batch/order machinery -- just
+     *  flip the row and let the authoritative frame reconcile (a `slot_patch`
+     *  for the mutes, a full slots frame for the chips). */
     updateSlotMuteFlag(state, action: PayloadAction<{ key: string; flag: MuteFlag; value: boolean }>) {
       const { key, flag, value } = action.payload
       patchSlotRow(state, key, slot => {
@@ -1383,7 +1349,13 @@ const dashboardSlice = createSlice({
     },
     setPendingManualOrder(state, action: PayloadAction<string[] | null>) { state.pendingManualOrder = action.payload },
     setManualOrderError(state, action: PayloadAction<string>) { state.manualOrderError = action.payload },
-    triggerRefresh(state) { state.refreshTrigger += 1 },
+    triggerRefresh(state) { state.refreshTrigger += 1; state.liveRefreshTrigger += 1; state.catalogRefreshTrigger += 1 },
+    /** `triggerRefresh` for a frame that cannot have changed an agent or a crewmate
+     *  (a cron run, a saved lesson, an update notice): every reader of the counter
+     *  re-reads except the agent catalog. */
+    triggerRefreshExceptCatalog(state) { state.refreshTrigger += 1; state.liveRefreshTrigger += 1 },
+    triggerLiveRefresh(state) { state.liveRefreshTrigger += 1 },
+    triggerCronRefresh(state) { state.cronRefreshTrigger += 1 },
     /** DUAL PAYLOAD SHAPE — the form IS the semantics. String payload =
      *  MANUAL reminder: records the relay-immune sentinel; only a local read
      *  in this window clears it. Object payload `{slot, ts?}` = message
@@ -1403,13 +1375,16 @@ const dashboardSlice = createSlice({
       // and strand badges against valid relays.
       const effectiveTs = typeof action.payload === 'string'
         ? undefined
-        : (ts ?? state.slots.find(s => s.key === slot)?.last_ts) // row-read: reads a watermark, writes only unread state
+        : (ts ?? slotLastTsOf(state, slot))
       if (typeof action.payload !== 'string') {
         // ONE atomic shared write: badge presence and watermark are the same
         // record entry ('' = badge with no watermark, any relayed read
         // clears). The RMW keeps the newest instant, so publishing on every
-        // arrival converges.
-        persistSharedUnread({ [slot]: effectiveTs ?? '' }, [])
+        // arrival converges. The write is queued, not done here: arrivals
+        // coalesce into one write per SHARED_UNREAD_FLUSH_MS, and every read
+        // or drain in this window flushes the queue before it touches the
+        // record.
+        queueSharedUnread(slot, effectiveTs ?? '')
         const prev = state.unreadSince[slot]
         // `localTs` is the row's own server ts and guards THIS window only.
         // A row the gateway never saves (a permission row) publishes the
@@ -1432,7 +1407,26 @@ const dashboardSlice = createSlice({
         state.unreadSince[slot] = MANUAL_UNREAD
         persistManualSentinels(state.unreadSince)
       }
-      _relayUnreadToParent(JSON.stringify(state.unreadSlots))
+      // Relayed on every arrival, not only when the badge is new: the hub
+      // zeroes an instance's count when the user selects it, and the next
+      // arrival is what lights the chip again. A standalone window skips it.
+      relayUnreadCount(state)
+    },
+    /** Mark as unread on ONE reply: the manual reminder of `markSlotUnread`'s
+     *  string form, plus which reply it points at. A chat holds one marked
+     *  reply, so a second mark replaces the first. Per-tab like the reminder:
+     *  nothing reaches the shared record or another window. */
+    markSlotUnreadFrom(state, action: PayloadAction<{ slot: string; ts: string; mid?: string }>) {
+      const { slot, ts, mid } = action.payload
+      if (!ts) return  // a reply with no stored ts cannot be found again
+      if (!state.unreadSlots.includes(slot)) state.unreadSlots.push(slot)
+      if (!state.unreadSince) state.unreadSince = {}  // partial preloaded state
+      if (!state.unreadFrom) state.unreadFrom = {}
+      state.unreadSince[slot] = MANUAL_UNREAD
+      persistManualSentinels(state.unreadSince)
+      state.unreadFrom[slot] = mid ? { ts, mid } : { ts }
+      persistUnreadFrom(state.unreadFrom)
+      relayUnreadCount(state)
     },
     markSlotRead(state, action: PayloadAction<string>) {
       if (state.unreadSince?.[action.payload] !== undefined) {
@@ -1440,6 +1434,7 @@ const dashboardSlice = createSlice({
         delete state.unreadSince[action.payload]
         if (wasManual) persistManualSentinels(state.unreadSince)
       }
+      dropUnreadFrom(state, [action.payload])
       // No-op guard: relayed slot_read frames fan in from every window (own
       // echo included); skipping absent keys keeps echo fan-in from
       // multiplying localStorage writes.
@@ -1451,9 +1446,9 @@ const dashboardSlice = createSlice({
       // lagging window (reconnect gap) cannot prove it saw the message a
       // sibling watermarked, so the shared badge survives for siblings and
       // reboots instead of being silently erased.
-      const _readTs = state.slots?.find(sl => sl.key === action.payload)?.last_ts // row-read: reads a watermark, writes only unread state
+      const _readTs = slotLastTsOf(state, action.payload)
       clearSharedUnreadIfCovered(action.payload, _readTs)
-      _relayUnreadToParent(JSON.stringify(state.unreadSlots))
+      _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
     },
     /** A read relayed from ANOTHER window: honors the watermark. Clears only
      *  when the relay's `readTs` covers everything that lit the badge here —
@@ -1464,6 +1459,10 @@ const dashboardSlice = createSlice({
      *  a sibling window's trailing relay. */
     remoteSlotRead(state, action: PayloadAction<{ slot: string; readTs?: string }>) {
       const { slot, readTs } = action.payload
+      // The reader already cleared the shared record for what it read, so a
+      // queued arrival this read covers must not be written after that clear.
+      // Runs before the local guard below, which keeps this window's own badge.
+      dropQueuedSharedUnreadCoveredBy(slot, readTs)
       const since = state.unreadSince?.[slot]
       if (since !== undefined && !readCovers(readTs, since)) return
       // The local watermark accepted the relay — but this window's view can
@@ -1476,7 +1475,7 @@ const dashboardSlice = createSlice({
         if (!state.unreadSince) state.unreadSince = {}
         state.unreadSince[slot] = survivor
         if (!state.unreadSlots.includes(slot)) state.unreadSlots.push(slot)
-        _relayUnreadToParent(JSON.stringify(state.unreadSlots))
+        _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
         return
       }
       if (state.unreadSince?.[slot] !== undefined) {
@@ -1486,43 +1485,13 @@ const dashboardSlice = createSlice({
       }
       if (!state.unreadSlots.includes(slot)) return
       state.unreadSlots = state.unreadSlots.filter(k => k !== slot)
-      _relayUnreadToParent(JSON.stringify(state.unreadSlots))
+      _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
     },
     setUpdateProgress(state, action: PayloadAction<{ step: string; detail: string } | null>) {
       state.updateProgress = action.payload
     },
     setDesktopUpdateAvailable(state, action: PayloadAction<boolean>) {
       state.desktopUpdateAvailable = action.payload
-    },
-    sseSubagentStatus(state, action: PayloadAction<{ running: number; slot: string; agents?: SubagentDetail[] }>) {
-      const { slot, running, agents } = action.payload
-      // `slot` is an untrusted key from the SSE payload; __proto__/constructor/
-      // prototype would write through Object.prototype in the else-branch below.
-      if (!slot || isUnsafeKey(slot)) return
-      if (running <= 0) {
-        evictSlotSubagents(state, slot)
-      } else {
-        state.subagentRunning[slot] = running
-        if (agents) state.subagentDetails[slot] = agents.map(a => ({
-          ...a,
-          agent: sanitizeLlmOutput(a.agent || ''),
-          last_tool: sanitizeLlmOutput(a.last_tool || ''),
-          task: sanitizeLlmOutput(a.task || ''),
-        }))
-      }
-    },
-    sseSubagentText(state, action: PayloadAction<{ slot: string; id: string; text: string }>) {
-      const { slot, id, text } = action.payload
-      // Both `slot` and `id` are untrusted keys from the SSE payload. A value of
-      // __proto__/constructor/prototype would pollute Object.prototype via the
-      // `state.subagentText[slot][id] = ...` assignment below — and the
-      // `subagentRunning[slot]` check does NOT stop `slot="__proto__"` because
-      // it resolves truthily through the prototype chain. Guard both keys.
-      if (isUnsafeKey(slot) || isUnsafeKey(id)) return
-      if (!slot || !state.subagentRunning[slot]) return
-      if (!state.subagentText[slot]) state.subagentText[slot] = {}
-      const cur = (state.subagentText[slot][id] || '') + sanitizeLlmOutput(text)
-      state.subagentText[slot][id] = cur.length > 4096 ? cur.slice(-4096) : cur
     },
     sseSlotColor(state, action: PayloadAction<{ key: string; color_index?: number | null; color_hex?: string | null }>) {
       patchSlotRow(state, action.payload.key, slot => {
@@ -1541,19 +1510,23 @@ const dashboardSlice = createSlice({
     },
     setSessionDefaultColor(state, action: PayloadAction<DefaultColorSetting>) {
       state.sessionDefaultColor = action.payload
-      safeSet('mc-session-default-color', JSON.stringify(action.payload))
+      savePrefExplicitly('mc-session-default-color', JSON.stringify(action.payload))
     },
     setSessionColorsMode(state, action: PayloadAction<SessionColorMode>) {
       state.sessionColorsMode = action.payload
-      safeSet('mc-session-colors-mode', action.payload)
+      savePrefExplicitly('mc-session-colors-mode', action.payload)
     },
     setSessionColorsPalette(state, action: PayloadAction<PaletteName>) {
       state.sessionColorsPalette = action.payload
-      safeSet('mc-session-colors-palette', action.payload)
+      savePrefExplicitly('mc-session-colors-palette', action.payload)
     },
     setSessionColorsIntensity(state, action: PayloadAction<IntensityName>) {
       state.sessionColorsIntensity = action.payload
-      safeSet('mc-session-colors-intensity', action.payload)
+      savePrefExplicitly('mc-session-colors-intensity', action.payload)
+    },
+    setSessionHeaderBand(state, action: PayloadAction<boolean>) {
+      state.sessionHeaderBand = action.payload
+      savePrefExplicitly('mc-session-header-band', action.payload ? '1' : '0')
     },
     setEnabledAppIds(state, action: PayloadAction<string[]>) {
       state.enabledAppIds = action.payload
@@ -1561,13 +1534,27 @@ const dashboardSlice = createSlice({
   },
   extraReducers: (builder) => {
     builder
+      .addCase(streamFlush, (state, action) => {
+        for (const r of action.payload.recency) applySlotActivity(state, r)
+      })
       .addCase(fetchSlots.pending, (state, action) => {
         if (!state.slotFetchesInFlight) state.slotFetchesInFlight = []
         state.slotFetchesInFlight.push(action.meta.requestId)
+        // A new attempt (e.g. the reconnect catch-up) may still land a list.
+        state.slotsFetchFailed = false
         // The reply cannot describe anything that happens from here on, so this
         // is the instant every later single-slot write outranks it from.
         if (!state.slotFetchWriteMark) state.slotFetchWriteMark = {}
-        state.slotFetchWriteMark[action.meta.requestId] = state.slotWriteSeq ?? 0
+        state.slotFetchWriteMark[action.meta.requestId] = {
+          writeSeq: state.slotWriteSeq ?? 0,
+          unreadDrainHeld: state.unreadDrainHeld,
+          heldKeys: [...(state.slotsHeldKeys ?? [])],
+          holdChannels: state.slotsHoldChannels,
+          completeKeys: null,
+        }
+        // This request is newer than every add tracked so far, so it is the
+        // read a kept session was waiting for.
+        state.slotMemberReadWanted = false
       })
       .addCase(fetchSlots.fulfilled, (state, action) => {
         // A reply a confirmed close waited on past its cap is known to predate
@@ -1583,6 +1570,7 @@ const dashboardSlice = createSlice({
         // one stale row.
         // `meta` is optional-chained for the hand-built actions in older tests.
         const requestId = action.meta?.requestId
+        const requestMark = requestId ? state.slotFetchWriteMark?.[requestId] : undefined
         const staleKeys = requestId ? staleKeysForSlotFetch(state, requestId) : new Set<string>()
         // Keys a single-slot writer touched while this request was in flight.
         // The server serialized the reply before that write existed, so for
@@ -1592,8 +1580,9 @@ const dashboardSlice = createSlice({
         //
         // Deliberately NOT gated on `slotsLoaded`, unlike the stale-close filter
         // above. `sseConnected` clears that flag on every reconnect while
-        // LEAVING the rows in place, and reconnect is the one caller that
-        // refetches while the WS replay backlog writes into those same rows — so
+        // LEAVING the rows in place, and a read a reconnect sends (after an
+        // empty or missing connect snapshot, `createReconnectSnapshotWait`)
+        // lands while the new socket's frames write into those same rows, so
         // gating here would switch the guard off precisely where the race is
         // most likely. A true cold boot needs no gate: `patchSlotRow` can only
         // stamp a row it found, an empty list has none, and the set is therefore
@@ -1668,11 +1657,41 @@ const dashboardSlice = createSlice({
         applySlots(state, rows)
         state.slotsGeneration = (state.slotsGeneration ?? 0) + 1
         state.slotsLoaded = true
-        reconcileSlots(state, new Set(rows.map((s: { key: string }) => s.key)), fresh)
+        // A complete frame that arrived while this request was in flight is the
+        // newer, labelled list; the reply is older and carries no label. The drain
+        // then runs against the union: a key the frame lists is live however
+        // stale the reply, and a key both omit is genuinely gone. That is what
+        // releases the hold this request was dispatched under. A key deleted
+        // after the frame lingers until the next frame, which drains it.
+        const completeKeys = requestMark?.completeKeys ?? null
+        reconcileSlots(
+          state,
+          completeKeys ? new Set([...replyKeys, ...completeKeys]) : replyKeys,
+          fresh,
+          state.unreadDrainHeld || (requestMark?.unreadDrainHeld === true && completeKeys === null),
+          [...(requestMark?.heldKeys ?? []), ...(state.slotsHeldKeys ?? [])],
+          state.slotsHoldChannels || requestMark?.holdChannels === true,
+        )
+        settleUnlistedMembers(state, requestId, replyKeys)
         settleSlotFetch(state, requestId)
       })
       .addCase(fetchSlots.rejected, (state, action) => {
+        settleUnlistedMembers(state, action.meta?.requestId, null)
         settleSlotFetch(state, action.meta?.requestId)
+        if (!(state.slotFetchesInFlight ?? []).length) state.slotsFetchFailed = true
+      })
+      .addCase(confirmOrphanUnread.fulfilled, (state, action) => {
+        if (!action.payload) return
+        const { slot, watermark } = action.payload
+        if (!retireSharedUnreadIfUnchanged(slot, watermark)) return
+        // The relayed read's echo may already have re-lit this window's badge
+        // from the orphan. Clear only that badge: one guarded by any other
+        // watermark (a newer arrival, a manual reminder) stays.
+        if (state.unreadSince?.[slot] !== watermark) return
+        delete state.unreadSince[slot]
+        if (!state.unreadSlots.includes(slot)) return
+        state.unreadSlots = state.unreadSlots.filter(k => k !== slot)
+        _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
       })
       .addCase(changeApprovalMode.fulfilled, (state, action) => { state.approvalMode = action.payload })
       // The created slot joins the list on the SAME action that activates it
@@ -1694,6 +1713,7 @@ const dashboardSlice = createSlice({
           }
           if (!state.slots.find(s => s.key === action.payload.key)) { // row-read: membership test, adds a row rather than changing one
             state.slots.push(action.payload)
+            relayUnreadIfHolding(state)
           }
           // A create is a single-slot MEMBERSHIP write, so stamp it as one (see
           // `stampSlotMember`): a `fetchSlots` reply already in flight was
@@ -1710,17 +1730,18 @@ const dashboardSlice = createSlice({
       // BEFORE the thunk body's `removeSlotOptimistic`, so the hold is armed by
       // the time the row leaves the list and no frame can slip between the two.
       .addMatcher(
-        (action): action is { type: string; meta: { arg: string; requestId: string } } => action.type === 'chat/deleteSlot/pending',
+        (action): action is { type: string; meta: { arg: DeleteSlotArgShape; requestId: string } } => action.type === 'chat/deleteSlot/pending',
         (state, action) => {
+          const key = deleteSlotArgKey(action.meta.arg)
           // The key is server-minted, but it is still a dynamic property name on
           // a plain record: refuse the prototype keys the way every other
           // per-slot map here does, rather than let Immer throw inside `pending`
           // and leave the DELETE undispatched.
-          if (isUnsafeKey(action.meta.arg)) return
+          if (isUnsafeKey(key)) return
           if (!state.closingSlots) state.closingSlots = {}
           // A retry on the same key takes over the hold; the earlier attempt's
           // later lifecycle actions no longer match and are ignored.
-          state.closingSlots[action.meta.arg] = {
+          state.closingSlots[key] = {
             requestId: action.meta.requestId,
             inFlightUntil: Date.now() + CLOSE_IN_FLIGHT_MAX_MS,
             graceFrames: CLOSE_CONFIRMED_GRACE_FRAMES,
@@ -1740,7 +1761,7 @@ const dashboardSlice = createSlice({
         },
       )
       .addMatcher(
-        (action): action is { type: string; meta: { arg: string; requestId: string } } => action.type === 'chat/deleteSlot/rejected',
+        (action): action is { type: string; meta: { arg: DeleteSlotArgShape; requestId: string } } => action.type === 'chat/deleteSlot/rejected',
         (state, action) => {
           // Belt and braces: the thunk releases the hold itself before its
           // recovery refetch (see `releaseCloseHold`), because `rejected` only
@@ -1748,43 +1769,17 @@ const dashboardSlice = createSlice({
           // reply can land first. This covers a rejection that never reached
           // that catch (a thrown `switchSlot` peer selection, a test harness).
           // Owner-checked: this `rejected` can trail a same-key retry's `pending`.
-          releaseHold(state, action.meta.arg, action.meta.requestId)
+          releaseHold(state, deleteSlotArgKey(action.meta.arg), action.meta.requestId)
         },
       )
+      .addMatcher(isCloseWatchAction, closeWatchReducer)
   },
 })
 
-export const { sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, markSlotUnread, markSlotRead, remoteSlotRead, setUpdateProgress,
-  setDesktopUpdateAvailable, sseSubagentStatus, sseSubagentText, sseSlotColor, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
+export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armInFlightCloseHold, extendInFlightCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotUnreadFrom, markSlotRead, remoteSlotRead, setUpdateProgress,
+  setDesktopUpdateAvailable, sseSlotColor, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setSessionHeaderBand, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
 
-/**
- * Resolve a slot's surface key. Backend emits `surface` (mirrors `mode` today
- * but lets the two diverge later); fall back to `mode` for slots delivered
- * before the backend rollout. Empty string is the canonical "main chat" key.
- */
-export function slotSurfaceKey(slot: { mode?: string; surface?: string }): string {
-  return slot.surface ?? slot.mode ?? ''
-}
-
-/**
- * True for a relay archive: a chat an older build ran on a connected crew,
- * read-only now. Two client surfaces must agree with each other and with the
- * server on it: `selectContinuable` (which must not OFFER Continue on one) and
- * ChatPage's regenerate / edit-resend gates (which must not offer those
- * either). Mirrors `relay_archive_refusal` in
- * `src/kiro_crew/dashboard/relay_archive.py`, which REFUSES the same actions
- * with 409 `relay_archive_read_only`.
- *
- * Keyed on `executor` (the binding INTENT), never `instance_id`:
- * the server refuses a half-open binding (marker set, triple incomplete) too, so
- * an unbound `executor` must read as bound here exactly as it does there. An
- * absent slot is not bound — an older gateway ships `executor` on every slot, so
- * only a genuinely missing lookup lands here, and a missing slot has no local
- * action to gate.
- */
-export function slotIsRemoteBound(slot: { executor?: string } | null | undefined): boolean {
-  return slot?.executor === 'remote'
-}
+export { slotSurfaceKey, slotIsRemoteBound } from './slotIdentity'
 
 /**
  * Count unread slots whose surface matches `mode`. Slots present in
@@ -1797,15 +1792,33 @@ export function slotIsRemoteBound(slot: { executor?: string } | null | undefined
  * display them regardless), whereas this one keeps them so the badge stays
  * stable across the brief race between `removeSlotOptimistic` and
  * `fetchSlots.fulfilled`.
+ *
+ * The exception is an orphan no reconcile will drain: any orphan while the
+ * gateway labels its lists partial, or one the gateway holds (`slotsHeldKeys`, or a
+ * channel key under `slotsHoldChannels`). The premise above does not hold for it. Its unread entry is kept so the dot returns with the tab, but
+ * it is left out of the badge, which would otherwise count a session the
+ * sidebar cannot show.
  */
-function countUnreadByMode(slots: ChatSlot[], unread: string[], mode: string): number {
+function countUnreadByMode(
+  slots: ChatSlot[],
+  unread: string[],
+  mode: string,
+  heldKeys: readonly string[] = [],
+  holdChannels = false,
+  listPartial = false,
+): number {
   if (unread.length === 0) return 0
   const surfaceByKey = new Map(slots.map(s => [s.key, slotSurfaceKey(s)]))
+  const isHeldOrphan = heldOrphanTest(new Set(surfaceByKey.keys()), heldKeys, holdChannels, listPartial)
+  // A Crew Mode crew member is no row of the person's lists (its root's Crew
+  // panel lists it), so its unread entry is kept for that panel but not counted.
+  const crewMembers = crewMemberKeys(slots)
   // The chat surface ('') counts every slot the chat page renders, legacy
   // Autopilot slots included (see `isChatPageSurface`).
   const isChatSurface = mode === ''
   let count = 0
   for (const k of unread) {
+    if (isHeldOrphan(k) || crewMembers.has(k)) continue
     const sk = surfaceByKey.get(k) ?? ''
     if (isChatSurface ? isChatPageSurface(sk) : sk === mode) count++
   }
@@ -1824,14 +1837,43 @@ const _unreadByModeCache = new Map<string, UnreadByModeSelector>()
 export function selectUnreadByMode(mode: string): UnreadByModeSelector {
   let sel = _unreadByModeCache.get(mode)
   if (!sel) {
-    sel = createSelector(
+    // Conductor mode (off in LTS) decides whether crew members count (`crewMemberKeys`).
+    // It is passed as an argument, not read inside an input selector: the
+    // selector memoizes on its arguments, so a flip with the same state would
+    // otherwise answer from the cache.
+    const count = createSelector(
       (state: { dashboard: DashboardState }) => state.dashboard.slots,
       (state: { dashboard: DashboardState }) => state.dashboard.unreadSlots,
-      (slots, unread) => countUnreadByMode(slots, unread, mode),
+      (state: { dashboard: DashboardState }) => state.dashboard.slotsHeldKeys,
+      (state: { dashboard: DashboardState }) => state.dashboard.slotsHoldChannels,
+      (state: { dashboard: DashboardState }) => state.dashboard.slotsListPartial,
+      (_state: { dashboard: DashboardState }, crewMode: boolean) => crewMode,
+      (slots, unread, heldKeys, holdChannels, listPartial) =>
+        countUnreadByMode(slots, unread, mode, heldKeys ?? [], holdChannels === true, listPartial === true),
     )
+    sel = state => count(state, crewModeEnabled())
     _unreadByModeCache.set(mode, sel)
   }
   return sel
 }
 
+/**
+ * True while the page has never seen a slot list and one may still arrive, so a
+ * pane with no open session cannot yet tell "no chats" from "chats loading".
+ * `slotsGeneration`, not `slotsLoaded`: a socket reconnect resets the latter,
+ * and a gateway whose list already landed is not waited on again. A failed
+ * fetch with none left in flight ends the wait.
+ */
+export const selectSlotListPending = (state: { dashboard: DashboardState }): boolean => {
+  const d = state.dashboard
+  return !d.slotsLoaded && (d.slotsGeneration ?? 0) === 0 && !d.slotsFetchFailed
+}
+
 export default dashboardSlice.reducer
+
+/** True when the local bundled gateway's policy provider governs this install.
+ * Shared by `usePolicyGovernedNotification` and `AboutPanel`. */
+export function selectPolicyGoverned(s: { dashboard: DashboardState }): boolean {
+  const st = s.dashboard.status
+  return st?.update_bundled_by_app === true && st?.update_managed_by === 'command' && st?.update_can_apply === true
+}

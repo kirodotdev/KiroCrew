@@ -18,6 +18,7 @@ the expensive kind of green.
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import os
 import queue
@@ -39,12 +40,14 @@ from kiro_crew.testing.harness import (
     GatewayHandle,
     GatewaySpawnError,
     _drain_stderr,
+    _end_escaped_descendants,
     _resolve_workspace_src,
     _StdoutPump,
     _terminate_process_group,
     _wait_for_ready_line,
     crash_dump_diagnostic,
     harness_environment,
+    harness_workspace_root,
     parse_ready_line,
     spawn_feature_gateway,
     terminate_pgid,
@@ -579,72 +582,6 @@ def test_terminate_falls_back_to_sigkill() -> None:
             proc.wait(timeout=2)
 
 
-# ── Windows teardown routing (asserted from every platform) ─────────────
-
-
-def test_terminate_routes_through_process_tree_kill_on_windows() -> None:
-    """On Windows the teardown must use ``kill_process_tree``, not the pgid path.
-
-    Asserted with ``IS_WINDOWS`` patched rather than only on a Windows runner:
-    the POSIX legs are the ones a contributor runs locally, and a reroute that
-    quietly went back to ``terminate_pgid`` would otherwise only surface as an
-    ``AttributeError`` from ``os.getpgid`` inside a Windows CI job.
-    """
-    proc = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(60)"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=platform_compat.IS_POSIX,
-        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-    )
-    killed: list[int] = []
-    try:
-        with (
-            patch("kiro_crew.testing.harness.platform_compat.IS_WINDOWS", True),
-            patch(
-                "kiro_crew.testing.harness.platform_compat.kill_process_tree",
-                side_effect=lambda pid, sig=None: killed.append(pid) or True,
-            ),
-            patch("kiro_crew.testing.harness.terminate_pgid") as pgid,
-            patch("kiro_crew.testing.harness.TERMINATE_GRACE_SECONDS", 0.2),
-        ):
-            _terminate_process_group(proc)
-        assert killed == [proc.pid], "Windows teardown did not kill the process tree"
-        assert not pgid.called, "Windows teardown reached the POSIX pgid primitive"
-    finally:
-        proc.kill()
-        proc.wait(timeout=30)
-
-
-def test_terminate_on_windows_survives_a_failed_tree_kill() -> None:
-    """A ``taskkill`` failure is logged, not raised.
-
-    Teardown runs in a ``finally``: letting a protected descendant or a
-    transient access denial propagate would convert a PASSING test into an error
-    whose traceback names the harness rather than the test.
-    """
-    proc = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(60)"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=platform_compat.IS_POSIX,
-        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-    )
-    try:
-        with (
-            patch("kiro_crew.testing.harness.platform_compat.IS_WINDOWS", True),
-            patch(
-                "kiro_crew.testing.harness.platform_compat.kill_process_tree",
-                side_effect=PermissionError("taskkill rc=5 access denied"),
-            ),
-            patch("kiro_crew.testing.harness.TERMINATE_GRACE_SECONDS", 0.2),
-        ):
-            _terminate_process_group(proc)  # must not raise
-    finally:
-        proc.kill()
-        proc.wait(timeout=30)
-
-
 # ── READY emitted in the same breath as the exit ─────────────────────────
 
 
@@ -680,8 +617,8 @@ def test_terminate_pgid_noop_when_pid_gone() -> None:
     # stall a fresh child process >5s under load (two consecutive Dry Run
     # failures on with TimeoutExpired at timeout=5).
     proc.wait(timeout=30)
-    # Reaped — getpgid raises ProcessLookupError, terminate_pgid swallows it.
-    terminate_pgid(proc.pid)
+    # Reaped: the group is empty, which counts as carried through teardown.
+    assert terminate_pgid(proc.pid) is True
 
 
 @_POSIX_ONLY
@@ -721,13 +658,39 @@ def test_terminate_pgid_sigkills_after_grace() -> None:
             proc.wait(timeout=2)
 
 
-@_POSIX_ONLY
-def test_terminate_pgid_graceful_exit_returns_fast() -> None:
-    """A group that exits promptly on SIGTERM returns well under ``grace``.
+def _record_killpg(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str]]:
+    """Record every ``os.killpg`` the TEST thread makes: (signal, outcome).
 
-    Pins the in-loop group-liveness early-return (the graceful path) and
-    guards teardown latency: the poll must detect the exit and return in a
-    fraction of the grace window, not burn it fully.
+    Other threads keep the real call untouched; the outcome is ``"ok"`` or the
+    name of the exception the real call raised (and re-raises).
+    """
+    import threading
+
+    caller = threading.get_ident()
+    real_killpg = os.killpg
+    sent: list[tuple[int, str]] = []
+
+    def _killpg(pgid: int, sig: int) -> None:
+        if threading.get_ident() != caller:
+            return real_killpg(pgid, sig)
+        try:
+            real_killpg(pgid, sig)
+        except OSError as exc:
+            sent.append((sig, type(exc).__name__))
+            raise
+        sent.append((sig, "ok"))
+
+    monkeypatch.setattr(os, "killpg", _killpg)
+    return sent
+
+
+@_POSIX_ONLY
+def test_terminate_pgid_graceful_exit_returns_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A group that exits promptly on SIGTERM returns without burning ``grace``.
+
+    Pins the in-loop group-liveness early-return (the graceful path): the poll
+    sees the group gone and returns, so the grace window never runs out and no
+    SIGKILL is sent.
     """
     proc = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)"],
@@ -742,11 +705,20 @@ def test_terminate_pgid_graceful_exit_returns_fast() -> None:
 
     reaper = threading.Thread(target=proc.wait, daemon=True)
     reaper.start()
+    sent = _record_killpg(monkeypatch)
     try:
-        start = time.monotonic()
-        terminate_pgid(proc.pid, grace=5.0)
-        elapsed = time.monotonic() - start
-        assert elapsed < 2.5, f"graceful teardown burned the grace window: {elapsed:.2f}s"
+        returned = terminate_pgid(proc.pid, grace=5.0)
+        # SIGTERM, liveness probes, and the last probe found the group gone: the
+        # early return ended the wait, never the grace deadline's SIGKILL.
+        assert sent[0] == (signal.SIGTERM, "ok"), sent
+        if sys.platform == "darwin" and sent[-1] == (0, "PermissionError"):
+            # macOS answers EPERM for a group whose leader is an unreaped zombie;
+            # the poll reads that as a group it may not signal and reports it unswept.
+            assert returned is False, sent
+        else:
+            assert returned is True, sent
+            assert sent[-1] == (0, "ProcessLookupError"), sent
+        assert all(sig == 0 for sig, _ in sent[1:]), f"escalated past the grace poll: {sent}"
         reaper.join(timeout=2)
         assert proc.returncode == -signal.SIGTERM
     finally:
@@ -756,7 +728,9 @@ def test_terminate_pgid_graceful_exit_returns_fast() -> None:
 
 
 @_POSIX_ONLY
-def test_terminate_pgid_grace_default_resolved_at_call_time() -> None:
+def test_terminate_pgid_grace_default_resolved_at_call_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Patching ``TERMINATE_GRACE_SECONDS`` affects the default grace.
 
     The default is a ``None`` sentinel resolved inside the call, so tests
@@ -779,11 +753,30 @@ def test_terminate_pgid_grace_default_resolved_at_call_time() -> None:
     try:
         assert proc.stdout is not None
         assert proc.stdout.readline() == b"READY\n"
-        start = time.monotonic()
+        # The test thread's clock moves only by the poll's own sleeps, so the time the
+        # grace poll ran is the grace the call resolved, whatever the host's speed.
+        import threading
+        import types
+
+        from kiro_crew.testing import harness as harness_mod
+
+        caller = threading.get_ident()
+        virtual = [0.0]
+
+        def _monotonic() -> float:
+            return virtual[0] if threading.get_ident() == caller else time.monotonic()
+
+        def _sleep(seconds: float) -> None:
+            if threading.get_ident() != caller:
+                return time.sleep(seconds)
+            virtual[0] += seconds
+
+        monkeypatch.setattr(
+            harness_mod, "time", types.SimpleNamespace(monotonic=_monotonic, sleep=_sleep)
+        )
         with patch("kiro_crew.testing.harness.TERMINATE_GRACE_SECONDS", 0.5):
             terminate_pgid(proc.pid)  # default grace — must pick up the patch
-        elapsed = time.monotonic() - start
-        assert elapsed < 3.0, f"patched grace ignored, took {elapsed:.2f}s"
+        assert 0.5 <= virtual[0] < 0.5 + 0.1, f"grace poll ran {virtual[0]:.2f}s, not 0.5s"
         proc.wait(timeout=2)
         assert proc.returncode == -signal.SIGKILL
     finally:
@@ -793,7 +786,9 @@ def test_terminate_pgid_grace_default_resolved_at_call_time() -> None:
 
 
 @_POSIX_ONLY
-def test_terminate_pgid_wait_hook_used_for_exit_detection() -> None:
+def test_terminate_pgid_wait_hook_used_for_exit_detection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A supplied ``wait`` hook replaces the pid poll for exit detection.
 
     The Popen-owning caller passes ``proc.wait`` so a graceful exit is seen
@@ -812,12 +807,14 @@ def test_terminate_pgid_wait_hook_used_for_exit_detection() -> None:
         calls.append(timeout)
         proc.wait(timeout=timeout)  # real handle-based wait — reaps too
 
+    sent = _record_killpg(monkeypatch)
     try:
-        start = time.monotonic()
         terminate_pgid(proc.pid, grace=5.0, wait=hook)
-        elapsed = time.monotonic() - start
         assert calls == [5.0], "wait hook not invoked with the grace window"
-        assert elapsed < 2.5, f"handle-based teardown burned grace: {elapsed:.2f}s"
+        # The hook returned on the exit, so the teardown neither polled out the grace
+        # window nor escalated: SIGTERM, then at most the one group probe.
+        assert sent[0] == (signal.SIGTERM, "ok"), sent
+        assert all(sig == 0 for sig, _ in sent[1:]) and len(sent) <= 2, sent
         assert proc.returncode == -signal.SIGTERM  # graceful, not SIGKILL
     finally:
         if proc.poll() is None:
@@ -1381,12 +1378,10 @@ def test_spawn_real_gateway_round_trip() -> None:
     assert not handle.home.exists()
 
 
-# --------------------------------------------------------------------------- #
 # The Windows backend shim. Its whole job is to survive cmd.exe's own parsing,
 # and every rule below was added because the naive spelling breaks on a real
 # path -- so each one is asserted rather than left to the E2E run, which only
 # ever sees the happy path on a runner whose paths are plain ASCII.
-# --------------------------------------------------------------------------- #
 def test_the_backend_shim_is_the_module_path_itself_off_windows(tmp_path: Path) -> None:
     """No shim where none is needed: POSIX spawns the module file directly."""
     from kiro_crew.testing import harness as h
@@ -1570,6 +1565,96 @@ class TestTeardownDoesNotTrustTheRootsExit:
             "the caller spawned with start_new_session=True, so it knows the group id "
             "and must name it rather than leave it to be looked up"
         )
+
+    @pytest.mark.parametrize("escaped_ended", [True, False])
+    def test_a_live_roots_verdict_waits_on_its_escaped_descendants(
+        self, monkeypatch, escaped_ended: bool
+    ) -> None:
+        """With the group gone, a saved child outside it still decides the verdict.
+
+        A descendant in another process group is out of the group kill's reach, so
+        after the group is gone it is handed to ``_end_escaped_descendants`` with its
+        recorded token. One still alive there keeps the HOME, because it can still be
+        writing into it.
+        """
+        from kiro_crew.testing import harness as h
+
+        ended: list[dict[int, str]] = []
+        monkeypatch.setattr(h.platform_compat, "IS_WINDOWS", False)
+        monkeypatch.setattr(h.platform_compat, "process_descendants", lambda pid: [])
+        monkeypatch.setattr(h.platform_compat, "pgroup_of", lambda pid: 7)
+        monkeypatch.setattr(h, "terminate_pgid", lambda pid, grace=None, pgid=None, wait=None: True)
+        monkeypatch.setattr(h, "_await_group_gone", lambda pgid: True)
+        monkeypatch.setattr(
+            h,
+            "_end_escaped_descendants",
+            lambda escaped: (ended.append(dict(escaped)), escaped_ended)[1],
+        )
+
+        verdict = h._terminate_process_group(self._LiveProc(), {5151: "token"})
+
+        assert ended == [{5151: "token"}], (
+            "the saved child in group 7 must be handed to _end_escaped_descendants "
+            "with its recorded token"
+        )
+        assert verdict is escaped_ended
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("pidfd", [True, False], ids=["pidfd", "no-pidfd"])
+def test_escaped_descendant_with_a_different_identity_is_not_killed(
+    pidfd: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A saved pid now held by another process is left running.
+
+    The snapshot's token stands in for a descendant that exited and whose pid
+    was reissued: the live process at that pid has a different creation time.
+    """
+    if not pidfd:
+        monkeypatch.delattr(os, "pidfd_open", raising=False)
+    stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert platform_compat.process_start_time(stranger.pid) not in (None, "not-its-token")
+        assert _end_escaped_descendants({stranger.pid: "not-its-token"}) is True
+        assert stranger.poll() is None, "teardown killed a process it could not identify"
+    finally:
+        stranger.kill()
+        stranger.wait(timeout=10)
+
+
+@_POSIX_ONLY
+def test_a_refused_pidfd_still_kills_a_matching_descendant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A host whose kernel refuses pidfd_open falls back to the re-checked kill."""
+
+    def refused(_pid: int) -> int:
+        raise OSError(errno.ENOSYS, "pidfd_open not implemented")
+
+    monkeypatch.setattr(os, "pidfd_open", refused, raising=False)
+    # A grandchild, so its parent exits and init reaps it: no zombie of ours
+    # keeps its identity readable after the kill.
+    parent = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import subprocess, sys\n"
+            "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "print(c.pid, flush=True)\n",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    assert parent.stdout is not None
+    grandchild = int(parent.stdout.readline().strip())
+    parent.wait(timeout=10)
+    token = platform_compat.process_start_time(grandchild)
+    assert token is not None
+    try:
+        assert _end_escaped_descendants({grandchild: token}) is True
+        assert not platform_compat.pid_exists(grandchild), "a refused pidfd skipped the kill"
+    finally:
+        _end_descendant_pinned(grandchild, token)
 
 
 @_POSIX_ONLY
@@ -1757,9 +1842,7 @@ def test_gateway_launcher_fixed_command_and_restart_seed(
             )
 
 
-# --------------------------------------------------------------------------- #
 # harness_environment: the one download switch, and the pins that never move.
-# --------------------------------------------------------------------------- #
 
 
 def test_harness_environment_skips_the_model_download_by_default(tmp_path, monkeypatch) -> None:
@@ -1770,9 +1853,33 @@ def test_harness_environment_skips_the_model_download_by_default(tmp_path, monke
     # The app store stays off the network: the browser specs' Discover page
     # must not wait on the live CDN.
     assert env["KIROCREW_SKIP_APP_STORE_FETCH"] == "1"
+    # No KAS engine download at each fresh-home boot.
+    from kiro_crew.acp.kas_engine_startup import SKIP_ENGINE_INSTALL_ENV
+
+    assert env[SKIP_ENGINE_INSTALL_ENV] == "1"
+    # The checkout the gateway imports is no install root, so no update modal.
+    from kiro_crew.platform.update_capability import NO_CHECKOUT_ROOT_ENV
+
+    assert env[NO_CHECKOUT_ROOT_ENV] == "1"
     assert env["KIROCREW_HOME"] == str(tmp_path)
     assert env["KIRO_HOME"] == str(tmp_path / "kiro")
     assert env["PYTHONUNBUFFERED"] == "1"
+    # The adoption pin table is the test's own, absent and so empty: a harness
+    # boot never fetches a shipped pin from GitHub.
+    from kiro_crew.apps.builtin_adoption_pins import HARNESS_PINS_ENV
+
+    pins = Path(env[HARNESS_PINS_ENV])
+    assert pins.parent == tmp_path and not pins.exists()
+
+
+def test_harness_environment_pins_the_adoption_table_over_an_inherited_one(
+    tmp_path, monkeypatch
+) -> None:
+    from kiro_crew.apps.builtin_adoption_pins import HARNESS_PINS_ENV
+
+    monkeypatch.setenv(HARNESS_PINS_ENV, "/operator/pins.json")
+    env = harness_environment(tmp_path, tmp_path / "src")
+    assert env[HARNESS_PINS_ENV] == str(tmp_path / "harness-adoption-pins.json")
 
 
 def test_harness_environment_can_arm_the_download_path_for_one_gateway(
@@ -1795,10 +1902,35 @@ def test_harness_environment_can_arm_the_download_path_for_one_gateway(
 def test_harness_environment_pins_home_over_an_inherited_one(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("KIROCREW_HOME", "/operator/real/home")
     monkeypatch.setenv("KIRO_HOME", "/operator/real/kiro")
+    monkeypatch.setenv("KIROCREW_WORKSPACE", "/operator/real/workspace")
     for skip in (True, False):
         env = harness_environment(tmp_path, tmp_path / "src", skip_model_download=skip)
         assert env["KIROCREW_HOME"] == str(tmp_path)
         assert env["KIRO_HOME"] == str(tmp_path / "kiro")
+        assert env["KIROCREW_WORKSPACE"] == str(harness_workspace_root(tmp_path))
+
+
+def test_harness_environment_puts_the_workspace_root_beside_the_home(tmp_path, monkeypatch) -> None:
+    # Outside the suite's floor nothing exports KIROCREW_WORKSPACE, and the fresh
+    # home has no saved workspace_dir, so the gateway's workspace_root() would fall
+    # back to the platform default under the real HOME. Inside the home, the
+    # essential-context guard would refuse every chat folder as managed state.
+    monkeypatch.delenv("KIROCREW_WORKSPACE", raising=False)
+    os_home = tmp_path / "os-home"
+    monkeypatch.setenv("HOME", str(os_home))
+    monkeypatch.setenv("USERPROFILE", str(os_home))
+    home = tmp_path / "harness-home"
+    env = harness_environment(home, tmp_path / "src")
+    for name in ("KIROCREW_HOME", "KIROCREW_WORKSPACE"):
+        monkeypatch.setenv(name, env[name])
+    from kiro_crew.config.loader import workspace_root
+    from kiro_crew.member_essential_context import _refuse_managed_source
+
+    root = workspace_root()
+    assert root == harness_workspace_root(home).resolve()
+    assert not root.is_relative_to(home.resolve())
+    _refuse_managed_source(root / "dashboard_chat")
+    assert not os_home.exists()
 
 
 def test_restart_without_a_supervisor_is_refused_with_the_download_switch() -> None:

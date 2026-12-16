@@ -44,13 +44,18 @@ from kiro_crew.instances.ssh_tunnel_manager import SshTunnelManager
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_ssh_tunnel_manager_bindings")
 
+SHARED_BINDINGS_CHECKS = (
+    "the_field_scan_counts_every_read_and_write_shape",
+    "the_class_only_scan_can_fail",
+)
+
 _PACKAGE = "kiro_crew.instances"
 
 #: Member -> (kind, coroutine, signature digest, owning module). Frozen at the split: the
 #: kind, coroutine flag and signature are BASE's; the owner is where the member lives now.
 _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "__init__": ("function", False, "ab30f0d05883", "ssh_tunnel_manager"),
-    "_answer_embed_mint": ("function", True, "b5c8b10f6ade", "ssh_tunnel_manager_tokens"),
+    "_answer_embed_mint": ("function", True, "3f86aeb9a38c", "ssh_tunnel_manager_tokens"),
     "_apply_hop_holds": ("function", False, "fd498410fb8e", "ssh_tunnel_manager_ports"),
     "_await_peer_version_change": (
         "function",
@@ -76,14 +81,15 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_forwarder_identity_hints": ("function", True, "14d8a42cbf05", "ssh_tunnel_manager_ports"),
     "_hold_lent_port_by_number": ("function", False, "b11b34d0417d", "ssh_tunnel_manager_ports"),
     "_hold_lent_port_now": ("function", False, "eebcbb982c22", "ssh_tunnel_manager_ports"),
+    "_hold_until_answered": ("function", False, "eebcbb982c22", "ssh_tunnel_manager_remote_ops"),
     "_instance_on_port": ("function", False, "5f271c99d42f", "ssh_tunnel_manager_peer"),
     "_lent_hop_ttl": ("staticmethod", False, "8c9e104443bb", "ssh_tunnel_manager_tokens"),
     "_mark_recovered": ("function", True, "c25e8ef8253f", "ssh_tunnel_manager_self_heal"),
     "_mint_for": ("function", True, "a4a40773e7f0", "ssh_tunnel_manager_transport"),
     "_mint_superseded": ("function", False, "2885ca508f03", "ssh_tunnel_manager_tokens"),
-    "_mint_through_parent": ("function", True, "a4a40773e7f0", "ssh_tunnel_manager_transport"),
+    "_mint_through_parent": ("function", True, "5cfb48467004", "ssh_tunnel_manager_transport"),
     "_mint_timeout_for": ("function", False, "4c89c0af9684", "ssh_tunnel_manager_transport"),
-    "_mint_token_with_parent_port": ("function", True, "94e525cb401a", "ssh_tunnel_manager_tokens"),
+    "_mint_token_with_parent_port": ("function", True, "f98a80030142", "ssh_tunnel_manager_tokens"),
     "_minted_ttl": ("function", False, "438b16f4eb67", "ssh_tunnel_manager_tokens"),
     "_on_tunnel_exit": ("function", False, "eebcbb982c22", "ssh_tunnel_manager_self_heal"),
     "_on_tunnel_healthy": ("function", False, "eebcbb982c22", "ssh_tunnel_manager_self_heal"),
@@ -107,6 +113,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_reconfigure_locked": ("function", True, "c50b534715b6", "ssh_tunnel_manager_lifecycle"),
     "_recover": ("function", True, "eebcbb982c22", "ssh_tunnel_manager_self_heal"),
     "_recover_after": ("function", True, "76aac80c9a77", "ssh_tunnel_manager_self_heal"),
+    "_recover_tiers": ("function", True, "eebcbb982c22", "ssh_tunnel_manager_self_heal"),
     "_refresh_delay": ("function", False, "7d420fa6f918", "ssh_tunnel_manager_tokens"),
     "_refresh_token_once": ("function", True, "b58644c8fc47", "ssh_tunnel_manager_tokens"),
     "_remint_parent_under_lock": ("function", True, "7ebc4a186af3", "ssh_tunnel_manager_transport"),
@@ -120,8 +127,17 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "ssh_tunnel_manager_transport",
     ),
     "_resolve_transport": ("function", False, "e04704ab9320", "ssh_tunnel_manager_transport"),
+    "_restart_when_idle": ("function", True, "2cefb15d094d", "ssh_tunnel_manager_remote_ops"),
+    "_resume_if_superseding_connect_failed": (
+        "function",
+        True,
+        "eebcbb982c22",
+        "ssh_tunnel_manager_self_heal",
+    ),
     "_retire_chained": ("function", True, "c4e68ce7224d", "ssh_tunnel_manager_tokens"),
-    "_run_remote_subcommand": ("function", True, "c89d1a190190", "ssh_tunnel_manager_remote_ops"),
+    "_retry_recovery": ("function", False, "76aac80c9a77", "ssh_tunnel_manager_self_heal"),
+    "_run_remote_subcommand": ("function", True, "5540a4d6be84", "ssh_tunnel_manager_remote_ops"),
+    "_run_restart_command": ("function", True, "7af831e4af80", "ssh_tunnel_manager_remote_ops"),
     "_schedule_chained_retirement": (
         "function",
         False,
@@ -135,7 +151,9 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_token_refresh_loop": ("function", True, "eebcbb982c22", "ssh_tunnel_manager_tokens"),
     "_track_recovery": ("function", False, "9feb5e629104", "ssh_tunnel_manager_self_heal"),
     "_update_then_restart": ("function", True, "9243d16c3e1e", "ssh_tunnel_manager_remote_ops"),
+    "_with_dialled_target": ("function", False, "61b04e077a5f", "ssh_tunnel_manager_transport"),
     "_with_parent": ("function", True, "1d092f289575", "ssh_tunnel_manager_transport"),
+    "_with_resolved_target": ("function", True, "61b04e077a5f", "ssh_tunnel_manager_transport"),
     "apply_config": ("function", False, "d2f0f43ef2a5", "ssh_tunnel_manager_lifecycle"),
     "connect": ("function", True, "c390b489e467", "ssh_tunnel_manager_lifecycle"),
     "diagnose": ("function", True, "0f4ffeaa2f07", "ssh_tunnel_manager_remote_ops"),
@@ -143,18 +161,22 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "get_token": ("function", False, "4304a34e8586", "ssh_tunnel_manager_tokens"),
     "hop_ownership_violations": ("function", False, "4dd1e5721cbf", "ssh_tunnel_manager_ports"),
     "last_error": ("function", False, "427800bb96d3", "ssh_tunnel_manager_lifecycle"),
-    "mint_embed_token": ("function", True, "582ddabcd0b7", "ssh_tunnel_manager_tokens"),
+    "last_error_code": ("function", False, "4304a34e8586", "ssh_tunnel_manager_lifecycle"),
+    "last_refresh_error": ("function", False, "6012ebfa42fb", "ssh_tunnel_manager_tokens"),
+    "mint_embed_token": ("function", True, "15ed6cf0af6a", "ssh_tunnel_manager_tokens"),
     "peer_capability": ("function", True, "4fd9c60dcb9f", "ssh_tunnel_manager_peer"),
     "peer_version": ("function", True, "ca2073978776", "ssh_tunnel_manager_peer"),
-    "proxy_request": ("function", False, "185d7a847cc1", "ssh_tunnel_manager_peer"),
-    "reconfigure": ("function", True, "c50b534715b6", "ssh_tunnel_manager_lifecycle"),
+    "proxy_request": ("function", False, "f3f0a15baffe", "ssh_tunnel_manager_peer"),
+    "proxy_websocket": ("function", False, "372a6fada677", "ssh_tunnel_manager_peer"),
+    "reconfigure": ("function", True, "9ebe2566e860", "ssh_tunnel_manager_lifecycle"),
     "refresh_token": ("function", True, "427800bb96d3", "ssh_tunnel_manager_tokens"),
     "remote_update_job": ("function", False, "0f4ffeaa2f07", "ssh_tunnel_manager_remote_ops"),
-    "restart_remote": ("function", True, "5f5f7672543c", "ssh_tunnel_manager_remote_ops"),
+    "restart_in_progress": ("function", False, "b58644c8fc47", "ssh_tunnel_manager_remote_ops"),
+    "restart_remote": ("function", True, "eda7a3c85e67", "ssh_tunnel_manager_remote_ops"),
     "search_sessions_remote": ("function", True, "5ab0af6948cd", "ssh_tunnel_manager_peer"),
     "send_session_bundle": ("function", True, "e549c097311f", "ssh_tunnel_manager_peer"),
     "shutdown": ("function", True, "b60c5fea256e", "ssh_tunnel_manager_lifecycle"),
-    "start_remote_update": ("function", True, "5f5f7672543c", "ssh_tunnel_manager_remote_ops"),
+    "start_remote_update": ("function", True, "eda7a3c85e67", "ssh_tunnel_manager_remote_ops"),
     "status": ("function", False, "c4d8b0fe5305", "ssh_tunnel_manager_lifecycle"),
     "status_all": ("function", False, "954711b52218", "ssh_tunnel_manager_lifecycle"),
     "sync_hop_holds": ("function", False, "6e67e49bb5fd", "ssh_tunnel_manager_ports"),
@@ -323,11 +345,6 @@ def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[s
     return found
 
 
-def test_the_class_only_scan_can_fail() -> None:
-    tree = ast.parse("def f(self):\n    super().g()\n    return __class__, self.__hidden\n")
-    assert sorted(_class_only_constructs(tree.body[0])) == ["__class__", "__hidden", "super()"]
-
-
 @pytest.mark.parametrize("owner", stm._OWNERS)
 def test_no_bound_function_needs_its_class_body(owner: str) -> None:
     tree = _tree(sys.modules[owner])
@@ -464,16 +481,6 @@ def _fields(fns: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> tuple[set[str]
     return written - set(_MEMBERS), read - written - set(_MEMBERS)
 
 
-def test_the_field_scan_counts_every_read_and_write_shape() -> None:
-    tree = ast.parse(
-        "def f(self):\n"
-        "    self.a = 1\n    del self.b\n    self.c[k] = v\n    del self.d[k]\n"
-        "    self.e.add(1)\n    self.f.setdefault(k, v)\n    setattr(self, 'g', 1)\n"
-        "    return self.h, getattr(self, 'i', None), hasattr(self, 'j'), self.e\n"
-    )
-    assert _fields([tree.body[0]]) == ({"a", "b", "c", "d", "e", "f", "g"}, {"h", "i", "j"})
-
-
 def _listed(doc: str, label: str) -> set[str]:
     match = re.search(rf"{label}: (.*?)\.(?:\n\n|\n?$)", doc, re.S)
     return set(re.findall(r"``(\w+)``", match.group(1))) if match else set()
@@ -520,7 +527,9 @@ def test_a_moved_class_annotations_still_resolve(name: str) -> None:
     namespace, which is the facade's: every name they spell is bound there."""
     cls = getattr(stm, name)
     hints = typing.get_type_hints(cls)
-    assert set(hints) == set(vars(cls).get("__annotations__", {}))
+    # The class's own annotations: ``inspect.get_annotations`` reads the namespace
+    # entry where there is one and evaluates CPython 3.14's deferred ones.
+    assert set(hints) == set(inspect.get_annotations(cls))
 
 
 def test_the_status_annotations_name_the_state_class() -> None:

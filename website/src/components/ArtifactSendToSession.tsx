@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { selectPersonSlots } from '../store/dashboardSlice'
 import { Forward, Plus } from 'lucide-react'
 
 import { useAppDispatch, useAppSelector } from '../store'
@@ -48,7 +49,6 @@ export function useArtifactSendToSession({ name, slug, active, onSend, beforeSen
   onError: (message: string | null) => void
 }) {
   const dispatch = useAppDispatch()
-  const slots = useAppSelector((s) => s.dashboard.slots)
   const [creating, setCreating] = useState(false)
   const liveRef = useRef(active)
   liveRef.current = active
@@ -57,14 +57,6 @@ export function useArtifactSendToSession({ name, slug, active, onSend, beforeSen
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
-
-  // Live sessions, most recent first. Sessions bound to an artifact are that
-  // artifact's companion chat (this page's own lives behind the chat toggle),
-  // and an empty placeholder is what "New session" already creates.
-  const listed = useMemo(() => {
-    const candidates = (slots ?? []).filter((s: ChatSlot) => !s.artifact && !isEmptyNewSlot(s))
-    return prepareCurrentSlots(candidates).ordered.slice(0, MAX_LISTED_SESSIONS)
-  }, [slots])
 
   const prompt = artifactReferencePrompt(name, slug)
   const handOff = (slotKey: string) => {
@@ -88,7 +80,6 @@ export function useArtifactSendToSession({ name, slug, active, onSend, beforeSen
   }
 
   return {
-    listed,
     creating,
     sendTo: (slotKey: string) => beforeSend(() => handOff(slotKey)),
     sendToNew: () => beforeSend(handOffToNew),
@@ -97,8 +88,24 @@ export function useArtifactSendToSession({ name, slug, active, onSend, beforeSen
 
 export type ArtifactSendToSessionState = ReturnType<typeof useArtifactSendToSession>
 
+/** Live sessions, most recent first. Sessions bound to an artifact are that
+ *  artifact's companion chat (this page's own lives behind the chat toggle), and
+ *  an empty placeholder is what "New session" already creates. Read by the
+ *  submenu, which mounts only while the overflow menu is open, so another
+ *  session's row write does not re-render the page that owns the hook above. */
+function useListedSessions(): ChatSlot[] {
+  // The person's list: a Crew Mode root's workers are its side panel's to show.
+  // Its rows carry live message recency, which prepareCurrentSlots orders by.
+  const slots = useAppSelector(selectPersonSlots)
+  return useMemo(() => {
+    const candidates = (slots ?? []).filter((s: ChatSlot) => !s.artifact && !isEmptyNewSlot(s))
+    return prepareCurrentSlots(candidates).ordered.slice(0, MAX_LISTED_SESSIONS)
+  }, [slots])
+}
+
 /** The "Send to a session" submenu of the artifact toolbar's overflow menu. */
 export function ArtifactSendToSessionSubmenu({ state }: { state: ArtifactSendToSessionState }) {
+  const listed = useListedSessions()
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger disabled={state.creating}>
@@ -110,8 +117,8 @@ export function ArtifactSendToSessionSubmenu({ state }: { state: ArtifactSendToS
           <Plus size={13} aria-hidden="true" />
           {i18nT('pages.artifactDetailPage.send_to_new_session')}
         </DropdownMenuItem>
-        {state.listed.length > 0 && <DropdownMenuSeparator />}
-        {state.listed.map((s) => (
+        {listed.length > 0 && <DropdownMenuSeparator />}
+        {listed.map((s) => (
           <DropdownMenuItem key={s.key} onSelect={() => state.sendTo(s.key)}>
             <span className="truncate">{sessionDisplayTitle(s)}</span>
           </DropdownMenuItem>

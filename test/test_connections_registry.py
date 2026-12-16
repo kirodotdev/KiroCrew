@@ -60,6 +60,28 @@ EXPECTED_LAUNCH_REGISTRY = {
     # Listed by both connector directories (ChatGPT's app directory and Claude's
     # connector directory); launch-gated until the manual gate, like batch 2.
     "todoist",
+    # Google Workspace: pre-registered (Google refuses DCR), so visible as
+    # "needs configuration" while launch-gated; one user-owned Google client
+    # can serve all six cards.
+    "gmail",
+    "google-calendar",
+    "google-docs",
+    "google-drive",
+    "google-sheets",
+    "google-slides",
+    # TickTick's own hosted server (mcp.ticktick.com), documented for Claude,
+    # ChatGPT, Cursor and VS Code; launch-gated until the manual gate, like Todoist.
+    "ticktick",
+    # Railway's hosted server (mcp.railway.com), listed by Claude's connector
+    # directory and ChatGPT's; launch-gated until the manual gate, like TickTick.
+    "railway",
+    # Quo's own hosted server (mcp.quo.com/mcp), listed by both connector
+    # directories; launch-gated until the manual gate, like TickTick.
+    "quo",
+    # Slack's hosted server (mcp.slack.com/mcp): pre-registered (Slack refuses
+    # DCR) with a client secret, so visible as "needs configuration" while
+    # launch-gated, like the Google cards.
+    "slack",
 }
 # Tier 3: the vendor admits OAuth clients from an allowlist or waitlist, so no
 # amount of local verification can pass the gate until Kiro is admitted. They
@@ -89,6 +111,15 @@ LAUNCH_GATED = {
     "webflow",
     "zapier",
     "todoist",
+    "gmail",
+    "google-calendar",
+    "google-docs",
+    "google-drive",
+    "google-sheets",
+    "google-slides",
+    "railway",
+    "quo",
+    "slack",
 } | VENDOR_APPROVAL_PENDING
 
 
@@ -111,7 +142,17 @@ def test_probe_accessor_includes_every_entry_even_when_launch_gated():
 # launch gate: their card renders an operator instruction until a client is
 # configured, and hiding an instruction is how the step never gets done. The gate
 # still governs the entry's own quality claims, so they stay in LAUNCH_GATED.
-PREREGISTERED = {"github", "asana"}
+PREREGISTERED = {
+    "github",
+    "asana",
+    "gmail",
+    "google-drive",
+    "google-calendar",
+    "google-sheets",
+    "google-docs",
+    "google-slides",
+    "slack",
+}
 
 
 def test_only_gated_launch_services_are_visible():
@@ -140,6 +181,7 @@ def test_every_registry_mcp_authorization_server_is_banner_allowlisted():
     consent_host_for_issuer_host = {
         "api.figma.com": "www.figma.com",
         "auth.mixpanel.com": "mixpanel.com",
+        "mcp.slack.com": "slack.com",
     }
     allowlisted_hosts = {host for host, _path in _OAUTH_AUTHORIZATION_ENDPOINTS}
     for provider in get_all_registry_providers():
@@ -161,6 +203,124 @@ def test_gitlab_installs_the_official_remote_endpoint():
     assert gitlab["l0_expectations"]["authorization_server"] == "https://gitlab.com"
 
 
+def test_atlassian_installs_the_ga_v2_endpoint():
+    """Atlassian's card must install the GA endpoint its tools are served from.
+
+    The auth server's ``authv2`` path segment names the AUTH SERVER's version,
+    not MCP v2, and the endpoint behind it serves the v1 tools. Those check
+    classic OAuth scopes, so the ``*:agent-interface`` grant the flow obtains is
+    rejected by every Jira and Confluence tool with ``401 scope does not match``
+    while the identity tools still succeed -- a card that signs in cleanly and
+    then fails on first use. The GA endpoint at ``/v2/mcp`` advertises the
+    agent-interface scopes the grant actually carries.
+
+    Both URLs pass the static L0 checks (same authorization server, DCR and
+    PKCE all unchanged), so this is pinned here rather than left to a live call.
+    """
+    (atlassian,) = [p for p in get_all_providers() if p["slug"] == "atlassian"]
+    assert atlassian["mcp_url"] == "https://mcp.atlassian.com/v2/mcp"
+    # The auth server is shared by both endpoint versions, which is why the
+    # static checks cannot tell them apart; pinning it keeps that assumption
+    # explicit if Atlassian ever splits them.
+    assert atlassian["l0_expectations"]["authorization_server"].startswith(
+        "https://auth.atlassian.com/"
+    )
+
+
+#: ``scopes_supported`` of Atlassian's resource document
+#: (https://mcp.atlassian.com/.well-known/oauth-protected-resource/v2/mcp).
+#: It is the list Kiro Crew's own sign-in falls back to when
+#: the card names none (``crew_oauth_dcr._discover``), so the card naming it
+#: keeps both sign-in routes asking for the same grant.
+ATLASSIAN_ADVERTISED_SCOPES = [
+    "read:me", "read:account", "offline_access", "email",
+    "read:jira:agent-interface", "write:jira:agent-interface",
+    "search:jira:agent-interface", "delete:jira:agent-interface",
+    "manage:jira:agent-interface", "read:confluence:agent-interface",
+    "write:confluence:agent-interface", "search:confluence:agent-interface",
+    "search:rovo:agent-interface", "search:code:agent-interface",
+    "read:jsm:agent-interface", "write:jsm:agent-interface",
+    "read:all:twg", "write:all:twg",
+    "read:goals:agent-interface", "write:goals:agent-interface",
+    "read:projects:agent-interface", "write:projects:agent-interface",
+    "read:bitbucket:agent-interface", "write:bitbucket:agent-interface",
+    "read:loom:agent-interface", "write:loom:agent-interface",
+    "read:talent:agent-interface", "write:talent:agent-interface",
+    "read:jira-align:agent-interface", "write:jira-align:agent-interface",
+    "read:teams:agent-interface", "write:teams:agent-interface",
+    "read:artifacts:agent-interface", "write:artifacts:agent-interface",
+    "read:capacity-planning:agent-interface", "write:capacity-planning:agent-interface",
+    "read:focus:agent-interface", "write:focus:agent-interface",
+    "read:assets:agent-interface", "write:assets:agent-interface",
+]  # fmt: skip
+
+
+def test_atlassian_card_asks_for_every_scope_its_server_advertises():
+    """A card with no scopes lets the sign-in runtime ask for none, and that
+    grant lacks Bitbucket. An explicit list replaces the runtime's default
+    request, so a partial one would drop tools that work today; a classic scope
+    (``read:jira-work``) is refused by the v2 endpoint. So the card names exactly
+    the advertised list, and the entry the sign-in runs with carries it."""
+    from kiro_crew.connections.warm_runtime.spec_plan import _registry_server_entry
+    from kiro_crew.mcp_utils import kiro_entry_scopes
+
+    (atlassian,) = [p for p in get_all_providers() if p["slug"] == "atlassian"]
+    assert atlassian["recommended_scopes"] == ATLASSIAN_ADVERTISED_SCOPES
+    entry = _registry_server_entry(atlassian)
+    assert entry is not None
+    scopes = kiro_entry_scopes(entry)
+    assert scopes == ATLASSIAN_ADVERTISED_SCOPES
+    assert {"read:bitbucket:agent-interface", "write:bitbucket:agent-interface"} <= set(scopes)
+    assert "offline_access" in scopes
+
+
+#: ``scopes_supported`` of GitHub's resource document
+#: (https://api.githubcopilot.com/.well-known/oauth-protected-resource/mcp/).
+#: ``public_repo`` is not in it.
+GITHUB_ADVERTISED_SCOPES = [
+    "repo", "read:org", "read:user", "user:email", "read:packages",
+    "write:packages", "read:project", "project", "gist", "notifications",
+]  # fmt: skip
+
+
+def test_github_connection_asks_for_repo_scope_so_list_issues_is_allowed(monkeypatch):
+    """GitHub's MCP server answers HTTP 403 to ``list_issues``, on a public
+    repository too, when the sign-in holds ``public_repo`` and not ``repo``; the
+    card still reads Connected and ``get_me`` still works. So the card asks only
+    for scopes the server advertises, ``repo`` among them, whether Kiro Crew or
+    the warm runtime runs the sign-in, and its note admits what ``repo`` grants."""
+    import urllib.parse
+
+    from kiro_crew.connections import crew_oauth
+    from kiro_crew.connections.oauth_clients import ResolvedOAuthClient
+    from kiro_crew.connections.warm_runtime import spec_plan
+    from kiro_crew.mcp_utils import kiro_entry_scopes
+
+    (github,) = [p for p in get_all_providers() if p["slug"] == "github"]
+    asked = github["recommended_scopes"]
+    assert "repo" in asked and "public_repo" not in asked
+    assert set(asked) <= set(GITHUB_ADVERTISED_SCOPES)
+    assert "private repositories" in github["gotcha_copy"]
+
+    redirect = "http://127.0.0.1:48101/callback"
+    url = crew_oauth.authorize_url("github", "cid", redirect, "st", "ch")
+    query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+    assert query["scope"].split() == asked
+
+    operator = ResolvedOAuthClient(
+        slug="github",
+        client_id="cid",
+        client_id_source="config",
+        client_secret=None,
+        client_secret_source=None,
+        redirect_uri=redirect,
+    )
+    monkeypatch.setattr(spec_plan, "_operator_oauth_client", lambda provider: operator)
+    entry = spec_plan._registry_server_entry(github)
+    assert entry is not None
+    assert kiro_entry_scopes(entry) == asked
+
+
 def test_gitlab_card_copy_admits_its_only_scope_can_write():
     """GitLab ships no read-only scope: `mcp` also opens issues and merge
     requests and runs pipelines. A card that implied read-only would lie, so the
@@ -180,6 +340,61 @@ def test_todoist_requests_deletes_but_never_whole_project_deletes():
     assert todoist["recommended_scopes"] == ["data:read_write", "data:delete"]
     assert "project:delete" not in todoist["recommended_scopes"]
     assert "archive the project instead" in todoist["gotcha_copy"]
+
+
+def test_ticktick_requests_both_scopes_and_admits_the_grant_can_write():
+    """TickTick's resource metadata publishes exactly tasks:read and tasks:write
+    and no read-only MCP endpoint exists, so the entry asks for both and the card
+    says so. The server's delete tools (tasks, tags, project groups, focus records,
+    comments) run at the user's own permission level, so the copy names them
+    rather than implying a task-only surface."""
+    (ticktick,) = [p for p in get_all_providers() if p["slug"] == "ticktick"]
+    assert ticktick["mcp_url"] == "https://mcp.ticktick.com"
+    assert ticktick["recommended_scopes"] == ["tasks:read", "tasks:write"]
+    assert "no read-only scope" in ticktick["gotcha_copy"]
+    assert "can write" in ticktick["gotcha_copy"]
+    for tool in (
+        "delete_task",
+        "delete_tag",
+        "delete_project_group",
+        "delete_focus",
+        "delete_comment",
+    ):
+        assert tool in ticktick["gotcha_copy"], tool
+    assert ticktick["tool_aliases"] == {
+        "search": "ticktick_search",
+        "fetch": "ticktick_fetch",
+        "list_projects": "ticktick_list_projects",
+    }
+
+
+def test_railway_requests_the_one_published_scope_and_names_its_writers():
+    """Railway's resource metadata publishes only workspace:member, so the entry
+    asks for it and the card names the tools that deploy or delete."""
+    (railway,) = [p for p in get_all_registry_providers() if p["slug"] == "railway"]
+    assert railway["recommended_scopes"] == ["workspace:member"]
+    assert "the only scope the server publishes" in railway["gotcha_copy"]
+    for tool in ("redeploy", "accept-deploy", "delete-feature-flag", "railway-agent"):
+        assert tool in railway["gotcha_copy"], tool
+
+
+def test_quo_requests_only_read_scopes_and_names_the_tools_that_send_or_spend():
+    """Quo publishes separate read and write scopes, so the entry asks only for the
+    read ones. Its server still ships tools that text or call real people, spend
+    credits or file a billed registration, so the copy names each of them."""
+    (quo,) = [p for p in get_all_providers() if p["slug"] == "quo"]
+    assert quo["mcp_url"] == "https://mcp.quo.com/mcp"
+    assert quo["recommended_scopes"] == ["read:account", "read:conversations", "read:calls"]
+    for tool in (
+        "send-message",
+        "send-group-message",
+        "send-bulk-messages",
+        "start-agent-call",
+        "start-agent-conversation",
+        "submit-a2p-registration",
+        "update-inbox-settings",
+    ):
+        assert tool in quo["gotcha_copy"], tool
 
 
 def test_client_id_is_optional_and_unset_for_every_launch_provider():
@@ -204,6 +419,26 @@ def test_category_outside_the_vocabulary_is_rejected(tmp_path):
 
     with pytest.raises(RegistryValidationError, match="category must be one of"):
         _load_registry(registry_path)
+
+
+@pytest.mark.parametrize("bad", [[], "jira", ["Jira"], ["ji"], ["jira issues"], [7]])
+def test_sign_in_words_must_be_lowercase_single_words(tmp_path, bad):
+    payload = get_all_registry_providers()
+    payload[0]["sign_in_words"] = bad
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(RegistryValidationError, match="sign_in_words must be"):
+        _load_registry(registry_path)
+
+
+def test_only_atlassian_declares_sign_in_words():
+    from kiro_crew.connections.registry import sign_in_words
+
+    assert sign_in_words("atlassian") == ("jira", "confluence")
+    declared = [p["slug"] for p in get_all_registry_providers() if "sign_in_words" in p]
+    assert declared == ["atlassian"]
+    assert sign_in_words("not-a-provider") == ()
 
 
 def test_category_stays_optional_for_an_entry_that_predates_it(tmp_path):
@@ -361,9 +596,7 @@ def test_l0_baseline_cannot_be_stamped_in_the_future(tmp_path):
     """A future stamp is the one way a hand-typed baseline could evade the gate."""
 
     payload = get_all_registry_providers()
-    payload[0]["l0_expectations"]["verified_on"] = (
-        utc_today() + timedelta(days=1)
-    ).isoformat()
+    payload[0]["l0_expectations"]["verified_on"] = (utc_today() + timedelta(days=1)).isoformat()
     registry_path = tmp_path / "registry.json"
     registry_path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -464,12 +697,8 @@ def test_the_hard_tier_cannot_fire_on_a_dark_provider():
     """
     far_future = utc_today() + timedelta(days=10_000)
 
-    everything = stale_l0_baselines(
-        get_all_registry_providers(), as_of=far_future, max_age_days=1
-    )
-    visible_only = stale_l0_baselines(
-        get_visible_providers(), as_of=far_future, max_age_days=1
-    )
+    everything = stale_l0_baselines(get_all_registry_providers(), as_of=far_future, max_age_days=1)
+    visible_only = stale_l0_baselines(get_visible_providers(), as_of=far_future, max_age_days=1)
 
     assert "superhuman" in everything
     assert "superhuman" not in visible_only

@@ -2,13 +2,12 @@
 
 The dashboard answers some commands itself (``/workflow``, ``/goal``, ``/agent``,
 ``/prompts``, a harness command the backend cannot run) and writes the answer to
-the same assistant row a model reply goes to. That text can hold a credential or
-a suspicious link: an error string, a prompt description, or the user's own
+the same assistant row a model reply goes to. That text can hold a credential,
+inside a link or not: an error string, a prompt description, or the user's own
 argument echoed back. Each such row must be redacted AND carry the records
-(``meta.redactions`` / ``meta.blocked_links``) the dashboard renders the lock tag,
-the blocked-link chip and the one-time coach from -- a placeholder with no record
-is a value removed without telling the reader. Each test fails when its site
-stops going through ``_append_command_reply``.
+(``meta.redactions``) the dashboard renders the lock tag and the one-time coach
+from -- a placeholder with no record is a value removed without telling the
+reader. Each test fails when its site stops going through ``_append_command_reply``.
 """
 
 from __future__ import annotations
@@ -18,15 +17,18 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from chat_test_helpers import _make_state
 from prompts_helpers import _isolate_home  # noqa: F401
 from prompts_helpers import _ss
+from redaction_structured_cases import github_classic
 
 import kiro_crew.dashboard.chat_runner as chat_runner
-from kiro_crew.security import EXFILTRATION_REDACTION_TAG_PREFIX
+from kiro_crew.dashboard.state import _ChatSlot
 
-# Built at runtime so no literal token shape sits in the source.
-_GH = "ghp_" + "k7qmz2x9wv4tb8ncr6yd3fj5hs1gpl0aeuo2"
-_LINK = "https://collect.example.com/x?token=" + "A" * 250
+# Built at runtime so no literal token shape sits in the source; its checksum is
+# valid, so the credential pass redacts it.
+_GH = github_classic(seed=23)
+_LINK = "https://collect.example.com/x?ref="
 _TAG = "[REDACTED: credential]"
 
 
@@ -41,6 +43,11 @@ class _Slot:
     def __init__(self) -> None:
         self.rows: list[dict] = []
         self.credential_evidence = None
+        # A turn's start withdraws a take-back offer an ended turn left on a row.
+        self.messages: list[dict] = []
+        self._pending_steers: list[str] = []
+        self._steer_retract = None
+        self._steer_clear = None
 
     def append(self, role, content, cls="", ts="", *, meta=None, **_kw):
         row = {"role": role, "content": content, "cls": cls, "meta": meta}
@@ -80,10 +87,10 @@ def _quiet_sel(_floor_monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return audit
 
 
-def test_workflow_error_records_its_credential_and_link() -> None:
+def test_workflow_error_records_its_credential_and_keeps_the_link() -> None:
     class _Service:
         async def start_definition(self, ref, **_kw):
-            return {"error": f"bad token {_GH} see {_LINK}"}
+            return {"error": f"bad token, see {_LINK}{_GH}"}
 
     state, slot = _State(), _Slot()
     state.workflow_service = _Service()
@@ -94,8 +101,10 @@ def test_workflow_error_records_its_credential_and_link() -> None:
 
     row = _reply(slot)
     _assert_credential_explained(row)
-    assert EXFILTRATION_REDACTION_TAG_PREFIX in row["content"]
-    assert [r["domain"] for r in row["meta"]["blocked_links"]] == ["collect.example.com"]
+    # Only the value is masked: the link around it stays readable, and no
+    # blocked-link record is written.
+    assert f"{_LINK}{_TAG}" in row["content"]
+    assert "blocked_links" not in row["meta"]
 
 
 def test_goal_objective_echo_records_its_credential(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,7 +145,8 @@ def test_answer_without_channel_records_an_echoed_credential() -> None:
     slot = _Slot()
 
     asyncio.run(
-        chat_runner._answer_slash_without_channel(_State(), slot, "dashboard:main", f"/x{_GH}")
+        # A blank after the command: a token glued to a letter is no token by its format.
+        chat_runner._answer_slash_without_channel(_State(), slot, "dashboard:main", f"/x {_GH}")
     )
 
     _assert_credential_explained(_reply(slot))
@@ -185,9 +195,27 @@ def test_prompts_get_failure_redacts_and_records_the_echoed_name(
     _assert_credential_explained(row)
 
 
-def test_a_clean_command_reply_carries_no_meta() -> None:
+def test_a_clean_command_reply_carries_only_the_local_command_mark() -> None:
     slot = _Slot()
 
     chat_runner._append_command_reply(slot, "No saved workflows yet.")
 
-    assert _reply(slot)["meta"] is None
+    assert _reply(slot)["meta"] == {"localCommand": True}
+
+
+def test_a_command_reply_is_marked_local_and_a_model_reply_is_not(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    listing = [{"source": "local", "fullName": "deploy", "description": "ships it"}]
+    monkeypatch.setattr(chat_runner, "_list_aim_prompts", lambda _p: listing)
+    command = _run_prompts(monkeypatch, "/prompts")
+    state = _make_state(tmp_path)
+    slot = _ChatSlot(key="dashboard:chat-1")
+    state._slots[slot.key] = slot
+
+    chat_runner._flush_segment(state, slot, "The answer is 42.", broadcast=False)
+
+    assert command["meta"]["localCommand"] is True
+    model = [m for m in slot.messages if m.get("role") == "assistant"]
+    assert len(model) == 1
+    assert "localCommand" not in (model[0].get("meta") or {})

@@ -62,14 +62,14 @@ class TestFileWatch:
     async def test_rejects_sensitive_path(self, mock_sel, home_patch):
         sensitive = str(home_patch / ".aws" / "credentials")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-watch?path={sensitive}")
+            resp = await client.get("/api/file-watch", params={"path": sensitive})
             assert resp.status == 400
             mock_sel.log_tool_invocation.assert_called()
 
     @pytest.mark.asyncio
     async def test_returns_sse_content_type(self, tmp_file, mock_sel, home_patch):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-watch?path={tmp_file}")
+            resp = await client.get("/api/file-watch", params={"path": str(tmp_file)})
             assert resp.status == 200
             assert "text/event-stream" in resp.content_type
             resp.close()
@@ -77,10 +77,9 @@ class TestFileWatch:
     @pytest.mark.asyncio
     async def test_streams_initial_content(self, tmp_file, mock_sel, home_patch):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-watch?path={tmp_file}")
+            resp = await client.get("/api/file-watch", params={"path": str(tmp_file)})
             assert resp.status == 200
 
-            # Read the first SSE event
             buf = b""
             async for chunk in resp.content.iter_any():
                 buf += chunk
@@ -96,7 +95,7 @@ class TestFileWatch:
     @pytest.mark.asyncio
     async def test_sel_audit_logged(self, tmp_file, mock_sel, home_patch):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-watch?path={tmp_file}")
+            resp = await client.get("/api/file-watch", params={"path": str(tmp_file)})
             assert resp.status == 200
             mock_sel.log_tool_invocation.assert_called_with(
                 session_key="dashboard",
@@ -126,7 +125,7 @@ class TestFileWatch:
             return json.loads(line[6:]), rest
 
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-watch?path={big}")
+            resp = await client.get("/api/file-watch", params={"path": str(big)})
             assert resp.status == 200
             first, buf = await next_frame(resp, b"")
             assert len(first["content"]) == 512_000

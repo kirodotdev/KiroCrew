@@ -6,10 +6,10 @@ ssh-family command line (``ssh``, ``scp``, ``sftp``, ``rsync``, a binary copied 
 new name, and the remote-shell values those verbs exec) in operand position -- behind
 options, redirects, a ``user@`` prefix, URI schemes, quoting, brace and arithmetic
 expansions, same-line assignments and one-level function calls -- and asks
-``argv_floor_hosts`` whether each destination names this host. The option tables, the
-quoted-separator masking that keeps a quoted ``;`` from ending the walk, and the
-section comment naming the floor's residuals live here too. A new ssh-family spelling
-or option goes here.
+``argv_floor_hosts`` whether each destination names this host. The quoted-separator
+masking that keeps a quoted ``;`` from ending the walk and the section comment naming
+the floor's residuals live here too. A new ssh-family spelling goes here; a new option
+goes to ``argv_floor_ssh_options``, with the option tables and option-value readers.
 
 ``kiro_crew.security.argv_floor`` serves every name defined here, and a patch through it
 reaches this module (:mod:`kiro_crew._facade_mirror`). This module reads the frame walk
@@ -18,24 +18,105 @@ in ``argv_floor_self`` and the host verdicts in ``argv_floor_hosts``, both below
 
 from __future__ import annotations
 
-import fnmatch
+import contextvars
+import functools
+import posixpath
 import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from .shell_commands import ShellCommand
 
 # The reader names a test instruments on the facade are reached as attributes of
 # the reader module rather than bound here at import: the facade mirrors a patch
 # onto the owning module's namespace, so a name bound into THIS namespace would
 # keep resolving the unpatched object and the instrument would count nothing.
+from . import argv_rules as _argv_rules
 from . import shell_normalizer as _shell_normalizer
-from .argv_floor_hosts import _GLOB_CHARS, _host_is_self
-from .argv_floor_self import _self_token_frames, _static_substitution_output
+from .argv_floor_hosts import _GLOB_CHARS, _glob_matches
+from .argv_floor_self import (
+    _CALL_WRAPPER_WORDS,
+    _CASE_BODY_KEYWORDS,
+    _ENV_ASSIGN_PREFIX_RE,
+    _SELF_FLOOR_QUOTE_JUNK_RE,
+    _echo_output_words,
+    _echo_placements,
+    _heredoc_data_view,
+    _is_plain_path,
+    _self_frames,
+    _static_substitution_output,
+)
+from .argv_floor_ssh_assign import (  # noqa: F401  (served under these names from here too)
+    _exact_read_may_add_refusal,
+    _is_flat_simple_sequence,
+    _resolve_line_assignments,
+)
+from .argv_floor_ssh_gate import (  # noqa: F401  (served under these names from here too)
+    _GATE_WORD_SEPARATORS,
+    _QUOTED_SEP_SENTINELS,
+    _SSH_FAMILY_VERBS,
+    _cannot_name_ssh_verb,
+    _gate_words,
+    _glob_can_name_ssh_verb,
+)
+from .argv_floor_ssh_operand import (  # noqa: F401  (served under these names from here too)
+    _ARITH_INT_LITERAL_RE,
+    _BRACE_EXPANSION_CAP,
+    _BRACE_GROUP_RE,
+    _BRACE_RANGE_RE,
+    _EXPANSION_DEFAULT_RE,
+    _HOSTNAME_SUBSTITUTION_HINTS,
+    _HOSTNAME_VARIABLE_FORMS,
+    _LITERAL_HOSTS,
+    _arith_int_literal_repl,
+    _brace_alternatives,
+    _brace_expansions,
+    _operand_targets_self,
+)
+from .argv_floor_ssh_options import (  # noqa: F401  (served under these names from here too)
+    _RSYNC_RSH_ASSIGN_RE,
+    _SSH_COMMAND_OPTION_KEYS,
+    _SSH_FORWARD_OPT_LETTERS,
+    _SSH_ROUTING_OPTION_KEYS,
+    _SSH_VALUELESS_SHORT_FLAGS,
+    _VERB_FOLD_AMBIGUOUS_OPT_LETTERS,
+    _VERB_VALUE_TAKING_OPT_LETTERS,
+    _command_value_names_self_endpoint,
+    _is_rsync_rsh_name,
+    _proxyjump_value_targets_self,
+    _remote_forward_value_targets_self,
+    _rsync_rsh_assignment,
+)
+from .argv_floor_ssh_words import (  # noqa: F401  (served under these names from here too)
+    _decode_scp_host,
+    _decode_url_authority,
+    _dequoted,
+    _env_assignment,
+    _exported_environment,
+    _git_config_override,
+    _glob_word_spellings,
+    _is_env_name,
+    _mask_sq_apostrophes,
+    _unmask_separators,
+)
+from .argv_floor_ssh_written import _resolves_no_option_word, _written_bodies, _written_nested
+from .shell_commands import (
+    _double_quoted_substitution_bodies,
+    _proven_body_spans,
+    heredoc_text_spans,
+)
 from .shell_normalizer import (
     _argv_programs,
-    _cut_at_operator,
     _data_consumer_exempt,
     _decode_shell_quoted_literals,
     _ends_argv,
+    _glob_could_expand_to,
+    _only_single_quoted_openers,
     _program_basename,
     _resolve_param_defaults,
+    _shell_join_continuations,
     _strip_redirect,
     _substitution_depth_delta,
     _xargs_here_string_rebuild,
@@ -56,7 +137,7 @@ from .shell_normalizer import (
 # host at run time (``$(some-command)``).  The literal
 # ``hostname``-substitution spellings and ``-o hostname=``/``-o proxyjump=``
 # values ARE checked below, as text, and a ``-o proxycommand=`` value is
-# checked twice (round-26): the floor recurses on it as a command line AND
+# checked twice: the floor recurses on it as a command line AND
 # scans it for a LITERAL self endpoint (``nc 127.0.0.1 22`` relays the
 # session to the local sshd with no ssh verb for the recursion to see) --
 # a resolvable ALIAS inside such a transport stays in the residual class.
@@ -65,28 +146,34 @@ from .shell_normalizer import (
 # resolves is classified by its addresses; a DOTTED name whose lookup FAILS
 # is refused per call, deliberately -- answering a failed lookup open would
 # let whoever controls resolution mint an allow by suppressing it, the
-# same class the verdict cache refuses to latch.
+# same class the verdict cache refuses to latch.  The one definite failure,
+# "no such name", is not an allow on its own either: it counts as not this
+# host only for a HostName rewrite without a proxy, one ProxyJump without a
+# ProxyCommand, ``ssh [-q] -W %h:%p host``, or a plain program dialing %h.
+# The literal hop must pass the live IP-host guard for every DNS address;
+# a matching Host or Match block that sets a destination key (HostName,
+# ProxyJump, ProxyCommand, Canonical*) refuses it. Proxy forms require a
+# literal final HostName and check every locally resolved address, or its IP
+# literal, without checking its Host block. A literal final name with no
+# local DNS answer is left for the proxy to resolve. Shell syntax, ssh-family
+# proxies, multi-hop routes and unresolved hop destinations stay refused.
+# The proof runs inside the agent's sandbox on sandbox-read config bytes;
+# unreadable Includes, a block's Include opening a block, bad Match criteria,
+# tier off and a missing backend keep refusing. A route-cleared name has
+# the same standing as a DNS-cleared name: outer -F/-S/rsync -e routing
+# remains the documented network-fence residual. Failed revalidation drops
+# the route-only allow.
 #
 # The strictly larger residual is OUT OF GATE SCOPE by the module's own
 # doctrine (a script body is never a gate subject): interpreter/script-file
 # indirection (``bash escape.sh``, ``python -c`` + subprocess or paramiko)
-# and non-ssh-family clients (``git clone ssh://localhost/…``, autossh) reach
-# the unsandboxed sshd without an ssh-family command line ever crossing this
-# floor.  The sandbox has no network namespace, so loopback:22 stays
+# and ssh clients this floor does not read (autossh) reach the unsandboxed
+# sshd without an ssh-family command line ever crossing this floor; git and
+# tar transports are read by the git/tar floor (``argv_floor_git_tar``) with
+# this floor's front end.  The sandbox has no network namespace, so loopback:22 stays
 # reachable from inside; this floor is the interim tier, and the fix of
 # record is an OS-level network fence in the sandbox (tracked follow-up:
 # see the sandbox-escape residuals note in docs/system-specs/modules/security.md).
-
-
-# Operand spellings that resolve to this host's name at run time, matched as
-# TEXT inside a single argv token.  The substitution forms are substring
-# matches ("$(hostname -f)" still hits); the variable forms are exact or
-# dot-suffixed ("$hostname", "$hostname.example") so an unrelated variable
-# like "$hostname_backup" is NOT read as this host.
-_HOSTNAME_SUBSTITUTION_HINTS: tuple[str, ...] = ("$(hostname", "`hostname")
-
-
-_HOSTNAME_VARIABLE_FORMS: tuple[str, ...] = ("$hostname", "${hostname}")
 
 
 # A FLAT command substitution -- no nested substitution characters in the
@@ -96,16 +183,93 @@ _HOSTNAME_VARIABLE_FORMS: tuple[str, ...] = ("$hostname", "${hostname}")
 _FLAT_SUBSTITUTION_RE = re.compile(r"\$\(([^()`$]*)\)|`([^`()$]*)`")
 
 
-def _glob_can_name_ssh_verb(probe: str) -> bool:
-    """True when a glob word in *probe* can expand to an ssh-family program."""
-    for word in probe.split():
-        if not _GLOB_CHARS.intersection(word):
-            continue
-        base = word.rsplit("/", 1)[-1]
-        for verb in _SSH_FAMILY_VERBS:
-            if fnmatch.fnmatchcase(verb, base) or fnmatch.fnmatchcase(verb + ".exe", base):
-                return True
-    return False
+def _may_name_ssh_verb(text: str) -> bool:
+    """The floor's verb gate: False only when *text* cannot name an ssh-family program.
+
+    Quote and backslash splices (``ss""h``, ``s\\sh``) and ANSI-C quoting are undone
+    first, and ``${VAR:-word}`` defaults are substituted, the way bash builds the word
+    before exec. The operand walk's tokenizer resolves the same spellings, so a gate
+    on the raw text would let a verb past that the walk would deny. A bare ``$VAR``
+    known only at run time stays the documented fail-open residual.
+    """
+    probe = _decode_shell_quoted_literals(text)
+    probe = probe.replace('"', "").replace("'", "").replace("\\", "")
+    probe = _resolve_param_defaults(probe)
+    return any(verb in probe for verb in _SSH_FAMILY_VERBS) or _glob_can_name_ssh_verb(probe)
+
+
+def _escaped(text: str, at: int) -> bool:
+    """True when the character at *at* follows an odd run of backslashes."""
+    slashes = at
+    while slashes > 0 and text[slashes - 1] == "\\":
+        slashes -= 1
+    return (at - slashes) % 2 == 1
+
+
+# Set while the floor reads a line as main did: no body span copied in one step and
+# no quote rewriting in a splice. Recursion inherits it, so that reading stays whole.
+_MAIN_READING = contextvars.ContextVar("ssh_floor_main_reading", default=False)
+
+# Set for the floor's EXTRA, additive here-document pass only (see
+# ``_reaches_self_over_ssh``): escape the quote an own-line body leaves open so the
+# text after the closing line reads unquoted. Off by default, so the ordinary and
+# the main-reading passes read a body's quotes exactly as origin/main does and
+# this pass can only ADD a denial, never remove one.
+_HEREDOC_RESET = contextvars.ContextVar("ssh_floor_heredoc_reset", default=False)
+
+# Set for the git/tar floor's EXTRA, additive echo pass only (``_is_git_tar_to_self``):
+# a flat ``echo`` substitution splices as every word it prints, not one operand.
+_WHOLE_ECHO = contextvars.ContextVar("ssh_floor_whole_echo", default=False)
+# Set by that floor's outermost read: the splice notes here an echo that prints more
+# than one word, in any frame it reads, which is what opens the extra pass.
+_ECHO_WORDS_MET: "contextvars.ContextVar[list[bool] | None]" = contextvars.ContextVar(
+    "ssh_floor_echo_words_met", default=None
+)
+
+
+def _splice_static_substitutions(text: str, *, escaped_too: bool = False) -> str:
+    """*text* with each flat ``echo``/``printf`` substitution replaced by its static output.
+
+    A backtick span whose opening backtick is escaped is data on this line, so it
+    stays as written unless *escaped_too* or *_MAIN_READING*: one level down (an
+    ``eval`` or ``sh -c`` payload, an outer double quote) bash runs it.
+    An output's quotes and trailing backslash are written as ``_`` (bash reads none of
+    them; ``"$(echo 'a"b')" ; ssh``), except in heredoc text and *_MAIN_READING*.
+    Under *_WHOLE_ECHO* an ``echo`` the shell reader places splices every word it prints,
+    placed by :func:`_echo_placements`, a printed quote escaped as the data bash hands on;
+    one it cannot place splices as above. While the
+    git/tar floor's read has *_ECHO_WORDS_MET* set, each spliced echo printing more than
+    one word is noted there.
+    """
+    docs = [] if _MAIN_READING.get() else heredoc_text_spans(text)
+    places: "list[dict[int, str]]" = []  # read once, at the first echo that needs it
+
+    def _splice(match: "re.Match[str]") -> str:
+        body = match.group(1) if match.group(1) is not None else match.group(2)
+        noting = _ECHO_WORDS_MET.get()
+        words = _echo_output_words(body) if _WHOLE_ECHO.get() or noting is not None else None
+        if _WHOLE_ECHO.get() and words:
+            places[:] = places or [_echo_placements(text)]
+        place = places[0].get(match.start(), "") if places and words else ""
+        escaped = match.group(2) is not None and _escaped(text, match.start())
+        if place == "written" or escaped and not escaped_too and not _MAIN_READING.get():
+            return match.group(0)
+        if noting is not None and words and len(words.split()) > 1:
+            noting.append(True)
+        out = (place and words) or _static_substitution_output(body)
+        if out == "\x00":
+            return match.group(0)
+        if place == "one":  # one word on every path, which a printed quote cannot end
+            return '"' + out.replace('"', '\\"') + '"'
+        if _MAIN_READING.get() or any(a <= match.start() < e for a, e in docs):
+            return out
+        if place:  # placed words hold no backslash, ``$`` or backtick to escape
+            out = out.replace('"', '\\"')
+            return out if place == "inside" else out.replace("'", "\\'")
+        out = out.replace('"', "_").replace("'", "_")
+        return out[:-1] + "_" if out.endswith("\\") else out
+
+    return _FLAT_SUBSTITUTION_RE.sub(_splice, text)
 
 
 # ``${VAR:-word}`` / ``${VAR:=word}`` / ``${VAR:+word}`` — bash substitutes the
@@ -113,64 +277,14 @@ def _glob_can_name_ssh_verb(probe: str) -> bool:
 # destination when the variable is unset (``ssh "${TARGET:-localhost}"``).
 # The word is statically visible, so it is checked; a bare ``$VAR`` whose
 # value only exists at run time remains the documented fail-open residual.
-_EXPANSION_DEFAULT_RE = re.compile(r"\$\{[^{}:]*:[-=+?]([^{}]+)\}")
-
-
-_SSH_FAMILY_VERBS: frozenset[str] = frozenset({"ssh", "scp", "sftp", "rsync"})
-
-
 # Verbs that place a copy (or a link) of their SOURCE operand at their
 # DESTINATION operand.  A destination whose source is an ssh-family binary
 # IS that binary under a new name, so the walk binds it as the verb for the
-# rest of the line (round-20).
+# rest of the line.
 _BINARY_COPY_VERBS: frozenset[str] = frozenset({"cp", "mv", "ln", "install"})
 
 
-# A leading environment-assignment word (``FOO=bar cmd``) keeps the NEXT
-# token in program position.  The walk reads lowercased text.
-_ENV_ASSIGN_PREFIX_RE = re.compile(r"[a-z_][a-z0-9_]*=")
-
-
-# rsync execs TWO env-var command values FROM HERE: ``RSYNC_RSH`` (its remote
-# shell, exactly as ``-e``/``--rsh``) and ``RSYNC_CONNECT_PROG`` (its
-# daemon-mode proxy for reaching ``rsync://`` / ``host::module``
-# destinations).  A LEADING assignment (``RSYNC_RSH='ssh localhost' rsync …``)
-# rides BEFORE the verb, where the operand walk in ``_is_ssh_to_self`` never
-# sees it.  The captured value is a command line rsync execs FROM HERE, so it
-# recurses the floor.  Tokens reach the walk lowercased; IGNORECASE keeps the
-# match robust regardless.  The remote-shell env vars of OTHER verbs
-# (``GIT_SSH_COMMAND`` and the like) stay a documented residual, deliberately
-# out of this floor's scope.
-_RSYNC_RSH_ASSIGN_RE = re.compile(r"^(rsync_rsh|rsync_connect_prog)=(.+)$", re.IGNORECASE)
-
-
-# Sentinel bytes standing in for an ``_ends_argv`` boundary character that was
-# QUOTED or backslash-escaped in the raw source, so it is literal DATA rather
-# than a command separator.  ``_self_tokens`` runs shlex, which resolves quotes
-# BEFORE the operand walk in ``_is_ssh_to_self`` runs, so by token time a quoted
-# ``a;b`` is indistinguishable from a glued unquoted operator ``a;b`` -- yet the
-# first is one operand and the second is a command boundary.  The distinguishing
-# information exists only in the SOURCE, before tokenization, so the raw text is
-# scanned there and every data separator is rewritten to a sentinel that
-# ``_ends_argv`` does not treat as a boundary.  A real, unquoted separator keeps
-# its character and still ends the walk.  The table covers EVERY character that
-# can make ``_ends_argv`` end the walk (``;`` ``|`` ``&`` newline ``#`` ``(``
-# ``{``) -- covering only a subset would let a quoted spelling of the missing
-# one hide a self-host operand behind a fake boundary (``scp '&' localhost:/x``
-# stops the walk at ``&`` with the target unexamined).  Control bytes are used
-# because a real shell command never contains them.
-_QUOTED_SEP_SENTINELS = {
-    ";": "\x00",
-    "|": "\x01",
-    "&": "\x02",
-    "\n": "\x03",
-    "#": "\x04",
-    "(": "\x05",
-    "{": "\x06",
-}
-
-
-def _mask_quoted_separators(text: str) -> str:
+def _mask_quoted_separators(text: str, *, blank_bodies: bool = False) -> str:
     """Rewrite quoted/escaped ``_ends_argv`` boundary chars in *text* to sentinels.
 
     Single-pass quote-state scan over the RAW source:
@@ -180,7 +294,8 @@ def _mask_quoted_separators(text: str) -> str:
       ordinary character.
     * inside double quotes -- boundary chars are literal data, so they become
       sentinels; a backslash does not change a separator's literalness, so each
-      character is handled on its own.
+      character is handled on its own. A proven ``$( )`` body there is copied the
+      same way in one step, so a quote inside it never closes the outer quote.
     * outside quotes -- a backslash escapes the next character, so an escaped
       boundary char is data and becomes a sentinel (the backslash is kept so
       shlex still de-escapes downstream, and an escaped quote never opens a
@@ -199,10 +314,20 @@ def _mask_quoted_separators(text: str) -> str:
     """
     out: list[str] = []
     quote: str | None = None
+    # A quote in a proven double-quoted ``$( )`` body closes nothing outside it. With
+    # *blank_bodies* its quotes become ``_`` so the shlex walk cannot pair two bodies'
+    # quotes; the function-call binder reads the copy that keeps them.
+    spans = {} if _MAIN_READING.get() else _proven_body_spans(text)
     i = 0
     n = len(text)
     while i < n:
         ch = text[i]
+        if quote == '"' and i in spans:
+            body = text[i : spans[i]]
+            body = body.replace('"', "_").replace("'", "_") if blank_bodies else body
+            out.extend(_QUOTED_SEP_SENTINELS.get(c, c) for c in body)
+            i = spans[i]
+            continue
         if quote is None:
             if ch == "\\" and i + 1 < n:
                 # Escaped char: an escaped separator is data (mask it); keep the
@@ -226,7 +351,7 @@ def _mask_quoted_separators(text: str) -> str:
             out.append(ch)
         elif quote == '"' and ch == "\\" and i + 1 < n and text[i + 1] in '"\\$`':
             # Inside DOUBLE quotes bash honors ``\`` only before ``"  \  $  ` ``
-            # (round-8): ``\"`` is a literal quote, NOT a close.  Copy both bytes
+            # ``\"`` is a literal quote, NOT a close.  Copy both bytes
             # verbatim and skip the next char so the escaped quote never ends the
             # quote context -- otherwise ``scp "a\";b" localhost:/x`` would exit
             # the quote at ``\"`` and read the following ``;`` as a real
@@ -247,13 +372,6 @@ def _mask_quoted_separators(text: str) -> str:
     return "".join(out)
 
 
-def _unmask_separators(text: str) -> str:
-    """Reverse :func:`_mask_quoted_separators` -- restore the boundary chars."""
-    for sep, sentinel in _QUOTED_SEP_SENTINELS.items():
-        text = text.replace(sentinel, sep)
-    return text
-
-
 # An EMPTY command substitution expands to nothing, so ``s$()sh`` runs ``ssh``
 # and ``local$()host`` resolves to ``localhost`` -- the same glue-evasion the
 # self-kill floor names for ``p$()kill``, but aimed at the verb gate and at the
@@ -264,448 +382,85 @@ def _unmask_separators(text: str) -> str:
 _EMPTY_EXPANSION_RE = re.compile(r"\$\(\s*\)|`\s*`")
 
 
-# ssh options whose VALUE is a forward/bind spec or a login name, not a
-# destination this process connects to from here (lowered text collapses
-# ``-L``/``-l`` and ``-W``/``-w``): ``-L``/``-R``/``-D``/``-W`` forward specs
-# name listen addresses and far-side hops, ``-b`` a local bind address, and
-# ``-l`` a login name.  Every value except ``-R``'s is exempt from the
-# fail-closed operand check — ``ssh -L 127.0.0.1:8080:db:5432 far-host`` is
-# the recommended way to reach a remote service and must stay allowed.  The
-# ``-R`` destination is dialed FROM HERE, so its spec IS checked (round-27,
-# ``_remote_forward_value_targets_self``); ``-J`` deliberately stays checked
-# too: the jump connection originates from THIS machine.
-_SSH_FORWARD_OPT_LETTERS: frozenset[str] = frozenset("lrdwb")
+# Static resolutions for ``_operand_targets_self``. A ``$((…))`` carrying ONE
+# integer literal is normalized to the decimal spelling bash prints (hex and
+# bash-octal included); anything else inside ``$((…))`` is left alone -- an in-floor
+# expression evaluator is itself attack surface, and a variable-carrying expression
+# is runtime state (residual). A brace group with a comma alternation or a ``..``
+# range is a brace expansion; ``{single}`` is literal in bash and stays untouched,
+# and the lookbehind keeps ``${…}`` parameter expansions out.
+# ponytail: fan-out ceiling. Expansion stops at 256 generated words and the caller
+# DENIES (fail-closed) -- a wider product is pathological and enumerating it is DoS.
+# Set while the floors read a command value that names no literal self host
+# (``argv_floor_git_tar_carried._reenter_floors``): every host is then read with no DNS.
+def _ssh_verb_basename(token: str) -> str:
+    """*token*'s program basename as ``_ssh_family_verb`` reads it (``ssh.exe`` is ``ssh``)."""
+    base = _program_basename(_strip_redirect(token.strip("\"'")))
+    return base[: -len(".exe")] if base.endswith(".exe") else base
 
 
-# round-10 static resolutions for ``_operand_targets_self``.  A ``$((…))``
-# carrying ONE integer literal is normalized to the decimal spelling bash
-# prints (hex and bash-octal included); anything else inside ``$((…))`` is
-# left alone — an in-floor expression evaluator is itself attack surface, and
-# a variable-carrying expression is runtime state (documented residual).
-_ARITH_INT_LITERAL_RE = re.compile(r"\$\(\(\s*(-?(?:0[xX][0-9a-fA-F]+|[0-9]+))\s*\)\)")
-
-
-# A brace group with a comma alternation or a ``..`` range is a brace
-# expansion; ``{single}`` is literal in bash and stays untouched, and the
-# lookbehind keeps ``${…}`` parameter expansions out.
-_BRACE_GROUP_RE = re.compile(r"(?<!\$)\{([^{}]*)\}")
-
-
-_BRACE_RANGE_RE = re.compile(r"\A(-?[0-9]+|[A-Za-z])\.\.(-?[0-9]+|[A-Za-z])(?:\.\.(-?[0-9]+))?\Z")
-
-
-# ponytail: fan-out ceiling.  Expansion stops at 256 generated words and the
-# caller DENIES (fail-closed) — a wider product in a connection operand is
-# pathological, and enumerating it here would be its own DoS.
-_BRACE_EXPANSION_CAP = 256
-
-
-def _arith_int_literal_repl(match: "re.Match[str]") -> str:
-    """The decimal spelling bash prints for one arithmetic integer literal."""
-    lit = match.group(1)
-    magnitude = lit.lstrip("-")
-    try:
-        if magnitude.lower().startswith("0x"):
-            value = int(lit, 16)
-        elif magnitude.startswith("0") and len(magnitude) > 1:
-            # bash reads a leading zero as octal; an invalid octal digit is a
-            # bash error (no command runs), so the spelling is left alone.
-            value = int(lit, 8)
-        else:
-            value = int(lit, 10)
-        # ``str`` stays INSIDE the try (round-18): hex/octal ``int`` uses a
-        # power-of-two base exempt from the interpreter's digit cap, so a
-        # ~3600-digit hex literal converts -- but its decimal ``str`` IS
-        # capped and would raise straight through ``is_denied``, aborting
-        # the evaluation.  Keeping the original spelling instead composes
-        # with the target-position rule into a fail-closed deny.
-        return str(value)
-    except ValueError:
-        return match.group(0)
-
-
-def _brace_alternatives(body: str) -> "list[str] | None":
-    """The words one brace-group *body* expands to, or None when literal.
-
-    A comma body is an alternation (empty alternatives included, as in
-    ``{h,}``); a ``a..b`` / ``a..b..step`` body is a numeric or single-char
-    range.  Anything else — ``{single}``, an empty body — is not a brace
-    expansion in bash and expands to nothing here.
-    """
-    range_match = _BRACE_RANGE_RE.match(body)
-    if range_match is not None:
-        start_s, end_s, step_s = range_match.groups()
-        if start_s.isalpha() != end_s.isalpha():
-            return None
-        try:
-            step = abs(int(step_s)) if step_s else 1
-            if step == 0:
-                step = 1
-            if start_s.isalpha():
-                start, end = ord(start_s), ord(end_s)
-                render = chr
-            else:
-                start, end = int(start_s), int(end_s)
-                render = str  # type: ignore[assignment]
-        except ValueError:
-            # ``int()`` refuses digit strings past the interpreter's
-            # conversion cap (~4300 digits); uncaught, that crashes the
-            # gate.  An endpoint or step that large cannot name a single
-            # legitimate target, so signal overflow exactly like the cap
-            # check below -- the caller converts it to a fail-closed deny.
-            return [""] * (_BRACE_EXPANSION_CAP + 1)
-        if abs(end - start) // step + 1 > _BRACE_EXPANSION_CAP:
-            # Signal overflow with an over-long list the caller's cap check
-            # converts to a fail-closed deny.
-            return [""] * (_BRACE_EXPANSION_CAP + 1)
-        direction = 1 if start <= end else -1
-        return [render(v) for v in range(start, end + direction, direction * step)]
-    if "," in body:
-        return body.split(",")
-    return None
-
-
-def _brace_expansions(token: str) -> "list[str] | None":
-    """Every word bash brace expansion produces for *token*; None on overflow.
-
-    Groups are expanded left-to-right to a fixpoint (each rewrite removes one
-    brace pair, so this terminates); the returned words carry no expandable
-    group.  A product beyond ``_BRACE_EXPANSION_CAP`` returns None and the
-    caller fails closed.
-    """
-    words = [token]
-    changed = True
-    while changed:
-        changed = False
-        next_words: list[str] = []
-        for word in words:
-            expanded = False
-            for group in _BRACE_GROUP_RE.finditer(word):
-                alternatives = _brace_alternatives(group.group(1))
-                if alternatives is None:
-                    continue
-                head, tail = word[: group.start()], word[group.end() :]
-                next_words.extend(head + alt + tail for alt in alternatives)
-                expanded = True
-                changed = True
-                break
-            if not expanded:
-                next_words.append(word)
-            if len(next_words) > _BRACE_EXPANSION_CAP:
-                return None
-        words = next_words
-    return words
-
-
-def _operand_targets_self(operand: str, *, host_position: bool = True) -> bool:
-    """True if *operand* names THIS machine as a connection target.
-
-    Resolves the host part the way the ssh family reads an operand: an
-    optional ``ssh://``/``scp://``/``sftp://``/``rsync://`` scheme (authority
-    isolated before any path), an optional ``user@`` prefix stripped from the
-    HOST part only (an ``@`` in a remote PATH is not userinfo), a bracketed
-    IPv6 literal, a bare IPv6/numeric IP literal, and a ``host:path`` colon
-    form.  A bare word equal to a self-host name also counts: for ssh/sftp it
-    IS the positional target, and for scp/rsync a local file named exactly
-    ``localhost`` is not worth carving an allowance for (over-blocking is the
-    safer direction, and the catalog pattern must stay a SUBSET of this
-    predicate — see ``test_retained_pattern_is_a_subset_of_its_predicate``).
-
-    Every statically-derivable expansion/gluing form is resolved over the
-    WHOLE operand and the resolved spelling re-checked (round-10 invariant):
-    parameter defaults (``local${U:-host}`` -> ``localhost``), brace
-    expansion (``local{h,}ost``), and single-integer arithmetic literals
-    (``$((0x7f)).0.0.1``).  Each resolution only WIDENS the deny.  Forms
-    whose produced text depends on runtime state — a bare ``$VAR`` value,
-    command substitution with output (``$(get-host)``), arithmetic beyond
-    one literal (``$((i+1))``) — are the documented run-time residual class:
-    emulating them needs an in-floor evaluator that is itself attack
-    surface, and their statically-visible parts are already checked (the
-    embedded defaults here, the ``$(hostname`` hints, the empty-substitution
-    collapse in ``_is_ssh_to_self``).
-    """
-    t = operand.strip().strip("\"'")
-    if not t or t.startswith("-"):
-        return False
-    # A glued shell operator (``ssh localhost;true`` hands the operand
-    # ``localhost;true``) is never part of a hostname, so consult the
-    # operator-cut spelling too -- the same ``(token, _cut_at_operator(token))``
-    # idiom the git-push floor uses.  This only WIDENS the deny: the cut token
-    # has no operator left, so the recursive call cuts nothing and does not
-    # recurse again, and a bare ``$VAR`` (no operator to cut) is unaffected.
-    cut = _cut_at_operator(t)
-    if cut != t and _operand_targets_self(cut, host_position=host_position):
-        return True
-    for hint in _HOSTNAME_SUBSTITUTION_HINTS:
-        if hint in t:
-            return True
-    for var in _HOSTNAME_VARIABLE_FORMS:
-        if t == var or t.startswith(var + ".") or t.startswith(var + ":"):
-            return True
-    # An expansion's embedded default is the destination when the variable is
-    # unset — check every ``${…:-word}``-style word (recursion terminates:
-    # the word is strictly shorter than the operand).  Kept alongside the
-    # whole-operand resolution below because it is WIDER on mangled glue
-    # (``foo${X:-localhost}bar``): the embedded word alone is self even when
-    # the resolved whole is not.
-    for match in _EXPANSION_DEFAULT_RE.finditer(t):
-        if _operand_targets_self(match.group(1), host_position=host_position):
-            return True
-    # round-10: bash substitutes a parameter default INTO the surrounding
-    # word (``local${KC_UNSET:-host}`` -> ``localhost``), so the whole
-    # operand is resolved and re-checked — checking each default word in
-    # isolation misses the reconstruction.  ``_resolve_param_defaults``
-    # substitutes every ``${VAR<op>literal}`` with its literal to a fixpoint
-    # (nesting and colon-less operators included); the recursive call sees a
-    # string with no such form left, so it does not recurse here again.
-    resolved = _resolve_param_defaults(t)
-    if resolved != t and _operand_targets_self(resolved, host_position=host_position):
-        return True
-    # round-10: a single integer literal inside arithmetic expansion is
-    # printed decimally by bash (``$((0x7f))`` -> ``127``), gluing into the
-    # surrounding word.  Only the literal spellings are normalized — an
-    # expression or a variable stays unresolved (run-time residual, see the
-    # docstring) — and the substituted string carries no ``$((…))`` literal,
-    # so the recursion is a single level.
-    normalized = _ARITH_INT_LITERAL_RE.sub(_arith_int_literal_repl, t)
-    if normalized != t and _operand_targets_self(normalized, host_position=host_position):
-        return True
-    # round-17: an arithmetic expansion that SURVIVED normalization is an
-    # expression (``$((0+1))``) whose produced text only the shell knows.
-    # In a connection-target position that unknown glues into the host
-    # (``127.0.0.$((0+1))`` -> ``127.0.0.1``), so fail closed.  For the
-    # ``host:path`` colon form only the PRE-COLON host part can name this
-    # machine (round-25): arithmetic after the colon glues into a remote
-    # filename (``far:/backups/part$((i)).tar``), so it stays allowed.
-    if "$((" in normalized and (
-        host_position or (":" in normalized and "$((" in normalized.split(":", 1)[0])
-    ):
-        return True
-    # round-10: brace expansion splices each alternative into the
-    # surrounding word BEFORE every other expansion (``local{h,}ost`` ->
-    # ``localhost``), so each choice is re-checked.  ``None`` means the
-    # fan-out exceeded the cap: fail closed — no legitimate single-target
-    # connection operand needs a >256-way product, and over-blocking is this
-    # floor's safe direction.
-    choices = _brace_expansions(t)
-    if choices is None:
-        return True
-    for choice in choices:
-        if choice != t and _operand_targets_self(choice, host_position=host_position):
-            return True
-    scheme_seen = False
-    for scheme in ("ssh://", "scp://", "sftp://", "rsync://"):
-        if t.startswith(scheme):
-            # Isolate the URI authority before any path, so an ``@`` or ``:``
-            # in the remote path cannot masquerade as userinfo or a port.
-            t = t[len(scheme) :].split("/", 1)[0]
-            scheme_seen = True
-            break
-    # A bare loopback/IP literal is a host even when it CONTAINS colons
-    # (``::1``, ``::ffff:127.0.0.1``): check the whole token before
-    # colon-splitting, which would read an IPv6 literal as an empty host.
-    # The DNS layer applies to the WHOLE token only when the token sits in
-    # host position (or a scheme marked it as an authority) -- a plain word
-    # here may be a local filename (round-17).
-    if _host_is_self(t, dns_fallback=host_position or scheme_seen):
-        return True
-    if t.startswith("[") or "@[" in t:
-        # Bracketed IPv6, optionally behind userinfo: user@[::1]:path
-        host = t.split("[", 1)[1].partition("]")[0]
-    else:
-        # host[:path] first, THEN userinfo — in that order, so an ``@`` in
-        # the path part (``localhost:/tmp/a@b``) is never taken as userinfo.
-        pre_colon = t.partition(":")[0]
-        if "@" in pre_colon:
-            # An ``@`` BEFORE the first colon is real userinfo.  Check the
-            # whole remainder after it as a bare host first: ``user@::1``
-            # names ``::1``, which the plain colon split below would misread
-            # as an empty host.  Userinfo marks the remainder as a host.
-            if _host_is_self(t[len(pre_colon.rsplit("@", 1)[0]) + 1 :]):
-                return True
-        host = pre_colon
-        if "@" in host:
-            host = host.rsplit("@", 1)[1]
-    # An isolated host part (a scheme authority, a bracketed literal, a
-    # ``host:path`` prefix, a userinfo remainder) IS a host wherever the
-    # operand sits, so the DNS layer applies; an operand isolation did not
-    # shorten is a bare word -- a host only in host position (round-17).
-    if "@" in t and (scheme_seen or "/" not in t):
-        # Userinfo may CONTAIN a colon (``user:pass@host``): the colon-first
-        # split above then reads the host as ``user``.  OpenSSH resolves the
-        # destination AFTER the LAST ``@`` -- in a URI authority (its path is
-        # already split off) and in the plain ``[user@]host`` form (which has
-        # no path).  A token with a ``/`` outside a scheme keeps the round-17
-        # order: its ``@`` is path data (``far:/backup/a@b``).
-        tail = t.rsplit("@", 1)[1]
-        if _host_is_self(tail, dns_fallback=host_position or scheme_seen):
-            return True
-        tail_host = tail.partition(":")[0]
-        if tail_host != tail and _host_is_self(
-            tail_host, dns_fallback=host_position or scheme_seen
-        ):
-            return True
-    return _host_is_self(host, dns_fallback=host_position or scheme_seen or host != t)
-
-
-def _ssh_family_verb(token: str) -> "str | None":
-    """The ssh-family verb *token* invokes, or None.
+def _ssh_family_verbs(token: str) -> "tuple[str, ...]":
+    """Every ssh-family verb *token* can invoke, in sorted order; empty if none.
 
     Path-qualified (``/usr/bin/ssh``) and Windows (``ssh.exe``) spellings
     resolve to the bare verb.  A glob basename that CAN expand to one
-    (``s?h``, see ``_GLOB_CHARS``) resolves to the verb it can name.
+    (``s?h``, see ``_GLOB_CHARS``) resolves to every verb it can name:
+    ``s??`` names ``scp`` and ``ssh``, and the walk judges the line as each.
+    The order is fixed, so no verdict follows the per-process hash seed.
     """
-    base = _program_basename(_strip_redirect(token.strip("\"'")))
-    if base.endswith(".exe"):
-        base = base[: -len(".exe")]
+    base = _ssh_verb_basename(token)
     if base in _SSH_FAMILY_VERBS:
-        return base
-    if _GLOB_CHARS.intersection(base):
-        for verb in _SSH_FAMILY_VERBS:
-            if fnmatch.fnmatchcase(verb, base) or fnmatch.fnmatchcase(verb + ".exe", base):
-                return verb
-    return None
+        return (base,)
+    if not _GLOB_CHARS.intersection(base):
+        return ()
+    return tuple(
+        verb
+        for verb in sorted(_SSH_FAMILY_VERBS)
+        if _glob_matches(verb, base) or _glob_matches(verb + ".exe", base)
+    )
 
 
-# ssh_config keywords that SET the destination.  ``-o hostname=…`` rewrites
-# the host the positional operand merely aliases, and ``-o proxyjump=…``
-# opens a connection of its own — so a self value in either is a self
-# connection regardless of the operand.  Generic ``opt=value`` spellings
-# (rsync ``--exclude=localhost``) name data, not a destination.
-_SSH_ROUTING_OPTION_KEYS: tuple[str, ...] = ("hostname", "proxyjump")
+def _ssh_family_verb(token: str) -> "str | None":
+    """The first verb ``_ssh_family_verbs`` gives for *token*, or None."""
+    verbs = _ssh_family_verbs(token)
+    return verbs[0] if verbs else None
 
 
-# ssh_config keywords whose VALUE is a command line ssh runs LOCALLY, not a
-# host.  ``-o proxycommand="ssh localhost x"`` and ``-o localcommand=…`` both
-# exec their value on THIS machine, so a value that itself opens a channel to
-# this host is a self connection; ``-o knownhostscommand=…`` likewise runs its
-# value locally (to print known_hosts lines), so it is scanned the same way.
-# scp/sftp forward ``-o`` to ssh, so the same hole reaches them.  The value is
-# checked by recursing the whole floor on it.
-_SSH_COMMAND_OPTION_KEYS: tuple[str, ...] = ("proxycommand", "localcommand", "knownhostscommand")
-
-
-# OpenSSH's valueless short flags, case-folded (the floor lowercases the whole
-# command line once at entry).  getopt lets these BUNDLE in front of an option
-# letter -- ``-voHostname=x`` is ``-v`` + ``-o Hostname=x`` -- so a glued
-# ``o``/``j`` is still the option letter after this prefix.  Value-taking
-# letters (``-l``, ``-p``, ...) are NOT here: they consume the rest of the
-# token as their argument.  A folded twin whose uppercase takes a value
-# (``-Q``, ``-M``) can only ADD a denial of a spelling ssh itself rejects,
-# never an allow.
-_SSH_VALUELESS_SHORT_FLAGS = "1246acfgkmnqstvxy"
-
-
-# Case-folded option letters that CONSUME the next token as their value, PER
-# VERB (round-19).  The walk itself stays table-free and fail-closed -- these
-# sets only decide whether the token AFTER an option keeps HOST POSITION and
-# whether it consumes the ssh/sftp positional slot.  The source is case-folded,
-# so where upper and lower case disagree on valueness the letter is IN the
-# set, i.e. treated as VALUE-TAKING: a value token mistaken for the positional
-# CONSUMES the slot and the real host after it is never checked at all
-# (``sftp -R 64 localhost``), while a host token mistaken for a value leaves
-# the slot pending, so every later token still gets the full checks --
-# over-checking is this floor's safe direction.  (This reverses the round-18
-# collision rule, whose "the DNS layer still covers a host after it" bet did
-# not survive the consumption path.)  scp/rsync have no positional slot in
-# this walk, so they need no entry.
-_VERB_VALUE_TAKING_OPT_LETTERS: "dict[str, frozenset[str]]" = {
-    "ssh": frozenset("bcdefijlmopqrsw"),
-    "sftp": frozenset("bcdfijloprsx"),
-}
-
-
-# Folded letters whose two cases DISAGREE on valueness (round-31): the letter
-# stays in the value set above (so the slot is not consumed by mistake), but
-# the swallowed token ALSO keeps full host-position checks — both candidate
-# destinations are over-checked, this floor's safe direction.  ssh: c/C, f/F,
-# m/M, q/Q, s/S.  sftp: c/C, f/F, p/P, r/R.
-_VERB_FOLD_AMBIGUOUS_OPT_LETTERS: "dict[str, frozenset[str]]" = {
-    "ssh": frozenset("cfmqs"),
-    "sftp": frozenset("cfpr"),
-}
-
-
-def _proxyjump_value_targets_self(value: str) -> bool:
-    """True if any hop in a ProxyJump chain names this host.
-
-    A ProxyJump value is a COMMA-SEPARATED chain (``localhost,far``); ssh dials
-    the first hop directly from HERE, so a self-host anywhere in the chain is a
-    self dial.  Each hop is checked (fail-closed): over-blocking a later hop is
-    the safe direction, and it keeps this simple.  The WHOLE value is checked
-    too (round-10): a brace alternation's own comma (``local{h,}ost``) is torn
-    by the hop split, and only the unsplit spelling resolves back to the word
-    bash glues together.
+def _frame_verb_choices(
+    tokens: "list[str]",
+    executed: "set[int]",
+    run_globs: "set[int]",
+    bound: "dict[str, tuple[str, ...]]",
+    case_patterns: "set[int]",
+) -> "Iterator[tuple[int, str, str | None, bool]]":
+    """``(index, token, verb, glob_verb)`` per token, once per verb it can be (``s??``
+    comes as ``scp`` and as ``ssh``, toward deny); ``None`` when it names none.
+    Lazy, so a copy the walk binds in *bound* applies to later tokens. A glob bash
+    does not run that ends its command (``git add *;``) is an operand. ``glob_verb``
+    marks a bare glob bash RUNS (``s?h``, ``env s?h``): its operands keep host glob
+    matching, while the same glob as an operand, or a lone ``*``, is a file name.
+    That test reads *run_globs*, *executed* plus the glued-split run positions.
+    A ``case`` arm's pattern word (*case_patterns*) is never a verb.
     """
-    if _operand_targets_self(value):
-        return True
-    return any(_operand_targets_self(hop) for hop in value.split(","))
-
-
-def _remote_forward_value_targets_self(value: str) -> bool:
-    """True if a remote-forward (``-R`` / RemoteForward) spec dials THIS host.
-
-    ``-R`` is the one forward whose DESTINATION is dialed FROM HERE: the far
-    sshd listens, and each accepted connection is handed back for THIS client
-    to connect to ``host:hostport`` locally -- so ``-R 2222:localhost:22``
-    gives remote users the local unsandboxed sshd.  Branch table for
-    ``_SSH_FORWARD_OPT_LETTERS`` (the others stay exempt): ``-L``/``-D``
-    destinations are dialed from the FAR side (its loopback is the far
-    machine), ``-w`` names tun devices, ``-b`` a local source bind -- none
-    dials a destination from here.  Spec shapes, colon-split OUTSIDE
-    brackets: ``[bind:]port:host:hostport`` (3-4 fields) checks the host
-    field as a connection target (DNS-classified like any host value);
-    ``[bind:]port`` (1-2 fields) is reverse-SOCKS, where the REMOTE chooses
-    every local dial destination -- loopback included -- so it fails closed.
-    The config spelling ``RemoteForward listen dest`` is whitespace-joined
-    onto ``:`` first, which reduces it to the same shape.
-    """
-    spec = ":".join(value.strip().strip("\"'").split())
-    fields: list[str] = []
-    depth = 0
-    start = 0
-    for i, ch in enumerate(spec):
-        if ch == "[":
-            depth += 1
-        elif ch == "]":
-            depth = max(0, depth - 1)
-        elif ch == ":" and depth == 0:
-            fields.append(spec[start:i])
-            start = i + 1
-    fields.append(spec[start:])
-    if len(fields) <= 2:
-        return True
-    dest = fields[-2].strip().strip("[]")
-    return bool(dest) and _operand_targets_self(dest)
-
-
-def _command_value_names_self_endpoint(value: str) -> bool:
-    """True if a ProxyCommand-style value names a LITERAL self endpoint.
-
-    The value is a local command line whose network endpoint decides where
-    the outer session lands (round-26): ``nc 127.0.0.1 22`` relays the whole
-    session to the local sshd with no ssh-family verb for the recursion to
-    see.  Each whitespace word is checked as a connection operand, and its
-    bracketed groups and separator-split fragments are checked LITERALLY --
-    fragments never resolve DNS (``dns_fallback=False``), so option words
-    like ``-connect`` or socat's ``TCP`` address prefix cannot fail closed,
-    and a resolvable alias inside a transport (``nc myalias 22``) stays the
-    documented alias residual the interim tier does not close.
-    """
-    for word in value.split():
-        stripped = word.strip("\"'")
-        if not stripped or stripped.startswith("-"):
+    for i, token in enumerate(tokens):
+        if i in case_patterns:
+            yield i, token, None, False
             continue
-        if _operand_targets_self(stripped, host_position=False):
-            return True
-        for group in re.findall(r"\[([^\]]*)\]", stripped):
-            if _host_is_self(group, dns_fallback=False):
-                return True
-        without_brackets = re.sub(r"\[[^\]]*\]", "", stripped)
-        for frag in re.split(r"[:=,]", without_brackets):
-            if frag and _host_is_self(frag, dns_fallback=False):
-                return True
-    return False
+        verbs = _ssh_family_verbs(token)
+        globbed = bool(verbs) and _ssh_verb_basename(token) not in verbs
+        if globbed and i not in executed and token.endswith((";", "|")):
+            verbs = ()
+        glob_verb = (
+            bool(verbs)
+            and globbed
+            and not any(sep in token for sep in "/\\")
+            and (i not in run_globs or not token.strip("*"))
+        )
+        if not verbs and bound:
+            stripped = token.strip("\"'")
+            verbs = bound.get(stripped, ()) or bound.get(_program_basename(stripped), ())
+        for verb in verbs or (None,):
+            yield i, token, verb, glob_verb
 
 
 def _routing_option_key_value_targets_self(key: str, value: str) -> bool:
@@ -763,56 +518,20 @@ def _routing_option_value_targets_self(token: str, *, value_slot: bool) -> bool:
     return False
 
 
-# round-17: same-line literal shell assignments.  bash substitutes ``$a`` /
-# ``${a}`` from an assignment earlier on the SAME line before exec, so
-# ``a=s; ${a}sh localhost`` runs ``ssh``.  Only literal, separator-free values
-# are modeled (optionally quoted); a value carrying ``$``, a backtick, spaces,
-# or a command separator stays unresolved -- the documented run-time residual.
-# Resolution is position-aware: a reference takes the LATEST assignment whose
-# text precedes it, exactly like bash, so ``${a}sh; a=s`` does not resolve.
-_LINE_ASSIGNMENT_RE = re.compile(
-    r"(?:\A|[;&|`(\s])([a-z_][a-z0-9_]*)=([\"']?)([a-z0-9._:@/-]*)\2(?=\Z|[)\s;&|])"
-)
-
-
-_VAR_REFERENCE_RE = re.compile(r"\$\{([a-z_][a-z0-9_]*)\}|\$([a-z_][a-z0-9_]*)")
-
-
-def _resolve_line_assignments(text: str) -> str:
-    """Substitute ``$var``/``${var}`` from literal same-line assignments."""
-    assignments: "list[tuple[int, str, str]]" = []
-    for m in _LINE_ASSIGNMENT_RE.finditer(text):
-        assignments.append((m.end(), m.group(1), m.group(3)))
-    if not assignments:
-        return text
-
-    def _substitute(match: "re.Match[str]") -> str:
-        name = match.group(1) or match.group(2)
-        value: "str | None" = None
-        for end, assigned, assigned_value in assignments:
-            if end <= match.start() and assigned == name:
-                value = assigned_value
-        return match.group(0) if value is None else value
-
-    return _VAR_REFERENCE_RE.sub(_substitute, text)
-
-
-# round-17: one-level function-call argument binding.  A same-line function
+# One-level function-call argument binding.  A same-line function
 # definition whose body dials a positional parameter (``f(){ ssh "$1" id; };
 # f localhost``) is an ordinary evasion: the literal call argument IS the
 # destination.  Each (definition, later call) pair is bound and the bound body
 # recursed through the floor.  One level only -- a function calling another
 # function is the documented residual -- and both fan-outs are capped.
 _FUNCTION_DEF_RE = re.compile(
-    # ``name() { … }``, ``function name() { … }``, and bash's parenthesis-free
-    # ``function name { … }`` keyword form (round-18) all define the same
-    # function.  The body group matches BALANCED braces one level deep
-    # (round-24): a non-greedy ``.*?`` stopped at the ``}`` inside ``${1}``,
-    # truncating the body and losing the dial.  The two alternatives are
-    # disjoint on their first character, so the group is backtracking-safe;
-    # a body nesting braces two deep stays unmatched -- same one-level scope
-    # as the binder itself (a function calling a function is the documented
-    # residual).
+    # ``name() { … }``, ``function name() { … }`` and bash's parenthesis-free
+    # ``function name { … }`` keyword form all define the same function. The body
+    # group matches BALANCED braces one level deep: a non-greedy ``.*?`` stopped at
+    # the ``}`` inside ``${1}`` would truncate the body and lose the dial. The two
+    # alternatives are disjoint on their first character, so the group is
+    # backtracking-safe; a body nesting braces two deep stays unmatched -- same
+    # one-level scope as the binder (a function calling a function is the residual).
     r"(?:function\s+([a-z_][a-z0-9_]*)\s*(?:\(\s*\))?|([a-z_][a-z0-9_]*)\s*\(\s*\))\s*"
     r"\{((?:[^{}]|\{[^{}]*\})*)\}",
     re.DOTALL,
@@ -822,45 +541,74 @@ _FUNCTION_DEF_RE = re.compile(
 _FUNCTION_BIND_CAP = 8
 
 
-# round-24: a call still INVOKES the function behind leading assignment words
-# (``x=1 f localhost``) and the invocation keywords that run their operand as
-# a command (``time f``, ``! f``, ``if f; then``).  ``command``/``exec``/
-# ``nohup`` are NOT here: ``command`` bypasses function lookup and the other
-# two exec real binaries, so none of them reaches the function body.
+# A call still INVOKES the function behind leading assignment words
+# (``x=1 f localhost``) and the invocation keywords in ``_CALL_WRAPPER_WORDS``.
 _CALL_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=\S*\Z")
 
 
-_CALL_WRAPPER_WORDS: frozenset[str] = frozenset(
-    {"time", "!", "if", "elif", "while", "until", "then", "else", "do", "{", "("}
-)
+def _bind_positional_parameters(
+    body: str, args: "list[str]", fields: "list[str] | None" = None
+) -> str:
+    """*body* with ``$1``..``$9``, ``${N}``, ``$@`` and ``$*`` replaced by *args*.
+
+    Shared by the function-call binder and the git/tar floor's ``!`` alias
+    rebuild, which bind one level of call arguments the same way.  Given
+    *fields* (each argument split as an unquoted expansion), an unquoted
+    reference takes those instead.
+    """
+    bound = body
+    unquoted = args if fields is None else fields
+    for star, values in (('"$@"', args), ("$@", unquoted), ('"$*"', args), ("$*", unquoted)):
+        bound = bound.replace(star, " ".join(values))
+    # Braced ``${N}`` has no single-digit ceiling in bash, so it binds for
+    # EVERY supplied argument; unbraced ``$N`` reads one digit (``$10`` is
+    # ``${1}0``), so it stays capped at nine.
+    for i, (arg, field) in enumerate(zip(args, unquoted), start=1):
+        bound = bound.replace('"${%d}"' % i, arg)
+        bound = bound.replace("${%d}" % i, field)
+        if i <= 9:
+            bound = bound.replace('"$%d"' % i, arg)
+            bound = bound.replace("$%d" % i, field)
+    return bound
 
 
-def _function_call_binds_self(text: str) -> bool:
-    """True if a bound (def, call) pair opens an ssh channel to this host."""
+def _function_call_binds_self(
+    text: str, written: "str | None" = None, bound_out: "list[str] | None" = None
+) -> bool:
+    """True if a bound (def, call) pair opens ssh to this host; bodies read in *written*'s case.
+
+    Given *bound_out*, each bound body is appended to it instead of judged, and True
+    means a cap was passed."""
     # The caller hands over masked text: a quoted ``{`` rides as a sentinel
     # byte while its closing ``}`` stays literal, which breaks the DEF
     # regex's balanced-brace body capture on ``"${10}"``.  Restore ONLY the
     # parameter-expansion opener -- ``${`` is an expansion, never a command
-    # boundary -- so quoted braced positionals capture and bind (round-33).
+    # boundary -- so quoted braced positionals capture and bind.
     text = text.replace("$\x06", "${")
+    written = None if written is None else written.replace("$\x06", "${")  # sliced as *text*
+    if written is not None and (len(written) != len(text) or written.lower() != text):
+        written = None
     for def_count, m in enumerate(_FUNCTION_DEF_RE.finditer(text)):
         if def_count >= _FUNCTION_BIND_CAP:
             # Past the cap the binder cannot resolve what a definition does,
             # so it fails CLOSED: a 9th definition is deniable padding, not a
-            # command shape the floor can clear (round-30).
+            # command shape the floor can clear.
             return True
         name, body = m.group(1) or m.group(2), m.group(3)
         # The caller hands over masked text (quoted separators AND quoted
         # braces ride as mask bytes), so a quoted ``"${10}"`` reads as
         # ``"$\x0610}"`` here.  Unmask the captured body before binding or
-        # the braced replacements never match (round-33).
+        # the braced replacements never match.
         body = _unmask_separators(body)
         if "$" not in body:
             continue  # nothing to bind
+        written_body = written and _unmask_separators(written[m.start(3) : m.end(3)])
         call_count = 0
-        for segment in re.split(r"[;&|\n]", text[m.end() :]):
+        segments = re.split(r"[;&|\n]", text[m.end() :])
+        written_segments = segments if written is None else re.split(r"[;&|\n]", written[m.end() :])
+        for segment, written_segment in zip(segments, written_segments):
             words = segment.split()
-            # round-24: skip leading assignment words and invocation keywords
+            # Skip leading assignment words and invocation keywords
             # -- both still invoke the function.  Any OTHER leading word means
             # the name is an argument (``echo f localhost``), not a call.
             idx = 0
@@ -874,99 +622,591 @@ def _function_call_binds_self(text: str) -> bool:
             call_count += 1
             if call_count > _FUNCTION_BIND_CAP:
                 # Same fail-closed rule as the definition cap: the 9th call
-                # of one name is unresolvable padding, so deny (round-30).
+                # of one name is unresolvable padding, so deny.
                 return True
             args = [w.strip("\"'") for w in words[idx + 1 :]]
-            bound = body
-            joined = " ".join(args)
-            for star in ('"$@"', "$@", '"$*"', "$*"):
-                bound = bound.replace(star, joined)
-            # Braced ``${N}`` has no single-digit ceiling in bash, so it
-            # binds for EVERY supplied argument; unbraced ``$N`` reads one
-            # digit (``$10`` is ``${1}0``), so it stays capped at nine
-            # (round-33).
-            for i, arg in enumerate(args, start=1):
-                bound = bound.replace('"${%d}"' % i, arg)
-                bound = bound.replace("${%d}" % i, arg)
-                if i <= 9:
-                    bound = bound.replace('"$%d"' % i, arg)
-                    bound = bound.replace("$%d" % i, arg)
-            if bound != body and _is_ssh_to_self(bound):
+            bound = _bind_positional_parameters(body, args)
+            written_args = [w.strip("\"'") for w in written_segment.split()[idx + 1 :]]
+            written_bound = written_body and _bind_positional_parameters(written_body, written_args)
+            if bound != body and bound_out is not None:
+                bound_out.append(bound)
+            elif bound != body and _is_ssh_to_self(
+                bound, raw_text=_unsubstituted(_written_nested(bound, written_bound))
+            ):
                 return True
     return False
 
 
-def _is_ssh_to_self(text_lower: str) -> bool:
-    """True if *text_lower* opens an ssh/scp/sftp/rsync channel to THIS host.
+def _ssh_floor_source_text(text_lower: str, cased: "str | None" = None) -> str:
+    """The ssh floor's source pre-walk: *text_lower* as the walk reads it.
 
-    Structural for the same reason the other floors are: the target hides
-    behind options, redirects, quoting, and prefixes.  The argv walk is
-    FAIL-CLOSED about option grammar: EVERY token that could be an operand —
-    including one sitting where an option's value would go — is checked
-    against the self-host set.  The per-verb value-taking table
-    (``_VERB_VALUE_TAKING_OPT_LETTERS``) never exempts a token from that
-    check; it only decides whether the token after an option keeps HOST
-    POSITION (the DNS-layer gate) and whether it consumes the ssh/sftp
-    positional slot, with collisions resolved toward value-taking — the
-    over-checking direction (a valueless-flag table exempting the target
-    itself is the shape that mis-consumed ``scp -r localhost:…``).  A
-    non-forwarding option value (a port, a cipher) never names this host, so
-    the check costs nothing; a self-host hiding in value position is denied.
-    The one carved-out value class is the forward/bind specs
-    (``_SSH_FORWARD_OPT_LETTERS``): ``ssh -L 127.0.0.1:8080:db:5432
-    far-host`` names a local LISTEN address, not a destination, and must
-    stay allowed.
-    ssh/sftp consume their FIRST unshadowed operand as the positional host
-    (later operands are the remote command, where a word like "localhost" is
-    data, not a destination); scp/rsync accept a target in any operand
-    position.  ``opt=value`` tokens (``-ohostname=localhost``,
-    ``-o proxyjump=localhost``) have their value checked too.  Redirections
-    are stepped over the way bash removes them from argv.  Same argv-boundary
-    discipline as the self-kill floor: the walk is substitution-aware and
-    stops at this command's own separator.
+    Empty expansions collapsed, statically decidable flat substitutions
+    (``$(printf localhost)``) spliced in, literal same-line assignments
+    substituted (:func:`_ssh_floor_unmasked_text`), and quoted separators
+    masked -- in that order.  The git/tar floor reads the same text, so it sees
+    every spelling this floor resolves.
+    """
+    # Mask every ``;``/``|`` that is QUOTED or backslash-escaped in the source to
+    # a sentinel BEFORE tokenization, so a quoted separator surviving into a
+    # shlex-dequoted token (``scp 'a;b' localhost:/x``) is not read as a
+    # command boundary by ``_ends_argv`` -- which would end the walk before the
+    # real target and let the connection through. It is restored only at the
+    # faithful operand/routing checks; recursion sites get the masked text
+    # unchanged -- the mask is idempotent, their quotes already gone.
+    return _mask_quoted_separators(_ssh_floor_unmasked_text(text_lower, cased))
 
-    Two evasions are neutralized before the walk.  Empty command substitutions
-    (``s$()sh``, ``local$()host``) expand to nothing, so they are collapsed out
-    of the source text first -- otherwise they hide the verb from the substring
-    gate and the self-host from an operand.  Quote and backslash splices
-    (``ss""h``, ``s\\sh``) are rejoined by shlex in the tokens but still hide the
-    verb from the raw-substring gate, so the gate probes a splice-stripped copy.
-    Two value classes are command lines this host runs LOCALLY rather than
-    hosts, and both recurse this floor on the value: ssh's
-    ``-o proxycommand=``/``-o localcommand=`` (in
-    ``_routing_option_value_targets_self``) and rsync's ``-e``/``--rsh``.
-    rsync also honors a leading ``RSYNC_RSH=`` environment assignment as the
-    same selector -- handled in the walk below; the wider remote-shell env-var
-    family (``GIT_SSH_COMMAND`` and the like) is a documented residual, as are
-    the shell-builtin export spellings (``declare -x``/``typeset -x``), which
-    are not leading-assignment syntax and so are not modeled by the walk.
+
+def _ssh_floor_unmasked_text(text_lower: str, cased: "str | None" = None) -> str:
+    """:func:`_ssh_floor_source_text` before its quoted separators are masked.
+
+    *cased*, when given, is *text_lower* in its submitted case; the same-line assignment
+    resolver uses it to match a name case-sensitively. Without it, names match lowered,
+    as on main.
     """
     # Collapse empty expansions in the SOURCE so the gate and tokenization both
     # read the spliced-out spelling (``s$()sh localhost`` -> ``ssh localhost``).
     text_lower = _EMPTY_EXPANSION_RE.sub("", text_lower)
 
     # A flat command substitution whose output is statically decidable
-    # (``$(printf localhost)``, backtick ``echo localhost``) IS its output by
-    # the time the kernel sees the command line, so splice that output into
-    # the source before the probe and the walk -- the resolved self-host is
-    # then an ordinary operand, glued spellings (``local$(printf host)``)
-    # included.  ``_static_substitution_output`` resolves only echo/printf
-    # literals; every other body keeps its original text (the ``$(hostname``
-    # hints below read it) and stays the documented run-time residual.  A
-    # single-quoted spelling resolves too -- an over-approximation toward
-    # deny, accepted for a deny floor.
-    def _splice_static_substitution(match: "re.Match[str]") -> str:
-        body = match.group(1) if match.group(1) is not None else match.group(2)
-        out = _static_substitution_output(body)
-        return match.group(0) if out == "\x00" else out
+    # (``$(printf localhost)``, backtick ``echo localhost``) IS its output by the
+    # time the kernel sees the command line, so splice it into the source before the
+    # probe and walk -- the self-host is then an ordinary operand, glued spellings
+    # (``local$(printf host)``) included. ``_static_substitution_output`` resolves
+    # only echo/printf literals; every other body keeps its text (the ``$(hostname``
+    # hints below read it) and stays the run-time residual. A single-quoted spelling
+    # resolves too (toward deny); only the first word is spliced, except an echo's
+    # every printed word in the git/tar floor's extra reading (``_WHOLE_ECHO``). An
+    # escaped backtick stays unspliced here; one level down the ``_MAIN_READING``
+    # pass splices it.
+    spliced = _splice_static_substitutions(text_lower)
+    # The caller's lowered pass always runs, so this exact read can only add a refusal.
+    aligned = (
+        cased
+        if cased is not None
+        and len(cased) == len(spliced)
+        and spliced == cased.lower()
+        and _is_flat_simple_sequence(spliced)
+        else None
+    )
+    # Substitute ``$a``/``${a}`` from literal same-line assignments (``a=s;
+    # ${a}sh localhost`` -> ``ssh localhost``) so neither the verb nor the operand
+    # can be spliced from statically-known text. Values are separator-free by
+    # construction, so the substitution cannot fabricate a command boundary.
+    return _resolve_line_assignments(spliced, aligned)
 
-    text_lower = _FLAT_SUBSTITUTION_RE.sub(_splice_static_substitution, text_lower)
-    # round-17: substitute ``$a``/``${a}`` from literal same-line assignments
-    # (``a=s; ${a}sh localhost`` -> ``ssh localhost``) so neither the verb nor
-    # the operand can be spliced from statically-known text.  Values are
-    # separator-free by construction, so the substitution cannot fabricate a
-    # command boundary the masking below would misread.
-    text_lower = _resolve_line_assignments(text_lower)
+
+def _unsubstituted(written: "str | None", walked: "str | None" = None) -> "str | None":
+    """*written*, or None where its pre-walk (*walked*) changes it or the frame tokens of
+    it or its masked copy put a ``-`` into a word (:func:`_resolves_no_option_word`)."""
+    if written is None or (walked or _ssh_floor_unmasked_text(written)) != written:
+        return None
+    masked = _mask_quoted_separators(written, blank_bodies=True)
+    return written if _resolves_no_option_word(written, masked) else None
+
+
+class _FrameEnvironment:
+    """The environment assignments one frame of the walk has seen, by name.
+
+    Fed every non-verb word of a frame in order (``observe``).  Bash applies a
+    leading assignment to the WHOLE simple command that follows -- the command
+    word and every child it execs, wrappers of any shape (``env``/``command``/
+    ``timeout`` …) included -- so an ordinary word does NOT drop the pending
+    value; only a command separator ends that simple command and clears it
+    (tracked substitution-aware, so a ``;`` inside ``$( … )`` does not).
+    ``export`` makes the value persist for the rest of the line, so an
+    exported value is remembered separately and survives separators.  Which
+    words are assignments, and which names a bare ``export NAME`` promotes,
+    are the caller's (*parse_assignment*, *exportable*).
+
+    The floors read lower-cased text, so ``GIT_SSH_COMMAND`` and
+    ``git_ssh_command`` arrive as one name although the shell keeps two
+    variables.  Every store therefore keeps EVERY distinct value seen under a
+    name, in order, and a reader checks them all: a benign value in one case
+    cannot hide a self-dialing value in the other.  The cost is a refusal when
+    a later same-name value really did replace a self-dialing one.
+    """
+
+    def __init__(
+        self,
+        parse_assignment: "Callable[[str], tuple[str, str] | None]",
+        exportable: "Callable[[str], bool]",
+    ) -> None:
+        self._parse_assignment = parse_assignment
+        self._exportable = exportable
+        self.pending: dict[str, list[str]] = {}
+        self.exported: dict[str, list[str]] = {}
+        # Names declared for export BEFORE any value exists (the POSIX
+        # ``export VAR; VAR=value`` order): a later assignment to a
+        # marked name is exported the moment it lands.  Never cleared by
+        # separators.
+        self.export_marked: set[str] = set()
+        # Every plain assignment value seen in this frame, PER NAME (independent
+        # names — one shared slot would let a later far assignment overwrite an
+        # earlier self value), wherever it appeared: a shell variable persists
+        # for the rest of the line even after the simple command it prefixed
+        # ends, so a later bare ``export NAME`` (the POSIX ``VAR=value; export
+        # VAR`` two-step) promotes THAT name's values into the environment.
+        # Never cleared by separators.
+        self.assigned: dict[str, list[str]] = {}
+        self.prev_stripped_tok: "str | None" = None
+        self.prev_program = False  # whether that word was its command's program word
+        # ``export`` and the ``declare -x`` / ``typeset -x`` forms export every
+        # assignment operand in their command, not only the adjacent one.
+        self.inside_export_command = False
+        self.outer_depth = 0
+
+    def observe(self, token: str, stripped_tok: str, program: bool = False) -> bool:
+        """Read one non-verb word; True when a command separator ended its simple command.
+
+        *program* is True when the word is its command's program word.  Only an
+        ``export``/``declare``/``typeset`` there exports: the same word as an
+        argument of another program (``echo export A=x``) is data.
+        """
+        ended = False
+        assign = self._parse_assignment(stripped_tok)
+        if assign is not None:
+            env_name, value = assign
+            self._keep(self.pending, env_name, [value])
+            self._keep(self.assigned, env_name, [value])
+            if self.inside_export_command or env_name in self.export_marked:
+                self._keep(self.exported, env_name, [value])
+        else:
+            exported_name = stripped_tok.rstrip(";&")
+            if (program and exported_name == "export") or (
+                self.prev_program
+                and self.prev_stripped_tok in ("declare", "typeset")
+                and exported_name == "-x"
+            ):
+                self.inside_export_command = True
+            elif self.inside_export_command and self._exportable(exported_name):
+                # Bare ``export NAME`` after an earlier plain assignment: THAT
+                # name's stored value enters the environment.  Declared BEFORE
+                # any value (export-first), the name is marked so the later
+                # assignment exports itself.  The state spans every operand in
+                # this export command and ends only at its command boundary.
+                self.export_marked.add(exported_name)
+                if exported_name in self.assigned:
+                    self._keep(self.exported, exported_name, self.assigned[exported_name])
+            self.outer_depth += _substitution_depth_delta(token)
+            if self.outer_depth <= 0 and _ends_argv(token):
+                # A command separator ends the simple command the
+                # leading assignment prefixed; pending does not cross it.
+                self.pending.clear()
+                self.inside_export_command = False
+                ended = True
+            self.outer_depth = max(self.outer_depth, 0)
+        self.prev_stripped_tok = stripped_tok
+        self.prev_program = program
+        return ended
+
+    @staticmethod
+    def _keep(store: "dict[str, list[str]]", name: str, values: "list[str]") -> None:
+        """Add each of *values* to *store*'s list for *name*, once and in order."""
+        kept = store.setdefault(name, [])
+        kept.extend(value for value in values if value not in kept)
+
+    def value(self, name: str) -> "str | None":
+        """*name*'s value for a command run here: pending, else exported.
+
+        When ANY pending or exported value kept under *name* is a command line
+        ``_is_ssh_to_self`` reads as dialing this host, that value is returned
+        instead, so the caller's self check sees it whichever case was real.
+        """
+        for candidate in (*self.pending.get(name, ()), *self.exported.get(name, ())):
+            if _is_ssh_to_self(candidate):
+                return candidate
+        current = self.pending.get(name) or self.exported.get(name)
+        return current[-1] if current else None
+
+
+# How many :func:`_is_ssh_to_self` readings may be open at once. Each nested
+# double-quoted ``$( )``, bound function body or carried value opens one more, so
+# a crafted command could otherwise nest past Python's recursion limit.
+# Only text that names an ssh-family verb ever recurses, and a reading past the
+# bound is refused, never allowed.
+_MAX_SSH_READING_DEPTH = 32
+_ssh_reading_depth = contextvars.ContextVar("_ssh_reading_depth", default=0)
+
+
+def _plain_case_word(word: str) -> bool:
+    """True if *word* is only letters, digits and ``@ / . - _ * ? |``, as written."""
+    return bool(word) and all((c.isascii() and c.isalnum()) or c in "@/.-_*?|" for c in word)
+
+
+def _plain_case_patterns(written: "list[str]") -> "list[str] | None":
+    """The ``)``-ending pattern words of each ``case`` in *written*, or ``None``.
+
+    *written* is the frame's words as the user wrote them, quotes, backslashes
+    and letter case kept. Every word that reads as ``case`` must be the keyword
+    written plainly at the start of a command, followed by a plain word or
+    ``"$NAME"``, then ``in``, then arms of a pattern, simple words and ``;;``,
+    then ``esac`` or ``esac;`` alone. Anything else is ``None``.
+    """
+    found: list[str] = []
+    i, n = 0, len(written)
+    while i < n:
+        word = written[i]
+        if _shell_normalizer._dequote_token(word).lower() != "case":
+            i += 1
+            continue
+        prev = written[i - 1] if i else ";"
+        opens = prev in ("&&", "||", "then", "do", "else", "{") or prev.endswith(";")
+        subject = written[i + 1] if i + 1 < n else ""
+        # ``"$NAME"``: a double-quoted simple variable.
+        var = subject[2:-1] if subject.startswith('"$') and subject.endswith('"') else ""
+        named = var[:1] not in ("", *"0123456789") and all(
+            (c.isascii() and c.isalnum()) or c == "_" for c in var
+        )
+        if not (
+            word == "case"
+            and opens
+            and i + 2 < n
+            and written[i + 2] == "in"
+            and (_plain_case_word(subject) or named)
+        ):
+            return None
+        i += 3
+        while True:
+            # A newline arrives as a ``;`` word; bash allows one between arms.
+            while i < n and written[i] == ";":
+                i += 1
+            if i >= n:
+                return None
+            if written[i] in ("esac", "esac;"):
+                i += 1
+                break
+            # The pattern list: ``a | b)`` or ``a|b)``, one ``)`` at its end only.
+            start = i
+            while i < n and not written[i].endswith(")"):
+                i += 1
+            if i >= n:
+                return None
+            pattern = "".join(written[start : i + 1])[:-1]
+            if pattern.startswith("("):
+                pattern = pattern[1:]
+            if not _plain_case_word(pattern) or written[start] in ("esac", "esac;"):
+                return None
+            found.append(written[i].lower())
+            i += 1
+            # The arm body: simple words up to the ``;;`` that ends the arm, or an
+            # ``esac`` right after the last arm's body.
+            while True:
+                if i >= n:
+                    return None
+                word = written[i]
+                if word in ("esac", "esac;"):
+                    break
+                i += 1
+                if word == ";;":
+                    break
+                if word == ";":
+                    continue  # a newline inside the arm body
+                closes = word.endswith(";;")
+                word = word[:-2] if closes else word
+                if word in _CASE_BODY_KEYWORDS or any(c in word for c in "()`$<>|&;\\'\""):
+                    return None
+                if closes:
+                    break
+    return found
+
+
+def _plain_case_pattern_indices(tokens: "list[str]", written: "str | None") -> "set[int]":
+    """The closing pattern words (``*)``) of each ``case`` in *tokens*, or nothing.
+
+    The set is returned only when *written*, the frame's source as the user wrote
+    it, is a plainly written case (:func:`_plain_case_patterns`) whose pattern
+    words are exactly the ``)``-ending ones that
+    :func:`_argv_rules._case_arm_pattern_indices` finds in *tokens*. Without the
+    written source, or on any other shape, it returns an empty set, so every word
+    keeps its verb reading.
+    """
+    reader = {
+        i for i in _argv_rules._case_arm_pattern_indices(tokens)[0] if tokens[i].endswith(")")
+    }
+    if not reader or written is None:
+        return set()
+    # A newline ends a command, as in the frame's own tokens.
+    spaced = "".join(
+        " ; " if step.active and step.char == "\n" else step.text
+        for step in _shell_normalizer._iter_shell_chars(written)
+    )
+    patterns = _plain_case_patterns(_shell_normalizer._split_shell_words(spaced))
+    return reader if patterns == [tokens[i] for i in sorted(reader)] else set()
+
+
+def _bounded_ssh_reading(read: "Callable[..., bool]") -> "Callable[..., bool]":
+    """*read*, refused (True) once ``_MAX_SSH_READING_DEPTH`` readings are open."""
+
+    @functools.wraps(read)
+    def bounded(text_lower: str, *, own_line: bool = False, raw_text: "str | None" = None) -> bool:
+        depth = _ssh_reading_depth.get()
+        if depth >= _MAX_SSH_READING_DEPTH:
+            return True
+        token = _ssh_reading_depth.set(depth + 1)
+        try:
+            return read(text_lower, own_line=own_line, raw_text=raw_text)
+        finally:
+            _ssh_reading_depth.reset(token)
+
+    return bounded
+
+
+@_bounded_ssh_reading
+def _is_ssh_to_self(
+    text_lower: str, *, own_line: bool = False, raw_text: "str | None" = None
+) -> bool:
+    """:func:`_judge_ssh_to_self`, read once per gate call: a bound body re-reads the
+    bodies nested in it. The key holds the reading, its depth and the submitted text,
+    so a reused verdict is the one this depth and this casing would give."""
+    from .shell_commands import _CALL_VIEWS  # local: the facade serves every module name
+
+    memo = _CALL_VIEWS.get()
+    reading = (
+        _MAIN_READING.get(),
+        _LITERAL_HOSTS.get(),
+        _HEREDOC_RESET.get(),
+        _WHOLE_ECHO.get(),
+        _ssh_reading_depth.get(),
+    )
+    key = ("ssh_to_self", text_lower, own_line, raw_text, *reading)
+    if memo is None:
+        return _ssh_to_self_union(text_lower, own_line, raw_text)
+    if key not in memo:
+        memo[key] = _ssh_to_self_union(text_lower, own_line, raw_text)
+    return bool(memo[key])
+
+
+def _ssh_to_self_union(text_lower: str, own_line: bool, raw_text: "str | None") -> bool:
+    """Refuse if main's lowered-variable read OR the exact-case read reaches self.
+    The lowered pass is exactly main; the exact pass can only ADD a refusal, never
+    turn one of main's into an allow (a self operand main forms is never dropped)."""
+    if _judge_ssh_to_self(text_lower, own_line, raw_text, exact_vars=False):
+        return True
+    # The exact read differs from main's only where a ``$`` reference resolves
+    # against an upper-case same-line assignment; else it repeats main, so skip.
+    may_differ = raw_text is not None and raw_text != text_lower and "$" in text_lower
+    if may_differ and _exact_read_may_add_refusal(text_lower, raw_text):
+        return _judge_ssh_to_self(text_lower, own_line, raw_text, exact_vars=True)
+    return False
+
+
+#: What a plain arithmetic body may hold: digits, letters, ``_``, blanks, ``( ) [ ]``
+#: and operators that start no redirection, list or substitution in any shell.
+_PLAIN_ARITH_CHARS = frozenset("0123456789abcdefghijklmnopqrstuvwxyz_ \t+-*/%=!^~?:,()[]")
+#: Two operands with only blanks between them: a command and its argument, not math.
+_ARITH_SIDE_BY_SIDE_RE = re.compile(r"[\w\]][ \t]+[\w\[]")
+_ARITH_OPERAND_RE = re.compile(r"[\w\[\]]+")
+
+
+def _plain_arithmetic_end(text: str, at: int) -> "int | None":
+    """Where the plain arithmetic body starting at *at* (just past ``$((``) ends, or None.
+
+    The ``(`` before *at* must close right before the ``)`` that ends ``$(``, as bash
+    requires (``$((a) + (b))`` is a command substitution); the body is plain as
+    :func:`_squeeze_plain_arithmetic` says.
+    """
+    depth = 0
+    for i in range(at, len(text)):
+        ch = text[i]
+        if ch not in _PLAIN_ARITH_CHARS:
+            return None
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                break
+            depth -= 1
+    else:
+        return None
+    body = text[at:i]
+    if not text.startswith(")", i + 1) or _ARITH_SIDE_BY_SIDE_RE.search(body):
+        return None
+    if any(_ssh_family_verbs(word) for word in _ARITH_OPERAND_RE.findall(body)):
+        return None
+    return i
+
+
+def _expanded_dollar_offsets(text: str) -> "frozenset[int]":
+    """Offsets of each ``$`` in *text* that bash expands: unquoted, or a ``$(`` inside
+    double quotes, as :func:`shell_commands.read_commands` reads the line. A ``$`` in
+    single quotes, in ``$'...'``, escaped, in a comment or in a here-document body is
+    text bash keeps as written, so it is not in the set. One body is read as a script
+    of its own, its own quotes counted: a body that ``cat > F`` stores in a plain file
+    (:func:`_body_stored_in_file`), which only a later run of F reads. Any other body
+    can come back as a word (``"$(cat <<'EOF' ...)"``, a pipe into ``xargs``)."""
+    from .shell_commands import SUBST, read_commands
+
+    def _offsets(script: str, base: int) -> "set[int]":
+        found = set()
+        for command in read_commands(script, heredocs=True):
+            found |= {
+                base + step.start
+                for step in command.steps
+                if (step.text == SUBST and step.state == 2)
+                or (step.char == "$" and step.active and step.state == 0)
+            }
+            if base == 0 and _body_stored_in_file(command):
+                doc = command.heredocs[0]
+                found |= _offsets(script[doc.start : doc.end], doc.start)
+        return found
+
+    return frozenset(_offsets(text, 0))
+
+
+def _body_stored_in_file(command: "ShellCommand") -> bool:
+    """True if *command* is ``cat > F <<TAG`` or ``cat >> F <<TAG``, F a plain path
+    outside ``/dev`` and ``/proc``, with no pipe after it: the body goes to F only."""
+    out = [(op.raw, target) for op, target in command.redirects if not op.raw.startswith("<<")]
+    if [word.raw for word in command.argv] != ["cat"] or len(command.redirects) != 2:
+        return False
+    if len(out) != 1 or len(command.heredocs) != 1 or command.separator.startswith("|"):
+        return False
+    op, target = out[0]
+    path = op.lstrip(">") if target is None else (target.raw if op in (">", ">>") else "")
+    device = posixpath.normpath("/" + path.lstrip("/")).startswith(("/dev/", "/proc/"))
+    return op.startswith(">") and _is_plain_path(path) and not device
+
+
+def _squeeze_plain_arithmetic(text_lower: str, raw_text: "str | None") -> "tuple[str, str | None]":
+    """*text_lower* and *raw_text* with the blanks taken out of each plain ``$(( ))`` body.
+
+    bash, zsh, ksh and dash read ``$((X))`` as one word and run no word of *X*, so
+    ``$((CNT * 10))`` multiplies. Split at its blanks, *X* reads as a subshell whose
+    ``*`` is a glob verb and whose ``0`` is the unspecified address. A body is plain
+    when :func:`_plain_arithmetic_end` finds its end, no ``$`` or ``\\`` comes right
+    before the ``$((``, and no operand in it can name an ssh verb. Only a ``$((`` that
+    bash expands is squeezed (:func:`_expanded_dollar_offsets`): bash keeps a quoted
+    ``'$((a * b))'`` as written, the same text as ``\\$\\(\\(a\\ \\*\\ b\\)\\)``, so
+    squeezing one spelling would make two names of one file differ. PowerShell runs a
+    ``$( )`` body as a command, so nothing changes on Windows, nor where *raw_text* is
+    not *text_lower* in another case.
+    """
+    from kiro_crew import platform_compat
+
+    if (
+        "$((" not in text_lower
+        or platform_compat.IS_WINDOWS
+        or (raw_text is not None and raw_text.lower() != text_lower)
+        or (raw_text is not None and len(raw_text) != len(text_lower))
+    ):
+        return text_lower, raw_text
+    cuts: "list[tuple[int, int]]" = []
+    expanded = _expanded_dollar_offsets(text_lower if raw_text is None else raw_text)
+    start = text_lower.find("$((")
+    while start >= 0:
+        escaped = start > 0 and text_lower[start - 1] in "$\\" or start not in expanded
+        end = None if escaped else _plain_arithmetic_end(text_lower, start + 3)
+        if end is None:
+            start = text_lower.find("$((", start + 1)
+            continue
+        cuts.append((start + 3, end))
+        start = text_lower.find("$((", end)
+    if not cuts:
+        return text_lower, raw_text
+
+    def _squeezed(text: str) -> str:
+        out, pos = [], 0
+        for begin, end in cuts:
+            out += [text[pos:begin], text[begin:end].replace(" ", "").replace("\t", "")]
+            pos = end
+        return "".join(out) + text[pos:]
+
+    return _squeezed(text_lower), None if raw_text is None else _squeezed(raw_text)
+
+
+def _judge_ssh_to_self(
+    text_lower: str, own_line: bool, raw_text: "str | None" = None, exact_vars: bool = True
+) -> bool:
+    """True if *text_lower* opens an ssh/scp/sftp/rsync channel to THIS host.
+
+    Structural for the same reason the other floors are: the target hides behind
+    options, redirects, quoting, and prefixes. The argv walk is FAIL-CLOSED about
+    option grammar: EVERY token that could be an operand -- including one where an
+    option's value would go -- is checked against the self-host set. The per-verb
+    value-taking table (``_VERB_VALUE_TAKING_OPT_LETTERS``) never exempts a token
+    from that check; it only decides whether the token after an option keeps HOST
+    POSITION (the DNS-layer gate) and whether it consumes the ssh/sftp positional
+    slot, collisions resolved toward value-taking -- the over-checking direction (a
+    valueless-flag table exempting the target mis-consumed ``scp -r localhost:…``).
+    A non-forwarding option value (a port, a cipher) never names this host, so the
+    check costs nothing; a self-host hiding in value position is denied. The one
+    carved-out value class is the forward/bind specs (``_SSH_FORWARD_OPT_LETTERS``):
+    ``ssh -L 127.0.0.1:8080:db:5432 far-host`` names a local LISTEN address, not a
+    destination, and must stay allowed.
+    ssh/sftp consume their FIRST unshadowed operand as the positional host (later
+    operands are the remote command, where "localhost" is data); scp/rsync accept a
+    target in any operand position. ``opt=value`` tokens (``-ohostname=localhost``,
+    ``-o proxyjump=localhost``) have their value checked too. Redirections are
+    stepped over the way bash removes them from argv. Same argv-boundary discipline
+    as the self-kill floor: the walk is substitution-aware and stops at this
+    command's own separator.
+
+    Two evasions are neutralized before the walk. Empty command substitutions
+    (``s$()sh``, ``local$()host``) expand to nothing, so they are collapsed out of
+    the source first -- else they hide the verb from the substring gate and the
+    self-host from an operand. Quote and backslash splices (``ss""h``, ``s\\sh``)
+    are rejoined by shlex but still hide the verb from the raw-substring gate, so
+    the gate probes a splice-stripped copy. Two value classes are command lines this
+    host runs LOCALLY, and both recurse this floor on the value: ssh's
+    ``-o proxycommand=``/``-o localcommand=`` (in
+    ``_routing_option_value_targets_self``) and rsync's ``-e``/``--rsh``. rsync also
+    honors a leading ``RSYNC_RSH=`` assignment as the same selector -- handled in the
+    walk below; the wider env-var family (``GIT_SSH_COMMAND`` and the like) is a
+    documented residual. For the rsync variables this floor tracks, every assignment
+    operand of ``export`` / ``declare -x`` / ``typeset -x`` persists through the
+    command boundary.
+    """
+    # One simple ``gh search`` line runs only gh, which runs none of its words.
+    if own_line and raw_text is not None and _argv_rules.is_one_plain_gh_search_line(raw_text):
+        return False
+    text_lower, raw_text = _squeeze_plain_arithmetic(text_lower, raw_text)
+    # A here-document body that no program on the line runs is data, not argv: the
+    # self floor's view blanks it, and the line read that way may allow. The view
+    # reads neither a ``\r`` (it drops one from a tag but not from the closing line,
+    # where bash keeps it) nor bash's join of a ``<<`` line that ends in a backslash,
+    # so on such a line this floor reads the whole line as before. bash matches a
+    # closing line case-sensitively, so the bodies are found on the words as written
+    # and only then lowered; without them the view is not taken. These guards only
+    # turn the allow off, so the floor never refuses more than without the view.
+    cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
+    view = text_lower if cased is None else _heredoc_data_view(cased, python_programs=True).lower()
+    if (
+        view != text_lower
+        and "\r" not in text_lower
+        and not any("<<" in ln and ln.endswith("\\") for ln in text_lower.split("\n"))
+        and not _is_ssh_to_self(view, own_line=own_line)
+    ):
+        return False
+    # Close the quote a here-document body leaves open (the shared walk-reset the
+    # self floor uses too), so the mask and the frame tokenizer below read the
+    # text after the closing line as unquoted instead of pulling ``ssh localhost``
+    # into a quoted blob. The body reader is untouched. This runs ONLY in the
+    # extra ``_HEREDOC_RESET`` pass ``_reaches_self_over_ssh`` adds: the ordinary
+    # and main-reading passes keep a body's quotes as origin/main read them, so
+    # the reset is a purely ADDITIONAL denial and never removes one main had.
+    # The bodies are found on the words as written (*cased*), since bash closes a body
+    # only on its tag with case; without them, on the lowered line as before.
+    messages = not _HEREDOC_RESET.get()
+    if own_line and "<<" in text_lower and _HEREDOC_RESET.get():
+        reset = _shell_normalizer._heredoc_body_quotes_literal(cased or text_lower)
+        messages = reset == (cased or text_lower)
+        text_lower = reset.lower() if cased is not None else reset
+    # Single quotes read as literal only in the caller's own line, and only when it
+    # has no live substitution opener before the splices below rewrite it: a spliced
+    # static output (``x'y``) could otherwise pair into quotes around a live one.
+    literal = own_line and _only_single_quoted_openers(text_lower)
+    # The words as written, when the line had upper case (see the frame loop).
+    cased_text = raw_text if raw_text is not None and raw_text != text_lower else None
+    same_case = raw_text is not None and cased_text is None
+    # The source pre-walk (empty expansions, static substitutions, same-line
+    # assignments) is ``_ssh_floor_unmasked_text``, shared with the git/tar floor;
+    # the double-quoted substitution bodies below are read from the text it returns.
+    # Pass the submitted line so same-line variable names resolve case-sensitively
+    # on the exact pass; the lowered pass (exact_vars False) reads names as main.
+    text_lower = _ssh_floor_unmasked_text(text_lower, raw_text if exact_vars else None)
+    unmasked = text_lower
+    if _cannot_name_ssh_verb(text_lower):
+        return False
     # Mask every ``;``/``|`` that is QUOTED or backslash-escaped in the source to
     # a sentinel BEFORE tokenization, so a quoted separator surviving into a
     # shlex-dequoted token (``scp 'a;b' localhost:/x``) is not read as a
@@ -974,136 +1214,123 @@ def _is_ssh_to_self(text_lower: str) -> bool:
     # real target and let the connection through.  It is restored only at the
     # faithful operand/routing checks below; recursion sites receive the masked
     # text unchanged (the mask is idempotent -- their quotes are already gone).
-    text_lower = _mask_quoted_separators(text_lower)
-    # Quote/backslash splices survive into the tokens (shlex rejoins them) but
-    # defeat this raw-substring gate, so probe a copy with them stripped out.
-    # round-20 (Opus): bash decodes ANSI-C quoting ($'\x73\x73\x68' -> ssh)
-    # before exec, and the operand walk's tokenizer resolves it too -- so the
-    # gate guarding that walk probes the DECODED text, or a verb spelling the
-    # walk would deny slips past the gate the walk never gets to correct.
-    probe = _decode_shell_quoted_literals(text_lower)
-    probe = probe.replace('"', "").replace("'", "").replace("\\", "")
-    # bash substitutes ``${VAR:-word}`` defaults before exec, so the verb can
-    # be spliced from statically-known text (``s${U:-s}h`` -> ``ssh``).
-    # Resolve the same forms the operand walk resolves; a bare ``$VAR`` whose
-    # value exists only at run time stays the documented fail-open residual.
-    probe = _resolve_param_defaults(probe)
-    if not any(verb in probe for verb in _SSH_FAMILY_VERBS) and not _glob_can_name_ssh_verb(probe):
+    kept = _mask_quoted_separators(text_lower)
+    text_lower = _mask_quoted_separators(text_lower, blank_bodies=True)
+    # The verb gate probes *kept*, the copy whose body quotes stay as written.
+    if not _may_name_ssh_verb(kept):
         return False
-    # round-17: bind one level of function-call arguments (``f(){ ssh "$1"
+    # Bind one level of function-call arguments (``f(){ ssh "$1"
     # id; }; f localhost``) and recurse on the bound body -- the literal call
     # argument is the destination the walk below cannot see through ``$1``.
-    if _function_call_binds_self(text_lower):
+    # The same pre-walk on the words as written, for the frames and nested readings below.
+    written_unmasked = None if cased_text is None else _ssh_floor_unmasked_text(cased_text)
+    nested_written = written_unmasked if _unsubstituted(cased_text, written_unmasked) else None
+    written_kept = None if nested_written is None else _mask_quoted_separators(nested_written)
+    if _function_call_binds_self(kept, written_kept):
         return True
-    # round-8: a self-targeting ``RSYNC_RSH`` set in one frame is inherited by
-    # LATER frames (an exported value, or a command-scoped prefix on a command
-    # that spawns a nested ``sh -c`` payload), where the per-frame pending/export
-    # walk below -- which re-initialises inside each frame -- cannot see it.
-    # This function-scope latch carries that fact forward; it is set at the END
-    # of a frame (so the round-7 same-frame ``;``-clear semantics are unchanged
-    # for the frame that owns the assignment) and never cleared.
-    # Over-approximation, accepted for a deny floor: once set, the latch also
-    # covers a textually-later SIBLING nested payload; a contrived same-frame
-    # ``RSYNC_RSH=self cmd; rsync other:/ .`` stays allowed by the round-7 clear
-    # rule because the latch is consulted only in LATER frames.
+    # The mask above keeps double-quoted text as data, but bash runs a ``$(...)``
+    # there, so each such body is judged as a command line of its own. Under the reset,
+    # message text is cut only on an own line it left as written: a body and closing
+    # line it removed leave a heredoc bash never reads.
+    bodies = _double_quoted_substitution_bodies(unmasked, messages)
+    written_bodies = _written_bodies(bodies, unmasked, nested_written, messages)
+    if any(_is_ssh_to_self(b, raw_text=_unsubstituted(w)) for b, w in zip(bodies, written_bodies)):
+        return True
+    # A self-targeting ``RSYNC_RSH`` set in one frame is inherited by LATER frames
+    # (an exported value, or a command-scoped prefix spawning a nested ``sh -c``
+    # payload), where the per-frame pending/export walk below -- re-initialised in
+    # each frame -- cannot see it. This function-scope latch carries it forward, set
+    # at the END of a frame (same-frame ``;``-clear semantics unchanged) and never
+    # cleared. Over-approximation for a deny floor: once set it also covers a later
+    # SIBLING payload; a contrived ``RSYNC_RSH=self cmd; rsync other:/ .`` stays
+    # allowed by the ``;``-clear rule, the latch being read only in later frames.
     rsync_rsh_carried_self = False
-    # round-20 (GPT): destination paths a same-line cp/mv/ln/install gave to
+    # Destination paths a same-line cp/mv/ln/install gave to
     # an ssh-family binary, bound to the verb they now carry.  Shared across
     # frames (a copy staged in a wrapper payload reaches its siblings); a
     # copy staged in an EARLIER command line is the documented residual.
-    bound_program_verbs: "dict[str, str]" = {}
-    for tokens in _self_token_frames(text_lower):
+    bound_program_verbs: "dict[str, tuple[str, ...]]" = {}
+    framed = _self_frames(text_lower, literal)
+    frames = [tokens for _source, tokens in framed]
+    # A wrapper's option words are read in the case they were written in
+    # (``sudo -H`` takes no value, ``sudo -h`` does), so the caller's own line
+    # goes through the same rewrites into frames that keep its case.  A line
+    # with no upper case is its own cased frames.  Where a cased frame does not
+    # lower to the frame read here word for word (a rewrite that only matched
+    # one spelling), that frame keeps today's lowered reading; so does a line
+    # the floor reaches by recursion with no submitted text (``_written_nested``).
+    cased_frames: "list[list[str] | None]" = [tokens if same_case else None for tokens in frames]
+    if written_unmasked is not None:
+        cased_text = _mask_quoted_separators(written_unmasked, blank_bodies=True)
+        cased_framed = _self_frames(cased_text, literal)
+        cased_all = [tokens for _source, tokens in cased_framed]
+        if len(cased_all) == len(frames):
+            cased_frames = [
+                cased if [t.lower() for t in cased] == tokens else None
+                for cased, tokens in zip(cased_all, frames)
+            ]
+    # Each frame's source as written, for the case reading below: the lowered
+    # source when the line had no upper case, the cased one where its frame lines
+    # up, else none (a line reached by recursion may have no submitted text).
+    written_sources: "list[str | None]" = [source if same_case else None for source, _ in framed]
+    if cased_text is not None and len(cased_all) == len(frames):
+        written_sources = [
+            source if cased is not None else None
+            for (source, _), cased in zip(cased_framed, cased_frames)
+        ]
+    for tokens, cased_tokens, written_source in zip(frames, cased_frames, written_sources):
         programs = _argv_programs(tokens)
+        executed = _argv_rules._executed_program_indices(tokens, cased_tokens)
+        # A ``case`` arm's closing pattern word (``*)``, ``ssh|scp)``) is matched
+        # against the case word, never run, so it is not an ssh verb; the arm body
+        # after the ``)`` is still walked like any command.  The skip applies only
+        # when every case in the frame is plainly written, judged on the words as
+        # the user wrote them; any other shape reads every word as a possible verb.
+        case_patterns = _plain_case_pattern_indices(tokens, written_source)
+        # Bash runs ``s?h`` in ``cd tmp;s?h`` and ``ls`` in ``cd tmp;ls s* l*``
+        # (``_glued_run_positions``). Only the glob verb test reads them.
+        run_globs = _argv_rules._glued_run_positions(tokens, cased_tokens, executed)
+        # Only a submitted line that is one simple ``git add`` gets this reading.
+        file_operands = (
+            _argv_rules._file_operand_indices(tokens, cased_tokens)
+            if own_line and raw_text is not None and _argv_rules.is_one_plain_git_add_line(raw_text)
+            else set()
+        )
         # A leading ``RSYNC_RSH=<cmd>`` environment assignment selects rsync's
         # remote shell exactly like ``-e``/``--rsh``, but rides BEFORE the verb
         # so the operand walk below never sees it.  When rsync runs live, that
-        # value is a local command line that recurses the floor.  Bash applies a
-        # leading assignment to the WHOLE simple command that follows -- the
-        # command word and every child it execs, wrappers of any shape
-        # (``env``/``command``/``timeout`` …) included -- so an ordinary word
-        # does NOT drop the pending value; only a command separator ends that
-        # simple command and clears it (tracked substitution-aware, so a ``;``
-        # inside ``$( … )`` does not).  ``export`` makes the value persist for
-        # the rest of the line, so an exported value is remembered separately
-        # and survives separators.
-        rsync_rsh_pending: dict[str, str] = {}
-        rsync_rsh_exported: dict[str, str] = {}
-        # Names declared for export BEFORE any value exists (the POSIX
-        # ``export VAR; VAR=value`` order, round-31): a later assignment to a
-        # marked name is exported the moment it lands.  Never cleared by
-        # separators.
-        rsync_rsh_export_marked: set[str] = set()
-        # The last plain assignment seen in this frame, PER NAME (round-30:
-        # the two rsync env vars are independent — one shared slot let a later
-        # far assignment overwrite an earlier self value), wherever it
-        # appeared: a shell variable persists for the rest of the line even
-        # after the simple command it prefixed ends, so a later bare
-        # ``export RSYNC_RSH`` (the POSIX ``VAR=value; export VAR`` two-step)
-        # promotes THAT name's value into the environment.  Never cleared by
-        # separators.
-        rsync_rsh_assigned: dict[str, str] = {}
-        prev_stripped_tok: "str | None" = None
+        # value is a local command line that recurses the floor.  Pending,
+        # exported and export-first values are tracked by ``_FrameEnvironment``.
+        rsync_env = _FrameEnvironment(_rsync_rsh_assignment, _is_rsync_rsh_name)
         cmd_start = True  # the next token sits in program position
-        outer_depth = 0
         xargs_prefix_index: "int | None" = None  # a bare ``xargs`` in this simple command
         # Once per FRAME, not once per verb token: see ``_is_credential_mint``.
         disqualified: "bool | None" = None
-        for i, token in enumerate(tokens):
-            verb = _ssh_family_verb(token)
-            if verb is None and bound_program_verbs:
-                stripped_prog = token.strip("\"'")
-                verb = bound_program_verbs.get(stripped_prog) or bound_program_verbs.get(
-                    _program_basename(stripped_prog)
-                )
+        for i, token, verb, glob_verb in _frame_verb_choices(
+            tokens, executed, run_globs, bound_program_verbs, case_patterns
+        ):
+            # A plain ``git add`` operand glob (``_file_operand_indices``) is a file name:
+            # the words after it skip the DNS lookup, never the own-name/loopback checks.
+            filename_glob = (
+                verb is not None and _ssh_verb_basename(token) != verb and i in file_operands
+            )
             if verb is None:
                 stripped_tok = token.strip("\"'")
-                assign = _RSYNC_RSH_ASSIGN_RE.match(stripped_tok)
-                if assign is not None:
-                    env_name = assign.group(1)
-                    value = assign.group(2).strip("\"'")
-                    rsync_rsh_pending[env_name] = value
-                    rsync_rsh_assigned[env_name] = value
-                    # A preceding ``export`` makes the assignment persist into
-                    # every later segment's environment for real, so remember it
-                    # where no separator clears it.
-                    if prev_stripped_tok == "export" or env_name in rsync_rsh_export_marked:
-                        rsync_rsh_exported[env_name] = value
-                else:
-                    exported_name = stripped_tok.rstrip(";&")
-                    if prev_stripped_tok == "export" and exported_name in (
-                        "rsync_rsh",
-                        "rsync_connect_prog",
-                    ):
-                        # Bare ``export RSYNC_RSH`` (or ``RSYNC_CONNECT_PROG``)
-                        # after an earlier plain assignment: THAT name's stored
-                        # value enters the environment.  The walk reads lowered
-                        # text, and a glued separator (``export RSYNC_RSH;``)
-                        # rides on the name token.  Declared BEFORE any value
-                        # (export-first), the name is marked so the later
-                        # assignment exports itself (round-31).
-                        rsync_rsh_export_marked.add(exported_name)
-                        if exported_name in rsync_rsh_assigned:
-                            rsync_rsh_exported[exported_name] = rsync_rsh_assigned[exported_name]
-                    outer_depth += _substitution_depth_delta(token)
-                    if outer_depth <= 0 and _ends_argv(token):
-                        # A command separator ends the simple command the
-                        # leading assignment prefixed; pending does not cross it.
-                        rsync_rsh_pending.clear()
-                        xargs_prefix_index = None
-                    outer_depth = max(outer_depth, 0)
-                # round-35 (GPT): xargs turns its stdin into argv for the
+                if rsync_env.observe(token, stripped_tok, i in executed):
+                    xargs_prefix_index = None
+                # ``xargs`` turns its stdin into argv for the
                 # program it launches -- remember a bare ``xargs`` in this
                 # simple command (any position: wrappers keep it off program
                 # position), so a later verb + here-string is judged as the
                 # command xargs actually runs.
                 if _program_basename(stripped_tok) == "xargs":
                     xargs_prefix_index = i
-                # round-20 (GPT): a program-position cp/mv/ln/install whose
+                # A program-position cp/mv/ln/install whose
                 # source operand is an ssh-family binary binds its DESTINATION
                 # operand as that verb for the rest of the line, so
                 # ``cp /usr/bin/ssh /tmp/x && /tmp/x localhost`` cannot shed
                 # the floor by shedding the basename.  Statically decidable,
-                # exactly like the round-17 assignment/function binders.
+                # exactly like the same-line assignment/function binders.
                 if cmd_start and _program_basename(stripped_tok) in _BINARY_COPY_VERBS:
                     operands: "list[str]" = []
                     for peek in tokens[i + 1 :]:
@@ -1121,26 +1348,26 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                         operands.append(peeked)
                     if len(operands) >= 2:
                         for source in operands[:-1]:
-                            bound_verb = _ssh_family_verb(source)
-                            if bound_verb is not None:
+                            bound_verbs = _ssh_family_verbs(source)
+                            if bound_verbs:
                                 dest = operands[-1]
-                                bound_program_verbs[dest] = bound_verb
-                                bound_program_verbs[_program_basename(dest)] = bound_verb
+                                bound_program_verbs[dest] = bound_verbs
+                                bound_program_verbs[_program_basename(dest)] = bound_verbs
                                 break
                 cmd_start = _ends_argv(token) or (
                     cmd_start and _ENV_ASSIGN_PREFIX_RE.match(stripped_tok) is not None
                 )
-                prev_stripped_tok = stripped_tok
                 continue
-            # A verb starts a fresh simple command, so the ``export`` adjacency
-            # run ends here.
-            prev_stripped_tok = None
+            # A verb starts a fresh simple command, so the export command
+            # state cannot reach later words in this invocation.
+            rsync_env.prev_stripped_tok = None
+            rsync_env.inside_export_command = False
             # ``echo ssh localhost`` prints two words; it connects to nothing.
             if disqualified is None:
                 disqualified = _shell_normalizer._data_consumer_command_disqualified(tokens)
             if _data_consumer_exempt(i, token, programs, tokens, command_disqualified=disqualified):
                 continue
-            # round-35 (GPT): launched through xargs, the verb's REAL argv
+            # Launched through xargs, the verb's REAL argv
             # arrives on stdin -- and a here-string puts that stdin in the
             # source text, so ``xargs ssh <<< localhost`` runs
             # ``ssh localhost``.  Rebuild that command and judge it like a
@@ -1158,13 +1385,13 @@ def _is_ssh_to_self(text_lower: str) -> bool:
             # exported one persists, so fall back to it when nothing is pending.
             if verb == "rsync":
                 for env_name in ("rsync_rsh", "rsync_connect_prog"):
-                    env_val = rsync_rsh_pending.get(env_name, rsync_rsh_exported.get(env_name))
+                    env_val = rsync_env.value(env_name)
                     if env_val is not None and _is_ssh_to_self(env_val):
                         return True
-                # round-8: with neither a pending nor an exported value in THIS
+                # With neither a pending nor an exported value in THIS
                 # frame, fall back to a self-targeting value carried from an
                 # EARLIER frame (inherited into this nested payload).
-                if not rsync_rsh_pending and not rsync_rsh_exported and rsync_rsh_carried_self:
+                if not rsync_env.pending and not rsync_env.exported and rsync_rsh_carried_self:
                     return True
             positional_pending = verb in ("ssh", "sftp")
             option_shadow = False  # previous token was an option that may take a value
@@ -1200,7 +1427,7 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                     if _is_ssh_to_self(stripped):
                         return True
                 elif proxyjump_value_pending:
-                    # The detached value of ``-J`` (round-17): a ProxyJump hop
+                    # The detached value of ``-J``: a ProxyJump hop
                     # chain whose FIRST hop is dialed from here -- comma-split
                     # it exactly like the attached ``-Jvalue`` spelling, which
                     # ``_routing_option_value_targets_self`` already covers.
@@ -1210,6 +1437,14 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                     if _proxyjump_value_targets_self(_unmask_separators(stripped)):
                         return True
                 elif ">" in stripped or "<" in stripped:
+                    # A quoted ``>``/``<`` can sit inside an option's value
+                    # (``-o proxycommand='ssh h >x'``): check that value as the
+                    # option and operand branches below do.
+                    option_word = not opts_terminated and stripped.startswith("-")
+                    if _routing_option_value_targets_self(
+                        _unmask_separators(stripped), value_slot=option_shadow or option_word
+                    ):
+                        return True
                     # A redirection construct.  The part before the operator is
                     # an ordinary word when non-numeric
                     # (``localhost>/dev/null``); a bare or fd-prefixed operator
@@ -1222,14 +1457,17 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                         # Host position = the unshadowed ssh/sftp positional
                         # slot; an option value or an scp/rsync file operand
                         # is not one (its ``host:path`` colon form re-enables
-                        # the DNS layer inside the check) -- round-17.
+                        # the DNS layer inside the check).
                         if checkable and _operand_targets_self(
                             _unmask_separators(remainder),
                             host_position=positional_pending and not value_shadow,
+                            dns=not filename_glob,
+                            match_globs=not glob_verb,
+                            file_operand=verb in ("scp", "rsync"),
                         ):
                             return True
                         if not value_shadow:
-                            # round-18: after a VALUELESS flag the token IS
+                            # After a VALUELESS flag the token IS
                             # the positional destination -- consuming the slot
                             # keeps a later dotted remote-command argument
                             # out of host position.
@@ -1239,7 +1477,7 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                     option_shadow = False
                     value_shadow = False
                 elif stripped == "--" and not opts_terminated:
-                    # round-20 (GPT): exact ``--`` is the POSIX option
+                    # Exact ``--`` is the POSIX option
                     # TERMINATOR -- everything after it is an operand.
                     # Classified as a long option, ``value_shadow`` swallowed
                     # the NEXT token out of host position, so a DNS-classified
@@ -1259,14 +1497,12 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                         return True
                     # rsync runs its ``-e``/``--rsh`` value as the remote-shell
                     # command FROM HERE, so ``-e 'ssh localhost'`` execs a local
-                    # ssh into this host: the value is a command line, not a
-                    # host, and must recurse this floor.  It rides in-token for
-                    # ``--rsh=…`` and for a single-dash bundle that reaches
-                    # ``e`` with letters after it (``-e'ssh …'`` tokenizes to
-                    # ``-essh …``); a bare ``--rsh`` or a bundle ENDING in ``e``
-                    # (``-ave``) takes the NEXT token via ``rsh_value_pending``.
-                    # Only exactly ``rsh`` among double-dash options consumes a
-                    # value, so ``--exclude=localhost`` stays data.
+                    # ssh into this host: the value is a command line, not a host,
+                    # and recurses this floor. It rides in-token for ``--rsh=…`` and
+                    # a single-dash bundle reaching ``e`` with letters after it
+                    # (``-e'ssh …'`` -> ``-essh …``); a bare ``--rsh`` or a bundle
+                    # ENDING in ``e`` (``-ave``) takes the NEXT token. Only ``rsh``
+                    # among double-dash options consumes a value (else data).
                     if verb == "rsync":
                         bare_opt = stripped.lstrip("-")
                         if stripped == "--rsh":
@@ -1282,7 +1518,7 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                                 rsh_value_pending = True
                     option_shadow = True
                     bare = stripped.lstrip("-")
-                    # round-18/19: only an option whose (bundle-final) letter
+                    # Only an option whose (bundle-final) letter
                     # takes a value for THIS verb swallows the next token out
                     # of host position; ``ssh -v self.example`` keeps its
                     # destination DNS-checked, ``sftp -R 64 localhost`` keeps
@@ -1293,7 +1529,7 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                         bool(bare)
                         and bare[-1] in _VERB_VALUE_TAKING_OPT_LETTERS.get(verb, frozenset())
                     )
-                    # round-31: a folded letter whose two cases disagree on
+                    # A folded letter whose two cases disagree on
                     # valueness keeps the swallowed token host-checkable.
                     value_shadow_ambiguous = (
                         not stripped.startswith("--")
@@ -1319,7 +1555,7 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                     # no valueless ``-r``, so within the ssh verb a leading
                     # ``r`` with a spec-shaped remainder is the forward.  A
                     # valueless bundle prefix (``-vR2222:…``) is stripped
-                    # first, the round-28 ``-o``/``-J`` treatment (round-31).
+                    # first, the same treatment ``-o``/``-J`` get.
                     fwd_bare = bare.lstrip(_SSH_VALUELESS_SHORT_FLAGS)
                     if (
                         verb == "ssh"
@@ -1330,7 +1566,7 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                         and _remote_forward_value_targets_self(fwd_bare[1:])
                     ):
                         return True
-                    # round-17: a DETACHED ``-J`` -- or a flag bundle ending in
+                    # A DETACHED ``-J`` -- or a flag bundle ending in
                     # the jump letter (``-4J``) -- takes the NEXT token as its
                     # ProxyJump hop chain.  The attached spelling (``-Jhost``)
                     # is handled by ``_routing_option_value_targets_self``.
@@ -1343,8 +1579,8 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                     # ``_SSH_FORWARD_OPT_LETTERS``) names a listen address or
                     # a far-side hop for every letter EXCEPT ``r``: a
                     # remote-forward destination is dialed FROM HERE, so its
-                    # spec is checked instead of exempted (round-27; the
-                    # branch table lives on ``_remote_forward_value_targets_self``).
+                    # spec is checked instead of exempted (the branch table
+                    # lives on ``_remote_forward_value_targets_self``).
                     if forward_value_letter == "r" and _remote_forward_value_targets_self(
                         _unmask_separators(stripped)
                     ):
@@ -1362,6 +1598,9 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                         _unmask_separators(stripped),
                         host_position=positional_pending
                         and (not value_shadow or value_shadow_ambiguous),
+                        dns=not filename_glob,
+                        match_globs=not glob_verb,
+                        file_operand=verb in ("scp", "rsync"),
                     ):
                         return True
                     if _routing_option_value_targets_self(
@@ -1369,7 +1608,7 @@ def _is_ssh_to_self(text_lower: str) -> bool:
                     ):
                         return True
                     if not value_shadow:
-                        # round-18: same consumption rule as the redirect
+                        # Same consumption rule as the redirect
                         # branch above.
                         positional_pending = False
                     option_shadow = False
@@ -1386,7 +1625,110 @@ def _is_ssh_to_self(text_lower: str) -> bool:
         # cleared) so a nested ``sh -c 'rsync ...'`` frame denies.  Same
         # precedence as the in-walk rsync check: pending, else exported.
         for env_name in ("rsync_rsh", "rsync_connect_prog"):
-            carried_now = rsync_rsh_pending.get(env_name, rsync_rsh_exported.get(env_name))
+            carried_now = rsync_env.value(env_name)
             if carried_now is not None and _is_ssh_to_self(carried_now):
                 rsync_rsh_carried_self = True
     return False
+
+
+def _open_frame_could_run_git_tar(source: str) -> bool:
+    """True if a frame that ends inside a quote could still run git or tar.
+
+    The quotes of such a frame cannot be read, so every separator in it is
+    taken as real.  Only a word in COMMAND POSITION is read as the program the
+    frame runs: the start of a command -- the frame start, or right after a
+    separator (``;`` ``&&`` ``||`` ``|`` newline ``(`` ``$(`` backtick) -- with
+    any leading ``VAR=value`` assignments and command wrappers (``env``,
+    ``sudo``, ``exec`` ...) stepped over, plus the program a carried
+    ``sh -c <script>`` runs.  A ``git``/``tar`` word anywhere else (mid-sentence
+    or as an argument) names no command, so prose that merely mentions git or
+    tar (``I can't run git here``) is left to the other floors.  A command word
+    runs git or tar when it reads as ``git``/``tar`` once its quotes,
+    backslashes, path and ``.exe`` are removed (``gi''t``, ``/usr/bin/git``,
+    ``git.exe``), when it holds a ``$`` the shell expands (``$x``), or when it
+    is a glob with at least one LITERAL character that can name ``git``,
+    ``tar`` or ``ssh`` (``g?t``, ``/usr/bin/t*r``).  A word built only of
+    wildcards (``*``, ``?``) matches every file in the directory, not a fixed
+    program, so it does not count.
+    """
+    from .argv_rules import _RUNS_C_VALUE, _program_args, _split_commands
+
+    def _glob_has_literal(base: str) -> bool:
+        # A glob counts only if some character must appear literally in every
+        # expansion.  ``*`` and ``?`` match freely; a ``[...]`` class matches
+        # one unfixed character, so it is read as a wildcard unit.
+        i = 0
+        while i < len(base):
+            if base[i] == "[":
+                close = base.find("]", i + 1)
+                if close < 0:
+                    return True
+                i = close + 1
+                continue
+            if base[i] not in "*?":
+                return True
+            i += 1
+        return False
+
+    def _program_runs_git_tar(program: str) -> bool:
+        base = program.rsplit("/", 1)[-1].removesuffix(".exe")
+        if base in ("git", "tar") or "$" in program:
+            return True
+        return _glob_has_literal(base) and _glob_could_expand_to(base, ("git", "tar", "ssh"))
+
+    def _command_position_runs_git_tar(words: "list[str]") -> bool:
+        for argv in _split_commands(words):
+            parsed = _program_args(argv)
+            if parsed is None:
+                continue
+            args = parsed[1]
+            program = argv[len(argv) - len(args) - 1]
+            if _program_runs_git_tar(program):
+                return True
+            # A carried ``sh -c <script>`` puts its own program in command
+            # position inside the script; read that script the same way.
+            if program.rsplit("/", 1)[-1] in _RUNS_C_VALUE and "-c" in args:
+                script = args[args.index("-c") + 1 :]
+                if script and _command_position_runs_git_tar(script):
+                    return True
+        return False
+
+    text = _shell_join_continuations(_unmask_separators(source))
+    # A backslash-escaped ``\$`` is a literal dollar in every quoting context
+    # (inside single quotes the ``$`` is literal too), so it expands nothing.
+    # Replace it with a plain character before the quote junk is stripped,
+    # or ``\$`` in quoted data (a regex in a ``grep`` argument) reads as a
+    # ``$`` program word.
+    kept: "list[str]" = []
+    index = 0
+    while index < len(text):
+        if text[index] == "\\" and index + 1 < len(text):
+            pair = text[index : index + 2]
+            kept.append("_" if pair == "\\$" else pair)
+            index += 2
+            continue
+        kept.append(text[index])
+        index += 1
+    text = "".join(kept)
+    for separator in ";|&()`\n":
+        text = text.replace(separator, " ; ")
+    words = [_SELF_FLOOR_QUOTE_JUNK_RE.sub("", word) for word in text.split()]
+    return _command_position_runs_git_tar(words)
+
+
+def _executed_value_forms(value: str) -> "tuple[str, ...]":
+    """The forms a command *value* git or tar runs reaches the command check as.
+
+    git strips a leading ``!`` from some executed values (a ``credential.helper``
+    / ``credential.<url>.helper`` and an ``alias`` body) and runs the remainder
+    through the shell, while it runs others (``core.sshCommand``, ``core.pager``
+    and the rest) as a shell command verbatim -- where a leading ``! word`` still
+    runs ``word``.  Reading BOTH the value and, when it begins with ``!``, the
+    value without that one character covers every key fail closed, without a key
+    table: the bare form catches a verbatim shell value, the stripped form the
+    ``!``-stripped keys.  A value without a leading ``!`` yields itself only, so
+    nothing else is read twice.  (Used by ``argv_floor_git_tar``.)
+    """
+    if value.startswith("!"):
+        return (value, value[1:])
+    return (value,)

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, cast
 if TYPE_CHECKING:
     from kiro_crew.slack.handler import (
         HOOK_REPLY,
+        SHARED_OWNER_ONLY_TEXT,
         ConversationLog,
         CronService,
         DashboardState,
@@ -45,21 +46,48 @@ if TYPE_CHECKING:
         _SlackTurn,
         _thread_agents,
         await_replay_gap,
+        channel_handler,
+        closed_dashboard_owner_refused,
         current_context,
         expire_slack_options,
         get_dashboard_state,
         is_allowed_user,
         is_owner,
+        is_shared_listed,
+        linked_thread_row_pictures,
         logger,
         maybe_apply_privacy_modifiers,
         maybe_route_linked_thread,
+        privacy_mode,
         redact_credentials,
         redact_exfiltration_urls,
         save_conversation_turn_off_loop,
         sel,
         sessions_include_ended,
+        shared_command_refused,
+        shared_user_refused_for_session,
         slack_cfg,
     )
+
+
+def _message_command_text(text: str) -> str:
+    """Expose the native command after an optional leading Slack bot mention."""
+    return re.sub(r"^<@[A-Z0-9]+(?:\|[^>]*)?>\s*", "", text.strip())
+
+
+def _is_bang_command(cmd_text: str) -> bool:
+    """Whether the native command router claims this normalized command text."""
+    return cmd_text.startswith("!")
+
+
+def _is_control_message(text: str) -> bool:
+    """Classify controls without applying modifiers or changing sender authorization."""
+    cmd_text = _message_command_text(text)
+    for mode in (privacy_mode.MODE_TEMPORARY, privacy_mode.MODE_INCOGNITO):
+        cmd_text, had_mode = privacy_mode.strip_token(cmd_text, mode)
+        if had_mode and not cmd_text:
+            return True
+    return _is_bang_command(cmd_text)
 
 
 async def _dispatch_before_turn(turn: _SlackTurn) -> bool:
@@ -70,6 +98,9 @@ async def _dispatch_before_turn(turn: _SlackTurn) -> bool:
     ``status`` and ``sessions`` keywords, the ``!temporary`` / ``!incognito`` modifiers,
     the ``!`` commands, the ``spawn`` / ``run`` / ``cron`` keywords, and then, below
     every one of those, the first expiry of the thread's live OPTIONS control.
+
+    A turn with ``interpret_commands`` off (an OPTIONS answer) skips the keywords, the
+    modifiers and the ``!`` commands: its model-authored label goes to the agent.
     """
     slack = turn.slack
     sessions = turn.sessions
@@ -88,20 +119,77 @@ async def _dispatch_before_turn(turn: _SlackTurn) -> bool:
     route_pinned = turn.route_pinned
     reply_ts = turn.reply_ts
     session_key = turn.session_key
+    interpret_commands = turn.interpret_commands
 
     # Resolve agent early so ALL persist paths (hook auto-reply, command
     # intercepts, review-mode drafts, main LLM path) can forward it.
     _agent = _thread_agents.get(session_key) or channel_agent or _get_default_agent() or None
 
+    # ── Shared users (slack.shared_access) send no harness `/` command and no
+    #    privacy modifier: both are the owner's. Before the linked-thread hand-off,
+    #    which would carry a `/` command into the owner's dashboard chat. ──
+    # Judged on what the user typed: ingested text leads with an attachment's
+    # absolute temp path and carries file contents (``spool_text``).
+    if shared_command_refused(
+        user_id,
+        text if turn.spool_text is None else turn.spool_text,
+        modifiers=interpret_commands,
+    ):
+        sel().log_api_access(
+            caller=user_id,
+            operation="slack.owner_command",
+            outcome="denied",
+            source="slack",
+            resources=channel,
+            error="shared user command",
+        )
+        await slack.post_message(channel, SHARED_OWNER_ONLY_TEXT, reply_ts)
+        return False
+
     # ── Linked thread intercept: route to dashboard slot if linked ──
     # Resolved from the NAME captured when the answer was accepted, not from the
     # thread's current owner: the name survives a link change, a live slot object
     # would not tell us whether it is still the right destination. A pinned name
-    # that does not resolve falls through to normal handling rather than
-    # inventing a target.
+    # that does not resolve is never given an invented target: with an asker it
+    # is judged by that asker below, without one it is refused.
     _target_slot = None
     if route_pinned and target_slot_name and _dashboard_state:
         _target_slot = getattr(_dashboard_state, "_slots", {}).get(target_slot_name)
+
+    # Pinned to a named session (a code channel's action answer) that closed
+    # between the click and now, with no asker to judge it by: it is refused,
+    # never run as a plain thread turn in a session without the channel's
+    # project or history. An OPTIONS answer carries its asker (checked below).
+    if route_pinned and target_slot_name and _target_slot is None and not turn.asker_key:
+        try:
+            await slack.post_ephemeral(
+                channel,
+                user_id,
+                "The session that click belongs to was closed, so it did nothing. "
+                "Reopen it from your dashboard and click again.",
+            )
+        except Exception:
+            logger.debug("pinned answer: closed-session notice not posted", exc_info=True)
+        return False
+
+    # A pinned OPTIONS answer whose asker has no live slot (a closed dashboard
+    # tab) is delivered to the asker's session: check that session's agent.
+    if (
+        route_pinned
+        and _target_slot is None
+        and turn.asker_key
+        and await shared_user_refused_for_session(user_id, turn.asker_key, reply_ts, channel)
+    ):
+        return False
+    if (
+        route_pinned
+        and _target_slot is None
+        and turn.asker_key
+        and await closed_dashboard_owner_refused(
+            text, session_key, user_id, channel, slack, reply_ts, owner=turn.asker_key
+        )
+    ):
+        return False
 
     if await maybe_route_linked_thread(
         text,
@@ -112,6 +200,18 @@ async def _dispatch_before_turn(turn: _SlackTurn) -> bool:
         reply_ts,
         target_slot=_target_slot,
         route_pinned=route_pinned,
+        team_id=turn.team_id,
+        user_meta=turn.user_meta,
+        # Pinned answers and channel-handler clicks carry their payload to the slot.
+        turn_context=(
+            turn.action_context
+            if route_pinned
+            or channel_handler.channel_bot(channel)
+            or channel_handler.channel_conductor(channel) is not None
+            else None
+        ),
+        interpret_commands=interpret_commands,
+        had_voice_input=turn.had_voice_input,
     ):
         return False
 
@@ -145,8 +245,9 @@ async def _dispatch_before_turn(turn: _SlackTurn) -> bool:
                 )
             return False
 
-    # ── Status keyword: reply with stats summary ──
-    if text.strip().lower() == "status":
+    # ── Status keyword: reply with stats summary (owner-only: the counts are the
+    #    host's, so a shared user's "status" goes to the model) ──
+    if interpret_commands and text.strip().lower() == "status" and not is_shared_listed(user_id):
         # Identity status via the active PlatformContext (Default == OSS no-op
         # stub returning ""; an enterprise companion returns the real SSO line).
         sso_line = await current_context().identity.status_line(prefix=" · sso")
@@ -154,7 +255,8 @@ async def _dispatch_before_turn(turn: _SlackTurn) -> bool:
         return False
 
     # ── Sessions keyword: list recent sessions ──
-    if _is_sessions_keyword(text):
+    if interpret_commands and _is_sessions_keyword(text):
+        # Owner-only: the list names every session (slack.shared_access).
         if is_owner(user_id) or is_allowed_user(user_id):
             sel().log_api_access(
                 caller=user_id,
@@ -191,19 +293,20 @@ async def _dispatch_before_turn(turn: _SlackTurn) -> bool:
     # Strip leading bot mention from app_mention events so the ! prefix is exposed.
     # DM:       "!agent foo"                    → "!agent foo"       (no-op)
     # @mention: "<@UBOT|kirocrew> !agent foo"   → "!agent foo"      (strip prefix)
-    _cmd_text = re.sub(r"^<@[A-Z0-9]+(?:\|[^>]*)?>\s*", "", text.strip())
+    _cmd_text = _message_command_text(text)
 
     # ── !temporary / !incognito privacy modifiers (shared with transport) ──
-    text, _cmd_text, _only_modifier = await maybe_apply_privacy_modifiers(
-        text, _cmd_text, session_key, user_id, channel, slack, sessions, reply_ts
-    )
-    if _only_modifier:
-        return False
+    if interpret_commands:
+        text, _cmd_text, _only_modifier = await maybe_apply_privacy_modifiers(
+            text, _cmd_text, session_key, user_id, channel, slack, sessions, reply_ts
+        )
+        if _only_modifier:
+            return False
 
     # ── !compact and the owner / allowed-user ``!`` commands ──
     # The routing lives in handler_runtime/commands.py (``_route_bang_command``); a
     # message it answers (run, denied, or replied to) never reaches the model.
-    if await _route_bang_command(
+    if interpret_commands and await _route_bang_command(
         _cmd_text,
         slack,
         sessions,
@@ -222,7 +325,7 @@ async def _dispatch_before_turn(turn: _SlackTurn) -> bool:
     # ``!temporary``/``!incognito`` modifier rewrites can't turn a modified
     # message into a bare ``sessions`` match. The transport path (which has no
     # modifier machinery) handles all four via the same helper.
-    if await maybe_handle_keyword_command(
+    if interpret_commands and await maybe_handle_keyword_command(
         text,
         slack,
         sessions,
@@ -239,6 +342,27 @@ async def _dispatch_before_turn(turn: _SlackTurn) -> bool:
         channel_agent=channel_agent,
     ):
         return False
+
+    # ── "Always use conductor mode": a new thread opens as a Conductor thread ──
+    # Below every command above, so only a message about to start a normal chat is
+    # asked. A click's label and a pinned answer belong to a chat that exists.
+    if interpret_commands and not route_pinned:
+        from kiro_crew.slack import conductor_thread
+
+        if await conductor_thread.start_by_default(
+            slack,
+            sessions,
+            conversation_log,
+            channel,
+            reply_ts,
+            msg_ts,
+            user_id,
+            _cmd_text,
+            session_key,
+            team_id=turn.team_id,
+            had_voice_input=turn.had_voice_input,
+        ):
+            return False
 
     # A new turn supersedes whatever question the previous one ended on, so any
     # OPTIONS control still live in this thread stops being answerable.
@@ -318,6 +442,7 @@ async def maybe_handle_keyword_command(
     _agent = _thread_agents.get(session_key) or channel_agent or _get_default_agent() or None
     # ── Sessions keyword: list recent sessions (owner/allowed only) ──
     if handle_sessions and _is_sessions_keyword(text):
+        # Owner-only: the list names every session (slack.shared_access).
         if is_owner(user_id) or is_allowed_user(user_id):
             sel().log_api_access(
                 caller=user_id,
@@ -351,8 +476,10 @@ async def maybe_handle_keyword_command(
             await slack.post_message(channel, "_Permission denied._", reply_ts)
         return True
 
-    # ── Subagent spawn: "spawn <task>" (before cron to avoid NL overlap) ──
-    if subagent_manager:
+    # ── Subagent spawn: "spawn <task>" (before cron to avoid NL overlap; owner-only:
+    #    `spawn list` names every subagent on the host, so a shared user's words go
+    #    to the model, whose spawn tools see only the caller's own runs) ──
+    if subagent_manager and not is_shared_listed(user_id):
         spawn_reply = await _handle_spawn_command(text, subagent_manager, session_key)
         if spawn_reply:
             await slack.post_message(channel, spawn_reply, reply_ts)
@@ -367,11 +494,13 @@ async def maybe_handle_keyword_command(
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=linked_thread_row_pictures(session_key),
                 )
             return True
 
-    # ── Task runner: "run <spec-path>" ──
-    if task_runner:
+    # ── Task runner: "run <spec-path>" (owner-only: a shared user's words go to
+    #    the model like any other message) ──
+    if task_runner and not is_shared_listed(user_id):
         run_reply = await _handle_run_command(
             text, task_runner, slack, channel, reply_ts, session_key=session_key
         )
@@ -386,11 +515,12 @@ async def maybe_handle_keyword_command(
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=linked_thread_row_pictures(session_key),
                 )
             return True
 
-    # ── Natural language cron: intercept wakeup patterns ──
-    if cron_service:
+    # ── Natural language cron: intercept wakeup patterns (owner-only, as above) ──
+    if cron_service and not is_shared_listed(user_id):
         cron_reply = await _handle_cron_command(
             text, cron_service, channel, reply_ts, user_id=user_id
         )
@@ -405,6 +535,7 @@ async def maybe_handle_keyword_command(
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=linked_thread_row_pictures(session_key),
                 )
             return True
 
@@ -424,6 +555,10 @@ async def _handle_sessions_command(
 ) -> None:
     """Handle the ``sessions`` keyword in DMs.
 
+    Outside a 1:1 DM (a channel, a thread in one, a group DM) the answer is one
+    line that points to the DM and no list: the rows quote lines from every
+    chat, and a message posted there is read by everyone in the room.
+
     Delegates to
     :func:`kiro_crew.slack.sessions_view._collect_recent_sessions_off_loop`
     and :func:`kiro_crew.slack.sessions_view._build_sessions_blocks` so the
@@ -433,6 +568,9 @@ async def _handle_sessions_command(
     *cmd_text* is the message as typed; ``sessions all`` / ``sessions ended``
     asks for rows the user has dismissed with End, which are otherwise left out.
     """
+    if not channel.startswith("D"):
+        await slack.post_message(channel, "Type `sessions` in a DM with me.", reply_ts)
+        return
     include_ended = sessions_include_ended(cmd_text)
     # Wrap the collector so a transient OSError still produces a SEL audit
     # entry. Without this, an IO failure would skip the audit entirely and

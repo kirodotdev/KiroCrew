@@ -1,7 +1,7 @@
 "use strict";
 
 // Which files are crash candidates, and what inspecting one concluded. Minidumps
-// come from both Crashpad queues; `.ips` reports are selected by NAME before any
+// come from the Crashpad database; `.ips` reports are selected by NAME before any
 // file is opened. Each inspection reads a bounded head of the file and returns
 // exactly one of four outcomes, because they are acknowledged differently.
 
@@ -28,10 +28,10 @@ const MAX_PARSE_BYTES = 64 * 1024 * 1024;
  *   `crash`    — ours, and a real crash. Gets a ledger line; acknowledged only
  *                once that line is on disk.
  *   `foreign`  — PROVEN not ours (a parsed dump whose first module is another
- *                process, or whose exception code is zero). No ledger line, and
- *                acknowledged unconditionally: it was fully accounted for, and
- *                without that the 689 inherited-handler dumps are re-parsed on
- *                every launch forever.
+ *                process, or whose exception code marks a snapshot). No ledger
+ *                line, and acknowledged unconditionally: it was fully accounted
+ *                for, and without that the 689 inherited-handler dumps are
+ *                re-parsed on every launch forever.
  *   `unparsed` — we cannot read it and never will (it is past the parse cap; a
  *                file's size does not shrink). Terminal, so it gets a ledger
  *                line naming it as unparsed and is then acknowledged — but it is
@@ -94,10 +94,11 @@ function fileReader(filePath, { fs }) {
 function listMinidumps(crashDumpsDir, { fs, log = () => {} } = {}) {
   const found = [];
   if (!crashDumpsDir) return found;
-  // Crashpad moves a dump from pending/ to completed/ once its handler has
-  // finished with it, so a dump we care about can be in either. `Crashpad/` is
-  // the layout Electron's crashDumps path already points at.
-  for (const sub of ["pending", "completed"]) {
+  // macOS and Linux move a dump from pending/ to completed/; Windows keeps every
+  // dump in reports/ and tracks its state in `metadata`. Missing folders are
+  // skipped, so one list serves every platform. `Crashpad/` is the layout
+  // Electron's crashDumps path already points at.
+  for (const sub of ["pending", "completed", "reports"]) {
     const dir = path.join(crashDumpsDir, sub);
     let names = [];
     try {

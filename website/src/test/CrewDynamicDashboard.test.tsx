@@ -9,16 +9,18 @@
  * its case has ended lands a state update on whichever case runs next. The page
  * file mocks this component and pins only the identity it passes in.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api, type DashboardManifest } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { renderWithProviders } from './helpers'
 import CrewDynamicDashboard, {
   ACT_MESSAGE_TYPE,
+  SEND_MESSAGE_TYPE,
   DASHBOARD_FALLBACK_REFETCH_MS,
   DATA_MESSAGE_TYPE,
   READY_MESSAGE_TYPE,
+  READY_TIMEOUT_MS,
 } from '../pages/members/CrewDynamicDashboard'
 
 /** A composed body carrying its read in the data island, as `compose_body` builds it. */
@@ -29,7 +31,9 @@ function withIsland(credits: number): string {
   )
 }
 import { handleDashboardMoved } from '../hooks/useWebSocket'
+import { focusEntry, frameInputs, hostInput } from '../hooks/useFrameLinkBridge'
 import { LANG_STORAGE_KEY } from '../i18n/detect'
+import { i18nT } from '../i18n/t'
 
 /**
  * Every srcdoc the component minted, newest LAST, and a url that CHANGES on each
@@ -44,6 +48,15 @@ let retries = 0
 const retrySpy = vi.fn(() => {
   retries += 1
 })
+
+// The send gate also requires `tiedToFrame`, the link bridge's stronger check that
+// a page's self-`focus()` cannot pass. jsdom cannot drive its real window-event
+// bookkeeping, so here it mirrors the same "this frame holds focus" condition the
+// send cases already set with `focusIn`; the real hook is otherwise untouched.
+vi.mock('../hooks/useFrameLinkBridge', async (importActual) => ({
+  ...(await importActual<typeof import('../hooks/useFrameLinkBridge')>()),
+  tiedToFrame: (frame: HTMLIFrameElement) => document.activeElement === frame,
+}))
 
 vi.mock('../hooks/useSandboxDoc', () => ({
   useSandboxDoc: (srcdoc: string | null) => {
@@ -105,7 +118,7 @@ describe('CrewDynamicDashboard', () => {
     retrySpy.mockClear()
   })
 
-  it('reads the crewmate\'s own instance by slug AND exact member name', async () => {
+  it('reads the mate\'s own instance by slug AND exact member name', async () => {
     const read = vi.spyOn(api, 'memberDashboard').mockResolvedValue(page())
     mount()
     await waitFor(() => expect(read).toHaveBeenCalledWith('oncall', 'oncall', 'en'))
@@ -162,6 +175,285 @@ describe('CrewDynamicDashboard', () => {
     expect(onAct).toHaveBeenCalledWith('Re-dispatch it')
   })
 
+  describe('a page\'s send message', () => {
+    const post = (frame: HTMLIFrameElement, text: string) =>
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { type: SEND_MESSAGE_TYPE, text }, source: frame.contentWindow,
+      }))
+    // What `hasGesture` reads: a recent activation AND the page's frame holding focus.
+    const activation = (isActive: boolean) =>
+      Object.defineProperty(navigator, 'userActivation', { value: { isActive }, configurable: true })
+    const focusIn = (frame: HTMLIFrameElement | null) =>
+      vi.spyOn(document, 'activeElement', 'get').mockReturnValue(frame)
+    afterEach(() => { Reflect.deleteProperty(navigator, 'userActivation'); vi.restoreAllMocks() })
+
+    // A host without `onActKeep` (the chat side panel) fills through `onAct`;
+    // `withKeep` mounts the Bots-page host, which adds every reply through `onActKeep`.
+    async function mountSend(onSend?: (t: string) => Promise<'sent' | 'off' | 'refused' | 'failed'>, withKeep = false) {
+      vi.spyOn(api, 'sessionDashboard').mockResolvedValue(page())
+      const onAct = vi.fn()
+      const onActKeep = vi.fn()
+      renderWithProviders(
+        <CrewDynamicDashboard target={{ kind: 'session', slot: 'chat-7' }} displayName="Root" onAct={onAct} onActKeep={withKeep ? onActKeep : undefined} onSend={onSend} />,
+      )
+      const frame = (await screen.findByTestId('crew-dashboard-iframe')) as HTMLIFrameElement
+      return { frame, onAct, onActKeep }
+    }
+
+    it('sends on a real click inside the page, from its own frame only, and does not fill the composer', async () => {
+      activation(true)
+      const onSend = vi.fn().mockResolvedValue('sent')
+      const { frame, onAct } = await mountSend(onSend)
+      focusIn(frame)
+      window.dispatchEvent(new MessageEvent('message', { data: { type: SEND_MESSAGE_TYPE, text: 'nope' }, source: window }))
+      expect(onSend).not.toHaveBeenCalled()
+      post(frame, '  Approve it  ')
+      await waitFor(() => expect(onSend).toHaveBeenCalledWith('Approve it'))
+      expect(onAct).not.toHaveBeenCalled()
+    })
+
+    it('only fills the composer when the click was elsewhere in the window, so the composer or sidebar cannot arm a send', async () => {
+      activation(true)
+      const onSend = vi.fn().mockResolvedValue('sent')
+      const { frame, onAct } = await mountSend(onSend)
+      focusIn(null)
+      post(frame, 'Approve it')
+      expect(onSend).not.toHaveBeenCalled()
+      expect(onAct).toHaveBeenCalledWith('Approve it')
+    })
+
+    it('only fills the composer when there was no recent click, so a script cannot send', async () => {
+      activation(false)
+      const onSend = vi.fn().mockResolvedValue('sent')
+      const { frame, onAct } = await mountSend(onSend)
+      focusIn(frame)
+      post(frame, 'Approve it')
+      expect(onSend).not.toHaveBeenCalled()
+      expect(onAct).toHaveBeenCalledWith('Approve it')
+    })
+
+    it('only fills the composer in a browser that has no activation API', async () => {
+      const onSend = vi.fn().mockResolvedValue('sent')
+      const { frame, onAct } = await mountSend(onSend)
+      focusIn(frame)
+      post(frame, 'Approve it')
+      expect(onSend).not.toHaveBeenCalled()
+      expect(onAct).toHaveBeenCalledWith('Approve it')
+    })
+
+    it('only fills the composer when the host offers no send', async () => {
+      activation(true)
+      const { frame, onAct } = await mountSend(undefined)
+      focusIn(frame)
+      post(frame, 'Approve it')
+      expect(onAct).toHaveBeenCalledWith('Approve it')
+    })
+
+    it('falls back to the composer when the send is refused or throws, and tries the next reply instead of dropping it', async () => {
+      activation(true)
+      const onSend = vi.fn().mockResolvedValueOnce('refused').mockRejectedValueOnce(new Error('x')).mockResolvedValueOnce('sent')
+      const { frame, onAct } = await mountSend(onSend)
+      focusIn(frame)
+      post(frame, 'One')
+      await waitFor(() => expect(onAct).toHaveBeenCalledWith('One'))
+      post(frame, 'Two')
+      await waitFor(() => expect(onAct).toHaveBeenCalledWith('Two'))
+      post(frame, 'Three')
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(3))
+      expect(onAct).toHaveBeenCalledTimes(2)
+    })
+
+    it('fills the composer without an error when the person turned one-click sends off', async () => {
+      activation(true)
+      const onSend = vi.fn().mockResolvedValue('off')
+      const { frame, onAct } = await mountSend(onSend)
+      focusIn(frame)
+      post(frame, 'One')
+      await waitFor(() => expect(onAct).toHaveBeenCalledWith('One'))
+      expect(screen.queryByTestId('crew-dashboard-send-error')).toBeNull()
+    })
+
+    it('on an indeterminate send shows the uncertainty notice and does NOT fill the composer, since a resend could run the turn twice', async () => {
+      activation(true)
+      const onSend = vi.fn().mockResolvedValue('unknown')
+      const { frame, onAct } = await mountSend(onSend)
+      focusIn(frame)
+      post(frame, 'One')
+      // The uncertainty notice appears; the reply is NOT put back in the composer,
+      // and it is not shown as a definite failure.
+      // The notice quotes the reply, so it is not lost from view.
+      expect(await screen.findByTestId('crew-dashboard-send-unsure')).toHaveTextContent(
+        '"One" may not have been sent. Check the thread before sending it again.',
+      )
+      expect(onAct).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('crew-dashboard-send-error')).toBeNull()
+    })
+
+    it('shows the same error for the gateway\'s refusal as for a failure, and still fills the composer', async () => {
+      activation(true)
+      const onSend = vi.fn().mockResolvedValueOnce('refused').mockResolvedValueOnce('failed').mockResolvedValueOnce('sent')
+      const { frame, onAct } = await mountSend(onSend)
+      focusIn(frame)
+      post(frame, 'One')
+      await waitFor(() => expect(onAct).toHaveBeenCalledWith('One'))
+      expect(await screen.findByTestId('crew-dashboard-send-error')).toHaveTextContent("Couldn't send the reply. It's in the chat box instead.")
+      post(frame, 'Two')
+      await waitFor(() => expect(onAct).toHaveBeenCalledWith('Two'))
+      expect(await screen.findByTestId('crew-dashboard-send-error')).toHaveTextContent("Couldn't send the reply. It's in the chat box instead.")
+      post(frame, 'Three')
+      await waitFor(() => expect(screen.queryByTestId('crew-dashboard-send-error')).toBeNull())
+    })
+
+    it('drops a repeat of the same reply inside the interval or while it is in flight', async () => {
+      // A fixed clock keeps the last post inside the interval however slow the runner is.
+      vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+      activation(true)
+      let release: (v: 'sent' | 'off' | 'refused' | 'failed') => void = () => {}
+      const onSend = vi.fn(() => new Promise<'sent' | 'off' | 'refused' | 'failed'>((r) => { release = r }))
+      const { frame, onAct } = await mountSend(onSend)
+      focusIn(frame)
+      post(frame, 'One')
+      post(frame, 'One')
+      expect(onSend).toHaveBeenCalledTimes(1)
+      release('sent')
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
+      post(frame, 'One')
+      expect(onSend).toHaveBeenCalledTimes(1)
+      expect(onAct).not.toHaveBeenCalled()
+    })
+
+    it('fills the composer with a different reply inside the interval or while one is in flight, so it is not lost', async () => {
+      // A fixed clock keeps the last post inside the interval however slow the runner is.
+      vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+      activation(true)
+      let release: (v: 'sent' | 'off' | 'refused' | 'failed') => void = () => {}
+      const onSend = vi.fn(() => new Promise<'sent' | 'off' | 'refused' | 'failed'>((r) => { release = r }))
+      const { frame, onAct } = await mountSend(onSend)
+      focusIn(frame)
+      post(frame, 'Show the plan')
+      post(frame, 'Show the diff')
+      expect(onSend).toHaveBeenCalledTimes(1)
+      expect(onAct).toHaveBeenCalledWith('Show the diff')
+      release('sent')
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
+      post(frame, 'Something else')
+      expect(onSend).toHaveBeenCalledTimes(1)
+      expect(onAct).toHaveBeenLastCalledWith('Something else')
+    })
+
+    it('adds a late-refused reply to the chat box after a newer reply filled while it was in flight', async () => {
+      activation(true)
+      let release: (v: 'sent' | 'off' | 'refused' | 'failed') => void = () => {}
+      const onSend = vi.fn(() => new Promise<'sent' | 'off' | 'refused' | 'failed'>((r) => { release = r }))
+      const { frame, onAct, onActKeep } = await mountSend(onSend, true)
+      focusIn(frame)
+      post(frame, 'Show the plan')
+      post(frame, 'Show the diff')
+      expect(onActKeep).toHaveBeenCalledWith('Show the diff')
+      release('refused')
+      await waitFor(() => expect(onActKeep).toHaveBeenLastCalledWith('Show the plan'))
+      expect(onAct).not.toHaveBeenCalled()
+    })
+
+    it('adds every act reply through onActKeep, so answers to two cards both stay in the chat box', async () => {
+      const { frame, onAct, onActKeep } = await mountSend(undefined, true)
+      const act = (text: string) => window.dispatchEvent(new MessageEvent('message', {
+        data: { type: ACT_MESSAGE_TYPE, text }, source: frame.contentWindow,
+      }))
+      act('"Card A": Ship it')
+      act('"Card B": Wait a day')
+      expect(onActKeep.mock.calls).toEqual([['"Card A": Ship it'], ['"Card B": Wait a day']])
+      expect(onAct).not.toHaveBeenCalled()
+    })
+
+    it('says on the tab that one-click send is on, and only when it is', async () => {
+      const onOpenProfileTab = vi.fn()
+      vi.spyOn(api, 'memberDashboard').mockResolvedValue(page())
+      const { unmount } = renderWithProviders(
+        <CrewDynamicDashboard
+          target={{ kind: 'member', slug: 'oncall', member: 'oncall' }}
+          displayName="On Call"
+          onAct={vi.fn()}
+          onSend={vi.fn().mockResolvedValue('sent')}
+          onOpenProfileTab={onOpenProfileTab}
+        />,
+      )
+      const badge = await screen.findByTestId('crew-dashboard-card-send-badge')
+      expect(badge).toHaveTextContent('Reply buttons send right away')
+      fireEvent.click(badge)
+      expect(onOpenProfileTab).toHaveBeenCalledTimes(1)
+      unmount()
+      // Off: the host offers no send, so there is nothing to warn about.
+      renderWithProviders(
+        <CrewDynamicDashboard target={{ kind: 'member', slug: 'oncall', member: 'oncall' }} displayName="On Call" onAct={vi.fn()} />,
+      )
+      await screen.findByTestId('crew-dashboard-frame')
+      expect(screen.queryByTestId('crew-dashboard-card-send-badge')).toBeNull()
+    })
+
+    it('offers Refresh on a bot\'s live page, with when the bot last wrote it', async () => {
+      vi.spyOn(api, 'memberDashboard').mockResolvedValue(page({
+        rendered_html: '<script type="application/json" id="kirocrew-dashboard-data">{"written_at":{"summary":"2026-12-07T11:57:00+00:00"}}</script><p>hello</p>',
+      }))
+      const onSend = vi.fn().mockResolvedValue('sent')
+      renderWithProviders(
+        <CrewDynamicDashboard target={{ kind: 'member', slug: 'oncall', member: 'oncall' }} displayName="On Call" onAct={vi.fn()} onSend={onSend} />,
+      )
+      fireEvent.click(await screen.findByTestId('crew-dashboard-refresh'))
+      expect(onSend).toHaveBeenCalledWith(i18nT('pages.membersPage.dashboard_refresh_request'))
+      // The line sits above the page, and the button names it as its description.
+      const line = screen.getByTestId('crew-dashboard-updated').textContent ?? ''
+      expect(line).toMatch(/\S/)
+      expect(screen.getByTestId('crew-dashboard-refresh')).toHaveAccessibleDescription(line)
+    })
+
+    it('clears a refused send\'s notice when the next Refresh is sent', async () => {
+      vi.spyOn(api, 'memberDashboard').mockResolvedValue(page())
+      const onSend = vi.fn().mockResolvedValueOnce('refused').mockResolvedValueOnce('sent')
+      renderWithProviders(
+        <CrewDynamicDashboard target={{ kind: 'member', slug: 'oncall', member: 'oncall' }} displayName="On Call" onAct={vi.fn()} onSend={onSend} />,
+      )
+      fireEvent.click(await screen.findByTestId('crew-dashboard-refresh'))
+      expect(await screen.findByTestId('crew-dashboard-send-error')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('crew-dashboard-refresh')).not.toHaveAttribute('aria-disabled'))
+      fireEvent.click(screen.getByTestId('crew-dashboard-refresh'))
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(screen.queryByTestId('crew-dashboard-send-error')).toBeNull())
+    })
+
+    it('hides the one-click-send badge for good once dismissed, on every bot', async () => {
+      localStorage.removeItem('mc-dashboard-card-send-badge-dismissed')
+      onTestFinished(() => localStorage.removeItem('mc-dashboard-card-send-badge-dismissed'))
+      vi.spyOn(api, 'memberDashboard').mockResolvedValue(page())
+      const onSend = vi.fn().mockResolvedValue('sent')
+      const { unmount } = renderWithProviders(
+        <CrewDynamicDashboard target={{ kind: 'member', slug: 'oncall', member: 'oncall' }} displayName="On Call" onAct={vi.fn()} onSend={onSend} />,
+      )
+      fireEvent.click(await screen.findByRole('button', { name: 'Dismiss' }))
+      await waitFor(() => expect(screen.queryByTestId('crew-dashboard-card-send-badge')).toBeNull())
+      expect(localStorage.getItem('mc-dashboard-card-send-badge-dismissed')).toBe('1')
+      unmount()
+      // Another bot with the switch on: still hidden, the reader already knows.
+      renderWithProviders(
+        <CrewDynamicDashboard target={{ kind: 'member', slug: 'research', member: 'research' }} displayName="Research" onAct={vi.fn()} onSend={onSend} />,
+      )
+      await screen.findByTestId('crew-dashboard-frame')
+      expect(screen.queryByTestId('crew-dashboard-card-send-badge')).toBeNull()
+    })
+
+    it('refuses the same texts act refuses', async () => {
+      activation(true)
+      const onSend = vi.fn().mockResolvedValue('sent')
+      const { frame, onAct } = await mountSend(onSend)
+      focusIn(frame)
+      post(frame, '   ')
+      post(frame, 'a'.repeat(601))
+      post(frame, 'a\u0007b')
+      expect(onSend).not.toHaveBeenCalled()
+      expect(onAct).not.toHaveBeenCalled()
+    })
+  })
+
   it('re-reads a session page when the gateway names its slot', async () => {
     const session = vi.spyOn(api, 'sessionDashboard').mockResolvedValue(page())
     const { queryClient } = renderWithProviders(<CrewDynamicDashboard target={{ kind: 'session', slot: 'chat-7' }} displayName="Root" />)
@@ -176,6 +468,80 @@ describe('CrewDynamicDashboard', () => {
     mount()
     const frame = await screen.findByTestId('crew-dashboard-iframe')
     expect(frame).toHaveAttribute('sandbox', 'allow-scripts')
+  })
+
+  it('carries the link bridge, so a _blank or _top link reaches the host instead of a dead click (#25461)', async () => {
+    vi.spyOn(api, 'memberDashboard').mockResolvedValue(page())
+    mount()
+    await screen.findByTestId('crew-dashboard-iframe')
+    expect(mints.length).toBeGreaterThan(0)
+    expect(mints[mints.length - 1]).toContain('kirocrew-dashboard:open')
+    // The grant set is unchanged: the bridge is the way out, not a wider sandbox.
+    expect(screen.getByTestId('crew-dashboard-iframe')).toHaveAttribute('sandbox', 'allow-scripts')
+  })
+
+  describe('a page\'s open message', () => {
+    const post = (frame: HTMLIFrameElement, url: string) =>
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'kirocrew-dashboard:open', url }, source: frame.contentWindow,
+      }))
+    const activation = (isActive: boolean) =>
+      Object.defineProperty(navigator, 'userActivation', { value: { isActive }, configurable: true })
+    // A click the dashboard can tie to the frame: focus came in from the dashboard
+    // and no input outside the frame is live (the bridge's `tiedToFrame`).
+    const tie = (frame: HTMLIFrameElement) => {
+      hostInput.lastAt = -Infinity
+      frameInputs.clear()
+      focusEntry.frame = frame
+      focusEntry.pointer = null
+      vi.spyOn(document, 'activeElement', 'get').mockReturnValue(frame)
+    }
+    afterEach(() => {
+      Reflect.deleteProperty(navigator, 'userActivation')
+      focusEntry.frame = null
+      vi.restoreAllMocks()
+    })
+
+    async function mountOpen(onOpenLink?: (url: string) => boolean) {
+      vi.spyOn(api, 'memberDashboard').mockResolvedValue(page())
+      renderWithProviders(
+        <CrewDynamicDashboard target={{ kind: 'member', slug: 'oncall', member: 'oncall' }} displayName="On Call" onOpenLink={onOpenLink} />,
+      )
+      return (await screen.findByTestId('crew-dashboard-iframe')) as HTMLIFrameElement
+    }
+
+    it('hands a link clicked in the page to the host\'s opener, resolved against the dashboard', async () => {
+      activation(true)
+      const onOpenLink = vi.fn(() => true)
+      const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+      const frame = await mountOpen(onOpenLink)
+      tie(frame)
+      post(frame, '/artifacts/task-receipt')
+      expect(onOpenLink).toHaveBeenCalledWith(`${window.location.origin}/artifacts/task-receipt`)
+      expect(opened).not.toHaveBeenCalled()
+    })
+
+    it('opens nothing for a post with no click in the frame, or from another window', async () => {
+      const onOpenLink = vi.fn(() => true)
+      const frame = await mountOpen(onOpenLink)
+      activation(false)
+      tie(frame)
+      post(frame, '/artifacts/task-receipt')
+      activation(true)
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'kirocrew-dashboard:open', url: '/artifacts/task-receipt' }, source: window,
+      }))
+      expect(onOpenLink).not.toHaveBeenCalled()
+    })
+
+    it('opens outside the app when the host claims nothing', async () => {
+      activation(true)
+      const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+      const frame = await mountOpen()
+      tie(frame)
+      post(frame, 'https://example.com/docs')
+      expect(opened).toHaveBeenCalledWith('https://example.com/docs', '_blank', 'noopener,noreferrer')
+    })
   })
 
   it('mounts the gateway-composed page and never the stored copy', async () => {
@@ -296,6 +662,55 @@ describe('CrewDynamicDashboard', () => {
     expect(mints.some((m) => m.includes('v2'))).toBe(true)
   }, 20000)
 
+  it('drops the kept-page band once a read names the page on screen again (#47940)', async () => {
+    // A rollback to the page on screen reads as that page's version, so nothing is on
+    // probation and the band has no newer page left to be about. A newer page that is
+    // still failing keeps it, and after the rollback the next newer page earns it again
+    // on its own lapse.
+    vi.spyOn(api, 'memberDashboard')
+      .mockResolvedValueOnce(page({ instance_version: 1 }))
+      .mockResolvedValueOnce(page({ instance_version: 2, rendered_html: '<!doctype html><p>v2</p>' }))
+      .mockResolvedValueOnce(page({ instance_version: 2, rendered_html: '<!doctype html><p>v2 again</p>' }))
+      .mockResolvedValueOnce(page({ instance_version: 1 }))
+      .mockResolvedValue(page({ instance_version: 3, rendered_html: '<!doctype html><p>v3</p>' }))
+    const { queryClient } = mount()
+    await screen.findByTestId('crew-dashboard-frame')
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    const band = () => screen.queryByTestId('crew-dashboard-kept-band')
+    const reread = () => act(async () => {
+      await queryClient.invalidateQueries({ queryKey: DASHBOARD_KEY })
+    })
+    // The read has landed once the off-screen frame holds the document minted from it.
+    const probing = (body: string) => waitFor(() => {
+      const at = mints.findIndex((m) => m.includes(body))
+      expect(at).toBeGreaterThanOrEqual(0)
+      expect(screen.getByTestId('crew-dashboard-probe').getAttribute('src')).toBe(`/sandbox-doc/${at}-0`)
+    })
+    const lapse = () => act(async () => {
+      await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS + 100)
+    })
+
+    await reread()
+    await probing('<p>v2</p>')
+    await lapse()
+    expect(band()).toBeInTheDocument()
+
+    await reread()
+    await probing('<p>v2 again</p>')
+    expect(band()).toBeInTheDocument()
+
+    await reread()
+    await waitFor(() => expect(band()).not.toBeInTheDocument())
+    expect(screen.queryByTestId('crew-dashboard-probe')).not.toBeInTheDocument()
+
+    await reread()
+    await probing('<p>v3</p>')
+    expect(band()).not.toBeInTheDocument()
+    await lapse()
+    expect(band()).toBeInTheDocument()
+  })
+
   it('says the read failed, with a way to try again', async () => {
     vi.spyOn(api, 'memberDashboard').mockRejectedValue(new Error('gateway hiccup'))
     mount()
@@ -311,7 +726,7 @@ describe('CrewDynamicDashboard', () => {
     )
     mount()
     const notice = await screen.findByTestId('crew-dashboard-owner-only')
-    expect(notice).toHaveTextContent("Only this crewmate's owner can see its dashboard.")
+    expect(notice).toHaveTextContent("Only this bot's owner can see its dashboard.")
     expect(screen.queryByTestId('crew-dashboard-error')).toBeNull()
     expect(screen.queryByTestId('crew-dashboard-error-retry')).toBeNull()
   })
@@ -377,7 +792,7 @@ describe('CrewDynamicDashboard', () => {
     rendered_html: '<!doctype html><title>report</title><p>default report</p>',
   })
 
-  it('shows the suggestions page, not the default template, for a crewmate with no adopted page', async () => {
+  it('shows the suggestions page, not the default template, for a mate with no adopted page', async () => {
     vi.spyOn(api, 'memberDashboard').mockResolvedValue(unadopted())
     mount()
     expect(await screen.findByTestId('crew-dashboard-suggestions')).toBeInTheDocument()
@@ -403,6 +818,17 @@ describe('CrewDynamicDashboard', () => {
     mount()
     expect(await screen.findByTestId('crew-dashboard-suggestions')).toBeInTheDocument()
     expect(screen.queryByTestId('crew-dashboard-suggestions-prompts')).toBeNull()
+  })
+
+  it('never mounts the default template when a re-read of an unadopted mate fails', async () => {
+    const read = vi.spyOn(api, 'memberDashboard').mockResolvedValue(unadopted())
+    const { queryClient } = mount()
+    expect(await screen.findByTestId('crew-dashboard-suggestions')).toBeInTheDocument()
+    read.mockRejectedValue(new ApiError(503, 'the gateway is restarting', '{}'))
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['member-dashboard'] }) })
+    await waitFor(() => expect(screen.queryByTestId('crew-dashboard-suggestions')).toBeNull())
+    expect(screen.queryByTestId('crew-dashboard-frame')).toBeNull()
+    expect(mints.some((m) => m.includes('default report'))).toBe(false)
   })
 
   it('keeps drawing an ADOPTED page, never the suggestions page', async () => {
@@ -485,7 +911,7 @@ describe('CrewDynamicDashboard', () => {
     expect(mints).toHaveLength(before)
   })
   describe('live refresh', () => {
-    it('re-renders the tab when a crewmate writes a value, with no reload', async () => {
+    it('re-renders the tab when a mate writes a value, with no reload', async () => {
       // THE WHOLE CHAIN, end to end: the gateway's `dashboard_value_written` frame,
       // the handler the socket routes it to, the query key it invalidates, the refetch
       // that follows and the new document the frame mints from it. Driven through the
@@ -509,7 +935,7 @@ describe('CrewDynamicDashboard', () => {
       expect(screen.getByTestId('crew-dashboard-frame')).toBeInTheDocument()
     })
 
-    it('re-reads when a fold advances, not only on a crewmate write', async () => {
+    it('re-reads when a fold advances, not only on a mate write', async () => {
       // A `member_projection` frame IS a fold advance, and every number on the page
       // but the crewmate's own writes comes from a fold. A tab live only for writes
       // would sit on stale costs and counts for the whole of a long turn.
@@ -523,7 +949,7 @@ describe('CrewDynamicDashboard', () => {
       await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(before))
     })
 
-    it('leaves another crewmate\'s open tab alone', async () => {
+    it('leaves another mate\'s open tab alone', async () => {
       // The frame is slug-keyed, so a write to one crewmate must not cost every other
       // open dashboard a read. Without the slug in the key this passes anyway and the
       // cost only shows up on a roster.
@@ -608,53 +1034,15 @@ describe('the stored copy is never mounted', () => {
   })
 })
 
-/* The person's structure lock. The tab only SHOWS it, as a small read-only badge:
- * the switch that sets it is on the crewmate's Profile card
- * (CrewProfileSettings.test.tsx), so nothing here is clickable. */
-describe('the lock badge', () => {
-  it('draws a small Locked badge, and no control, when the gateway body says locked', async () => {
+/* The structure lock was removed. A body an older gateway still sends with
+ * `structure_locked: true` draws the page as it is, with no badge and no control. */
+describe('no lock badge', () => {
+  it('draws the page and no badge, even when an older gateway body says locked', async () => {
     vi.spyOn(api, 'memberDashboard').mockResolvedValue(page({ structure_locked: true }))
     mount()
-    const badge = await screen.findByTestId('crew-dashboard-lock-badge')
-    expect(badge).toHaveTextContent('Layout locked — unlock on Profile')
-    expect(badge).toHaveAccessibleName("Dashboard layout locked. Unlock it on the Profile tab.")
-    expect(screen.queryByRole('switch')).toBeNull()
-    expect(screen.queryByRole('button', { name: /lock/i })).toBeNull()
-  })
-
-  it('draws nothing about the lock while the page is unlocked', async () => {
-    vi.spyOn(api, 'memberDashboard').mockResolvedValue(page())
-    mount()
-    await screen.findByTestId('crew-dashboard-frame')
-    expect(screen.queryByTestId('crew-dashboard-lock-badge')).toBeNull()
-    expect(screen.queryByRole('switch')).toBeNull()
-  })
-
-  it.each([
-    ['broken', page({ state: 'error', rendered_html: undefined, structure_locked: true }), 'crew-dashboard-broken'],
-    ['empty', page({ state: 'empty', html: '', rendered_html: undefined, structure_locked: true }), 'crew-dashboard-none'],
-    ['unrenderable', page({ state: 'stale', rendered_html: undefined, structure_locked: true }), 'crew-dashboard-empty'],
-  ])('keeps the badge on a locked %s view, so the person can see why nothing changes', async (_name, body, testId) => {
-    vi.spyOn(api, 'memberDashboard').mockResolvedValue(body)
-    mount()
-    await screen.findByTestId(testId)
-    expect(screen.getByTestId('crew-dashboard-lock-badge')).toHaveTextContent('Layout locked — unlock on Profile')
-  })
-
-  it('draws no badge over a staged preview, which is not the page the lock holds', async () => {
-    vi.spyOn(api, 'memberDashboard').mockResolvedValue(page({ structure_locked: true }))
-    renderWithProviders(
-      <CrewDynamicDashboard target={{ kind: 'member', slug: 'oncall', member: 'oncall' }} displayName="On Call" preview />,
-    )
     expect(await screen.findByTestId('crew-dashboard-frame')).toBeInTheDocument()
     expect(screen.queryByTestId('crew-dashboard-lock-badge')).toBeNull()
-  })
-
-  it('reads a session page as never locked, whatever its body carries', async () => {
-    vi.spyOn(api, 'sessionDashboard').mockResolvedValue(page({ structure_locked: true }))
-    renderWithProviders(<CrewDynamicDashboard target={{ kind: 'session', slot: 'chat-7' }} displayName="Root" />)
-    expect(await screen.findByTestId('crew-dashboard-frame')).toBeInTheDocument()
-    expect(screen.queryByTestId('crew-dashboard-lock-badge')).toBeNull()
+    expect(screen.queryByText('Layout locked — unlock on Profile')).toBeNull()
   })
 })
 

@@ -21,6 +21,8 @@ my-app/
 ├── ui/
 │   ├── index.mjs         # ESM React component (default export)
 │   └── icon.svg          # Sidebar icon (SVG or PNG)
+├── agents/
+│   └── my-agent.json     # Agent a model-turn cron runs on
 ├── skills/
 │   └── my-skill/
 │       └── SKILL.md      # Skill spec
@@ -40,6 +42,7 @@ my-app/
   "description": "What it does in one sentence.",
   "author": "login",
   "tags": ["relevant", "tags"],
+  "agents": ["agents/my-agent.json"],
   "skills": [
     "skills/my-skill"
   ],
@@ -47,6 +50,7 @@ my-app/
     {
       "name": "my-cron",
       "message": "Run the scheduled app workflow.",
+      "agent": "my-agent",
       "every": 900,
       "silent": true,
       "persistent_session": false
@@ -54,6 +58,7 @@ my-app/
     {
       "name": "market-open",
       "message": "Summarise the overnight tape.",
+      "agent": "my-agent",
       "cron_expr": "30 9 * * 1-5",
       "timezone": "America/New_York",
       "skip_dates": ["2026-12-25"]
@@ -87,12 +92,15 @@ my-app/
 | Field | Rule | Why |
 |-------|------|-----|
 | `skills` | Prefer canonical string paths `["skills/my-skill"]` | Legacy object entries with `path` or `name` are normalized by `AppManifest.from_dict`, but the public manifest schema is `string[]` |
-| `permissions` | Must be an **object**; supported grants are `api`, `events`, `mcpTools`, `storage`, `network`, `memory`, `cron`, `sessionApproval`, `spawn`, `jobs`, and `exposeToApps` | A non-object parses to empty permissions, and malformed capability grants fail closed |
+| `permissions` | Must be an **object**; the common grants are `api`, `events`, `mcpTools`, `storage`, `network`, `memory`, `cron`, `sessionApproval`, `spawn`, `jobs` and `exposeToApps`, and the full set (`memberThreads`, `chatSlots`, `agentTurns`, `browser`, `bots`, `webhookSource` and the rest) is in the [manifest reference](../../docs/app-kit/manifest-reference.md#permissions--declared-capabilities) | A non-object parses to empty permissions, and malformed capability grants fail closed |
 | `resources` | Omit from `app.json`; declare app resources with `agents`, `skills`, `sops`, and `mcpServers` | `resources` is install/registry ownership metadata (`"gateway"` or `"app"`), not an app-manifest resource array |
 | `ui.entry` | Use an ESM `.mjs` bundle; `.js` is also served | HTML is not in the app UI static-file allowlist |
 | `ui.pages[].iconUrl` | Use an app-relative image path for a custom icon | `ui.pages[].icon` also works for supported host Lucide names and falls back to `Package` |
+| `ui.loading.layout` | Optional: `"page"` (default), `"rail"`, `"centered"` or `"split"`, e.g. `"loading": { "layout": "rail" }`. Pick the one closest to your first paint | The dashboard shows nothing for 300 ms, then this placeholder shape until the bundle mounts. It is a closed set the host draws; no custom markup or CSS. Anything else, including `"Rail"`, falls back to `"page"` |
+| `ui.loading.logo` | Optional: an image path relative to `ui/` (`.svg`, `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`), e.g. `"loading": { "logo": "img/logo.svg" }` | Drawn in a 48 px square above the placeholder's label in every layout, the same image in light and dark. A path with `..`, a leading `/`, a `\` or a `:` (so any URL) is dropped and no image is shown; a file that does not load leaves the square empty |
 | `displayName` | Required | Gateway uses it for UI display |
 | `version` | Semver string | Used by the App Store registry to compute `updateAvailable` |
+| `crons[].agent` | Name one of your app's own agents (declared under `agents`) on every cron that runs a model turn | A model-turn cron with no `agent`, or with `kirocrew`, would run on the owner's default agent with all of the owner's tools, so it is not registered. A `command` or `script` cron runs no agent and needs none |
 | `crons[].timezone` | IANA zone name; omit it only when the hour is zone-agnostic | An empty timezone falls back to the gateway config's zone and then to **UTC**, so `"cron_expr": "0 6 * * *"` without it fires at 06:00 UTC — the wrong calendar day for most users. A per-USER zone is not manifest data: pass `timezone=` to `ctx.cron.add_job` instead |
 | `crons[].skip_dates` | Zero-padded `YYYY-MM-DD`, evaluated in `timezone` | `"2026-1-1"` parses but never matches the padded fire-time rendering, so the skip silently does nothing. Both fields are rejected at manifest validation, not at fire time |
 | `crons[].timeout` / `crons[].timeout_secs` | Set both on a `script` cron that runs longer than 30s, e.g. `"timeout": 60, "timeout_secs": 65` | Omitted, a script is killed at 30s and a command at 300s. `timeout_secs` must cover `timeout` plus 5s of cleanup; a pair the cron SDK would refuse is rejected at manifest validation |
@@ -259,7 +267,8 @@ export default function MyApp() {
 ### Version Source (IMPORTANT)
 
 Read the installed manifest version from `useAppInfo()`. The host mounts external
-apps inside `AppApiProvider` and supplies `{name, version, permissions, active}`;
+apps inside `AppApiProvider` and supplies `{name, version, permissions, active}`,
+plus `session` (`{ sessionKey }`) on a session-bound surface such as a side-panel tab;
 apps are not iframes and do not need to derive absolute data-home paths.
 
 ```javascript
@@ -455,7 +464,7 @@ schedule configuration visible in the app UI and README.
 **A 5-minute schedule gets no jitter from the platform, so add your own.**
 `compute_jitter` (`src/kiro_crew/cron_service/schedule.py`; `cron.py` only
 aliases it as `_compute_jitter`) returns `0.0` for a `strict_schedule` job, a
-one-shot `at` job, `every` under 3600s, and any `cron_expr` whose minute field
+`notify_only` reminder, a one-shot `at` job, `every` under 3600s, and any `cron_expr` whose minute field
 expands (via croniter) to `*` or to more than one value, so ranges, lists and
 steps all count; only hourly schedules get spread (0 to 5 minutes) and daily
 ones (0 to 59).
@@ -547,7 +556,7 @@ in its result instead of raising, so read the result rather than assuming.
 - `scripts/uninstall.sh` must always stop background work and remove anything
   the app registered outside its own directory. **User state is a separate
   decision and is not yours to make.** Uninstall preserves app data by default
-  (`keep_data = True` in `src/kiro_crew/apps/routes.py`, flipped only by an
+  (`keep_data = True` in `src/kiro_crew/apps/routes_uninstall.py`, flipped only by an
   explicit `purge_data` request), and that choice reaches your script as
   `PURGE_DATA` / `KEEP_DATA` in its environment. So delete state files only
   under `PURGE_DATA=1`, and leave them untouched under `KEEP_DATA=1`. A script
@@ -579,8 +588,18 @@ Publish the app as a plain git repository (any git host — e.g. GitHub):
 
 ### 2. App Registry Entry
 
-Open a pull request to the Kiro Crew repo adding an entry to
-`src/kiro_crew/apps/app-registry.json`:
+The live App Store reads `official-registry.json` from the hosted catalog at
+`https://apps.crew.kiro.dev/`. That catalog is maintainer-curated from
+[kirodotdev/KiroCrewApps](https://github.com/kirodotdev/KiroCrewApps): request a
+listing with an
+[App Store listing request](https://github.com/kirodotdev/KiroCrew/issues/new?template=app-store-listing.yml)
+issue naming the git source and ref, and a maintainer authors the row and pins the
+commit. No Kiro Crew release is involved.
+
+`src/kiro_crew/apps/app-registry.json` in the Kiro Crew repo is only the offline
+seed a client falls back to when the catalog host is unreachable; it changes
+through a normal pull request and ships with the next release. The seed (and any
+federated registry index) uses this row shape:
 ```json
 {
   "name": "my-app",
@@ -590,11 +609,8 @@ Open a pull request to the Kiro Crew repo adding an entry to
 ```
 
 `gitUrl` alone resolves. `repo` is a legacy alias for the same clone URL and is
-only read when `gitUrl` is absent; it is never a slug.
-
-That file is the offline seed. The live App Store reads `official-registry.json`
-from the hosted catalog at `https://apps.crew.kiro.dev/`, so a listing lands there
-too, alongside its editorial and category-order files.
+only read when `gitUrl` is absent; it is never a slug. The full flow is in the
+[publishing guide](../../docs/app-kit/publishing-guide.md#10-add-a-registry-entry).
 
 Display metadata (description, tags, author) comes from `app.json` in the app's own repo (cached 24h).
 
@@ -602,7 +618,9 @@ Display metadata (description, tags, author) comes from `app.json` in the app's 
 
 Bump `version` in the app repository and publish it. The App Store enriches the
 registry row with `installedVersion` and `updateAvailable`, then performs updates
-through its authenticated Update action (`POST /api/apps/{name}/update`).
+through its authenticated Update action (`POST /api/apps/{name}/update`). From a
+terminal, `kirocrew app update <name> [--source <dir>]` sends the same request to
+the running gateway; it has no file-only fallback.
 
 ### Host-Managed Update Pattern
 
@@ -701,7 +719,7 @@ copy.
 ## In-Process Backend for External Apps (CRITICAL — differs from builtins)
 
 External (installed) apps CAN ship a Python backend that runs inside the gateway
-process — but the contract DIFFERS from builtins (`auto_research` etc.):
+process — but the contract DIFFERS from builtins (`aws_control` etc.):
 
 - Manifest: use ONLY `backend.hooks` (`"routes": "backend.routes:register_routes"`).
   Do NOT set the `backend.routes` base-path string — that field triggers the
@@ -730,8 +748,8 @@ process — but the contract DIFFERS from builtins (`auto_research` etc.):
   `mv ~/.kiro/crew/apps/<n>/ui ~/.kiro/crew/apps/<n>/ui.bak && ln -s <src>/ui ~/.kiro/crew/apps/<n>/ui`
   followed by `kirocrew app dev <n> --confirm-out-of-install-root`. That
   confirmation is a human security decision; agents must not supply it.
-  On native Windows use a directory junction instead (PowerShell):
-  `Rename-Item "$env:USERPROFILE\.kiro\crew\apps\<n>\ui" ui.bak; New-Item -ItemType Junction -Path "$env:USERPROFILE\.kiro\crew\apps\<n>\ui" -Target "<src>\ui"`
+  On native Windows use a directory junction instead (cmd; no admin needed):
+  `ren "%USERPROFILE%\.kiro\crew\apps\<n>\ui" ui.bak && mklink /J "%USERPROFILE%\.kiro\crew\apps\<n>\ui" "<src>\ui"`
   (`pathlib` resolves junctions the same way, so serving and the watcher work;
   the lifecycle clobber below applies identically — junctions are also never
   preserved by the install/update safe-copy).
@@ -882,42 +900,13 @@ and use `position: absolute; inset: 0` for the overlay.
 - Probe a backend route without auth plumbing: an auth-gated route returning
   401/403 proves it is REGISTERED; 404 means the module didn't load.
 
-## Graduating an External App to a Builtin
+## An App Stays External
 
-When an app proves out and should ship with Kiro Crew, port it into the repo —
-the contracts CHANGE on both sides. Template: `src/kiro_crew/apps/builtins/issue_radar/`.
-
-- Layout: `src/kiro_crew/apps/builtins/<snake_name>/` with `app.json`,
-  `backend/routes.py`, optional `skills/<skill>/SKILL.md`, `tests/`.
-- **Backend contract flips**: builtins use `register_routes(app: web.Application) -> None`
-  registering FULL paths (`/api/apps/<name>/…`) directly on the router — the
-  external AppRoute-list/RouteRegistry contract does not apply. Wrap every
-  handler in an enabled-check gate (see issue_radar's `_require_enabled`):
-  builtin routes exist at startup even while the app is disabled.
-- **Wiring**: in-process builtin backends must be listed in
-  `BUILTIN_NAMES` (`apps/builtins/__init__.py`) — that startup loop is what
-  calls `register_routes`. (Subprocess-backend builtins like dev_fleet use
-  `backend.entryPoint` + port instead and are NOT listed.) App Store discovery
-  is separate and automatic via `discover_builtin_apps()` scanning `app.json`.
-- **UI becomes a real React page**: `website/src/apps/<name>/…Page.tsx`
-  registered in `website/src/apps/builtinRegistry.ts` (lazy import). You now
-  import MarkdownRenderer, lucide-react, the ui kit, and app-sdk components
-  directly — delete the module-map feature detection and CSS override hacks.
-  Note ChatEmbed requires an `AppApiProvider` ancestor; builtin pages mount
-  their own.
-- Icon/assets: `website/public/app-assets/<name>/`; manifest `iconUrl`
-  `/app-assets/<name>/icon.svg`. Skills ride `manifest.skills` (paths relative
-  to the app root), registered at enable-time.
-- Keep `defaultEnabled: false`; users opt in via the App Store.
-- Full worktree + build-gate discipline applies (see the kirocrew-worktree-dev
-  skill) — this is now Kiro Crew source.
-- **Tests**: the suite under `tests/` follows the repo's test rules — the
-  [writing-tests](../../src/kiro_crew/builtin_skills/kirocrew-dev/writing-tests/SKILL.md)
-  skill and the
-  [Determinism contract](../../docs/system-specs/common/testing-conventions.md#determinism-contract-read-this-first).
-  The rootdir `conftest.py` floor applies there (plus the app's own `tests/conftest.py`
-  where one exists), not `test/conftest.py`, and the helpers under `test/` are not on
-  your import path: take shared test support from
-  `kiro_crew.testing`, which ships in the package (`kiro_crew.testing.clock`, `.wait`,
-  `.ids` and `.links`), and the rootdir's `manual_clock`, `seeded_rng` and `local_tz`
-  fixtures.
+Kiro Crew accepts no new built-in app: an app that proves out stays in its own
+repository and reaches users through the official catalog (see Publishing to App
+Store above). Never port it under `src/kiro_crew/apps/builtins/`, add it to
+`BUILTIN_NAMES`, or give it a page under `website/src/apps/`. A capability an app
+cannot get from outside core is an App Kit seam gap, fixed with a generic seam.
+Rule and seams: the "No built-in apps" section of the repository's `AGENTS.md`,
+the [decision](../../docs/decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md)
+and [app-kit-platform](../../docs/system-specs/modules/app-kit-platform.md).

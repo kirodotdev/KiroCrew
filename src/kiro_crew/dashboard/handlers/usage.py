@@ -12,9 +12,9 @@
 #   ``usage_store`` -- the shard store, the reporting window, slot categories, row readers
 #   ``usage_spend`` -- a slot's spend, the per-day credits, one slot's per-turn usage
 #   ``usage_context`` -- context-window occupancy and a session's context trace
+#   ``usage_sessions`` -- the Usage page's kiro-cli and KAS session activity and its cached parse
 #   ``usage_cost`` -- the Telemetry panel's spend breakdown
 #   ``usage_history`` -- the Usage page's per-day token history
-#   ``usage_sessions`` -- the Usage page's kiro-cli session activity and its cached parse
 
 from __future__ import annotations
 
@@ -32,7 +32,11 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from kiro_crew import _facade_mirror
+from kiro_crew import platform_compat as _platform_compat
+from kiro_crew import wrapper_chain as _wrapper_chain
 from kiro_crew.acp.types import TurnUsage
+from kiro_crew.dashboard.handlers.codex_usage import read_codex_rate_limits
+from kiro_crew.dashboard.handlers.usage_history import _parse_token_history
 from kiro_crew.dashboard.handlers.usage_sessions import _CACHE_TTL, _usage_sessions_snapshot
 from kiro_crew.dashboard.handlers.usage_store import (  # noqa: F401 - usage_series reads these per row
     _coerce_int,
@@ -43,13 +47,16 @@ from kiro_crew.dashboard.handlers.usage_store import (  # noqa: F401 - usage_ser
     _usage_number,
 )
 from kiro_crew.loop_lock import LoopBoundLock
+from kiro_crew.metrics.harness import HARNESS_UNKNOWN, harness_of
 from kiro_crew.metrics.turns import (
     OUTCOME_UNCLASSIFIED,
     emit_turn_duration,
     emit_turn_usage,
     turn_outcome,
 )
-from kiro_crew.owner_only_files import owner_only_opener_for
+from kiro_crew.metrics.usage_attrs import TRIGGER_OTHER
+from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener_for
+from kiro_crew.wrapper_chain import wrapper_chain
 
 logger = logging.getLogger(__name__)
 
@@ -80,69 +87,21 @@ def read_context_tokens(source: object) -> tuple[int, int]:
         return (0, 0)
 
 
-# Runaway guard for :func:`_wrapper_chain`, NOT a depth limit. The walk follows
-# the four documented holder attributes and stops at objects it has already
-# seen, so a real provider stack — a handful of wrappers around one handle and
-# one runtime — is exhausted long before this. What the bound exists for is a
-# source that SYNTHESIZES attributes: a ``MagicMock`` answers every ``getattr``
-# with a fresh child, so without a bound the walk would never end. It is sized
-# so that no plausible wrapper depth can reach it: a wrapper layer carrying all
-# four holders costs three nodes on the way down, so this admits twenty-plus
-# stacked layers, an order of magnitude past anything a session accumulates.
-_WRAPPER_CHAIN_MAX_NODES = 64
+def read_tool_calls(source: object) -> int | None:
+    """The tool calls the provider's last turn ran, or ``None`` when it reports none.
 
-# Holder attributes, in the order they are followed. ``_runtime`` is LAST on
-# purpose — see :func:`_wrapper_chain`.
-_WRAPPER_HOLDERS: tuple[str, ...] = ("client", "_client", "_handle", "_runtime")
-
-
-def _wrapper_chain(source: object) -> list[object]:
-    """Collect *source* and the provider/client/handle wrappers nested under it.
-
-    ``providers/acp.py`` keeps its inner object on ``_client`` (also exposed as
-    ``client``), ``acp/session_provider.py`` keeps the session handle on
-    ``_handle``, and both the handle and the provider keep the spawned CLI
-    runtime on ``_runtime`` (``session_handle_class.py`` ``__init__``, ``session_provider.py:61``)
-    — and these nest, because ``providers/acp_runtime_start.py`` assigns an
-    ``AcpSessionProvider`` to ``_client`` (the ``-> AcpClient`` annotation there
-    carries a ``type: ignore``). A default Kiro turn therefore hides its resolved
-    state two levels down, at ``provider.client._handle``, so probing a fixed
-    depth misses it.
-
-    Depth-first along the holder attributes, with an identity-based visited set
-    so a wrapper that points back at itself (or two wrappers that share a
-    runtime) terminates. Depth-first, not breadth-first, because the model state
-    sits at the BOTTOM of the holder chain while every wrapper layer above it —
-    a fallback wrapper, session sharing, a subagent companion, a channel-linked
-    session — carries siblings that hold nothing. A breadth-first walk with a
-    node budget spends that budget on the siblings and, a few layers down,
-    stops short of the ``_model`` node; ``_resolve_model`` then persists a blank
-    and the credits land in the read-time ``unknown`` bucket. Following the
-    chain downward first reaches the handle regardless of how many layers are
-    stacked on top; :data:`_WRAPPER_CHAIN_MAX_NODES` is a runaway guard for
-    attribute-synthesizing sources, not a depth limit.
-
-    ``_runtime`` is traversed **last** deliberately. It is the only holder of
-    ``_agent`` for the session-provider shape (``runtime.py:273``), but it also
-    carries the process-level ``--model`` argument (``runtime.py:280``); visiting
-    it after the whole ``_handle`` subtree keeps session-level model state ahead
-    of process-level state when :func:`read_effective_model` falls through to
-    ``_model``.
+    Read off the per-turn ``last_prompt_stats.tool_calls`` (``AcpPromptStats``,
+    started afresh with each prompt) of the first node in the wrapper chain that
+    holds one. Never raises.
     """
-    chain: list[object] = []
-    # A stack: the LAST entry is visited next, so children are pushed in
-    # reverse holder order to come off in holder order.
-    pending: list[object] = [source]
-    while pending and len(chain) < _WRAPPER_CHAIN_MAX_NODES:
-        node = pending.pop()
-        if node is None or any(seen is node for seen in chain):
-            continue
-        chain.append(node)
-        for holder in reversed(_WRAPPER_HOLDERS):
-            inner = getattr(node, holder, None)
-            if inner is not None and not isinstance(inner, (str, bytes, int)):
-                pending.append(inner)
-    return chain
+    try:
+        for node in wrapper_chain(source):
+            calls = getattr(getattr(node, "last_prompt_stats", None), "tool_calls", None)
+            if isinstance(calls, list):
+                return len(calls)
+    except Exception:
+        pass
+    return None
 
 
 def read_effective_agent(source: object) -> str:
@@ -157,13 +116,9 @@ def read_effective_agent(source: object) -> str:
     same "what actually ran" precedence used for the model. Never raises.
     """
     try:
-        for node in _wrapper_chain(source):
-            candidate = getattr(node, "_agent", "")
-            if isinstance(candidate, str) and candidate:
-                return candidate
+        return _wrapper_chain.effective_agent(source)
     except Exception:
-        pass
-    return ""
+        return ""
 
 
 def read_effective_model(source: object) -> str:
@@ -178,7 +133,7 @@ def read_effective_model(source: object) -> str:
     actually served the turn is strictly more informative than the alias the
     caller asked for.
 
-    Walks the wrapper chain via :func:`_wrapper_chain` rather than a fixed depth,
+    Walks the wrapper chain via :func:`~kiro_crew.wrapper_chain.wrapper_chain` rather than a fixed depth,
     because a default Kiro turn hides the resolved id two levels down.
 
     Two passes over the collected chain, because a resolved id **anywhere** beats
@@ -189,30 +144,38 @@ def read_effective_model(source: object) -> str:
     raises.
     """
     try:
-        chain = _wrapper_chain(source)
+        chain = wrapper_chain(source)
         for attr in ("_resolved_model_id", "_model"):
             for node in chain:
                 candidate = getattr(node, attr, "")
                 if isinstance(candidate, str) and candidate and candidate.strip().lower() != "auto":
                     return candidate
     except Exception:
+        # Attribution only: an unreadable chain reports no model.
         pass
     return ""
 
 
 def _source_requests_auto(source: object) -> bool:
-    """Whether the provider chain still reports Auto as its model request.
+    """Whether the provider chain reports Auto, as a request or from the backend.
 
     This is deliberately separate from :func:`read_effective_model`: ``auto``
     is not a resolved model id, but it is useful attribution when a completed
-    turn has no more specific id from the backend. A blank request does not
-    prove Auto was selected, so it remains blank in the row store.
+    turn has no more specific id from the backend. Two signals count: a
+    ``_model`` request of ``auto``, and a ``_resolved_model_id`` of ``auto``.
+    The second is what a session on the default model holds: the start path
+    never calls ``set_model`` for it, so ``_model`` stays ``""``, while
+    ``session/new`` stores the backend's ``currentModelId`` (``auto``) as the
+    resolved id. That is the backend saying Auto served the session. A blank
+    ``_model`` with a blank or missing ``_resolved_model_id`` proves nothing
+    was selected, so it remains blank in the row store.
     """
     try:
         return any(
-            isinstance(candidate := getattr(node, "_model", ""), str)
+            isinstance(candidate := getattr(node, attr, ""), str)
             and candidate.strip().lower() == "auto"
-            for node in _wrapper_chain(source)
+            for node in wrapper_chain(source)
+            for attr in ("_model", "_resolved_model_id")
         )
     except Exception:
         return False
@@ -231,7 +194,10 @@ def read_turn_model(source: object) -> str:
     honest answer to "who chose", which is all the backend discloses when
     Auto routes a turn (the ACP per-turn metadata frame carries context and
     metering only). Callers that need a concrete id for a pricing or window
-    lookup must keep using :func:`read_effective_model`. Never raises.
+    lookup must keep using :func:`read_effective_model`. ``"auto"`` comes back
+    when the chain requests Auto or the backend reported ``auto`` as the
+    resolved id (a session left on the default model); a chain with neither
+    stays ``""``. Never raises.
     """
     resolved = read_effective_model(source)
     if resolved:
@@ -272,6 +238,12 @@ def _build_token_record(
     context_window: int = 0,
     elapsed_ms: int = 0,
     app: str = "",
+    delivered: bool | None = None,
+    transcript: str = "",
+    harness: str = "",
+    acp_session_id: str = "",
+    tool_calls: int | None = None,
+    reasoning_effort: str = "",
 ) -> dict[str, Any]:
     """Build the JSONL token-usage record dict (no I/O).
 
@@ -300,6 +272,36 @@ def _build_token_record(
     This mirrors the precedence the OTEL emit path already uses
     (``chat_runner._attach_turn_stats``: ``value = duration_ms or elapsed_ms``),
     so the histogram and the row store cannot disagree about one turn.
+
+    ``delivered`` is whether the turn streamed any reply text, so a billed turn
+    that ran only tools can be told from one that answered. Only a caller that
+    watched the stream knows it; ``None`` leaves the key off the row.
+
+    ``transcript`` is the key of the transcript the dashboard tab writes to. A
+    tab linked to another session (a task review, a workflow, a cron run)
+    writes under a key its name cannot reach, and this row is the one record
+    that outlives the tab, so it is what names a closed tab's transcript.
+    ``""`` leaves the key off the row.
+
+    ``harness`` is the effective harness of the session the turn ran on, in the
+    ``kirocrew.harness`` vocabulary (:func:`kiro_crew.metrics.harness.harness_of`):
+    the field a row needs to tell a Codex turn from a kiro-cli one, since both
+    record ``provider: acp``. ``""`` and ``unknown`` leave the key off the row,
+    as on rows written before the field existed.
+
+    ``acp_session_id`` is the ACP session the turn ran in
+    (:func:`kiro_crew.crew_log.emit_state.session_id_of` on the live provider):
+    one per conversation, where a cron job, a heartbeat or a channel thread
+    reuses one ``slot`` for every run. ``""`` leaves the key off the row.
+
+    ``tool_calls`` is how many tool calls the turn ran (:func:`read_tool_calls`),
+    so Session Activity counts them without the harness's own record. ``None``
+    leaves the key off the row.
+
+    ``reasoning_effort`` is the level the turn's caller asked its session for,
+    under the name the chat slot and the sub-agent run record keep it: what was
+    picked, which a model that offers no such level does not run. A caller
+    that does not know it passes ``""``, which leaves the key off the row.
     """
     # Usage lives on event.usage (TurnUsage). Fall back to the event itself when
     # it isn't a real TurnUsage (legacy / non-AcpEvent producers, test doubles).
@@ -318,7 +320,7 @@ def _build_token_record(
     # can be joined against the row's ``agent`` field retroactively — this is
     # where per-agent stall analysis happens, deliberately NOT on metric attrs.
     _stop = getattr(event, "stop_reason", "")
-    return {
+    record: dict[str, Any] = {
         "_type": "tokens",
         "ts": now.isoformat(),
         "slot": slot_key,
@@ -340,11 +342,28 @@ def _build_token_record(
         "agent": agent or "",
         "context_used": _coerce_int(context_used),
         "context_window": _coerce_int(context_window),
+        # Additive: the context occupancy after each of the turn's model calls,
+        # added up (kiro-cli reports it per call; ``turns`` above counts the
+        # calls). Read off the turn's usage, so no caller passes it.
+        "context_sum": _coerce_int(getattr(u, "context_sum_tokens", 0)),
         # Additive: the turn's terminal stop reason ("" when the producer has
         # none). str-coerced so a non-string on a test double / legacy event
         # can't break json.dumps.
         "stop_reason": _stop if isinstance(_stop, str) else "",
     }
+    if delivered is not None:
+        record["delivered"] = delivered
+    if transcript:
+        record["transcript"] = transcript
+    if harness and harness != HARNESS_UNKNOWN:
+        record["harness"] = harness
+    if acp_session_id:
+        record["acp_session_id"] = acp_session_id
+    if tool_calls is not None:
+        record["tool_calls"] = tool_calls
+    if isinstance(reasoning_effort, str) and reasoning_effort:
+        record["reasoning_effort"] = reasoning_effort
+    return record
 
 
 def _finite_only(record: dict[str, Any]) -> dict[str, Any]:
@@ -430,7 +449,7 @@ def _write_token_record(record: dict[str, Any], now: datetime) -> None:
     parent = shard_path.parent
     # mkdir only when missing — the dir is created once per day, not per turn.
     if not parent.exists():
-        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        mkdirs_owner_only(parent)
     # allow_nan=False turns a non-finite value into a raised ValueError instead
     # of an invalid-JSON row. Sanitizing only on that failure keeps the hot path
     # free of a per-turn scan of every field.
@@ -457,7 +476,17 @@ def _write_token_record(record: dict[str, Any], now: datetime) -> None:
             ",".join(non_finite),
         )
         line = json.dumps(_finite_only(record), allow_nan=False)
-    with open(shard_path, "a", encoding="utf-8", opener=owner_only_opener_for(shard_path)) as f:
+    # The Windows C runtime emulates append with a seek then a write, so two turns
+    # can write over each other's row; an append-only handle has the filesystem
+    # place each write at end-of-file.
+    if _platform_compat.IS_POSIX:
+        shard = open(shard_path, "a", encoding="utf-8", opener=owner_only_opener_for(shard_path))
+    else:
+        fd = _platform_compat.win_open_no_reparse(
+            shard_path, directory=False, links_only=True, append=True
+        )
+        shard = open(fd, "a", encoding="utf-8")
+    with shard as f:
         f.write(line + "\n")
 
 
@@ -504,6 +533,10 @@ def persist_token_record(
     offloads the blocking write off the event loop.
     """
     try:
+        # Function-local: the crew log is optional and this module sits on the
+        # dashboard's boot path, which must load no kiro_crew.crew_log module.
+        from kiro_crew.crew_log.emit_state import session_id_of
+
         model = _resolve_model(model, model_source)
         now = datetime.now().astimezone()
         _write_token_record(
@@ -519,6 +552,9 @@ def persist_token_record(
                 context_window=context_window,
                 elapsed_ms=elapsed_ms,
                 app=app,
+                harness=harness_of(model_source),
+                acp_session_id=session_id_of(model_source),
+                tool_calls=read_tool_calls(model_source),
             ),
             now,
         )
@@ -540,8 +576,20 @@ async def persist_token_record_async(
     app: str = "",
     model_source: object = None,
     emit_metric: bool = True,
+    trigger: str = TRIGGER_OTHER,
+    origin: str | None = None,
+    delivered: bool | None = None,
+    transcript: str = "",
+    reasoning_effort: str = "",
 ) -> None:
     """Async variant: builds the record on-loop, offloads the file write.
+
+    ``trigger`` is who started the turn, from the closed list in
+    :mod:`kiro_crew.metrics.usage_attrs`. Each surface states its own, and
+    ``test_turn_trigger_source.py`` holds every call site to passing one; a
+    caller that passes nothing records ``other``, never ``user``. ``origin``
+    overrides the origin derived from ``slot_key`` for a surface whose key does
+    not say where the input came from (a webhook). Neither is written to the row.
 
     Called per agent turn (EVENT_COMPLETE) from the chat runner, which runs on
     the aiohttp event loop, where a synchronous open/append would block all
@@ -549,7 +597,8 @@ async def persist_token_record_async(
     (no fsync, exceptions swallowed), so off-loop write loses no durability.
     See :func:`persist_token_record` for the ``surface`` / ``agent`` /
     ``context_used`` / ``context_window`` / ``elapsed_ms`` / ``model_source``
-    fields.
+    fields, and :func:`_build_token_record` for ``delivered``, ``transcript``
+    and ``reasoning_effort``.
 
     ALSO emits the per-turn OTEL family — ``kirocrew.turn.duration`` plus the
     turn's usage (``kirocrew.turn.tokens`` and whichever of
@@ -578,7 +627,15 @@ async def persist_token_record_async(
     unrecorded, which reads as a healthy gap rather than a missing one.
     """
     try:
+        # Function-local for the boot-path reason given in persist_token_record.
+        from kiro_crew.crew_log.emit_state import session_id_of
+
         model = _resolve_model(model, model_source)
+        # The harness is read off model_source, the live provider every surface
+        # already hands in to name the model that ran: it is the one object here
+        # that knows the session's EFFECTIVE backend, overrides included. It
+        # goes on the row and labels the turn samples, so the two agree.
+        harness = harness_of(model_source)
         now = datetime.now().astimezone()
         record = _build_token_record(
             slot_key,
@@ -592,11 +649,29 @@ async def persist_token_record_async(
             context_window=context_window,
             elapsed_ms=elapsed_ms,
             app=app,
+            delivered=delivered,
+            transcript=transcript,
+            harness=harness,
+            # The conversation the turn belongs to, off the same provider.
+            acp_session_id=session_id_of(model_source),
+            tool_calls=read_tool_calls(model_source),
+            reasoning_effort=reasoning_effort,
         )
         # Before the offloaded write: a file-write failure must not cost the
         # latency sample, which needs nothing from disk.
         if emit_metric:
-            _emit_turn_histogram(record, slot_key, event)
+            _emit_turn_histogram(
+                record,
+                slot_key,
+                event,
+                harness=harness,
+                trigger=trigger,
+                origin=origin,
+                # Trusted: Crew sets it from the slot's app at allocation. A
+                # shared-session subagent's provider carries none, so the row's
+                # own ownership stamp, ``app``, stands in for it.
+                owning_app=getattr(model_source, "owning_app", "") or app,
+            )
         await asyncio.to_thread(_write_token_record, record, now)
     except Exception:
         logger.debug("Failed to persist token record for slot %s", slot_key, exc_info=True)
@@ -606,8 +681,17 @@ def _emit_turn_histogram(
     record: dict,
     slot_key: str,
     event: object,
+    *,
+    harness: str = HARNESS_UNKNOWN,
+    trigger: str = TRIGGER_OTHER,
+    origin: str | None = None,
+    owning_app: str = "",
 ) -> None:
     """Emit this turn's OTEL samples from a built record.
+
+    ``owning_app`` is the session's app for ``kirocrew.app.run_time`` and
+    ``kirocrew.app.credits``: the live provider's ``owning_app``, else the row's
+    ``app`` stamp.
 
     ``kirocrew.turn.duration`` plus the turn's usage family
     (``kirocrew.turn.tokens`` and whichever of ``kirocrew.turn.credits`` /
@@ -646,6 +730,10 @@ def _emit_turn_histogram(
         outcome=outcome,
         model=model,
         provider=provider,
+        harness=harness,
+        trigger=trigger,
+        origin=origin,
+        owning_app=owning_app,
     )
     emit_turn_usage(
         input_tokens=record.get("input"),
@@ -654,6 +742,8 @@ def _emit_turn_histogram(
         cost_usd=record.get("cost"),
         model=model,
         provider=provider,
+        harness=harness,
+        owning_app=owning_app,
     )
 
 
@@ -669,7 +759,7 @@ def get_usage_cache() -> dict:
 
 
 async def api_kiro_usage(request: web.Request) -> web.Response:
-    """GET /api/usage/kiro — local session analytics + cached billing."""
+    """GET /api/usage/kiro — local session analytics, cached billing and Codex's windows."""
     global _CACHE, _CACHE_TS
     now = time.time()
 
@@ -709,6 +799,13 @@ async def api_kiro_usage(request: web.Request) -> web.Response:
             "username": username,
             "sessions": sessions,
             "billing": billing,
+            "codex": await asyncio.to_thread(read_codex_rate_limits),
+            # Every turn's tokens and dollar cost from the usage shards: what a
+            # harness that bills in dollars has instead of a credit plan.
+            "tokens": await asyncio.to_thread(_parse_token_history),
+            # The gateway's local calendar day, the key its usage rows file days
+            # under, so a browser in another zone picks today's bucket by it.
+            "local_day": datetime.now().strftime("%Y-%m-%d"),
             "refreshing": refreshing,
         }
 
@@ -733,9 +830,9 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.usage_store",
     "kiro_crew.dashboard.handlers.usage_spend",
     "kiro_crew.dashboard.handlers.usage_context",
+    "kiro_crew.dashboard.handlers.usage_sessions",
     "kiro_crew.dashboard.handlers.usage_cost",
     "kiro_crew.dashboard.handlers.usage_history",
-    "kiro_crew.dashboard.handlers.usage_sessions",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
@@ -748,14 +845,18 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.usage_context import (  # noqa: F401
+        _CATEGORY_LABEL,
         _CONTEXT_CACHE,
         _CONTEXT_CACHE_KEY,
         _CONTEXT_CACHE_TS,
         _CONTEXT_CACHE_TTL,
         _CONTEXT_TOP_SESSIONS,
+        _as_blocks,
         _row_iso,
+        _usage_read,
         context_occupancy,
         context_trace,
+        context_turn_detail,
     )
     from kiro_crew.dashboard.handlers.usage_cost import (  # noqa: F401
         _COMPACTION_DROP_PCT,
@@ -765,8 +866,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _COST_CACHE_TS,
         _COST_CACHE_TTL,
         _COST_MIN_GROWTH_TURNS,
+        _COST_SLOT_KEY_MAX_CHARS,
+        _COST_SLOT_SPEND_CAP,
         _COST_TOP_CONVOS,
+        _per_turn,
+        _purpose_of,
+        _slot_spend,
         cost_breakdown,
+        rank_spend,
     )
     from kiro_crew.dashboard.handlers.usage_history import (  # noqa: F401
         _TOKEN_CACHE,
@@ -774,34 +881,39 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _TOKEN_CACHE_TS,
         _TOKEN_CACHE_TTL,
         _TOKEN_HISTORY_DAYS,
-        _parse_token_history,
     )
     from kiro_crew.dashboard.handlers.usage_sessions import (  # noqa: F401
-        _CLI_SESSION_JSON_MAX_BYTES,
-        _EST_CHARS_PER_TOKEN,
-        _EST_COUNT_MAX,
+        _BACKGROUND_CALL_SURFACE_PREFIX,
+        _KAS_MESSAGES,
         _SESSIONS_CACHE,
         _SESSIONS_CACHE_LOCK,
         _SESSIONS_CACHE_TS,
+        _SHARD_COUNTED_NEEDLES,
+        _TRANSCRIPT_COUNTS,
         _USAGE_SESSION_REFRESH_TASK,
         _USAGE_SESSION_WAIT_SECONDS,
         _cached_parse_sessions,
+        _count_row,
+        _count_transcript,
         _empty_session_summary,
-        _est_count,
-        _est_percent,
-        _estimate_cli_tokens,
+        _kas_record,
+        _kas_transcripts,
         _parse_sessions,
-        _sum_estimate,
-        _turn_window,
+        _pin_listing_dir,
+        _row_messages,
+        _shard_sessions,
     )
     from kiro_crew.dashboard.handlers.usage_spend import (  # noqa: F401
         _BARE_CHAT_SLOT_RE,
+        _DAILY_SPEND_FIELDS,
         _SLOT_SPEND_CACHE,
         _SLOT_SPEND_CACHE_AT,
         _SLOT_SPEND_CACHE_SIG,
         _SLOT_SPEND_TTL_S,
         TURN_USAGE_FIELDS,
+        _finite_number,
         daily_credits,
+        daily_spend,
         slot_spend,
         slot_turn_usage,
         spend_key_for_slot,
@@ -811,9 +923,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _LEGACY_TELEMETRY_SURFACES,
         _MIN_ROLLING_DAYS,
         _NON_SESSION_CHANNELS,
+        _RECORD_KEEPING_HARNESSES,
         _SESSIONS_DIR,
         _SESSIONS_HISTORY_DAYS,
+        _SHARD_COUNTED_HARNESSES,
+        _SHARD_COUNTED_PROVIDERS,
+        _THREAD_PREFIX,
         _TOKEN_USAGE_DIR,
+        BOT_CHANNEL,
         MAX_WINDOW_DAYS,
         NAVIGABLE_CATEGORY,
         SPEND_WINDOW_DAYS,
@@ -822,21 +939,22 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _parse_bound,
         _parse_row_dt,
         _sessions_dir,
+        _shard_counted_harnesses,
         _token_usage_dir,
         is_session_slot,
         resolve_window,
         session_category,
+        usage_channel_of,
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
-    from kiro_crew import model_registry  # noqa: F401
+    from kiro_crew import model_registry, platform_compat  # noqa: F401
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKENDS_KNOWN  # noqa: F401
+    from kiro_crew.agent_sdk.capabilities import capabilities_for  # noqa: F401
+    from kiro_crew.agent_sdk.provider_identity import PROVIDER_CLAUDE_CODE  # noqa: F401
     from kiro_crew.config.paths import data_home, kiro_sessions_dir  # noqa: F401
     from kiro_crew.constants import crew_log_enabled, env_file_display  # noqa: F401
     from kiro_crew.context_blocks import USER_LABEL  # noqa: F401
-    from kiro_crew.hooks import (  # noqa: F401
-        FileTooLargeError,
-        safe_read_file_bytes_nolink,
-        validate_file_path,
-    )
+    from kiro_crew.hooks import validate_file_path  # noqa: F401
     from kiro_crew.jsonl_util import bounded_records  # noqa: F401
     from kiro_crew.messaging.link import telemetry_channel_of  # noqa: F401

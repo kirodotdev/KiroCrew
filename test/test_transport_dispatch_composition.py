@@ -15,10 +15,11 @@ each rule lives:
   name-mangled attribute;
 * a patch applied to the facade reaches the moved code reading it, shown by calling each
   owner that reads one of the four names the tests rebind there;
-* the owners follow the placement rules: imports between owners in one direction, one
-  logger, eager loading, call-time dashboard imports, a docstring naming the instance
-  fields each owner reads and changes, every coroutine in the sync-io gate's reach, and
-  none of the constructs ``_FACADE_PINNED`` keeps in the facade;
+* the owners follow the placement rules: imports between owners in one direction, no
+  import of an owner from outside the family, one logger, eager loading, call-time
+  dashboard imports, a docstring naming the instance fields each owner reads and changes,
+  every coroutine in the sync-io gate's reach, and none of the constructs
+  ``_FACADE_PINNED`` keeps in the facade;
 * the "Discord direct send" redaction sink names the owner that holds ``!compact``'s
   redaction pass.
 
@@ -41,14 +42,25 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
+import owner_import_scan
 import pytest
+import source_corpus
 from test_discord import _dispatcher, _drop_live_config_snapshot  # noqa: F401
 
 import kiro_crew.discord.transport_dispatch as td
-from kiro_crew import _facade_mirror
 from kiro_crew.discord.client import DiscordInteraction
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_discord_transport_dispatch")
+
+SHARED_FACADE_CHECKS = (
+    "every_base_name_still_resolves",
+    "a_moved_name_is_its_owners_object",
+    "the_mirror_serves_exactly_the_moved_names_the_facade_does_not_bind",
+    "the_owner_list_is_the_layer_order_and_names_every_owner_on_disk",
+    "no_owner_takes_a_sync_io_module_through_a_from_import",
+    "no_owner_holds_what_the_facade_guards_read_by_path",
+)
+
 
 FACADE = "kiro_crew.discord.transport_dispatch"
 FACADE_PATH = Path(td.__file__).resolve()
@@ -69,7 +81,8 @@ OWNERS = (
 
 #: Every name the facade bound at the base the split was cut from, private ones
 #: included: tests and callers import several of them, and a name that silently stops
-#: resolving breaks a caller nobody can see from here.
+#: resolving breaks a caller nobody can see from here. A name an import in the facade
+#: gained since is listed here too, since it is not one of the composition's own.
 BASE_NAMES = frozenset(
     {
         "APPROVAL_INTERACTIVE",
@@ -94,6 +107,7 @@ BASE_NAMES = frozenset(
         "InboundRoute",
         "IngestLimits",
         "KiroCrewConfig",
+        "LiveDefaultAgent",
         "MonitorCompletionHook",
         "MonitorDispatchResult",
         "MonitorWake",
@@ -108,10 +122,10 @@ BASE_NAMES = frozenset(
         "TurnOutcome",
         "TurnRecord",
         "Verdict",
+        "_APPROVAL_REGISTRY",
         "_BUSY_OPTIONS_REFUSAL",
         "_CHANNEL",
         "_CHAT_TYPE_THREAD",
-        "_DEFAULT_KIROCREW_AGENT",
         "_DETACH_EXEMPT_COMMANDS",
         "_MAX_COLLAPSE",
         "_MAX_COLLAPSED_ATTACHMENTS",
@@ -138,6 +152,8 @@ BASE_NAMES = frozenset(
         "_origin_kwargs",
         "_queued_origin",
         "admit_inbound_callback",
+        # Added after the split, by the command-after-the-bot's-mention change.
+        "after_bot_mention",
         "annotations",
         "append_attachment_context",
         "asynccontextmanager",
@@ -155,9 +171,11 @@ BASE_NAMES = frozenset(
         "dataclass",
         "describe_grant_lifetime",
         "drain_until_quiet",
+        "drain_when_free",
         "entry_channel",
         "entry_person_origin",
         "handle_channel_agent_command",
+        "inbound_permitted",
         "is_bare_mid_turn_override",
         "live",
         "logger",
@@ -267,11 +285,15 @@ MOVED_MEMBERS = {
         "_handle_status",
         "_handle_unlink",
         "_run_reply_command",
+        "_apply_privacy_mode",
+        "_recorded_mode_refusal",
     ),
     "interactions": (
         "_interaction_actionable",
         "_interaction_reply",
+        "_on_autocomplete_interaction",
         "_on_command_interaction",
+        "_on_message_command",
         "on_interaction",
     ),
     "midturn": ("_handle_busy", "_handle_resumed_busy"),
@@ -286,6 +308,7 @@ MOVED_MEMBERS = {
         "_persist_turn",
         "_record_turn",
         "_session_restricted",
+        "_blocks_memory_reads",
         "_uploads_restricted",
     ),
 }
@@ -311,7 +334,8 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     ),
     "_authorized": ("function", False, "(self, user_id: 'str') -> 'bool'"),
     "_channel_reply": ("function", False, "(self, channel_id: 'str') -> \"'ReplyFn'\""),
-    "_channel_turns": ("function", False, "(self) -> 'ChannelTurns'"),
+    "_channel_turns": ("function", False, "(self, images: 'Sequence[str]' = ()) -> 'ChannelTurns'"),
+    "_configured_agent": ("function", False, "(self, scope_id: 'str | None' = None) -> 'str'"),
     "_drain_queue": ("function", True, "(self, session_key: 'str') -> 'None'"),
     "_enqueue_with_receipt": (
         "function",
@@ -335,7 +359,7 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         (
             "(self, user_id: 'str', channel_id: 'str', thread_id: 'str', resumed_key: 'str | "
-            "None') -> 'None'"
+            "None', *, reply: \"'ReplyFn | None'\" = None) -> 'None'"
         ),
     ),
     "_handle_link": (
@@ -343,13 +367,16 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         (
             "(self, user_id: 'str', channel_id: 'str', thread_id: 'str', resumed_key: 'str | "
-            "None') -> 'None'"
+            "None', *, reply: \"'ReplyFn | None'\" = None) -> 'None'"
         ),
     ),
     "_handle_model": (
         "function",
         True,
-        ("(self, channel_id: 'str', scope_id: 'str', session_key: 'str', arg: 'str') -> " "'None'"),
+        (
+            "(self, channel_id: 'str', scope_id: 'str', session_key: 'str', arg: 'str', *, "
+            "reply: 'ReplyFn | None' = None, user_id: 'str' = '') -> 'None'"
+        ),
     ),
     "_handle_resumed_busy": (
         "function",
@@ -369,13 +396,16 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         (
             "(self, user_id: 'str', channel_id: 'str', thread_id: 'str', resumed_key: 'str | "
-            "None') -> 'None'"
+            "None', *, reply: 'ReplyFn | None' = None) -> 'None'"
         ),
     ),
     "_handle_unlink": (
         "function",
         True,
-        ("(self, user_id: 'str', channel_id: 'str', thread_id: 'str' = '') -> 'None'"),
+        (
+            "(self, user_id: 'str', channel_id: 'str', thread_id: 'str' = '', *, reply: "
+            "\"'ReplyFn | None'\" = None) -> 'None'"
+        ),
     ),
     "_inbound_session_key": (
         "function",
@@ -387,18 +417,22 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         ("(self, user_id: 'str', thread_id: 'str') -> 'bool'"),
     ),
+    "_is_owner": ("function", False, "(self, user_id: 'str') -> 'bool'"),
     "_interaction_reply": (
         "function",
         False,
-        ("(self, itx: \"'DiscordInteraction'\") -> \"'ReplyFn'\""),
+        (
+            "(self, itx: \"'DiscordInteraction'\") -> "
+            "\"'tuple[ReplyFn, Callable[[], Awaitable[None]]]'\""
+        ),
     ),
     "_live_cfg": ("function", False, "(self) -> \"'KiroCrewConfig'\""),
     "_maybe_notice": (
         "function",
         True,
         (
-            "(self, channel_id: 'str', scope_id: 'str', session_key: 'str', provider: 'Any') "
-            "-> 'None'"
+            "(self, channel_id: 'str', scope_id: 'str', session_key: 'str', provider: 'Any', "
+            "*, gen: 'int') -> 'None'"
         ),
     ),
     "_model_choices": (
@@ -406,7 +440,17 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         False,
         ("(self, session_key: 'str') -> 'tuple[tuple[str, str], ...]'"),
     ),
+    "_on_autocomplete_interaction": (
+        "function",
+        True,
+        ("(self, itx: \"'DiscordInteraction'\") -> 'None'"),
+    ),
     "_on_command_interaction": (
+        "function",
+        True,
+        ("(self, itx: \"'DiscordInteraction'\") -> 'None'"),
+    ),
+    "_on_message_command": (
         "function",
         True,
         ("(self, itx: \"'DiscordInteraction'\") -> 'None'"),
@@ -436,8 +480,12 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         ),
     ),
     "_receipt_surface": ("function", False, "(self, channel_id: 'str') -> 'ReceiptSurface'"),
-    "_record_turn": ("function", True, "(self, record: 'TurnRecord') -> 'None'"),
-    "_render_config": ("function", False, "(self) -> 'tuple[bool, bool]'"),
+    "_record_turn": (
+        "function",
+        True,
+        "(self, record: 'TurnRecord', images: 'Sequence[str]' = ()) -> 'None'",
+    ),
+    "_render_config": ("function", False, "(self) -> 'tuple[bool, bool, bool]'"),
     "_resolve_agent": ("function", False, "(self, scope_id: 'str | None' = None) -> 'str'"),
     "_routing_turn": (
         "function",
@@ -451,6 +499,21 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
             "(self, cmd: 'str', reply: \"'ReplyFn'\", *, user_id: 'str', thread_id: 'str', "
             "text: 'str') -> 'None'"
         ),
+    ),
+    # Added after the split, by the Discord !temporary / !incognito change.
+    "_apply_privacy_mode": (
+        "function",
+        True,
+        (
+            "(self, mode: 'str', session_key: 'str', user_id: 'str', say: \"'ReplyFn'\") "
+            "-> 'bool | None'"
+        ),
+    ),
+    "_blocks_memory_reads": ("function", True, "(self, session_key: 'str') -> 'bool'"),
+    "_recorded_mode_refusal": (
+        "function",
+        True,
+        "(self, mode: 'str', session_key: 'str') -> 'str | None'",
     ),
     "_scope_id": ("staticmethod", False, "(user_id: 'str', thread_id: 'str' = '') -> 'str'"),
     "_seed_gen": ("function", False, "(self, scope_id: 'str') -> 'int'"),
@@ -481,7 +544,7 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         (
             "(self, request_id: 'str', description: 'str', parent_session_key: 'str') -> "
-            "'bool | None'"
+            "'bool | HostSpawnDecision | None'"
         ),
     ),
     "handle_message": (
@@ -489,9 +552,10 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         (
             "(self, msg: 'InboundMessage', *, drain: 'bool' = True, interpret_commands: "
-            "'bool' = True, origin_tag: 'str' = '', monitor_completion: "
-            "'MonitorCompletionHook | None' = None, monitor_session_key: 'str | None' = "
-            "None) -> 'MonitorDispatchResult | None'"
+            "'bool' = True, origin_tag: 'str' = '', resume_routing: 'bool' = False, "
+            "monitor_completion: 'MonitorCompletionHook | None' = None, monitor_session_key: "
+            "'str | None' = None, skill_trigger_text: 'str | None' = None, reply: "
+            "'ReplyFn | None' = None) -> 'MonitorDispatchResult | None'"
         ),
     ),
     "is_authorized": ("function", False, "(self, user_id: 'str') -> 'bool'"),
@@ -530,17 +594,6 @@ def _signature(member: Any) -> str:
 # ── the module surface ───────────────────────────────────────────────────────────
 
 
-def test_every_base_name_still_resolves() -> None:
-    assert sorted(name for name in BASE_NAMES if not hasattr(td, name)) == []
-
-
-def test_a_moved_name_is_its_owners_object() -> None:
-    for stem, names in MOVED_NAMES.items():
-        owner = _owner(stem)
-        for name in names:
-            assert getattr(td, name) is vars(owner)[name], f"{stem}.{name}"
-
-
 def test_a_moved_class_keeps_its_owner_module_and_is_no_error_or_enum() -> None:
     """Nothing reads these classes' module: no repr, log line, pickle or error text
     names it. An exception or an enum would show its module to a user, and none moved."""
@@ -564,18 +617,6 @@ def test_the_facade_added_only_its_owner_handles_and_the_mirror() -> None:
     assert {f"_{stem}" for stem, members in MOVED_MEMBERS.items() if members} <= ADDED_NAMES
 
 
-def test_the_mirror_serves_exactly_the_moved_names_the_facade_does_not_bind() -> None:
-    index = vars(td)[_facade_mirror.INDEX_ATTRIBUTE]
-    assert type(td) is _facade_mirror.MirroredModule
-    assert set(index.served) == SERVED
-    assert set(td._SERVED) == SERVED
-    assert td._EXPORTS == dict(index.served)
-    assert index.excluded == ()
-    for name in SERVED:
-        stem = next(stem for stem, names in MOVED_NAMES.items() if name in names)
-        assert index.served[name] == f"{FACADE}_{stem}", name
-
-
 def test_a_star_import_binds_the_base_public_names(tmp_path: Path) -> None:
     public = sorted(name for name in BASE_NAMES if not name.startswith("_"))
     assert td.__all__ == public
@@ -586,15 +627,6 @@ def test_a_star_import_binds_the_base_public_names(tmp_path: Path) -> None:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     assert sorted(name for name in vars(module) if not name.startswith("__")) == public
-
-
-def test_the_owner_list_is_the_layer_order_and_names_every_owner_on_disk() -> None:
-    assert td._OWNERS == tuple(f"{FACADE}_{stem}" for stem in OWNERS)
-    on_disk = sorted(p.stem for p in PACKAGE_DIR.glob("transport_dispatch_*.py"))
-    assert on_disk == sorted(f"transport_dispatch_{stem}" for stem in OWNERS)
-    # A package spelled like the facade would also match the queue-drain guard's
-    # ``rglob("transport_dispatch.py")``.
-    assert not list(PACKAGE_DIR.glob("transport_dispatch_*/"))
 
 
 def test_a_fresh_import_loads_every_owner() -> None:
@@ -719,10 +751,15 @@ async def test_a_facade_patch_reaches_each_moved_reader(monkeypatch: pytest.Monk
     reached: list[str] = []
     d, cli, _sess = _dispatcher({"u1"})
 
+    async def _refuse(channel: str, **_kw: object) -> bool:
+        reached.append("inbound_permitted")
+        return False
+
     async def _deny(channel: str) -> bool:
         reached.append("channel_inbound_permitted")
         return False
 
+    monkeypatch.setattr(td, "inbound_permitted", _refuse)
     monkeypatch.setattr(td, "channel_inbound_permitted", _deny)
     await d.on_interaction(_command("status"))
     assert cli.responses and "disabled by policy" in cli.responses[-1][1]
@@ -759,7 +796,7 @@ async def test_a_facade_patch_reaches_each_moved_reader(monkeypatch: pytest.Monk
     assert replies and "YOLO ON (for 30 minutes)" in replies[-1]
 
     assert reached == [
-        "channel_inbound_permitted",
+        "inbound_permitted",
         "channel_inbound_permitted",
         "channel_outbound_permitted",
         "safety_override",
@@ -816,6 +853,24 @@ def test_an_owner_imports_only_owners_below_it() -> None:
         assert siblings <= set(OWNERS[:position]), (stem, siblings)
 
 
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(f"{FACADE}_{stem}" for stem in OWNERS)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # An owner importing a lower owner proves the scan reads real imports.
+    assert "discord/transport_dispatch_interactions.py" in importers
+    assert importers - family == set()
+
+
 def test_every_owner_logs_under_the_facades_name() -> None:
     loggers = {
         stem: value
@@ -823,7 +878,14 @@ def test_every_owner_logs_under_the_facades_name() -> None:
         for value in vars(_owner(stem)).values()
         if isinstance(value, logging.Logger)
     }
-    assert set(loggers) == {"commands", "interactions", "midturn", "model_picker", "spawn_approval"}
+    assert set(loggers) == {
+        "commands",
+        "interactions",
+        "ledger",
+        "midturn",
+        "model_picker",
+        "spawn_approval",
+    }
     assert {logger.name for logger in loggers.values()} == {FACADE}
     assert td.logger is logging.getLogger(FACADE)
 
@@ -905,16 +967,6 @@ def _from_imported_sync_io_modules(source: str) -> set[str]:
         for alias in node.names
         if (alias.asname or alias.name) in _SYNC_IO_MODULES
     }
-
-
-def test_no_owner_takes_a_sync_io_module_through_a_from_import() -> None:
-    assert _SYNC_IO_MODULES <= set(_sync_io_gate().MODULE_FUNCS)
-    blind = {
-        stem: sorted(found)
-        for stem, source in _owner_sources().items()
-        if (found := _from_imported_sync_io_modules(source))
-    }
-    assert blind == {}
 
 
 def _with_blocking_call(source: str, call: str) -> tuple[str, int]:
@@ -1017,13 +1069,6 @@ def _facade_pinned_shapes(source: str) -> list[str]:
     return [label for label, hit in held.items() if hit]
 
 
-def test_no_owner_holds_what_the_facade_guards_read_by_path() -> None:
-    held = {stem: _facade_pinned_shapes(source) for stem, source in _owner_sources().items()}
-    assert not {stem: labels for stem, labels in held.items() if labels}
-    in_facade = set(_facade_pinned_shapes(FACADE_PATH.read_text(encoding="utf-8")))
-    assert in_facade == _FACADE_PINNED.keys() - _FORBIDDEN_IN_THE_FACADE_TOO
-
-
 #: One planted construct per ``_FACADE_PINNED`` label, for the scan's self-test.
 _PLANTED = {
     "the queue drain": "async def _drain_queue(self, key):\n    pass\n",
@@ -1058,11 +1103,12 @@ def test_the_placement_scan_passes_the_constructs_an_owner_may_hold() -> None:
 
 def test_the_direct_send_sink_names_the_owner_that_redacts_compact() -> None:
     """``security_posture`` registers "Discord direct send" at the module holding
-    ``_handle_compact``'s redaction pass, and that pass runs both scanners, so the
-    posture panel names where the redaction happens and its checks read that code."""
+    ``_handle_compact``'s redaction pass, and that pass is the composed one that runs
+    both scanners, so the posture panel names where the redaction happens and its
+    checks read that code."""
     from kiro_crew import security_posture
 
     sinks = {label: module for label, module, _detail in security_posture._REDACTION_SINKS}
     assert sinks["Discord direct send"] == "discord/transport_dispatch_commands.py"
     compact = inspect.getsource(_owner("commands")._handle_compact)
-    assert "redact_credentials(" in compact and "redact_exfiltration_urls(" in compact
+    assert "redact(" in compact

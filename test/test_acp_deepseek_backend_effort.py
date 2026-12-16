@@ -57,30 +57,39 @@ def test_the_levels_parser_reads_the_table(tmp_path) -> None:
 #: differently, and a count that only grows cannot tell a new reader from a
 #: hard-coded one that slipped in beside a correct one.
 _PROVIDER_EFFORT_ID_SITES = (
-    "the advertised-option CHECK in ``_set_effort_config_option``",
     "the skip-if-unadvertised check in ``change_effort``",
     "the capability answer in ``supports_effort``, for a harness whose ADVERTISED "
     "option decides that a level applies at all "
     "(``ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION``)",
+    "the build check in ``supports_effort``, for a harness that takes a level only "
+    "through its advertised option (``ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS``)",
+    "the capability answer in ``supports_effort`` for a session serving its "
+    "pseudo-model (``ACP_BACKENDS_DEFAULT_PSEUDO_MODEL``)",
+    "the ``currentValue`` read in ``effort_left_unapplied``, which names the level "
+    "a session runs in place of one it does not offer",
 )
 
 
 def test_no_site_that_asks_about_effort_spells_the_id_itself() -> None:
     """Membership in the effort set is worth nothing if a consumer hard-codes the id.
 
-    The levels parser is one site; ``_PROVIDER_EFFORT_ID_SITES`` names the ones in
-    ``providers/acp_model_effort.py``. A literal at any of them makes the whole channel a silent
+    The shared writer resolves the option it checks and writes;
+    ``_PROVIDER_EFFORT_ID_SITES`` names the remaining provider readers.
+    A literal at any of them makes the whole channel a silent
     no-op for this harness: the check reports the option unsupported, the push never
     happens, and the dropdown still offers levels that can never be applied.
     """
+    from kiro_crew.acp.client_model_selection import apply_effort_config_option
     from kiro_crew.providers import acp as provider_module
 
     # The class and the owner modules its members live in.
     body = inspect.getsource(provider_module.AcpProvider) + "".join(
         inspect.getsource(sys.modules[name]) for name in provider_module._ACP_PROVIDER_OWNERS
     )
-    assert 'supports_config_option("effort")' not in body
-    assert 'set_config_option("effort"' not in body
+    writer = inspect.getsource(apply_effort_config_option)
+    assert 'supports_config_option("effort")' not in body + writer
+    assert 'set_config_option("effort"' not in body + writer
+    assert writer.count("effort_config_option_id(backend)") == 1
     assert body.count("effort_config_option_id(self._client.backend)") == len(
         _PROVIDER_EFFORT_ID_SITES
     )
@@ -110,11 +119,8 @@ async def test_the_effort_push_uses_this_harness_own_option_id(tmp_path) -> None
 def test_a_grouped_model_select_is_flattened_before_the_value_filter(tmp_path) -> None:
     """This harness groups its model options, and the capture is the only vocabulary.
 
-    Its ``session/new`` nests the real choices under a ``{"group": …, "options": […]}``
-    wrapper that carries no ``value`` of its own. A filter keeping only entries with a
-    ``value`` empties on that shape, and an empty list reads as "advertised no
-    models" -- which for a harness whose ids exist nowhere else means no model can be
-    offered or resolved at all.
+    The choices sit under a ``{"group": …, "options": […]}`` wrapper with no ``value``, so
+    an unflattened filter reads "advertised no models" and no model could be offered.
     """
     client = _client(tmp_path, ACP_BACKEND_DEEPSEEK)
     grouped = {
@@ -181,11 +187,8 @@ def test_a_flat_model_select_is_still_read_unchanged(tmp_path) -> None:
 def test_a_malformed_group_degrades_instead_of_failing_the_session(tmp_path, malformed) -> None:
     """Every level of this payload comes off the wire, so none of it may be trusted.
 
-    A truthy non-iterable in a group's ``options`` raised ``TypeError`` from inside
-    ``session/new`` handling, so a malformed or hostile agent response failed session
-    initialization rather than degrading to "this harness advertised no models".
-    Parametrized over the shapes a wire payload can actually take, because the outer
-    list and the nested one need the SAME narrowing and only the outer one had it.
+    A truthy non-iterable ``options`` must degrade to "advertised no models", not raise
+    ``TypeError``. The outer and nested lists need the same narrowing.
     """
     client = _client(tmp_path, ACP_BACKEND_DEEPSEEK)
     payload = {

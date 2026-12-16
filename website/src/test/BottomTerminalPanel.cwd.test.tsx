@@ -13,7 +13,7 @@
  *    omits it when no session is selected, so the backend default applies.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen } from '@testing-library/react'
+import { act, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders, createTestStore } from './helpers'
 import { TerminalTabsView } from '../components/BottomTerminalPanel'
@@ -22,8 +22,11 @@ import { selectActiveSlotProject } from '../store/chatSlice'
 import { renderHook } from '@testing-library/react'
 import type { RootState } from '../store'
 
-vi.mock('../components/CliPanel', () => ({
+vi.mock('../components/LazyCliPanel', () => ({
   default: ({ sessionId }: { sessionId: string }) => <div data-testid={`cli-${sessionId}`} />,
+}))
+vi.mock('../components/terminalSessions', () => ({
+  preloadTerminal: vi.fn(),
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -47,7 +50,7 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 afterEach(() => {
-  __resetBottomTerminal()
+  act(() => { __resetBottomTerminal() })
 })
 
 /** Store whose active slot is `key` and whose dashboard slot list carries the

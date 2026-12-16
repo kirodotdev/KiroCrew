@@ -1,12 +1,14 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Layers, X } from 'lucide-react'
 import { api } from '../../api/client'
 import { Card, CardTitle, Btn, Badge, EmptyState } from '../../components/ui'
 import Clickable from '../../components/Clickable'
+import { sliceCodePoints } from '../../utils/codePoints'
 import SimpleSelect from '../../components/SimpleSelect'
 import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { useScrollEdges } from '../../hooks/useScrollEdges'
 import { MemoryScopeNotice, memoryQueryRetry, useMemoryStores } from './MemoryStoreCard'
 
 /**
@@ -36,7 +38,7 @@ const KIND_LABELS: Record<string, string> = { fact: 'memoryV2.fact', directive: 
 const COUNT_AXES: readonly string[] = [...FACET_AXES, KIND_AXIS]
 
 /** Rows one carve page asks for. Matches the route's own default page size. */
-const CARVE_PAGE = 50
+export const CARVE_PAGE = 50
 
 /** Longest remembered text rendered inline, so one long episode cannot push the
  *  facet columns off the card. */
@@ -62,6 +64,11 @@ export default function MemoryCarveCard({ store }: { store: string }) {
   const [countBy, setCountBy] = useState<string>(FACET_AXES[1])
   const [filter, setFilter] = useState<CarveFilter | null>(null)
   const stores = useMemoryStores()
+  // The entry table's cells are plain text, so nothing inside ever takes focus:
+  // while it hides columns its scroller is the named Tab stop the arrow keys
+  // scroll. A table that fits gets no stop.
+  const [attachScroller, edges, , attachTable] = useScrollEdges<HTMLDivElement>()
+  const clipped = edges.left || edges.right
   const summary = stores.data?.stores.find(item => item.name === store)
   // Global V1 has no facets. Other stores report the capability in their listing;
   // skip an inapplicable request rather than turning its rejection into status.
@@ -74,20 +81,29 @@ export default function MemoryCarveCard({ store }: { store: string }) {
     enabled: !unsupported && !stores.isPending,
   })
 
-  const entries = useQuery({
+  // The clicked count bounds the list: a full last page alone cannot tell a group
+  // of exactly one page from a longer one, since the route answers no total.
+  const groupSize = filter && filter.axis === countBy ? counts.data?.counts?.[filter.value] : undefined
+  const entries = useInfiniteQuery({
     queryKey: ['memory-carve', store, 'entries', filter?.axis ?? '', filter?.value ?? ''],
-    queryFn: () => api.memoryCarve({
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api.memoryCarve({
       store: store || undefined,
       ...(filter && filter.axis === KIND_AXIS ? { kind: filter.value } : {}),
       ...(filter && filter.axis !== KIND_AXIS ? { facets: { [filter.axis]: filter.value } } : {}),
       limit: CARVE_PAGE,
+      ...(pageParam ? { offset: pageParam } : {}),
     }),
+    getNextPageParam: (last, pages) => {
+      const read = pages.length * CARVE_PAGE
+      return (last.entries?.length ?? 0) === CARVE_PAGE && (groupSize === undefined || read < groupSize) ? read : undefined
+    },
     retry: memoryQueryRetry,
     enabled: filter !== null && !unsupported,
   })
 
   const countRows = Object.entries(counts.data?.counts ?? {})
-  const entryRows = entries.data?.entries ?? []
+  const entryRows = entries.data?.pages.flatMap(page => page.entries ?? []) ?? []
 
   return (
     <Card>
@@ -149,7 +165,8 @@ export default function MemoryCarveCard({ store }: { store: string }) {
             <div className="mt-3">
               <MemoryScopeNotice error={entries.error} />
               {entries.isPending && <p role="status" className="text-[13px] text-muted">{i18nT('pages.overview.memoryTab.loading')}</p>}
-              {!entries.error && !entries.isPending && (
+              {/* Keyed on data, not on `error`: a failed next page keeps the pages already read. */}
+              {entries.data && (
                 entryRows.length === 0 ? (
                   <EmptyState
                     icon={<Layers className="lucide-inline" />}
@@ -163,7 +180,7 @@ export default function MemoryCarveCard({ store }: { store: string }) {
                         <div className="mb-2 flex min-w-0 items-start gap-2">
                           <Badge variant="muted">{KIND_LABELS[row.kind] ? i18nT(KIND_LABELS[row.kind]) : row.kind}</Badge>
                         </div>
-                        <p className="min-w-0 break-words">{(row.text ?? row.key ?? '').slice(0, TEXT_PREVIEW_CHARS)}</p>
+                        <p className="min-w-0 break-words">{sliceCodePoints(row.text ?? row.key ?? '', 0, TEXT_PREVIEW_CHARS)}</p>
                         <dl className="mt-2 grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-2 text-[12px]">
                           <dt className="text-muted">{i18nT('memoryV2.group_crew')}</dt>
                           <dd className="min-w-0 break-words text-right"><AxisValue value={row.crew ?? ''} /></dd>
@@ -173,8 +190,15 @@ export default function MemoryCarveCard({ store }: { store: string }) {
                       </article>
                     ))}
                   </div>
-                  <div className="hidden overflow-x-auto sm:block">
-                    <table className="w-full border-collapse table-striped">
+                  <div
+                    ref={attachScroller}
+                    className="hidden overflow-x-auto sm:block"
+                    // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tab stop IS the fix: a scroller that hides columns and holds nothing focusable is skipped by an engine that does not focus scrollers itself and unnamed in one that does, and axe's scrollable-region-focusable asks for the explicit stop.
+                    tabIndex={clipped ? 0 : undefined}
+                    role={clipped ? 'region' : undefined}
+                    aria-label={clipped ? i18nT('memoryV2.analysis_title') : undefined}
+                  >
+                    <table ref={attachTable} className="w-full border-collapse table-striped">
                       <thead>
                         <tr>
                           <th className="text-left text-muted text-[12px] uppercase tracking-[.04em] px-2.5 py-2 border-b border-border font-medium">{i18nT('memoryV2.group_kind')}</th>
@@ -188,7 +212,7 @@ export default function MemoryCarveCard({ store }: { store: string }) {
                           <tr key={row.id} className="hover:bg-bg-hover transition-colors">
                             <td className="px-2.5 py-2 border-b border-border text-sm"><Badge variant="muted">{KIND_LABELS[row.kind] ? i18nT(KIND_LABELS[row.kind]) : row.kind}</Badge></td>
                             <td className="px-2.5 py-2 border-b border-border text-sm">
-                              {(row.text ?? row.key ?? '').slice(0, TEXT_PREVIEW_CHARS)}
+                              {sliceCodePoints(row.text ?? row.key ?? '', 0, TEXT_PREVIEW_CHARS)}
                             </td>
                             <td className="px-2.5 py-2 border-b border-border text-sm"><AxisValue value={row.crew ?? ''} /></td>
                             <td className="px-2.5 py-2 border-b border-border text-sm"><AxisValue value={row.surface ?? ''} /></td>
@@ -197,6 +221,7 @@ export default function MemoryCarveCard({ store }: { store: string }) {
                       </tbody>
                     </table>
                   </div>
+                  {entries.hasNextPage && <Btn className="mt-3 min-h-11 aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={entries.isFetchingNextPage || undefined} onClick={() => { if (!entries.isFetchingNextPage) void entries.fetchNextPage() }}>{i18nT('memoryV2.show_more')}</Btn>}
                 </>
               )}
             </div>

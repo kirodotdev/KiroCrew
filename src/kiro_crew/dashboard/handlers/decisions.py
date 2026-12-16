@@ -202,7 +202,7 @@ def _judge_lane(jev_armed: bool) -> str:
     from kiro_crew.decisions import gate as _gate
 
     try:
-        return str(_gate.judge_lane(jev_consented=jev_armed) or _gate.LANE_JEV)
+        return str(_gate.judge_lane(endpoint_consented=jev_armed) or _gate.LANE_JEV)
     except Exception:
         logger.debug("decisions: judge lane unreadable; judging the row on the keystone")
         return _gate.LANE_JEV
@@ -226,7 +226,9 @@ def _llm_lane_available() -> bool:
         return False
 
 
-def _points(state: dict, *, permits: bool, denied: bool = False) -> list[dict]:
+def _points(
+    state: dict, *, permits: bool, denied: bool = False, judge_denied: bool | None = None
+) -> list[dict]:
     """One row per decision point this build ships, for the card's overview list.
 
     Projected from the seam's own registry (``gate.DECISION_POINT_NAMES``,
@@ -262,9 +264,16 @@ def _points(state: dict, *, permits: bool, denied: bool = False) -> list[dict]:
     judged on the keystone AND this point's own scope, fail-closed the way the gate
     reads it: a point with no registered scope has no grant to run that lane on. The
     sampled share binds all three.
+
+    *judge_denied* is the ceiling the judge's LLM lane obeys: the row alone, never the
+    configured model's ``providers`` entry, because that lane sends to the provider the
+    owner's sessions use, not to the configured decision model
+    (``gate._judge_authority``). ``None`` reads it as *denied*.
     """
     from kiro_crew.decisions import consent
     from kiro_crew.decisions import gate as _gate
+
+    llm_lane_denied = denied if judge_denied is None else judge_denied
 
     # Read per SCOPE rather than per point, and only for the scopes this build
     # actually has: a point's row says whether ITS OWN consent is recorded, so a
@@ -316,7 +325,10 @@ def _points(state: dict, *, permits: bool, denied: bool = False) -> list[dict]:
             # calling the judge active under that pin would describe a judge that
             # cannot answer. ``permits`` already carries the denial, but only together
             # with consent, and this lane needs the denial WITHOUT the consent.
-            if not sampled or denied:
+            # Which refusal binds depends on the lane: the LLM lane obeys the row
+            # alone, the Jev lane the configured model's entry too (folded into
+            # ``permits``, and so into ``jev_armed``).
+            if not sampled or (llm_lane_denied if lane == _gate.LANE_LLM else denied):
                 status = _POINT_OFF
             elif lane == _gate.LANE_LLM:
                 # Judged on its own terms like the Jev lane below: whether this lane can
@@ -364,12 +376,12 @@ def _points(state: dict, *, permits: bool, denied: bool = False) -> list[dict]:
     return rows
 
 
-def _payload(state: dict, *, denied: bool) -> dict:
+def _payload(state: dict, *, denied: bool, judge_denied: bool | None = None) -> dict:
     """What both verbs return: the keystone and the endpoint config names now.
 
-    *denied* subtracts from ``permits`` rather than appearing as a field of its own:
-    the effective answer is what a caller acts on, and a separate reason field had no
-    reader. It is passed in rather than probed here because the probe is filesystem
+    *denied* subtracts from ``permits``, the effective answer a caller acts on, and is
+    reported beside it as ``withdrawn`` so the card can tell a refusal from a moved
+    address. It is passed in rather than probed here because the probe is filesystem
     IO and both callers already have a worker thread to spend it on.
 
     SYNCHRONOUS ON PURPOSE, and both callers reach it through ``asyncio.to_thread``.
@@ -379,11 +391,14 @@ def _payload(state: dict, *, denied: bool) -> dict:
     (``no-blocking-call-on-event-loop``). One hop covers every read in here rather
     than one hop per read.
     """
+    from kiro_crew import decision_models
     from kiro_crew.decisions import consent
     from kiro_crew.decisions import gate as _gate
 
     configured = _gate.configured_endpoint()
-    permits = consent.permits(configured, state) and not denied
+    # An edition's entry the gate does not send to is not sent to here either.
+    blocked = decision_models.blocks(configured)
+    permits = consent.permits(configured, state) and not denied and not blocked
     return {
         "enabled": consent.is_enabled(state),
         "endpoint": consent.consented_endpoint(state),
@@ -393,9 +408,14 @@ def _payload(state: dict, *, denied: bool) -> dict:
         # A governance denial makes the gate read the keystone as off, so it lands
         # here too: ``permits`` is the EFFECTIVE answer, and folding the denial into
         # it is what keeps the card from claiming a decision would be sent under a
-        # pin. The denial is not reported as a field of its own -- nothing reads one,
-        # and the surface a caller acts on is the 403 on an enabling write.
+        # pin.
         "permits": permits,
+        # Whether that denial is why: the administrator's policy refuses the model the
+        # config names. The card reads it so a refusal is not mistaken for consent
+        # given to another address, whose advice (switch off and on again) the 403
+        # on an enabling write would defeat. An edition's entry that is stopped
+        # reads the same way: the address did not move, and that advice would fail.
+        "withdrawn": denied or blocked,
         # The prior-conversation CEILING the owner reviewed. Reported so the card can
         # say what was consented to rather than what config.json currently asks for
         # -- those differ exactly when an agent has raised the config value, which is
@@ -418,11 +438,16 @@ def _payload(state: dict, *, denied: bool) -> dict:
         # it rather than inferring the scope from ``enabled``.
         "memory_text": consent.consented_memory_text(state),
         "nudge_evidence": consent.consented_nudge_evidence(state),
+        # The two ``browser.step`` scopes. Both read TRUE when absent: they are the
+        # two scopes on by default once consent stands. ``browser_images`` reads
+        # FALSE when absent under a ``sagemaker://`` consent, and the card draws that.
+        "browser": consent.consented_browser(state),
+        "browser_images": consent.consented_browser_images(state),
         # The points this build ships, with the effective status of each. Here
         # rather than on a route of its own because the card reads this payload
         # already and a point's status is a function of the same keystone: a second
         # endpoint would be a second read that could answer differently.
-        "points": _points(state, permits=permits, denied=denied),
+        "points": _points(state, permits=permits, denied=denied, judge_denied=judge_denied),
     }
 
 
@@ -430,22 +455,59 @@ def _seam_withdrawn() -> bool:
     """Whether governance withdraws the seam for the provider configured now. Filesystem IO.
 
     A local preset adds ``capabilities.decisions_local`` on top of
-    ``capabilities.decisions``; any other provider reads the hosted row. Derived from the config,
-    never from the request, so a caller cannot pick the more permissive row.
+    ``capabilities.decisions``; any other provider reads the hosted row, and every one
+    reads its own ``providers`` entry. Derived from the config, never from the
+    request, so a caller cannot pick the more permissive row or entry.
     """
     from kiro_crew.decisions import gate as _gate
     from kiro_crew.decisions.capability import (
         is_decisions_denied,
         is_local_preset,
         names_local_preset,
+        provider_id,
     )
 
     endpoint, model = _gate.configured_endpoint(), _gate.configured_provider_model(None)
     # Preparing counts: the switch is offered while the chosen preset downloads. An
     # unattested preset shape answers under both rows too, as on the send path, and
-    # the local evaluation already holds the hosted row's deny.
+    # the local evaluation already holds the hosted row's deny. The configured model's
+    # own ``providers`` entry is asked with them, as the send path asks it.
     local = is_local_preset(endpoint, model, serving=False) or names_local_preset(endpoint, model)
-    return is_decisions_denied(local=local)
+    return is_decisions_denied(local=local, provider=provider_id(endpoint, model))
+
+
+def _judge_withdrawn() -> bool:
+    """Whether governance withdraws the judge's LLM lane. Filesystem IO.
+
+    The row alone, as ``gate._judge_authority`` asks it: that lane sends to the provider
+    the owner's sessions use, so the configured model's ``providers`` entry does not
+    bind it, and a refusal of that model must not report the judge as off.
+    """
+    from kiro_crew.decisions.capability import is_decisions_denied
+
+    return is_decisions_denied()
+
+
+def _withdrawal_message() -> str:
+    """Why :func:`_seam_withdrawn` said yes, in the words a 403 carries. Filesystem IO.
+
+    The rows withdrawing the seam (the administrator turned decision models off) and
+    the ``providers`` list refusing only the configured model are different facts, and
+    the second leaves every other model available, so each has its own sentence. Asked
+    only on the refusal path, so a permitted write pays nothing for it.
+    """
+    from kiro_crew.decisions import capability as _cap
+    from kiro_crew.decisions import gate as _gate
+
+    endpoint, model = _gate.configured_endpoint(), _gate.configured_provider_model(None)
+    if _cap.edition_refuses(_cap.provider_id(endpoint, model)):
+        return "this decision model is turned off in the LTS edition"
+    local = _cap.is_local_preset(endpoint, model, serving=False) or _cap.names_local_preset(
+        endpoint, model
+    )
+    if _cap.is_decisions_denied(local=local):
+        return "decision models are turned off by your administrator"
+    return "this decision model is not allowed by your administrator"
 
 
 async def api_decisions_consent_get(request: web.Request) -> web.Response:
@@ -460,7 +522,10 @@ async def api_decisions_consent_get(request: web.Request) -> web.Response:
     # read from disk. Audited by the probe itself. Named ``withdrawn`` because
     # ``denied`` above is the owner gate's refusal, a different decision.
     withdrawn = await asyncio.to_thread(_seam_withdrawn)
-    payload = await asyncio.to_thread(_payload, state, denied=withdrawn)
+    judge_withdrawn = await asyncio.to_thread(_judge_withdrawn)
+    payload = await asyncio.to_thread(
+        _payload, state, denied=withdrawn, judge_denied=judge_withdrawn
+    )
     # Read audited too: WHO learned whether the owner's messages leave the machine
     # is itself a fact an auditor needs, and it pairs with the denied-read row so
     # the log shows every read of the switch, not only the refused ones.
@@ -567,8 +632,10 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
     Outcomes: ``200`` with the new state; ``400`` for a body that is not a JSON
     object, or whose ``enabled`` is present and not a boolean (plus a string
     ``endpoint`` when enabling, and a non-negative whole ``history_budget_chars``
-    when present); ``403`` for a non-owner, and for an ENABLING or SCOPE-ONLY write
-    the ceiling withdrew (``decisions_capability_denied``); ``409`` when the echoed
+    when present); ``403`` for a non-owner, for an ENABLING or SCOPE-ONLY write
+    the ceiling withdrew, and for an ENABLING write whose configured hosted or
+    SageMaker host the ceiling's ``endpoints`` list refuses
+    (``decisions_capability_denied``); ``409`` when the echoed
     endpoint is not the one config names now, and for a scope-only write against a
     keystone ENABLED for a different address than config names. A scope-only write
     against a REVOKED keystone is not a ``409``: it answers ``200`` and records no
@@ -614,6 +681,8 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         "compaction",
         "memory_text",
         "nudge_evidence",
+        "browser",
+        "browser_images",
         "history_budget_chars",
     )
     scope_named = isinstance(body, dict) and any(f in body for f in _STANDALONE_FIELDS)
@@ -726,6 +795,22 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
             status=400,
         )
 
+    # The two browser scopes, on the same terms: absent hands on the writer's KEEP
+    # sentinel, and a truthy stand-in is a 400.
+    browser_scopes: dict[str, object] = {}
+    for field, keep in (
+        ("browser", consent.KEEP_BROWSER),
+        ("browser_images", consent.KEEP_BROWSER_IMAGES),
+    ):
+        value = body.get(field, keep) if isinstance(body, dict) else keep
+        if value is not keep and not isinstance(value, bool):
+            await _audit(request, operation=OP_CONSENT_PUT, outcome="denied", error="invalid_body")
+            return web.json_response(
+                {"error": f'"{field}" must be true or false', "code": _CODE_INVALID_BODY},
+                status=400,
+            )
+        browser_scopes[field] = value
+
     # Bound to the endpoint the owner REVIEWED, checked against the one the
     # config names now. Equal: consent is for the address on screen, and the one
     # the gate will hold the config to afterwards. Different: the config moved
@@ -766,6 +851,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         or compaction is True
         or memory_text is True
         or nudge_evidence is True
+        or any(value is True for value in browser_scopes.values())
         or budget_grants
     )
     # The same answer, carried to the audit verb below with the ABSENT case kept apart
@@ -779,7 +865,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         await _audit(request, operation=OP_CONSENT_PUT, outcome="denied", error="capability_denied")
         return web.json_response(
             {
-                "error": "the decision seam is withdrawn by governance policy",
+                "error": await asyncio.to_thread(_withdrawal_message),
                 "code": _CODE_CAPABILITY_DENIED,
             },
             status=403,
@@ -789,15 +875,35 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
     # on has to echo the reviewed address -- a scope-only write is not consenting to an
     # address, it is leaving the recorded one exactly as it is.
     if enabled is True:
+        from kiro_crew import decision_models
         from kiro_crew.decisions.local_models import ENDPOINT_NONE
 
         # Nothing would be sent with no model chosen, so turning consent on would
-        # record a yes for an address that is not one.
-        if endpoint == ENDPOINT_NONE:
+        # record a yes for an address that is not one. The same holds for an address
+        # ``decision_models.blocks`` stops that is not a registered entry's; a
+        # registered entry is asked through its own check below, after the policy.
+        entry = decision_models.for_endpoint(endpoint)
+        if endpoint == ENDPOINT_NONE or (entry is None and decision_models.blocks(endpoint)):
             await _audit(request, operation=OP_CONSENT_PUT, outcome="denied", error="no_model")
             return web.json_response(
                 {"error": "choose a decision model first", "code": _CODE_NO_MODEL},
                 status=409,
+            )
+        from kiro_crew.dashboard.handlers.decisions_sagemaker import consent_endpoint_refused
+
+        # The send path refuses a host the ceiling's ``endpoints`` list names off, so
+        # a yes recorded for it would be consent to a destination nothing can reach.
+        # A local preset is not asked.
+        if await asyncio.to_thread(consent_endpoint_refused, endpoint):
+            await _audit(
+                request, operation=OP_CONSENT_PUT, outcome="denied", error="capability_denied"
+            )
+            return web.json_response(
+                {
+                    "error": "this decision model is turned off by policy",
+                    "code": _CODE_CAPABILITY_DENIED,
+                },
+                status=403,
             )
         reviewed = consent.normalize_endpoint(body.get("endpoint"))
         if not reviewed:
@@ -821,6 +927,16 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        if entry is not None:
+            from kiro_crew.dashboard.handlers.decisions_entries import unavailable_reason
+
+            # An edition's entry is asked NOW, last of all (the policy allowed it and
+            # the body is valid): a yes is recorded only for an entry whose check says
+            # it is offered, never from an answer left in memory or from none.
+            reason = await unavailable_reason(endpoint)
+            if reason is not None:
+                await _audit(request, operation=OP_CONSENT_PUT, outcome="denied", error="entry")
+                return web.json_response({"error": reason, "code": _CODE_NO_MODEL}, status=409)
     try:
         state = await asyncio.to_thread(
             consent.save_enabled,
@@ -831,6 +947,8 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
             compaction=compaction,
             memory_text=memory_text,
             nudge_evidence=nudge_evidence,
+            browser=browser_scopes["browser"],
+            browser_images=browser_scopes["browser_images"],
         )
     except consent.ConsentCorruptError as exc:
         await _audit(request, operation=OP_CONSENT_PUT, outcome="error", error="corrupt")
@@ -882,7 +1000,13 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         # into the same row, and which way a scope moved is the fact an auditor
         # reconstructing when egress started actually needs.
         outcome=_consent_write_verb(
-            enabled, tool_args, compaction, memory_text, nudge_evidence, budget_asserts
+            enabled,
+            tool_args,
+            compaction,
+            memory_text,
+            nudge_evidence,
+            *browser_scopes.values(),
+            budget_asserts,
         ),
         resources=(
             f"decisions_consent.json endpoint={endpoint} "
@@ -890,10 +1014,15 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
             f"tool_args={consent.consented_tool_args(state)} "
             f"compaction={consent.consented_compaction(state)} "
             f"memory_text={consent.consented_memory_text(state)} "
-            f"nudge_evidence={consent.consented_nudge_evidence(state)}"
+            f"nudge_evidence={consent.consented_nudge_evidence(state)} "
+            f"browser={consent.consented_browser(state)} "
+            f"browser_images={consent.consented_browser_images(state)}"
         ),
     )
-    return web.json_response(await asyncio.to_thread(_payload, state, denied=withdrawn))
+    judge_withdrawn = await asyncio.to_thread(_judge_withdrawn)
+    return web.json_response(
+        await asyncio.to_thread(_payload, state, denied=withdrawn, judge_denied=judge_withdrawn)
+    )
 
 
 async def api_decisions_feedback(request: web.Request) -> web.Response:
@@ -1042,25 +1171,62 @@ def _provider_payload() -> dict:
     """The presets and the preset the config names now. Filesystem IO."""
     from kiro_crew.config import live
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.handlers.decisions_entries import entries_payload
+    from kiro_crew.dashboard.handlers.decisions_offers import provider_offers, still_sending
+    from kiro_crew.dashboard.handlers.decisions_sagemaker import (
+        PRESET_SAGEMAKER,
+        configured_sagemaker,
+        endpoint_refused,
+    )
     from kiro_crew.decisions import gate as _gate
-    from kiro_crew.decisions import local_models
-    from kiro_crew.decisions.capability import denied_sides
-    from kiro_crew.decisions.local_runtime import get_runtime
+    from kiro_crew.decisions import impl_sagemaker, local_models
+    from kiro_crew.decisions.capability import PROVIDER_SAGEMAKER, denied_sides
+    from kiro_crew.decisions.local_runtime import get_runtime, host_glibc_too_old, presets_payload
 
     cfg = live.snapshot() or KiroCrewConfig.load()
     provider = getattr(getattr(cfg, "decisions", None), "provider", None)
     endpoint = _gate.configured_endpoint(cfg)
     model = getattr(provider, "model", "")
     runtime = get_runtime()
-    installed = set(runtime.installed_ids())
     status = runtime.status()
     active = local_models.active_id(endpoint, model)
+    sagemaker = configured_sagemaker(endpoint)
+    if sagemaker is not None:
+        active = PRESET_SAGEMAKER
     hosted_denied, local_denied = denied_sides()
-    return {
-        "presets": [
-            {**local_models.as_payload(m), "installed": m.id in installed}
-            for m in local_models.LOCAL_MODELS
-        ],
+    offers = provider_offers(
+        hosted_denied=hosted_denied,
+        local_denied=local_denied,
+        sagemaker_region=(sagemaker or {}).get("region", ""),
+    )
+    hosted_permitted = offers["hosted_permitted"]
+    sagemaker_permitted = offers["sagemaker_permitted"]
+    # The hosted default (or an unset endpoint, which falls back to it) that the
+    # ceiling's ``endpoints`` or ``providers`` list refuses is a provider the send path
+    # never reaches: report "No model" so the card asks for a choice instead of naming
+    # a destination. The config is not rewritten. A row-level denial keeps its own reading.
+    if active == local_models.PRESET_JEV and not hosted_denied and not hosted_permitted:
+        active = local_models.PRESET_NONE
+    # The same holds for a configured SageMaker address whose own regional runtime host
+    # the ceiling refuses, whatever other regions it permits, or that the ``providers``
+    # list does not allow: the send path and the consent PUT refuse it, so it reads "No
+    # model". Whether the SageMaker OPTION is offered is a separate answer.
+    configured_refused = False
+    if (
+        active == PRESET_SAGEMAKER
+        and not hosted_denied
+        and (
+            not offers["listed"].get(PROVIDER_SAGEMAKER, False)
+            or endpoint_refused(endpoint, audit=False)
+        )
+    ):
+        active = local_models.PRESET_NONE
+        configured_refused = True
+    payload = {
+        "presets": presets_payload(runtime),
+        # This host's glibc and the presets' floor when it is older, so the card draws
+        # every preset not available with that floor; null otherwise.
+        "host_glibc": host_glibc_too_old(),
         # The server the gateway runs for the chosen preset: downloading, installing,
         # starting, running or error. ``idle`` when no local preset is wanted.
         "runtime": status,
@@ -1069,11 +1235,31 @@ def _provider_payload() -> dict:
         # The card needs to say when a hand-written address gets no key; the one
         # predicate the oracle uses decides it, so the two surfaces cannot disagree.
         "loopback": local_models.is_loopback_endpoint(endpoint),
-        # Which side of the picker the fleet allows: hosted Jev by
-        # ``capabilities.decisions``, a local preset by both rows, each audited once.
-        "hosted_permitted": not hosted_denied,
+        # Which options the fleet allows. Hosted Jev: ``capabilities.decisions`` AND
+        # the ceiling's ``endpoints`` list for its host. A local preset: both rows.
+        # A refused option is not offered, so the picker hides hosted Jev and SageMaker.
+        "hosted_permitted": hosted_permitted,
         "local_permitted": not local_denied,
+        # The parts of a valid configured ``sagemaker://`` address, else null. An
+        # address that does not parse stays ``custom``: the picker cannot name it.
+        "sagemaker": sagemaker,
+        # Whether the SageMaker option can work here; the card names the install.
+        "sagemaker_available": impl_sagemaker.boto3_installed(),
+        # The hosted row permits and the ceiling's ``endpoints`` list permits a
+        # SageMaker runtime host in at least one region.
+        "sagemaker_permitted": sagemaker_permitted,
+        # The configured SageMaker address itself is refused by the ceiling's
+        # ``endpoints`` list (its own regional host) or its ``providers`` list, so
+        # ``active`` reads "none".
+        "configured_refused": configured_refused,
+        # Per decision model, by allow-list id: whether the ceiling allows it, every
+        # part that governs it ANDed (``decisions_offers``). The picker draws a refused
+        # model greyed with the administrator's wording; the PUT refuses it.
+        "provider_permitted": offers["provider_permitted"],
+        "still_sending": still_sending(cfg),
     }
+    # The entries an edition registered, when there are any; else ``payload`` as it is.
+    return entries_payload(payload, endpoint, offers, hosted_denied)
 
 
 async def api_decisions_provider_get(request: web.Request) -> web.Response:
@@ -1081,6 +1267,11 @@ async def api_decisions_provider_get(request: web.Request) -> web.Response:
     denied = await _deny_non_owner(request, OP_PROVIDER_GET)
     if denied is not None:
         return denied
+    from kiro_crew.dashboard.handlers.decisions_entries import refresh_offers
+
+    # Whether each entry an edition registered is offered now: asked where the owner
+    # opens the list, never for a decision, and only of entries the policy allows.
+    await refresh_offers()
     payload = await asyncio.to_thread(_provider_payload)
     await _audit(
         request,
@@ -1089,42 +1280,6 @@ async def api_decisions_provider_get(request: web.Request) -> web.Response:
         resources=f"decisions.provider active={payload['active']}",
     )
     return web.json_response(payload)
-
-
-def _provider_target(body: object) -> tuple[str, str, int] | None:
-    """``(endpoint, model, timeout_ms)`` for a valid body, else ``None``.
-
-    A local preset's port is the gateway's to choose: the one already in use when
-    the preset is running, else the preset's default, else any free port. It is
-    never taken from the body. Filesystem and socket IO.
-    """
-    from kiro_crew.config.sections import (
-        DECISION_PROVIDER_ENDPOINT_DEFAULT,
-        DECISION_PROVIDER_MODEL_DEFAULT,
-    )
-    from kiro_crew.decisions import local_models
-    from kiro_crew.decisions.local_runtime import free_port, get_runtime
-
-    if not isinstance(body, dict) or set(body) != {"preset"}:
-        return None
-    preset = body.get("preset")
-    if preset == local_models.PRESET_JEV:
-        return DECISION_PROVIDER_ENDPOINT_DEFAULT, DECISION_PROVIDER_MODEL_DEFAULT, 1000
-    if preset == local_models.PRESET_NONE:
-        return local_models.ENDPOINT_NONE, DECISION_PROVIDER_MODEL_DEFAULT, 1000
-    model = local_models.get(preset)
-    if model is None:
-        return None
-    from kiro_crew.decisions.local_runtime import STATE_RUNNING
-
-    status = get_runtime().status()
-    # Only a RUNNING server holds its port for itself. After an error -- a port
-    # another program took, among others -- a retry probes again.
-    if status["preset"] == model.id and status["state"] == STATE_RUNNING and status["port"]:
-        port = int(status["port"])
-    else:
-        port = free_port(model.default_port)
-    return local_models.endpoint_for(port), model.model, model.timeout_ms
 
 
 def _write_provider(endpoint: str, model: str, timeout_ms: int) -> None:
@@ -1158,14 +1313,18 @@ async def resume_local_decision_model() -> str:
         return await asyncio.to_thread(resume_configured)
 
 
-def _carry_consent(endpoint: str) -> bool:
+def _carry_consent(endpoint: str, model: str) -> bool:
     """Re-bind a standing consent to local *endpoint*; whether it did. Filesystem IO."""
     from kiro_crew.decisions import consent
-    from kiro_crew.decisions.capability import is_decisions_denied
+    from kiro_crew.decisions.capability import is_decisions_denied, provider_id
     from kiro_crew.decisions.local_models import is_loopback_endpoint
 
-    # Only route-built preset addresses reach here, so both rows govern.
-    if not is_loopback_endpoint(endpoint) or is_decisions_denied(local=True):
+    # Only route-built preset addresses reach here, so both rows govern, and the
+    # preset's own ``providers`` entry: a standing consent is never carried to a
+    # model the ceiling does not allow.
+    if not is_loopback_endpoint(endpoint) or is_decisions_denied(
+        local=True, provider=provider_id(endpoint, model)
+    ):
         return False
     # One locked check-and-write: a consent revoked while this PUT ran stays revoked.
     return consent.rebind_if_enabled(endpoint)
@@ -1174,8 +1333,11 @@ def _carry_consent(endpoint: str) -> bool:
 async def api_decisions_provider_put(request: web.Request) -> web.Response:
     """PUT /api/decisions/provider -- ``{"preset": id}`` switches the provider.
 
-    ``preset`` is ``"jev"``, ``"none"`` or a local preset id. Anything else is a 400: no field
+    ``preset`` is ``"jev"``, ``"none"`` or a local preset id, or ``"sagemaker"`` with
+    ``endpoint_name``, ``region`` and an optional ``profile``, from which the route
+    builds the ``sagemaker://`` address. Anything else is a 400: no field
     of the body is written verbatim, which is what keeps a URL out of this route.
+    A SageMaker address is not a loopback one, so no standing consent is carried to it.
     Choosing a local preset also starts it -- download, install and serve, in the
     background -- and choosing hosted Jev or ``"none"`` stops it; the GET reports progress.
     """
@@ -1193,7 +1355,20 @@ async def api_decisions_provider_put(request: web.Request) -> web.Response:
             resources="decisions.provider",
         )
         return web.json_response({"error": "invalid JSON", "code": _CODE_INVALID_JSON}, status=400)
-    target = await asyncio.to_thread(_provider_target, body)
+    from kiro_crew.dashboard.handlers.decisions_provider_target import provider_target
+    from kiro_crew.dashboard.handlers.decisions_sagemaker import ProviderRefused
+
+    try:
+        target = await asyncio.to_thread(provider_target, body)
+    except ProviderRefused as refused:
+        await _audit(
+            request,
+            operation=OP_PROVIDER_PUT,
+            outcome="denied",
+            error=refused.code,
+            resources="decisions.provider",
+        )
+        return refused.response()
     if target is None:
         await _audit(
             request,
@@ -1204,13 +1379,15 @@ async def api_decisions_provider_put(request: web.Request) -> web.Response:
         )
         return web.json_response(
             {
-                "error": 'body must be {"preset": "jev"}, {"preset": "none"} or {"preset": <local id>}',
+                "error": 'body must be {"preset": "jev"}, {"preset": "none"}, {"preset": <local id>}'
+                ' or {"preset": "sagemaker", "endpoint_name", "region"[, "profile"]}',
                 "code": _CODE_PROVIDER_INVALID_BODY,
             },
             status=400,
         )
     endpoint, model, timeout_ms = target
-    from kiro_crew.decisions.capability import is_decisions_denied, names_local_preset
+    from kiro_crew.dashboard.handlers.decisions_sagemaker import switch_refused
+    from kiro_crew.decisions.capability import names_local_preset
 
     # A switch to a side the fleet withdrew would leave a provider nothing may use;
     # refuse it where the owner is looking rather than letting decisions stop quietly.
@@ -1221,7 +1398,7 @@ async def api_decisions_provider_put(request: web.Request) -> web.Response:
     # "No model" sends nothing and runs nothing, so no row has anything to withhold:
     # it is the way out on a fleet that denies both, and it is never refused.
     if endpoint != ENDPOINT_NONE and await asyncio.to_thread(
-        is_decisions_denied, local=target_local
+        switch_refused, endpoint, model, local=target_local
     ):
         await _audit(
             request,
@@ -1232,11 +1409,28 @@ async def api_decisions_provider_put(request: web.Request) -> web.Response:
         )
         return web.json_response(
             {
-                "error": "this decision model is turned off by policy",
+                "error": "this decision model is not allowed by your administrator",
                 "code": _CODE_CAPABILITY_DENIED,
             },
             status=403,
         )
+    from kiro_crew.dashboard.handlers.decisions_entries import require_offered
+
+    # An entry an edition registered is picked only while its own check says it is
+    # offered, asked now: a pick that is refused writes nothing, so the model in
+    # use stays. Asked after the ceiling, so a refused model's check is never run.
+    try:
+        await require_offered(endpoint)
+    except ProviderRefused as refused:
+        await _audit(
+            request,
+            operation=OP_PROVIDER_PUT,
+            outcome="denied",
+            error=refused.code,
+            resources=f"decisions.provider endpoint={endpoint}",
+        )
+        return refused.response()
+    from kiro_crew.config.loader import PendingEditBlocksSave
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
     from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
 
@@ -1258,6 +1452,9 @@ async def api_decisions_provider_put(request: web.Request) -> web.Response:
                 error=type(exc).__name__,
                 resources=f"decisions.provider endpoint={endpoint}",
             )
+            if isinstance(exc, PendingEditBlocksSave):
+                # A pending config.json change: the dashboard chain answers it 409.
+                raise
             return web.json_response(
                 {"error": "the provider could not be saved", "code": _CODE_PROVIDER_WRITE_FAILED},
                 status=500,
@@ -1267,7 +1464,7 @@ async def api_decisions_provider_put(request: web.Request) -> web.Response:
         # which is also the state the keystone is in -- nothing is sent until the
         # owner turns the switch off and on again.
         try:
-            carried = await asyncio.to_thread(_carry_consent, endpoint)
+            carried = await asyncio.to_thread(_carry_consent, endpoint, model)
         except Exception as exc:
             carried = False
             await _audit(

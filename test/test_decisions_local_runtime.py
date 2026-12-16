@@ -19,6 +19,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from loopback_servers import LoopbackHTTPServer
 
 from conftest import requires_symlinks
 from kiro_crew import sandbox, sandbox_plan
@@ -179,6 +180,12 @@ def short_stop_grace(monkeypatch):
     monkeypatch.setattr(lr, "STOP_GRACE_SECS", 0.2)
 
 
+@pytest.fixture(autouse=True)
+def glibc_unread(_floor_monkeypatch):
+    """The host's own glibc decides nothing here; a test that needs one sets it."""
+    _floor_monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: None)
+
+
 @pytest.fixture
 def free_port(monkeypatch):
     monkeypatch.setattr(lr, "_port_free", lambda port: True)
@@ -305,6 +312,63 @@ class TestVerification:
         assert "uv" in _wait_for(h.runtime, "error")["error"]
 
 
+class TestHostGlibc:
+    """torch's Linux wheels need glibc 2.28: an older host is told so before any download."""
+
+    def test_an_older_glibc_downloads_nothing_and_names_the_floor(
+        self, tmp_path, free_port, linux, monkeypatch
+    ):
+        monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: (2, 26))
+        h = _Harness(tmp_path)
+        h.runtime.activate(_model(), 41015)
+        assert _wait_for(h.runtime, "error")["error"] == (
+            "local models need glibc 2.28 or newer to install torch; this host has glibc 2.26"
+        )
+        assert h.downloads == [] and h.commands == [] and h.spawns == []
+        assert not (tmp_path / "laya").exists()
+
+    @pytest.mark.parametrize("glibc", [(2, 28), None])
+    def test_the_floor_itself_or_an_unread_version_installs_as_before(
+        self, tmp_path, free_port, linux, monkeypatch, glibc
+    ):
+        monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: glibc)
+        h = _Harness(tmp_path)
+        h.runtime.activate(_model(), 41016)
+        _wait_for(h.runtime, "running")
+        assert len(h.downloads) == 2
+        h.runtime.deactivate(wait=True)
+
+    def test_the_floor_follows_the_torch_pin(self):
+        """torch 2.14.1's Linux wheels are manylinux_2_28 only; a bump re-reads the floor."""
+        pins = {
+            line.strip()
+            for m in local_models.LOCAL_MODELS
+            for line in (lr.SERVERS_DIR / m.requirements).read_text(encoding="utf-8").splitlines()
+            if line.startswith("torch==")
+        }
+        assert pins == {"torch==2.14.1"}, "check the new torch's manylinux tag, then the floor"
+        assert lr.TORCH_GLIBC_FLOOR == (2, 28)
+
+
+def test_weights_whose_environment_never_built_are_downloaded_not_installed(
+    tmp_path, free_port, linux, monkeypatch
+):
+    m = _model()
+    monkeypatch.setattr(local_models, "LOCAL_MODELS", (m,))
+    h = _Harness(tmp_path)
+
+    def _install_fails(argv, *args, **kwargs):
+        if argv[1] == "pip":
+            return 1, "no wheels with a matching platform tag"
+        return h.run_command(argv, *args, **kwargs)
+
+    h.runtime._run_command = _install_fails
+    h.runtime.activate(m, 41017)
+    assert "matching platform tag" in _wait_for(h.runtime, "error")["error"]
+    assert h.runtime.downloaded_ids() == ["laya"]
+    assert h.runtime.installed_ids() == []
+
+
 class TestPlantedLinks:
     """A link left in a preset directory never carries a gateway write elsewhere."""
 
@@ -425,7 +489,11 @@ class TestSupervision:
         _wait_for(h.runtime, "error")
         h._download_ok = True
         h.runtime.activate(m, 41023)
-        _wait_for(h.runtime, "running")
+        running = _wait_for(h.runtime, "running")
+        # The retry starts clean: the earlier error is gone and one server was launched.
+        assert running["error"] in (None, "")
+        assert running["port"] == 41023
+        assert len(h.spawns) == 1
         h.runtime.deactivate(wait=True)
 
 
@@ -627,7 +695,7 @@ class TestHealthProbe:
     """The real probe against a real loopback listener: the secret decides."""
 
     def _serve(self, body: bytes):
-        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from http.server import BaseHTTPRequestHandler
 
         class _H(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -639,7 +707,7 @@ class TestHealthProbe:
             def log_message(self, *a):
                 pass
 
-        srv = HTTPServer(("127.0.0.1", 0), _H)
+        srv = LoopbackHTTPServer(("127.0.0.1", 0), _H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         return srv
 
@@ -747,7 +815,14 @@ class TestSandboxedSeams:
 
 class TestInstallStop:
     def test_a_stop_ends_a_running_install(self, tmp_path, monkeypatch):
-        """A deactivation mid-install kills the installer instead of waiting it out."""
+        """A deactivation mid-install kills the installer instead of waiting it out.
+
+        The stop is set from inside the first poll of the running installer, and
+        the installer's own ``communicate`` and ``kill`` are recorded: the next
+        wait on it must follow a kill and be bounded by the stop grace. A further
+        poll of a live installer after the stop, or an unbounded wait on it, is
+        refused on the spot.
+        """
         import sys
 
         monkeypatch.setattr(
@@ -755,13 +830,38 @@ class TestInstallStop:
         )
         monkeypatch.setattr(lr, "STOP_GRACE_SECS", 5)
         stop = threading.Event()
-        threading.Timer(0.5, stop.set).start()
-        started = time.monotonic()
+        events: list = []
+        procs: list = []
+        real_popen = lr.popen_limited
+
+        def _popen(*args, **kwargs):
+            proc = real_popen(*args, **kwargs)
+            real_communicate, real_kill = proc.communicate, proc.kill
+
+            def communicate(*c_args, timeout=None, **c_kwargs):
+                killed = ("kill",) in events
+                events.append(("communicate", timeout))
+                if not killed and (timeout is None or stop.is_set()):
+                    real_kill()  # the refusal leaves no installer behind
+                    raise AssertionError(f"waited on the installer after the stop: {events}")
+                stop.set()
+                return real_communicate(*c_args, timeout=timeout, **c_kwargs)
+
+            def kill():
+                events.append(("kill",))
+                real_kill()
+
+            proc.communicate, proc.kill = communicate, kill
+            procs.append(proc)
+            return proc
+
+        monkeypatch.setattr(lr, "popen_limited", _popen)
         code, out = lr._sandboxed_run(
             [sys.executable, "-c", "import time; time.sleep(60)"], 120, tmp_path, stop=stop
         )
         assert code != 0 and "stopped" in out
-        assert time.monotonic() - started < 15
+        assert events == [("communicate", lr.RUN_POLL_SECS), ("kill",), ("communicate", 5)], events
+        assert len(procs) == 1 and procs[0].returncode is not None, "the installer was not reaped"
 
     def test_an_install_without_a_stop_still_returns_its_output(self, tmp_path, monkeypatch):
         import sys

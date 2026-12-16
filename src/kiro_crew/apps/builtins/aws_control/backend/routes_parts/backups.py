@@ -24,6 +24,7 @@ from kiro_crew.apps.builtins.aws_control.backend.routes_parts.common import (
     logger,
 )
 from kiro_crew.apps.builtins.aws_control.backend.routes_parts.drive import _require_drive
+from kiro_crew.apps.builtins.aws_control.backend.state_pool import run_state_write
 from kiro_crew.apps.job_sdk import JobError, UnknownJobKind
 from kiro_crew.apps.job_sdk import get_sdk as get_job_sdk
 from kiro_crew.deploy.engine import AWSError
@@ -131,6 +132,22 @@ async def _handle_backup_status(request: web.Request) -> web.Response:
     account, profile, region = target
     payload: dict[str, Any] = {
         "nightly": await asyncio.to_thread(backup_mod.nightly_enabled, account),
+        # Why the snapshot grant cannot actually run here, or None when it can.
+        # Reported BESIDE the grant for the same reason `nightlySessionsBlocked`
+        # is: the grant is what the owner asked for and must keep reading back as
+        # they set it, while this says whether asking for it achieves anything on
+        # the account they are viewing. The snapshot kind has only the one
+        # condition -- the grant is settable on any account in the registry while
+        # the nightly loop runs for the one the default key belongs to, so a grant
+        # recorded on a second account is authorized and unreachable at once.
+        # Without this the console can only show the switch as on, which on a
+        # non-default account is a claim that snapshots are being backed up when
+        # none ever are, and the loss only surfaces at the host loss the feature
+        # exists for. `scheduled_account` is the part only this route can answer.
+        "nightlyBlocked": await asyncio.to_thread(
+            backup_mod.scheduled_snapshot_blocked_code,
+            scheduled_account=account == await accounts_mod.default_account_id(),
+        ),
         # The EFFECTIVE count the sweep would use, not the raw stored value, and
         # `null` when retention is off. A panel reporting a number the sweep would
         # clamp or ignore is worse than reporting none.
@@ -339,7 +356,7 @@ async def _toggle_nightly(
     enabled = raw
     account, _profile, _region = target
     try:
-        await asyncio.to_thread(setter, account, enabled)
+        await run_state_write(setter, account, enabled)
     except OSError:
         # The setters propagate rather than publishing over state they could
         # not read, so this toggle can genuinely fail to persist. It must fail
@@ -412,7 +429,7 @@ async def _handle_backup_retention(request: web.Request) -> web.Response:
         )
     account, _profile, _region = target
     try:
-        await asyncio.to_thread(backup_mod.set_retention_keep, account, raw)
+        await run_state_write(backup_mod.set_retention_keep, account, raw)
     except OSError:
         # Loud, and with a FIXED message, for the reasons the nightly toggle states:
         # reporting a setting the next read contradicts is worse than an error, and
@@ -460,9 +477,9 @@ async def _handle_backup_layer_b(request: web.Request) -> web.Response:
     account, _profile, _region = target
     try:
         if scope is None:
-            await asyncio.to_thread(backup_mod.set_sessions_layer_b, account, enabled)
+            await run_state_write(backup_mod.set_sessions_layer_b, account, enabled)
         else:
-            await asyncio.to_thread(
+            await run_state_write(
                 partial(backup_mod.set_sessions_layer_b, account, enabled, scope=scope)
             )
     except OSError:
@@ -566,7 +583,7 @@ async def _handle_install_label(request: web.Request) -> web.Response:
     if not isinstance(raw, str):
         return _bad_request("label must be a string", "invalid_label")
     try:
-        identity = await asyncio.to_thread(backup_mod.set_install_label, raw)
+        identity = await run_state_write(backup_mod.set_install_label, raw)
     except OSError:
         # Same posture as the nightly toggle: a setting that did not persist is
         # reported as a failure rather than echoed back as if it had. The message

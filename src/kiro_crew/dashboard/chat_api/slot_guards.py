@@ -53,13 +53,82 @@ async def _subagents_attached_response(
     through any endpoint, so it must apply the same policy — and two copies of
     the probe block is how the two would diverge. This wrapper only shapes the
     refusal.
+
+    The body keeps ``error`` and ``code`` and adds what keeps the session
+    attached (:func:`_subagents_attached_detail`), so a user can tell which run
+    or row to stop.
     """
     if await subagents_attached_async(state, slot, session_key, operation):
+        detail = await _subagents_attached_detail(state, slot, session_key)
         return web.json_response(
-            {"error": "sub-agents are running", "code": "slot_subagents_running"},
+            {
+                "error": "sub-agents are running",
+                "code": "slot_subagents_running",
+                "runs": detail["runs"],
+                "queued": detail["queued"],
+                "queued_partial": detail["queued_partial"],
+                "deliveries_inflight": detail["deliveries_inflight"],
+            },
             status=409,
         )
     return None
+
+
+async def _subagents_attached_detail(
+    state: DashboardState, slot: _ChatSlot | None, session_key: str
+) -> dict[str, Any]:
+    """The three things that keep *session_key* attached, as the 409 body names them.
+
+    Each is the source one probe of ``subagents_attached_async`` reads:
+
+    * ``runs``: the unfinished in-memory runs ``running_agents_for`` returns, each
+      as ``{"id", "state"}`` where ``state`` is ``stalled`` or ``running``.
+      ``None`` when that probe could not answer, the case the guard fails closed on.
+    * ``queued``: the accepted spawns with no run yet, read through
+      ``handlers.messaging._queued_runs`` (the listing ``GET /api/spawn?queued=1``
+      serves): task-store rows, each with its store state (``queued``,
+      ``retry_wait``, ``recovering``, ``admitted``), and window entries with no
+      row, as ``queued``. ``queued_partial`` is that listing's own flag: True
+      when it is capped or its read failed.
+    * ``deliveries_inflight``: sub-agent results still being delivered to the slot.
+
+    A probe added to ``subagents_attached_async`` needs its own field here, or the
+    409 refuses while naming nothing.
+
+    Ids and states only: no task text, agent name or result. It is read after
+    the verdict, so a run that ended in between is simply absent. A probe that
+    raises here costs its own field, never the refusal.
+    """
+    from kiro_crew.dashboard.handlers.messaging import _queued_runs
+
+    subs = getattr(state, "subagents", None)
+    runs: list[dict[str, str]] | None = []
+    if subs is not None:
+        try:
+            running = subs.running_agents_for(session_key)
+        except Exception:
+            running = None
+        if running is None:
+            runs = None
+        else:
+            runs = []
+            for entry in running:
+                if isinstance(entry, Mapping):
+                    stalled = bool(entry.get("stalled"))
+                    run_id = str(entry.get("id") or "")
+                else:
+                    stalled, run_id = False, str(entry)
+                runs.append({"id": run_id, "state": "stalled" if stalled else "running"})
+    listing = await _queued_runs(state, session_key)
+    return {
+        "runs": runs,
+        "queued": [
+            {"id": str(q.id), "state": str(getattr(q, "state", "") or "queued")}
+            for q in listing.runs
+        ],
+        "queued_partial": bool(listing.partial),
+        "deliveries_inflight": int(getattr(slot, "_subagent_deliveries_inflight", 0) or 0),
+    }
 
 
 async def _reset_slot_session_or_warn(
@@ -204,6 +273,14 @@ async def _record_explicit_agent_selection(
     if cancelled is not None:
         await drained_to_thread(restore_agent_selection, session_key, change)
         raise cancelled
+    # The backend and model selection read the worker set in memory: a worker
+    # switched to an ordinary template leaves it at the commit, not at its next turn.
+    # So does a counted session's Bot seat, once the new record carries no member id.
+    from kiro_crew.dashboard.state import refresh_bot_session
+    from kiro_crew.mate_worker import note_worker_session
+
+    note_worker_session(session_key, bindings.execution_context)
+    refresh_bot_session(session_key, bindings.execution_context)
     return change
 
 
@@ -284,7 +361,7 @@ def _switch_target_busy(
 
     Every switch handler that resets the live session (agent, model, bulk
     model, reasoning effort, workspace) refuses BEFORE it commits so nothing
-    needs rolling back. The refusal reads three signals, and each one sees a
+    needs rolling back. The refusal reads four signals, and each one sees a
     window the others miss:
 
     * ``slot.running`` -- set at dispatch, BEFORE the multi-second
@@ -299,6 +376,13 @@ def _switch_target_busy(
       caller-side guards defend against test doubles that are not
       ``LLMProvider`` instances, and the base default is False so no real
       provider is missed.
+    * a replay gap on *session_key* (``SessionManager.has_open_replay_gap``):
+      a cron or channel turn that re-projects its KAS batch, or a channel
+      replay, pops the session and starts its successor while it keeps the
+      key. No provider is registered and no slot runs it, so the two signals
+      above read idle. A switch let through there commits, resets a session
+      that is not there, and tells the tab the next reply runs the new value,
+      while the successor starts on the turn's own bindings.
     * every OTHER running slot's turn key -- ``_cancel_target`` of each
       slot whose ``task`` is live: the identity its in-flight turn published
       (``_active_turn_session_key``), falling back to its routing when the
@@ -335,6 +419,10 @@ def _switch_target_busy(
         return True
     if isinstance(provider, LLMProvider) and provider.has_active_turn():
         return True
+    # ``is True``: a session-manager double answers a truthy mock.
+    gap_probe = getattr(getattr(state, "sessions", None), "has_open_replay_gap", None)
+    if callable(gap_probe) and gap_probe(session_key) is True:
+        return True
     # list(): the scan is read-only and message dispatch may register a slot
     # while it runs (the same snapshot every other slot-table scan takes).
     # Compared in CANONICAL spelling: a slot restored from an old transcript
@@ -348,3 +436,51 @@ def _switch_target_busy(
         and canonical_key(_cancel_target(other)) == target
         for other in list(state._slots.values())
     )
+
+
+async def _take_turn_lease(state: DashboardState, session_key: str) -> str | None:
+    """Take *session_key*'s turn lease without waiting, to hold across a live config call.
+
+    A turn another surface drives (a Slack, Discord, Telegram or Teams message, a
+    cron run) holds the lease before its prompt is in flight, which
+    :func:`_switch_target_busy` cannot see,
+    and that prompt would read the stdout the config call's reply wait reads. A
+    held lease is therefore a turn in flight: this returns None and the caller
+    defers or refuses. Otherwise it returns the folded key the caller releases
+    with ``state.sessions.release(key, wake_queue=True)`` once the reply is in:
+    ``wake_queue`` because a channel message that queued behind this hold has no
+    turn end to drain it.
+
+    A channel member holds its lease for its whole listening life, so no live push
+    reaches its session while it listens, the same answer the session switches
+    written through ``_write_session_switch`` give it.
+
+    An open replay gap refuses too (:func:`_replay_gap_open`): a cron or channel
+    turn reset the key to re-claim it and every other claim waits for that turn,
+    so a free permit under the gap is not this caller's to take.
+    """
+    if _replay_gap_open(state, session_key):
+        return None
+    lease_key = state.sessions._fold_key(session_key)
+    return lease_key if await state.sessions.try_acquire(lease_key) else None
+
+
+def _replay_gap_open(state: DashboardState, session_key: str) -> bool:
+    """Whether a turn holds *session_key* in a reset-to-reacquire window.
+
+    ``SessionManager.open_replay_gap``: the session is popped or freshly
+    re-claimed, and the tab reads the turn as running
+    (``dashboard_services.linked_session_busy``). Probed the way that read
+    probes it, so a stand-in manager without the method answers False.
+    """
+    probe = getattr(state.sessions, "has_open_replay_gap", None)
+    return callable(probe) and probe(session_key) is True
+
+
+def _send_writes_persona(body: dict) -> bool:
+    """Whether a ``POST /api/chat`` body writes the slot's persona fields.
+
+    ``color_theme`` carries the write; ``theme_consent`` and
+    ``theme_consent_sha`` are applied with it and never alone.
+    """
+    return "color_theme" in body

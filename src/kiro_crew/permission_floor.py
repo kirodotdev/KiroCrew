@@ -89,6 +89,7 @@ def refusal_for(
     agent: str = "",
     app: str = "",
     security_only: bool = True,
+    deny_waivers: frozenset[str] = frozenset(),
 ) -> str | None:
     """The gate's refusal reason for approving ``event``, or ``None`` to allow.
 
@@ -109,6 +110,11 @@ def refusal_for(
     callers run it off the event loop. Fails CLOSED: a gate that cannot be built
     or consulted refuses the approval rather than letting an unjudged call
     through.
+
+    ``deny_waivers`` are the deny-rule refusal keys a person overrode on the
+    dashboard approval card for this call; the gate applies them exactly as the
+    dashboard's own judgement did (``HookManager.judge``). Only that card's
+    approval passes any.
     """
     try:
         manager = hooks_mod.HookManager(
@@ -121,6 +127,7 @@ def refusal_for(
                 session_key=session_key,
                 agent=agent,
                 app=app,
+                deny_waivers=deny_waivers,
                 **hook_gate_kwargs(event),
             )
     except Exception:
@@ -134,8 +141,21 @@ def refusal_for(
 
 
 def audit_refusal(event: Any, reason: str, *, request_id: str | int = "") -> None:
-    """Record the refusal where operators read tool decisions. Best-effort."""
+    """Record the refusal where operators read tool decisions. Best-effort.
+
+    A path the gate could not verify in time (``security.paths.UnverifiablePathRefusal``)
+    also records which resolver branch refused (``resolver_branch``) and the prefix the
+    stall names (``stalled_prefix``), which the reason's text omits when none was charged.
+    """
     try:
+        metadata = {
+            "reason": loggable_reason(reason),
+            "mechanism": "always_deny_transport",
+        }
+        resolver_branch = getattr(reason, "resolver_branch", "")
+        if resolver_branch:
+            metadata["resolver_branch"] = _redacted_label(resolver_branch)
+            metadata["stalled_prefix"] = _redacted_label(getattr(reason, "stalled_prefix", ""))
         sel_mod.sel().log_tool_invocation(
             session_key="",
             source="transport_floor",
@@ -143,10 +163,7 @@ def audit_refusal(event: Any, reason: str, *, request_id: str | int = "") -> Non
             tool_kind=_redacted_label(getattr(event, "tool_kind", "")),
             outcome=OUTCOME_REJECTED_TRANSPORT_FLOOR,
             request_id=getattr(event, "request_id", "") or request_id,
-            metadata={
-                "reason": loggable_reason(reason),
-                "mechanism": "always_deny_transport",
-            },
+            metadata=metadata,
         )
     except Exception:
         logger.debug("transport floor SEL audit failed", exc_info=True)

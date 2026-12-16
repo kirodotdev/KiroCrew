@@ -2,13 +2,14 @@
  * Sidebar Discover updates badge (PR2 App Store split), pinned at the App
  * level — real nav rail, real `countUpdatables` derivation, mocked pages.
  *
- * The badge must show THE SAME count as the Discover Updates sub-tab, so it
+ * The badge counts the ENABLED rows of the Discover Updates list, so it
  * derives from the same two react-query caches the store pages own
  * (`['registry']` + `['apps']`) via the shared `countUpdatables`:
  *
  * - a gateway-lifecycle installed app with a pending registry update counts;
  *   a self-managed (`app`-lifecycle) one does NOT — the store cannot update
  *   it, so the badge must not promise work the Updates page won't list.
+ * - a disabled app does NOT count, though the Updates list still shows it.
  * - zero pending updates → NO badge element at all (BadgeIndicator renders
  *   null), not a "0".
  * - a cold cache (store pages never visited) reads as no known updates.
@@ -116,8 +117,8 @@ function seedAppsData(qc: QueryClient, registry: RegistryRow[], installed: Insta
   vi.mocked(api.listApps).mockResolvedValue(installed)
 }
 
-/** Renders App at /chat with the QueryClient handed back for cache seeding. */
-function renderApp(seed?: (qc: QueryClient) => void) {
+/** Renders App at `route` (default /chat) with the QueryClient handed back for cache seeding. */
+function renderApp(seed?: (qc: QueryClient) => void, route = '/chat') {
   const store = configureStore({
     reducer: {
       dashboard: dashboardReducer,
@@ -132,7 +133,7 @@ function renderApp(seed?: (qc: QueryClient) => void) {
     <Provider store={store}>
       <QueryClientProvider client={qc}>
         <ThemeProvider>
-          <MemoryRouter initialEntries={['/chat']}>
+          <MemoryRouter initialEntries={[route]}>
             <App />
           </MemoryRouter>
         </ThemeProvider>
@@ -143,7 +144,7 @@ function renderApp(seed?: (qc: QueryClient) => void) {
 }
 
 /** The Discover nav row. Regex name: with a badge present, the badge span's
- *  aria-label joins the row's accessible name ("Discover 1 updates"). */
+ *  aria-label joins the row's accessible name ("Discover 1 update"). */
 const discoverRow = () => screen.getByRole('button', { name: /Discover/ })
 
 const secretaryRegistry: RegistryRow = { name: 'secretary', version: '1.1.0', updateAvailable: true }
@@ -157,14 +158,25 @@ describe('Sidebar Discover badge — pending app updates', () => {
     // Each test owns its installed rows; without a reset the previous test's
     // listApps payload would leak into the cold-cache case.
     vi.mocked(api.listApps).mockResolvedValue([])
+    // The count badge renders on the expanded rail; the rail starts collapsed.
+    localStorage.setItem('mc-nav', '0')
   })
 
   it('shows the updatable count, filtered to gateway-lifecycle apps', async () => {
     renderApp(qc => seedAppsData(qc, [secretaryRegistry, radarRegistry], [secretaryInstalled, radarInstalled]))
     await waitFor(() => expect(discoverRow()).toBeInTheDocument())
     // 1, not 2: radar's pending update is self-managed and the Updates page
-    // would not list it — the badge and the page must agree. findBy: the
-    // installed rows arrive via App's own listApps fetch.
+    // would not list it — the badge never counts an app the page would not
+    // list. findBy: the installed rows arrive via App's own listApps fetch.
+    expect(await within(discoverRow()).findByText('1')).toBeInTheDocument()
+  })
+
+  it('leaves a disabled app out of the count', async () => {
+    const radarDisabled: InstalledRow = { ...radarInstalled, lifecycle: 'gateway', enabled: false }
+    renderApp(qc => seedAppsData(qc, [secretaryRegistry, radarRegistry], [secretaryInstalled, radarDisabled]))
+    await waitFor(() => expect(discoverRow()).toBeInTheDocument())
+    // 1, not 2: radar is updatable and stays on the Updates list, but it is
+    // disabled, so the badge does not count it.
     expect(await within(discoverRow()).findByText('1')).toBeInTheDocument()
   })
 
@@ -215,5 +227,29 @@ describe('Sidebar Discover badge — pending app updates', () => {
       qc.setQueryData(['apps'], [secretaryInstalled, { ...radarInstalled, lifecycle: 'gateway' }])
     })
     await waitFor(() => expect(within(discoverRow()).getByText('2')).toBeInTheDocument())
+  })
+})
+
+describe('Sidebar with "Show Discover in the sidebar" off', () => {
+  beforeEach(() => {
+    vi.mocked(api.listApps).mockResolvedValue([])
+    localStorage.setItem('mc-nav', '0')
+    // The Display switch's off state: Discover's nav id in the sidebar hidden set.
+    localStorage.setItem('mc-app-nav-hidden', JSON.stringify(['apps']))
+  })
+
+  it('draws no Discover row and shows the updates count on Library', async () => {
+    renderApp(qc => seedAppsData(qc, [secretaryRegistry], [secretaryInstalled]))
+    const libraryRow = await screen.findByRole('button', { name: /^Library/ })
+    expect(await within(libraryRow).findByText('1')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Discover/ })).not.toBeInTheDocument()
+  })
+
+  it('still opens Discover at /apps', async () => {
+    renderApp(undefined, '/apps')
+    // The page sits behind App.tsx's `lazy(() => import('./pages/apps/DiscoverPage'))`
+    // boundary, so the wait is a chunk load: an explicit timeout, not the 1000ms default.
+    expect(await screen.findByTestId('discover-page', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Discover/ })).not.toBeInTheDocument()
   })
 })

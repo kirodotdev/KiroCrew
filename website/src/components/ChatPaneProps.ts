@@ -21,6 +21,12 @@ export interface ChatPaneProps {
    *  the earlier-messages row is hidden rather than shown inert. The optional ts
    *  anchors the destination near the pane's oldest message, not the newest. */
   onOpenFull?: (slot: string, anchorTs?: string, anchorMid?: string) => void
+  /** Shows another session in this pane's place (split view's own leaf). Only
+   *  then does a new session offer the Memory mode chip: a memory-mode switch
+   *  replaces the session, and the replacement must take the pane's place. */
+  onReplaceSession?: (slot: string) => void
+  /** Moves the host page's own unsent draft of a session the pane replaces to its replacement. */
+  carryHostDraft?: (from: string, next: string) => void
   /** The host declares the slot's agent server-pinned (member DM threads):
    *  the agent picker is not offered at all, instead of offering a control
    *  whose every selection the backend 409s. */
@@ -56,11 +62,37 @@ export interface ChatPaneProps {
    *  long transcripts keep the same user-configured measure as the main
    *  chat. */
   followContentWidth?: boolean
+  /** This pane's composer owns the document-wide "Start Dictation with a Key"
+   *  binding. Defaults to false: the key listens on the whole document, so
+   *  exactly one mounted composer may have it set (N armed panes would
+   *  open N captures on one keystroke). The Members page's DM pane sets it;
+   *  in split view the grid sets it on the focused pane only, since the
+   *  single-chat composer is not mounted there. */
+  pushToTalk?: boolean
+  /** ⌘F / Ctrl+F opens Find in chat for this pane, the Sessions chat's find
+   *  bar over this transcript. Only the one pane a page's chat key belongs to
+   *  sets it (a Bot's chat on the Bots page): the key listens on the whole
+   *  document, and the Sessions chat answers it itself. False closes the bar. */
+  findInChat?: boolean
+  /** The element the history search draws into: the host's side panel tab,
+   *  so the search never covers this transcript. */
+  historySearchHost?: HTMLElement | null
+  /** Told when the history search opens (again on each ⌘F while open) and
+   *  closes, so the host can show the tab `historySearchHost` lives in. */
+  onHistorySearchOpenChange?: (open: boolean) => void
+  /** Handed the pane's own opener and closer for its history search on mount,
+   *  and null on unmount, so the host's Search button and side panel + menu
+   *  open the same search ⌘F does, and its Search tab's close button ends it. */
+  onHistorySearchOpener?: (open: (() => void) | null, close?: () => void) => void
   /** Suppress the "Session ready. Type a message to start." hint on an empty
    *  transcript. A host that is showing its own verdict about this thread
    *  above the pane (the Members page's "Couldn't reconnect" notice) sets it,
    *  so the pane does not say "go" one line under a host that says "broken". */
   hideEmptyHint?: boolean
+  /** Withhold the Sign in button on a signed-out (`auth_required`) row, so it
+   *  reads as text. Set where the single-chat page withholds it too (an
+   *  embedded or popout chat); every other pane offers it in place. */
+  noSignIn?: boolean
   /** ISO time of a fresh start on this thread. Rows written before it fold
    *  under one closed "Earlier conversation" divider the reader can open.
    *  Display only: the rows stay in the transcript. */
@@ -76,6 +108,18 @@ export interface ChatPaneProps {
    *  the pane shows every attachment but cannot open one. Capability by
    *  omission, like `openSideChat`. */
   onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void
+  /** Open a directory a reply names in the host's side panel. Without it a
+   *  folder chip falls back to the OS file manager, which a remote or
+   *  headless gateway answers by copying the path. Capability by omission,
+   *  like `onFileOpen`. */
+  onFolderOpen?: (path: string) => void
+  /** Reveal the Crew (Workers) tab from a Crew Mode dispatch-notice row. The
+   *  host's single reveal (`handleOpenCrewTab`), threaded down so a split pane
+   *  uses the SAME path as the single-chat surface — it closes Find and rebinds
+   *  the card's slot before opening, which a pane cannot do itself. Capability
+   *  by omission, like `onFileOpen`: a pane with no host reveal leaves the
+   *  notice button disabled rather than half-revealing. */
+  onOpenCrewTab?: (slot: string) => void
   /** Open an artifact named in a reply (`/artifacts/<slug>` link) in the
    *  host's side panel, the way the main chat does. Without it the link is a
    *  plain `target="_blank"` anchor to the standalone artifact view -- a
@@ -101,23 +145,24 @@ export interface ChatPaneProps {
    *  (components/chat/crewmateBubbles). Undefined = an ordinary transcript;
    *  decided by the host, never inferred from the slot. */
   crewmate?: CrewmateIdentity
-  /** A message from the crewmate the HOST draws after the last row (the
-   *  Members page's warm resume / cold welcome, `mateGreeting.ts`). It sits in
-   *  the transcript like a reply but is not one: never a slot row, never sent,
-   *  so it costs no model call and the model never reads it back. Only
-   *  meaningful with `crewmate`. */
-  crewmateGreeting?: React.ReactNode
+  /** Whether a person can see this crewmate's thread right now: the window is
+   *  visible AND focused and nothing covers the chat. The unread landing marks
+   *  a message read only while this is true; a reply landing in a parked or
+   *  covered window stays unseen, so the next visit still lands on it. Default
+   *  `true`. Only meaningful with `crewmate`. */
+  crewmateShown?: boolean
   /** Focus the crewmate's Work log tab (the side-panel tab that holds what
    *  the filter hid). When given, the quiet hint's "where the work went" line
    *  is a link that opens it, so the words that read as a destination are one;
    *  without it the line is plain text. Only meaningful with `crewmate`. */
   onOpenCrewWorkLog?: () => void
-  /** Open this host's Subagents view. The `spawn_run` launch card a crewmate's
-   *  chat draws offers "Open Subagents panel"; on the chat page the card opens
-   *  the chat store's panel itself, but a host with its own side-panel tab
-   *  model (the Members page) must pass this or the click opens nothing on the
-   *  page the reader is looking at. Only meaningful with `crewmate`. */
-  onOpenSubagents?: () => void
+  /** The host already knows, from data it holds at this render, that the
+   *  slot's transcript has messages (a roster row, a slot record). Only then
+   *  does the pane draw the transcript skeleton while its first page loads.
+   *  Default `false`: a chat that never talked, or one the host cannot vouch
+   *  for, opens exactly as before, with no placeholder that appears and then
+   *  vanishes. */
+  historyKnown?: boolean
   /** Reply threads on this pane's messages. Only a host presenting a
    *  crewmate's chat (the Members page) passes it; absent, the rows draw no
    *  thread footer and no "Reply in thread" action. */
@@ -132,7 +177,8 @@ export interface ChatPaneProps {
    *  emptied, while the host does not know which sessions exist (see
    *  `markdown/contexts.ts`), and it should hold only slots the handler can
    *  actually land on (`utils/sessionRoster.sessionTitleRoster`): a chip to a
-   *  destination the switch clears is worse than plain text. */
+   *  destination the switch clears is worse than plain text. `onSessionOpen`
+   *  alone also makes a fork's `↳ <parent>` tag open its parent. */
   onSessionOpen?: (key: string) => void
   sessions?: ReadonlyMap<string, string>
   activeSession?: string

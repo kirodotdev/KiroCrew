@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio as _asyncio
 import logging as _logging
+import os as _os
 import time as _time
 from typing import TYPE_CHECKING, Any
 
@@ -39,9 +40,16 @@ _FIRST_PROMPT_SILENT_SECS = 300.0
 #: (its dedicated starts are held back), so time alone must also re-read the log.
 _SETTLED_REREAD_SECS = 3600.0
 
+#: Longest the boot orphan sweep holds its notices for the gateway's release
+#: (``hold_orphan_notices``). Long enough for a cautious boot, whose staggered
+#: startup pauses come before the dashboard restores its tabs; short enough that a
+#: dashboard that never comes up still has the owner DM digest sent within minutes.
+_ORPHAN_NOTICE_HOLD_SECS = 300.0
+
 
 if TYPE_CHECKING:
     from kiro_crew import taskq as _taskq
+    from kiro_crew.platform_compat import SubtreeSample
     from kiro_crew.taskq import dependency as _dependency
 
     from ..subagent import (
@@ -70,7 +78,6 @@ if TYPE_CHECKING:
         asyncio,
         cap_buckets,
         clear_leaked_process,
-        compact_cost_log,
         consult_offloaded,
         has_dashboard_surface,
         list_leaked_processes,
@@ -186,6 +193,39 @@ def tombstone_recovery_action(agent_id: str, state: dict) -> str:
     if not _check_result_available(_agent_dir(agent_id) / "result.txt"):
         return "notification_pending"
     return "result_available" if result_is_whole(state) else "partial_result"
+
+
+def _cost_log_identity() -> tuple[int, int, int, int] | None:
+    """The cost log's inode, size and change times, or ``None`` when it cannot be read."""
+    from ..subagent_cost import _cost_log_path
+
+    try:
+        st = _os.stat(_cost_log_path())
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def compact_cost_log_when_changed(seen: list[tuple[int, int, int, int] | None]) -> None:
+    """Trim the cost log unless it is the file the last trim left behind.
+
+    The trim parses every record, so a log that nothing has appended to since
+    the last trim costs a full read for no change. *seen* holds the identity the
+    last trim ended on (one slot, owned by the caller); an unreadable or absent
+    log is never remembered, so it is tried again on the next call. A trim that
+    something outside the log stopped (it returned false: the log could not be
+    read just now, or the replacement could not be written) or that raised
+    leaves *seen* as it was, so the next call tries it again. A trim the log's
+    own contents rule out is remembered like a finished one: the same bytes
+    would be refused again, so it waits for the log to change.
+    """
+    from .. import subagent as _facade
+
+    before = _cost_log_identity()
+    if before is not None and before == seen[0]:
+        return
+    if _facade.compact_cost_log():
+        seen[0] = _cost_log_identity()
 
 
 class OrphanStallMonitor(ManagerComponent):
@@ -388,10 +428,16 @@ class OrphanStallMonitor(ManagerComponent):
             if coordinator is None:
                 return
             callbacks: list[Any] = []
+            # A run still parking counts: its report can reach the writer thread
+            # ahead of this tick before ``yield_slot`` has set ``_slot_released``.
+            # ``or None`` is the generation the park's report recorded
+            # (``_dependency_verdict``), so a run with no row matches its waiter.
             live_waiters = frozenset(
-                (task_id, info._taskq_generation)
+                (task_id, info._taskq_generation or None)
                 for task_id, info in self._manager._agents.items()
-                if not info.done and not info.reaped and info._slot_released
+                if not info.done
+                and not info.reaped
+                and (info._slot_released or info._dependency_parking)
             )
             woken = await store.run(
                 coordinator.tick, callbacks=callbacks, live_waiters=live_waiters
@@ -470,11 +516,29 @@ class OrphanStallMonitor(ManagerComponent):
         A surviving ``result.txt`` is classified further by
         :func:`tombstone_recovery_action`: a whole answer, or a fragment the
         restart cut off mid-turn.
+
+        Every orphan's process is ended before any notice goes out. On a manager
+        built with ``hold_orphan_notices`` the notices then wait for
+        :meth:`release_orphan_notices`: the gateway calls it once the dashboard
+        has restored the tabs they are injected into, and before that every
+        notice would find no tab and fall back to the owner DM. The wait is
+        bounded by ``_ORPHAN_NOTICE_HOLD_SECS``. Released or timed out, the
+        notices then go out by the rules below, the digest DM included. A sweep
+        cancelled while it waits writes no tombstone, so the next start
+        announces those runs.
         """
+        from kiro_crew.subagent_manager.monitoring import _ORPHAN_NOTICE_HOLD_SECS
+
         try:
             await self._manager._end_leaked_processes()
         except Exception:
             logger.warning("Ending leaked subagent processes failed", exc_info=True)
+        # The runs the last planned restart (or a stop before an update) cut, taken
+        # once whether or not any is still an orphan. Imported here: an ``_impl``
+        # runs on the subagent module's globals.
+        from kiro_crew import subagent_restart_resume
+
+        resume_ids = await subagent_restart_resume.take_for_boot()
         try:
 
             orphans = list_orphans()
@@ -482,22 +546,10 @@ class OrphanStallMonitor(ManagerComponent):
                 return
             logger.info("Reconciling %d orphaned subagent(s)", len(orphans))
             processed = 0
-            # DM-fallback messages are DIGESTED: collected across the whole
-            # scan and delivered as ONE message at the end — a restart with N
-            # in-flight agents must never produce N pings. (The session-
-            # injection path batches naturally via the parent slot's pending-
-            # failures drain.)
-            dm_pending: list[str] = []
-            # Written after the scan: a DM-bound notice's tombstone waits for the
-            # digest DM below, and a run whose notifier raised is tombstoned with them.
-            held_tombstones: list[tuple[str, dict[str, Any]]] = []
-
-            def _tombstone_unless_present(agent_id: str, fields: dict[str, Any]) -> None:
-                from kiro_crew.subagent_persistence import read_tombstone
-
-                if read_tombstone(agent_id) is None:
-                    write_tombstone(agent_id, **fields)
-
+            # What each orphan's notice and tombstone are built from, collected
+            # while its process is ended so that no process waits on the notice
+            # hold below.
+            reconciled: list[tuple[str, dict, bool, dict[str, Any]]] = []
             for state in orphans:
                 agent_id = state.get("id", "")
                 if not agent_id or agent_id in self._manager._agents:
@@ -541,42 +593,78 @@ class OrphanStallMonitor(ManagerComponent):
                         pid,
                         has_result,
                     )
-                    # Notify user about the orphaned agent. Injection happens
-                    # per-orphan (it rides the parent slot's batched pending-
-                    # failures queue); DM fallback is deferred to the digest.
-                    try:
-                        undelivered = await self._manager._notify_orphan(
-                            agent_id, state, has_result
-                        )
-                        if undelivered == ORPHAN_NOTICE_OWED:
-                            # Queued for the parent agent with its tombstone, which
-                            # the drain of the notice writes: no DM and no write here.
-                            pass
-                        elif undelivered:
-                            dm_pending.append(undelivered)
-                            held_tombstones.append((agent_id, tombstone))
-                        else:
-                            # A slot took the notice: _notify_orphan writes its
-                            # delivered tombstone after the injection. When none
-                            # landed, this boot's own is written, as before.
-                            try:
-                                await asyncio.to_thread(
-                                    _tombstone_unless_present, agent_id, tombstone
-                                )
-                            except Exception:
-                                logger.debug(
-                                    "Failed to tombstone orphan %s", agent_id, exc_info=True
-                                )
-                    except Exception:
-                        logger.debug("Notification failed for orphan %s", agent_id, exc_info=True)
-                        # A notifier that raises would raise again at every start,
-                        # so the run is tombstoned as before, after the scan; only a
-                        # process that dies first leaves it to the next start.
-                        held_tombstones.append((agent_id, tombstone))
+                    reconciled.append((agent_id, state, has_result, tombstone))
                 except Exception:
                     logger.warning("Failed to reconcile orphan %s", agent_id, exc_info=True)
 
                 # Rate limit: yield to event loop every 50 entries
+                processed += 1
+                if processed % 50 == 0:
+                    await asyncio.sleep(0)
+
+            gate = getattr(self._manager, "_orphan_notice_gate", None)
+            if reconciled and gate is not None and not gate.is_set():
+                try:
+                    await asyncio.wait_for(gate.wait(), timeout=_ORPHAN_NOTICE_HOLD_SECS)
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "Orphan notices held %.0fs with no release from the gateway; "
+                        "sending them to the tabs back so far and the owner DM",
+                        _ORPHAN_NOTICE_HOLD_SECS,
+                    )
+
+            # DM-fallback messages are DIGESTED: collected across the whole
+            # scan and delivered as ONE message at the end — a restart with N
+            # in-flight agents must never produce N pings. (The session-
+            # injection path batches naturally via the parent slot's pending-
+            # failures drain.)
+            dm_pending: list[str] = []
+            # Written after the scan: a DM-bound notice's tombstone waits for the
+            # digest DM below, and a run whose notifier raised is tombstoned with them.
+            held_tombstones: list[tuple[str, dict[str, Any]]] = []
+
+            def _tombstone_unless_present(agent_id: str, fields: dict[str, Any]) -> None:
+                from kiro_crew.subagent_persistence import read_tombstone
+
+                if read_tombstone(agent_id) is None:
+                    write_tombstone(agent_id, **fields)
+
+            for agent_id, state, has_result, tombstone in reconciled:
+                # A recorded run whose conversation survived continues instead of
+                # being announced lost; its parent chat gets one line saying so.
+                if agent_id in resume_ids and await subagent_restart_resume.resume_and_settle(
+                    self._manager, agent_id, state, tombstone
+                ):
+                    continue
+                # Notify user about the orphaned agent. Injection happens
+                # per-orphan (it rides the parent slot's batched pending-
+                # failures queue); DM fallback is deferred to the digest.
+                try:
+                    undelivered = await self._manager._notify_orphan(agent_id, state, has_result)
+                    if undelivered == ORPHAN_NOTICE_OWED:
+                        # Queued for the parent agent with its tombstone, which
+                        # the drain of the notice writes: no DM and no write here.
+                        pass
+                    elif undelivered:
+                        dm_pending.append(undelivered)
+                        held_tombstones.append((agent_id, tombstone))
+                    else:
+                        # A slot took the notice: _notify_orphan writes its
+                        # delivered tombstone after the injection. When none
+                        # landed, this boot's own is written, as before.
+                        try:
+                            await asyncio.to_thread(_tombstone_unless_present, agent_id, tombstone)
+                        except Exception:
+                            logger.debug("Failed to tombstone orphan %s", agent_id, exc_info=True)
+                except Exception:
+                    logger.debug("Notification failed for orphan %s", agent_id, exc_info=True)
+                    # A notifier that raises would raise again at every start,
+                    # so the run is tombstoned as before, after the scan; only a
+                    # process that dies first leaves it to the next start.
+                    held_tombstones.append((agent_id, tombstone))
+
+                # The same yield as the scan above: a notice for a parent with no
+                # tab awaits nothing.
                 processed += 1
                 if processed % 50 == 0:
                     await asyncio.sleep(0)
@@ -633,7 +721,7 @@ class OrphanStallMonitor(ManagerComponent):
                 )
                 if outcome == "unverified":
                     # The pid is live but cannot be shown to be the run's (no
-                    # /proc, or a /proc entry newer than the recorded spawn).
+                    # /proc, or a process started after the recorded spawn).
                     # Nothing was signalled, and the next start would read the
                     # same answer, so the flag goes -- but the log says a
                     # process may still be running rather than that none is.
@@ -688,8 +776,8 @@ class OrphanStallMonitor(ManagerComponent):
         Returns the audited outcome -- ``killed``, ``refused`` or ``failed`` --
         ``unverified`` when the recorded pid is running but cannot be shown to be
         the run's (``_is_orphan_process`` is False: no ``/proc`` on this
-        platform, a ``/proc`` entry newer than the recorded spawn, or a recycled
-        pid), so nothing was signalled, or None when the recorded pid is not
+        platform, an unreadable start time, or a process started after the
+        recorded spawn: a recycled pid), so nothing was signalled, or None when the recorded pid is not
         running, so there was nothing to end.
         """
         # Imported HERE, not at this module's top, and structurally required
@@ -789,33 +877,46 @@ class OrphanStallMonitor(ManagerComponent):
         ``tombstone_recovery_action`` and the task queue's boot probe read, so
         the three cannot disagree.
         """
-        task_preview = (state.get("task", "") or "")[:100]
+        # Imported here: an ``_impl`` runs on the subagent module's globals.
+        from kiro_crew.preview_text import clip_preview
+
+        task_preview = clip_preview(_redact(state.get("task", "") or ""), 100)
         parent_session = state.get("parent_session", "")
-        result_path = str(agent_dir_for_display(agent_id) / "result.txt")
+        # Off the loop: the display path resolves the run directory (a realpath).
+        run_dir = await asyncio.to_thread(agent_dir_for_display, agent_id)
+        result_path = str(run_dir / "result.txt")
 
         if result_is_whole(state):
             # A run that finished before the restart, caught before delivery:
-            # completed (ok, and the ✅ the prose carries is derived from that),
+            # completed (ok, and the word the prose carries is derived from that),
             # as its tombstone and task row record it. The note says why it
             # arrives late.
-            glyph, note, outcome = "✅", "finished before gateway restart", OUTCOME_OK
+            word, note, outcome = "completed", "finished before gateway restart", OUTCOME_OK
             lines = (
                 [f"Result saved at: `{result_path}`", "Use the read tool to retrieve it."]
                 if has_result
                 else ["It finished before the restart without writing any text."]
             )
+            # The live completion's watchdog warning, read back from the record.
+            stale = SubagentInfo.stale_turn_end_note_from_state(state)
+            if stale:
+                lines.append(f"Warning: Agent `{agent_id}` {stale}")
         elif has_result:
             # Interrupted, and the note has to carry it: the wording is all that
             # stops a parent from acting on an opening sentence as though it
             # were a finding.
-            glyph, note, outcome = "⚠️", "cut off mid-turn by gateway restart", OUTCOME_INTERRUPTED
+            word, note, outcome = (
+                "interrupted",
+                "cut off mid-turn by gateway restart",
+                OUTCOME_INTERRUPTED,
+            )
             lines = [
                 f"Partial output saved at: `{result_path}`",
                 "It stops wherever the restart landed — read it as an unfinished "
                 "fragment, not as the agent's answer.",
             ]
         else:
-            glyph, note, outcome = "❌", "lost to gateway restart", OUTCOME_FAILED
+            word, note, outcome = "failed", "lost to gateway restart", OUTCOME_FAILED
             lines = ["No result was captured before the restart."]
         if not result_is_whole(state):
             # An unfinished run is not no work, whether or not it streamed any
@@ -830,11 +931,17 @@ class OrphanStallMonitor(ManagerComponent):
             )
             if resume:
                 lines.append(resume)
+        # The task preview is cut at 100 characters, so a worktree the task text
+        # names is cut with it. The run's recorded working directory is the whole
+        # path, and it is what the parent needs to find the run's files again.
+        cwd = state.get("cwd")
+        worktree = [f"Worktree: `{cwd}`"] if isinstance(cwd, str) and cwd.strip() else []
         msg = "\n".join(
             [
                 SUBAGENT_COMPLETION_PREFIX,
-                f"Agent `{agent_id}` {glyph} {note}",
+                f"Agent `{agent_id}` {word}: {note}",
                 f"Task: {task_preview}",
+                *worktree,
                 *lines,
             ]
         )
@@ -903,6 +1010,8 @@ class OrphanStallMonitor(ManagerComponent):
         msg: str,
         meta: dict | None = None,
         delivery: "SubagentDelivery | None" = None,
+        *,
+        visible: bool = True,
     ) -> bool | str:
         """Try to inject a message into the parent dashboard session.
 
@@ -911,7 +1020,8 @@ class OrphanStallMonitor(ManagerComponent):
         and queues it into ``slot._pending_subagent_failures`` so the LLM
         learns about the orphan on its next turn. Returns True if delivered,
         and ``ORPHAN_NOTICE_OWED`` when the callback also took *delivery*, the
-        tombstone the queued notice owes.
+        tombstone the queued notice owes. ``visible=False`` queues it for the
+        LLM only, with no transcript row.
 
         ``meta`` carries the structured completion facts for the dashboard card
         so the orphan row renders without re-parsing its prose header.
@@ -919,7 +1029,11 @@ class OrphanStallMonitor(ManagerComponent):
         if self._manager._on_orphan_notify is None:
             return False
         try:
-            if delivery is None:
+            if not visible:
+                verdict = await self._manager._on_orphan_notify(
+                    parent_session, msg, meta, visible=False
+                )
+            elif delivery is None:
                 verdict = await self._manager._on_orphan_notify(parent_session, msg, meta)
             else:
                 verdict = await self._manager._on_orphan_notify(
@@ -957,7 +1071,10 @@ class OrphanStallMonitor(ManagerComponent):
                     return
             except Exception:
                 logger.debug("on_orphan_dm raised", exc_info=True)
-        logger.warning("Orphan notification (no delivery channel wired): %s", msg[:200])
+        # The log line is the only copy of the notice here, so it carries all of
+        # it: the result path and worktree sit past the first 200 characters. The
+        # caller redacts each notice before it reaches this method.
+        logger.warning("Orphan notification (no delivery channel wired): %s", msg)
 
     def _live_shared_count_impl(self, pid: int | None, agents: "list[SubagentInfo]") -> int:
         """Count live session-shared subagents sharing runtime *pid* (>= 1).
@@ -986,8 +1103,9 @@ class OrphanStallMonitor(ManagerComponent):
         seeds the CPU baseline (no delta yet). Best-effort: a dead/unreadable
         pid is simply skipped.
 
-        BLOCKING, and therefore off-loop: every live agent costs ONE ``/proc``
-        subtree walk (:func:`_proc_subtree_sample`, which returns RSS, CPU
+        BLOCKING, and therefore off-loop: every dedicated run, and every runtime
+        its session-shared runs share, costs ONE ``/proc`` subtree walk
+        (:func:`_proc_subtree_sample`, which returns RSS, CPU
         jiffies and the process/stub counts from a single frontier), so the
         caller hands this to :func:`maintenance_executor` and the body must stay
         thread-safe. Concretely that means it takes ONE snapshot of the agent
@@ -1003,8 +1121,16 @@ class OrphanStallMonitor(ManagerComponent):
         # dedicated run that is one of these carries its children's sessions --
         # and their per-session MCP servers -- in its own process tree.
         hosting = {a.parent_session_key for a in agents if not a.done and a._session_sharing}
+        # Every session-shared run reports its runtime's pid, and so does the
+        # dedicated run hosting them, so one plain walk per pid per sweep answers
+        # for all of them. Only a PSS read, which neither of those takes, walks alone.
+        samples: dict[int, SubtreeSample] = {}
         for info in agents:
-            if info.done or not info._pid:
+            # Generation first, then pid: a respawn after this read moves the
+            # generation, so the recheck below drops a walk of the pid it replaced.
+            generation = info._rss_generation
+            pid = info._pid
+            if info.done or not pid:
                 continue
             # Session-shared subagents run inside the parent's AcpRuntime process;
             # every sharing subagent reports the SAME runtime PID, so naive
@@ -1016,10 +1142,7 @@ class OrphanStallMonitor(ManagerComponent):
             #
             # Sole tenant of its own process: the subtree reading IS this run's,
             # which is a share of one.
-            shared_n = (
-                self._manager._live_shared_count(info._pid, agents) if info._session_sharing else 1
-            )
-            generation = info._rss_generation
+            shared_n = self._manager._live_shared_count(pid, agents) if info._session_sharing else 1
             # Settled-runtime reading (docs/system-specs/modules/subagent.md
             # *Memory guard*, "The learned settled size"): the first
             # quiet sample of a DEDICATED process once its own session has
@@ -1048,7 +1171,12 @@ class OrphanStallMonitor(ManagerComponent):
                 and tool_before is None
                 and (info.conversation_key or f"subagent:{info.id}") not in hosting
             )
-            sample = _proc_subtree_sample(info._pid, **({"pss": True} if want_settled else {}))
+            if want_settled:
+                sample = _proc_subtree_sample(pid, pss=True)
+            elif pid in samples:
+                sample = samples[pid]
+            else:
+                sample = samples[pid] = _proc_subtree_sample(pid)
             if info._rss_generation != generation:
                 # The run was respawned while this off-loop read was in flight:
                 # the reading describes the dead process and must not settle
@@ -1082,7 +1210,9 @@ class OrphanStallMonitor(ManagerComponent):
             return  # never sampled (e.g. finished before the first reaper sweep)
         try:
             append_cost_sample(
-                _cost_bucket(info.agent, info.execution_context),
+                _cost_bucket(
+                    info.agent, info.execution_context, remote=bool(info._remote_workspace)
+                ),
                 info.peak_rss_gb,
                 info.peak_cpu_cores,
                 shared=bool(info._session_sharing),
@@ -1156,11 +1286,27 @@ class OrphanStallMonitor(ManagerComponent):
         ``_run()`` fails to fire (event-loop saturation, orphaned tasks,
         or ``reset()`` hanging in the finally block).
         """
-        try:
-            # Startup FIFO trim (dynamic-subagent-sizing.md *Learned Per-Agent Cost*).
-            compact_cost_log()
-        except Exception:
-            logger.debug("Reaper: startup cost-log compaction failed", exc_info=True)
+
+        # Imported here: this method runs on the ``subagent`` facade's globals.
+        from kiro_crew.subagent_manager.monitoring import compact_cost_log_when_changed
+
+        compacted_identity: list[Any] = [None]
+
+        async def compact_cost_log_off_loop(label: str = "") -> None:
+            # Off the loop: the trim reads, fsyncs and replaces a file, and on a
+            # slow, saturated disk that held the loop past the stall watchdog.
+            # Not during shutdown: it is housekeeping the next start redoes.
+            if self._manager._shutting_down:
+                return
+            try:
+                await asyncio.get_running_loop().run_in_executor(
+                    maintenance_executor(), compact_cost_log_when_changed, compacted_identity
+                )
+            except Exception:
+                logger.debug("Reaper: %scost-log compaction failed", label, exc_info=True)
+
+        # Startup FIFO trim (dynamic-subagent-sizing.md *Learned Per-Agent Cost*).
+        await compact_cost_log_off_loop("startup ")
         # Seed the dedicated start projection before the first sweep, off-loop,
         # so the first interval after boot does not price at the start cost only.
         try:
@@ -1240,6 +1386,7 @@ class OrphanStallMonitor(ManagerComponent):
                 self._manager._admission.taskq_reopen_if_due()
             except Exception:
                 logger.debug("Reaper: task-store re-open failed", exc_info=True)
+            await self._manager._admission.taskq_reopen_if_wal_deleted()
             # An owed-report replay the store refused is retried here; a no-op
             # once one replay has read every owed row.
             try:
@@ -1268,10 +1415,13 @@ class OrphanStallMonitor(ManagerComponent):
                     )
                 except Exception:
                     logger.debug("Reaper: owed tombstone retry failed", exc_info=True)
+            # Periodic FIFO trim (also bounds a long-running gateway).
+            await compact_cost_log_off_loop()
+            # A run parked on a wait whose own runtime died ends now, not at its wake.
             try:
-                compact_cost_log()  # periodic FIFO trim (also bounds a long-running gateway)
+                self._manager._run_events._release_dead_runtime_waits()
             except Exception:
-                logger.debug("Reaper: cost-log compaction failed", exc_info=True)
+                logger.debug("Reaper: dead-runtime wait release failed", exc_info=True)
             for agent_id, info in list(self._manager._agents.items()):
                 if info.done or info._ending_claimed:
                     continue
@@ -1379,18 +1529,61 @@ class OrphanStallMonitor(ManagerComponent):
                 except Exception:
                     logger.exception("Reaper: failed to reap %s", agent_id)
 
-            # Prune stale tombstoned folders (>7 days old)
+            # Prune stale tombstoned folders (>7 days old). A refusal tombstone
+            # is kept while its row is not durably terminal: it is the verdict
+            # the boot reconcile settles the row on (``REFUSED``) and, once the
+            # refusal was published on it, the only durable record of the
+            # refusal, so a store wedged past the retention window must not
+            # cost it. A store that cannot answer keeps it too.
             try:
                 pruned = await asyncio.get_running_loop().run_in_executor(
                     maintenance_executor(),
                     prune_stale_tombstones,
                     7,
                     self._manager._result_ttl_secs,
+                    self._refusal_tombstone_unsettled,
                 )
                 if pruned:
                     logger.info("Reaper: pruned %d stale tombstone(s)", pruned)
             except Exception:
                 logger.debug("Reaper: tombstone pruning failed", exc_info=True)
+
+    def _refusal_tombstone_unsettled(self, agent_id: str, tombstone: dict) -> bool:
+        """True for a refusal, queued-stop or parent-end tombstone whose task row is not terminal.
+
+        The pruner's ``keep``: any other cause answers False. A store that is
+        REQUIRED but not open -- still initializing on this boot, or a failed
+        open the reaper will retry -- keeps it, since the reopen's reconcile is
+        what reads it; so does a store that raises, since the row may still owe
+        the ending the tombstone stands in for. A parent-end tombstone is also
+        what keeps a retained claim from starting once the teardown mark ages
+        out, so it is held for the same reason. Only with the task queue
+        deliberately off (no store will ever read it), or with no row behind
+        it, does the tombstone decide nothing and go on its window. Runs on the
+        maintenance executor; the store's reads take its lock.
+        """
+        from kiro_crew import taskq as _taskq
+        from kiro_crew.subagent_manager.admission.types import (
+            PARENT_END_TOMBSTONE_CAUSE,
+            QUEUED_STOP_TOMBSTONE_CAUSE,
+            REFUSAL_TOMBSTONE_CAUSE,
+        )
+
+        if tombstone.get("cause") not in (
+            REFUSAL_TOMBSTONE_CAUSE,
+            QUEUED_STOP_TOMBSTONE_CAUSE,
+            PARENT_END_TOMBSTONE_CAUSE,
+        ):
+            return False
+        admission = self._manager._admission
+        store = admission.taskq_store()
+        if store is None:
+            return admission.taskq_required_but_unavailable() is not None
+        try:
+            state = store.state_of(agent_id)
+        except _taskq.TaskStoreUnavailable:
+            return True
+        return state is not None and not _taskq.is_terminal(state)
 
     def _is_startup_stalled_impl(
         self, info: SubagentInfo, now: float, mono_now: float | None = None
@@ -1440,9 +1633,11 @@ class OrphanStallMonitor(ManagerComponent):
             gate_mark, queued_ms = info._gate_wait_started_mono, info._start_queue_wait_mono_ms
         # Queued for a permit: the clock reads as it stood when the wait began.
         clock_now = gate_mark if gate_mark is not None else now
-        starting = clock_now - exec_started - queued_ms / 1000.0
+        # Prompt hooks are Crew's work, not the start's: off the clock.
+        starting = clock_now - exec_started - queued_ms / 1000.0 - info._prompt_hooks_secs
         return (
-            info.turns == 0
+            not info._prompt_hooks_running
+            and info.turns == 0
             and info._pid is None
             and info._first_stream_started is None
             and starting > self._stamped_startup_deadline(info)
@@ -1471,15 +1666,15 @@ class OrphanStallMonitor(ManagerComponent):
             and not self._manager._in_startup(info)
             and info._gate_wait_started is None
             and not info._awaiting_approval
+            and not info._prompt_hooks_running
             and self._idle_since_activity(info, now, mono_now) > _FIRST_PROMPT_SILENT_SECS
         )
 
     def _idle_since_activity(self, info: SubagentInfo, now: float, mono_now: float | None) -> float:
-        """Seconds since *info*'s last activity: on the monotonic clock when the
-        run carries its monotonic start stamp and *mono_now* is given."""
-        if mono_now is not None and info._exec_started_mono is not None:
-            return mono_now - info._last_activity_mono
-        return now - info.last_activity
+        """Seconds since *info*'s last activity, as :func:`idle_since_activity`."""
+        from kiro_crew.subagent import idle_since_activity
+
+        return idle_since_activity(info, now, mono_now)
 
     def _startup_elapsed(self, info: SubagentInfo, now: float, mono_now: float) -> float:
         """Seconds since *info* began executing, on the clock its watchdogs read."""
@@ -1598,6 +1793,19 @@ class OrphanStallMonitor(ManagerComponent):
             return VERDICT_UNKNOWN, "superseded mid-consult"
         return verdict
 
+    def _waits_on_moving_children(self, agent_id: str, info: SubagentInfo) -> bool:
+        """True while *info* blocks in its own ``spawn_sub_agents`` (the trusted
+        tool name ``taskq_child_registered`` reads) and a child it started runs
+        unflagged."""
+        tool = info._inflight_tool
+        if tool is None or not str(tool.tool_name or "").endswith("spawn_sub_agents"):
+            return False
+        key = info.conversation_key or f"subagent:{agent_id}"
+        return any(
+            c.parent_session_key == key and not c.done and not c.stalled
+            for c in list(self._manager._agents.values())
+        )
+
     async def _maybe_flag_stall_impl(self, agent_id: str, info: SubagentInfo, now: float) -> None:
         """Idle-stall detection for a running subagent (surface-only).
 
@@ -1629,9 +1837,17 @@ class OrphanStallMonitor(ManagerComponent):
         # A subagent blocked on a human tool-approval prompt is healthy, not
         # stalled — the permission request bumps `turns` before the approval
         # wait, so without this a slow approval would be mislabelled idle.
-        if info._awaiting_approval:
+        # Its prompt-start hooks run, or it waits out a usage limit: Crew's wait.
+        if info._awaiting_approval or info._prompt_hooks_running or info._usage_limit_wait:
             return
-        idle = now - info.last_activity
+        # Blocked in its own wave: its children stream on their own sessions, so
+        # its silence is their work. Once none moves, idle time decides afresh.
+        if self._waits_on_moving_children(agent_id, info):
+            info._stall_suspect_at = 0.0
+            return
+        # Monotonic when the run carries its stamps, like every other reaper age:
+        # a host sleep moves the wall clock, not the silence of a run.
+        idle = self._idle_since_activity(info, now, time.monotonic())
         if not info.stalled and idle > self._manager._stall_idle_secs:
             verdict, evidence = await self._manager._stall_verdict(info)
             # The wait contract bounds itself at seconds + slack and cannot land
@@ -1765,6 +1981,12 @@ class OrphanStallMonitor(ManagerComponent):
                 "cpu_cores": round(a.last_cpu_cores, 2),
                 "procs": a.last_procs,
                 "mcp": a.last_stubs,
+                # Burned so far, the prompt in flight included; null while none,
+                # so its cell reads "—", not 0.0.
+                "credits": round(
+                    a._credit_accounting.live_credits() if a._credit_accounting else a.credits, 3
+                )
+                or None,
                 "started_at": a.started,
                 "shared": a._session_sharing,
                 "pid": a._pid,

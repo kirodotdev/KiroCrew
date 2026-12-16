@@ -64,7 +64,7 @@ def _mutation_lock() -> Iterator[None]:
     """
     lock_path = trash_root().parent / MUTATION_LOCK_NAME
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+    fd = platform_compat.open_create_or_existing(str(lock_path), os.O_RDWR, 0o600)
     try:
         with platform_compat.file_lock(fd, exclusive=True, required=True):
             yield
@@ -98,7 +98,7 @@ def _batch_dir(batch_id: str) -> Path:
     archive tree — which satisfies both the anchor and containment while making
     `empty` delete real session data.
     """
-    if not _UNIT_ID_RE.match(batch_id):
+    if not _UNIT_ID_RE.fullmatch(batch_id):
         raise SessionStorageError(f"not a valid batch id: {batch_id!r}")
     root = trash_root()
     if platform_compat.is_link_or_junction(root):
@@ -331,7 +331,7 @@ def _move_file(src: Path, dst: Path) -> None:
         os.rename(src, dst)
         return
     except OSError as exc:
-        if getattr(exc, "errno", None) != getattr(os, "EXDEV", 18):
+        if exc.errno != errno.EXDEV:
             raise
     _copy_across_filesystems(src, dst)
 
@@ -504,7 +504,7 @@ def _canonical_origin(rel: str) -> Path | None:
             # session's identity, so it is checked as one -- a name that is not
             # a session id cannot have been staged from the attachments store.
             stem = parts[1][: -len(ATTACHMENTS_DIR_SUFFIX)]
-            if not _UNIT_ID_RE.match(stem):
+            if not _UNIT_ID_RE.fullmatch(stem):
                 return None
             return attachments_dir(_crew_sessions_dir(), stem) / name
         if len(parts) == 3 and parts[1] == THREADS_DIR_NAME:
@@ -513,7 +513,7 @@ def _canonical_origin(rel: str) -> Path | None:
             if not name.endswith(THREADS_SIDECAR_SUFFIX):
                 return None
             stem = name[: -len(THREADS_SIDECAR_SUFFIX)]
-            if not _UNIT_ID_RE.match(stem):
+            if not _UNIT_ID_RE.fullmatch(stem):
                 return None
             return threads_sidecar_for_stem(_crew_sessions_dir(), stem)
     return None
@@ -557,6 +557,11 @@ def _unlisted_files(batch: Path) -> list[Path]:
     An unreadable manifest yields every file, which is the safe direction: without
     the manifest nothing in the batch is accounted for.
 
+    A link to a directory counts as such a file. Both walks list one with the
+    directories, never with the files, so it is read there or it is never seen and the
+    removal unlinks it. A link to a regular file is already a file here; a broken link
+    and a real subdirectory are not.
+
     There is deliberately NO exemption for the incoming name
     :func:`_copy_across_filesystems` writes, even though a crash can leave one here and
     a caller then cannot empty the batch until an operator removes it. A name is not
@@ -587,11 +592,11 @@ def _unlisted_files(batch: Path) -> list[Path]:
     # chain-open, and removal passes; the guard is otherwise the one name-based
     # walk.
     #
-    # CPython defines fwalk only where ``{open, stat} <= os.supports_dir_fd``
-    # — on native Windows it does not exist, mirroring pinned_delete's
-    # ``_FD_SAFE_DELETE`` coarse path. There the ORIGINAL name-based walk is
-    # used: Windows has no macOS 1024-byte wedge, and an unconditional fwalk
-    # would crash every Empty-Trash with an AttributeError no caller catches.
+    # CPython defines fwalk only where ``{open, stat} <= os.supports_dir_fd``,
+    # so native Windows lacks it (like pinned_delete's ``_FD_SAFE_DELETE``
+    # coarse path) and uses the name-based walk: Windows has no 1024-byte wedge,
+    # and an unconditional fwalk would crash every Empty-Trash with an uncaught
+    # AttributeError.
     fwalk = getattr(os, "fwalk", None)
     if fwalk is not None:
         # Unlike os.walk, fwalk RAISES when the top itself cannot be statted or
@@ -603,7 +608,20 @@ def _unlisted_files(batch: Path) -> list[Path]:
         # but the guard's contract is that NO traversal failure escapes as a
         # crash, so the impossible case still lands in the failure list.
         try:
-            for root, _dirs, names, rootfd in fwalk(batch, onerror=failures.append):
+            for root, dirs, names, rootfd in fwalk(batch, onerror=failures.append):
+                for name in dirs:
+                    try:
+                        st = os.stat(name, dir_fd=rootfd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        failures.append(exc)
+                        continue
+                    path = Path(root) / name
+                    if not stat.S_ISLNK(st.st_mode):
+                        continue
+                    if path.relative_to(batch).as_posix() not in listed:
+                        unlisted.append(path)
                 for name in names:
                     if name == MANIFEST_NAME:
                         continue
@@ -628,7 +646,19 @@ def _unlisted_files(batch: Path) -> list[Path]:
         except RecursionError as exc:
             failures.append(OSError(f"traversal exceeded the recursion limit: {exc}"))
     else:
-        for root, _dirs, names in os.walk(batch, onerror=failures.append):
+        for root, dirs, names in os.walk(batch, onerror=failures.append):
+            descend = []
+            for name in dirs:
+                path = Path(root) / name
+                # Not is_symlink(): this is the Windows branch, and a junction is not one.
+                if not platform_compat.is_link_or_junction(path):
+                    descend.append(name)
+                    continue
+                if path.relative_to(batch).as_posix() not in listed:
+                    unlisted.append(path)
+            # os.walk's own link test misses a junction and would enter it, listing the
+            # target's files as staged ones, so a link is pruned here and never entered.
+            dirs[:] = descend
             for name in names:
                 path = Path(root) / name
                 if name == MANIFEST_NAME:

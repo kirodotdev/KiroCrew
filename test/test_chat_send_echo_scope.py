@@ -9,16 +9,22 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
+from app_token_records import mark_apps_live
 from chat_test_helpers import _make_app, _make_state
 
 from kiro_crew.dashboard import revocation_gen, token_auth, ws_event_scope
 from kiro_crew.dashboard.handlers import updates
 from kiro_crew.dashboard.state import SlotOrigin
+from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.wait import finished
 
 _SLOT = "echo-scope-slot"
 _APP = "echo-scope-observer"
 _FENCE = "send-echo-test-finished"
-_PROMPT = "Keep this credential private: ghp_" + "x" * 36
+# A GitHub token with a valid checksum: the redactor reads it as a credential,
+# where a ``ghp_`` run without one is a benign placeholder it leaves alone.
+_TOKEN = github_classic()
+_PROMPT = "Keep this credential private: " + _TOKEN
 
 
 @pytest.fixture
@@ -27,8 +33,11 @@ def echo_state(tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     monkeypatch.setattr(token_auth, "_get_secret", lambda: b"echo-scope-test-signing-key")
+    mark_apps_live(monkeypatch)
     monkeypatch.setattr(token_auth, "_state", token_auth.TokenStateManager())
     monkeypatch.setattr(token_auth, "_app_perms_cache", {})
+    # The app tokens here stand for owner-enabled apps (the sealed marker).
+    monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: True)
     monkeypatch.setattr(token_auth, "_revoked_store_singleton", None)
     monkeypatch.setattr(revocation_gen, "_gen", 0)
     for name in ("_declared_cache", "_exposeto_cache", "_sel_last_audit"):
@@ -55,7 +64,15 @@ def echo_state(tmp_path, monkeypatch):
     monkeypatch.setattr(_sc, "_counts_cache_failures", 0)
     monkeypatch.setattr(_sc, "_counts_refresh_inflight", False)
 
-    async def reply(st, slot, message, *, _directive_user_origin):
+    async def reply(
+        st,
+        slot,
+        message,
+        *,
+        _directive_user_origin,
+        _directive_owner_origin=False,
+        _current_message=None,
+    ):
         slot.append("assistant", "reply")
         slot.append("done", "", "done", broadcast=False)
 
@@ -86,9 +103,10 @@ async def _sse_until_fence(response):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bare", [False, True], ids=["ws-send-id", "bare-sse"])
 @pytest.mark.parametrize("can_read_user_slots", [False, True])
 async def test_user_echo_reaches_only_authorized_ws_clients(
-    echo_state, monkeypatch, can_read_user_slots
+    echo_state, monkeypatch, can_read_user_slots, bare
 ):
     from kiro_crew.dashboard.ws import api_ws
 
@@ -117,8 +135,8 @@ async def test_user_echo_reaches_only_authorized_ws_clients(
         )
         # The upgrade precedes asynchronous warm-up and scope loading. The
         # initial slots frames prove both connections are registered for echoes.
-        initial_ws = await asyncio.wait_for(
-            asyncio.gather(owner.receive_json(), observer.receive_json()), timeout=5
+        initial_ws = await finished(
+            asyncio.gather(owner.receive_json(), observer.receive_json()), "initial_ws", timeout=5
         )
         assert all(frame["type"] == "slots" for frame in initial_ws)
         stream = await client.get(
@@ -127,23 +145,35 @@ async def test_user_echo_reaches_only_authorized_ws_clients(
         assert stream.status == 200
         # The first status frame proves registration before the send; an open
         # response alone only proves prepare() ran, which precedes register_sse().
-        initial = await asyncio.wait_for(stream.content.readuntil(b"\n\n"), timeout=5)
+        initial = await finished(stream.content.readuntil(b"\n\n"), "readuntil", timeout=5)
         assert initial.startswith(b"event: dashboard")
-        response = await client.post(
-            "/api/chat?ws=1",
-            params={"token": token_auth.generate_token("local-app")},
-            json={"slot": _SLOT, "message": _PROMPT, "meta": {"sendId": "s-scope"}},
-        )
-        assert response.status == 200
-        receipt = await response.json()
+        if bare:
+            # The bare endpoint answers with the turn's own SSE stream, read to its end.
+            response = await client.post(
+                "/api/chat",
+                params={"token": token_auth.generate_token("local-app")},
+                json={"slot": _SLOT, "message": _PROMPT},
+            )
+            assert response.status == 200
+            assert _TOKEN not in await finished(response.text(), "response.text", timeout=5)
+        else:
+            response = await client.post(
+                "/api/chat?ws=1",
+                params={"token": token_auth.generate_token("local-app")},
+                json={"slot": _SLOT, "message": _PROMPT, "meta": {"sendId": "s-scope"}},
+            )
+            assert response.status == 200
+            receipt = await response.json()
         await echo_state.get_slot(_SLOT).task
+        [stored] = [r for r in echo_state.get_slot(_SLOT).messages if r["role"] == "user"]
         # An allowed event on both transports is a FIFO fence. Negative checks
         # inspect everything before it, rather than hoping an echo arrives in N ms.
         echo_state._broadcast({"_type": "refresh", "kinds": _FENCE})
-        owner_frames, app_frames, sse_frames = await asyncio.wait_for(
+        owner_frames, app_frames, sse_frames = await finished(
             asyncio.gather(
                 _ws_until_fence(owner), _ws_until_fence(observer), _sse_until_fence(stream)
             ),
+            "gather frames",
             timeout=5,
         )
         stream.close()
@@ -158,25 +188,42 @@ async def test_user_echo_reaches_only_authorized_ws_clients(
     owner_rows = user_rows(owner_frames)
     assert len(owner_rows) == 1
     assert owner_rows[0]["content"] == _PROMPT
-    assert owner_rows[0]["meta"]["mid"] == receipt["mid"]
-    assert owner_rows[0]["meta"]["sendId"] == "s-scope"
+    assert owner_rows[0]["meta"]["mid"] == stored["meta"]["mid"]
+    if not bare:
+        assert receipt["mid"] == stored["meta"]["mid"]
+        assert owner_rows[0]["meta"]["sendId"] == "s-scope"
+    # The bare endpoint's caller reads the reply on its own stream, so the turn's
+    # rows stay off the WS while that reader drains them (`slot._has_reader`).
     assert [
         frame["data"]["role"]
         for frame in owner_frames
         if frame.get("type") == "chat_message" and frame["data"].get("slot") == _SLOT
-    ] == ["user", "assistant"]
-    assert user_rows(app_frames) == (owner_rows if can_read_user_slots else [])
+    ] == (["user"] if bare else ["user", "assistant"])
+    # A non-owner socket reads the row masked whatever the owner's setting:
+    # the credential value is gone and the rest of the message stays.
+    masked = [
+        {**row, "content": _PROMPT.replace(_TOKEN, "[REDACTED: credential]")} for row in owner_rows
+    ]
+    assert user_rows(app_frames) == (masked if can_read_user_slots else [])
     stream_rows = [
         json.loads(frame.split("data: ", 1)[1])
         for frame in sse_frames
         if frame.startswith("event: chat_message")
     ]
     assert all(row["role"] != "user" for row in stream_rows)
-    assert _PROMPT not in "".join(sse_frames)
+    assert _TOKEN not in "".join(sse_frames)
 
 
 @pytest.mark.asyncio
-async def test_in_band_send_keeps_its_existing_stream_contract(echo_state, monkeypatch):
+@pytest.mark.parametrize(
+    "meta",
+    [
+        pytest.param({"sendId": "s-in-band"}, id="send-id"),
+        # What an app page posts with the person's cookie: no correlation id.
+        pytest.param(None, id="no-send-id"),
+    ],
+)
+async def test_in_band_send_keeps_its_stream_and_echoes_the_user_row(echo_state, monkeypatch, meta):
     published = []
     original_broadcast = echo_state.broadcast_ws
 
@@ -191,10 +238,10 @@ async def test_in_band_send_keeps_its_existing_stream_contract(echo_state, monke
         response = await client.post(
             "/api/chat",
             params={"token": token_auth.generate_token("local-app")},
-            json={"slot": _SLOT, "message": "in-band message", "meta": {"sendId": "s-in-band"}},
+            json={"slot": _SLOT, "message": "in-band message", **({"meta": meta} if meta else {})},
         )
         assert response.status == 200
-        body = await asyncio.wait_for(response.text(), timeout=5)
+        body = await finished(response.text(), "response.text", timeout=5)
         rows = [
             json.loads(line[6:])
             for line in body.splitlines()
@@ -206,6 +253,42 @@ async def test_in_band_send_keeps_its_existing_stream_contract(echo_state, monke
         users = [row for row in echo_state.get_slot(_SLOT).messages if row["role"] == "user"]
         assert len(users) == 1
         assert users[0]["content"] == "in-band message"
+    # No dashboard composer sends on this endpoint, so no open tab drew the row:
+    # it reaches them once, through the slot-authorized WS broadcaster, with the
+    # row id a later slot read returns.
+    echoes = [
+        data for kind, data in published if kind == "chat_message" and data.get("role") == "user"
+    ]
+    assert len(echoes) == 1
+    assert echoes[0]["slot"] == _SLOT
+    assert echoes[0]["content"] == "in-band message"
+    assert echoes[0]["meta"]["mid"] == users[0]["meta"]["mid"]
+
+
+@pytest.mark.asyncio
+async def test_uncorrelated_ws_send_gets_no_user_echo(echo_state, monkeypatch):
+    # A composer may have drawn this row, and with no `sendId` it could not
+    # match an echo to its bubble: it would show the message twice.
+    published = []
+    original_broadcast = echo_state.broadcast_ws
+
+    def record(kind, data):
+        published.append((kind, data))
+        original_broadcast(kind, data)
+
+    monkeypatch.setattr(echo_state, "broadcast_ws", record)
+    app = _make_app(echo_state)
+    app.middlewares.insert(0, token_auth.token_auth_middleware())
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post(
+            "/api/chat?ws=1",
+            params={"token": token_auth.generate_token("local-app")},
+            json={"slot": _SLOT, "message": "uncorrelated message"},
+        )
+        assert response.status == 200
+        await echo_state.get_slot(_SLOT).task
+    users = [row for row in echo_state.get_slot(_SLOT).messages if row["role"] == "user"]
+    assert [row["content"] for row in users] == ["uncorrelated message"]
     assert not any(
         kind == "chat_message" and data.get("role") == "user" for kind, data in published
     )

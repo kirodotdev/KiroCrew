@@ -33,7 +33,6 @@ import hashlib
 import importlib
 import inspect
 import re
-import sys
 import traceback
 from pathlib import Path
 from types import ModuleType
@@ -46,6 +45,16 @@ from kiro_crew.knowledge import store as store_module
 from kiro_crew.knowledge.store import KnowledgeStore
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_store_parts_bindings")
+
+SHARED_BINDINGS_CHECKS = (
+    "the_member_set_is_the_frozen_inventory",
+    "the_kind_reader_tells_a_coroutine_from_a_function",
+    "each_owner_imports_only_owners_listed_before_it",
+    "the_class_only_scan_sees_each_shape",
+    "each_class_an_owner_defines_carries_its_frozen_module",
+    "the_test_tree_walk_reaches_every_collected_tree",
+    "leaf_test_scope_derives_this_file_as_a_corpus_gate",
+)
 
 _FACADE = "kiro_crew.knowledge.store"
 _PACKAGE = "kiro_crew.knowledge.store_parts"
@@ -73,6 +82,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "_connect": ("function", "55cc4a2df3bc", "store"),
     "_contested_claims": ("function", "efe932043d33", "bundle_ownership"),
     "_delete_item_cascade": ("function", "c968aad76a4e", "item_rows"),
+    "_ensure_entity_alias_index": ("function", "b60c5fea256e", "schema_migrations"),
     "_ensure_search_indexes_if_empty": ("function", "b60c5fea256e", "schema_migrations"),
     "_ensure_vector_generation": ("function", "b60c5fea256e", "schema_migrations"),
     "_fts_index": ("function", "c959edb5238b", "fulltext_index"),
@@ -93,8 +103,9 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "_serialize_item": ("staticmethod", "90e88c4040d7", "item_rows"),
     "_state_row_owns_items": ("function", "593e5b9fd8ff", "bundle_ownership"),
     "add_entity": ("function", "fc113ff01d75", "entity_graph"),
+    "add_entity_aliases": ("function", "dc8cff7ac442", "entity_graph"),
     "add_entity_relation": ("function", "dd9f11760b73", "entity_graph"),
-    "add_item": ("function", "97f1ab4d6091", "item_rows"),
+    "add_item": ("function", "288481ecd0c6", "item_rows"),
     "add_mention": ("function", "123c2662e807", "entity_graph"),
     "add_source": ("function", "a571982a4ff8", "source_rows"),
     "add_source_location": ("function", "4cf2da4b899d", "item_ownership"),
@@ -103,13 +114,16 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "aggregate_stats": ("function", "7b52df734575", "content_stats"),
     "close": ("function", "f4ca892d9e9f", "store"),
     "db": ("property", "55cc4a2df3bc", "store"),
+    "delete_group_unless_edited": ("function", "81882f50245c", "item_rows"),
     "delete_item": ("function", "c968aad76a4e", "item_rows"),
     "delete_items_batch": ("function", "403c1f3a03c9", "item_rows"),
     "delete_items_batch_in_txn": ("function", "403c1f3a03c9", "item_rows"),
-    "delete_source_cascade": ("function", "99191a176ec8", "item_rows"),
+    "delete_source_cascade": ("function", "64df4cc857f9", "item_rows"),
     "detach_source_location_by_hash": ("function", "75820b543a01", "item_ownership"),
+    "entity_alias_index_ready": ("function", "a6632a57e602", "entity_graph"),
+    "entity_identity_candidates": ("function", "144e688a27c3", "entity_graph"),
     "ensure_fts_index_current": ("function", "b60c5fea256e", "fulltext_index"),
-    "ensure_graph_loaded": ("function", "b60c5fea256e", "entity_graph"),
+    "ensure_graph_loaded": ("function", "758f8289654d", "entity_graph"),
     "ensure_search_indexes": ("function", "b60c5fea256e", "schema_migrations"),
     "export_all": ("function", "07128394bed8", "bundle_transfer"),
     "export_item": ("function", "7e52befa88f7", "bundle_transfer"),
@@ -125,7 +139,9 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "has_pending_one_time_work": ("function", "a6632a57e602", "schema_migrations"),
     "import_bundle": ("function", "a799faeee9da", "bundle_transfer"),
     "ingestion_in_flight": ("function", "3ef35315efe6", "store"),
+    "items_updated_at": ("function", "ec2c354a2aa3", "item_rows"),
     "maintenance_window": ("function", "0c950929ae8f", "store"),
+    "mark_graph_stale": ("function", "b60c5fea256e", "entity_graph"),
     "merge_entities": ("function", "66dda62cb15a", "entity_graph"),
     "merge_source_properties": ("function", "4c45d701c5d1", "source_rows"),
     "open_read_only": ("classmethod", "ea0961fa9b58", "store"),
@@ -135,11 +151,15 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "reclaim_orphans": ("function", "b60c5fea256e", "maintenance_sweeps"),
     "release_stale_claim": ("function", "8b847ac7816f", "item_ownership"),
     "reload_graph": ("function", "b60c5fea256e", "entity_graph"),
+    "remove_auto_registered_folders": ("function", "97fc8d7f63fb", "source_rows"),
     "retire_auto_registered_folder": ("function", "5e5e18959e63", "source_rows"),
     "revise_source_properties": ("function", "86af4c627e5b", "source_rows"),
     "search_items_fts": ("function", "b580228dc456", "fulltext_index"),
     "source_count": ("function", "fa6cfecd5574", "content_stats"),
     "sources_holding_item": ("function", "38e1d5ac5668", "item_ownership"),
+    "split_entity_candidates": ("function", "f4ca892d9e9f", "entity_graph"),
+    "_refuse_live_source": ("function", "abf534c1cf14", "item_ownership"),
+    "_reassignment_candidates": ("function", "ca98b671cebb", "item_ownership"),
     "surviving_group_in_txn": ("function", "90373a793d37", "item_ownership"),
     "update_item": ("function", "f074042316f2", "item_rows"),
     "update_source": ("function", "dfb808fc1ab1", "source_rows"),
@@ -226,20 +246,7 @@ def _members() -> dict[str, object]:
     return {name: value for name, value in vars(KnowledgeStore).items() if name not in skip}
 
 
-# --------------------------------------------------------------------------- #
 # The member inventory and the binding.
-# --------------------------------------------------------------------------- #
-
-
-def test_the_kind_reader_tells_a_coroutine_from_a_function() -> None:
-    async def stand_in(self: object) -> None:
-        return None
-
-    assert (_kind(stand_in), _kind(lambda self: None)) == ("coroutine", "function")
-
-
-def test_the_member_set_is_the_frozen_inventory() -> None:
-    assert sorted(_members()) == sorted(_MEMBERS)
 
 
 @pytest.mark.parametrize("name", sorted(_MEMBERS))
@@ -312,21 +319,6 @@ def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[s
     return found
 
 
-@pytest.mark.parametrize(
-    ("source", "flagged"),
-    [
-        ("def f(self):\n    return super().g()\n", True),
-        ("def f(self):\n    return __class__\n", True),
-        ("def f(self):\n    return self.__secret\n", True),
-        ("def f(self):\n    return super(type(self), self).g()\n", False),
-        ("def f(self):\n    return self.__dict__, self._private\n", False),
-    ],
-)
-def test_the_class_only_scan_sees_each_shape(source: str, flagged: bool) -> None:
-    (fn,) = _self_functions(ast.parse(source))
-    assert bool(_class_only_constructs(fn)) is flagged
-
-
 @pytest.mark.parametrize("owner", store_module._STORE_OWNERS)
 def test_no_bound_function_needs_its_class_body(owner: str) -> None:
     tree = _tree(importlib.import_module(owner))
@@ -334,9 +326,7 @@ def test_no_bound_function_needs_its_class_body(owner: str) -> None:
     assert [c for fn in functions for c in _class_only_constructs(fn)] == []
 
 
-# --------------------------------------------------------------------------- #
 # Owners never import the facade, and import each other in one direction.
-# --------------------------------------------------------------------------- #
 
 
 def _runtime_imports(tree: ast.Module, package: str = _PACKAGE) -> set[str]:
@@ -397,19 +387,6 @@ def test_no_owner_imports_the_facade_at_run_time(owner: str) -> None:
     assert sorted(name for name in found if name == _FACADE or name.startswith(_FACADE + ".")) == []
 
 
-def test_each_owner_imports_only_owners_listed_before_it() -> None:
-    owners = store_module._STORE_OWNERS
-    later = {
-        owner: sorted(
-            name
-            for name in _runtime_imports(_tree(sys.modules[owner]))
-            if name in owners and name not in owners[:i]
-        )
-        for i, owner in enumerate(owners)
-    }
-    assert later == {owner: [] for owner in owners}
-
-
 def _owner_importers(src: Path, owners: frozenset[str]) -> list[str]:
     """Files under *src* that import one of *owners* at all, the owners and facade aside."""
     found = []
@@ -455,15 +432,13 @@ def test_nothing_else_in_src_imports_an_owner() -> None:
     assert _owner_importers(src, frozenset(store_module._STORE_OWNERS)) == []
 
 
-# --------------------------------------------------------------------------- #
 # Owner docstrings name their fields; owners log under the store's logger.
-# --------------------------------------------------------------------------- #
 
 #: The fields ``KnowledgeStore.__init__`` sets: the instance state the owners share.
 _FIELDS = frozenset("""
     _connections _connections_lock _db_path _fts_index_current _fts_lock _fts_segmented
     _generation _graph _graph_loaded _graph_lock _ingestion_gate _read_only _thread_local
-    warnings
+    kept_as warnings
     """.split())
 
 
@@ -548,6 +523,7 @@ def test_an_owner_that_logs_uses_the_store_logger(owner: str) -> None:
 #: keys on their module path.
 _CLASS_MODULES = {
     "KnowledgeBundleError": _FACADE,
+    "LiveSourceHoldsNoItems": _FACADE,
     "SimpleDiGraph": f"{_PACKAGE}.entity_graph",
     "_NodeView": f"{_PACKAGE}.entity_graph",
     "_EdgeView": f"{_PACKAGE}.entity_graph",
@@ -556,24 +532,12 @@ _CLASS_MODULES = {
 }
 
 
-def test_each_class_an_owner_defines_carries_its_frozen_module() -> None:
-    found = {
-        node.name: vars(module)[node.name].__module__
-        for module in _owners()
-        for node in _tree(module).body
-        if isinstance(node, ast.ClassDef)
-    }
-    assert found == _CLASS_MODULES
-
-
 def test_a_bundle_rejection_renders_under_the_facade_path() -> None:
     text = "".join(traceback.format_exception_only(store_module.KnowledgeBundleError("bad")))
     assert text == "kiro_crew.knowledge.store.KnowledgeBundleError: bad\n"
 
 
-# --------------------------------------------------------------------------- #
 # The facade keeps every name the one-module file bound.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_base_module_name_still_resolves_on_the_facade() -> None:
@@ -595,32 +559,44 @@ def test_a_module_name_an_owner_binds_is_the_same_object_on_the_facade(owner: st
     assert [name for name in shared if getattr(store_module, name) is not vars(module)[name]] == []
 
 
-# --------------------------------------------------------------------------- #
 # No name a test patches through the facade is read by an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
-    """The root conftest, ``test/`` and the builtin apps' test modules and conftests."""
+    """The root conftest, ``test/``, and the test modules and conftests of the builtin apps
+    and the crew image."""
     files = [_REPO_ROOT / "conftest.py", *sorted(_TEST_ROOT.rglob("*.py"))]
-    builtins_root = _REPO_ROOT / "src" / "kiro_crew" / "apps" / "builtins"
-    for path in sorted(builtins_root.rglob("*.py")):
-        rel = path.relative_to(builtins_root).as_posix()
-        if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-            files.append(path)
+    for tree in (("apps", "builtins"), ("crew_image",)):
+        tree_root = _REPO_ROOT.joinpath("src", "kiro_crew", *tree)
+        for path in sorted(tree_root.rglob("*.py")):
+            rel = path.relative_to(tree_root).as_posix()
+            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
+                files.append(path)
     return files
 
 
 def _facade_spellings(src: Path) -> dict[str, str]:
     """The facade's own name, and every src module's module-level binding of it
-    (``kiro_crew.cli.knowledge_store``): a patch through either reaches the facade."""
+    (``kiro_crew.cli.knowledge_store``): a patch through either reaches the facade. A
+    module-level ``if TYPE_CHECKING:`` import counts too, since a mirrored facade serves
+    the names it declares there at run time through a lazy owner."""
     spellings = {_FACADE: _FACADE}
     for path in sorted(src.rglob("*.py")):
         text = path.read_text(encoding="utf-8", errors="replace")
         if "knowledge" not in text or "store" not in text:
             continue
         module = ".".join(path.relative_to(src).with_suffix("").parts)
-        for node in ast.parse(text).body:
+        nodes: list[ast.stmt] = []
+        for top in ast.parse(text).body:
+            if (
+                isinstance(top, ast.If)
+                and isinstance(top.test, ast.Name)
+                and top.test.id == "TYPE_CHECKING"
+            ):
+                nodes.extend(top.body)
+            else:
+                nodes.append(top)
+        for node in nodes:
             if isinstance(node, ast.ImportFrom) and node.module and not node.level:
                 for alias in node.names:
                     if f"{node.module}.{alias.name}" == _FACADE and module != _FACADE:
@@ -667,12 +643,23 @@ def _reach_gaps(patched: set[str], reads: dict[str, set[str]]) -> list[str]:
     return sorted(f"{owner}.{name}" for owner, names in reads.items() for name in patched & names)
 
 
-def test_the_test_tree_walk_reaches_every_collected_tree() -> None:
-    files = _test_tree_files()
-    assert Path(__file__).resolve() in files
-    assert _REPO_ROOT / "conftest.py" in files
-    assert any("/apps/builtins/" in path.as_posix() for path in files)
-    assert len(files) > 1000
+def test_the_spelling_scan_reads_a_type_checking_block(tmp_path: Path) -> None:
+    pkg = tmp_path / "kiro_crew"
+    pkg.mkdir()
+    (pkg / "lazy.py").write_text(
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    from kiro_crew.knowledge import store as knowledge_store\n",
+        encoding="utf-8",
+    )
+    (pkg / "other.py").write_text(
+        "def f():\n    from kiro_crew.knowledge import store as knowledge_store\n",
+        encoding="utf-8",
+    )
+    assert _facade_spellings(tmp_path) == {
+        _FACADE: _FACADE,
+        "kiro_crew.lazy.knowledge_store": _FACADE,
+    }
 
 
 def test_the_spellings_include_each_src_binding_of_the_facade() -> None:
@@ -714,13 +701,3 @@ def test_the_reach_scan_can_fail(tmp_path: Path) -> None:
         f"{_PACKAGE}.bundle_ownership._MAX_SQL_PARAMS",
         f"{_PACKAGE}.maintenance_sweeps._RECLAIM_CHUNK",
     ]
-
-
-def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """It reads the whole test tree, so a leaf-only diff must still run it."""
-    monkeypatch.syspath_prepend(str(_REPO_ROOT / "scripts"))
-    leaf_test_scope = importlib.import_module("leaf_test_scope")
-    rel = Path(__file__).resolve().relative_to(_REPO_ROOT).as_posix()
-    assert rel in leaf_test_scope.corpus_gates(_REPO_ROOT)

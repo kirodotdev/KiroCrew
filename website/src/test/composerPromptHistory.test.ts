@@ -1,11 +1,16 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   livePromptHistoryCursor,
   promptHistoryFromMessages,
+  promptHistoryKeyEngages,
+  promptHistoryWithAttempts,
   samePromptHistory,
   stepPromptHistory,
   type PromptHistoryCursor,
   type PromptHistoryItem,
+  withPromptTail,
 } from '../components/composerPromptHistory'
 import type { ChatMessage } from '../types'
 
@@ -37,6 +42,21 @@ function hist(...texts: string[]): PromptHistoryItem[] {
 function sameId(id: string, ...texts: string[]): PromptHistoryItem[] {
   return texts.map(text => ({ text, id }))
 }
+
+describe('promptHistoryKeyEngages', () => {
+  it('lets ↑ recall only from an empty composer while not browsing', () => {
+    expect(promptHistoryKeyEngages('older', '', 0, false)).toBe(true)
+    // A draft, with the caret at its very start or on its first line, keeps ↑.
+    expect(promptHistoryKeyEngages('older', 'draft', 0, false)).toBe(false)
+    expect(promptHistoryKeyEngages('older', 'line 1\nline 2', 3, false)).toBe(false)
+    expect(promptHistoryKeyEngages('older', '[ Paste #1 · 4 lines ]', 0, false)).toBe(false)
+  })
+
+  it('keeps walking older from the first line of a recalled prompt', () => {
+    expect(promptHistoryKeyEngages('older', 'line 1\nline 2', 3, true)).toBe(true)
+    expect(promptHistoryKeyEngages('older', 'line 1\nline 2', 9, true)).toBe(false)
+  })
+})
 
 describe('stepPromptHistory', () => {
   const sent = hist('first', 'second', 'third')
@@ -157,6 +177,15 @@ describe('stepPromptHistory', () => {
     const down2 = stepPromptHistory(grown, down1.cursor, 'newer', down1.text)!
     expect(down2).toEqual({ cursor: null, text: 'my draft' })
   })
+
+  it('hands the saved draft back with its paste blocks past the newest', () => {
+    // The keyboard now starts browsing only from an empty composer, so this
+    // restore path is reached here, not from a ↑ over a non-empty draft.
+    const block = { id: 'paste-1', seq: 1, lines: 4, content: 'a\nb\nc\nd' }
+    const up = stepPromptHistory(sent, null, 'older', 'draft', [block])!
+    const down = stepPromptHistory(sent, up.cursor, 'newer', up.text)!
+    expect(down).toEqual({ cursor: null, text: 'draft', pastes: [block] })
+  })
 })
 
 describe('livePromptHistoryCursor', () => {
@@ -251,4 +280,181 @@ describe('samePromptHistory', () => {
     expect(samePromptHistory(hist('a'), [{ text: 'a' }])).toBe(true)
     expect(samePromptHistory(hist('a'), hist('a', 'b'))).toBe(false)
   })
+})
+
+describe('promptHistoryWithAttempts', () => {
+  const attempt = (text: string, sendId: string) => ({ text, sendId })
+
+  it('adds a submitted prompt no row carries at the newest end, so the first ↑ returns it', () => {
+    const items = promptHistoryWithAttempts([user('earlier', { mid: 'm1' })], [attempt('lost', 's-lost')])
+    expect(items).toEqual([{ text: 'earlier', id: 'm1' }, { text: 'lost', id: 's-lost' }])
+    expect(walk(items, '', ['older', 'older']).shown).toEqual(['lost', 'earlier'])
+  })
+
+  it('skips a prompt whose sendId is on a row, even when the row is spelled differently', () => {
+    const rows = [user('expanded [attached_file 1] /tmp/a.png', { sendId: 's1', mid: 'm1' }), user('later', { mid: 'm2' })]
+    expect(promptHistoryWithAttempts(rows, [attempt('typed', 's1')])).toEqual([
+      { text: 'expanded [attached_file 1] /tmp/a.png', id: 's1' }, { text: 'later', id: 'm2' },
+    ])
+  })
+
+  it('counts a queued row carrying the sendId as present', () => {
+    const rows: ChatMessage[] = [{ role: 'queued', content: 'waiting', cls: 'msg msg-queued', meta: { queueId: 'q1', sendId: 's1' } }]
+    expect(promptHistoryWithAttempts(rows, [attempt('waiting', 's1')])).toEqual([])
+  })
+
+  it('collapses a lost prompt equal to the newest entry', () => {
+    expect(promptHistoryWithAttempts([user('same', { mid: 'm1' })], [attempt('same', 's1')])).toEqual([{ text: 'same', id: 'm1' }])
+    expect(promptHistoryWithAttempts([], [attempt('a', 's1'), attempt('a', 's2'), attempt('b', 's3')]))
+      .toEqual([{ text: 'a', id: 's1' }, { text: 'b', id: 's3' }])
+  })
+
+  it('drops a lost prompt once a later send is on a row, so ↑ returns the last prompt', () => {
+    // A was lost; the user then sent B (or recalled and resent A), which landed.
+    const rows = [user('earlier', { mid: 'm1' }), user('B', { sendId: 's-b' })]
+    const items = promptHistoryWithAttempts(rows, [attempt('A', 's-a'), attempt('B', 's-b')])
+    expect(items).toEqual([{ text: 'earlier', id: 'm1' }, { text: 'B', id: 's-b' }])
+    expect(walk(items, '', ['older']).shown).toEqual(['B'])
+  })
+
+  it('does not bring back a delivered prompt whose row is above the loaded window', () => {
+    // Only the newest send's row is loaded; the two older ones paged out.
+    const rows = [user('third', { sendId: 's3' })]
+    expect(promptHistoryWithAttempts(rows, [attempt('first', 's1'), attempt('second', 's2'), attempt('third', 's3')]))
+      .toEqual([{ text: 'third', id: 's3' }])
+  })
+
+  it('returns the transcript list unchanged with no attempts', () => {
+    const rows = [user('a', { mid: 'm1' })]
+    expect(promptHistoryWithAttempts(rows, [])).toEqual(promptHistoryFromMessages(rows))
+  })
+})
+
+describe('withPromptTail', () => {
+  /** The composer's list for loaded `rows` and the server's `tail`. */
+  function merged(tail: PromptHistoryItem[], rows: ChatMessage[]): PromptHistoryItem[] {
+    return withPromptTail(tail, promptHistoryFromMessages(rows), promptHistoryWithAttempts(rows, []))
+  }
+
+  const agent: ChatMessage = { role: 'assistant', content: 'step', cls: 'msg msg-a' }
+  const tail: PromptHistoryItem[] = [{ text: 'one', id: 'm1' }, { text: 'two', id: 'm2' }, { text: 'three', id: 'm3' }]
+
+  it('recalls the server prompts when no user row is loaded', () => {
+    const items = merged(tail, [agent, agent])
+    expect(items).toEqual(tail)
+    expect(walk(items, '', ['older', 'older']).shown).toEqual(['three', 'two'])
+  })
+
+  it('lists a prompt on a loaded row once', () => {
+    const rows = [user('two', { mid: 'm2' }), agent, user('three', { mid: 'm3' }), user('four', { mid: 'm4' })]
+    expect(merged(tail, rows)).toEqual([...tail, { text: 'four', id: 'm4' }])
+  })
+
+  it('keeps the recalled entry when an older page loads the rows it came from', () => {
+    const newest = [agent, user('four', { mid: 'm4' })]
+    const withFour = [...tail, { text: 'four', id: 'm4' }]
+    const before = merged(withFour, newest)
+    const up1 = stepPromptHistory(before, null, 'older', '')!
+    const up2 = stepPromptHistory(before, up1.cursor, 'older', up1.text)!
+    expect(up2.text).toBe('three')
+    const after = merged(withFour, [user('two', { mid: 'm2' }), user('three', { mid: 'm3' }), ...newest])
+    expect(samePromptHistory(before, after)).toBe(true)
+    expect(stepPromptHistory(after, up2.cursor, 'older', up2.text)!.text).toBe('two')
+    expect(stepPromptHistory(after, up2.cursor, 'newer', up2.text)!.text).toBe('four')
+  })
+
+  it('keeps the loaded list when the server read has nothing', () => {
+    const rows = [user('four', { mid: 'm4' })]
+    const history = promptHistoryWithAttempts(rows, [])
+    expect(withPromptTail([], promptHistoryFromMessages(rows), history)).toBe(history)
+  })
+
+  it('keeps the loaded list when the loaded rows hold more prompts than the server read', () => {
+    const rows = Array.from({ length: 25 }, (_, i) => user(`p${i}`, { mid: `m${i}` }))
+    const server = promptHistoryFromMessages(rows).slice(5)
+    expect(merged(server, rows)).toEqual(promptHistoryFromMessages(rows))
+  })
+
+  it('keeps the loaded list when the oldest loaded prompt repeats a newer one beyond the server read', () => {
+    const rows = Array.from({ length: 25 }, (_, i) => user(i === 0 || i === 10 ? 'continue' : `p${i}`, { mid: `m${i}` }))
+    const server = promptHistoryFromMessages(rows).slice(5)
+    expect(merged(server, rows)).toEqual(promptHistoryFromMessages(rows))
+  })
+
+  it('finds the oldest loaded prompt by text when the server entries carry no id', () => {
+    const rows = [user('two', { mid: 'm2' }), user('three', { mid: 'm3' })]
+    expect(merged(hist('one', 'two', 'three'), rows)).toEqual([
+      { text: 'one' }, { text: 'two', id: 'm2' }, { text: 'three', id: 'm3' },
+    ])
+  })
+
+  it('lists a prompt once when its loaded row carries a clientTs and the server entry its mid', () => {
+    const rows = [user('three', { clientTs: 'c3' }), agent]
+    expect(merged(tail, rows)).toEqual([...tail.slice(0, 2), { text: 'three', id: 'c3' }])
+  })
+
+  it('lists a re-stamped prompt once when a newer loaded row is on the server read by id', () => {
+    const server = [...tail, { text: 'four', id: 'm4' }]
+    const rows = [user('three', { clientTs: 'c3' }), user('four', { mid: 'm4' })]
+    expect(merged(server, rows)).toEqual([...tail.slice(0, 2), { text: 'three', id: 'c3' }, { text: 'four', id: 'm4' }])
+  })
+
+  it('matches a newly sent prompt by text only against the newest server entry', () => {
+    // `two` was sent again after the read: the old `two` and `three` stay.
+    expect(merged(tail, [agent, user('two', { sendId: 's9' })])).toEqual([...tail, { text: 'two', id: 's9' }])
+  })
+
+  it('keeps the server prompts when the first loaded prompt is one sent after the read', () => {
+    expect(merged(tail, [agent])).toEqual(tail)
+    expect(merged(tail, [agent, user('new')])).toEqual([...tail, { text: 'new' }])
+  })
+
+  it('keeps every server prompt newer than an older one a new send repeats', () => {
+    const server = [{ text: 'continue', id: 'm1' }, ...tail.slice(1)]
+    // Not collapsed: the new `continue` follows `three`, not the old `continue`.
+    expect(merged(server, [agent, user('continue', { sendId: 's9' })])).toEqual([
+      ...server, { text: 'continue', id: 's9' },
+    ])
+  })
+
+  it('lists re-stamped prompts once when they follow a loaded row the server read holds by id', () => {
+    const server: PromptHistoryItem[] = [
+      ...Array.from({ length: 18 }, (_, i) => ({ text: `t${i + 1}`, id: `m${i + 1}` })),
+      { text: 'x', id: 'mx' }, { text: 'y', id: 'my' },
+    ]
+    const rows = [
+      user('t17', { mid: 'm17' }), user('t18', { mid: 'm18' }), user('x', { clientTs: 'cx' }), user('y', { clientTs: 'cy' }),
+    ]
+    expect(merged(server, rows).map(item => item.text)).toEqual(server.map(item => item.text))
+  })
+
+  it('keeps the loaded list when the loaded rows reach further back and the newest is re-stamped', () => {
+    const rows = Array.from({ length: 25 }, (_, i) => user(`p${i}`, i === 24 ? { clientTs: 'c24' } : { mid: `m${i}` }))
+    const server = Array.from({ length: 20 }, (_, i) => ({ text: `p${i + 5}`, id: `m${i + 5}` }))
+    expect(merged(server, rows)).toEqual(promptHistoryFromMessages(rows))
+  })
+
+  it('keeps the server order ahead of attempts that never reached a row', () => {
+    const attempts = [
+      { text: 'one', sendId: 'm1' }, { text: 'lost', sendId: 's9' }, { text: 'three', sendId: 'm3' },
+    ]
+    const rows = [agent]
+    const items = withPromptTail(tail, promptHistoryFromMessages(rows), promptHistoryWithAttempts(rows, attempts))
+    expect(items).toEqual([...tail, { text: 'lost', id: 's9' }])
+  })
+})
+
+describe('promptHistoryFromMessages ids (shared fixture)', () => {
+  /** The backend half of the pin: `prompt_id` in
+   *  `src/kiro_crew/dashboard/chat_history_prompts.py`, tested by
+   *  `test/test_slot_history_prompts.py`, reads the same file. */
+  const FIXTURE = path.resolve(__dirname, '../../../test/fixtures/prompt_history_ids.json')
+  type Case = { name: string; ts?: string; meta: Record<string, unknown>; id: string | null }
+  const cases: Case[] = JSON.parse(readFileSync(FIXTURE, 'utf8')).cases
+  for (const c of cases) {
+    it(c.name, () => {
+      const row: ChatMessage = { role: 'user', content: 'hi', cls: 'msg msg-u', meta: c.meta, ...(c.ts ? { ts: c.ts } : {}) }
+      expect(promptHistoryFromMessages([row])[0].id ?? null).toBe(c.id)
+    })
+  }
 })

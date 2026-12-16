@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         CapabilityError,
         DashboardState,
         KiroCrewConfig,
+        PendingEditBlocksSave,
         _AmbiguousTemplateName,
         _ForkBookkeepingFailed,
         _get_config_lock,
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
         _refresh_forked_templates,
         _require_owner,
         _reserved_binding_names,
+        _sidecar_unverifiable,
         _spec_path_is_safe,
         _spec_stem_on_disk,
         _StaleBinding,
@@ -100,6 +102,22 @@ async def api_agent_fork(request: web.Request) -> web.Response:
                 {"error": f"Agent '{crew}' not found", "code": "agent_not_found"}, status=404
             )
         agent = cfg.agents[crew]
+        # A MATE owns its config file outright (mates/agents/<id>.json, a severed
+        # copy with no parent): it is edited in place, never forked. Forking it
+        # would mint a crew-<hex> draft in ~/.kiro/agents/, re-expose it in the
+        # /set_mode picker and orphan the owned file -- the exact regression this
+        # guard prevents. The capability editor routes a mate to the in-place
+        # path (mate_capabilities), so a fork call on a mate is always wrong.
+        from kiro_crew import mate_capabilities
+
+        if await asyncio.to_thread(mate_capabilities.binding_is_mate, crew):
+            return web.json_response(
+                {
+                    "error": f"'{crew}' owns its config and is edited in place, not forked",
+                    "code": "cannot_fork_mate",
+                },
+                status=409,
+            )
         # A stale or racing request must not clobber a newer binding: the fork
         # was issued against the crew's current template, so require it still is.
         if agent.kiro_agent not in (name, source_name):
@@ -112,8 +130,20 @@ async def api_agent_fork(request: web.Request) -> web.Response:
             )
 
         # Already this crew's own copy: nothing to fork. Idempotence keeps the
-        # frontend's fork-before-first-edit call safe to repeat.
-        fork = agent_state.get_fork_info(source_name)
+        # frontend's fork-before-first-edit call safe to repeat. Strict: an
+        # unreadable sidecar is not "never forked", and reading it as one would
+        # fork the crew's own copy again and rebind the crew to that new copy.
+        try:
+            fork = agent_state.get_fork_info(source_name, strict=True)
+        except Exception as exc:
+            err = _sidecar_unverifiable(source_name, exc)
+            return web.json_response(
+                {
+                    "error": _lineage_unverifiable_error(source_name, err),
+                    "code": "lineage_unverifiable",
+                },
+                status=409,
+            )
         if fork and fork["private_to"] == crew:
             return web.json_response({"ok": True, "template": source_name, "already_private": True})
 
@@ -232,7 +262,7 @@ async def api_agent_fork(request: web.Request) -> web.Response:
                         agent_state.set_fork_info(
                             copy_name, forked_from=source_name, private_to=crew  # type: ignore[arg-type]
                         )
-                        managed = agent_state.get_model_managed(source_name)
+                        managed = agent_state.get_model_managed(source_name, strict=True)
                         if managed is not None:
                             agent_state.set_model_managed(copy_name, managed)
                     except Exception:
@@ -243,7 +273,14 @@ async def api_agent_fork(request: web.Request) -> web.Response:
                     chosen.append((copy_name, dest))
                 return cfg_data
 
-            update_config_locked(mutate=_mutate)
+            try:
+                update_config_locked(mutate=_mutate)
+            except PendingEditBlocksSave:
+                # Refused after _mutate created the copy: remove it, or each retry
+                # while the change is pending leaves another unbound copy behind.
+                for copy_name, dest in chosen:
+                    _unwind(dest, copy_name)
+                raise
             return chosen[0]
 
         try:
@@ -269,6 +306,9 @@ async def api_agent_fork(request: web.Request) -> web.Response:
                 {"error": "Could not record the copy's lineage", "code": "bookkeeping_failed"},
                 status=500,
             )
+        except PendingEditBlocksSave:
+            # A pending config.json change: the dashboard chain answers it 409.
+            raise
         except Exception:
             logger.exception("fork failed for crew %r", crew)
             return web.json_response(
@@ -289,7 +329,9 @@ async def api_agent_fork(request: web.Request) -> web.Response:
     except Exception:
         logger.warning("post-fork governance refresh failed", exc_info=True)
     clear_list_agents_cache()
-    state.push_refresh("agents")
+    from kiro_crew.dashboard import agent_folders
+
+    await agent_folders.announce_written(state)
     return web.json_response(
         {"ok": True, "template": copy_name, "filename": dest.name, "forked_from": source_name}
     )
@@ -374,12 +416,9 @@ async def api_agent_publish(request: web.Request) -> web.Response:
             source, source_name, taken, source_path = await asyncio.to_thread(
                 _load_template_specs, agents_dir, name, "api_agent_publish"
             )
-        except _AmbiguousTemplateName:
+        except _AmbiguousTemplateName as exc:
             return web.json_response(
-                {
-                    "error": f"'{name}' matches more than one template file; rename one first.",
-                    "code": "ambiguous_template_name",
-                },
+                {"error": exc.refusal_text(), "code": "ambiguous_template_name"},
                 status=409,
             )
         if source is None:
@@ -559,7 +598,7 @@ async def api_agent_publish(request: web.Request) -> web.Response:
         def _record_publish_model() -> None:
             # The clean-slate prune already ran in the create step, before
             # the file existed; only the source's model tracking is copied.
-            managed = agent_state.get_model_managed(source_name)
+            managed = agent_state.get_model_managed(source_name, strict=True)
             if managed is not None:
                 agent_state.set_model_managed(new_name, managed)  # type: ignore[arg-type]
 
@@ -596,6 +635,10 @@ async def api_agent_publish(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        except PendingEditBlocksSave:
+            # A pending config.json change: undo the create; the chain answers 409.
+            await asyncio.to_thread(_undo_publish)
+            raise
         except Exception:
             logger.exception("publish rebind failed for crew %r", crew)
             await asyncio.to_thread(_undo_publish)
@@ -656,7 +699,9 @@ async def api_agent_publish(request: web.Request) -> web.Response:
 
         await asyncio.to_thread(_cleanup_superseded)
     clear_list_agents_cache()
-    state.push_refresh("agents")
+    from kiro_crew.dashboard import agent_folders
+
+    await agent_folders.announce_written(state)
     result: dict[str, object] = {"ok": True, "template": new_name, "filename": dest.name}
     if publish_warning:
         result["warning"] = publish_warning
@@ -705,12 +750,9 @@ async def api_agent_reset(request: web.Request) -> web.Response:
             origin_spec, origin_name, _taken, _path = await asyncio.to_thread(
                 _load_template_specs, agents_dir, origin, "api_agent_reset"
             )
-        except _AmbiguousTemplateName:
+        except _AmbiguousTemplateName as exc:
             return web.json_response(
-                {
-                    "error": f"'{origin}' matches more than one template file; rename one first.",
-                    "code": "ambiguous_template_name",
-                },
+                {"error": exc.refusal_text(), "code": "ambiguous_template_name"},
                 status=409,
             )
         if origin_spec is None:
@@ -760,6 +802,9 @@ async def api_agent_reset(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        except PendingEditBlocksSave:
+            # A pending config.json change: the dashboard chain answers it 409.
+            raise
         except Exception:
             logger.exception("reset rebind failed for crew %r", crew)
             return web.json_response(
@@ -807,5 +852,7 @@ async def api_agent_reset(request: web.Request) -> web.Response:
 
         await asyncio.to_thread(_delete_copy)
     clear_list_agents_cache()
-    state.push_refresh("agents")
+    from kiro_crew.dashboard import agent_folders
+
+    await agent_folders.announce_written(state)
     return web.json_response({"ok": True, "template": origin_name})

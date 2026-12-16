@@ -322,6 +322,47 @@ class TestLoadRows:
 
         assert [r.channel for r in scan.rows] == ["telegram", "cron", "dashboard", ""]
 
+    def test_a_bots_own_chat_and_its_workers_read_as_bot(self, tmp_path, monkeypatch):
+        shard_dir = _patch_shards(monkeypatch, tmp_path)
+        _write_shard(
+            shard_dir,
+            _day(),
+            [
+                # A Bot's own chat on its private store, and a V1 one under the
+                # session-map spelling: telemetry reads both as unrecognised.
+                _record(_stamp(), slot="member-ops.memory-member-ops-1a2b", agent="x"),
+                _record(_stamp(), slot="dashboard:member-ops", agent="x"),
+                # A reply thread on a Bot chat message.
+                _record(_stamp(), slot="thread:member-ops:m-17", agent="x"),
+                # A worker the Bot opened: an ordinary chat slot on the worker agent.
+                _record(_stamp(), slot="chat-41-1700000000", agent="kirocrew-mate-worker"),
+                _record(_stamp(), slot="chat-42-1700000000", agent="kirocrew-mate-conductor"),
+                # A person's own chat and a reply thread on it stay where they were.
+                _record(_stamp(), slot="chat-7-1700000000", agent="kirocrew"),
+                _record(_stamp(), slot="thread:chat-7-1700000000:m-3", agent="kirocrew"),
+                # A sub-agent a worker started stays a sub-agent fragment.
+                _record(_stamp(), slot="subagent:run-1", agent="kirocrew-mate-worker"),
+                # No key: a Bot agent still names the Bot; any other stays unattributed.
+                _record(_stamp(), slot="", agent="kirocrew-mate-worker"),
+                _record(_stamp(), slot="", agent="kirocrew"),
+            ],
+        )
+
+        scan = load_rows()
+
+        assert [r.channel for r in scan.rows] == [
+            "bot",
+            "bot",
+            "bot",
+            "bot",
+            "bot",
+            "dashboard",
+            "thread",
+            "subagent",
+            "bot",
+            "",
+        ]
+
     def test_retained_strings_are_clipped_at_the_field_bound(self, tmp_path, monkeypatch):
         shard_dir = _patch_shards(monkeypatch, tmp_path)
         long = "a" * (series_mod.MAX_FIELD_CHARS + 50)
@@ -542,6 +583,38 @@ class TestApiUsageSeries:
         status, body = await self._get("?by=slot")
 
         assert (status, body["code"]) == (400, "invalid_dimension")
+
+    @pytest.mark.asyncio
+    async def test_metric_cost_stacks_the_dollar_cost_and_credits_stays_the_default(
+        self, tmp_path, monkeypatch
+    ):
+        """A dollar-billed harness writes zero credits and a dollar ``cost`` per row."""
+        shard_dir = _patch_shards(monkeypatch, tmp_path)
+        _write_shard(
+            shard_dir,
+            _day(),
+            [
+                _record(_stamp(), credits=0.0, cost=2.5, slot="cron:tick"),
+                _record(_stamp(), credits=4.0, cost=0.0, slot="chat-1-1700000000"),
+            ],
+        )
+
+        status, body = await self._get("?metric=cost")
+        assert status == 200
+        assert (body["metric"], body["total"]) == ("cost", 2.5)
+        assert [s["key"] for s in body["series"]] == ["cron"]
+
+        status, body = await self._get("")
+        assert (body["metric"], body["total"]) == ("credits", 4.0)
+        assert [s["key"] for s in body["series"]] == ["dashboard"]
+
+    @pytest.mark.asyncio
+    async def test_unknown_metric_is_a_400(self, tmp_path, monkeypatch):
+        _patch_shards(monkeypatch, tmp_path)
+
+        status, body = await self._get("?metric=tokens")
+
+        assert (status, body["code"]) == (400, "invalid_metric")
 
     @pytest.mark.asyncio
     async def test_cohort_dimension_over_the_wire(self, tmp_path, monkeypatch):

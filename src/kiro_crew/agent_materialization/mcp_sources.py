@@ -17,14 +17,16 @@ import functools
 import itertools
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from kiro_crew import agent as agent_mod
 from kiro_crew import user_json
 from kiro_crew.agent_files import AGENT_FILENAME
-from kiro_crew.agent_materialization import auto_approve, mcp_aliases
+from kiro_crew.agent_materialization import auto_approve, managed_mcp, mcp_aliases, mcp_pin
+from kiro_crew.agent_spec_format import mcp_file_digest
 from kiro_crew.env import (
     MCP_PATH_HINT,
     dedup_path,
@@ -33,15 +35,24 @@ from kiro_crew.env import (
     expand_spec_args,
 )
 from kiro_crew.mcp_cleanup import (
+    adopt_copied_launch,
     invalid_disabled_flag,
     mcp_entries_muted,
+    mcp_entry_installs_server,
     mcp_entry_is_muted,
     mcp_entry_is_registry_governed,
+    mcp_entry_names_launch,
     warn_invalid_disabled,
 )
-from kiro_crew.mcp_gateway.secret_uri import routed_for_secret_reference, secret_reference_keys
+from kiro_crew.mcp_gateway.secret_uri import (
+    routed_for_secret_reference,
+    secret_reference_keys,
+    unresolved_reference_remedy,
+)
 from kiro_crew.mcp_provenance import (
+    COPIED_KEY,
     DERIVED_KEY,
+    SOURCE_KEY,
     WITHHELD_KEY,
     command_is_ours,
     is_withheld_mute,
@@ -52,19 +63,17 @@ from kiro_crew.mcp_provenance import (
 )
 from kiro_crew.mcp_utils import kiro_oauth_wire_entry, mcp_server_alias, without_mcp_refs
 from kiro_crew.platform import safe_context_call
+from kiro_crew.platform.operator_deny_grants import add_sibling_grants, stand_in_note
 
 
 def _extra_mcp_scope_globals() -> list[Path]:
     """Provider-global MCP config files contributed by the edition (CPP seam).
 
     Mirrors ``mcp_discovery._extra_scope_sources`` and the ``/api/mcp/apply``
-    uninstall path: the rebuild-time merge reads each seam scope's
-    ``global_json`` so a companion's provider global (e.g. Claude Code's
-    ``~/.claude.json`` → ``ccGlobal``) is merged into the agent config ONLY when
-    that edition contributes it. The Default returns ``[]`` so OSS merges the
-    Kiro global only — keeping rebuild symmetric with discovery + apply/uninstall
-    (a server the dashboard can't see is never re-merged/resurrected). Fails
-    closed to no extra scopes.
+    uninstall path, so a companion's provider global (e.g. Claude Code's
+    ``~/.claude.json``) is merged ONLY when that edition contributes it. The Default
+    returns ``[]``: a server the dashboard cannot see is never re-merged. Fails closed
+    to no extra scopes.
     """
     scopes: list = safe_context_call(
         lambda: list(agent_mod.current_context().mcp_tooling.extra_mcp_scopes()),
@@ -77,27 +86,23 @@ def _extra_mcp_scope_globals() -> list[Path]:
 def _collect_app_mcp_servers(*, audit: bool = True) -> dict[str, Any]:
     """MCP servers contributed by ENABLED apps, keyed ``{app}:{server}``.
 
-    App MCP servers are registered straight into this agent config rather than
-    into the shared ``~/.kiro/settings/mcp.json``, because that file is read by
-    everything else sharing ``~/.kiro`` — Kiro IDE and any other kiro-cli agent
-    — so an app's private tools would leak into surfaces that never installed
-    the app. Kiro Crew sessions only ever read the agent config
-    (``includeMcpJson`` is pinned False), so writing here is both sufficient and
-    properly scoped.
+    App MCP servers are registered straight into this agent config, not into the
+    shared ``~/.kiro/settings/mcp.json``: Kiro IDE and every other kiro-cli agent read
+    that file, so an app's private tools would leak into surfaces that never installed
+    the app. Kiro Crew sessions read only the agent config (``includeMcpJson`` is
+    pinned False).
 
-    That makes the app manifests the authoritative source, which this function
-    re-derives on every rebuild. Without it a ``clean=True`` rebuild would drop
-    every app's servers: clean ignores the existing config, and the entries no
-    longer exist in the global file to be re-mirrored from.
+    The manifests are therefore the authoritative source, re-derived on every rebuild,
+    so a ``clean=True`` rebuild (which ignores the existing config) keeps them.
 
     Never raises — a broken app manifest must not stop the agent config from
     being written, or a single bad app would take down every session.
     """
     servers: dict[str, Any] = {}
     try:
-        # Imported lazily: kiro_crew.apps imports back into agent/security, so a
-        # module-level import here would close a cycle.
-        from kiro_crew.apps.bridges import registered_app_mcp_servers
+        # Imported lazily: kiro_crew.apps imports back into agent/security (an import cycle).
+        from kiro_crew.apps import bridges as app_bridges
+        from kiro_crew.apps.bridges import is_app_backend_mcp_url, registered_app_mcp_servers
         from kiro_crew.apps.manager import get_app_manifest, is_app_enabled, list_apps
     except Exception:  # noqa: BLE001 — apps subsystem unavailable
         return servers
@@ -108,15 +113,10 @@ def _collect_app_mcp_servers(*, audit: bool = True) -> dict[str, Any]:
         return servers
 
     # The LIVE registered map, not the manifest, is the source of truth for the
-    # spec: for a `backend.port:"auto"` app the manifest carries an ILLUSTRATIVE
-    # port and the reachable one is only known after the backend starts, at which
-    # point reregister_app_mcp_servers writes the resolved URL here. Reading the
-    # manifest instead would copy the illustrative (dead) port back over the live
-    # one on every rebuild, and kiro-cli dials every server in the config — so the
-    # app's tools would fail until the next reregister. The manifest is only the
-    # fallback for a stdio/command server (no port to resolve); an HTTP server
-    # with no live entry is SKIPPED, mirroring _register_mcp_servers' own refusal
-    # to ever write a dead-port URL.
+    # spec: for a `backend.port:"auto"` app the manifest port is ILLUSTRATIVE, and
+    # reregister_app_mcp_servers writes the resolved URL once the backend starts.
+    # Copying the manifest port would point kiro-cli at a dead port. The manifest
+    # is the fallback only for a stdio/command server.
     registered = registered_app_mcp_servers()
 
     for app in apps:
@@ -137,20 +137,18 @@ def _collect_app_mcp_servers(*, audit: bool = True) -> dict[str, Any]:
                 if isinstance(live, dict):
                     chosen = dict(live)  # resolved live-port URL / pinned command
                 elif spec.get("url"):
-                    # An HTTP server's manifest URL is only illustrative when the
-                    # GATEWAY launches the backend (backend.entryPoint set): the
-                    # port is "auto"-resolved and unknown until the process starts,
-                    # so with no live entry we skip rather than write a dead port
-                    # (mirroring _register_mcp_servers' refusal to write one).
-                    # A SELF-MANAGED HTTP server (no backend.entryPoint — e.g. an
-                    # independent companion app on a fixed port) has an
-                    # authoritative URL and never gets a live registration, so
-                    # preserve the manifest URL instead of dropping the server.
-                    if manifest.backend.entryPoint:
+                    # With backend.entryPoint set the gateway launches the backend
+                    # and a loopback url's port is illustrative, so with no live entry
+                    # the server is skipped rather than written with a dead port
+                    # (as _register_mcp_servers does). A SELF-MANAGED HTTP server
+                    # (no entryPoint, fixed port) never gets a live registration,
+                    # so its manifest URL is authoritative and kept. So is a url on
+                    # a remote host, which does not name the backend at all.
+                    if manifest.backend.entryPoint and is_app_backend_mcp_url(spec["url"]):
                         continue
                     chosen = dict(spec)
                 else:
-                    chosen = dict(spec)  # stdio/command: nothing to resolve
+                    chosen = app_bridges.with_app_mcp_env(name, spec)  # as _register_mcp_servers
                 servers[ref] = auto_approve._ceiling_filtered_spec(ref, chosen, audit=audit)
         except Exception:  # noqa: BLE001 — one bad app must not poison the rest
             agent_mod.logger.warning("Skipping MCP servers for app %s (manifest error)", name)
@@ -177,31 +175,23 @@ def _app_owned_mcp_keys() -> dict[str, bool]:
 
     Each key is a base alias, and a colliding pair collapses to one entry whose
     value is the AND of their enablements. The concrete ``base-<n>`` a collision
-    mints is assigned against the live server map, so it cannot be reproduced
-    from manifests here -- which is why the ref reconcile treats family
-    membership as a guess: a suffixed sibling inherits nobody's answer, its
-    grant goes unless a source vouches for it, and only its mount survives.
+    mints depends on the live server map, so the ref reconcile treats family
+    membership as a guess: a suffixed sibling inherits nobody's answer, its grant
+    goes unless a source vouches for it, and only its mount survives.
 
-    Covers DISABLED apps deliberately: "an app owns this name and is switched off"
-    is the case whose grant must not linger on the name, and a collection that
-    stops at enabled apps cannot see it. The manifest is the right reader here
-    even though :func:`_collect_app_mcp_servers` prefers the live registered map
-    for the SPEC, because this needs only the names and a disabled app has no live
-    registration to read.
+    Covers DISABLED apps deliberately: a switched-off app's grant must not linger on
+    its name. The manifest is the reader because a disabled app has no live
+    registration.
 
     Enablement is read through :func:`app_enabled_state`, not
-    :func:`is_app_enabled`. That function exists to keep "unreadable" apart from
-    "switched off", and this caller needs them apart for the reason its docstring
-    gives: the two are indistinguishable in ``is_app_enabled``'s single False, and
-    acting on the wrong one here revokes a grant that nothing re-derives.
+    :func:`is_app_enabled`, whose single False cannot tell "unreadable" from
+    "switched off"; acting on the wrong one revokes a grant that nothing re-derives.
 
     Never raises.
     """
     owned: dict[str, bool] = {}
     try:
-        # Imported lazily for the reason _collect_app_mcp_servers documents:
-        # kiro_crew.apps imports back into agent/security, so a module-level
-        # import here would close a cycle.
+        # Imported lazily to avoid the import cycle (see _collect_app_mcp_servers).
         from kiro_crew.apps.manager import (
             app_enabled_state,
             get_app_manifest,
@@ -216,19 +206,16 @@ def _app_owned_mcp_keys() -> dict[str, bool]:
     for app in apps:
         name = app.get("name") if isinstance(app, dict) else None
         if not name:
-            # The keys are minted FROM the name, so a nameless row owns no
-            # addressable key and its silence costs nothing. Deliberately not an
-            # unreadable claim: flagging it would let one malformed row narrow
-            # every rebuild's exemption, for no name it could ever have held.
+            # Keys are minted FROM the name, so a nameless row owns nothing. Not
+            # flagged as unreadable, or one malformed row would narrow every
+            # rebuild's exemption.
             continue
         try:
             _state = app_enabled_state(name)
         except Exception:  # noqa: BLE001 — an unreadable switch is not a switch-off
             _state = None
         if _state is None:
-            # None is "could not read", NOT "disabled": the two are exactly what
-            # app_enabled_state was written to keep apart. Its claim is unread, so
-            # it names no owner here rather than naming a switched-off one.
+            # None is "could not read", NOT "disabled": it names no owner.
             continue
         enabled = _state
         try:
@@ -239,28 +226,93 @@ def _app_owned_mcp_keys() -> dict[str, bool]:
             continue
         for server_name in manifest.mcpServers or {}:
             _alias = mcp_server_alias(f"{name}:{server_name}")
-            # AND the answers on a collision. The alias is many-to-one and
-            # _normalize_mcp_server_keys hands the loser a `base-<n>` sibling, so
-            # one base can stand for several declared servers, across one app or
-            # two. The sibling carries no record of WHICH claimant minted it, so
-            # the family is treated as switched on only while every app claiming
-            # the base is -- the direction that denies rather than grants.
+            # AND the answers on a collision: one base can stand for several
+            # declared servers, and a `base-<n>` sibling records no claimant, so
+            # the family is on only while every claiming app is (deny, not grant).
             owned[_alias] = enabled and owned.get(_alias, True)
     return owned
 
 
-# Keys a scope global AUTHORS that are also TRANSPORT-INDEPENDENT, so one the
-# source has since DROPPED is dropped here too. Anything else on a merged entry is
-# the user's (``autoApprove``, ``disabledTools``, fields we do not model) and
-# survives by being ABSENT here, so one invented later defaults to surviving.
-# ``command``/``url`` are absent (a transport needs a scope that declares one;
-# ``test_mcp_rebuild_reconsumption`` owns that). ``headers`` is absent too --
-# reconciling it without its ``url`` would pair this source's credential with the
-# entry's old endpoint. mcp.md calls this adopting as a unit. ``args`` and ``env``
-# are the command's dependants and are reconciled by :func:`_merge_command_unit`
-# under that rule, not here: they land only onto an entry whose command is the
-# one the source declares.
+def _app_owned_mcp_server_apps(mounted_servers: Mapping[str, Any]) -> dict[str, str]:
+    """Mounted aliases in the agent spec mapped to their owning app.
+
+    Ownership is the :data:`~kiro_crew.mcp_provenance.SOURCE_KEY` stamp the
+    rebuild and the app bridge write on the entries they mount for an app: its
+    ``{app}:{server}`` value names the app, whatever alias the entry is mounted
+    under. A user's own server never carries it, whatever its command, url, args
+    or headers. The fields the rebuild rewrites or the store sets (``command``,
+    ``env``, ``disabled``, ``disabledTools``, ``autoApprove``) leave the stamp in
+    place, so a server switched off in the store is still owned. A stamp counts
+    only while its exact ``{app}:{server}`` is a declaration of an installed,
+    enabled app (:func:`_collect_app_mcp_servers`, a read with no audit rows):
+    a stamp from a removed or switched-off app claims nothing, and another app's
+    switched-off declaration of the same name does not unlock this one.
+
+    The app bridge writes a stamped entry under its raw ``{app}:@scope/pkg`` key
+    and the next rebuild mounts it as ``scope-pkg``, the name the MCP Servers
+    list shows for either spelling; until that rebuild the raw key answers for
+    the alias, unless another entry already holds it.
+
+    Never raises.
+    """
+    owners: dict[str, str] = {}
+    declared = _collect_app_mcp_servers(audit=False)
+    for key, spec in mounted_servers.items():
+        source = spec.get(SOURCE_KEY) if isinstance(spec, dict) else None
+        if not (isinstance(source, str) and ":" in source):
+            continue
+        if source not in declared:
+            continue
+        app = source.split(":", 1)[0]
+        owners[key] = app
+        alias = mcp_server_alias(key)
+        if alias != key and alias not in mounted_servers:
+            owners.setdefault(alias, app)
+    return owners
+
+
+# Keys a source AUTHORS that are also TRANSPORT-INDEPENDENT, so one the source
+# has since DROPPED is dropped here too. The source is a scope global, or the
+# ``~/.kiro/crew/mcp.json`` store for a name no scope global claimed in the pass.
+# Anything else on a merged entry is the user's (``autoApprove``, fields we do
+# not model) and survives by being ABSENT here and from
+# :data:`_DECLARATION_OWNED_MCP_KEYS`, so one invented later defaults to
+# surviving.
+# ``url`` and ``headers`` are absent: a launch is adopted only whole (mcp.md), so a credential never
+# pairs with an old endpoint, nor a ``url`` with a user's ``command`` (:func:`adopt_copied_launch`).
 _SOURCE_OWNED_MCP_KEYS = ("timeout", "disabled")
+
+# Keys a source owns only where it DECLARES the server (a ``command`` or a
+# ``url``). The dashboard writes a placeholder (``{"disabledTools": [...]}``) to
+# the Kiro global for a server another file declares; a placeholder starts
+# nothing, so it never replaces or removes the list that file holds for it. Kept
+# out of ``_SOURCE_OWNED_MCP_KEYS``, which also fires the dashboard's sync
+# offer: the ``~/.kiro/crew/mcp.json`` store's own list outranks this one, so a
+# comparison against the global's would never converge.
+_DECLARATION_OWNED_MCP_KEYS = ("disabledTools",)
+
+
+#: The name the ``agent`` facade re-exports (``request_server`` reads it): one rule
+#: with :func:`mcp_cleanup.mcp_entry_names_launch`, a non-empty ``command`` or ``url``.
+_declares_server = mcp_entry_names_launch
+
+
+def _load_scope(path: Path) -> tuple[dict[str, Any], bool]:
+    """*path*'s servers as ``user_json.load_mcp_servers`` reads them, and whether it said so.
+
+    The second value is False for something at *path* that was ignored (unreadable,
+    malformed, a wide encoding, a dangling link) or an object that holds other keys
+    but no object ``mcpServers`` (a misspelt key): it contributes no server without
+    stating that it declares none, so nothing is removed on it. An absent file and
+    a readable ``{}`` (the store Kiro Crew seeds) declare none.
+    """
+    data, read = user_json.read_user_json_object(path)
+    servers = data.get("mcpServers", {})
+    if not isinstance(servers, dict):
+        agent_mod.logger.warning("Ignoring %s: mcpServers is not an object", path)
+        return {}, False
+    return servers, read and ("mcpServers" in data or not data)
+
 
 # The keys that belong WITH a stdio ``command``: a server's arguments and its
 # environment are written for one program. The agent entry carries that program as
@@ -268,39 +320,73 @@ _SOURCE_OWNED_MCP_KEYS = ("timeout", "disabled")
 # ``/opt/node/bin/npx``), so the pairing test is the discovery module's "same
 # program" comparison, not string equality.
 _COMMAND_UNIT_KEYS = ("args", "env")
+_Pin = mcp_pin.Pin  # a moved PATH's pin with the new args/env
+
+#: What an edition server's entry takes from the edition only. Its ``env`` is merged
+#: key by key instead (see the store loop in :func:`merge_mcp_sources`).
+_EDITION_INVOCATION_KEYS = ("command", "args")
 
 
-def _merge_command_unit(existing: dict, spec: dict) -> None:
-    """Project *spec*'s ``args``/``env`` onto *existing* when they belong with its command.
+def _other_server(own: dict, entry: dict) -> str | None:
+    """The command or URL *own* starts when that is not the server *entry* runs.
 
-    The entry's ``command`` is not reconciled (see ``_SOURCE_OWNED_MCP_KEYS``), so a
-    source whose command is UNCHANGED kept the entry's first-pass ``env`` and ``args``
-    forever: a variable the user added to ``~/.kiro/settings/mcp.json`` after the
-    first rebuild would never reach the spawned server. The as-a-unit rule the
-    merge documents forbids pairing one source's args/env with another source's
-    command, and that is exactly the case where the two commands name DIFFERENT
-    programs -- so the unit is adopted only when the source's command names the
-    same program the entry already runs. A source that switched programs keeps the
-    entry's old pairing intact, as it did before; the command rewrite is the
-    separate change ``test_a_changed_command_is_rewritten`` tracks.
+    *own* is the user's declaration under an edition server's name. Another
+    program (``mcp_discovery._commands_diverged``, which reads a resolved
+    ``/…/bin/srv`` as a bare ``srv``) or another ``url`` is another server. Same
+    program with other ``args`` is not: those only choose among the server's
+    tools, which the edition's ``args`` set. ``None`` when *own* starts nothing.
+    """
+    # Lazy, for the import cycle _merge_command_unit names.
+    from kiro_crew.mcp_discovery import _commands_diverged
 
-    Adopting the unit means projecting it: a key the source dropped goes too,
-    because an ``env`` the first pass froze is the defect, not a user field.
+    command, url = own.get("command"), own.get("url")
+    if isinstance(command, str) and command:
+        running = entry.get("command")
+        if isinstance(running, str) and running and not _commands_diverged(command, running):
+            return None
+        return command
+    # A command on *entry* is the edition's program, even where a store ``url``
+    # was copied onto it.
+    if isinstance(url, str) and url and (entry.get("command") or url != entry.get("url")):
+        return url
+    return None
+
+
+def _merge_command_unit(existing: dict, spec: dict, name: str | None = None) -> dict | None:
+    """Project *spec*'s ``command``/``args``/``env`` onto *existing* as one unit.
+
+    A source naming the program the entry already runs keeps the entry's RESOLVED
+    command (``/…/bin/npx`` for a bare ``npx``); one that switched programs, or moved the
+    declared ``env.PATH`` its bare name is found on (a :data:`_Pin`), has its command
+    written and the unit to fall back on returned for :func:`resolve_mcp_servers`. An
+    entry carrying a provenance record is an agent-only declaration and keeps its own
+    program: which of the two wins is the precedence question ``resolve_mcp_servers``
+    leaves open. Projected, not merged: a key the source dropped is removed.
     """
     source_cmd = spec.get("command")
     entry_cmd = existing.get("command")
     if not (isinstance(source_cmd, str) and source_cmd):
-        return
+        return None
     if not (isinstance(entry_cmd, str) and entry_cmd):
-        return
+        return None
     # Lazy: mcp_discovery is the dashboard's module and imports back into agent
     # at call time; a module-level import here would close that cycle. The
     # comparison is the one the dashboard's sync trigger uses, so the merge
-    # reconciles exactly the env divergence the dashboard offers to sync.
-    from kiro_crew.mcp_discovery import _commands_diverged
+    # reconciles exactly the command/env divergence the dashboard offers to sync.
+    from kiro_crew.mcp_discovery import _commands_diverged, _search_path_moved
 
+    recorded = recorded_source(existing) is not None
+    replaced = None
     if _commands_diverged(source_cmd, entry_cmd):
-        return
+        if recorded:
+            return None
+        replaced = {k: existing[k] for k in ("command", *_COMMAND_UNIT_KEYS) if k in existing}
+        existing["command"] = source_cmd
+    elif not recorded and _search_path_moved(
+        source_cmd, spec.get("env"), existing.get("env"), name, entry_cmd
+    ):
+        replaced = mcp_pin.pin_unit(spec, entry_cmd)
+        existing["command"] = source_cmd
     for key in _COMMAND_UNIT_KEYS:
         if key in spec:
             value = spec[key]
@@ -313,30 +399,67 @@ def _merge_command_unit(existing: dict, spec: dict) -> None:
             existing[key] = value
         else:
             existing.pop(key, None)
+    return replaced
 
 
-def _merge_source_owned(mcps: dict, name: str, spec: dict, *, stale: set[str]) -> None:
+def _project_modifier_keys(existing: dict, spec: dict) -> None:
+    """Project the modifier keys *spec* owns onto *existing*: set when present, else removed.
+
+    ``timeout`` and ``disabled`` always, and ``disabledTools`` when *spec* declares
+    the server (see :data:`_DECLARATION_OWNED_MCP_KEYS`).
+    """
+    owned_keys: tuple[str, ...] = _SOURCE_OWNED_MCP_KEYS
+    if mcp_entry_names_launch(spec):
+        owned_keys += _DECLARATION_OWNED_MCP_KEYS
+    for key in owned_keys:
+        if key in spec:
+            value = spec[key]
+            # A copy, so a later pass mutating the entry never edits the source.
+            existing[key] = list(value) if isinstance(value, list) else value
+        else:
+            existing.pop(key, None)
+
+
+def _merge_source_owned(
+    mcps: dict,
+    name: str,
+    spec: dict,
+    *,
+    stale: set[str],
+    replaced: dict[str, dict],
+    edition_owned: bool = False,
+    copied: bool = False,
+    store_launches: bool = False,
+) -> None:
     """Reconcile a scope global's *spec* onto ``mcps[name]``.
 
-    ``setdefault`` was a no-op for a name the config already held, so a source the
-    user had CHANGED -- a bumped ``timeout`` -- never reached the generated spec
-    again. Only a name in *stale* is reconciled, and reconciling RETIRES it, so a
-    name claimed earlier in this pass by a higher-priority scope keeps winning and
-    the declared inter-scope precedence is left untouched.
+    A name the config already holds is reconciled too, so a source the user changed
+    (a bumped ``timeout``) reaches the generated spec. Only a name in *stale* is
+    reconciled, and reconciling RETIRES it, so a name claimed earlier in this pass by
+    a higher-priority scope keeps winning. A command unit the source switched away
+    from is recorded in *replaced* under *name*.
+
+    An *edition_owned* name (one ``extra_mcp_servers()`` supplies) takes only the
+    source-owned modifier keys. Its command unit (``command``, ``args``, ``env``) is
+    the edition's (seeded with the entry, ``command``/``args`` refreshed by
+    ``_refresh_dynamic_fields``), so a global entry can neither replace its tool
+    surface nor switch its program, and the name never enters *replaced*. Every name is
+    passed so while the crew store cannot be read: it may declare one, so the launch waits.
+
+    A name the config lacks is copied in, stamped :data:`COPIED_KEY` when *copied*. A stamped
+    copy takes a remote launch whole (:func:`adopt_copied_launch`) unless *store_launches*.
     """
     existing = mcps.get(name)
     if not isinstance(existing, dict):
-        mcps[name] = without_marker(spec)
+        mcps[name] = {**without_marker(spec), COPIED_KEY: True} if copied else without_marker(spec)
         return
     if name not in stale:
         return
     stale.discard(name)
-    for key in _SOURCE_OWNED_MCP_KEYS:
-        if key in spec:
-            existing[key] = spec[key]
-        else:
-            existing.pop(key, None)
-    _merge_command_unit(existing, spec)
+    _project_modifier_keys(existing, spec)
+    if not edition_owned and (store_launches or not adopt_copied_launch(existing, spec)):
+        if (_previous := _merge_command_unit(existing, spec, name)) is not None:
+            replaced[name] = _previous
 
 
 class McpSources(NamedTuple):
@@ -350,6 +473,12 @@ class McpSources(NamedTuple):
     provider_global: dict[str, dict]
     #: The managed registry's names, which no scope may overwrite.
     managed_names: set[str]
+    #: The command unit an entry ran before a scope global switched its program,
+    #: by name: the resolution fallback when the new command does not resolve.
+    replaced_units: Mapping[str, dict] = MappingProxyType({})
+    #: Per edition server name, the highest-priority file declaring a server under
+    #: it and that declaration, for :func:`unused_own_entries`.
+    edition_claims: Mapping[str, tuple[Path, dict]] = MappingProxyType({})
 
     @property
     def scopes(self) -> tuple[tuple[str, dict], ...]:
@@ -372,6 +501,9 @@ class ResolvedServers(NamedTuple):
     unresolved: set[str]
     #: URL servers whose operator OAuth client is bound at write time -> store-owned?
     oauth_targets: dict[str, bool]
+    #: ``unresolved`` with the declared command each one named, for the dashboard's
+    #: record of what the latest rebuild dropped (``mcp_dropped_servers``).
+    unresolved_commands: dict[str, str]
 
     @property
     def narrowed_away(self) -> set[str]:
@@ -393,13 +525,247 @@ class ResolvedServers(NamedTuple):
         return {mcp_server_alias(_n) for _n in self.unresolved}
 
 
+def user_mcp_files() -> list[Path]:
+    """The user's own MCP files :func:`merge_mcp_sources` copies servers from, winner first.
+
+    The ``~/.kiro/crew/mcp.json`` store wins a tie, then the Kiro global
+    ``~/.kiro/settings/mcp.json``, then each edition-contributed provider global.
+    """
+    return [
+        agent_mod._user_dir() / "mcp.json",
+        agent_mod._kiro_mcp_json(),
+        *_extra_mcp_scope_globals(),
+    ]
+
+
+def sources_fingerprint() -> tuple[tuple[str, bytes | None], ...]:
+    """The user's MCP files (:func:`user_mcp_files`), as they are on disk now.
+
+    One ``(path, sha256)`` pair per file :func:`merge_mcp_sources` reads. The digest
+    is ``None`` for a file that is missing or cannot be read. Two equal answers mean
+    no source file changed in between; ``ensure_agent_materialized`` compares one with
+    the answer the last rebuild took, because nothing else notices a server added to
+    one of these files by hand or by another tool.
+    """
+    answer: list[tuple[str, bytes | None]] = []
+    for path in user_mcp_files():
+        try:
+            digest: bytes | None = mcp_file_digest(Path(path).read_bytes())
+        except OSError:
+            digest = None
+        answer.append((str(path), digest))
+    return tuple(answer)
+
+
+def _same_launch(entry: dict, spec: dict, *, server: str) -> bool:
+    """Whether *entry*, a previous rendering, launches the server *spec* declares.
+
+    *spec* is compared in the form the resolution pass renders it: ``command`` by
+    the discovery module's "same program" test (the rendering holds the resolved
+    path, ``npx`` -> ``/opt/node/bin/npx``), ``args`` and ``env`` after the same
+    home/login expansion and ``emit_env`` normalization. ``url``, ``headers`` and
+    ``type`` are written verbatim, so they compare as-is. ``env``, ``headers`` and
+    ``type`` count: the same program or endpoint with another environment,
+    credential or transport is another server. A spec declaring no server (:func:`_declares_server`) proves nothing.
+    """
+    if not _declares_server(spec):
+        return False
+    if any(entry.get(k) != spec.get(k) for k in ("url", "headers", "type")):
+        return False
+    source_cmd, entry_cmd = spec.get("command"), entry.get("command")
+    if isinstance(source_cmd, str) and source_cmd:
+        # Lazy for the import cycle _merge_command_unit explains.
+        from kiro_crew.mcp_discovery import (
+            _basenames_match,
+            _commands_diverged,
+            _names_a_location,
+        )
+
+        if not (isinstance(entry_cmd, str) and entry_cmd):
+            return False
+        # Identity, not liveness: _commands_diverged also reports a resolved pin
+        # whose file is gone, and that pin still names this program (the merge
+        # re-resolves it once adopted). Only that branch is exempted here.
+        if _commands_diverged(source_cmd, entry_cmd) and not (
+            _names_a_location(entry_cmd)
+            and _basenames_match(entry_cmd, expand_spec_args([source_cmd], server=server)[0])
+        ):
+            return False
+    elif entry_cmd:
+        return False
+    # An empty ``args``/``env`` is a launch no-op the rendering drops
+    # (``mcp_aliases._norm_mcp_spec``), so missing and empty compare equal.
+    args = expand_spec_args(spec["args"], server=server) if spec.get("args") else None
+    if (entry.get("args") or None) != args:
+        return False
+    env = spec.get("env")
+    if isinstance(env, dict) and env:
+        env = emit_env(_expand_env_values(env, server=server))
+    return (entry.get("env") or None) == (env or None)
+
+
+def _adopt_stale_alias_rendering(
+    mcps: dict,
+    name: str,
+    spec: dict,
+    *,
+    stale: set[str],
+    unclaimed: Collection[str],
+    store_keys: list[str] | None,
+    config: dict,
+    declared: tuple[Mapping[str, Any], ...],
+    store_names: Collection[str] = (),
+    retired: list[str] | None = None,
+) -> None:
+    """Move the previous rebuild's rendering of a raw store key back under that key.
+
+    A store entry keyed ``npm:@playwright/mcp`` is rendered as ``playwright-mcp``, so
+    the next rebuild's store loop finds nothing under the raw key and adds a fresh
+    entry beside the old rendering. Once the two differ (the row was switched off)
+    key normalization keeps both, the new entry mounting as ``playwright-mcp-2``.
+
+    Moved back, the rendering is merged with the store entry as a slash-free store
+    key's rendering is, and normalization puts the result under the alias again. Only
+    a rendering no other source claimed this pass (in *unclaimed*: no app and no scope
+    global declares a server under the name), and only for the ONE store key of that
+    alias: with two, which one the rendering came from is not recoverable, and a wrong
+    guess hands one server the other's ``autoApprove``. And only when the rendering
+    launches the store entry's own server (:func:`_same_launch`): one the agent spec
+    alone declares under the alias is also unclaimed, and adopting it would overwrite
+    its only launch declaration and pass its grants to the store server.
+    A rendering that launches something else is never merged. When it is a stale copy
+    (:func:`mcp_aliases.stale_copy`: the store entry's launch was edited) it is removed
+    and named in *retired*, so the copy cleanup drops its refs and the store entry
+    mounts fresh. *retired* is passed only once every scope global was read.
+
+    The adopted entry is reconciled as a slash-free store key's previous rendering is.
+    When no source claimed the alias this pass (it is still in *stale*), the store is
+    the only source of ``timeout`` and ``disabled`` (:func:`_project_modifier_keys`):
+    set from the store entry and removed when it leaves them out, a ``timeout`` the
+    agent spec wrote on the alias included, because nothing records which of the two
+    wrote it. A scope entry under the alias claimed it, and the scope's values stand.
+    Then ``disabledTools`` is decided by :func:`mcp_aliases.raw_tools_project_onto_alias`,
+    the test :func:`reconcile_raw_key_tool_overrides` applies to a rendering that is
+    not adopted: when no scope in *declared* holds the alias and, past the launch
+    (compared by :func:`_same_launch`) and ``disabled`` (the shared-server sync's),
+    the adopted entry equals the store entry apart from that list, the list is the raw
+    key's, and a store entry without one clears it. An entry that differs in any other
+    field (an ``autoApprove`` the agent spec wrote) keeps its list, and so does an
+    alias a scope stub holds (the stub claims nothing, so adoption still runs).
+
+    An unclaimed collision sibling that is this store entry's own rendering (a copy
+    of the base apart from the store-owned modifier keys, carrying exactly the
+    modifiers the store entry declares: ``playwright-mcp-2``, a muted copy a spec can
+    hold beside the base) is dropped with the adoption, and its ``tools`` and
+    ``allowedTools`` refs in *config* move onto the base name by key normalization's
+    own redirect (:func:`mcp_aliases.mcp_ref_owner`, :func:`mcp_aliases.rewrite_mcp_ref`).
+    A sibling with its own grants, launch or modifiers, or one a store key names, stays.
+    """
+    alias = mcp_server_alias(name)
+    if alias == name or name in mcps or store_keys != [name]:
+        return
+    previous = mcps.get(alias)
+    if (
+        alias in unclaimed
+        and isinstance(previous, dict)
+        and _same_launch(previous, spec, server=alias)
+    ):
+        modifiers = (*_SOURCE_OWNED_MCP_KEYS, *_DECLARATION_OWNED_MCP_KEYS)
+
+        def _core(entry: dict) -> dict:
+            norm = mcp_aliases._norm_mcp_spec(entry)
+            return {k: v for k, v in norm.items() if k not in modifiers}
+
+        def _mods(entry: dict) -> dict:
+            return {k: entry[k] for k in modifiers if k in entry}
+
+        def _past_launch(entry: dict) -> dict:
+            # The launch is compared by _same_launch above, in the form each side is
+            # written in (the rendering holds the resolved command). ``disabled`` is
+            # the shared-server sync's to set or lift from the scopes, so a mute on
+            # one side says nothing about who wrote the list.
+            launch = ("command", *_COMMAND_UNIT_KEYS, "url", "headers", "disabled")
+            return {k: v for k, v in entry.items() if k not in launch}
+
+        # No source claimed the alias this pass, so the store is the only source of
+        # its source-owned modifiers, as for a slash-free name only the store holds.
+        store_owns_modifiers = alias in stale
+        leftovers = [
+            k
+            for k, v in mcps.items()
+            if k != alias
+            and k in stale
+            and k not in store_names
+            and mcp_aliases._is_alias_family(k, alias)
+            and isinstance(v, dict)
+            and _core(v) == _core(previous)
+            and _mods(v) == _mods(spec)
+        ]
+        for key in (alias, *leftovers):
+            stale.discard(key)
+        if leftovers:
+            # A folded copy's refs move onto the alias by key normalization's own
+            # rule (owner, then both spellings): deleted with no redirect, a
+            # per-tool mount the user wrote dangles and is pruned. A store key not
+            # merged yet still claims its refs; the disabled-server sync revokes
+            # what a muted server may not keep.
+            claimants = (*mcps, *store_names)
+
+            def _redirected(ref: object) -> object:
+                if not isinstance(ref, str):
+                    return ref
+                owner = mcp_aliases.mcp_ref_owner(ref, claimants)
+                if owner not in leftovers:
+                    return ref
+                return mcp_aliases.rewrite_mcp_ref(ref, f"@{owner}", f"@{alias}")
+
+            for list_key in ("tools", "allowedTools"):
+                refs = config.get(list_key)
+                if isinstance(refs, list):
+                    refs[:] = [_redirected(ref) for ref in refs]
+        # _core drops the copy stamp: folding an unstamped equal entry (the user's)
+        # leaves the survivor theirs, as key normalization does.
+        user_owned = not all(mcp_aliases._is_copy(mcps[key]) for key in leftovers)
+        for key in leftovers:
+            mcps.pop(key)
+        adopted = mcps.pop(alias)
+        if user_owned:
+            adopted.pop(COPIED_KEY, None)
+        if store_owns_modifiers:
+            # Passed without the launch, so only ``timeout`` and ``disabled`` are
+            # projected; ``disabledTools`` follows the raw-key list rule below.
+            _project_modifier_keys(
+                adopted, {k: spec[k] for k in _SOURCE_OWNED_MCP_KEYS if k in spec}
+            )
+        projected = mcp_aliases.raw_tools_project_onto_alias(
+            alias, _past_launch(spec), _past_launch(adopted), declared
+        )
+        if projected and "disabledTools" not in spec:
+            adopted.pop("disabledTools", None)
+        mcps[name] = adopted
+    elif retired is not None and alias in unclaimed:
+        if mcp_aliases.stale_copy(mcps, alias, spec, declared, _same_launch):
+            retired.append(alias)
+            del mcps[alias]
+
+
 def merge_mcp_sources(config: dict) -> McpSources:
     """Merge the app, Kiro-global, provider-global and store MCP servers into *config*.
+
+    A Kiro-global or Kiro Crew store server is copied in stamped
+    :data:`~kiro_crew.mcp_provenance.COPIED_KEY`, and a stamped entry no source
+    launches any more is removed (docs/architecture/mcp.md, "Merge order").
 
     Returns the scope maps as read, so the later passes resolve against the same
     reads.
     """
     managed_names = set(agent_mod._MANAGED_MCP_SERVERS)
+    # Edition-supplied names: a scope global still reconciles their ``timeout``
+    # and ``disabled``, never their command/args/env, the edition's invocation.
+    # Not folded into ``managed_names``, which also drives the shared-server
+    # tools/allowedTools/disabled sync.
+    edition_servers = agent_mod._extra_mcp_servers()
+    edition_names = frozenset(edition_servers) - managed_names
 
     # App-contributed MCP servers go in FIRST so an app's namespaced entry
     # outranks any same-named leftover in the shared global file (every loop
@@ -408,33 +774,59 @@ def merge_mcp_sources(config: dict) -> McpSources:
     # rebuild keep them — see _collect_app_mcp_servers for why apps don't write
     # the global file at all.
     #
-    # ASSIGNMENT, not setdefault, for the app's own key. The manifests are the
-    # authoritative source and this re-derives them, so `setdefault` kept
-    # whatever the PREVIOUS rebuild wrote: a spec whose `autoApprove` this pass
-    # had just stripped (the ceiling now governs that server) lost to the stale
-    # grant, the tightening never reached an existing config, and those tools
-    # kept skipping the PreToolUse gate.
+    # ASSIGNMENT, not setdefault, for the app's own key: the manifest is
+    # authoritative, so an `autoApprove` the ceiling just stripped must replace
+    # the previous rebuild's stale grant, or those tools keep skipping the
+    # PreToolUse gate.
     # Names a PREVIOUS rebuild left behind -- the only stale projections a changed
     # source reconciles. Seeded here so the app loop can retire what it claims.
     _stale = set(config.get("mcpServers", {}))
+    # Only the entries THIS pass mounts for an app carry the app-source stamp. A
+    # carried-over entry keeps its dict when a user source reconciles onto it, so
+    # a stamp left on it would name the app as the owner of the user's server.
+    for _carried in config.get("mcpServers", {}).values():
+        if isinstance(_carried, dict):
+            _carried.pop(SOURCE_KEY, None)
+    _replaced: dict[str, dict] = {}
+    # The user's own declaration under each edition name, from the file that
+    # wins a tie: the store, then the Kiro global, then a provider global.
+    _claims: dict[str, tuple[Path, dict]] = {}
+    _app_aliases: set[str] = set()
+    _app_stamped: set[str] = set()
     for _app_srv, _app_spec in _collect_app_mcp_servers().items():
         if _app_srv not in managed_names:
-            config.setdefault("mcpServers", {})[_app_srv] = _app_spec
+            _app_aliases.add(mcp_server_alias(_app_srv))
+            # Stamped with its source key, as the app bridge stamps what it
+            # registers: the stamp is how an app's ownership of the mounted
+            # alias is read back (_app_owned_mcp_server_apps).
+            config.setdefault("mcpServers", {})[_app_srv] = {**_app_spec, SOURCE_KEY: _app_srv}
+            _app_stamped.add(_app_srv)
             # The manifest just spoke, so a same-named shared-file leftover must
             # not reconcile onto it -- this is how the app entry keeps outranking.
             _stale.discard(_app_srv)
             # EXPOSE it: kiro-cli connects entries declared in `mcpServers`, but
             # an unreferenced server contributes no tools to the agent. `tools`
-            # is the unconditional exposure list (the final
-            # dedup below removes any duplicate); auto-approve stays governed —
+            # is the unconditional exposure list (the final dedup removes any
+            # duplicate); auto-approve stays governed —
             # the spec's `autoApprove` was already ceiling-filtered in
             # _collect_app_mcp_servers, and the final allowedTools pass covers the
             # @ref if it ever lands there.
             config.setdefault("tools", []).append(f"@{_app_srv}")
 
-    shared_mcp = user_json.load_mcp_servers(agent_mod._KIRO_MCP_JSON)
+    # The previous rebuild's names no source CLAIMS this pass: no app, and no scope
+    # global that declares a server under the name. A modifier-only stub retires
+    # its name from ``_stale`` below yet claims nothing, so the store key whose
+    # rendering it is can still adopt it (_adopt_stale_alias_rendering). An app's
+    # raw key (``demo:@playwright/mcp``) claims the alias it renders as.
+    _unclaimed = set(_stale) - _app_aliases
+
+    kirocrew_store = agent_mod._user_dir() / "mcp.json"
+    kirocrew_mcp, store_answered = _load_scope(kirocrew_store)
+    shared_mcp, answered = _load_scope(agent_mod._kiro_mcp_json())
     for name, spec in shared_mcp.items():
         if isinstance(spec, dict) and name not in managed_names:
+            if _declares_server(spec):
+                _unclaimed.discard(name)
             # Copy so config never aliases the source dict — a later update()
             # (kirocrew merge) must not mutate shared_mcp, which is reused as a
             # fallback candidate during command validation below. The copy also
@@ -442,47 +834,299 @@ def merge_mcp_sources(config: dict) -> McpSources:
             # SHARED file and has no meaning in a spec we render ourselves, so
             # keeping it would put a key in front of the runtime that says nothing
             # to it.
-            _merge_source_owned(config.setdefault("mcpServers", {}), name, spec, stale=_stale)
+            _merge_source_owned(
+                config.setdefault("mcpServers", {}),
+                name,
+                spec,
+                stale=_stale,
+                replaced=_replaced,
+                edition_owned=name in edition_names or not store_answered,
+                copied=True,
+                store_launches=_declares_server(kirocrew_mcp.get(name)),
+            )
+            if name in edition_names and mcp_entry_names_launch(spec):
+                _claims.setdefault(name, (agent_mod._kiro_mcp_json(), spec))
 
-    # Merge shared MCP servers from edition-contributed provider globals (CPP
-    # seam) — now LOWER priority than Kiro global: an absent name is filled and a
-    # name claimed earlier in THIS pass was retired from ``_stale``, so these only
-    # fill gaps. In OSS the
-    # seam is empty, so NO provider global (e.g. ~/.claude.json) is merged —
-    # keeping rebuild symmetric with discovery + apply/uninstall so a server the
-    # dashboard can't see is never re-merged into sessions. A companion
-    # contributes its Claude Code scope here and manages it end-to-end.
-    # ``extra_shared_mcp`` accumulates the raw per-scope entries (first scope
-    # wins) for the fallback-candidate lookup and shared-server tools sync below
-    # (replaces the old single ``cc_shared_mcp``).
+    # Edition-contributed provider globals (CPP seam) rank BELOW the Kiro global:
+    # a name claimed earlier in this pass was retired from ``_stale``, so these only
+    # fill gaps. In OSS the seam is empty (see _extra_mcp_scope_globals).
+    # ``extra_shared_mcp`` keeps the raw per-scope entries (first scope wins) for
+    # the fallback-candidate lookup and the shared-server tools sync below.
     extra_shared_mcp: dict[str, dict] = {}
     for scope_global in _extra_mcp_scope_globals():
-        scope_shared_mcp = user_json.load_mcp_servers(scope_global)
+        scope_shared_mcp, scope_answered = _load_scope(scope_global)
+        answered = answered and scope_answered
         for name, spec in scope_shared_mcp.items():
             if not isinstance(spec, dict):
                 continue
             extra_shared_mcp.setdefault(name, spec)
             if name not in managed_names:
-                # Copy (see note above) so the source dict stays pristine for
-                # the fallback-candidate lookup.
-                _merge_source_owned(config.setdefault("mcpServers", {}), name, spec, stale=_stale)
+                if _declares_server(spec):
+                    _unclaimed.discard(name)
+                # Copy (see note above): the source dict stays pristine for the fallback lookup.
+                _merge_source_owned(
+                    config.setdefault("mcpServers", {}),
+                    name,
+                    spec,
+                    stale=_stale,
+                    replaced=_replaced,
+                    edition_owned=name in edition_names or not store_answered,
+                    store_launches=_declares_server(kirocrew_mcp.get(name)),
+                )
+                if name in edition_names and mcp_entry_names_launch(spec):
+                    _claims.setdefault(name, (scope_global, spec))
 
-    # ~/.kiro/crew/mcp.json overrides kiro mcp.json for the kirocrew agent —
-    # kirocrew-specific config wins in a tie.
-    # Uses update() to merge into existing specs, preserving user-set fields
-    # like autoApprove while letting kirocrew's command/args/env win.
+    # ~/.kiro/crew/mcp.json outranks the scope globals for the kirocrew agent: update()
+    # keeps user-set fields like autoApprove while the store's command/args/env win.
     # Skip managed servers for the same reason as above.
-    kirocrew_mcp = user_json.load_mcp_servers(agent_mod._user_dir() / "mcp.json")
+    _store_keys_by_alias: dict[str, list[str]] = {}
+    _retired: list[str] = []  # stale copies the store loop removed; the cleanup drops their refs
+    for _key in kirocrew_mcp:
+        _store_keys_by_alias.setdefault(mcp_server_alias(_key), []).append(_key)
     for name, spec in kirocrew_mcp.items():
         if isinstance(spec, dict) and name not in managed_names:
+            if name in edition_names and mcp_entry_names_launch(spec):
+                _claims[name] = (kirocrew_store, spec)
             mcps = config.setdefault("mcpServers", {})
+            _adopt_stale_alias_rendering(
+                mcps,
+                name,
+                spec,
+                stale=_stale,
+                unclaimed=_unclaimed,
+                store_keys=_store_keys_by_alias.get(mcp_server_alias(name)),
+                store_names=kirocrew_mcp,
+                retired=_retired if answered and name not in edition_names else None,
+                config=config,
+                declared=(kirocrew_mcp, shared_mcp, extra_shared_mcp),
+            )
+            if "command" in spec and name in _replaced:
+                # The store's command outranks the program a scope global just
+                # switched to, so the entry gets back the args/env it ran with.
+                for key in _COMMAND_UNIT_KEYS:
+                    mcps[name].pop(key, None)
+                mcps[name].update(_replaced.pop(name))
+            elif name not in edition_names and isinstance(_replaced.get(name), _Pin):
+                # The store's args/env decide the moved PATH's fallback (see overlay_store).
+                mcp_pin.overlay_store(mcps[name], _replaced, name, spec)
             if name in mcps and isinstance(mcps[name], dict):
-                # mcps[name] is a private copy (globals were copied in above),
-                # so update() does not mutate any source dict.
-                mcps[name].update(spec)
+                # An edition-supplied name keeps the edition's invocation, as it
+                # does against a scope global (_merge_source_owned): a store copy
+                # of the user's own entry (often `"args": []`) would otherwise
+                # drop the args that pick its tool surface, e.g. the tool tags
+                # some of its tools need, while the dashboard's probe, which runs
+                # the edition's args, still lists them.
+                own = (
+                    {k: v for k, v in spec.items() if k not in _EDITION_INVOCATION_KEYS}
+                    if name in edition_names
+                    else spec
+                )
+                # A key the store dropped leaves what no source claimed: a modifier (_stale), and,
+                # once every scope was read, a launch key of a server only the store declares.
+                if name in _stale:
+                    _project_modifier_keys(mcps[name], spec)
+                if answered and _declares_server(spec) and name in _unclaimed - edition_names:
+                    for key in {"command", *_COMMAND_UNIT_KEYS, "url", "headers"}.difference(spec):
+                        mcps[name].pop(key, None)
+                if name not in edition_names:  # no global url beside a store command, or back
+                    adopt_copied_launch(mcps[name], spec)
+                mcps[name].update(own)  # a private copy (globals were copied in above)
+                # An edition-supplied name keeps the env keys the edition ships:
+                # the store's own env keys win, but a same-named store entry
+                # must not drop the keys the server needs to run as shipped.
+                # Merged over the SHIPPED env, not the previous spec's, so a key
+                # the store's env leaves out drops out of the spec.
+                store_env = spec.get("env")
+                if name in edition_names and isinstance(store_env, dict):
+                    shipped_env = edition_servers[name].get("env")
+                    if isinstance(shipped_env, dict):
+                        mcps[name]["env"] = {**shipped_env, **store_env}
             else:
-                mcps[name] = dict(spec)
-    return McpSources(kirocrew_mcp, shared_mcp, extra_shared_mcp, managed_names)
+                mcps[name] = {**spec, COPIED_KEY: True}
+    # A stamp a user file carries (a hand copy of a rendered entry) is not
+    # app-sourced: only the app loop's own entries keep one.
+    for name, entry in config.get("mcpServers", {}).items():
+        if name not in _app_stamped and isinstance(entry, dict):
+            entry.pop(SOURCE_KEY, None)
+
+    # A copy of a Kiro-global server (COPIED_KEY) leaves once no file launches a
+    # server for it, unless a file could not be read: that says nothing about what
+    # it declares. A registry pointer installs it too. Compared by
+    # alias, so a raw slashed key stays while declared, and by alias family only for
+    # a slashed name, the one kind whose collision mints a ``-<n>`` sibling.
+    if answered and store_answered:
+        launched = [
+            name
+            for scope in (shared_mcp, extra_shared_mcp, kirocrew_mcp)
+            for name, spec in scope.items()
+            if mcp_entry_installs_server(spec)
+        ]
+        aliases = {mcp_server_alias(name) for name in launched}
+        slashed = {mcp_server_alias(name) for name in launched if "/" in name}
+        servers = config.get("mcpServers", {})
+        removed = _retired
+        for key in [
+            k for k, e in servers.items() if isinstance(e, dict) and e.get(COPIED_KEY) is True
+        ]:
+            alias = mcp_server_alias(key)
+            if key in managed_names or key in edition_names or alias in aliases:
+                continue
+            if not any(mcp_aliases._is_alias_family(alias, base) for base in slashed):
+                del servers[key]
+                removed.append(key)
+        if removed:
+            agent_mod.logger.info(
+                "kirocrew: removed MCP server(s) %s: no MCP config declares them any more",
+                ", ".join(removed),
+            )
+            # Its refs go now: key normalization can hand the freed name to another
+            # server, and a grant left on the name would auto-approve that one.
+            claimants = set(servers) | set(removed)
+
+            def _owned(ref: object, grant: bool) -> bool:
+                if not isinstance(ref, str) or not ref.startswith("@"):
+                    return False
+                # A grant is also read the runtime's way, up to the first ``/``, as
+                # normalization reads it: ``@foo/bar`` is a tool of a removed ``foo``.
+                if grant and ref[1:].split("/", 1)[0] in removed:
+                    return True
+                return mcp_aliases.mcp_ref_owner(ref, claimants) in removed
+
+            revoked: list[str] = []
+            for list_key in ("tools", "allowedTools"):
+                refs = config.get(list_key)
+                grant = list_key == "allowedTools"
+                if isinstance(refs, list):
+                    if grant:
+                        revoked = [ref for ref in refs if _owned(ref, grant)]
+                    refs[:] = [ref for ref in refs if not _owned(ref, grant)]
+            if revoked:
+                try:
+                    agent_mod.sel().log_api_access(
+                        caller="system",
+                        operation="mcp_auto_approve_revoked",
+                        outcome="ok",
+                        source="rebuild_agent_config",
+                        resources=(
+                            f"{', '.join(revoked)} auto-approval removed "
+                            "(no MCP config declares the server any more)"
+                        ),
+                    )
+                except Exception:  # noqa: BLE001 — auditing never fails the rebuild
+                    agent_mod.logger.debug(
+                        "SEL audit for revoked MCP auto-approvals failed", exc_info=True
+                    )
+    return McpSources(
+        kirocrew_mcp,
+        shared_mcp,
+        extra_shared_mcp,
+        managed_names,
+        _replaced,
+        MappingProxyType(_claims),
+    )
+
+
+def unused_own_entries(
+    config: dict, sources: McpSources, mounted: Mapping[str, str] | None = None
+) -> dict[str, dict[str, str]]:
+    """The user's own servers under an edition server's name that the agent does not run.
+
+    ``{name: {"file", "command"}}``: the file whose entry wins a tie, home shown as
+    ``~``, and the command or URL that entry names. The edition's invocation
+    outranks every file (:func:`_merge_source_owned`), so a deliberately different
+    server under the same name is otherwise left out without a word. Read from the
+    FINAL *config*: when the edition's command does not resolve here, resolution
+    falls back to the user's entry, which then runs and is not reported. *mounted*
+    is :func:`mcp_aliases.normalize_server_keys`' source-key-to-mount map: a name
+    with a ``/`` runs under its alias, so its entry is read there, while the record
+    stays under the source name the dropped-server records use.
+    """
+    # Function-local: an owner keeps the dashboard package off its import path.
+    from kiro_crew.dashboard.side_readonly_spec import _home_relative
+
+    servers = config.get("mcpServers")
+    if not isinstance(servers, dict):
+        return {}
+    unused: dict[str, dict[str, str]] = {}
+    for name, (file, own) in sources.edition_claims.items():
+        entry = servers.get((mounted or {}).get(name, name))
+        other = _other_server(own, entry) if isinstance(entry, dict) else None
+        if other is not None:
+            unused[name] = {"file": _home_relative(Path(file)), "command": other}
+    return unused
+
+
+def reconcile_raw_key_tool_overrides(config: dict, sources: McpSources) -> None:
+    """Carry a raw slash key's ``disabledTools`` onto the alias it renders as.
+
+    A non-clean rebuild starts from the previous spec, which holds the raw key
+    ``npm:@playwright/mcp`` under its alias ``playwright-mcp``, and the source merge
+    then adds the raw key again beside it. Once the source's list has changed, the
+    two entries differ only by ``disabledTools``, so key normalization would keep the
+    stale alias and mount the raw key a second time as ``playwright-mcp-2``. Aligning
+    the alias's list with the merged raw entry first lets them converge on one mount
+    that carries the source's list; a merged entry with no list clears the alias's.
+    The merged entry is read, not one scope's copy, so a Kiro global guard survives a
+    store entry that omits the field, exactly as the source merge keeps it.
+
+    :func:`mcp_aliases.raw_tools_project_onto_alias` decides when the alias is that
+    rendering: no scope declares the alias itself, and the specs match apart from
+    ``disabledTools``. Any other pair keeps the normal collision handling.
+    """
+    servers = config.get("mcpServers")
+    if not isinstance(servers, dict):
+        return
+    declared = (sources.kirocrew, sources.kiro_global, sources.provider_global)
+    for raw_name in dict.fromkeys(itertools.chain.from_iterable(declared)):
+        alias = mcp_server_alias(raw_name)
+        if alias == raw_name:
+            continue
+        raw_entry = servers.get(raw_name)
+        alias_entry = servers.get(alias)
+        if not isinstance(raw_entry, dict) or not isinstance(alias_entry, dict):
+            continue
+        if not mcp_aliases.raw_tools_project_onto_alias(alias, raw_entry, alias_entry, declared):
+            continue
+        if "disabledTools" in raw_entry:
+            value = raw_entry["disabledTools"]
+            # A copy, so a later pass mutating one entry never edits the other.
+            alias_entry["disabledTools"] = list(value) if isinstance(value, list) else value
+        else:
+            alias_entry.pop("disabledTools", None)
+
+
+def seed_edition_servers(mcp: dict) -> None:
+    """Add each edition server *mcp* does not name yet, with the store's env for it.
+
+    Every spec ``build_agent_config`` builds is seeded here, so one derived from it
+    (a Bot's worker, research, the team lead) runs an edition server with the env
+    the user set on it in ``~/.kiro/crew/mcp.json``, by the rule the default spec's
+    store merge applies above: the store's keys win, and a shipped key the store
+    leaves out is kept. That env is emitted as :func:`resolve_mcp_servers` emits
+    the default spec's.
+
+    A store key holding a ``secret://`` reference is left out, so the shipped
+    value for it, if any, stands. The reference resolves only where the
+    MCP gateway starts the server for a session, and a spec several agents'
+    sessions run cannot know that: some are handed no gateway stub and would start
+    the server with the literal reference. The default spec's rebuild decides it
+    for that spec from its own routing.
+    """
+    pending = {n: s for n, s in agent_mod._extra_mcp_servers().items() if n not in mcp}
+    if not pending:
+        return
+    store = user_json.load_mcp_servers(agent_mod._user_dir() / "mcp.json")
+    for name, shipped in pending.items():
+        entry = dict(shipped)
+        own = store.get(name)
+        store_env = own.get("env") if isinstance(own, dict) else None
+        if isinstance(store_env, dict):
+            vaulted = secret_reference_keys(store_env)
+            user_env = {k: v for k, v in store_env.items() if k not in vaulted}
+            shipped_env = shipped.get("env")
+            merged = {**(shipped_env if isinstance(shipped_env, dict) else {}), **user_env}
+            entry["env"] = emit_env(_expand_env_values(merged, server=name))
+        mcp[name] = entry
 
 
 def _mute_withheld(entry: dict) -> dict:
@@ -560,6 +1204,16 @@ def _gateway_routed_names() -> frozenset[str]:
         return frozenset()
 
 
+def gateway_routed_names() -> frozenset[str]:
+    """The servers the running MCP gateway starts; empty on any failure.
+
+    The public read of :func:`_gateway_routed_names` for callers outside the
+    materialization (the dashboard's MCP probe and list), so the MCP tab and the
+    agent-spec rebuild give the same routing answer. Blocking.
+    """
+    return _gateway_routed_names()
+
+
 def _unrouted_secret_reference(
     name: str,
     chosen: dict,
@@ -591,27 +1245,12 @@ def _unrouted_secret_reference(
         return False
     if mcp_server_alias(name) in app_owned():
         return False
-    from kiro_crew.mcp_gateway import is_gateway_supported  # deferred, like the routing read
-
-    if is_gateway_supported():
-        remedy = (
-            "Turn on routing for the server in MCP Management, approve its launch "
-            "there and restart, so the gateway starts it and resolves the reference "
-            "from the vault."
-        )
-    else:
-        # Routing cannot help here: the gateway does not run on this platform.
-        remedy = (
-            "The MCP gateway does not run on this platform, so no reference can be "
-            "resolved here: put the credential in the env directly, or remove the "
-            "server."
-        )
     agent_mod.logger.warning(
         "Not starting MCP server %r: env %s holds a secret:// reference, which is "
         "resolved only when the MCP gateway starts the server. %s",
         name,
         ", ".join(repr(k) for k in keys),
-        remedy,
+        unresolved_reference_remedy(managed_mcp._mcp_registry_mode()),
     )
     return True
 
@@ -663,6 +1302,62 @@ def withheld_servers_now_routed() -> bool:
     return any(routed_for_secret_reference(n, routed) for n in withheld)
 
 
+def _expand_env_values(env: dict, *, server: str | None = None) -> dict:
+    """A copy of *env* with home/login names expanded in its values.
+
+    The same rule ``expand_spec_args`` applies to ``args``; any other ``${VAR}``
+    stays literal for whichever reader expands it. *env* is not mutated: it is
+    often a source config's own dict.
+    """
+    keys = list(env)
+    return dict(zip(keys, expand_spec_args([env[k] for k in keys], server=server)))
+
+
+def _resolve_spec_command(
+    cmd: str,
+    env: dict | None,
+    resolve_command: Callable[[str, dict | None], tuple[str | None, str]],
+    *,
+    server: str | None = None,
+) -> tuple[str | None, str]:
+    # Resolution must search the same home/login-expanded values the spec emits.
+    if isinstance(cmd, str):
+        cmd = expand_spec_args([cmd], server=server)[0]
+    return resolve_command(
+        cmd, _expand_env_values(env, server=server) if isinstance(env, dict) else env
+    )
+
+
+def emit_mcp_entry(
+    spec: Mapping[str, Any],
+    resolve_command: Callable[[str, dict | None], tuple[str | None, str]],
+    *,
+    server: str | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """Resolve and emit one local entry, without changing its stored declaration.
+
+    Both spec rebuilds and card comparisons use this entire step. The resolver
+    is supplied by the caller, as for ``resolve_mcp_servers``; its search path is
+    returned unchanged so rebuild diagnostics name the directories it consulted.
+    """
+    resolved, searched = _resolve_spec_command(
+        spec.get("command", ""), spec.get("env"), resolve_command, server=server
+    )
+    if not resolved:
+        return None, searched
+    merged = dict(spec)
+    merged["command"] = resolved
+    # kiro-cli expands home/login references in env, but never in args.
+    if "args" in merged:
+        merged["args"] = expand_spec_args(merged["args"], server=server)
+    spec_env = merged.get("env")
+    if isinstance(spec_env, dict):
+        # A declared PATH replaces the child's PATH, so emit its full effective
+        # value. Both helpers return copies: the source's env must stay intact.
+        merged["env"] = emit_env(_expand_env_values(spec_env, server=server))
+    return merged, searched
+
+
 def resolve_mcp_servers(
     config: dict,
     sources: McpSources,
@@ -674,7 +1369,10 @@ def resolve_mcp_servers(
     resolution and the rewriter search one path.
     """
     kirocrew_mcp = sources.kirocrew
-    _resolve_command = resolve_command
+
+    def _resolve_command(cmd: str, env: dict | None) -> tuple[str | None, str]:
+        return _resolve_spec_command(cmd, env, resolve_command)
+
     valid_servers: dict[str, Any] = {}
     # Servers this pass declines to emit ONLY because a declared command did not
     # resolve here. The ref reconcile at the end exempts exactly these: the
@@ -683,21 +1381,18 @@ def resolve_mcp_servers(
     # no command at all, a spec that is not a dict -- is a real absence whose
     # refs must go, so it is kept out of this set.
     _unresolved_this_pass: set[str] = set()
+    _unresolved_commands: dict[str, str] = {}
     # URL servers whose operator OAuth client is bound at write time, by name ->
     # whether the store owns the entry (see `_apply_operator_oauth_client`).
     _oauth_client_targets: dict[str, bool] = {}
     # The store is keyed by its own RAW name, but ``name`` below iterates the
     # config, whose slashed keys a previous pass rewrote to their alias
-    # (``_normalize_mcp_server_keys``). Looking the store up by the raw key alone
-    # would miss the owner of an aliased entry and fall through to "unmanaged",
-    # preserving the wire hints already rendered -- so an edit that cleared them
-    # would answer 200 and never take effect. Alias-keyed for that reason, and the
-    # mapping skips a malformed value for the same reason the merge does.
+    # (``_normalize_mcp_server_keys``). A raw-key lookup would read an aliased entry
+    # as unmanaged and keep its rendered wire hints, so an edit clearing them would
+    # never take effect. Hence alias-keyed, skipping malformed values.
     #
-    # A LIST per alias, not one entry: the mapping is many-to-one, so two store
-    # names can share an alias. Keeping only the last would strip the other server
-    # of its owner entirely, and the identity check below would then read it as
-    # unmanaged rather than simply looking at the next candidate.
+    # A LIST per alias: the mapping is many-to-one, and keeping only the last would
+    # leave the other server with no owner.
     _store_by_alias: dict[str, list[dict]] = {}
     for _n, _s in kirocrew_mcp.items():
         if isinstance(_s, dict):
@@ -714,40 +1409,28 @@ def resolve_mcp_servers(
     for name, spec in _cfg_servers.items():
         if not isinstance(spec, dict):
             continue
-        # This file is BOTH this function's output and, here, one of its inputs: the
-        # entry is read back so a field the user set and we never model survives. One
-        # field below is ours, not the user's -- the resolved absolute ``command`` --
-        # and reading our own computed value back as if it were authored is what made
-        # it permanent: ``_resolve_command`` takes an absolute path without searching,
-        # so no later change to how commands resolve could rebind one stored once.
+        # This file is BOTH this function's output and one of its inputs: the entry
+        # is read back so a field the user set and we never model survives. The
+        # resolved absolute ``command`` is ours, not the user's, and read back as
+        # authored it could never be rebound: ``_resolve_command`` takes an absolute
+        # path without searching. The provenance record re-derives it.
         #
-        # The record applies ONLY to a server no other source declares -- the one
-        # whose sole persisted home is this file, and which therefore has nothing to
-        # lose a conflict to. For a scope-owned server, choosing between the record
-        # and the live declaration correctly means selecting a per-field source AFTER
-        # resolution (the merge picks a winner by which command resolves, then adopts
-        # that winner's args/env as a unit), which is a merge-precedence change rather
-        # than a provenance one; it is tracked separately. Excluding that population
-        # leaves it behaving exactly as it does today.
+        # The record applies ONLY to a server no other source declares, whose sole
+        # home is this file. For a scope-owned server the merge decides the command.
         #
-        # The test is deliberately CONSERVATIVE, and compares by alias rather than by
-        # raw key. A scope keys entries by their own raw name while ``name`` here is
-        # the config's, whose slash-containing spellings an earlier pass rewrote to
-        # aliases (see the ``_store_by_alias`` note above), so a raw-key probe would
-        # miss the owner of an aliased entry and wrongly read it as having no other
-        # home. Over-matching only declines to apply the record -- today's behavior,
-        # and safe. Under-matching would let the record shadow a live declaration.
+        # Ownership compares by alias, not raw key: ``name`` is the config's, whose
+        # slashed spellings an earlier pass rewrote to aliases (see
+        # ``_store_by_alias``). Over-matching only declines to apply the record,
+        # which is safe; under-matching would let the record shadow a live
+        # declaration.
         #
-        # A scope owns the COMMAND only when it actually supplies one. A dict alone is
-        # not enough: a same-named URL-only entry, or an empty one, declares nothing
-        # about ``command``, so treating it as a competing source would strip the
-        # record off an agent-only stdio server and strand its stale path forever.
-        # A non-dict value supplies nothing either, and the candidate chain below
-        # skips it for the same reason (``isinstance(alt, dict)``).
+        # A scope owns the COMMAND only when it supplies one: a same-named URL-only
+        # or empty entry declares nothing about ``command``, and counting it would
+        # strip the record off an agent-only stdio server and strand its stale path.
+        # A non-dict value supplies nothing either, as in the candidate chain below.
         #
-        # This stays a yes/no ownership question -- does any other source declare a
-        # command? -- and never a choice BETWEEN two declared values. Choosing would
-        # need the after-resolution ordering this PR is scoped out of.
+        # This is a yes/no ownership question, never a choice BETWEEN two declared
+        # values.
         _alias_here = mcp_server_alias(name)
         _scope_owned = any(
             any(
@@ -765,20 +1448,11 @@ def resolve_mcp_servers(
         _owned_in = command_is_ours(spec) if not _scope_owned else False
         _pre_cmd = spec.get("command")
         _pair = recorded_source(spec)
-        # PRESERVED, never stripped. A scope-owned server's record is not acted on --
-        # no restoration, see above -- but destroying it would be a decision in its
-        # own right, and the wrong one: a scope command that does not resolve, or a
-        # scope entry that later goes away, would leave the server agent-only again
-        # with its only re-derivation source deleted, so a relocated binary could
-        # never rebind. Keeping it inert costs nothing, because the ownership guard
-        # re-checks the emitted value before anything is ever restored from it, so a
-        # record that has gone stale in the meantime is simply not used.
-        #
-        # Deciding this by which candidate WINS resolution would be the other way to
-        # rule out a non-resolving scope command, and that is the after-resolution
-        # per-field source selection this change is deliberately scoped out of; it
-        # belongs with the agent-config ownership work. Preserving is the part that
-        # needs no ordering at all.
+        # PRESERVED, never stripped. A scope-owned server's record is not acted on,
+        # but if the scope entry later stops resolving or goes away, the server is
+        # agent-only again and the record is its only re-derivation source. Keeping
+        # it inert is safe: the ownership guard re-checks the emitted value before
+        # anything is restored from it.
         _keep_record: tuple[str, str] | None = _pair if _scope_owned else None
         if not _scope_owned:
             _viewed = source_view(spec)
@@ -790,23 +1464,17 @@ def resolve_mcp_servers(
                 # point, and it is what rebinds a moved binary.
                 spec = _viewed
             else:
-                # It does NOT resolve, and for this population the emitted config is
-                # the entry's only copy -- so re-deriving would drop the server from
-                # the map, the file would be rewritten without it, and the next
-                # rebuild would have nothing to read. A stale-but-working command
-                # beats a deleted server, so keep what we emitted.
+                # It does NOT resolve, and the emitted config is the entry's only
+                # copy, so re-deriving would delete the server for good. A
+                # stale-but-working command beats a deleted server: keep it.
                 #
-                # The record is re-recorded VERBATIM below rather than refreshed from
-                # the value we kept: re-deriving must stay possible once whatever
-                # broke the source clears, and recording the emitted path as its own
-                # source would retire the record's only useful fact.
+                # The record is re-recorded VERBATIM below, so re-deriving stays
+                # possible once whatever broke the source clears.
                 _keep_record = _pair
                 spec = {k: v for k, v in spec.items() if k != DERIVED_KEY}
-        # Remote Streamable HTTP servers — preserved as-is except for the OAuth
-        # hints, which are renamed to the fields kiro-cli actually deserializes.
-        # This is the one boundary where the internal spelling (``scopes`` /
-        # ``clientId``, what mcp.json and the UI use) becomes the wire spelling,
-        # so every source file keeps one shape and only the emitted spec changes.
+        # Remote Streamable HTTP servers -- preserved as-is except for the OAuth
+        # hints, renamed here (the one boundary) from the internal spelling
+        # (``scopes`` / ``clientId``) to the fields kiro-cli deserializes.
         #
         # The dashboard store's own entry answers both ownership and source. A
         # usable dict means the store owns this name and states its hints (in
@@ -871,12 +1539,17 @@ def resolve_mcp_servers(
         # reads the entry, so the decision below is taken afresh every pass.
         spec = _lift_withheld_mute(spec)
         # Build candidate specs in priority order: the merged winner first,
-        # then the same server from each source as a resolution fallback.
+        # then the same server from each source as a resolution fallback, and
+        # the unit _merge_command_unit returned last, or after the winner for a _Pin.
         candidates: list[tuple[str, dict]] = [("winner", spec)]
         for label, src in _scopes:
             alt = src.get(name)
             if isinstance(alt, dict) and alt is not spec:
                 candidates.append((label, alt))
+        _previous = sources.replaced_units.get(name)
+        if _previous is not None:
+            _at = 1 if isinstance(_previous, _Pin) else len(candidates)
+            candidates.insert(_at, ("previous", _previous))
 
         resolved: str | None = None
         chosen: dict = spec
@@ -887,14 +1560,21 @@ def resolve_mcp_servers(
             cmd = cand.get("command", "")
             if cmd:
                 had_any_command = True
-            r, cand_search = _resolve_command(cmd, cand.get("env"))
+            emitted, cand_search = emit_mcp_entry(cand, resolve_command, server=name)
             if cand_search:
                 searched.append(cand_search)
-            tried.append(f"{label}={cmd or '<none>'}{' -> ok' if r else ''}")
-            if r:
-                resolved = r
+            tried.append(f"{label}={cmd or '<none>'}{' -> ok' if emitted else ''}")
+            if emitted is not None:
+                resolved = emitted["command"]
                 chosen = cand
                 break
+        if chosen is _previous:
+            agent_mod.logger.warning(
+                "MCP server %r: its new command %s did not resolve; keeping %s",
+                name,
+                spec.get("command", ""),
+                resolved,
+            )
 
         # Kept and muted in place rather than dropped, whichever file declares
         # it: the entry this rebuild writes carries the user's spec-only fields
@@ -904,58 +1584,37 @@ def resolve_mcp_servers(
         _mute_here = bool(resolved) and _unrouted_secret_reference(
             name, chosen, _routed, _app_owned
         )
-        if resolved:
-            # Start from the merged winner so user-set NON-command fields
-            # (autoApprove, disabled, ...) are preserved.  When we fall back to
-            # a *different* source, adopt that source's command/args/env as a
-            # unit (args belong with their command) — drop the winner's stale
-            # args/env so we never pair one source's command with another's
-            # args.
+        if resolved and emitted is not None:
+            # Preserve the winner's non-launch fields when a different source
+            # supplies the command/args/env unit. Emission never mutates either.
             merged = dict(spec)
-            merged["command"] = resolved
             if chosen is not spec:
                 merged.pop("args", None)
                 merged.pop("env", None)
-                if "args" in chosen:
-                    merged["args"] = chosen["args"]
-                if "env" in chosen:
-                    merged["env"] = chosen["env"]
-            # kiro-cli expands ``${VAR}`` in ``env`` but never in ``args``, and
-            # the gateway's pooled spawn reads these same args, so a
-            # ``${HOME}/...`` launch path is resolved here or not at all.
-            if "args" in merged:
-                merged["args"] = expand_spec_args(merged["args"], server=name)
-            # A declared env.PATH replaces the child's PATH rather than
-            # extending it, so emit the full effective one via the shared
-            # normalization point (see emit_env / spec_env_path). emit_env
-            # returns a fresh dict: ``dict(spec)`` is shallow, so the env dict
-            # here is still the source config's own and must not be mutated
-            # through.
-            spec_env = merged.get("env")
-            if isinstance(spec_env, dict):
-                merged["env"] = emit_env(spec_env)
+            for key in ("command", "args", "env"):
+                if key in emitted:
+                    merged[key] = emitted[key]
             # Record only for a server with no other source, and only a field this
             # pass may honestly claim: one the record already proved ours on the way
-            # in, or one whose emitted value DIFFERS from what the entry carried, so
-            # we computed it.
-            #
-            # The excluded case is a value we merely passed through -- a hand edit,
-            # or an already-absolute declaration nothing was derived from. It survives
-            # this rebuild either way, but a record written over it would read as
-            # proof on the NEXT pass, which is how a claim we never earned turns into
-            # a value we overwrite. Unrecorded means it stays the user's.
+            # in, or one whose emitted value DIFFERS from what the entry carried.
+            # A value merely passed through (a hand edit, an already-absolute
+            # declaration) stays unrecorded, so the next pass never overwrites it.
             #
             # Read from the candidate that WON: on a fallback the command came from
             # ``chosen``, so recording ``spec``'s would name a source this entry was
             # not derived from. ``None`` records "the source carried no such field".
             _derived: tuple[str, str] | None = _keep_record
+            if _keep_record is not None and resolved != _keep_record[1]:
+                # A kept record whose own ``emitted`` value heals to the command
+                # written (a saved PATHEXT ``.EXE``) follows it, scope-owned or
+                # not: the source stays verbatim, and ``emitted`` names the value
+                # on disk, so the next pass does not read it as a hand edit.
+                if agent_mod.saved_command_casing(_keep_record[1]) == resolved:
+                    _derived = (_keep_record[0], resolved)
             if _keep_record is None and not _scope_owned and (_owned_in or resolved != _pre_cmd):
                 _cmd_source = chosen.get("command")
-                # Non-empty by construction -- ``resolved`` is truthy, and it came
-                # from resolving THIS candidate's command -- but assert it in the
-                # type rather than in a comment: a record whose source is blank is
-                # unreadable on the way back, so writing one would silently disable
-                # the fix instead of failing here.
+                # Non-empty by construction, but checked: a record with a blank
+                # source is unreadable on the way back.
                 if isinstance(_cmd_source, str) and _cmd_source:
                     _derived = (_cmd_source, resolved)
             valid_servers[name] = record_derived(merged, _derived)
@@ -978,25 +1637,41 @@ def resolve_mcp_servers(
             # that was defined but couldn't be resolved.
             #
             # Deliberately NOT added to _unresolved_this_pass: there is nothing
-            # here for a later pass to resolve, so the ref reconcile below treats
-            # this as a real absence and drops the refs. Keeping them would leave
-            # an allowedTools grant sitting on a name that any later server can
-            # be bound to, and that list never reaches the PreToolUse gate.
+            # here for a later pass to resolve, so the dangling-ref reconcile in
+            # default_spec_commit.write_default_spec treats this as a real absence
+            # and drops the refs. Keeping them would leave an allowedTools grant
+            # sitting on a name that any later server can be bound to, and that
+            # list never reaches the PreToolUse gate.
             agent_mod.logger.warning("Dropping MCP server %r: no command", name)
         else:
             # A command WAS declared and did not resolve here, which a later pass
-            # can reverse once the binary is installed -- so the ref reconcile
-            # below keeps this server's refs (see prune_dangling_tool_refs for why
-            # a per-tool grant cannot be re-derived).
+            # can reverse once the binary is installed -- so that reconcile keeps
+            # this server's refs, through ResolvedServers.narrowed_away (see
+            # prune_dangling_tool_refs for why a per-tool grant cannot be re-derived).
             _unresolved_this_pass.add(name)
-            # The searched directories belong in the WARNING, not only at DEBUG:
-            # a default-level reader is exactly who needs to tell "installed
-            # somewhere this path does not cover" from "not installed at all".
-            # Built from the paths the candidates were ACTUALLY searched against
-            # and deduped -- a candidate declaring its own env.PATH is searched
-            # against a different path, so recomputing one here would name
-            # directories that were never consulted. The candidate list stays at
-            # DEBUG: that is about which spec won, not about why none resolved.
+            # A server the user switched off is not a drop: nothing would start it,
+            # so it is neither recorded nor WARNed, and its row never tells them to
+            # install a program for a server they turned off. Off in ANY scope,
+            # keyed canonically, as the listing decides the row is off; the agent
+            # file's own entry is not read, because a mute a previous pass stamped
+            # there can outlive the user switching the server back on.
+            if mcp_entries_muted(
+                entry
+                for _label, _scope in _scopes
+                for key, entry in _scope.items()
+                if mcp_server_alias(key) == _alias_here
+            ):
+                agent_mod.logger.debug(
+                    "MCP server %r is switched off; its command %s was not found",
+                    name,
+                    spec.get("command", ""),
+                )
+                continue
+            _unresolved_commands[name] = str(spec.get("command", ""))
+            # The searched directories go in the WARNING so a default-level reader
+            # can tell "installed outside this path" from "not installed". Built
+            # from the paths ACTUALLY searched (a candidate's own env.PATH differs),
+            # deduped. The candidate list stays at DEBUG.
             if searched:
                 agent_mod.logger.warning(
                     "Dropping MCP server %r: command not found: %s — %s; %s",
@@ -1006,11 +1681,8 @@ def resolve_mcp_servers(
                     MCP_PATH_HINT,
                 )
             else:
-                # No candidate was PATH-searched (e.g. every command carries a
-                # directory component, which shutil.which looks up directly).
-                # ``describe_search_path("")`` would render "searched no
-                # directories (empty PATH)" and blame a PATH that was never
-                # consulted, so omit the clause instead.
+                # No candidate was PATH-searched (every command carries a
+                # directory), so omit the clause rather than blame an empty PATH.
                 agent_mod.logger.warning(
                     "Dropping MCP server %r: command not found: %s; %s",
                     name,
@@ -1019,20 +1691,52 @@ def resolve_mcp_servers(
                 )
             agent_mod.logger.debug("MCP %r resolution failed; tried %s", name, "; ".join(tried))
     config["mcpServers"] = valid_servers
-    return ResolvedServers(_unresolved_this_pass, _oauth_client_targets)
+    return ResolvedServers(_unresolved_this_pass, _oauth_client_targets, _unresolved_commands)
 
 
-def sync_shared_server_refs(config: dict, sources: McpSources, mounted: dict[str, str]) -> None:
-    """Mount every user-installed server, strip disabled ones, and govern their grants."""
+def sync_shared_server_refs(
+    config: dict,
+    sources: McpSources,
+    mounted: dict[str, str],
+    *,
+    mount_only: frozenset[str] = frozenset(),
+) -> None:
+    """Mount every user-installed server, strip disabled ones, and govern their grants.
+
+    *mount_only* names servers recorded as mounted without approval (the default
+    agent's mid-chat additions). They take the same path as a governance-ceiling
+    withhold: the ``@server`` ref stays in ``tools`` so the server runs, and no
+    ``allowedTools`` grant is written, so every call asks.
+
+    A scope entry that does not install its server (:func:`mcp_entry_installs_server`)
+    is the MCP page's placeholder: it mounts and mutes like any entry, and it never
+    earns the ``allowedTools`` grant. A grant the spec already holds is left alone,
+    because nothing tells the user's own (or another tool's) apart from one an
+    earlier rebuild wrote.
+    """
     kirocrew_mcp = sources.kirocrew
     shared_mcp = sources.kiro_global
     extra_shared_mcp = sources.provider_global
     managed_names = sources.managed_names
     _scopes = sources.scopes
-    _mounted_alias_by_source = mounted
+    # A scope entry declaring no server (the dashboard's stub) adjusts whatever
+    # mounts under its name. Once that mount is a raw store key's adopted rendering
+    # the stub has no config key of its own, so it maps to its name: its mute
+    # still counts. A key the normalizer mapped keeps its own mount.
+    _mounted_alias_by_source = {
+        **{
+            srv: srv
+            for scope in (shared_mcp, extra_shared_mcp)
+            for srv, srv_spec in scope.items()
+            if isinstance(srv_spec, dict)
+            and not _declares_server(srv_spec)
+            and srv in config["mcpServers"]
+        },
+        **mounted,
+    }
     valid_servers: dict[str, Any] = config["mcpServers"]
     # The dashboard store (``kirocrew_mcp``) is in this chain too: it holds every
-    # entry the user added through the dashboard, including Connections providers. It
+    # entry the user added through the dashboard, including Connections providers.
     # Omitting it fails silently and totally, because ``tools`` is a CLOSED
     # allowlist (no wildcard): kiro-cli mounts a connected provider and exposes
     # none of its tools, so a fully consented Notion connection answers "I don't
@@ -1041,6 +1745,8 @@ def sync_shared_server_refs(config: dict, sources: McpSources, mounted: dict[str
     _shared_added: list[str] = []
     _shared_removed: list[str] = []
     _shared_not_auto: list[str] = []
+    _stand_in_refs: list[str] = []
+    _shared_mount_only: list[str] = []
     # ``disabled`` is TIGHTEST-WINS across scopes, because the scopes disagree by
     # design: ``POST /api/mcp/toggle enabled:false`` writes ``disabled: true``
     # into the kiro global ONLY, so a same-named dashboard-store entry legitimately
@@ -1113,7 +1819,7 @@ def sync_shared_server_refs(config: dict, sources: McpSources, mounted: dict[str
     # generated agent config is simultaneously the mount decision and the only
     # home for agent-only configuration, so dropping an entry destroys whatever
     # lives only there and stamping ``disabled`` makes ``list_servers`` delete the
-    # server's own row. See the follow-up issue linked from
+    # server's own row. See "6. Deferred unmount" in
     # docs/system-specs/modules/mcp-probe-quarantine.md.
     for name, spec in _shared_source_entries:
         if not isinstance(spec, dict) or name in managed_names:
@@ -1201,18 +1907,55 @@ def sync_shared_server_refs(config: dict, sources: McpSources, mounted: dict[str
             may_auto_approve = auto_approve._may_auto_approve(ref) and not any(
                 _grant_ref_is_in_alias_family(ref, base) for base in _disabled_grant_families
             )
-            keys = ("tools", "allowedTools") if may_auto_approve else ("tools",)
+            # A mount-only server (the default agent's mid-chat addition, see
+            # ``template_mcp_additions``) is mounted and never takes the rebuild's
+            # whole-server grant. Only the bare ``@server`` grant is the rebuild's
+            # own: a per-tool grant the user wrote is theirs, and the card that
+            # added the server lists it as still applying, so it is kept. When
+            # the ceiling withholds too, the ceiling's stricter arm below runs.
+            # Matched on the server's own name, never its alias family: a
+            # separately installed ``time-2`` is a different server, and its
+            # page approval is not this record's to withhold.
+            if may_auto_approve and (name in mount_only or alias in mount_only):
+                if ref not in config.get("tools", []):
+                    config.setdefault("tools", []).append(ref)
+                    if ref not in _shared_added:
+                        _shared_added.append(ref)
+                allowed_list = config.get("allowedTools")
+                if isinstance(allowed_list, list) and ref in allowed_list:
+                    allowed_list[:] = [t for t in allowed_list if t != ref]
+                if ref not in _shared_mount_only:
+                    _shared_mount_only.append(ref)
+                continue
+            # A placeholder the MCP page wrote (``{"disabledTools": [...]}`` for a
+            # server the edition, an app or another file supplies) mounts the
+            # server and never grants it.
+            granted = may_auto_approve and mcp_entry_installs_server(spec)
+            keys = ("tools", "allowedTools") if granted else ("tools",)
             for key in keys:
                 if ref not in config.get(key, []):
                     config.setdefault(key, []).append(ref)
                     if ref not in _shared_added:
                         _shared_added.append(ref)
-            if "allowedTools" not in keys:
+            if not may_auto_approve:
                 # A grant written before the ceiling arrived must not survive
                 # it -- in either spelling, and not as a duplicate either.
                 _strip_owned_refs("allowedTools", strip_per_tool=True)
                 if ref not in _shared_not_auto:
                     _shared_not_auto.append(ref)
+                # Withheld by the operator's deny alone: its other tools keep the
+                # grant they would have had. A mount-only server never had one.
+                if (
+                    mcp_entry_installs_server(spec)
+                    and name not in mount_only
+                    and alias not in mount_only
+                    and not any(
+                        _grant_ref_is_in_alias_family(ref, b) for b in _disabled_grant_families
+                    )
+                ):
+                    _stand_in_refs.append(ref)
+    # After every scope's strip, so a later placeholder cannot remove them again.
+    _shared_stand_ins = add_sibling_grants(config, _stand_in_refs, auto_approve._may_auto_approve)
     if _shared_added:
         agent_mod.sel().log_api_access(
             caller="system",
@@ -1233,6 +1976,18 @@ def sync_shared_server_refs(config: dict, sources: McpSources, mounted: dict[str
             resources=(
                 f"{', '.join(_shared_not_auto)} mounted without auto-approve "
                 f"(governance ceiling); calls go through the approval gate"
+                + stand_in_note(_shared_stand_ins)
+            ),
+        )
+    if _shared_mount_only:
+        agent_mod.sel().log_api_access(
+            caller="system",
+            operation="mcp_auto_approve_withheld",
+            outcome="ok",
+            source="install_agent",
+            resources=(
+                f"{', '.join(_shared_mount_only)} mounted without auto-approve "
+                f"(mount-only addition from a change card); calls go through the approval gate"
             ),
         )
     if _shared_removed:

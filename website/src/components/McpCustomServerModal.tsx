@@ -147,11 +147,12 @@ export default function McpCustomServerModal({ open, onClose, editName, askAgent
     staleTime: 0,
     gcTime: 0,
   })
+  const loadedText = specQuery.data ? JSON.stringify(specQuery.data.spec, null, 2) : ''
   useEffect(() => {
     if (open && editing && specQuery.data) {
-      setText(JSON.stringify(specQuery.data.spec, null, 2))
+      setText(loadedText)
     }
-  }, [open, editing, specQuery.data])
+  }, [open, editing, specQuery.data, loadedText])
 
   const parsed = useMemo<ParseOutcome | null>(() => {
     if (!text.trim()) return null
@@ -178,6 +179,11 @@ export default function McpCustomServerModal({ open, onClose, editName, askAgent
     mutationFn: () => api.mcpCustomAdd(parsed!.ok ? parsed!.servers : {}, enableNow),
     onSuccess: (r) => {
       queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
+      // MCP Management (#24920) now shares the MCP Servers panel and reads its
+      // own ['mcpGatewayServers'] under staleTime: Infinity, so without this a
+      // newly installed server has no Management row or stub control until a
+      // reload. Same for the edit path below.
+      queryClient.invalidateQueries({ queryKey: ['mcpGatewayServers'] })
       if (agentSpecNotRewritten(r)) setNotApplied(true)
       else onClose()
     },
@@ -194,6 +200,7 @@ export default function McpCustomServerModal({ open, onClose, editName, askAgent
     mutationFn: () => api.mcpCustomUpdate(editName!, parsed!.ok ? parsed!.servers[editName!] : {}),
     onSuccess: (r) => {
       queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
+      queryClient.invalidateQueries({ queryKey: ['mcpGatewayServers'] })
       if (agentSpecNotRewritten(r)) setNotApplied(true)
       else onClose()
     },
@@ -208,10 +215,16 @@ export default function McpCustomServerModal({ open, onClose, editName, askAgent
     else addMutation.mutate()
   }
 
+  // Typed spec JSON is lost on close, so Escape / a backdrop click must not
+  // dismiss it. An untouched edit form (text still equals the loaded spec) and
+  // an applied save both close freely.
+  const dirty = !notApplied && (editing ? text !== loadedText : text.trim() !== '')
+
   return (
     <Modal
       open={open}
       onClose={onClose}
+      guardAccidentalDismiss={dirty}
       title={editing
         ? i18nT('components.mcpCustomServerModal.edit_json', { name: editName })
         : i18nT('components.mcpCustomServerModal.add_custom_server')}
@@ -220,10 +233,18 @@ export default function McpCustomServerModal({ open, onClose, editName, askAgent
       <div className="flex flex-col gap-3 p-1" {...maybe(editing ? undefined : 'mcp.custom-form', guideAnchor)}>
         {!editing && (
           <p className="text-xs text-muted m-0">
-            {i18nT('components.mcpCustomServerModal.paste_an')} <code>{i18nT('components.mcpCustomServerModal.mcpservers')}</code> {i18nT('components.mcpCustomServerModal.block_from_a_readme_a')}{' '}
-            <code>{'{name: spec}'}</code> {i18nT('components.mcpCustomServerModal.map_or_a_single_spec_specs_take')}{' '}
-            <code>{i18nT('components.mcpCustomServerModal.command')}</code>/<code>{i18nT('components.mcpCustomServerModal.args')}</code>/<code>{i18nT('components.mcpCustomServerModal.env')}</code> {i18nT('components.mcpCustomServerModal.stdio_or')}{' '}
-            <code>{i18nT('components.mcpCustomServerModal.url')}</code>/<code>{i18nT('components.mcpCustomServerModal.headers')}</code> {i18nT('components.mcpCustomServerModal.remote')}
+            <Trans
+              i18nKey="components.mcpCustomServerModal.paste_config_hint"
+              components={{
+                servers: <code>{i18nT('components.mcpCustomServerModal.mcpservers')}</code>,
+                map: <code>{'{name: spec}'}</code>,
+                command: <code>{i18nT('components.mcpCustomServerModal.command')}</code>,
+                args: <code>{i18nT('components.mcpCustomServerModal.args')}</code>,
+                env: <code>{i18nT('components.mcpCustomServerModal.env')}</code>,
+                url: <code>{i18nT('components.mcpCustomServerModal.url')}</code>,
+                headers: <code>{i18nT('components.mcpCustomServerModal.headers')}</code>,
+              }}
+            />
           </p>
         )}
         {editing && specQuery.isLoading && (
@@ -245,9 +266,9 @@ export default function McpCustomServerModal({ open, onClose, editName, askAgent
             <Trans
               i18nKey="components.mcpCustomServerModal.stored_header_values_are_hidden"
               // The value the read put in place of every stored header value:
-              // a save that sends it back unchanged keeps the stored value.
-              values={{ marker: Object.values(specQuery.data.spec.headers ?? {})[0] }}
-              components={{ marker: <code className="font-mono" /> }}
+              // a save that sends it back unchanged keeps the stored value. It
+              // is the chip's child, never a value, so <Trans> never parses it.
+              components={{ marker: <code className="font-mono">{Object.values(specQuery.data.spec.headers ?? {})[0]}</code> }}
             />
           </p>
         )}

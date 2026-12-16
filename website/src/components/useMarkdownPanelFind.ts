@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, type RefObject } from 'react'
 import { hasCommandModifier } from '../utils/commandModifier'
 import { useLocalCrewHidden } from './overlayRoot'
+import { matchRanges, searchRuns, watchText } from '../utils/pierreShadow'
 
 /**
  * `MarkdownPanel`'s CSS Custom Highlight registry, and the preview find (Cmd+F)
@@ -37,6 +38,21 @@ const FIND_HL_CURRENT = 'mc-find-current'
 // The annotation (open-composer) highlight lives in utils/annotationHighlight:
 // the artifact hosts paint through the same registry name, and ranges are
 // aggregated per owner so one host's open/close cannot erase another's paint.
+
+/**
+ * Bring a match into view the way a browser's own find bar does: at once.
+ *
+ * A smooth scroll hands the duration to the browser with no cap, so in a long
+ * document every match costs a visible animated travel before it can be read —
+ * and the animation ignores `prefers-reduced-motion`. Stepping through several
+ * matches multiplies that wait, and typing a term restarts it on the first
+ * match each time. `behavior: 'auto'` is the instant jump this find wants.
+ *
+ * `Range` has no `scrollIntoView`, so scroll the match's nearest element.
+ */
+function revealMatch(range: Range | undefined): void {
+  range?.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'auto' })
+}
 
 export function useMarkdownPanelFind({ active, editing, diffMode, isMarkdown, fullscreen, content, previewRef, fullscreenPreviewRef }: {
   active: boolean; editing: boolean; diffMode: boolean; isMarkdown: boolean; fullscreen: boolean; content: string
@@ -108,38 +124,26 @@ export function useMarkdownPanelFind({ active, editing, diffMode, isMarkdown, fu
   const paintFindCurrent = useCallback((idx: number) => {
     const ranges = findRangesRef.current
     paintFind(ranges, idx)
-    // Range has no scrollIntoView; scroll the match's nearest element instead.
-    ranges[idx]?.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    revealMatch(ranges[idx])
   }, [paintFind])
 
-  const runFind = useCallback((term: string, caseSensitive: boolean) => {
+  // `keep` is the match to stay on when the document changed under a find that is
+  // already open; omitted, the term is new and the find starts over.
+  const runFind = useCallback((term: string, caseSensitive: boolean, keep?: number) => {
     clearFindMarks()
     const root = fullscreen ? fullscreenPreviewRef.current : previewRef.current
     if (!root || !term) { setFindCount(0); setFindIdx(0); return }
     const re = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), caseSensitive ? 'g' : 'gi')
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: (n) => (n.nodeValue && n.nodeValue.trim()) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT,
-    })
-    const nodes: Text[] = []
-    let node: Node | null
-    while ((node = walker.nextNode())) nodes.push(node as Text)
-    const ranges: Range[] = []
-    for (const tn of nodes) {
-      const text = tn.nodeValue ?? ''
-      let m: RegExpExecArray | null
-      re.lastIndex = 0
-      while ((m = re.exec(text))) {
-        const r = document.createRange()
-        r.setStart(tn, m.index)
-        r.setEnd(tn, m.index + m[0].length)
-        ranges.push(r)
-        if (m.index === re.lastIndex) re.lastIndex++
-      }
-    }
+    // Code blocks are drawn into shadow roots a TreeWalker cannot enter; the
+    // shared runs read them too, one source line at a time.
+    const ranges = matchRanges(searchRuns(root), re)
     findRangesRef.current = ranges
     setFindCount(ranges.length)
-    setFindIdx(0)
-    if (ranges.length) { paintFind(ranges, 0); ranges[0].startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' }) }
+    const idx = keep === undefined ? 0 : Math.min(keep, Math.max(ranges.length - 1, 0))
+    setFindIdx(idx)
+    if (!ranges.length) return
+    paintFind(ranges, idx)
+    if (keep === undefined) revealMatch(ranges[0])
   }, [clearFindMarks, paintFind, fullscreen, previewRef, fullscreenPreviewRef])
 
   const stepFind = useCallback((dir: number) => {
@@ -164,6 +168,14 @@ export function useMarkdownPanelFind({ active, editing, diffMode, isMarkdown, fu
     runFind(findTerm, findCase)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runFind is stable per `fullscreen`; listing it would re-run on every match repaint
   }, [findOpen, findTerm, findCase, content, fullscreen])
+
+  // A code block is swapped for its highlighted copy after a find has run, which
+  // drops the ranges taken on the first one; find again on the same match.
+  useEffect(() => {
+    const root = fullscreen ? fullscreenPreviewRef.current : previewRef.current
+    if (!findOpen || !findTerm || !root) return
+    return watchText(root, () => runFind(findTerm, findCase, findIdx))
+  }, [findOpen, findTerm, findCase, findIdx, fullscreen, runFind, previewRef, fullscreenPreviewRef])
 
   // Find highlight names belong to the one active panel, so clear them if it
   // unmounts. Annotation ranges use per-owner cleanup in MarkdownPanel.tsx; deleting their
@@ -192,7 +204,12 @@ export function useMarkdownPanelFind({ active, editing, diffMode, isMarkdown, fu
   //   • edit mode — Pierre's editor binds the chord on its own content element
   //     and preventDefault()s it, and #6397's `defaultPrevented` guard in
   //     useMessageSearch already stops chat-find from stacking a second pane.
-  //     Nothing to do here; bail so the editor keeps ownership.
+  //     But the editor only claims it while that content element has focus: an
+  //     edit-mode diff (the editor with a diff baseline) leaves deletion rows,
+  //     separators and the gutter outside it. So the event is let through to
+  //     the editor, and a chord it did NOT claim is stopped on the panel root on
+  //     its way out, before chat-find's document listener — the same yield as
+  //     the read-only surfaces below.
   //   • code preview and read-only diff — there is no in-document find for
   //     these yet (code preview is windowed behind Pierre's <Virtualizer> so a
   //     DOM TreeWalker would silently under-report off-screen matches, and the
@@ -205,10 +222,26 @@ export function useMarkdownPanelFind({ active, editing, diffMode, isMarkdown, fu
   //     still opens over the file, which is honest about what is on screen.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!hasCommandModifier(e) || e.key.toLowerCase() !== 'f') return
+      // Shift is ⌘⇧F / Ctrl+Shift+F, Search all chats, and must reach the registry;
+      // with Command held macOS reports `e.key` as 'f', so the case cannot tell them apart.
+      if (!hasCommandModifier(e) || e.shiftKey || e.key.toLowerCase() !== 'f') return
       if (!active || crewHidden) return                     // hidden tab or another Crew showing: never claim the key
-      if (editing) return                                   // editor owns it (#6397)
       if (!findActiveRef.current) return                    // cursor is in chat → let chat-find handle
+      if (editing) {
+        const panel = (e.target as Element | null)?.closest?.('[data-mc-mdpanel]')
+        if (!panel) {
+          // Focus is not inside the panel, so the editor cannot receive the
+          // chord; yield it here exactly as the read-only branch does.
+          e.stopImmediatePropagation()
+          return
+        }
+        // The editor (inside `panel`) runs first; only an unclaimed chord is
+        // stopped. Removed after this dispatch so it never sees a later key.
+        const yieldUnclaimed = (ev: Event) => { if (!ev.defaultPrevented) ev.stopPropagation() }
+        panel.addEventListener('keydown', yieldUnclaimed, { once: true })
+        setTimeout(() => panel.removeEventListener('keydown', yieldUnclaimed), 0)
+        return
+      }
       if (diffMode || !isMarkdown) {
         // Code preview / read-only diff: no in-document find to open, but keep
         // chat-find from answering with the wrong content. Stopping the event

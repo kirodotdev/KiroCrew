@@ -24,7 +24,7 @@
  * count, sound, native banner, feed styling) skips them. The in-app feed
  * (`NotificationFeed.tsx`) already reads `silenced` for its styling; this hook
  * must exclude the same notes from BOTH its unread count and its
- * latest-note pick, or a muted note still increments the count and fires the
+ * newest-unseen-note pick, or a muted note still increments the count and fires the
  * native banner even though the in-app row correctly shows "muted".
  *
  * A shared hook so the regression tests in
@@ -32,11 +32,13 @@
  * if the effect regresses, tests and production break together.
  */
 import { useEffect, useRef } from 'react'
-import { useAppSelector } from '../store'
+import { shallowEqual } from 'react-redux'
+import { useAppSelector, useAppStore } from '../store'
 // Shared with the tab-title attention count rather than kept file-local: two
 // attention surfaces that spell this rule separately can drift apart, and the
 // backend states it once for all of them.
 import { isSilencedNote } from '../store/notificationsSlice'
+import type { Notification } from '../types'
 // A note's `body` is MARKDOWN by contract -- the detail panel renders it as
 // markdown and producers write `**name** -- description`, `_italics_`,
 // `**Triggers:**` (see `_pending_skill_notification`, dashboard/server.py).
@@ -51,34 +53,67 @@ import { isWindowAway } from './windowAway'
 // embedded instance pane (where Notification.permission is denied by design).
 import { nativeNotificationPermitted, postNativeNotification } from '../lib/nativeNotify'
 import { i18nT } from '../i18n/t'
+import { quietsWorkerNote } from './quietWorkerChats'
+import { crewApiAppOf } from '../components/notifications/crewApiNote'
+
+/** An unread note this hook may toast. A quiet replacement is left out: it is
+ *  a keyed note moving along its lifecycle, which lands in the bell unannounced. */
+const announcesToOs = (n: Notification): boolean => !n.acked && !isSilencedNote(n) && !n.quiet
 
 export function useNativeNotification(botName: string, avatar: string) {
-  const notifCount = useAppSelector(
-    (s) => s.notifications.items.filter((n) => !n.acked && !isSilencedNote(n)).length,
+  // The notes that may toast, kept whole so the effect can read the unseen
+  // note it announces. shallowEqual returns the previous array while every
+  // note is the same object, so the effect runs only when one of them changes.
+  const announcingNotes = useAppSelector(
+    (s) => s.notifications.items.filter(announcesToOs),
+    shallowEqual,
   )
-  const latestNotif = useAppSelector((s) => {
-    const unacked = s.notifications.items.filter((n) => !n.acked && !isSilencedNote(n))
-    return unacked.length > 0 ? unacked[unacked.length - 1] : null
-  })
+  // Read off the store when a note arrives, not subscribed: the root calls
+  // this hook, and the slot list changes on every websocket frame.
+  const store = useAppStore()
 
-  const prev = useRef(0)
+  // A note toasts the first time it is seen, not when the count rises: a keyed
+  // replacement swaps one unread note for another, so the count holds steady
+  // while the user still has something new to hear about. The set is reset to
+  // the current notes each run, so it stays bounded and a note marked unread
+  // again is announced again, as a rising count announced it before.
+  const seen = useRef<Set<string>>(new Set())
   useEffect(() => {
-    if (notifCount > prev.current) {
+    // With "Silence chats opened by Bots and scheduled jobs" on, a note a
+    // worker chat published stays in the bell and raises no OS toast. Decided once, when the note is first
+    // seen: the worker's row can leave the slot list later, and a note judged
+    // again then would toast as new.
+    const slots = store.getState().dashboard.slots
+    const unseen = announcingNotes.filter((note) => !seen.current.has(note.ts))
+      .filter((note) => !quietsWorkerNote(slots, note))
+    seen.current = new Set(announcingNotes.map((note) => note.ts))
+    if (unseen.length > 0) {
+      // Store order runs oldest to newest, so the last unseen note is the
+      // newest one this hook has not seen before.
+      const latestNotif = unseen[unseen.length - 1]
       // The visibility gate sits inside the permission branch on purpose:
       // the best-effort permission prompt below is about capability, not
       // attention, and must not depend on where the window is.
       if (nativeNotificationPermitted() && isWindowAway()) {
-        const delta = notifCount - prev.current
-        const title = latestNotif?.title || botName
+        const delta = unseen.length
+        // A Crew API app's note is titled with the app's name, so its own title
+        // cannot pose as Kiro Crew under the bot's avatar; its title leads the body.
+        const fromApp = latestNotif ? crewApiAppOf(latestNotif) : ''
+        const title = fromApp
+          ? i18nT('components.notifications.notificationCard.from_app', { name: fromApp })
+          : latestNotif?.title || botName
         // stripMd only on the note's own markdown body; the generic fallback
         // and the title are plain text already (the feed renders the title
         // verbatim, never as markdown).
         const noteBody = latestNotif?.body ? stripMd(latestNotif.body) : ''
+        const text = fromApp ? [latestNotif?.title, noteBody].filter(Boolean).join('\n') : noteBody
         const body =
-          noteBody || i18nT('hooks.useNativeNotification.new_notifications', { count: delta })
+          text || i18nT('hooks.useNativeNotification.new_notifications', { count: delta })
         // Best-effort: Android Chrome throws "Illegal constructor" for a
         // page-context Notification even with permission granted; the helper
         // swallows it and the in-app notification center still shows the event.
+        // Service-worker delivery (needed for an installed iOS PWA) lives in
+        // `postNativeNotification` itself, so every call site gets it.
         postNativeNotification(title, {
           body,
           icon: avatar,
@@ -87,11 +122,22 @@ export function useNativeNotification(botName: string, avatar: string) {
           // its own system chime on top of the WebAudio tone — a double
           // sound. Browsers that ignore `silent` are no worse than before.
           silent: true,
+          // The gateway-stamped tag first: the service worker's Web Push
+          // banner for the same note carries exactly this value, so when the
+          // tab is open but hidden the second banner replaces the first
+          // instead of showing twice. A keyed note's stamp is its source and
+          // key, so a replacement takes over its earlier note's banner.
+          // Client-made notes (an approval frame) carry no stamp and never
+          // reach Web Push, so they keep the id chain.
           tag:
+            latestNotif?.tag ||
             latestNotif?.approval_id ||
             latestNotif?.job_id ||
             latestNotif?.task_id ||
             'kirocrew-notif',
+          // The same click target the push banner carries in `data.url`, so
+          // whichever of the two same-tag banners is on screen opens the note.
+          data: { url: latestNotif?.url || '/' },
         })
       } else if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
         // Best-effort only: browsers refuse a prompt with no user gesture
@@ -103,6 +149,5 @@ export function useNativeNotification(botName: string, avatar: string) {
         Notification.requestPermission()
       }
     }
-    prev.current = notifCount
-  }, [notifCount, botName, avatar, latestNotif])
+  }, [announcingNotes, store, botName, avatar])
 }

@@ -6,27 +6,30 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any, Callable
 
-from kiro_crew.llm_helpers import ROUTE_BASELINE_ATTR
+from kiro_crew.llm_helpers import (
+    ROUTE_BASELINE_ATTR,
+    TURN_FALLBACK_ATTR,
+    latch_route_baseline,
+    pick_epoch_host,
+    provider_advertised_ids,
+    provider_fallback_active,
+    resolve_substitute_set_model,
+    route_baseline_latch,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
-        TURN_FALLBACK_ATTR,
         DashboardState,
         LLMEvent,
         _ChatSlot,
         effective_session_key,
-        latch_route_baseline,
         logger,
-        pick_epoch_host,
-        provider_advertised_ids,
-        provider_fallback_active,
-        resolve_substitute_set_model,
-        route_baseline_latch,
         slot_switch_session_lock,
     )
     from kiro_crew.dashboard.chat_turn.crew_log_attribution import _crew_log_model
     from kiro_crew.dashboard.chat_turn.model_fallback import _sync_served_model
     from kiro_crew.dashboard.chat_turn.tool_approval import _auto_approve_reason, _slot_is_trusted
+    from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_stats import _turn_outcome
 
 
@@ -138,10 +141,10 @@ def _jev_route_armed(slot: Any) -> bool:
     Two ways in, and both are the OWNER saying "do not pin this session, let Jev
     name a model per turn":
 
-    * the owner picked the ``Auto (Jev)`` row, which survives as ``slot.jev_route``;
+    * the owner picked the ``Auto (decision model)`` row, which survives as ``slot.jev_route``;
     * the slot's model is ``auto`` -- the picker's inherit row, which the sentinel
       pick also resolves to -- while the Jev preview is on, which is the state the
-      composer chip renders as ``Auto (Jev)``.
+      composer chip renders as ``Auto (decision model)``.
 
     A slot that names NO model (``""``) is not armed. That value is not a choice,
     it is the absence of one, and the runtime replaces it with the resolved model
@@ -418,7 +421,7 @@ async def _route_model_for_turn(
     """Ask ``model.route`` which model this turn should run on, and switch to it.
 
     Called for a NORMAL dashboard chat turn of a slot whose owner picked
-    ``Auto (Jev)`` in the model picker, after the fallback restore probe and before
+    ``Auto (decision model)`` in the model picker, after the fallback restore probe and before
     the prompt is sent. Every refusal -- the seam off, the session unsampled, an
     answer outside the three tiers, a pinned id this account cannot run, a
     timeout, a provider failure, no ``set_model`` seam -- leaves the session on
@@ -584,7 +587,7 @@ async def _route_model_for_turn(
             return
         # No seam to switch through: the tier was answered and cannot be applied,
         # which is a finding rather than a quiet no-op -- the owner picked
-        # Auto (Jev) and every turn would keep the same model with nothing said.
+        # Auto (decision model) and every turn would keep the same model with nothing said.
         await asyncio.to_thread(
             model_route.record_error,
             session_key,
@@ -738,7 +741,42 @@ def _session_auto_approves(state: DashboardState, slot: _ChatSlot) -> bool:
     and authorises nothing: no caller of this function approves, rejects or delays
     a tool call.
     """
-    return _slot_is_trusted(slot) or state.is_yolo_active()
+    return _slot_is_trusted(slot) or bool(state.is_yolo_active() and state.yolo_reaches(slot))
+
+
+def _turn_approval_mode(turn: _ChatTurn) -> str:
+    """The approval mode picked for *turn*, for the usage counter. Never raises.
+
+    Read from memory, the way the picker's own projection reads a scoped grant:
+    never through ``_slot_is_trusted`` (its scope check retires a lapsed grant,
+    and the permission branch must be the one read that does). Approve for me is
+    the person's pick: the owner check is not re-run here (its profile part reads
+    files), so a pick that check holds off still counts. Keep the permission
+    branch's order: a Dashboard card's turn takes no grant, then YOLO,
+    Trust (the person's or a live scoped grant), Reads, approve for me. It asks a
+    question and authorises nothing. A mode that could not be read is ``other``.
+    """
+    try:
+        if turn._card_origin:
+            return "normal"
+        if turn.state.is_yolo_active() and turn.state.yolo_reaches(
+            turn.slot, channel_origin=turn._directive_channel_origin
+        ):
+            return "yolo"
+        from kiro_crew.dashboard.slot_projection import live_trust_scope
+
+        if turn.slot._trust or live_trust_scope(turn.slot):
+            return "trust"
+        if turn.slot._trust_reads:
+            return "trust_reads"
+        from kiro_crew.agent_sdk.kas_approve_for_me import engine_supported
+        from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+
+        picked = effective_session_key(turn.slot) in approve_for_me_keys(turn.state)
+        return "approve_for_me" if picked and engine_supported() else "normal"
+    except Exception:  # an observation may not cost a turn
+        logger.debug("could not read the turn's approval mode", exc_info=True)
+        return "other"
 
 
 async def _tool_risk_meta(
@@ -789,7 +827,7 @@ async def _tool_risk_meta(
             tool=event.tool_name or event.title or "",
             arguments=event.tool_input or "",
             message=message,
-            policy=_auto_approve_reason(slot, state.is_yolo_active()),
+            policy=_auto_approve_reason(slot, state.is_yolo_active() and state.yolo_reaches(slot)),
             session_key=session_key,
             calls_this_turn=calls_this_turn,
             tool_kind=event.tool_kind or "",

@@ -9,18 +9,20 @@ handler, and the exact replies of the commands the dispatcher answers itself.
 from __future__ import annotations
 
 import asyncio
-import time
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 
 import pytest
 from telegram_helpers import _drop_live_config_snapshot  # noqa: F401
 from telegram_helpers import _dispatcher, _dm, _origin, _tg_origin
 
+from kiro_crew import safety_override_grant
 from kiro_crew.messaging.session_resume import RoutingDecision
 from kiro_crew.telegram.commands import build_help_text
+from kiro_crew.telegram.dispatch import commands as dispatch_commands
 from kiro_crew.telegram.transport import TelegramInboundMessage
+from kiro_crew.testing.clock import ManualClock
 
 
 class TestYoloCommand:
@@ -59,7 +61,7 @@ class TestYoloCommand:
         finally:
             self._reset()
 
-    def test_off_on_a_lapsed_grant_closes_the_renew_grace_window(self) -> None:
+    def test_off_on_a_lapsed_grant_closes_the_renew_grace_window(self, monkeypatch: Any) -> None:
         """ "/yolo off" must revoke a grant whose TTL already elapsed.
 
         ``deactivate()`` zeroes the past deadline, and that is what shuts the
@@ -68,14 +70,16 @@ class TestYoloCommand:
         after the operator had been told "YOLO OFF".
         """
         so = self._reset()
+        clock = ManualClock()
+        clock.install(monkeypatch, safety_override_grant)
         d, cli, _ = _dispatcher({7})
         try:
             asyncio.run(d.handle_message(_dm("/yolo on")))
             assert so.is_active() is True
 
-            # Lapse the grant but stay inside the renew grace window.
-            # flake-ok: pre-existing real-clock expiry set 10 s in the past, moved verbatim; tracked for a de-flake pass
-            so._expires_at = time.monotonic() - 10
+            # Lapse the grant but stay inside the renew grace window: the deadline is
+            # read on the injected clock, ten seconds before its now.
+            so._expires_at = clock.monotonic() - 10
             assert so.is_active() is False, "precondition: the grant has lapsed"
 
             asyncio.run(d.handle_message(_dm("/yolo off")))
@@ -162,7 +166,13 @@ class TestCommandDispatchTable:
     @pytest.mark.parametrize(
         ("text", "handler", "args", "kwargs"),
         [
-            ("/compact", "_handle_compact", (_ROUTE, 7), {"session_key": None}),
+            ("/compact", "_handle_compact", (_ROUTE, 7), {"session_key": None, "target": "TARGET"}),
+            (
+                "/compact keep the API decisions",
+                "_handle_compact",
+                (_ROUTE, 7),
+                {"session_key": None, "target": "TARGET", "focus": "keep the API decisions"},
+            ),
             ("/link", "_handle_link", (_ROUTE, 7), {"resumed_key": None}),
             ("/unlink", "_handle_unlink", (_ROUTE, 7), {}),
             ("/stop", "_handle_stop", (_ROUTE, 7), {"origin": "ORIGIN", "session_key": None}),
@@ -171,12 +181,23 @@ class TestCommandDispatchTable:
             ("/voice on", "_handle_voice", (_ROUTE, 7, "on", None), {}),
             ("/title T", "_handle_title", (_ROUTE, 7, "T"), {"session_key": None}),
             ("/cron list", "_handle_cron", (7, "list"), {"caller": "7", "thread": None}),
-            ("/spawn x", "_handle_spawn", (_ROUTE, 7, "x"), {"thread": None, "session_key": None}),
+            (
+                "/spawn x",
+                "_handle_spawn",
+                (_ROUTE, 7, "x"),
+                {"thread": None, "session_key": None, "user_id": 7, "target": "TARGET"},
+            ),
             (
                 "/task run s",
                 "_handle_task",
                 (7, "run s"),
-                {"route": _ROUTE, "thread": None, "session_key": None},
+                {
+                    "route": _ROUTE,
+                    "thread": None,
+                    "session_key": None,
+                    "user_id": 7,
+                    "target": "TARGET",
+                },
             ),
             ("/yolo on", "_handle_yolo", (7, "on", 7), {"thread": None}),
             (
@@ -196,6 +217,9 @@ class TestCommandDispatchTable:
             setattr(d, name, mock)
         if kwargs.get("origin") == "ORIGIN":
             kwargs = {**kwargs, "origin": _tg_origin(7, 7)}
+        if kwargs.get("target") == "TARGET":
+            # The conversation the owner gate authorized rides to the handler.
+            kwargs = {**kwargs, "target": dispatch_commands._command_target(d, self._ROUTE, None)}
 
         asyncio.run(d.handle_message(_dm(text)))
 
@@ -237,6 +261,7 @@ class TestCommandDispatchTable:
     def test_a_forum_command_threads_into_its_topic(self) -> None:
         d, _cli, _sess = _dispatcher({7}, allow_forum=True, allowed_forum_chat_ids=[-100999])
         mocks = {name: AsyncMock() for name in self._HANDLERS}
+        mocks["_handle_voice"] = AsyncMock(side_effect=d._handle_voice)
         for name, mock in mocks.items():
             setattr(d, name, mock)
         for text in ("/voice on", "/spawn x", "/task run s", "/yolo on", "/cron list"):
@@ -254,12 +279,50 @@ class TestCommandDispatchTable:
                 )
             )
         route = ("forum", "-100999:4")
+        # The real /voice handler stored the choice under the topic's own route.
+        assert d._voice_pref == {route: True}
         assert mocks["_handle_voice"].await_args.args == (route, -100999, "on", 4)
         assert mocks["_handle_spawn"].await_args.kwargs["thread"] == 4
         assert mocks["_handle_task"].await_args.kwargs["thread"] == 4
         assert mocks["_handle_yolo"].await_args.kwargs == {"thread": 4}
         # /cron is a host listing: refused in a Topic before its handler runs.
         mocks["_handle_cron"].assert_not_awaited()
+
+
+class TestCompactFocus:
+    """``/compact <text>`` hands the cleaned text to the compaction; a bare one sends nothing."""
+
+    @staticmethod
+    def _run(text: str) -> tuple[AsyncMock, Any]:
+        d, cli, sess = _dispatcher({7})
+        compact = AsyncMock()
+        sess._gp.compact = compact
+        asyncio.run(d.handle_message(_dm(text)))
+        return compact, cli
+
+    def test_the_text_after_the_command_reaches_compact(self) -> None:
+        compact, cli = self._run("/compact keep the API decisions")
+        assert compact.await_args_list == [call("keep the API decisions")]
+        assert cli.edits[-1][1].endswith("Context compacted.")
+
+    def test_a_bare_compact_sends_exactly_what_it_always_did(self) -> None:
+        compact, _cli = self._run("/compact")
+        assert compact.await_args_list == [call()]
+
+    def test_a_blank_argument_is_a_bare_compact(self) -> None:
+        compact, _cli = self._run("/compact   \n  ")
+        assert compact.await_args_list == [call()]
+
+    def test_whitespace_collapses_and_a_long_focus_is_cut(self) -> None:
+        compact, _cli = self._run("/compact keep\n  the\tAPI   decisions")
+        assert compact.await_args_list == [call("keep the API decisions")]
+        compact, _cli = self._run("/compact " + "x" * 2000)
+        assert compact.await_args_list == [call("x" * 500)]
+
+    def test_the_reply_never_claims_the_focus_was_used(self) -> None:
+        _compact, cli = self._run("/compact keep the API decisions")
+        assert "keep the API decisions" not in " ".join(text for text, _ in cli.sent)
+        assert "keep the API decisions" not in " ".join(edit[1] for edit in cli.edits)
 
 
 class TestCommandReplies:
@@ -416,6 +479,46 @@ class TestCommandReplies:
         key, owned = captured[0]
         assert key == self._KEY
         assert owned(_origin(7, 7)) is True and owned(_origin(8, 8)) is False
+
+    def test_a_typed_stop_survives_a_channels_governance_deny(self, monkeypatch) -> None:
+        from kiro_crew.messaging import dispatch
+        from kiro_crew.telegram import transport_dispatch as td
+
+        async def _denied(_channel_type: str) -> bool:
+            return False
+
+        # Denied in both namespaces that read the ceiling, so a strict read
+        # anywhere on the way in drops the stop.
+        monkeypatch.setattr(dispatch, "channel_inbound_permitted", _denied)
+        monkeypatch.setattr(td, "channel_inbound_permitted", _denied)
+        d, cli, sess = _dispatcher({7})
+        d.bot_username = "KiroCrewBot"
+
+        async def _takes_every_reply(_state: Any, msg: Any, _notify: Any) -> bool:
+            return bool(getattr(msg, "reply_to_message_id", 0))
+
+        # A stop is never taken as the answer to a bridged approval note.
+        monkeypatch.setattr(
+            "kiro_crew.telegram.dispatch.bridge_reply.consume_bridged_reply", _takes_every_reply
+        )
+        sess._busy = True
+        # Every other message keeps the strict gate, a cancel word Telegram does
+        # not spell, a stop addressed to another bot and one after this bot's
+        # leading @handle included.
+        for text in ("hello", "!stop", "/stop now", "/stop@OtherBot", "@KiroCrewBot /stop"):
+            asyncio.run(d.handle_message(_dm(text)))
+        assert cli.sent == [] and sess._gp.cancelled == 0
+        asyncio.run(d.handle_message(_dm("/cancel@KiroCrewBot")))
+        stop_reply = TelegramInboundMessage(
+            channel_type="telegram",
+            user_id="7",
+            conversation_id="7",
+            text="/stop",
+            chat_type="private",
+            reply_to_message_id=5,
+        )
+        asyncio.run(d.handle_message(stop_reply))
+        assert sess._gp.cancelled == 2 and cli.sent[-1] == ("🛑 Stopped.", None)
 
     def test_a_topic_stop_answers_in_its_topic(self) -> None:
         d, cli, sess = _dispatcher({7}, allow_forum=True, allowed_forum_chat_ids=[-100999])

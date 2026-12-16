@@ -1,18 +1,10 @@
 """Additional coverage for :mod:`kiro_crew.acp.client`.
 
-Every test in this family drives real product code with injected fakes at the boundary the
-product actually calls (``glob``/``subprocess``/``kiro_sessions_dir``/the hook and
-skill-observer getters), never a live subprocess, sandbox, git or network. The
-POSIX-only tests are marked as such because the branches they exercise
-(``os.kill``, ``/proc``, ``ps``, AF_UNIX sockets) have no Windows equivalent.
-
-This module pins the module-level model and advisory helpers, the stdout and stderr
-drains, the ``SSH_AUTH_SOCK`` repair and process-tree helpers, the client's accessors and
-guards, reset, ``ensure_ready`` and the JSON-RPC transport. The frames a live session
-exchanges live in ``test_acp_client_more_coverage_session_frames.py``, the skill-read,
-hook, audit and advertised-model wiring in ``test_acp_client_more_coverage_observers.py``,
-and the codec refusals in ``test_acp_client_more_coverage_encode_refusal.py``; the shared
-client factory, notification builder and kiro-cli pin in
+Fakes sit at the boundary the product calls; no live subprocess, sandbox, git or network.
+POSIX-only tests use ``os.kill``, ``/proc``, ``ps`` or AF_UNIX sockets.
+Sibling modules: ``test_acp_client_more_coverage_session_frames.py``,
+``test_acp_client_more_coverage_observers.py``,
+``test_acp_client_more_coverage_encode_refusal.py``; helpers in
 ``acp_client_more_coverage_helpers.py``.
 """
 
@@ -32,8 +24,11 @@ from acp_client_more_coverage_helpers import (  # noqa: F401 -- the autouse fixt
     _notify,
     _pinned_kiro_cli_version,
 )
+from redaction_structured_cases import aws_secret
 
 import kiro_crew.acp.client as acp_client
+import kiro_crew.acp.client_start as acp_client_start
+import kiro_crew.acp.runtime_process_tree as runtime_process_tree
 from kiro_crew.acp.client import (
     AcpAuthRequired,
     AcpError,
@@ -55,6 +50,7 @@ from kiro_crew.acp.client import (
     resolve_usable_model,
 )
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+from kiro_crew.mcp_gateway import agent_socket
 
 _POSIX_ONLY = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX-only APIs (os.kill, /proc, ps, AF_UNIX sockets)"
@@ -164,28 +160,23 @@ class TestAdvisoryHelpers:
         err = {"code": -32603, "data": {"details": "Model 'x' is restricted by policy."}}
         assert _substitute_model_from_advisory(err) is None
 
-    def test_substitute_strips_surrounding_quotes(self):
-        err = {
-            "code": -32603,
-            "data": {
-                "details": (
-                    'Model "a" is restricted by your organization\'s settings. '
-                    "Using 'global.anthropic.sonnet' instead."
-                )
-            },
-        }
-        assert _substitute_model_from_advisory(err) == "global.anthropic.sonnet"
-
-    def test_substitute_strips_trailing_punctuation(self):
-        err = {
-            "code": -32603,
-            "data": {
-                "details": (
-                    "Model a is restricted by your organization's settings. "
-                    "Using global.anthropic.sonnet, instead."
-                )
-            },
-        }
+    @pytest.mark.parametrize(
+        "details",
+        [
+            pytest.param(
+                'Model "a" is restricted by your organization\'s settings. '
+                "Using 'global.anthropic.sonnet' instead.",
+                id="substitute_strips_surrounding_quotes",
+            ),
+            pytest.param(
+                "Model a is restricted by your organization's settings. "
+                "Using global.anthropic.sonnet, instead.",
+                id="substitute_strips_trailing_punctuation",
+            ),
+        ],
+    )
+    def test_substitute_is_bare(self, details):
+        err = {"code": -32603, "data": {"details": details}}
         assert _substitute_model_from_advisory(err) == "global.anthropic.sonnet"
 
 
@@ -286,17 +277,69 @@ class TestResolveSshAuthSock:
         try:
             os.utime(old, (1_000_000, 1_000_000))
             os.utime(new, (2_000_000, 2_000_000))
-            monkeypatch.setattr(
-                acp_client,
-                "glob",
-                types.SimpleNamespace(glob=lambda pattern: [str(old), str(new)]),
-            )
+            self._scan_as_linux(monkeypatch, [old, new])
             env = {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
             _resolve_ssh_auth_sock(env)
         finally:
             for s in socks:
                 s.close()
         assert env["SSH_AUTH_SOCK"] == str(new)
+
+    @staticmethod
+    def _scan_as_linux(monkeypatch, paths) -> None:
+        # The Linux scan, over *paths*. tmp_path can be longer than ``sun_path``;
+        # the length rule is not what these tests pin, so it is lifted.
+        monkeypatch.setattr(acp_client.sys, "platform", "linux")
+        monkeypatch.setattr(agent_socket, "_SUN_PATH_MAX", 4096)
+        monkeypatch.setattr(
+            acp_client, "glob", types.SimpleNamespace(glob=lambda pattern: [str(p) for p in paths])
+        )
+
+    @staticmethod
+    def _private_dir(tmp_path, name: str, mode: int = 0o700):
+        folder = tmp_path / name
+        folder.mkdir()
+        folder.chmod(mode)
+        return folder
+
+    def test_a_newer_socket_in_a_folder_others_can_write_is_skipped(self, tmp_path, monkeypatch):
+        own = self._private_dir(tmp_path, "own") / "agent.1"
+        shared = self._private_dir(tmp_path, "shared", 0o777) / "agent.2"
+        socks = [
+            self._bind_under(tmp_path, monkeypatch, f"{p.parent.name}/{p.name}")
+            for p in (own, shared)
+        ]
+        try:
+            os.utime(own, (1_000_000, 1_000_000))
+            os.utime(shared, (2_000_000, 2_000_000))
+            self._scan_as_linux(monkeypatch, [own, shared])
+            env = {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
+            _resolve_ssh_auth_sock(env)
+        finally:
+            for s in socks:
+                s.close()
+        assert env["SSH_AUTH_SOCK"] == str(own)
+
+    def test_a_socket_another_user_owns_is_skipped(self, tmp_path, monkeypatch):
+        theirs = self._private_dir(tmp_path, "theirs") / "agent.1"
+        with self._bind_under(tmp_path, monkeypatch, "theirs/agent.1"):
+            other_uid = os.stat(theirs).st_uid + 1
+            self._scan_as_linux(monkeypatch, [theirs])
+            monkeypatch.setattr(os, "geteuid", lambda: other_uid)
+            env = {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
+            _resolve_ssh_auth_sock(env)
+        assert env == {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
+
+    def test_a_socket_gone_since_the_glob_is_skipped(self, tmp_path, monkeypatch):
+        live = self._private_dir(tmp_path, "own") / "agent.1"
+        with self._bind_under(tmp_path, monkeypatch, "own/agent.1"):
+            self._scan_as_linux(monkeypatch, [live.with_name("agent.2"), live])
+            env = {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
+            try:
+                _resolve_ssh_auth_sock(env)
+            except FileNotFoundError as exc:
+                pytest.fail(f"a socket gone since the glob was raised: {exc}")
+        assert env["SSH_AUTH_SOCK"] == str(live)
 
     def test_darwin_uses_launchd_pattern(self, tmp_path, monkeypatch):
         seen: list[str] = []
@@ -344,17 +387,34 @@ class TestProcessTreeHelpers:
 
     def test_direct_children_falls_back_to_pgrep(self, monkeypatch):
         calls: list[list[str]] = []
+        # A kernel without the per-task children files is the one case pgrep answers.
+        monkeypatch.setattr(runtime_process_tree, "_CHILDREN_INTERFACE", False)
 
         def _fake_check_output(cmd, **kwargs):
             calls.append(cmd)
             return b"4242 4243\n"
 
         monkeypatch.setattr(acp_client.subprocess_mod, "check_output", _fake_check_output)
-        # A PID with no /proc entry falls through the Linux fast path to pgrep.
+        monkeypatch.setattr(
+            acp_client.platform_compat, "trusted_system_bin", lambda name: f"/usr/bin/{name}"
+        )
         assert _direct_children(2**30) == [4242, 4243]
-        assert calls and calls[0][:2] == ["pgrep", "-P"]
+        assert calls and calls[0][:2] == ["/usr/bin/pgrep", "-P"]
+
+    def test_direct_children_without_a_system_pgrep_spawns_nothing(self, monkeypatch):
+        """No pgrep in the system directories means no answer, never a PATH lookup."""
+        monkeypatch.setattr(runtime_process_tree, "_CHILDREN_INTERFACE", False)
+        calls: list[list[str]] = []
+        monkeypatch.setattr(
+            acp_client.subprocess_mod, "check_output", lambda cmd, **kw: calls.append(cmd)
+        )
+        monkeypatch.setattr(acp_client.platform_compat, "trusted_system_bin", lambda name: None)
+        assert _direct_children(2**30) == []
+        assert calls == []
 
     def test_direct_children_swallows_pgrep_failure(self, monkeypatch):
+        monkeypatch.setattr(runtime_process_tree, "_CHILDREN_INTERFACE", False)
+
         def _boom(cmd, **kwargs):
             raise OSError("no pgrep")
 
@@ -691,13 +751,8 @@ class TestEnsureReady:
     async def test_tool_gate_refusal_does_not_retry_the_spawn(self, tmp_path):
         """A gate refusal is a configuration fact, so a respawn re-reads it.
 
-        ``AcpToolGateUnroutable`` documents itself Non-retryable, but it subclasses
-        ``AcpError``, so the generic transport ladder would retry it: attempt 0
-        tears the child down, respawns, hits the identical refusal, and only then
-        raises. That is one wasted spawn plus teardown, and it spends the reconnect
-        budget the distinct type exists to protect.
-
-        Revert-verified: dropping the dedicated handler makes both counters 2.
+        ``AcpToolGateUnroutable`` subclasses ``AcpError``, so without its own handler
+        the transport ladder would retry it and waste a spawn of the reconnect budget.
         """
         client = _client(tmp_path)
         spawns = {"n": 0}
@@ -728,18 +783,57 @@ class TestEnsureReady:
         assert spawns["n"] == 1, "the refusal was retried with a fresh process"
         assert client._kill_process.await_count == 1
 
+    @pytest.mark.asyncio
+    async def test_held_project_config_refusal_does_not_retry_the_spawn(
+        self, tmp_path, monkeypatch
+    ):
+        """A held opencode/MiMo folder whose project config would run code refuses ONCE.
+
+        ``_spawn`` wraps the gate's ``ProjectConfigConsentRequired`` as the non-retryable
+        ``AcpHeldProjectConfig``; ``ensure_ready`` must fail fast on it, not pay a second
+        ``resolve_spawn`` (sandbox preflight, version probe, config digest, git scan) that
+        reaches the same deterministic refusal. Pins the dedicated arm (G2): deleting it,
+        or moving it below the generic ``AcpError`` handler, would retry the refusal and
+        turn this red. Also pins the wrap -- the raised type is ``AcpHeldProjectConfig``
+        and its cause is the gate's ``ProjectConfigConsentRequired``.
+        """
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE
+        from kiro_crew.agent_sdk.project_config_gate import ProjectConfigConsentRequired
+
+        client = _client(tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+        calls = {"resolve_spawn": 0}
+
+        class _RefusingAdapter:
+            async def resolve_spawn(self, _ctx):
+                calls["resolve_spawn"] += 1
+                raise ProjectConfigConsentRequired(
+                    str(tmp_path), ACP_BACKEND_OPENCODE, work_dir=str(tmp_path)
+                )
+
+        # Patch process_adapter_for THROUGH the facade (kiro_crew.acp.client), not on the
+        # client_start owner: it is a mirrored-family name, so a facade patch reaches every
+        # holder (client_start's _spawn included) and its undo restores them all, which a
+        # direct owner patch would not -- pinned by test_facade_mirror_guards.
+        monkeypatch.setattr(acp_client, "process_adapter_for", lambda _b: _RefusingAdapter())
+        monkeypatch.setattr(acp_client_start, "refuse_contested_agent_spec", lambda _a: None)
+        monkeypatch.setattr(client, "_prepare_spawn_workspace", lambda: None)
+        client._cleanup_failed_live_spawn = AsyncMock()
+        client._reset_state = MagicMock()
+
+        with pytest.raises(acp_client_start.AcpHeldProjectConfig) as excinfo:
+            await client.ensure_ready()
+
+        assert calls["resolve_spawn"] == 1, "the held-config refusal was retried"
+        assert isinstance(excinfo.value.__cause__, ProjectConfigConsentRequired)
+        assert excinfo.value.transient is False
+        assert client._cleanup_failed_live_spawn.await_count == 1
+        assert client._reset_state.call_count == 1
+
     def test_sandbox_preflight_translates_the_gate_refusal(self, monkeypatch):
         """The RAW gate exception must not escape the preflight.
 
-        ``acp_tool_gate`` is a leaf module that cannot import this one, so its
-        ``ToolGateUnroutable`` is a plain ``Exception``. That makes it invisible to
-        BOTH handlers around the spawn: it is not an ``AcpError``, so the transport
-        ladder cannot see it, and it is not ``AcpToolGateUnroutable``, so the
-        dedicated non-retrying handler cannot either. Raised raw, a sandbox-floor
-        refusal escaped ``ensure_ready`` entirely and skipped the cleanup every
-        other refusal path runs.
-
-        Revert-verified: dropping the translation raises the raw type and fails here.
+        The leaf module's ``ToolGateUnroutable`` is a plain ``Exception``, invisible to
+        both spawn handlers, so raw it would escape ``ensure_ready`` and skip cleanup.
         """
         from kiro_crew import acp_tool_gate
 
@@ -755,14 +849,8 @@ class TestEnsureReady:
     async def test_sandbox_preflight_is_bounded_on_a_stalled_disk(self, monkeypatch):
         """A preflight that never returns must not hold the spawn open.
 
-        The mask half canonicalizes the home and override roots on disk, and on a
-        stalled mount that wait has no end of its own; nothing else on the spawn
-        path bounds it (``ensure_ready`` times the handshake AFTER the spawn). The
-        deadline turns that into a retryable ``AcpError`` naming the slow disk, and
-        the adapter is not started without its mask.
-
-        Revert-verified: dropping the ``wait_for`` makes this test hang on the
-        stalled worker instead of raising.
+        Canonicalizing roots on a stalled mount never ends, and ``ensure_ready`` times
+        only the handshake. The deadline raises a retryable ``AcpError`` instead.
         """
         import threading
 
@@ -795,13 +883,25 @@ class TestEnsureReady:
     @pytest.mark.asyncio
     async def test_shutdown_kills_and_resets(self, tmp_path):
         client = _client(tmp_path)
-        client._kill_process = AsyncMock()
-        client._reset_state = MagicMock()
+        order: list[str] = []
+        client._kill_process = AsyncMock(side_effect=lambda **kw: order.append(f"kill {kw}"))
+        client._reset_state = MagicMock(side_effect=lambda: order.append("reset"))
+        client._process_tree_confirmed_dead = True
+        client._process = MagicMock()
 
         await client.shutdown()
 
-        client._kill_process.assert_awaited_once_with(force=True)
-        client._reset_state.assert_called_once()
+        from kiro_crew.acp.client_timeouts import _EOF_EXIT_GRACE_SECS
+
+        # A kiro-cli client is given the stdin-close wait before the kill.
+        assert order == [
+            f"kill {{'force': True, 'exit_grace': {_EOF_EXIT_GRACE_SECS!r}}}",
+            "reset",
+        ]
+        # A stale confirmation from an earlier kill does not survive into a kill of
+        # a live process. (With no process left, the reaping reset's verdict stands:
+        # test_bot_chat_app_stop_confirmation.)
+        assert client._process_tree_confirmed_dead is False
 
 
 # ── JSON-RPC transport ──
@@ -883,7 +983,9 @@ class TestTransport:
         proc.stdout = AsyncMock()
         proc.stdout.readline = AsyncMock(return_value=b"")
         client._process = proc
-        client._stderr_lines.append("boom: aws_secret_access_key=AKIAIOSFODNN7EXAMPLE1234")
+        # A synthetic 40-character AWS secret: the shape the plan redacts.
+        secret = aws_secret(seed=91)
+        client._stderr_lines.append(f"boom: aws_secret_access_key={secret}")
 
         async def _fault():
             # Still pending when _read_message checks, so the EOF path awaits it
@@ -897,4 +999,4 @@ class TestTransport:
             await client._read_message(timeout=1.0)
 
         assert "exited (code=42)" in str(caught.value)
-        assert "AKIAIOSFODNN7EXAMPLE1234" not in str(caught.value)
+        assert secret not in str(caught.value)

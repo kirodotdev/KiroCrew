@@ -37,7 +37,7 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.platform.tool_paths import edit_target_candidates, edit_target_strings, is_edit_call
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import is_sensitive_canonical_path
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
@@ -100,6 +100,11 @@ _MAX_PENDING_CANDIDATES_PER_SLOT = 64
 #: the project branch probe's tests read it.
 _GIT_ROOT_WALK_LIMIT = 40
 
+#: Bytes of a ``.git`` file read for its ``gitdir:`` pointer. A real pointer is one
+#: path, so this is far more than one needs and bounds a hostile oversized file,
+#: which is left unjudged (:func:`_gitfile_is_broken`).
+_GITFILE_READ_LIMIT = 4096
+
 #: Paths per transcript seed. A long session can hold thousands of file-change
 #: rows; the newest are the ones worth listing.
 _MAX_SEED_PATHS = 256
@@ -110,15 +115,34 @@ _SHELL_CWD_KEYS = ("working_dir", "cwd", "workdir", "working_directory")
 # A directory token: double-quoted, single-quoted, or a bare run of non-space,
 # non-separator characters. Only absolute or ``~`` paths are kept afterwards.
 _DIR_TOKEN = r"(\"[^\"]+\"|'[^']+'|[^\s;&|()]+)"
-# ``cd <dir>`` at the start of a line or after a separator. The gap before
-# ``cd`` is spaces and tabs only, and line starts come from ``re.MULTILINE``:
-# a gap that could match newlines would let every newline in a long run start
-# a match that rescans the rest of the run, quadratic on the event loop.
+# ``cd <dir>`` at the start of a line, after a separator, or opening a
+# subshell, command substitution or group (``(cd <dir> && make)``,
+# ``$(cd <dir> && pwd)``, ``{ cd <dir>; }``). The ``(`` or ``{`` must itself
+# start a word, so one right after a quote or ``=`` (``echo "(cd /x)"``,
+# ``a=(cd /x)``) is not read as a cd; quoting is not parsed, so after a blank
+# inside quotes it still is, as every separator here is. A group's ``{`` is a
+# word, so a blank follows it. The gap before ``cd`` is spaces and tabs only,
+# and line starts come from ``re.MULTILINE``: a gap that could match newlines
+# would let every newline in a long run start a match that rescans the rest of
+# the run, quadratic on the event loop.
 _CD_RE = re.compile(
-    r"(?:^|&&|\|\||;)[ \t]*(?:builtin[ \t]+)?(?:cd|pushd)[ \t]+" + _DIR_TOKEN, re.MULTILINE
+    r"(?:^|&&|\|\||;|(?:^|(?<=[\s;&|$<(]))\(|(?:^|(?<=[\s;&|(]))\{[ \t])"
+    r"[ \t]*(?:builtin[ \t]+)?(?:cd|pushd)[ \t]+" + _DIR_TOKEN,
+    re.MULTILINE,
 )
-# ``git -C <dir>`` anywhere in the command.
-_GIT_C_RE = re.compile(r"(?:^|[\s;&|(])git\s+-C\s+" + _DIR_TOKEN)
+# ``git -C <dir>`` anywhere in the command, also after git's own global
+# options (``git --no-pager -C <dir>``, ``git -c k=v -C <dir>``). Each option
+# opens with ``-`` and is one blank-free token (``-c`` and its ``k=v`` two),
+# so no option token can be a ``git`` that starts another match: a run of them
+# is matched once, left to right, and a subcommand such as
+# ``git log -C <dir>`` ends the run before its ``-C``. A ``-c`` value must hold
+# its ``=``; a bare one (``-c git -c git ...``) would let every ``git`` in the
+# run start a rescan of the rest, quadratic on the command bound.
+_GIT_C_RE = re.compile(
+    r"(?:^|[\s;&|(])git"
+    r"(?:\s+(?:-c\s+[^\s;&|()=]+=[^\s;&|()]*|--[a-z][a-z-]*(?:=[^\s;&|()]*)?|-[pP]))*"
+    r"\s+-C\s+" + _DIR_TOKEN
+)
 
 
 def _path_fits(path: str) -> bool:
@@ -253,6 +277,35 @@ def _ceiling_dirs() -> set[str]:
     return {os.path.normpath(p) for p in raw.split(os.pathsep) if p}
 
 
+def _gitfile_is_broken(dot_git: str, cur: str) -> bool:
+    """Whether the ``.git`` FILE at *dot_git* names no existing git directory.
+
+    A linked worktree's or a submodule's ``.git`` is a file holding ``gitdir:
+    <path>``, relative to *cur* when not absolute. It is parsed as git parses it,
+    in bytes: the file opens with exactly ``gitdir: `` and the path is everything
+    after that up to the trailing ``\\r`` and ``\\n`` bytes git strips (and before a
+    NUL, where git's string ends), so a path holding a line break, a trailing space
+    or a byte that is not UTF-8 is the path git opens. When that pointer is
+    malformed or its target is not a directory, git cannot open *cur* ("not a git
+    repository: <path>") and stops its discovery there rather than climbing on. A
+    ``.git`` directory, and a file the sensitive-path gate refuses, that cannot be
+    read, or that is longer than :data:`_GITFILE_READ_LIMIT` so its pointer is not
+    all read, are not judged here: the read goes through ``hooks.safe_read_prefix``
+    because ``.git`` can be a link to a file the gateway must not read.
+    """
+    if os.path.isdir(dot_git):
+        return False
+    from kiro_crew.hooks import safe_read_prefix
+
+    data = safe_read_prefix(dot_git, _GITFILE_READ_LIMIT + 1)
+    if data is None or len(data) > _GITFILE_READ_LIMIT:
+        return False
+    if not data.startswith(b"gitdir: "):
+        return True
+    target = data[len(b"gitdir: ") :].rstrip(b"\r\n").split(b"\0", 1)[0]
+    return not target or not os.path.isdir(os.path.join(os.fsencode(cur), target))
+
+
 def find_git_root(path: str) -> str | None:
     """The nearest ancestor of *path* (inclusive) holding a ``.git`` entry.
 
@@ -260,24 +313,29 @@ def find_git_root(path: str) -> str | None:
     tab's touched-repository list and the project chip's branch probe
     (``file_api.project_dirs._project_git_branch``) both go through it, so a
     project reads as a repository on both or on neither. ``.git`` is probed for
-    existence, not ``isdir``: a linked worktree's ``.git`` is a file. A path that
-    does not exist yet (a file the call is creating, in a directory it is
-    creating) still finds its repository through its parents. Like git, the walk
-    never enters a ``GIT_CEILING_DIRECTORIES`` entry above the starting
-    directory -- the same rule the status and log routes inherit from ``git
-    rev-parse --git-dir``, which owns discovery there. Exhausting the ancestor
-    budget raises ``RootWalkLimitReached`` rather than claiming absence; the
-    branch chip degrades to no label and repository tracking records the loss.
-    Pure path arithmetic plus ``exists`` probes: no realpath, no home or
-    sensitivity judgement; callers apply those where they mean something.
+    existence, not ``isdir``: a linked worktree's ``.git`` is a file, and it
+    counts only while its ``gitdir:`` line names an existing directory; a broken
+    one ends the walk with no repository, as git's own discovery ends there
+    (:func:`_gitfile_is_broken`). A path that does not exist yet (a file the call
+    is creating, in a directory it is creating) still finds its repository
+    through its parents. Like git, the walk never enters a
+    ``GIT_CEILING_DIRECTORIES`` entry above the starting directory -- the same
+    rule the status and log routes inherit from ``git rev-parse --git-dir``,
+    which owns discovery there. Exhausting the ancestor budget raises
+    ``RootWalkLimitReached`` rather than claiming absence; the branch chip
+    degrades to no label and repository tracking records the loss. Path
+    arithmetic plus ``exists`` probes and the one bounded ``.git`` file read: no
+    realpath, no home or sensitivity judgement on the walked path; callers apply
+    those where they mean something.
     """
     ceilings = _ceiling_dirs()
     cur = path
     for _ in range(_GIT_ROOT_WALK_LIMIT):
         if cur != path and cur in ceilings:
             return None
-        if os.path.exists(os.path.join(cur, ".git")):
-            return cur
+        dot_git = os.path.join(cur, ".git")
+        if os.path.exists(dot_git):
+            return None if _gitfile_is_broken(dot_git, cur) else cur
         parent = os.path.dirname(cur)
         if parent == cur:
             return None
@@ -329,7 +387,7 @@ def resolve_repo_roots(candidates: Iterable[str], anchor: str = "") -> TouchCand
             roots.remove(root)
             roots.append(root)
             continue
-        if is_sensitive_path(root):
+        if is_sensitive_canonical_path(root):
             continue
         if not _path_fits(root):
             roots.truncated = True

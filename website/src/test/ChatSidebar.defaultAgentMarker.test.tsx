@@ -63,7 +63,14 @@ vi.mock('framer-motion', async () => {
       }
       return React.createElement(tag, { ...clean, ref }, props.children as React.ReactNode)
     })
-  const motion = new Proxy({}, { get: (_t, tag: string) => make(tag) })
+  // One component per tag: a fresh type on every read would remount the subtree.
+  const byTag = new Map<string, ReturnType<typeof make>>()
+  const motion = new Proxy({}, {
+    get: (_t, tag: string) => {
+      if (!byTag.has(tag)) byTag.set(tag, make(tag))
+      return byTag.get(tag)
+    },
+  })
   return {
     motion,
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
@@ -297,5 +304,20 @@ describe('chat sidebar — row tint survives a session switch (#17814)', () => {
     window.history.replaceState({}, '', '/chat?history=1')
     const { container } = renderSidebar({ slots: [], history: PAIR_HISTORY, installedAgents: [], rowAgents: PKG })
     expect(historyMetaLine(container, 'h-pinned').className).toContain('text-[var(--aim)]')
+  })
+})
+
+describe('chat sidebar session row — built-in display name (#21531)', () => {
+  // The row passes the slot's recorded `agent_kind`, so only a TEMPLATE pick of
+  // `kirocrew-conductor` reads "Conductor"; a same-named crewmate keeps its name.
+  const CONDUCTOR_SLOTS: ChatSlot[] = [
+    { key: 'k-tpl', title: 'tpl', running: false, messages: 1, agent: 'kirocrew-conductor', agent_kind: 'template', tags: [], last_ts: LAST_TS },
+    { key: 'k-mate', title: 'mate', running: false, messages: 1, agent: 'kirocrew-conductor', agent_kind: 'member', tags: [], last_ts: LAST_TS },
+  ] as unknown as ChatSlot[]
+
+  it('shows "Conductor" for the template conductor and the name for a crewmate', () => {
+    const { container } = renderSidebar({ slots: CONDUCTOR_SLOTS })
+    expect(label(sessionMetaLine(container, 'tpl'))).toBe('Conductor')
+    expect(label(sessionMetaLine(container, 'mate'))).toBe('kirocrew-conductor')
   })
 })

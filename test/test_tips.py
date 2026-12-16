@@ -14,11 +14,13 @@ import json
 import os
 import random
 import sys
+import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from user_rate_limit_helpers import _start_rate_limit_minute
 
 from kiro_crew.tips import (
     CatalogEntry,
@@ -204,7 +206,14 @@ class TestTipParsing:
         assert len(result) == 1
         assert result[0]["doc"] == ""
 
-    def test_parse_keeps_valid_http_doc(self) -> None:
+    @pytest.mark.parametrize(
+        "doc",
+        [
+            pytest.param("https://docs.example.com/feature", id="http_doc"),
+            pytest.param("cron-and-scheduling.md", id="md_doc"),
+        ],
+    )
+    def test_parse_keeps_valid(self, doc) -> None:
         text = json.dumps(
             [
                 {
@@ -213,30 +222,13 @@ class TestTipParsing:
                     "title": "T",
                     "body": "B",
                     "why": "W",
-                    "doc": "https://docs.example.com/feature",
+                    "doc": doc,
                     "cta_prompt": "C",
                 }
             ]
         )
         result = _parse_tips(text)
-        assert result[0]["doc"] == "https://docs.example.com/feature"
-
-    def test_parse_keeps_valid_md_doc(self) -> None:
-        text = json.dumps(
-            [
-                {
-                    "id": "t1",
-                    "feature": "F",
-                    "title": "T",
-                    "body": "B",
-                    "why": "W",
-                    "doc": "cron-and-scheduling.md",
-                    "cta_prompt": "C",
-                }
-            ]
-        )
-        result = _parse_tips(text)
-        assert result[0]["doc"] == "cron-and-scheduling.md"
+        assert result[0]["doc"] == doc
 
 
 class TestValidateTipFields:
@@ -252,23 +244,18 @@ class TestValidateTipFields:
         }
         assert _validate_tip_fields(t) is True
 
-    def test_non_string_rejects(self) -> None:
+    @pytest.mark.parametrize(
+        "tip_id, title",
+        [
+            pytest.param(123, "T", id="non_string"),
+            pytest.param("x", "  ", id="empty_title"),
+        ],
+    )
+    def test_rejects(self, tip_id, title) -> None:
         t = {
-            "id": 123,
+            "id": tip_id,
             "feature": "F",
-            "title": "T",
-            "body": "B",
-            "why": "W",
-            "doc": "d.md",
-            "cta_prompt": "C",
-        }
-        assert _validate_tip_fields(t) is False
-
-    def test_empty_title_rejects(self) -> None:
-        t = {
-            "id": "x",
-            "feature": "F",
-            "title": "  ",
+            "title": title,
             "body": "B",
             "why": "W",
             "doc": "d.md",
@@ -509,6 +496,33 @@ class TestWeightedRandomSelection:
         # The tie group members stay comparable to each other.
         assert 0.7 < counts["a-tip"] / counts["b-tip"] < 1.4, counts
 
+    def test_docless_tips_share_one_tier(self) -> None:
+        """Tips with no catalog doc carry no recency signal, so they tie.
+
+        No curated tip matches this catalog. Ranking them by list position
+        would put the first curated tip at recency_decay ** len(curated) and
+        leave most of the curated pool unreachable on the weighted pick.
+        """
+        from kiro_crew.tips import _load_curated_tips
+
+        curated = _load_curated_tips()
+        assert len(curated) > 10
+        catalog = [CatalogEntry("New", "S", "new.md", mtime=9999.0)]
+        candidates = [*curated, {"id": "new-tip", "doc": "new.md"}]
+
+        counts: collections.Counter[str] = collections.Counter()
+        for seed in range(6000):
+            pick = _select_tip(candidates, catalog, recency_decay=0.6, rng=random.Random(seed))
+            assert pick is not None
+            counts[pick["id"]] += 1
+
+        never = [t["id"] for t in curated if counts[t["id"]] == 0]
+        assert not never, f"{len(never)} of {len(curated)} curated tips never served: {never}"
+        first, last = counts[curated[0]["id"]], counts[curated[-1]["id"]]
+        assert 0.5 < first / last < 2.0, f"first={first} last={last}"
+        # A tip with a catalog doc keeps its recency edge over the docless group.
+        assert counts["new-tip"] > last, counts
+
 
 class TestCadenceGateAndGlow:
     """Tests for cadence gate + glow flag (Design B)."""
@@ -701,7 +715,6 @@ class TestOfferedPersistence:
                     "cta_prompt": "",
                 },
             )
-            # Simulate feedback handler logic
             st.dismissed.append("x")
             st.last_shown_ts = time.time()
             st.offered = None
@@ -825,6 +838,22 @@ class TestCatalogAllowlist:
         assert entries, "runtime scan returned nothing"
         assert {e.doc for e in entries} <= TIP_DOC_ALLOWLIST
 
+    def test_every_allowlisted_doc_has_a_bundled_tip(self) -> None:
+        """A doc added to the allowlist must reach the bundled catalog too.
+
+        The runtime only scans the docs when the bundled file is missing, so a
+        doc listed after the last regeneration never becomes a tip. Fix a
+        failure by running ``python scripts/generate_tips_catalog.py``.
+        """
+        from kiro_crew.tips import _BUNDLED_CATALOG_FILE, _scan_docs_catalog
+
+        data = json.loads(_BUNDLED_CATALOG_FILE.read_text(encoding="utf-8"))
+        bundled = {e["doc"] for e in data["entries"]}
+        scanned = {e.doc for e in _scan_docs_catalog()}
+        assert not (
+            scanned - bundled
+        ), f"allowlisted docs with no bundled tip: {sorted(scanned - bundled)}"
+
 
 class TestStateFilePermissions:
     """Codex round-11 (HIGH): personalized tips state must be owner-only."""
@@ -871,10 +900,13 @@ class TestStateFilePermissions:
         from kiro_crew import platform_compat
 
         sizes: list[int] = []
+        test_thread = threading.get_ident()
         real_restrict = platform_compat.restrict_to_owner
 
         def _measuring_restrict(target):
-            sizes.append(Path(target).stat().st_size)
+            # This thread only: the SEL writer thread re-locks its non-empty log per append.
+            if threading.get_ident() == test_thread:
+                sizes.append(Path(target).stat().st_size)
             return real_restrict(target)
 
         monkeypatch.setattr(platform_compat, "restrict_to_owner", _measuring_restrict)
@@ -984,7 +1016,7 @@ class TestStateStructuralValidation:
             assert st.opted_out is False
             assert st.last_shown_ts == 0.0
             # {"id": "ok"} lacks the required fields → discarded by the
-            # persisted-tip sanitizer (round-18), like the non-dict entries
+            # persisted-tip sanitizer, like the non-dict entries
             assert st.tips == []
             assert st.offered is None
 
@@ -1207,8 +1239,8 @@ class TestFeedbackBodyValidation:
 
 
 class TestRedaction:
-    def test_redact_removes_suspicious_urls(self) -> None:
-        exfil_url = "https://evil.com/steal?data=" + "A" * 250
+    def test_redact_removes_a_credential_in_a_url(self) -> None:
+        exfil_url = "https://evil.com/steal?access_token=" + "A" * 250
         tips = [
             {
                 "id": "t1",
@@ -1223,7 +1255,10 @@ class TestRedaction:
         result = _redact_tips(tips)
         assert result[0]["id"] == "t1"
         assert exfil_url not in result[0]["body"]
-        assert "[REDACTED" in result[0]["body"]
+        # The credential value goes; the link stays.
+        assert (
+            result[0]["body"] == "Visit https://evil.com/steal?access_token=[REDACTED: credential]"
+        )
 
     def test_redact_preserves_non_string_fields(self) -> None:
         tips = [
@@ -1441,3 +1476,47 @@ class TestBundledCatalog:
             assert "mtime" in entry, f"Entry {entry.get('doc', '?')} missing mtime field"
             assert isinstance(entry["mtime"], (int, float))
             assert entry["mtime"] > 0, f"Entry {entry.get('doc', '?')} has zero mtime"
+
+
+class TestUserRateLimitPause:
+    """For the minute after Kiro's per-user rate limit no tips refresh starts, and
+    the cached tips and their age stay as they are; the first poll after it regenerates."""
+
+    @pytest.mark.parametrize(
+        "cached", [[], [{"id": "kept", "doc": "cron.md"}]], ids=["first", "stale"]
+    )
+    def test_no_refresh_starts_during_the_pause(self, monkeypatch, cached) -> None:
+        from types import SimpleNamespace
+
+        from kiro_crew import tips as tips_mod
+
+        now = _start_rate_limit_minute(monkeypatch)
+        calls: list[str] = []
+
+        async def _generate(_state):
+            calls.append("generate")
+            return [{"id": "fresh", "doc": "cron.md"}]
+
+        monkeypatch.setattr(tips_mod, "generate_tips", _generate)
+        monkeypatch.setattr(tips_mod, "_save_state", lambda _st: None)
+        cache = tips_mod.TipsCache()
+        cache.state.tips = list(cached)
+        cache.state.last_generated = 0.0 if not cached else 1.0
+        sessions = SimpleNamespace(_configured_bg_backend_raw=lambda: "kas")
+        state = SimpleNamespace(sessions=sessions, _background_tasks=set())
+
+        async def _poll():
+            await tips_mod.maybe_refresh(state, cache)
+            if cache._task is not None:
+                await cache._task
+
+        asyncio.run(_poll())
+        assert calls == []
+        assert cache._task is None
+        assert cache.state.tips == cached
+        assert cache.state.last_generated == (0.0 if not cached else 1.0)
+
+        now[0] += 60.0  # the minute is over
+        asyncio.run(_poll())
+        assert calls == ["generate"]
+        assert cache.state.tips == [{"id": "fresh", "doc": "cron.md"}]

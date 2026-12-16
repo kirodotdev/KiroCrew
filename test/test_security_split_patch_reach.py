@@ -3,7 +3,7 @@
 Two splits shaped this family. ``kiro_crew.security`` is a forwarding facade: ``_EXPORTS``
 names the module that owns each re-exported name, and a write on the package lands in that
 owner. The controls the package defined itself live in the owners it imports at its foot
-(``deny_gate``, ``display_safety``, ``memory_audit``, ``text_redaction``).
+(``deny_gate``, ``deny_gate_narrowing``, ``display_safety``, ``memory_audit``, ``text_redaction``).
 ``kiro_crew.security.shell_normalizer`` keeps argv attribution and re-imports what its
 callers name from the lexical owners below it (``shell_normalizer_*.py``).
 
@@ -15,7 +15,7 @@ splits had to keep, for every name the test trees patch through either module: e
 it in the family that reads it as a module global sits in the module each such write lands in,
 and every attribute read of it anywhere in the package goes to that module. A module outside
 the family that imported its own copy of a name (``argv_floor``, ``inline_payload``,
-``perm_verb_mention``, ``exfil``, ``credential_sources``) reads that copy, as it did before
+``exfil``, ``credential_sources``) reads that copy, as it did before
 these splits; a test reaching it patches that module. The patched names are scanned from the
 test trees rather than listed, so a new patch site is covered on the commit that adds it;
 ``_KNOWN_SEAMS`` keeps the scan from passing over nothing, and each detector is pinned on a
@@ -55,14 +55,13 @@ _BINDS_THE_PACKAGE = re.compile(
 #: the stream holdback bounds, ``redact`` beside the stream redactor that defaults to it,
 #: the shell-reader names the argv floor reads late through ``_shell_normalizer``, the
 #: payload-walk helpers the nested-payload extractor calls, a name only a loop over string
-#: constants patches, and the glob pair patched on the reader directly.
+#: constants patches, and the heredoc and token readers patched on the reader directly.
 _KNOWN_SEAMS: dict[str, frozenset[str]] = {
     PACKAGE: frozenset(
         {
             "SecurityEventLog",
             "maintenance_executor",
             "_emit_deny_event",
-            "_emit_deny_exception_event",
             "_deny_segment_views",
             "_STREAM_HOLDBACK_MAX",
             "_STREAM_DISCARD_MAX",
@@ -77,7 +76,7 @@ _KNOWN_SEAMS: dict[str, frozenset[str]] = {
             "_decode_shell_quoted_literals",
         }
     ),
-    READER: frozenset({"_brace_pairs", "_glob_to_regex"}),
+    READER: frozenset({"_heredoc_body_quotes_literal", "_self_tokens"}),
 }
 
 
@@ -182,6 +181,7 @@ def loop_patched_names(source: str | ast.Module) -> dict[str, set[str]]:
 
 
 @functools.lru_cache(maxsize=1)
+@source_corpus.untraced()
 def _corpus_patched_names() -> dict[str, frozenset[str]]:
     """Target -> every name the test trees patch through it, scanned once per worker."""
     found: dict[str, set[str]] = {PACKAGE: set(), READER: set()}

@@ -2,12 +2,12 @@
 
 ## Overview
 
-Dashboard text-to-speech has three providers: the host's built-in speech engine,
-local Piper, and Amazon Polly. `voice_reply.DEFAULT_PROVIDER` selects the
+Dashboard text-to-speech has two providers: the host's built-in speech engine
+and Amazon Polly. `voice_reply.DEFAULT_PROVIDER` selects the
 built-in engine unless configuration selects a valid provider, because it is the
 only one that needs nothing installed on macOS and Windows.
-`chat_voice.api_voice_synthesize()` streams local Piper PCM as small WAV chunks,
-sends built-in-engine output as one WAV chunk, and streams Polly sentences as MP3.
+`chat_voice.api_voice_synthesize()` sends built-in-engine output as one WAV
+chunk and streams Polly sentences as MP3. There is no local `piper` provider (`speech_providers.REMOVED_PROVIDERS`).
 Every synthesis has a request identity so the browser can reject audio from a
 stopped request.
 
@@ -22,6 +22,19 @@ agent-writable directory cannot be handed LLM text. The answer is `None` on any
 platform whose engine binary is missing; Linux is the common case — a stock
 Ubuntu Desktop ships the espeak-ng library and data but not the CLI — and that is
 reported as unavailable rather than papered over.
+
+Windows answers `None` too when Windows PowerShell runs in Constrained Language
+Mode, the mode an AppLocker or WDAC policy imposes: both SAPI scripts need
+`Add-Type` and `New-Object`, which that mode refuses, so the engine would be
+reported and then fail every call. `powershell_language_mode.full_language()`
+asks PowerShell for `$ExecutionContext.SessionState.LanguageMode` once per process
+(the headless desktop update's overnight check asks the same probe); a printed mode
+other than `FullLanguage` means no engine, so the dashboard's synthesis answers
+`voice_unavailable`. A manual Read aloud that allowed a client fallback is then
+spoken by the webview's own engine when client speech is available; any other
+request shows the failure notice. A probe that cannot run leaves the engine
+reported. The probe is a process start, so it sits behind the same worker-thread
+offload as the stats below.
 
 Resolution is a handful of directory stats, and a stat is not bounded: a fixed
 directory on a stalled network or fuse mount blocks, and one loop serves every
@@ -76,11 +89,6 @@ Two properties are load-bearing:
   `test_spawn_audit.py::FIRST_PARTY_SPAWNS` with that reasoning, and
   `test_sapi_claims_the_first_party_carve_out` asserts on the REAL argv that
   neither the voice nor the text appears in it.
-
-  One consequence to keep in view: Piper keeps no carve-out, so fixing its
-  `Scripts\piper.exe` resolution makes `is_available()` report it usable while a
-  spawn still fails closed on Windows without the global opt-in — Piper there is
-  found, not yet audible.
 - **Text never reaches argv.** `say` and `espeak-ng` read it on stdin. SAPI
   reads it from a temp file whose path is interpolated into a base64
   `-EncodedCommand` payload, so no quoting decision is made about model output.
@@ -95,7 +103,12 @@ selector (a name for `say` and SAPI, a language code for `espeak-ng`); empty
 means the OS default voice.
 
 `list_system_voices()` enumerates the engine's voices and
-`_parse_system_voices()` normalizes the three listing formats.
+`_parse_system_voices()` normalizes the three listing formats. The SAPI listing
+script sets PowerShell's output encoding to UTF-8 before it writes anything:
+Windows PowerShell 5.1 otherwise writes piped output in the console's OEM code
+page, and a voice name outside ASCII would then not select its voice again. The
+pin switches the code page of the console the child runs in, so the listing gets a
+hidden console of its own (`CREATE_NO_WINDOW`) rather than sharing the gateway's.
 `chat_voice.api_voice_system_voices()` serves them at
 `GET /api/voice/system-voices` as `{available, voices}`, cached for an hour, and
 reports `available: false` for a host with no engine without spawning a probe.
@@ -123,10 +136,22 @@ Telegram and dashboard paths. Three rules:
   decision an operator made. The type is checked before the membership test,
   because `config.json` can hold a list or dict where a string belongs and
   `in VALID_PROVIDERS` would raise on those.
-- An **unnamed** provider on a section that already carries `piper_model` keeps
-  Piper. That section is a working Piper install from before the built-in engine
-  became the default, and resolving it to the default would silently downgrade it
-  to a lower-quality voice on upgrade.
+- A removed provider (`voice_reply.REMOVED_PROVIDERS`, today `piper`) resolves
+  to `DEFAULT_PROVIDER`, and an unnamed provider on a section that still carries
+  `piper_model` resolves like any absent provider (`default_provider()`, which
+  is `DEFAULT_PROVIDER` on a standalone install), each with one warning per
+  process naming the removal. The
+  section's `piper_*` keys stay in `config.json` unread, so a downgrade still
+  finds them, and no file on disk is touched.
+
+### Registered providers
+
+A composed edition can add TTS providers through the `speech` slot on `PlatformContext` (`SpeechProviderRegistry.tts_providers()`; see `platform-context.md`). The default registry adds none, so a standalone install has exactly `VALID_PROVIDERS`. The built-in sets (`VALID_PROVIDERS`, `REMOVED_PROVIDERS`, `DEFAULT_PROVIDER`) are defined in `speech_providers` and served by `voice_reply`, so boot validates a registry against them without loading the synthesis code. `voice_reply.valid_providers()` is the built-ins plus the registered names.
+
+- **Collision rule.** A registered name may not be a built-in (`polly`, `system`) or a removed provider (`piper`), may not be blank and may not repeat. `speech_providers.validate_speech_registry` refuses any of these at boot with `PlatformCompositionError`, so an edition can add a provider but never replace one.
+- **Default precedence.** A stored provider always wins. Only an absent, null or empty value takes `voice_reply.default_provider()`: the edition's `default_tts()` when it names a selectable provider, else `DEFAULT_PROVIDER`. An invalid stored value still falls back to `DEFAULT_PROVIDER`, never to the edition default, for the same reason it never falls back to Polly.
+
+`GET /api/voice/config` serves the same `providers` list the STT config does (`stt-streaming.md` § "The capability `providers` list"): a built-in row is `{name, builtin: true}` with no probe, a registered row carries `name`, `label`, `builtin`, `available`, `reason`, `action`, `error`; built-ins first in `system`, `polly` order. The Settings picker (`VoicePanel`) renders its options from it and falls back to its own `PROVIDER_OPTIONS` when the list is absent. A registered provider shows none of the built-in field sets; when it cannot run, `SpeechProviderNotice` shows its `reason` under the picker: through `ErrorNotice`, with the agent hand-off, when `error` says its check timed out or raised, and otherwise as status text with any sign-in hint.
 
 ## Components
 
@@ -134,14 +159,54 @@ Telegram and dashboard paths. Three rules:
 |---|---|---|
 | Dashboard routes | `dashboard.routes.sessions.register()` | Registers synthesis, cancellation, configuration, both voice catalogues, and synthesis shutdown cleanup. |
 | Voice endpoints | `dashboard.chat_voice.api_voice_config()`, `api_voice_synthesize()`, `api_voice_cancel()`, `api_voice_voices()`, and `api_voice_system_voices()` | Read and persist configuration, synthesize and interrupt dashboard speech, and return the Polly and built-in-engine catalogues. |
-| Provider implementation | `voice_reply.synthesize_speech()`, `streaming_piper_reply()`, `streaming_voice_reply()`, and `stitch_mp3s()` | Redacts text, selects a provider, streams local PCM, and joins completed Polly chunks. |
-| Resident local voice | `piper_runtime.PiperRuntime`, `piper_worker.serve()` | Owns one sandboxed Piper model and serial framed requests, with cancellation, idle, model-change, and shutdown cleanup. |
+| Provider implementation | `voice_reply.synthesize_speech()`, `streaming_voice_reply()`, and `stitch_mp3s()` | Redacts text, selects a provider, and joins completed Polly chunks. |
 | Streaming playback | `website/src/hooks/websocket/voicePlayback.ts`, `website/src/lib/voicePlayback.ts` | Detects speech boundaries, coalesces pending requests, schedules PCM on one audio clock, and handles interruption. `website/src/hooks/useWebSocket.ts` composes it and routes the `voice_*` frames and the stream and turn boundaries to it. |
 | Playback failures | `website/src/components/VoicePlaybackNotice.tsx` | Displays localized playback or provider failures and retains their machine code in the error report. |
 | Settings | `website/src/pages/settings/VoicePanel.tsx` | Updates auto-speak, provider, and the selected provider's settings; fetches each provider's voice catalogue only while that provider is selected. |
-| Slack reply | `slack.handler.handle_message()`, through `_reply_by_voice()` and `_safe_voice_reply()` (`slack/handler_runtime/voice.py`) | Starts a background provider-aware voice reply when thread, global, or voice-input settings allow it. |
+| Slack reply | `slack.transport_dispatch.handle_message_transport()` (the default `messaging.use_transport` path, through `slack.transport_voice.speak_finished_turn()`) and the native `slack.handler.handle_message()`, both through `_reply_by_voice()` and `_safe_voice_reply()` (`slack/handler_runtime/voice.py`) | Starts a background provider-aware voice reply when thread, global, or voice-input settings allow it. |
+| WhatsApp reply | `whatsapp.transport_dispatch.WhatsAppDispatcher._speak_reply()` | Answers an inbound voice note with a push-to-talk note after the text when `whatsapp.auto_reply_to_voice` is on. Polly only: it passes `ogg_opus=True` through `synthesize_and_deliver()`, so Polly writes Ogg/Opus (`.ogg`), the container a WhatsApp voice note plays; the built-in engine's WAV is skipped rather than sent. |
 
 ## Dashboard auto-speak
+
+Speech follows the slot on screen, `storeFocusedSlot()`
+(`website/src/lib/storeFocusedSlot.ts`, the same resolver the focus
+announcement in `attention.ts` reads): a crewmate thread mounted on the
+Crewmates page, else `chat.activeSlot`. The Crewmates page never moves
+`chat.activeSlot`, so without the first source a crewmate's chat could neither
+read a reply aloud nor auto-speak one. Below, "the active slot" means this slot.
+Opening or leaving a crewmate thread is a focus change like a slot switch
+(`attention.ts` resets playback through the same `onActiveSlotChange`).
+A crewmate's pane mounts its own `VoicePlaybackNotice` for its slot, without
+the Ask the agent hand-off because the pane holds an unsent draft; while it
+reports blocked playback, the crewmate's replies reveal their action rows, as
+the Sessions chat's do. At `chat_done` with no streaming row, the tail falls
+back only to an assistant row of the turn that ended (`replyOfLastTurn` stops
+at the turn's opener), so a turn that failed before any reply text reads
+nothing aloud instead of an earlier reply. In a Sessions chat that row must
+also be one the transcript draws (`isHiddenReplyAt`), so an invisible-only or
+policy-block steering-only row cannot displace the visible reply above it; in a
+crewmate thread it must be one the chat draws as speech (`isCrewmateSpeech`),
+so a status row it hides, such as a compaction notice, is never read aloud.
+A crewmate reply's More menu offers the same Read aloud as a Sessions reply
+(`website/src/pages/chat/speakReply.ts`, wired by `ChatPaneTranscript` for a
+crewmate pane only).
+
+With `voice_reply.auto_speak_after_dictation` on (Settings > Voice, "Auto-speak
+only replies to dictated messages", under Auto-speak), auto-speak reads a reply
+aloud only when the turn it ends holds a message this tab sent from dictation:
+the turn's opener or a steer into it. Each composer send that consumed dictated
+provenance (`dictationProvenance.ts`, the record `stt.dictation_note` reads)
+notes its `meta.sendId` in memory (`noteDictatedSend`), and `turnWasDictated()`
+walks the slot's rows back to the opener looking for one among each user row's
+send ids (`rowSendIds`, so a merged queue row counts every send). A steer of any
+role stays inside the turn, and a crewmate send counts like any other send. A
+send still waiting in the queue counts toward the turn it later opens; once its
+row is written behind the running turn (`queuedEntryId`), it also decides the
+rest of that running reply, because the live tab sees no turn end between the
+two. Replies to typed messages, option clicks and app launches, and turns this
+tab did not send (a schedule, a sub-agent result, an auto-nudge, another tab)
+stay silent; after a reload the record is gone, so those replies stay silent
+too. Read aloud, mute and the focused-slot rule are unchanged.
 
 The socket's chat-stream buffer (`website/src/hooks/websocket/streamBuffers.ts`)
 batches `chat_chunk` text and, after it updates the Redux streaming message,
@@ -168,13 +233,28 @@ after a newer response starts.
 
 For Polly, `api_voice_synthesize()` iterates
 `voice_reply.streaming_voice_reply()`, broadcasts each `voice_chunk`, then
-uses `stitch_mp3s()` to broadcast `voice_complete`. For Piper,
-`_synthesize_piper_stream()` broadcasts `voice_chunk` frames while the child
-still runs and collects bounded PCM for one WAV `voice_complete` replay clip.
+uses `stitch_mp3s()` to broadcast `voice_complete`. `stitch_mp3s()` hands
+ffmpeg's concat demuxer a list file, so the command line stays one length for
+any chunk count (Windows refuses one over 32,767 characters). When the stitch
+fails (no ffmpeg, a non-zero exit, a timeout), every chunk has still been sent, so
+`voice_complete` is broadcast without `audio` or `audioMime`, a WARNING is
+logged, and the HTTP response is unchanged.
+When a voice child (the stitch's ffmpeg, a built-in engine, the system voice
+probe, the Polly `aws` call for synthesis or the voice list) is cancelled or
+passes its timeout (30 s for the stitch and Polly synthesis, 15 s for the
+voice list), it goes to `platform_compat.kill_and_reap()`: the child is killed
+and waited for, up to `REAP_TIMEOUT_SECS` (10 s), in a shielded task, so a
+repeat cancel cannot cut the wait short. On Windows the kill takes the child's
+whole tree, so the CLI an `aws.cmd` launcher runs ends with it. Only then are
+its temp files removed: Windows refuses to remove
+a file the child still holds, which would leave the stitch's list file, its
+output and the chunks in the temp folder. The cancel is raised afterwards; a
+cancel that lands on the reap after a timeout is raised too, instead of the
+timeout's result.
 The built-in engine broadcasts its completed WAV. Only the explicit Polly
 provider reaches the Polly branch; a future provider cannot silently reach a
-paid AWS service. Both event types include `audioMime` and echo the synthesis `request_id`.
-`voice_complete` also updates the Redux
+paid AWS service. Both event types echo the synthesis `request_id`, and carry
+`audioMime` with their audio. A `voice_complete` with audio also updates the Redux
 `voiceAudio` field; `UseWebSocketCoverage.voice.test.tsx` covers that state update.
 
 `VoicePcmPlayer` decodes WAV chunks in order and schedules their sources on one
@@ -241,94 +321,65 @@ error journal at the WebSocket playback owner before dispatching the UI event.
 Thus failures are recorded even when ChatPage is unmounted. The notice consumes
 the same report without creating a duplicate; it owns only page-local recovery.
 
-## Local synthesis pipeline
+## Admission
 
-When no custom `piper_binary` is configured and the gateway interpreter has a
-compatible Piper Python API, `streaming_piper_reply()` uses the dashboard's
-`PiperRuntime`. API capability probing runs off the event loop and never loads
-a voice in the gateway. The owned `python -m kiro_crew.piper_worker` subprocess
-loads `PiperVoice` once and serves serial requests over stdin/stdout. Every
-bounded frame has a type and request identity; PCM additionally carries its
-sample rate. Explicit `ready`, `done`, and `error` frames establish lifecycle and
-request boundaries without relying on quiet periods or process exit.
+The dashboard admits at most two syntheses (`chat_voice._MAX_ACTIVE_SYNTHESES`).
+Each browser already serializes its sentence requests; further requests receive
+HTTP 429 with `voice_busy`, which is retryable after the outstanding work
+finishes. Cancelled work keeps its slot until the request task has unwound.
+`test/test_voice_streaming.py` covers request identity, cancellation before and
+during synthesis, and malformed requests.
 
-The dashboard owns at most one loaded Piper model. Changed model/config paths,
-sizes, or modification times retire the old worker before a replacement starts.
-The dashboard admits at most two syntheses: the resident path runs one and can
-queue one, with its 180-second deadline covering both the wait and synthesis.
-Each browser already serializes its sentence requests; the waiter serves
-concurrent clients. Further requests receive HTTP 429 with `voice_busy`, which is
-retryable after the outstanding work finishes. Cancelled work continues to occupy
-capacity until its subprocess and sandbox resources have been reaped. Two clients
-interrupting together can therefore receive 429 for their immediate replacements;
-they can retry Read aloud once cancellation finishes. Releasing admission before
-reaping would let repeated interrupts exceed the model/process bound.
-Successful requests retain it for up to 120 seconds of inactivity. Cancellation,
-an early generator close, malformed output, or a request timeout kills and reaps
-the active worker; a cancelled waiter does not kill another request's worker.
-Application shutdown closes the runtime after cancelling active HTTP requests.
-The first request after startup, eviction, or cancellation still pays the model's
-cold-load and initial phonemizer cost; residency improves subsequent requests,
-not cold inference. Cleanup runs in a tracked, shielded task so repeated
-cancellation cannot abandon the child or its sandbox launcher; the next start
-and shutdown join any outstanding reap before proceeding.
+## Speaking speed
 
-An explicit `piper_binary` or a missing/incompatible Python API retains the CLI
-fallback with `--output-raw`. It loads one model for all phrases in that request.
-Its raw PCM has no reliable per-line end marker, so EOF defines completion. The
-CLI is not reused across requests by guessing that silence means completion.
-Its request retains and shields the bounded reap and sandbox-file cleanup task
-until completion, including when another stop or shutdown cancels it again.
+The playback bar's speed control (`components/VoiceSpeedControl.tsx`) lives in
+the bar's second row, beside Read again (see "Playback bar, Pause and Resume").
+It is a labelled radio group ("Speed") of the presets in
+`lib/voiceSpeed.ts` (80%, 100%, 120%, 150%). Choosing one saves it with
+`PUT /api/voice/config` as the `rate` percentage, the same `voice_reply.rate`
+that Settings → Voice → Speed edits. The presets are a subset of the rates that
+dropdown lists (`VOICE_RATE_OPTIONS`, shared by both), so Settings always shows
+the rate chosen on the bar. Each option shows its rate as a locale-formatted
+percentage, and the checked one is the saved rate; a rate set in Settings that is
+not a preset leaves none checked. Tab reaches the checked option, the arrow keys,
+Home and End move focus between options without saving, and Space or Enter
+chooses, so passing over an option never writes it. The control shares the
+`['voiceConfig']` query with the Settings page, so the two always agree and the
+choice survives reloads. The options are disabled until the saved rate has
+loaded. While a save is pending they stay focusable but carry `aria-disabled`
+and `aria-busy` and ignore every choice, so the option just chosen keeps focus
+and optimistic updates cannot overlap. Choosing the checked option saves
+nothing. When Polly's neural engine is selected, the options are disabled and
+a short line explains that speed is unavailable; Polly rejects the prosody tag
+that applies a rate for its other engines. Load failures use a compact
+`ErrorNotice` row under the group and offer Retry. A save failure restores the
+previous rate and appears once in the composer dock, where it survives the
+playback bar unmounting until it is dismissed or another save starts. Every
+settlement invalidates and refetches `['voiceConfig']`, then broadcasts
+the rate the gateway actually stored. The choice also broadcasts
+`voice-config-changed` with only
+`{ rate }`; the playback owner records it for the client-speech fallback and
+ignores any such event that carries no `autoSpeak`, so a speed change never
+stops the reading. Read again replays through the same synthesis path, so the
+replayed sentences use the rate saved at that moment.
 
-A successful gateway API probe does not guarantee that the isolated worker can
-import and run Piper. If that worker fails before sending any PCM, a synthesis
-or protocol failure, or a non-permission OS failure, can use the discovered CLI
-after the worker is reaped. No available CLI preserves the original failure.
-After any PCM, failure is propagated without replay. Cancellation, timeout,
-sandbox or permission refusal, invalid request/model settings and output limits
-never trigger fallback. One outer 180-second deadline covers both attempts,
-including capability probing and queueing; fallback does not reset the budget.
-Both timeout scopes use `piper_runtime.REQUEST_TIMEOUT_SECONDS`; the runtime
-retains its own bound when called directly. The worker, resident reader, and CLI
-reader share `piper_worker.MAX_AUDIO_BYTES`.
-
-Both paths use `split_sentences()` for CJK/Latin punctuation and newlines, and
-`_piper_phrases()` bounds unpunctuated phrases while preserving their tails.
-
-The model JSON declares the actual sample rate. Invalid or absent audio format
-is a coded failure before spawn; a guessed rate would change pitch and playback
-speed. PCM is signed little-endian mono Int16. Pipe reads are bounded by
-`_PIPER_CHUNK_SECONDS`, and an odd trailing byte carries into the next read.
-`pcm_to_wav()` wraps complete samples for immediate browser decoding. Replay
-encoding runs off the event loop. Piper's own inference still determines when
-the first samples become available; chunk size is not a promised synthesis
-latency.
-
-Model and configuration paths pass the shared sensitive-path gate before the
-gateway reads configuration or starts a worker. Protected paths and paths whose
-resolution stalls fail closed with `voice_model_path_forbidden`; the refusal
-does not include file contents.
-
-The provider bounds total output and runtime and drains stderr concurrently;
-the CLI retains only a bounded diagnostic tail and the resident worker discards
-native diagnostics instead of retaining user text. CLI failure logs pass that
-tail through `redact_log_via_context`, preserving an installed credential policy
-and withholding diagnostic text when its composition fails. Cancellation, timeout, output
-overflow, and early generator closure kill and reap the child before removing
-sandbox resources. The worker uses the same standard sandbox and subprocess
-resource ceilings as the CLI, without an unconfined first-party exception.
-Both dashboard Piper spawn paths remove credential-bearing environment keys
-with the shared `scrub_env` helper and prepare cgroup argv off the event loop,
-matching the upstream built-in engine's controls without changing sandbox policy.
-Unsupported sandbox environments still fail closed. The dashboard explicitly
-closes the generator even when a request is interrupted while it is suspended
-at a yield. `test/test_voice_streaming.py` verifies first PCM before child exit
-through real OS pipes, odd-byte alignment, full replay, errors, and cancellation.
-`test/test_piper_runtime.py` additionally exercises real framed pipes, reuse,
-model replacement, active and waiting cancellations, protocol limits, idle
-eviction, and shutdown. Malformed requests and invalid provider PCM retire the
-worker without a success frame or processing the next request; entrypoint tests
-also verify that model-load failures return a bounded error without native text.
+The gateway applies the rate when it synthesizes, so pitch stays natural for
+every provider that accepts a speaking rate, and reads the saved value on each
+request. Polly's neural engine is the exception: it cannot accept the prosody
+tag, so the bar disables the speed options instead of claiming a change that
+would not happen. On every other path the new speed applies to sentences
+synthesized after the choice. Audio already synthesized or
+queued keeps its old speed, and a reply the built-in engine renders as one
+file (a manual Read aloud) keeps it until the next reply. The Web Speech
+fallback sets `utterance.rate` once when it starts, so it also applies from the
+next reply. Because a choice can therefore change nothing audible right away,
+a saved choice shows a one-line polite status under the group: "Applies to what
+is read next. Press Read again to hear the whole reply at this speed." Read
+again resynthesizes or respeaks the reply from its first sentence on every path,
+so it plays at the new rate. The note is empty until the first saved choice,
+clears while the next choice saves, stays empty after a failed save, and goes
+away with the bar. Its live region is always mounted but takes no space while
+empty, so the group never moves when it appears.
 
 ## Interruption
 
@@ -336,8 +387,18 @@ also verify that model-load failures return a bounded error without native text.
 Read aloud request. This replaces a prior synthesis even during model loading,
 before any audio has started. `useVoiceInput` also dispatches it when an actual
 batch or streaming recording starts, before microphone acquisition, so the
-recognizer does not capture ongoing synthesized speech. Hover prewarming does
-not interrupt playback. Clicking Read aloud while audio plays stops it.
+recognizer does not capture ongoing synthesized speech. That covers every
+surface built on the hook: the chat composer and the document comment boxes'
+`CommentVoiceButton` (selection comment, image-box comment and thread reply;
+`stt-streaming.md` § "Comment-box dictation"), so pressing a comment box's mic
+stops a reply being read aloud. Hover prewarming does
+not interrupt playback. Clicking Read aloud while audio plays stops it, on
+whichever reply it is clicked, so while `voicePlaying` is set the More menu
+item reads "Stop reading" with a stop glyph (`SpeakMenuItem`). While audio
+is still being prepared a click starts that reply instead, so the item keeps
+reading "Read aloud" until playback begins. The item reads the store only
+under a react-redux Provider, because the app SDK's `ChatEmbed` renders
+`AssistantMessage` with no store.
 The playback owner (`website/src/hooks/websocket/voicePlayback.ts`) maps the
 event to `stopVoice()`, which stops scheduled PCM sources,
 pauses an active media element, revokes queued blob URLs, invalidates pending
@@ -354,6 +415,19 @@ auto-speak also stops current speech. Every accepted `voice_chunk`,
 active slot; clearing the known IDs makes late frames inert even after the
 muted flag is reset for another response.
 
+The playback bar's Read again button dispatches `voice-restart`. The playback
+owner keeps the synthesis requests of the current playback context in the order
+they were spoken (the merged sentence text of an auto-speak request, the whole
+reply of a manual Read aloud with its client-fallback flag), and `stopVoice()`
+empties that list, so Stop, a new turn, a new manual Read aloud and a slot
+change each start a context with nothing to replay. Restart tears down output
+and in-flight requests like Stop does, then unmutes, keeps the speech progress
+so a reply still streaming under auto-speak continues after the replayed
+sentences, and submits the saved requests again, each as its own request, in
+order. A request cancelled by the restart keeps its old `request_id`, so its
+late frames are inert. With nothing saved (before anything was spoken, after
+Stop) the event does nothing.
+
 The backend keys active synthesis by `(slot, request_id)` in an application-owned
 registry. `POST /api/voice/cancel` cancels the matching handler, which closes its
 provider stream and releases its child. A bounded, expiring cancellation record
@@ -362,11 +436,67 @@ cannot cancel another request in the same slot. `register_voice_lifecycle()`
 cancels active work during dashboard shutdown, and the registry bounds concurrent
 synthesis so simultaneous local requests cannot load unbounded models.
 
+## Playback bar, Pause and Resume
+
+In a Sessions chat, `VoicePlaybackBar` sits above the composer while
+`voicePlaying` or `voicePreparing` is set. It shows "Preparing audio…" or
+"Reading aloud" in two rows inside one glass pane. The first row holds the
+status and two buttons: Pause reading / Resume reading, then Stop reading. The
+second row, set off by a hairline and aligned to the end, holds the Speed radio
+group (see "Speaking speed") and Read again, with the speed note and load error
+under them. A save error sits immediately after the bar in the composer dock so
+ending playback cannot hide it. A single-choice group is one control, not a row of actions, so no row
+has more than two buttons. Stop dispatches `voice-stop`, Read again
+dispatches `voice-restart` (see above). Pause dispatches `voice-pause`; the store flag
+`voicePaused` then turns the same button into Resume reading, which dispatches
+`voice-resume`, and the status text reads "Paused". The toggle is one element,
+so keyboard focus stays on it. The bar is a container: while it is narrower than
+680 px (a phone, or a narrow dock), the Pause / Resume and Stop labels hide
+visually and remain the buttons' accessible names, so the status text always has
+room, in every locale. Read again keeps its label; where the second row is too
+narrow for it beside the Speed group, it wraps onto its own line under the group.
+
+`voicePaused` is the single source of truth. The playback owner sets it first
+and then holds every engine at its current position, so Resume continues from
+there instead of from sentence 1:
+
+- The PCM player suspends its `AudioContext`. Audio that arrives while paused is
+  decoded and scheduled on the frozen clock, skips the autoplay-resume wait, and
+  plays when Resume resumes the context.
+- The media-element path pauses the active element. A queued chunk is not
+  started while paused (`playNextVoiceChunk` returns early), and Resume plays the
+  active element again or starts the next queued chunk. Each `play()` captures
+  a play-attempt token. Pause, a newer play, and teardown invalidate that token,
+  so an older rejected promise cannot report a failure or stop resumed playback.
+  A rejection from the current attempt still reports the playback error.
+- Client fallback speech pauses and resumes the Web Speech engine, and speech
+  that starts while paused starts held. Stopping cancels the engine and releases
+  a paused queue so the next utterance is heard.
+
+Pause is ignored unless a reading is playing or preparing. Pausing during a gap
+between sentences keeps the bar and the button visible. The reducers for
+`setVoicePlaying` and `setVoicePreparing` clear `voicePaused` once both flags are
+false, so Stop, a new turn, a failed request and the end of playback all leave
+nothing held. Escape and the reply menu's Read aloud item keep meaning Stop.
+
+Read again while paused ends the pause and speaks from the first sentence.
+Restart's teardown (`silenceVoice`) stops the PCM sources, the media element and
+the Web Speech queue, and its final `setVoicePlaying(false)` clears
+`voicePaused`; the replayed requests then start on a running `AudioContext`
+(`VoicePcmPlayer.unlock()` resumes a suspended one now that the flag is clear).
+
 ## Configuration and API
 
 Configuration is stored under `voice_reply` in the Crew configuration file.
 `slack.handler.load_voice_reply_config()` (defined in `slack/handler_runtime/voice.py`)
-loads the live `_VoiceConfig`, which stays module state of `slack/handler.py`. A
+loads the live `_VoiceConfig`, which stays module state of `slack/handler.py`, at
+boot, and the live config watcher re-applies it on every change under `voice_reply`
+in config.json (`apply_voice_reply_change`, with config.local.json merged over it).
+The watcher fingerprints both files, but for a section config.json has, the live
+view keeps config.json's own value (`base_shadow`), so an edit to
+config.local.json alone applies at restart; when config.json has no
+`voice_reply` section, the overlay's section is carried as an unknown section
+(`_extra_sections`) and its edit applies live (see [config](config.md)). A
 `PUT /api/voice/config` validates the whole patch first, then persists it as a
 locked delta read-modify-write (`run_config_write` → `update_config_locked`)
 that sets only the named keys inside `voice_reply`, so voice settings owned by
@@ -375,17 +505,22 @@ the patch applied to the live `_vc`, so a failed write never leaves the gateway
 running a value the file does not hold. A failed write answers non-2xx with a
 `code`: 500 `config_corrupt` (config.json unreadable), 400
 `config_write_refused`, or 500 `config_write_failed`; success is `{"ok": true}`.
+A `provider` or `engine` the server does not know (or a non-string one) is left
+unsaved while the rest of the patch applies, and the 200 then also carries
+`warnings`: one `{field, code, message}` per such field, with code
+`voice_provider_unknown` or `voice_engine_unknown`.
 
 | Setting | Meaning |
 |---|---|
-| `provider` | Resolved by `voice_reply.resolve_configured_provider()` for every reader; invalid values fall back to `voice_reply.DEFAULT_PROVIDER`, and an unnamed provider beside a configured `piper_model` keeps Piper. |
+| `provider` | Resolved by `voice_reply.resolve_configured_provider()` for every reader; invalid values and the removed `piper` fall back to `voice_reply.DEFAULT_PROVIDER`. |
 | `enabled` | Enables global Slack voice replies. |
 | `auto_speak` | Enables dashboard auto-speak; `api_voice_config()` exposes it as `autoSpeak`. |
+| `auto_speak_after_dictation` | Limits dashboard auto-speak to a turn the user dictated (Dashboard auto-speak, above); exposed as `autoSpeakAfterDictation`, off by default. |
 | `voice_id`, `engine`, `pitch` | Polly synthesis settings. The dashboard synthesis endpoint accepts per-request overrides on the Polly path only, as body fields `voice` (not `voice_id`), `engine`, `rate` and `pitch`. |
 | `rate` | Speech rate as a percentage. Shared by Polly and the built-in engine, which converts it to words per minute or to SAPI's `-10..10`. |
 | `system_voice` | The built-in engine's own voice selector; empty means the OS default voice. |
+| `language_code` | BCP-47 tag for spoken replies (`en-US`, `zh-CN`), checked by `voice_reply.validated_language_code()`; empty means each provider's own default language. Handed to edition providers as `voice_config["language_code"]`; Polly and the built-in engine ignore it and speak the language of the selected voice. A malformed stored value reads as empty; the PUT refuses one with 400 `voice_language_invalid`. The GET also serves `language_codes`, the picker's choices: `""`, `speech_languages.COMMON_LANGUAGE_CODES` (the list the STT picker offers), then a stored code outside it. |
 | `aws_profile`, `region` | Passed to the AWS CLI by the Polly provider. |
-| `piper_binary`, `piper_model`, `piper_model_config`, `piper_length_scale` | Piper executable, model, optional model configuration, and validated speed setting. `validate_length_scale()` rejects invalid or non-positive values. |
 
 `dashboard.routes.sessions.register()` registers:
 
@@ -401,6 +536,10 @@ and synthesis HTTP results echo that ID. Cancellation requires `slot` and
 `request_id`. The synthesis endpoint validates body types, text size, and ID
 size before provider work. Provider failures produce `voice_error` and a non-2xx
 response with a stable `code`; empty audio is a failure, not successful silence.
+Text with nothing left to say after `strip_markdown()` (a lone `[OPTIONS: …]`
+line, an emoji) reaches no provider: it gets one `voice_complete` with
+`chunks: 0` and no audio, and a 200, so the auto-speak tail of a reply that
+ends in follow-up buttons settles instead of reporting a failure.
 
 `api_voice_voices()` caches a successful Polly catalogue in process, sorts it by
 language code and name, and does not cache the empty result produced when the
@@ -408,11 +547,16 @@ AWS CLI is unavailable. It checks that Polly is the active provider and that
 `aws_consent.refuse_and_log()` grants consent before it invokes
 `aws polly describe-voices`. Those gates keep a direct API request from
 silently using ambient AWS credentials for a provider the operator did not
-select or authorize.
+select or authorize. Both gates run before the cache too, so a cached catalogue
+is served only while Polly is the confirmed provider, and the cache is keyed by
+the `(aws_profile, region)` it was read with: after either changes, the next
+request reads the catalogue again. The handler reads that pair once, so the
+consent check, the cache key and the `describe-voices` command always name the
+same account and region even when a config PUT lands mid-request.
 
 ## Provider safety
 
-`voice_reply.synthesize_speech()` redacts credentials and suspicious URLs before
+`voice_reply.synthesize_speech()` redacts credentials, inside URLs too, before
 provider selection. `text_to_ssml()` and `strip_markdown()` then produce
 speakable text. `strip_markdown()` replaces fenced code, diff blocks, widgets,
 tables, path-like inline code, and links with spoken placeholders or labels and
@@ -436,8 +580,44 @@ Text-to-speech settings link. A refusal while the consent stands (the account co
 not be re-checked, or the consent changed during the check) returns no audio for
 that sentence, and the next sentence is checked again.
 
-`_synthesize_polly()` and `streaming_piper_reply()` run their commands through
-`wrap_argv_async(..., _prepare=wrap_argv)`. `_synthesize_piper()` instead delegates
+
+On the same `raise_refusal=True` path, the one Polly failure a user can fix —
+the chosen voice or engine is not offered in the request's region, which AWS
+rejects identically for every sentence — is matched from the CLI stderr
+(`_classify_polly_failure`) and raises
+`VoiceSynthesisError("voice_polly_rejected")`, whose notice names the
+voice/engine/region fix. It is the only AWS failure turned into a raise, because
+it is the only one whose fix is the one action the notice names and the only one
+that repeats for every sentence. Every other nonzero exit — a sentence-scoped
+SSML or parameter error, a credential or access error, a transport blip — keeps
+the old `None`/skip-per-sentence behaviour, so the dashboard shows its generic
+notice, which is the honest answer when the remedy is not "change the voice,
+engine or region". A general AWS-error taxonomy is a separate change, not this
+fix. The raise stops at the first sentence rather than being retried once per
+sentence; the AWS message can echo the SSML, so the code's text is fixed and the
+message stays in the log. The unattended callers keep the `None`/text-fallback
+contract on every failure. `voiceFailureMessage()` maps the code to its own
+localized notice. The client's own speech engine does not depend on the AWS
+region, so `voice_polly_rejected` is a client-fallback code alongside
+`voice_unavailable` (`_CLIENT_FALLBACK_CODES` in `chat_voice.py`): its error
+payloads carry `speakable`, and a manual Read aloud that allowed the fallback
+speaks the reply on the client instead of showing the notice.
+
+A stream that ends with no audio is probed the way the built-in engine's
+single-file path is: `voice_unavailable` only when `resolve_polly_cli()` finds no
+AWS CLI, and otherwise `voice_synthesis_failed`. An access or credential error
+that skipped every sentence therefore reaches the generic notice instead of being
+masked by browser speech.
+
+Every Polly `aws` child gets its environment through `sandbox.without_python_env`:
+the catalogue's `describe-voices`, the consent gate's probes and synthesis.
+aws-cli v1 is a Python program, so this keeps the gateway's `PYTHONPATH` /
+`PYTHONHOME` from making it import the gateway's packages, with or without a
+sandbox backend. Nothing else is dropped by it. The consent probes get it at
+`cloud.aws.run_aws`.
+
+`_synthesize_polly()` runs its command through
+`wrap_argv_async(..., _prepare=wrap_argv)`. `_synthesize_system()` instead delegates
 to `_run_tts_subprocess()`, which uses `sandboxed_spawn_argv_async()` and the
 credential-scrubbed child environment. Those chokepoints catch
 `SandboxUnavailableError` separately from provider failures, log the sandbox
@@ -482,25 +662,38 @@ surface can show:
   sentence-chunked one; Polly needs its own clause because without it the refusal
   would fall to the generic handler — a 500 with no note — and stay invisible on a
   Polly host, which is the defect itself rather than a cosmetic difference.
-  The `piper` provider takes neither: it has its own streaming path whose runtime
-  converts the refusal into `VoiceSynthesisError("voice_sandbox_unavailable")`,
-  which carries the sandbox's own prose to the HTTP caller but raises no
-  notification; recovering the note there would mean reading the preserved cause.
 - `synthesize_and_deliver()` has no channel for prose, so it still reports "no
   audio" and catches the refusal explicitly so it cannot escape as an unhandled
-  error on a voice reply. Both callers drop that signal — Slack's
-  `_safe_voice_reply` discards the returned bool and Telegram only logs it — so a
-  refusal is silent on those surfaces; the gap is in those callers, not in this
-  function.
+  error on a voice reply. Every caller drops that signal — Slack's
+  `_safe_voice_reply` discards the returned bool, and Telegram and WhatsApp only
+  log it — so a refusal is silent on those surfaces; the gap is in those callers,
+  not in this function.
 
 ## Slack voice replies
 
 `slack.handler` accepts `!voice` thread commands (`_bang_voice`,
 `slack/handler_runtime/commands.py`) for enabling and disabling a
-thread, toggling global replies, and choosing a voice, engine, speed, or pitch.
-`handle_message()` calls `_reply_by_voice()` (`slack/handler_runtime/voice.py`),
-which starts `_safe_voice_reply()` as a background task when a
-thread or global setting enables replies, or when voice-input reply settings
-allow a transcribed voice message to receive audio. `_safe_voice_reply()` calls
-the provider-aware `voice_reply.voice_reply()` path, so Slack replies follow
-the selected provider rather than assuming Polly.
+thread, turning global replies on or off, and choosing a voice, engine, speed, or
+pitch. `!voice global on` and `!voice global off` set `voice_reply.enabled` in
+config.json (a bare `!voice global` toggles it; any other word gets a usage reply
+and writes nothing) under the config write lock first and change the live flag only
+after the write lands; a failed read or write of the file replies with a fixed line
+that points to the gateway log, a refused value with its own text; when
+config.local.json sets that key, the overlay's value stays live and the reply says
+so. `!voice off` clears the thread's own setting and does not silence a thread while
+`voice_reply.enabled` is `true`.
+Both Slack turn paths call `_reply_by_voice()` (`slack/handler_runtime/voice.py`)
+once the answer is out: the default transport path
+(`transport_dispatch.handle_message_transport()`, `messaging.use_transport`) and
+the native `handle_message()` (review-mode channels and
+`messaging.use_transport=false`). It starts `_safe_voice_reply()` as a background
+task when a thread or global setting enables replies, or when voice-input reply
+settings allow a transcribed voice message to receive audio. The transport path
+speaks `SlackRenderer.delivered_text`, the answer as Slack showed it (OPTIONS,
+control tags and thinking removed, redacted), into the conversation the answer
+was posted to, and skips an unfinished or cancelled turn; a failure there is
+logged and never re-records the turn. `_route_message` hands the voice-memo
+signal (`had_voice_input`) to whichever path it picks, and the busy-session
+queues carry it to `_dispatch_queued`, so a queued voice memo is answered in kind
+too. `_safe_voice_reply()` calls the provider-aware `voice_reply.voice_reply()`
+path, so Slack replies follow the selected provider rather than assuming Polly.

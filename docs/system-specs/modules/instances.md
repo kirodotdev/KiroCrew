@@ -3,7 +3,8 @@
 Lets a single Kiro Crew gateway (the **hub**) manage and switch between several
 **remote** Kiro Crew instances (dev hosts, EC2, home servers) over SSH **or AWS
 SSM Session Manager** tunnels, embedding each remote dashboard as an iframe pane
-below a switcher strip. Opt-in: off by default (`instances.enabled`). The transport is
+below a switcher strip. On by default (`instances.enabled`); `false` turns it off.
+No tunnel opens until the owner adds a crew and connects it. The transport is
 per-instance (`connection_method`) — see §13.
 
 > **Naming — "Remote Crew".** The user-facing surfaces label this feature
@@ -28,9 +29,11 @@ per-instance (`connection_method`) — see §13.
 Code: `src/kiro_crew/instances/` (registry, tunnel manager, port allocator, token
 mint, diagnostics, injection validation, run-marker, shared constants
 (`constants.py`), the warm set (`warm_set.py`), the tunnel keeper
-(`tunnel_keeper.py`) and the chained-hop port guard (`hop_port_guard.py`, §17)) plus
+(`tunnel_keeper.py`), the remote-update job table (`remote_update.py`), the stored
+crew reference (`crew_ref.py`) and the chained-hop port guard (`hop_port_guard.py`, §17)) plus
 `src/kiro_crew/dashboard/handlers_instances.py` (control plane, with its owners
-`handlers_instances_gate.py` and `handlers_instances_peer.py`) and the frontend
+`handlers_instances_gate.py`, `handlers_instances_peer.py` and
+`handlers_instances_crew_reads.py`) and the frontend
 `InstanceTabBar` / `InstancesViewport` / `Settings → Remote Crew` surfaces.
 
 ---
@@ -54,6 +57,7 @@ mint, diagnostics, injection validation, run-marker, shared constants
 - [15. Federated session search (search every connected instance at once)](#15-federated-session-search-search-every-connected-instance-at-once)
 - [16. The Fargate connection method (`connection_method = "fargate"`)](#16-the-fargate-connection-method-connection_method--fargate)
 - [17. Chaining (a crew reached through another crew)](#17-chaining-a-crew-reached-through-another-crew)
+- [18. Crew-scoped session reads (the `crew=` MCP scope)](#18-crew-scoped-session-reads-the-crew-mcp-scope)
 
 ---
 
@@ -69,26 +73,31 @@ Cmd/Ctrl+digit in the Electron shell); the hub keeps the most-recently-used set
 "warm" (tunnel + iframe live) and lazily reconnects the rest. The switcher is a
 menu rather than a row of chips by DEFAULT because the number of configured crews
 is unbounded: the closed trigger costs constant width, and unread counts stay
-visible on it as an aggregate badge over every crew that is not on screen. A user
-who switches between the same two or three crews can PIN those out of the menu
-into always-visible chips beside it, spending header width only on the
-destinations they actually use — see [Pinned crew chips](#pinned-crew-chips).
+visible on it as an aggregate badge over every crew that is not on screen. Local
+and the crew on screen are always chips; a user who switches between the same
+two or three crews can PIN those out of the menu into always-visible chips
+beside it, spending header width only on the destinations they actually use —
+see [Pinned crew chips](#pinned-crew-chips).
 
 **Key properties**
 
-- **Opt-in.** Nothing changes until `instances.enabled=true`, and the flag is
-  read at gateway startup, so it also needs a restart.
+- **On by default, no network until asked.** With no `instances` key the flag is
+  on, but it opens no listener and dials nothing: a tunnel opens only when the
+  owner adds a crew and connects it. `instances.enabled=false` turns it off. The
+  flag is read at gateway startup, so a change needs a restart.
 - **Owner-only.** The control plane is never reachable via Slack and requires the
   dashboard owner's identity: an unauthenticated caller gets `401`, and any other
   authenticated identity, an app token included, gets `403 owner_only`.
 - **Loopback-only.** Tunnels forward `127.0.0.1:<local>` to remote
   `127.0.0.1:<remote>`.
 - **Warm, not persistent.** Tokens are short-lived (20h cap) and re-minted
-  before they lapse; iframes are evicted past the warm cap.
+  before they lapse; a pane is dropped once its Crew leaves the warm set.
 
 ---
 
 ## 2. Enabling the feature
+
+It is on by default. To turn it off (`false`), or back on after that:
 
 ```bash
 kirocrew config set instances.enabled true
@@ -112,7 +121,31 @@ Loopback origins (`http://127.0.0.1:*`, `http://localhost:*`, plus the https and
 panel needs them; only the `*.localhost` wildcard is instances-gated.
 
 With the flag off, `/api/instances/*` returns `403` with a `{code: "instances_disabled"}` body and the panel shows an
-opt-in card. The SPA keys its silent handling on that `code`, not on the `403` status: the route's other `403`s (`owner_only`, Slack-origin) share the status but are real authorization failures the UI still surfaces, so `isInstancesDisabledError` matches only the `instances_disabled` code. `GET /api/instances` also reports `active`, which is true only when
+opt-in card. The SPA keys its silent handling on that `code`, not on the `403` status: the route's other `403`s (`owner_only`, Slack-origin) share the status but are not "feature off", so `isInstancesDisabledError` matches only the `instances_disabled` code.
+The `instances_disabled` `403` is an answer, not a failure, and an idle tab asks `GET /api/instances` once
+while it holds. The `['instances']` key's defaults (`instancesQueryDefaults`,
+`website/src/api/queryClient.ts`, set on the key prefix because it has many observers) do not
+retry that 403 and do not re-read it when the tab is shown again (React Query treats an
+errored read with no data as stale whatever `staleTime` says); the viewport's 60 s poll
+stops (`instancesPollInterval`, `website/src/utils/instancesDisabled.ts`); auto-connect's
+focus and visibility refresh (`useAutoConnectInstances`) is skipped. Each ask the gateway
+refuses writes a `denied` row to the security event log, so an idle tab used to add two
+rows a minute and two per return to the window (#45815). The answer is re-read where it
+can change: the Remote Crew panel's enable action and the socket reconnect in
+`hooks/websocket/serverState.ts` both invalidate `['instances']`, and a reader that
+mounts later (Settings opened) still asks, so an enable made from the CLI or another
+window shows here when Settings opens or after the restart it needs anyway. The code
+stays out of the transport's refusal cache (#33619) for the same reason.
+An `owner_only` `403` tells a caller that is not the machine owner (a Shared Crew teammate,
+whom `teammate_access` keeps off every `/api/instances` route, or a messaging-link session)
+that the list is not theirs to read. The top bar (`InstanceTabBar`) and its sidebar stand-in
+(`SearchDock`'s `RemoteCrewNamesError`) show nothing for it, as for an owner with the feature
+off, and the viewport's 60 s poll stops (`isPermissionRefusal`). A tab return still re-reads
+it; the transport keeps that refusal for 60 s, so such a re-read reaches the gateway at most
+once a minute. Every other reader keeps its own handling (a failure notice, or working on
+without the list), and the error journal still records it. A Slack-origin `403` shows as a
+failure everywhere.
+`GET /api/instances` also reports `active`, which is true only when
 the SSH manager actually exists: `enabled && !active` means the flag was set
 after startup and a restart is still pending.
 
@@ -152,15 +185,15 @@ Module responsibilities:
 
 | Module | Responsibility |
 |--------|----------------|
-| `registry.py` | Persistent list of configured instances (`~/.kiro/crew/instances.json`) + `last_active_id`. Light charset check on `ssh_host`/`remote_bin` (SSH) or `ssm_target`/`aws_profile`/`aws_region`/`ssm_run_as` (SSM) at add/update, per `connection_method`; the `fargate` arm requires an ECS task target and the `ssm` arm refuses one (§16); every mutation re-reads the file and writes atomically while holding a lock keyed by the registry's path and shared by every registry object over it, so two objects in one gateway cannot clobber each other; a separate CLI process is outside that lock and always reads a whole file, but a mutation it interleaves can still be lost. |
+| `registry.py` | Persistent list of configured instances (`~/.kiro/crew/instances.json`) + `last_active_id`. Light charset check on `ssh_host`/`remote_bin` (SSH) or `ssm_target`/`aws_profile`/`aws_region`/`ssm_run_as` (SSM) at add/update, per `connection_method`; the `fargate` arm requires an ECS task target and the `ssm` arm refuses one (§16); every mutation re-reads the file and writes atomically while holding a lock keyed by the registry's path and shared by every registry object over it, so two objects in one gateway cannot clobber each other; a mutation reads strictly (`_read_for_update`: a missing file is an empty registry, a present one is read with the Windows sharing-violation retry and parsed from its bytes, so UTF-8 with or without a byte-order mark, UTF-16 and UTF-32 all load, and any other read error, bytes none of those decode, a parse error, a non-object root or a non-list `instances` raises `RegistryUnreadableError` before anything is written), while `list`/`get` read with the same retry, so a read that lands in another process's write on Windows sees the file rather than an empty registry, and degrade a damaged file to empty with a warning; a separate CLI process is outside that lock and always reads a whole file, but a mutation it interleaves can still be lost. |
 | `port_allocator.py` | Probes for a free loopback port at or above `tunnel_base_port` (7778). A port counts as free only when it is free on **every** loopback address (`127.0.0.1` and `::1`), since the forward binds one family and a foreign listener on the other leaves `localhost:<port>` ambiguous; an address the host cannot assign at all (`EADDRNOTAVAIL`/`EAFNOSUPPORT`/`EPROTONOSUPPORT`, e.g. IPv6 disabled) reads as free rather than occupied, while a probe that could not be *run* (`EMFILE` and friends) propagates rather than being coerced to either answer. A single-address primitive (`_is_addr_free(port, host)`) answers the narrower "did *this* forward's own address come free" question that orphan reclaim asks. On POSIX the probe sets `SO_REUSEADDR` so a `TIME_WAIT` remnant from a just-closed forward is not a false "in use" (it exempts `TIME_WAIT` only, never a live `LISTEN`). On Windows that option lets a second socket bind and listen beside a live listener that set it too (OpenSSH's `-L` listener does), so the Windows probe sets `SO_EXCLUSIVEADDRUSE` instead, which fails against any socket still bound to the address; Winsock does not refuse a fresh bind over `TIME_WAIT` remnants. |
-| `token_mint.py` | Runs `kirocrew token --ttl --port --embed-parent-port` on the remote over SSH (run-marker first, then a bin-candidate ladder) and parses the JWT out of the printed URL. Token is returned in memory only, **never logged**. |
+| `token_mint.py` | Runs `kirocrew token --ttl --port --embed-parent-port` (with `KIROCREW_EMBED_FORWARD_PORT` set to the forward's local port when known) on the remote over SSH (run-marker first, then a bin-candidate ladder) and parses the JWT out of the printed URL. Token is returned in memory only, **never logged**. A mint that times out or is cancelled (an instance edit stopping its refresh, a gateway shutdown) kills and reaps its ssh child (`platform_compat.kill_and_reap`) before raising. `run_remote_kirocrew` kills its ssh on a timeout only: a cancelled `restart` or `update` is left to finish rather than cut off partway. On POSIX every ssh here, in `diagnostics.py` and the ssh tunnel runs under a group leader (`under_group_leader`): a `/bin/sh` that leads its own process group, runs ssh as its child, passes a SIGTERM sent to it alone on to ssh, and once ssh has exited SIGTERMs its own group and exits with ssh's status. ssh sends its `ProxyCommand` only SIGHUP on exit, so a proxy that ignores it was left running under init, one per failed mint, probe or tunnel start during an outage. The leader is alive when it signals, so the group id cannot have gone to another process. A proxy that also ignores SIGTERM, or one that `setsid`s out of the group, is still left. The one-shot argv adds `ControlMaster=no` <!-- wokeignore:rule=master --> so it never starts a shared background connection whose proxy the leader would end. The leader wraps ssh only when its head is an absolute executable, so a gateway with no ssh client still gets the spawn `OSError` (`ssh_client_missing`). The recorded tunnel forwarder is the leader; the orphan reclaim matches its wrapped command line (and, for a record with no argv fingerprint, the unwrapped one an older gateway spawned) and signals the whole group of a verified forwarder that leads one, by the group id read at verification. |
 | `ssm_token_mint.py` | The SSM sibling of `token_mint.py`: runs the same subcommand via `aws ssm send-command` through the launcher's `cloud.ssm` chokepoint, reusing the shared remote-command builders. Token in memory only, **never logged**. See §13. |
 | `validation.py` | The authoritative injection-safe guard on `ssh_host` / `remote_bin`, and on `ssm_target` / `aws_profile` / `aws_region` / `ssm_run_as`, applied immediately before any command line is built. See §11. |
 | `run_marker.py` | Records the running gateway's own `kirocrew` launcher (and pid) keyed by port, so a remote mint execs the same venv the live gateway runs from. Also backs zero-config client port discovery. See §12. |
 | `ssh_tunnel_manager.py` | Supervises one tunnel child per instance — `ssh -N -L` or `aws ssm start-session` — with readiness wait, health probe, 2-tier self-heal, proactive token refresh, stored-token liveness probe, remote restart. One state machine, two forwarder shapes; the `fargate` method shares the SSM forwarder, and a headless crew mints nothing whatever its method (§16). An SSM child's stdout is captured and drained alongside stderr, because the close notice that names why a forward ended is printed there. |
-| `diagnostics.py` | Dependency-ordered failure probes; reports the first broken link. `diagnose_instance` (SSH ladder), `diagnose_instance_ssm` (SSM ladder) and `diagnose_instance_fargate` (ECS task ladder, §16). |
-| `handlers_instances.py` | Owner-only, enabled-gated, SEL-audited HTTP control plane: the registry, connection, remote-update, session-search and session-send routes. It is the import path of its two owners, `handlers_instances_gate.py` (the owner gate `_guard`, the SEL audit, registry access and the chain policy every handler shares) and `handlers_instances_peer.py` (the routes that read a connected peer — capabilities, approval state, versions, live sessions — and the proxy to it). New gate or registry primitives go to the gate owner; a new route that reads the peer goes to the peer owner. |
+| `diagnostics.py` | Dependency-ordered failure probes; reports the first broken link. `diagnose_instance` (SSH ladder), `diagnose_instance_ssm` (SSM ladder) and `diagnose_instance_fargate` (ECS task ladder, §16). A probe that times out kills and reaps its ssh child; one whose diagnosis is cancelled (an instance edit, a gateway shutdown) kills and reaps it (`platform_compat.kill_and_reap`) before the cancel propagates. A probe whose ssh child cannot be spawned (no OpenSSH client on the gateway's PATH) reports `ssh_client_missing`, not a host failure. |
+| `handlers_instances.py` | Owner-only, enabled-gated, SEL-audited HTTP control plane: the registry, connection, remote-update, session-search and session-send routes. It is the import path of its three owners, `handlers_instances_gate.py` (the owner gate `_guard`, the SEL audit, registry access and the chain policy every handler shares), `handlers_instances_peer.py` (the routes that read a connected peer — capabilities, approval state, versions, live sessions — and the proxy to it) and `handlers_instances_crew_reads.py` (the MCP-only crew-scoped session reads, §18). New gate or registry primitives go to the gate owner; a new route that reads the peer goes to the peer owner. |
 
 `ssh_tunnel_manager.py` stays the import path, and `SshTunnelManager`'s behaviour lives in
 sibling `instances/ssh_tunnel_manager_*.py` owner modules, one responsibility each; new work
@@ -201,7 +234,7 @@ reach.
 | `ssh_tunnel_manager_tokens.py` | credential custody after a mint: `_store_token`, `_credential_forward_moved`, the proactive refresh loop, chained retirement, `get_token` and the TTL readers, and lending a credential to another pane (`mint_embed_token`) |
 | `ssh_tunnel_manager_lifecycle.py` | the manager-lock lifecycle: `connect`, `disconnect`, `_teardown_locked`, `reconfigure`, `shutdown`, the status readers, `apply_config`, `_persist_hint` |
 | `ssh_tunnel_manager_self_heal.py` | the two-tier self-heal: `_on_tunnel_exit`, `_recover_after`, `_rebuild`, `_recover`, `_mark_recovered` and the recovery tasks |
-| `ssh_tunnel_manager_remote_ops.py` | operations on a crew's own gateway: `diagnose`, `restart_remote`, `start_remote_update` and its version check |
+| `ssh_tunnel_manager_remote_ops.py` | operations on a crew's own gateway: `diagnose`, `restart_remote`, `start_remote_update` and its version check, and `restart_in_progress` |
 
 **The local forward port is allocated, not mirrored.** `connect()` takes a free
 loopback port from `PortAllocator` (from `tunnel_base_port`, skipping ports the
@@ -234,6 +267,15 @@ origin and mints its own port-scoped cookie.
 **Platform note.** The hub side of this feature assumes a POSIX host with an
 OpenSSH `ssh` client on `PATH`, and run-marker port discovery refuses outright on
 non-POSIX (§12). Treat a Windows hub as unverified.
+On a Windows gateway the ssh transport is not yet supported
+(`docs/guides/windows-install.md`), so the Remote Crew form's connection-method
+list badges "SSH tunnel" as not supported on Windows and its hint points to AWS
+SSM instead (`InstanceFormFields.tsx`, keyed on `useGatewayPlatform()`). The
+option stays selectable: a host whose OpenSSH client is on `PATH` can still
+connect, and a spawn that fails names the platform constraint.
+On a Windows gateway a new add form starts on AWS SSM Session Manager. A form
+filled in from an add link stays on SSH tunnel, because the link names an SSH
+host.
 
 **Frameless-window drag.** Under the desktop app's frameless macOS shell the
 window is dragged solely by `-webkit-app-region: drag` `.host-drag-strip`
@@ -243,7 +285,12 @@ connection-error/disconnected overlay each render a `.host-drag-strip` across th
 top (clipped clear of the Windows/Linux caption controls) to keep the window
 draggable while a pane is connecting or has failed. The injected no-drag rule
 leaves the `InstanceTabBar` switcher, Retry and ErrorNotice clickable under the
-strip.
+strip. On Windows both this overlay strip and the per-pane gap strips stop at the
+zoom-aware `--mc-win-drag-reserve` the main process pushes onto `<html>`, read
+through `winDragReservePx()` (`lib/electron.ts`, falling back to
+`WIN_CAPTION_OVERLAY_WIDTH`, 138px, until a value arrives). The caption buttons are
+fixed in DIP, so a static 138 CSS px would reach over Minimize below 100% zoom; a
+`MutationObserver` on `<html>`'s style re-renders the strips on each zoom step.
 
 ---
 
@@ -254,7 +301,32 @@ strip.
    `ssh -N -L`, waits until the local forward accepts a TCP connection, mints a
    dashboard token on the remote over SSH (for a crew that runs a gateway; a
    headless crew's connect mints nothing, §16), and returns the live status plus the
-   token. Connect is **idempotent**: an already-connected instance returns its
+   token. Until that token is **stored**, the state the dashboard reports
+   (`_status_for` in `handlers_instances_gate.py`, behind `GET /api/instances`,
+   `GET /api/instances/{id}/status` and so the sidebar) is `connecting`, not
+   `connected`, although the tunnel's own state is already `CONNECTED`: a
+   reported `connected` is a promise that the crew can answer a proxied request,
+   and the sidebar polls a connected crew's sessions, so a poll landing during
+   the mint would otherwise be refused `503 proxy_no_credential` and journaled as
+   an error on a crew that is coming up fine. The reported state is **derived**
+   on each read, never recorded: a `CONNECTED` tunnel to a crew that needs a
+   credential (no `turn_url`) with no token in the manager (`get_token` empty)
+   reads `connecting`. So a connect cancelled mid-mint leaves nothing stale (the
+   crew reads `connecting` until the connect handler's token probe re-mints and
+   stores), and a self-heal rebuild that moved the forward and dropped the old
+   token reads `connecting` until its own mint is stored. No server-side path
+   re-mints for a forward that stays tokenless: the next client connect does
+   (a tab click, the restore on load and the auto-warm all connect a crew the
+   list does not report `connected`), and until then the crew reads
+   `connecting` rather than `connected` with every poll refused. The connect
+   response itself carries the forward's raw state beside any error. A headless or Fargate
+   crew's forward needs no token and reads `connected` as soon as it is up. The
+   manager's own `status()` and `status_all()` are untouched and keep answering
+   about the forward: the peer requests (`_peer_target`, which `connect`'s own
+   `_prime_peer_session` goes through after the store) and the remote verbs
+   read them, and each keeps its own refusal for a forward with no credential
+   (`proxy_no_credential`, `transfer_no_credential`, `search_no_credential`).
+   Connect is **idempotent**: an already-connected instance returns its
    current status, and the handler then *probes* the stored token before handing
    it over (see below). Two opt-in query flags bend that in opposite directions,
    and they are mutually exclusive (`400` together):
@@ -303,26 +375,64 @@ strip.
    up front (keeping the `InstanceTabBar` strip as the escape hatch back to
    Local) instead of the misleading 15s "tunnel looks connected" timeout. The
    same-origin pane carrier that would lift this restriction is out of scope.
-2. **Warm set.** Up to `warm_set_cap` most-recently-used instances
-   stay warm: iframe mounted (hide-not-unmount, so switching never reloads or
-   re-runs the token handshake) with a live tunnel and WebSocket. The default
-   (`0`) is **automatic**: `GET /api/instances` resolves the cap from how many
-   crews are REGISTERED (`resolve_warm_set_cap`, bounded by
-   `WARM_SET_CAP_AUTO_CEILING`), so up to that ceiling no crew the operator
-   configured is evicted; an explicit integer is served verbatim, including one
-   below the registered count. Registered rather than connected because a live
-   count races tunnel startup: a crew whose tunnel came up a moment after the
-   dashboard polled fell outside the cap and lost its pane, so exactly one crew
-   looked broken and which one changed on every restart. Exceeding the
-   cap **evicts the least-recently-used non-active iframe**. Eviction unmounts
-   the iframe only: it does NOT disconnect the tunnel or clear `was_connected`,
-   so the switcher entry persists and re-warms on the next click. Entries
-   disappear only on an explicit disconnect. Note that re-warming re-mints the
-   token and cold-boots the remote SPA, so from the user's seat an eviction is
-   hard to tell apart from a dropped connection — which is why the default
-   tracks the registry rather than a fixed number.
+2. **Warm set.** The `warm_set_cap` most recently opened remote Crews, SSH
+   and relay together, stay warm: an SSH crew's iframe mounted (hide-not-unmount,
+   so switching never reloads or re-runs the token handshake) with a live tunnel
+   and WebSocket, a relay Crew's pane loaded in the desktop shell. The default
+   (`0`) is **automatic** and `GET /api/instances` resolves it to
+   `WARM_SET_CAP_AUTO_CEILING` (5) flat (`resolve_warm_set_cap`): not from the
+   registry, because the cap is shared with relay Crews the registry does not
+   hold. An explicit integer is served verbatim, above or below 5.
+
+   *Opened* means brought to the front of the dashboard (a switcher click, a
+   shortcut, a deep link, a reload restoring the pane). `useCrewWarmKeeper`
+   (`website/src/hooks/useCrewWarmKeeper.ts`) records that order in the
+   `localStorage` key `mc-crew-recent` (crew ids and endpoint IDs only, never a
+   port or token), so the next start warms the same Crews. A background connect
+   or prewarm never counts as an open. Sign out and Switch account
+   (`closeRelayCrews`) forget the relay entries, so the next account never warms
+   a Crew only the last one opened. `rankWarmCrews`
+   (`website/src/lib/crewWarmSet.ts`) picks the set: opened Crews by recency
+   first, then free slots go to SSH crews never opened, in registry order, so a
+   new install still connects its machines. A relay Crew never opened is never
+   picked, so no access token is minted for a Crew nobody asked to see. Relay
+   Crews count only in the desktop shell with the pane bridge; a browser opens
+   them in another tab.
+
+   With **Auto-connect crews** on, startup auto-connect and auto-warm reach only
+   the SSH crews in the set, and each relay Crew in the set that is online and
+   has no pane gets a hidden one, one at a time, through the desktop shell's
+   `relay-crew:prewarm-pane` channel. It is the click's open (the same mint, the
+   same partition, so exactly the token a click would get) with two limits: only
+   the main window's dashboard may call it, and it answers `ALREADY_OPEN` for a
+   Crew with a window, a pane or an open in flight, so it never raises, reloads
+   or re-mints a Crew that is open. Each prewarm writes a `relay_viewer.token`
+   audit row with no click, and a hidden pane parks its renewal, so a pane mints
+   twice in its first minutes and then stops. A shell without the channel
+   prewarms nothing. A Crew that falls out
+   of the set loses its warm pane: an SSH crew's iframe unmounts (the tunnel and
+   `was_connected` stay, so the switcher entry persists and re-warms on the next
+   click) and a relay pane closes, its tab with it. The Crew in front is never
+   dropped. Re-warming re-mints the token and cold-boots the remote SPA, so from
+   the user's seat a dropped pane is hard to tell apart from a dropped
+   connection. The viewport's own LRU eviction past `warm_set_cap` and the
+   desktop shell's `RELAY_PANE_WARM_CAP` (10) remain as bounds on each kind.
+   A relay pane the person closed, or the shell closed, is not prewarmed again
+   until they open it. A click whose answer lands after they picked something
+   else still counts as an open: `openRelayPane` records it before the tab
+   exists. Any SSH entry outside the set and not in front is dropped as soon as it
+   is written (a Connect in Settings, a late auto-connect answer), so it never
+   pushes a Crew in the set out. A `kirocrew://chat?crew=` link records its crew
+   once its connect is admitted, just before the warm entry is written
+   (`connectInstanceInto`'s `beforeWarm`), so it keeps that entry and a refused
+   link moves nothing. If storage cannot be written, the page keeps the order in
+   memory. A failed prewarm is tried again on the auto-connect backoff (below,
+  "Auto-connect backoff"): after a minute, then twice as long after each further
+  failure. The first show of a
+   prewarmed pane asks the shell to open it again, which reloads a pane left on
+   the relay's error page.
 3. **Health probe.** While CONNECTED, a per-tunnel loop probes the forward
-   **end-to-end** every `DEFAULT_PROBE_INTERVAL_SECS` (30s, not user-configurable;
+   **end-to-end** every `DEFAULT_PROBE_INTERVAL_SECS` (10s, not user-configurable;
    `<= 0` disables the probe): a `GET` at the transport's own unauthenticated
    liveness path through the local forward that must return a completed HTTP
    response within `DEFAULT_PROBE_HEALTH_TIMEOUT_SECS` (4s). Any status line
@@ -337,6 +447,22 @@ strip.
    for every probe aimed at a path it does not serve. Only a timeout or
    connection error (no response) fails a probe; after `probe_failure_threshold`
    (3) *consecutive* failures the child is terminated so recovery fires. A
+   probe that misses its budget is not dropped: its request stays open for the
+   longest it can wait and still count: (`probe_failure_threshold` - 1) x
+   (interval + budget) + budget, 32s at the defaults, so at most
+   `probe_failure_threshold` are open at once, and each later
+   probe waits on every open request, so a late answer on any of them counts as
+   a success. That late answer is the one signal that tells a far end that is
+   alive but slow (a crew short of memory answering in 5 to 30s) from a forward
+   that relays nothing, on every transport: ssh, ssh through a `ProxyCommand`,
+   SSM and the fargate lane all show both as a connect accepted with no bytes
+   back until the far end answers. A refusal relayed back (far end down) ends
+   its request at once and is never an answer, so with no older request open
+   it is a miss without waiting out the budget. A far end silent for the whole
+   window cannot be told from a dead forward and is torn down at the same time
+   as one. A success, a teardown, `stop()` or a crash cancels every open
+   request, so an answer older than the last success never counts for a later
+   probe. A
    successful probe also clears the self-heal attempt counter (§4). A bare TCP
    connect (`_port_reachable`, used only by the readiness wait) is deliberately
    **not** enough here: for an SSM forward the process accepting the connect is
@@ -351,8 +477,8 @@ strip.
    only that backoff — roughly a two-minute window, long enough to outlast a
    transient drop (screen lock, proxy warmup). A dead-far-end forward that
    re-binds but never answers additionally spends one probe window per attempt
-   (`probe_failure_threshold` x `probe_interval`, 3 x 30s = 90s), so its handoff
-   to diagnosis takes `attempts x (90s + backoff)` ~= 16 minutes at the
+   (`probe_failure_threshold` x `probe_interval`, 3 x 10s = 30s), so its handoff
+   to diagnosis takes `attempts x (30s + backoff)` ~= 6 minutes at the
    defaults.
    The counter resets when the steady-state probe answers end-to-end (proving
    the forward reaches its far end), or on a successful `connect()` — a rebuild
@@ -372,11 +498,44 @@ strip.
    gives up, the diagnosis ladder runs automatically. The slow SSH I/O runs
    *without* the manager lock so self-heal cannot stall a concurrent
    connect/disconnect/shutdown.
+   A plain `connect()` landing mid-recovery (the dashboard's auto-connect, a
+   Connect) moves the tunnel generation and the recovery stands down: the connect
+   owns the crew, and self-heal never supersedes a connect (`_rebuild` checks the
+   generation under the lock before it stops anything). A connect that then FAILS
+   pops its tunnel and arms nothing, so the recovery is scheduled again with its
+   normal backoff (`_resume_if_superseding_connect_failed`), counted against the
+   same attempt cap and outage window, and runs from the registry row (no tunnel
+   is tracked) on the row's recorded port, unless another row records that port or a
+   hop lease covers it (a port `connect()` would not prefer either); with no
+   dialled instance to validate against, an `asg:`/`param:` target is resolved from the row and the crew is
+   minted for on the instance the resolver names now, as `connect()` does, and
+   then rebuilt there. That resume happens only while the
+   manager's outage window for the crew is still open, and the row is read again
+   under the lock when the backoff ends: `was_connected` must still hold and the
+   crew must be neither `disabled` nor `cloud_stopped` (the startup revive's own
+   skip), so a Disconnect in between stops it, and a newer connect that is live
+   wins. The outage window opens at the child's exit, so a connect that fails
+   during the first backoff is covered the same way. A disconnect and `shutdown()`
+   close the window (`shutdown()` also marks the manager shut down before its
+   first stop, which the exit seam, `_retry_recovery` and a recovery's phase 1
+   read, and ends the generation of every instance with a recovery in flight, not
+   only of the tracked tunnels, so a recovery running from the row cannot install
+   after cleanup). A CHAINED crew is never run from the row: `connect()` refuses
+   a chained forward on its cycle guard and its far-end identity check, which
+   self-heal does not run, so a rebuild from the row would store the carried token
+   on an unverified hop; such a crew is left to the next connect, and the
+   exit-seam self-heal of a tracked chained tunnel is unchanged. Out of this: the
+   pane's rebuild Retry (`?rebuild=1`) tears a tracked tunnel down and closes the
+   window with it, and the startup revive is unchanged.
 5. **Proactive token refresh.** A per-instance loop re-mints the token at
    `DEFAULT_TOKEN_REFRESH_FRACTION` (0.8) of its TTL, ahead of the 20h cap. The
    frontend mirrors the same 0.8 threshold, comparing `token_ttl_remaining` with
    the status field `token_ttl_total` (the minted token's full TTL), and skips
    the *active* pane, so a reload never interrupts the pane in use.
+   A teardown or reconfiguration cancels the loop and awaits its unwinding
+   before the coordinates change (`_cancel_token_refresh_and_wait`); a loop
+   that is already done is not awaited, since CPython 3.14's `asyncio.gather`
+   refuses a finished task created on an earlier, closed event loop.
 6. **Stored-token liveness probe.** A token can go stale while the tunnel stays
    CONNECTED (a failed self-heal re-mint, or a remote `kirocrew restart` that
    invalidates tokens). An iframe loaded with a stale token gets a
@@ -385,7 +544,28 @@ strip.
    `GET /api/status?token=...` over the *existing* forward (no SSH,
    `DEFAULT_TOKEN_PROBE_TIMEOUT_SECS` = 2s) and is deny-by-default: anything
    short of a 2xx forces a fresh mint, and if that mint also fails the response
-   is a clean 502 rather than a token the gateway cannot stand behind.
+   is a clean 502 rather than a token the gateway cannot stand behind. Its
+   `error` says the token could not be confirmed or re-minted and to check that
+   the remote gateway is running: the token may have hours left, and a stopped
+   remote gateway is the usual cause. The manager keeps the failed mint's own
+   error (`last_refresh_error`, from the failure until the next re-mint starts
+   or the crew disconnects), and the answer appends it in parentheses
+   (`handlers_instances_remint.py`), cut to `_REFRESH_ERROR_MAX_CHARS` with
+   both ends kept, so ssh's own last line survives a verbose log. A mint
+   that ssh itself failed (exit 255) with ssh's own refusal in stderr,
+   `Permission denied (<methods>)`, which an expired certificate also ends in,
+   is a refused sign-in (`SshAuthRefusedError`). The App Registry's clone
+   diagnostics read that line with the same matcher,
+   `kiro_crew/ssh_auth_refusal.py`. The answer says the host
+   refused the SSH key or certificate and carries `code: ssh_auth_refused`.
+   This is the case where the tunnel still reads connected, because the live
+   forwarder keeps the session it opened before the credential stopped being
+   accepted. A `Permission denied` with no method list (a ProxyCommand that
+   could not run, `(os error 13)`), a remote command's own `Permission denied`
+   (exit 126) and a stray `publickey` in a verbose log are not read as a refused
+   sign-in. `refresh-token`
+   answers a failed mint the same way, with `code: ssh_auth_refused` or
+   `instance_token_refresh_failed`.
 7. **Diagnose / restart.** `?diagnose=1` runs the probe ladder on demand;
    `POST .../restart` runs `kirocrew restart` on the **remote** over SSH
    (itself service-aware), after which the local probe detects the bounce and
@@ -398,9 +578,12 @@ nor crashes startup. It runs as a background task rather than awaited, because
 `on_startup` fires *before* the HTTP port is bound and serial SSH connects would
 delay the bind past the desktop app's gateway-wait window. A failed revive leaves
 `was_connected` true and records the failure reason, so the entry persists showing
-why it is down. A crew whose `disabled` flag is set is skipped with its
+why it is down. A crew whose `disabled` or `cloud_stopped` flag is set is skipped with its
 `was_connected` intact, and one chained behind a disabled crew is refused by
-`connect()` and spawns nothing.
+`connect()` and spawns nothing. A gateway restart or stop that lands mid-revive
+stops it at the next instance, with every remaining `was_connected` left set: the
+restart's pre-exec seam and the stop's cleanup hook have already torn the tunnels
+down, so one connected after that would outlive the gateway.
 
 **The same supervisor without a gateway: `kirocrew desktop tunnel`.** The desktop
 app's client-only mode runs no local gateway, so nothing above is running there,
@@ -408,12 +591,58 @@ yet its window reaches a remote crew through exactly this kind of forward.
 `instances/tunnel_keeper.py` runs `_SshTunnel` (readiness wait, zombie probe, exit
 classification) and `_recover_backoff_secs` on their own, for one fixed port pair,
 and the desktop app spawns it when a crew's `remoteHosts` entry carries
-`manageTunnel: true`. It deliberately takes none of the manager's registry, token
+`manageTunnel: true`, or, with the local gateway off, when a launch finds nothing
+answering the crew's port and nothing listening on it (so no forward of the user's
+own is taken over). A save of the crew that leaves the option unticked ends that
+launch's forward. The Add/Edit Remote Crew forms open ticked for a crew being
+added. It deliberately takes none of the manager's registry, token
 minting or hop leases: the app fetches its own token over SSH. A connect resets the
 backoff, so a laptop waking from sleep reconnects within seconds, and the app also
 bounces the keeper on the OS resume event. It stops, always, when stdin
 closes, so the forward cannot outlive the app. Windows is not offered, for the same
 reason the ssh transport above is not.
+
+**Remote Crew panes through the desktop keeper.** In that mode the dashboard is the
+remote gateway, and each pane it frames loads `http://localhost:<local_port>/`, where
+`<local_port>` is the forward the remote gateway opened on ITS OWN machine (above).
+Every `connected` check runs there too, so without more the pane times out on the
+laptop and Retry only moves it to another port the laptop lacks as well. The keeper
+therefore also holds pane forwards: a `forward <port>` line on its stdin starts
+`127.0.0.1:<port> -> <crew host>:<port>` with the same supervisor and backoff
+(`PaneForwards`), `drop <port>` tears it down, and each reports
+`tunnel: pane <port> connected`, `... down (...); retrying in Ns` or
+`... refused (...)` on stdout. The dashboard's own port, a port outside 1..65535
+and a request past `MAX_PANE_FORWARDS` (32) are refused. The app asks for the union of
+the warm pane ports its windows on the launch port show
+(`window.remoteCrewPaneAPI.forwardPorts`, admitted only from a top frame on that
+port's dashboard origin), drops a port no window shows any more, and asks every
+keeper it starts, a replacement or the first one after the crew opts in, for every
+port still shown. `InstancesViewport` mounts a
+pane's frame, and arms its load watchdog, only once its forward has been tried
+(`lib/paneForward.ts`); a forward that is refused or never comes up within
+`PANE_FORWARD_WAIT_MS` (20s) loads anyway, so the watchdog and the port probe explain
+it as before. A browser over a hand-run `ssh -L` gets no such help: the pane's
+unreachable-port panel names the ports to forward.
+
+**The pane's credential names the page's port.** A crew's CSP admits as frame
+ancestor only the port its token's `embed_parent_port` claim names (§17.3), and the
+remote gateway mints every token it keeps with its OWN port, while the keeper may
+serve the page on another (`--local-port` differs from `--remote-port` when the
+laptop's port is taken). So every warm-writer passes the token through
+`lib/paneCredential.ts` before the warm entry is written, the connect paths in
+`connectInstanceInto` and the re-mints (proactive refresh and `mc-auth-expired`)
+alike. A token whose claim is the page's own port (`window.location.port`), or that
+names none, is used as it is with no further request. Otherwise the page asks
+`POST /api/instances/{id}/embed-token` with its own port and `own_page: true`, and
+frames the answer's token on the answer's port. That route stores nothing, so the
+gateway's own credential for the crew keeps its own port; it records the hop lease
+any lent credential gets, the lifetime is the capped lent one (`LENT_HOP_TTL_CAP`),
+and the crew's frame-ancestors still name exactly one port's loopback origins. For a
+crew the gateway reaches through a parent, `own_page` has the parent mint it for the
+page's port (§17.3). A mint that fails is a failed connect: no warm entry is written and
+the pane's panel shows the gateway's reason. The decision rests on the two ports,
+never on the desktop bridge, so a plain browser over a hand-run forward on another
+port gets it too.
 
 ---
 
@@ -427,8 +656,11 @@ cannot drift.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `instances.enabled` | `false` | Primary opt-in, read at gateway startup. Also gates the CSP `frame-src` `*.localhost` extension. |
-| `instances.warm_set_cap` | `0` (automatic) | Max instances kept warm at once (bounds memory/sockets; each warm instance is a full dashboard SPA). `0` tracks how many crews are registered, so up to the internal ceiling no configured crew is evicted; an explicit value is honoured exactly, including one below the registered count. Negative values fall back to automatic. |
+| `instances.enabled` | `true` | Primary switch, read at gateway startup; `false` turns the feature off. Also gates the CSP `frame-src` `*.localhost` extension. |
+| `instances.crew_reads_enabled` | `false` | Lets the **agent** read another crew's sessions through the `crew=` scope of the three session read tools (§18). A second opt-in on top of `enabled`, off by default because a peer's transcripts enter the agent's context as untrusted text. Read per call by the gateway route's gate (no restart); off, every crew read answers `403 crew_reads_disabled` before any caller is resolved or any peer is reached. The tools themselves are unchanged; only the `crew=` argument is refused. |
+| `instances.pane_relay` | `false` | Serves a remote crew's pane through the hub's own origin instead of the loopback forward port, for a hub reached over an HTTPS tunnel or Tailscale Serve (RFC `rfc-remote-crew-pane-relay`). Read per call by the mint and relay routes (no restart). Off: `POST /api/instances/{id}/pane-relay` answers `403 pane_relay_disabled`, no capability is minted, and the relay route (`* /instance-pane/{tail}`) answers `404` — so turning it off leaves the loopback pane path unchanged. On: a non-loopback dashboard mints a capability and loads the pane from `/instance-pane/<capability>/` under the hub origin; the relay forwards each request on the manager-held remote session, gated by the route-class allowlist (every route the dashboard SPA calls, read by `test/pane_spa_call_sites.py` and pinned by `test_every_spa_call_site_is_classified`, minus the credential-minting and owner-equivalent routes in `_DENY_CREDENTIAL`, which include the remote terminal (`/api/ws/terminal/{session_id}`, `POST /api/terminal/external`) because its unsandboxed shell could mint an owner credential that outlives the capability, every route that defines, installs or starts a process the remote runs outside the agent's tool gate for the same reason (a custom or installed MCP server, an MCP apply or gateway launch, an agent spec or plugin, a script hook or its test run, a cron job, an app install, update or enable and the registries apps install from, and the KAS bundle, browser and Feishu SDK downloads; including the whole installed agent config write (`PUT /api/agent/config`); turning an existing definition on or off stays allowed), every route the Kiro relay holds local (`kiro_relay.limits.is_local_credential_path`: an external app registration, which returns the app secret, and the relay viewer, which uses the remote's own Kiro sign-in; pinned by `test_no_route_the_kiro_relay_holds_local_is_relayable`), every write outside the chat-use scopes (`_RELAYED_WRITE_SCOPES`: chats, approvals, questions, cards, guides, notifications, the sandbox-document and artifact-download stashes, artifact comments, chat attachments (`POST /api/upload/file`), read-aloud playback (`/api/voice/synthesize`, `/api/voice/cancel`), an MCP App's message and tool callbacks (`/api/mcp-apps/message`, `/api/mcp-apps/call`), sessions and feedback, minus `_RELAYED_WRITE_EXCLUDED`: a chat's environment and its file, a session import, a chat's workspace or project root, auto-approve mode, approve-for-me and the all-session approval mode (`/api/chat/mode`), binding a chat to a Slack or other channel (`slack-link`, `mirror-link`), a push subscription and a sessions restart; plus `_RELAYED_WRITE_EXACT`: a Bot's chat thread, its greeting and its fresh start, `/api/members/{slug}/thread`, `/greet`, `/fresh-start`), because a file write, a setting or an install reached by a route nobody listed would turn the capability into durable control of the remote (`_DENY_OWNER_WRITE`, pinned by `test_a_relayed_pane_keeps_only_chat_writes`), the stored script-hook and cron-script reads (`GET /api/hooks`, `GET /api/kiro-hooks`, `GET /api/crons/{job_id}/script`, and a chat environment's workspace browser `GET /api/chat/slots/{slot}/environment/browse`, which run no credential scan), and the unscanned raw download (`GET /api/file-download`) the credential-redaction switch (`PUT /api/security/credential-redaction`) and the installed agent config read (`GET /api/agent/config`, whose MCP env and headers are returned as stored), the MCP server and agent-spec reads whose command arguments and URLs are returned as stored (`GET /api/mcp`, `GET /api/mcp/custom/{name}`, `GET|POST /api/mcp/probe`, `POST /api/mcp/probe/{name}`, `GET /api/agents/detail/{name}`) and the portability export (`GET /api/portability/export`, workspace files and agent templates unredacted), any of which would hand a project file's live credential to a capability holder; a route the SPA does not call stays denied), a fail-closed Origin/CSRF check and `Cache-Control: no-store`, rebasing the remote shell's root-absolute bootstrap refs under the capability prefix so the pane boots. A document other than the SPA's own is never served under the pane capability: a model-written document the pane loads (`sandbox-doc/<id>/<token>`, `api/artifact-downloads/<id>`), and any other GET the browser marks with a document `Sec-Fetch-Dest` (`document`, `iframe`, `frame`, `object`, `embed`; an SVG opened from `file-raw`, a theme page), the relay answers with a `302` to `/instance-doc/<doc-capability>/<path>` (`instance_pane_doc_relay`), whose capability (`instance_pane_doc_capability`, 5 minutes, held by the pane store) is bound to that one path and query, GET, and the pane capability's forward, peer and own liveness, so it reaches no `/api` route, no WebSocket and no other document. One widening: the doc capability of a theme page (`api/theme/<slug>/overlay/<id>`, `.../topbar/<mode>`) also serves that theme's own `api/theme/<slug>/assets/` folder, because the page's CSP plays media from it by a relative URL that resolves under the doc prefix; theme assets are inert data under the remote's no-script CSP. An installed app's static UI bundle and art (`/apps/{name}/ui/{path}`, `/apps/{name}/art/{path}`), which the SPA loads by URL rather than through a `fetch` call site, are allowed on the pane capability, as are a downloaded feature clip (`/feature-videos/{release}/{name}`) and the shell's icons (`/logo.png`, `/favicon.ico`); the app's own backend (`/apps/{name}/api/...`) stays denied. That route keeps the remote's own document CSP minus `frame-ancestors`, always with an opaque `sandbox` (no `allow-same-origin`), sends no `Access-Control-Allow-Origin`, and every relay response carries `Referrer-Policy: no-referrer`, so neither a document's URL nor its referrer holds the pane capability. The SPA side keeps the same rule: an MCP App is never rendered inline from `srcdoc` (which would inherit the pane's URL) but stashed through `useSandboxDoc` and loaded by its `/sandbox-doc/` URL in every pane, so in a relayed pane it too lands under a doc capability; a refused or stalled stash shows an error notice with a Retry that mints a fresh URL. The stash keeps what the app's frame grants (`mcp_app`: its sanitized connect and base-uri origins, form submission) and carries the dashboard's own CSP as a second policy, so the relayed app reaches what the same app reaches in a direct pane; the doc relay keeps every policy of such a header. A worker the relayed SPA starts from a root-absolute build URL (`/assets/x.worker.js`) is rebased under the capability prefix by the shim (`relayWorkerHref`), so it loads from the remote, not the hub. The SPA's error journal and every "Ask the agent" prompt scrub the capability segment (`redactSecrets` in `utils/errorReport.ts` masks `/instance-pane/<cap>/` and `/instance-doc/<cap>/`, and the journal's endpoint and route pass through it too), so a report from a relayed pane never hands the live capability to the agent or the chat history. Every request the relay forwards also carries `X-Kirocrew-Pane-Relay` (`instance_pane_marker.PANE_RELAY_MARKER`), which the peer forwards and the remote's `owner_view_for_request` reads as no owner view, so a relayed pane's file reads stay credential-redacted even when the remote owner turned the switch off (the marker can only take that bypass away). The relay itself also runs the credential redaction over every relayed text, JSON and XML body (`text/*`, `application/json`, `application/xml`, `+json`, `+xml` such as an SVG; the pass runs off the event loop; not binary bodies, not `text/event-stream` or NDJSON streams), on the pane and the doc relay alike, whatever the remote handler did (`instance_pane_body_redaction`): the body is buffered up to 8 MiB (`SCAN_MAX_BYTES`) and a larger one is refused `502 relay_body_too_large`, and a partial (`206`) body the pass changed is refused, since its `Content-Range` would no longer match. A request body over 1 MiB, or of unknown length, is streamed to the remote (`_relay_request_body`) rather than read whole, re-checking its capability every 15 s and once more before its last byte, so an upload cannot finish after the capability lapsed, so a chat upload past the hub's `client_max_size` reaches the remote, whose own limit applies; `proxy_request` refuses a streamed body together with `remint_on_auth_failure`, whose retry would resend it. The hub's service worker never intercepts `/instance-pane/` or `/instance-doc/`, so its cached shell cannot stand in for a relay response, and the relayed pane's frame carries the relay CSP's own `sandbox` grants as its `sandbox` attribute (`RELAY_PANE_SANDBOX`, pinned to `pane_csp`), so a response without its CSP still cannot run on the hub origin. The dashboard's shared header middleware (`_apply_security_headers`) adds no `frame-ancestors` policy and no `X-Frame-Options` to a response under `/instance-pane/` or `/instance-doc/` whose handler set its own CSP, because a frame nested in the relayed pane (onboarding's look preview) has the opaque pane as an ancestor, which `'self'` cannot match. The response headers the SPA reads (`X-Truncated` and the rest of `_APP_RESPONSE_HEADERS`) are forwarded and named in `Access-Control-Expose-Headers`, since an opaque pane's fetch is cross-origin and sees no other header. The request headers the SPA writes are all admitted by the pane's preflight and forwarded to the peer (`_APP_REQUEST_HEADERS`, `_CALLER_FORWARDABLE_HEADERS`; a test reads every `X-...` header the SPA sets), and the CSP's prefix origin takes one scheme from `is_https_request`, so a proxy chain's `X-Forwarded-Proto: https, http` cannot split the policy. A relayed stylesheet's root-absolute `url(/...)` references are rebased under the prefix (`rewrite_pane_css`), since the browser resolves them outside the SPA's URL shims. A non-shell response the pane does load under its capability also carries the remote's own CSP as a second policy (a comma-separated value, enforced together, so the stricter wins). A nested client-side route with no server route (a popout, `popout/chat/<slot>`) is the SPA shell, by the same rule as the SPA fallback (`token_auth_paths.is_spa_shell_path`), and is served and rewritten as the shell. Every relayed HTTP body and WebSocket re-checks its capability every 15 s (`stream_while_authorized`, `_pump_websocket`) and closes once it stops validating; both validators (`_valid_capability`, `_valid_doc`) also read `instances.pane_relay`, so turning it off closes relays already open. The mint and renew answers carry `forward_generation`; the dashboard compares it with the instance list's `connected_at`, and a loaded pane is never given a new capability on its own: a rebuilt forward, a lapsed capability or the one-hour hard deadline shows a Reconnect bar instead of navigating the pane, so unsent text is not lost unasked, and a failed renewal is simply retried. No writer drops a loaded pane's capability: a writer that knows nothing of the relay (a token refresh, an auto-reconnect, a connect on a new port) hands `setWarm` a bare `{port, token}`, the relay fields carry over unless the writer names them, a moved port raises the Reconnect bar, and a relayed pane's load key ignores port and token. An `mc-auth-expired` from a relayed pane is the manager-held token going stale (a dead capability answers 404), so it takes the same bounded re-mint (`MAX_REACTIVE_REMINTS`) as a direct pane, with no reload. A relayed pane's load watchdog arms when its capability lands, so a relay error page that never announces readiness reaches the load-error panel and its Retry. A refused mint (for example `pane_relay_remote_unsupported`) is shown with its reason and a Retry, not the localhost-only card, and is not re-asked on its own; its "Ask the agent" returns to Local (`onHandoff`), since the card covers the chat the hand-off opens. The load-error panel's Retry is the person starting over, so once its connect (which may rebuild the forward) succeeds, a relayed pane's capability is dropped and a new one is minted for the forward now in place. The mint also requires the remote's version (`peer_version`, the gate that fences remote execution) to name the hub's release: equal to the hub's, or one side the desktop build's `X.Y.Z-<label>.N` and the other the `X.Y.ZrcN` that `release.yml` stamps into that release's CLI wheel (`apps/version.same_release`). It answers `409 pane_relay_remote_unsupported` otherwise, because the pane runs the remote's own bundle. The relay injects the built shim (served at `/vendor/opaque-origin-shim.js`) as the shell's first `<head>` script (`_inject_opaque_shim`); it is built from `lib/opaqueOriginShim.ts` by the `opaque-origin-shim-asset` Vite plugin outside the app bundle, so only a relayed pane loads it. It gives the opaque pane safe stand-ins for every Web API that throws there (probed in Chromium, top level and framed): in-memory `localStorage`/`sessionStorage`, an IndexedDB `open` that fails asynchronously, empty Cache Storage, a service-worker container with no worker, an http(s) `Worker` started through an opaque loader (a `data:` module importing it, or a `blob:` classic worker running `importScripts`), an empty `document.cookie`, immediate Locks, a zero `navigator.storage` estimate, and a `BroadcastChannel` that never throws. It runs only when `self.origin === 'null'`. Every pane-to-host bridge of a relayed pane (notifications, unread counts, the last chat, scroll and cursor relays, image copy) posts to the hub origin its host model came from (`relayHubOrigin.relayedHostOrigin`, recorded by `hostRelay`), since a relayed pane has no referrer and no loopback hub, and the hub posts a deep link to a relayed pane's own window with `'*'`. Known limit: microphone and camera capture are refused in the opaque pane, so dictation and QR scanning do not work there (its composer shows no mic, and a push-to-talk key starts nothing), and a relayed pane has no terminal. The warm-set evictions drop a relayed pane last, since its opaque document keeps unsent drafts only in its own memory: a re-warmable pane goes first, and a set of only relayed panes still keeps its cap. A relayed pane's terminal shows that it is not available there instead of dialling a socket the relay refuses. A mint's `pane_slot` is at most `PANE_SLOT_MAX_CHARS` (512) characters (`400 pane_slot_too_long`). The capability store holds at most `CAPABILITY_MAX_LIVE` (64) live capabilities, dropping the oldest past it; the dashboard reserves only its app slot at boot (`instance_pane_store_slot`), and the store, the mint and renew handlers and the relay are imported and built on first use, so a gateway with the relay off loads none of them. A relayed pane answers an approval one call at a time: the remote's three approval routes (`/api/chat/slots/{slot}/approve`, the crew-worker approve and the channel-agent approve) refuse any answer that leaves a standing grant (trust, always allow, yolo) with `403 relayed_pane_one_call_only` when the request carries the relay marker (`instance_pane_marker.refuses_standing_approval`). The remote's folder create and update refuse, for a relayed request, the fields that decide what the remote runs (`project_dir`, `steering_dirs`, `default_agent`, `default_destination_crew`, `default_prompt`, `chat_expiry_hours`; `403 relayed_pane_folder_field`), and a relayed chat create ignores `project`. The mint also requires the remote's `/api/version` to advertise `pane_relay_protocol` equal to this build's (`instance_pane_marker.PANE_RELAY_PROTOCOL`), so a remote that reports the same package version without enforcing these restrictions is refused (`409 pane_relay_remote_unsupported`). The needs-a-local-address card shows the `kirocrew config set instances.pane_relay true` command with its copy button (`ConfigSetCommandRow`). It is read-only in the Settings card (set through `config set` / the config file), like `instances.crew_reads_enabled`. |
+| `instances.warm_set_cap` | `0` (automatic) | Max remote Crews kept warm at once, SSH and relay together, the most recently opened first (bounds memory and connections; each warm Crew is a full dashboard SPA). `0` is 5; an explicit value is honoured exactly. Negative values fall back to automatic. |
+| `instances.default_destination` | `""` | Instance id that **Send a copy to** lists first and marks as the default (§14). Served with `GET /api/instances`; resolved against the registry only when the menu renders, so an id naming no registered crew marks nothing. A folder's `default_destination_crew` overrides it. |
 | `instances.tunnel_base_port` | `7778` | First local loopback port the allocator hands out. Out-of-range values fall back to the default. |
 | `instances.ssh_compression` | `true` | Add `-C` to the tunnel argv. See §5.2. |
 | `instances.connect_timeout_secs` | unset (SSH `15.0`, SSM `25.0`) | How long (secs) to wait for the local forward port to accept connections before declaring a connect attempt failed. Hosts behind a ProxyCommand or jump host need longer (the proxy handshake runs before ssh begins the forward). An explicit value applies to both transports, including a value equal to either transport's default. Values below 1 fall back to the transport defaults; values above 120 are clamped to 120. |
@@ -436,6 +668,7 @@ cannot drift.
 | `instances.max_recovery_attempts` | `8` | Consecutive self-heal attempts before the tunnel is left disconnected. Below 1 falls back to the default; above `MAX_RECOVERY_ATTEMPTS_CEILING` (100) is clamped with a warning, so a pathological setting cannot turn bounded self-heal into a near-infinite retry loop. |
 | `instances.recover_backoff_max_secs` | `30.0` | Cap on the per-attempt backoff. Non-positive falls back to the default; above `RECOVER_BACKOFF_MAX_CEILING_SECS` (300) is clamped, bounding the worst-case wall-clock recovery window. |
 | `instances.probe_failure_threshold` | `3` | Consecutive health-probe failures before a non-forwarding tunnel is torn down. Below 1 falls back to the default. |
+| `instances.managed_env_endpoint` | `""` | HTTPS base URL of the Kiro managed-environment service (`kiro_crew.managed_env`); plain `http://` only to a loopback host. Read only while the `crew_client` feature preview is on, so never on an LTS build (`managed_env/settings.read_settings`). Empty or malformed, every call raises `SettingsMissing`, which names the key. The `/api/managed-environments/*` routes (`managed_env/routes.py`) call it, and Remote Crew's launch form and row actions call those routes. The launch form also lists the person's environments another client made (Kiro web, the IDE, another Crew); Add posts `/api/managed-environments/<id>/adopt`, which records the id in the lane's added-ids file beside its ledger (mode 0600, `managed_env/guard.py`) only when a fresh List for the current sign-in shows it, then writes the crew row. An added id takes Stop, Resume and Connect, never Delete; under a different sign-in id it is usable again only after a live List under the current sign-in shows it. |
 
 ```bash
 kirocrew config set instances.warm_set_cap 3
@@ -444,7 +677,14 @@ kirocrew config set instances.connect_timeout_secs 45
 kirocrew config set instances.mint_timeout_secs 60
 ```
 
-Constants that are **not** user-configurable: the probe interval (30s), the
+`instances.warm_set_cap` is also set in **Settings → Remote Crew → Settings**
+("Crews kept loaded"): a stepper for 1..20 and **Use automatic** for 0. Below
+it, in the desktop app, a read-only row shows how many remote Crews are loaded
+and their memory and CPU (`remote-crew:usage`, `website/electron/remote-crew-usage.js`).
+A pane Chromium hosts in the main window's own process is counted but not
+measured, and the row says so.
+
+Constants that are **not** user-configurable: the probe interval (10s), the
 end-to-end health-probe timeout (`DEFAULT_PROBE_HEALTH_TIMEOUT_SECS`, 4s), the
 token refresh fraction (0.8), and the stored-token probe timeout (2s).
 
@@ -502,7 +742,8 @@ commands, so there is nothing to gain).
 id, name, ssh_host, remote_port (default 5476), local_port (0 = unallocated),
 ttl (default "20h"), remote_bin, was_connected, forwarder_pid (0 = none),
 forwarder_start ("" = unknown), forwarder_sig ("" = unsigned),
-forwarder_argv_sig ("" = not recorded), disabled (false = on)
+forwarder_argv_sig ("" = not recorded), disabled (false = on),
+cloud_stopped (true = its EC2 instance was stopped from the panel)
 ```
 
 That is the SSH core; the SSM fields are in §13, `provisioner_id` in §8, and the
@@ -522,6 +763,10 @@ Two persisted hints drive lazy reconnect:
   gateway shutdown and a failed auto-revive, so the frontend keeps the entry in an
   error / click-to-reconnect state instead of dropping it. It is also what the
   frontend keys entry visibility on (`was_connected || connected || warm`).
+  A crew whose `disabled` flag is set, or one chained behind such a crew, gets no
+  entry even with `was_connected` kept: `connect()` refuses it, so it has no pane,
+  and a kept row would show that refusal as a tunnel error. It reads Off in
+  Settings -> Remote Crew, where it is turned back on.
 - `last_active_id` records the instance most recently connected to. `connect()`
   writes it and `remove()` clears it, and any value that no longer resolves to a
   live record is dropped on the next write. Nothing in the gateway reads it:
@@ -530,15 +775,20 @@ Two persisted hints drive lazy reconnect:
   only reader and has no production caller.
 
 An in-place restart tears the tunnels down before it execs. The dashboard
-restart (`dashboard/handlers/updates_apply.py::_restart_gateway`) and the update
-restart (`slack/gateway_runtime/update_schedule.py::_restart_after_update_claimed`) replace the image
+restart (`dashboard/handlers/updates_apply.py::_restart_gateway`, the only in-app
+restart) replaces the image
 with `os.execv`, which skips the cleanup hook that runs `shutdown()`. The exec
 keeps the pid, so a forwarder left running would still name the gateway as its
 live parent: the orphan reclaim below refuses it and the allocator routes around
 its port for the life of the process. So the instances startup hook in
-`dashboard/server.py` registers `shutdown()` with the pre-exec seam
+`_register_instances_hooks` (`dashboard/server_runtime/instances_lifecycle.py`)
+registers `shutdown()` with the pre-exec seam
 (`pre_exec_stops.register_pre_exec_stop`) when it creates the manager, and its
-cleanup hook unregisters it. Both restarts call `run_pre_exec_stops()` once,
+cleanup hook unregisters it once its own `shutdown()` has returned, so a hook
+the graceful shutdown's bound cancels mid-teardown leaves it for the gateway's
+exit path, which runs the seam before its `os._exit`. `shutdown()` drops each
+tunnel from the manager only after that tunnel's `stop()` returns, so the exit
+path's run reaches a tunnel the cut left mid-stop. The restart calls `run_pre_exec_stops()` once,
 after the sessions close and the MCP broker stops. The seam runs every
 registered stop concurrently under one 10 s bound and never raises, because the
 sessions are already closed and a wedged child must not strand the restart. The
@@ -553,15 +803,15 @@ restart returns before the seam runs and leaves the tunnels up.
 
 The HTTP server keeps serving between the seam and the exec, and a forwarder
 started in that window would outlive the exec like the ones the seam just
-stopped. Both restarts hold `state._gateway_restart_in_progress` from before any
+stopped. `_restart_gateway` holds `state._gateway_restart_in_progress` from before any
 teardown work until the exec returns or is refused. The two routes that start a
 tunnel read it. `POST /api/instances/{id}/connect` answers `409` with
 `code: restarting` before the manager is called, and the startup revive stops
 at the next instance (the `was_connected` intent stays, so the new image
 revives the rest). `?only_if_connected=1` starts nothing and is answered as
-usual. The seam stops the tunnels one after another inside `shutdown()`, so its
-10 s bound covers about two forwarders that ignore SIGTERM (each costs its 5 s
-wait), not an arbitrary number.
+usual. `shutdown()` stops every tunnel at once, so the 5 s wait of each
+forwarder that ignores SIGTERM runs beside the others' and the seam's 10 s
+bound covers any number of them.
 
 The seam is for owners that supervise a child process. A cleanup hook whose
 resources end with the exec (in-memory state, files, sockets the exec closes)
@@ -572,8 +822,9 @@ spawns and supervises no process. The sleep inhibitor registers too
 keeps, so the helper would hold the block for the new image as well. Its stop
 cancels the prevent-sleep poll, so the poll cannot engage the block again, and
 releases the block. The poll arms it after setup and the prevent-sleep cleanup
-hook unregisters it. The browser view child (#19140) is the next owner that
-should register.
+hook unregisters it. The Browser Harness supervisor
+(`dashboard/server_runtime/browser_lifecycle.py`) and the loop stall watchdog
+(`dashboard/server_runtime/heartbeat.py`) register too.
 
 A restart that lands while a `connect()` holds the manager lock across a slow
 `tunnel.start()` can cut `shutdown()` off at the bound while it still waits for
@@ -581,9 +832,8 @@ that lock, so it stops nothing. The connect gate above stops new connects from
 starting, but a connect already in flight keeps its lock. Making `shutdown()`
 independent of that lock is separate work.
 
-A forwarder the seam does not stop in time (the lock wait above, or more
-forwarders ignoring SIGTERM than the bound covers) outlives the exec as before
-this seam existed, and that leak is accepted. The new image does not reclaim it
+A forwarder the seam does not stop in time (the lock wait above) outlives the
+exec as before this seam existed, and that leak is accepted. The new image does not reclaim it
 at startup. On POSIX the exec keeps both the pid and the process start time, so kernel facts cannot tell
 a child of the old image from one of the new image. Telling them apart would
 need an in-process boot mark compared against each platform's start token, on
@@ -681,23 +931,26 @@ with `403 owner_only`, and rejects a disabled feature with `403`. Every call, su
 | Method and path | Purpose |
 |---|---|
 | `GET /api/instances` | List instances + live status + `warm_set_cap` + `active`. |
-| `POST /api/instances` | Add an instance. A rejection carries a machine-readable `code` beside its human message, so a client can branch without parsing prose: `invalid_json` / `invalid_body` (unreadable request), `invalid_field` (a named field failed validation), `instance_duplicate` (the name is taken), `instance_invalid` (the record as a whole is not addressable), plus the chain refusals for a chained crew (`chain_parent_unknown`, `chain_duplicate`, `chain_too_deep`, `chain_parent_full`, `chain_parent_not_ssh`; see §17.4). The dashboard forwards the code into its error → agent hand-off, which is why it has to be on the wire rather than derived from the message. |
-| `PATCH /api/instances/{id}` | Edit `name`/`ssh_host`/`remote_port`/`ttl`/`remote_bin`/`connection_method`/`ssm_target`/`ssm_run_as`/`aws_profile`/`aws_region`/`via_remote_port`/`disabled` (`id`, `via_instance_id` and internal hints are not editable). `disabled` is the owner's per-crew off switch. `disabled: true` goes through the same `reconfigure()` teardown as a built-field edit (below) on every request, even when the record already reads off: the record is read before the lock, so an enable and a connect can land in between, and on an idle crew the teardown changes nothing. `disabled: false` only clears the flag; the dashboard then connects the crew itself. Editing a built field of a crew that others chain through tears its chained crews down first, and aborts the edit when one will not stop (§17.4). Editing a field the tunnel is BUILT from (everything except `name` and `ttl`) disconnects a live tunnel first, because it would otherwise keep forwarding the old port to the old host under the new label; the teardown passes `keep_intent=True` so it does not touch `was_connected` — that flag records a USER disconnect, so a reconfiguration leaves it alone and a real disconnect arriving mid-edit still wins. The crew therefore keeps its switcher entry and reconnects in one click. The teardown and the coordinate rewrite happen as ONE operation, `SshTunnelManager.reconfigure()`, which holds the manager lock across both. Done as two steps a `connect` can read the OLD record in between, and whether its tunnel is already CONNECTED or still CONNECTING when the write lands decides whether any after-the-fact sweep would notice it — so the window is removed rather than narrowed: a racing `connect` either completes before (and is torn down inside the section) or starts after (and reads the new coordinates). It also cancels and AWAITS that instance's in-flight self-heal first: recovery reads the record before it takes the lock, so a recovery already running carries the pre-edit coordinates and would reinstall a tunnel to the old machine. Because that cancellation itself awaits, a reconfiguration additionally raises a per-instance BARRIER before its first await; while the barrier is up the scheduling seams refuse to start work — `_on_tunnel_exit` will not begin a self-heal, a backed-off one returns without acting, and `_schedule_token_refresh` will not restart a mint loop — so nothing can slip into the window. Self-heal is cancelled AND awaited before the coordinates move, because it rebuilds from the record it read. The token-refresh loop is unwound by the teardown instead — after the stop succeeds — so a REJECTED edit leaves the live tunnel holding both its credential and its refresh; in both cases the cancellation is awaited, since a mint already in flight would otherwise store a token for a tunnel that is being replaced. A teardown that raises ABORTS the edit with `503` / `code: tunnel_teardown_failed` and persists nothing: a stop that failed leaves the old forward live, so advancing the record would describe one machine while the still-open tunnel serves another — and that tunnel is the one the user reaches. Nothing is discarded unless the stop succeeded — the tunnel keeps its place in `_tunnels` along with its token and refresh task — so a failed stop can neither leave an untracked process holding the port nor a live forward without a credential. The registry write is also shielded from cancellation: a client hanging up mid-write must not unwind the `async with` and free the lock while the write is still in flight. An edit sends only the fields that DIFFER from an IMMUTABLE snapshot of the record taken when its form opened (not the live polled record, which a concurrent CLI edit would move under the user), so the later of two concurrent saves cannot revert the earlier one's corrections; optional fields travel as explicit empty values, so emptying one clears it instead of being read as "leave as-is". The dashboard does NOT reconnect afterwards: any automatic reconnect races an explicit Disconnect arriving mid-save, so the row offers **Connect** instead. A crew CORRELATED to a cloud stack has its `connection_method`/`ssm_target`/`aws_profile`/`aws_region` frozen in the edit form and omitted from the request — Stop/Start/Delete resolve the machine through those, so editing them would strand a billing instance. That freeze is enforced **server-side too**: this endpoint rejects the four addressing fields for a correlated cloud instance with `400` / `code: cloud_instance_addressing_locked`, so a non-dashboard caller (CLI, script, the agent driving this owner-only API) can no longer rewrite the coordinates and strand a billing instance. Correlation is resolved against the cloud launch store via `_is_correlated_cloud_instance()`, checked against the record already fetched for the edit. An SSM crew that cannot be correlated is offered no lifecycle action, so its fields stay editable — that identity is how the dashboard finds the machine to stop or delete, and editing it away would strand a billing instance. |
+| `POST /api/instances` | Add an instance. A rejection carries a machine-readable `code` beside its human message, so a client can branch without parsing prose: `invalid_json` / `invalid_body` (unreadable request), `invalid_field` (a named field failed validation), `instance_duplicate` (the name is taken), `instance_invalid` (the record as a whole is not addressable), plus the chain refusals for a chained crew (`chain_parent_unknown`, `chain_duplicate`, `chain_too_deep`, `chain_parent_full`, `chain_parent_not_ssh`; see §17.4). A present `instances.json` the registry cannot read when the write starts answers `503 instances_file_unreadable` and leaves the file unchanged; `PATCH` and `DELETE` answer the same, except that they look the crew up first, so a file every read rejects answers their `404`. The dashboard forwards the code into its error → agent hand-off, which is why it has to be on the wire rather than derived from the message. |
+| `PATCH /api/instances/{id}` | Edit `name`/`ssh_host`/`remote_port`/`ttl`/`remote_bin`/`connection_method`/`ssm_target`/`ssm_run_as`/`aws_profile`/`aws_region`/`via_remote_port`/`disabled` (`id`, `via_instance_id` and internal hints are not editable). `disabled` is the owner's per-crew off switch. `disabled: true` goes through the same `reconfigure()` teardown as a built-field edit (below) on every request, even when the record already reads off: the record is read before the lock, so an enable and a connect can land in between, and on an idle crew the teardown changes nothing. `disabled: false` only clears the flag; the dashboard then connects the crew itself. Editing a built field of a crew that others chain through tears its chained crews down first, and aborts the edit when one will not stop (§17.4). Editing a field the tunnel is BUILT from (everything except `name` and `ttl`) disconnects a live tunnel first, because it would otherwise keep forwarding the old port to the old host under the new label; the teardown passes `keep_intent=True` so it does not touch `was_connected` — that flag records a USER disconnect, so a reconfiguration leaves it alone and a real disconnect arriving mid-edit still wins. The crew therefore keeps its switcher entry and reconnects in one click. The teardown and the coordinate rewrite happen as ONE operation, `SshTunnelManager.reconfigure()`, which holds the manager lock across both. Done as two steps a `connect` can read the OLD record in between, and whether its tunnel is already CONNECTED or still CONNECTING when the write lands decides whether any after-the-fact sweep would notice it — so the window is removed rather than narrowed: a racing `connect` either completes before (and is torn down inside the section) or starts after (and reads the new coordinates). It also cancels and AWAITS that instance's in-flight self-heal first: recovery reads the record before it takes the lock, so a recovery already running carries the pre-edit coordinates and would reinstall a tunnel to the old machine. Because that cancellation itself awaits, a reconfiguration additionally raises a per-instance BARRIER before the cancellation's first await; while the barrier is up the scheduling seams refuse to start work — `_on_tunnel_exit` will not begin a self-heal, a backed-off one returns without acting, and `_schedule_token_refresh` will not restart a mint loop — so nothing can slip into the window. Whether a built-field edit tears down at all is decided under the manager lock, never from the route's own read, which precedes the lock and which a concurrent edit and connect can make stale: every request naming a built field passes `reconfigure()` a `needs_teardown` predicate (`_moves_the_tunnel`), which re-reads the record under the lock. When every named built field already holds the value sent, the write lands in that same hold of the lock and the barrier never goes up, so the tunnel and its self-heal are left alone; otherwise the edit takes the barrier and the teardown as above. A disable passes no predicate and always tears down. Self-heal is cancelled AND awaited before the coordinates move, because it rebuilds from the record it read. The token-refresh loop is unwound by the teardown instead — after the stop succeeds — so a REJECTED edit leaves the live tunnel holding both its credential and its refresh; in both cases the cancellation is awaited, since a mint already in flight would otherwise store a token for a tunnel that is being replaced. A teardown that raises ABORTS the edit with `503` / `code: tunnel_teardown_failed` and persists nothing: a stop that failed leaves the old forward live, so advancing the record would describe one machine while the still-open tunnel serves another — and that tunnel is the one the user reaches. Nothing is discarded unless the stop succeeded — the tunnel keeps its place in `_tunnels` along with its token and refresh task — so a failed stop can neither leave an untracked process holding the port nor a live forward without a credential. The registry write is also shielded from cancellation: a client hanging up mid-write must not unwind the `async with` and free the lock while the write is still in flight. An edit sends only the fields that DIFFER from an IMMUTABLE snapshot of the record taken when its form opened (not the live polled record, which a concurrent CLI edit would move under the user), so the later of two concurrent saves cannot revert the earlier one's corrections; optional fields travel as explicit empty values, so emptying one clears it instead of being read as "leave as-is". The dashboard does NOT reconnect afterwards: any automatic reconnect races an explicit Disconnect arriving mid-save, so the row offers **Connect** instead. A crew CORRELATED to a cloud stack has its `connection_method`/`ssm_target`/`aws_profile`/`aws_region` frozen in the edit form and omitted from the request — Stop/Start/Delete resolve the machine through those, so editing them would strand a billing instance. That freeze is enforced **server-side too**: this endpoint rejects the four addressing fields for a correlated cloud instance with `400` / `code: cloud_instance_addressing_locked`, so a non-dashboard caller (CLI, script, the agent driving this owner-only API) cannot rewrite the coordinates and strand a billing instance. Correlation is resolved against the cloud launch store via `_is_correlated_cloud_instance()`, checked against the record already fetched for the edit. An SSM crew that cannot be correlated is offered no lifecycle action, so its fields stay editable — that identity is how the dashboard finds the machine to stop or delete, and editing it away would strand a billing instance. |
 | `DELETE /api/instances/{id}` | Disconnect then remove, cascading over the crews chained behind this one. Every captured crew comes down first, deepest first, and a stop that raises answers `409 remove_teardown_failed` with NOTHING deleted: rows removed over a live forwarder strand it with its minted token and take the `forwarder_pid` reclaim hint with them. `404` when no row has that id, decided before any deletion so a missing parent cannot take its orphaned descendants with it. On success the body carries `removed` and nothing else. A second pass follows the deletion and cannot refuse, because the removal has already happened, so a forward a racing connect re-established after the rows went is written to the gateway's warning log rather than into the response -- see §17.4. |
-| `POST /api/instances/{id}/connect` | Open tunnel + mint token. Returns the token. Idempotent by default; `409` with `code: restarting` while a gateway restart is under way (nothing is started); `409` with `code: instance_disabled` when the crew, or a crew up its chain, is disabled (nothing is started), its `error` naming the crew that is off by id; `?rebuild=1` (Retry after a load-watchdog verdict: tear down and re-spawn on a different local port) and `?only_if_connected=1` (auto-warm: answer an up tunnel, never bring one up — a down tunnel is a `200` with `code: instance_not_connected`) are the two opt-in exceptions, mutually exclusive (`400`), described in §4 step 1. A failure carries a machine-readable `code`, and that code is the failure-diagnosis ladder's OWN verdict (`ssh_unreachable`, `remote_down`, `tunnel_down`, …) promoted to the top level, so a client reads which link broke without walking into `diagnosis`. Only a verdict that is present AND **negative** is promoted: the stored diagnosis is the last ladder RUN, so a stale `ok` from before the failure would otherwise be published as this call's reason. With no usable verdict the stage that failed names itself — `instance_connect_failed`, or `instance_token_unconfirmed` when the tunnel came up but its credential did not confirm, which also covers the forward MOVING while the credential was being confirmed: the probe and any re-mint both await for seconds while the response's port is already frozen, so the live status is re-read before the token is attached and a port or state that has changed is refused rather than answered with half a pair. The frontend applies the same present-AND-negative rule before quoting a verdict or its probe chain into the agent hand-off, for the same staleness reason. |
+| `POST /api/instances/{id}/connect` | Open tunnel + mint token. Returns the token. Idempotent by default; `409` with `code: restarting` while a gateway restart is under way (nothing is started); `409` with `code: instance_disabled` when the crew, or a crew up its chain, is disabled (nothing is started), its `error` naming the crew that is off by id; `409` with `code: instance_stopped` when the crew's cloud machine was stopped from the panel (`cloud_stopped`); `?rebuild=1` (Retry after a load-watchdog verdict: tear down and re-spawn on a different local port) and `?only_if_connected=1` (auto-warm: answer an up tunnel, never bring one up — a down tunnel is a `200` with `code: instance_not_connected`) are the two opt-in exceptions, mutually exclusive (`400`), described in §4 step 1. A failure carries a machine-readable `code`, and that code is the failure-diagnosis ladder's OWN verdict (`ssh_unreachable`, `remote_down`, `tunnel_down`, …) promoted to the top level, so a client reads which link broke without walking into `diagnosis`. Only a verdict that is present AND **negative** is promoted: the stored diagnosis is the last ladder RUN, so a stale `ok` from before the failure would otherwise be published as this call's reason. A re-mint the crew's host refused at the SSH sign-in is `ssh_auth_refused`, ahead of any stored verdict, because that mint is the newer reading (§4 step 6). With no usable verdict the stage that failed names itself — `instance_connect_failed`, or `instance_token_unconfirmed` when the tunnel came up but its credential did not confirm, which also covers the forward MOVING while the credential was being confirmed: the probe and any re-mint both await for seconds while the response's port is already frozen, so the live status is re-read before the token is attached and a port or state that has changed is refused rather than answered with half a pair. The frontend applies the same present-AND-negative rule before quoting a verdict or its probe chain into the agent hand-off, for the same staleness reason. |
 | `POST /api/instances/{id}/refresh-token` | Force a fresh mint and return the new token. See below. |
-| `POST /api/instances/{id}/embed-token` | Mint that crew's token for ANOTHER gateway's pane, carrying the caller's own dashboard port as the embed-parent claim. Called by a hub that reaches the crew by riding one of OUR forwards and so holds no key for it. Stores nothing -- our own credential for the crew is untouched. Refuses a crew we reach through a further hop (`chain_too_deep`), which is the depth cap seen from this end, and a crew whose forward moved while its token was in flight (`instance_hop_changed`): the token and the port it is paired with are one claim, and the mint is taken without the manager lock. See §17.3. |
+| `POST /api/instances/{id}/pane-relay` | Mint a pane-relay capability for one pane (RFC `rfc-remote-crew-pane-relay`, Phase 1a — the dark store + mint slice; handler `instance_pane_relay.api_instances_pane_relay`). Owner-only (`_guard`). Refused `403 pane_relay_disabled` while `instances.pane_relay` is off, and `409 forward_down` unless the instance's forward is `CONNECTED` with a live `local_port`. On success returns `{capability, expires_in_secs, hard_expires_in_secs}` to the owner's browser only; the capability is a bearer secret (`secrets.token_urlsafe(32)`), held only in memory keyed by its SHA-256, 15-minute lifetime with a 1-hour hard cap, bound to the instance, forward generation (`connected_at`), forward port, pane slot and the minting peer. Never logged. The mint and every refusal write a SEL audit event (never the capability). The capability is consumed by the relay route `* /instance-pane/{tail}` (handler `instance_pane_relay_route.api_instance_pane_relay`, lazy-imported off the boot path): it validates the capability (peer, generation, port, lifetime), forwards the request on the manager-held remote session through the route-class allowlist (`instance_pane_route_class`, credential-minting routes denied; the routes it lists as minting, returning or managing a credential are also what an app's pod calls refuse, through `is_credential_route`, [app-kit-platform](app-kit-platform.md) section 40), applies a fail-closed Origin/CSRF check and `Cache-Control: no-store`, and rebases the remote shell's root-absolute bootstrap refs under the capability prefix (`instance_pane_shell_rewrite`). The relay marks its upstream request `Forwarded` so the remote's `is_direct_local_request` fails closed (a relayed pane is not a direct local owner request), and the WebSocket upgrade (`/api/ws*`) is carried by a dedicated bidirectional relay. The non-loopback dashboard mints and loads the pane in `components/InstancesViewport.tsx` (the mint/renew lifecycle lives in `components/usePaneRelayCapability.ts`). |
+| `POST /api/instances/{id}/pane-relay/renew` | Renew a LIVE pane-relay capability (handler `instance_pane_relay.api_instances_pane_relay_renew`), same owner gate and setting as the mint. The current capability is sent in the JSON body, never the URL. Renewal extends the SAME capability in place (`PaneCapabilityStore.renew`): a new 15-minute window clamped to the ORIGINAL one-hour hard deadline, so the loaded pane keeps its secret and a long-open pane cannot extend relay authority past the hard ceiling. The answer reports the actual remaining soft and hard lifetimes. Renewal applies the relay's own checks first (`_valid_capability`: peer pin, a `CONNECTED` forward on the minted port and `connected_at` generation) and requires the URL's instance to be the capability's, so a forward that self-healed on the same port is not renewed. Any refusal is the same `404 not_renewable`, and the pane re-mints. |
+| `POST /api/instances/{id}/embed-token` | Mint that crew's token for ANOTHER gateway's pane, carrying the caller's own dashboard port as the embed-parent claim. Called by a hub that reaches the crew by riding one of OUR forwards and so holds no key for it. Stores nothing -- our own credential for the crew is untouched. Refuses a crew we reach through a further hop (`chain_too_deep`), which is the depth cap seen from this end, and a crew whose forward moved while its token was in flight (`instance_hop_changed`): the token and the port it is paired with are one claim, and the mint is taken without the manager lock. `own_page: true` says the caller is a page of OUR OWN served through a forward on another port (§4); a crew we reach through a parent is then minted by the parent for that port instead of refused, because that pane rides no hop past ours. Any `own_page` other than a bool is `400 invalid_field`. See §17.3. |
 | `POST /api/instances/{id}/disconnect` | Tear down one tunnel. |
 | `GET /api/instances/{id}/status[?diagnose=1]` | Live status; `?diagnose=1` runs the failure ladder and merges the result. For a chained crew it probes the parent hop and can answer `chain_parent_missing`. |
-| `POST /api/instances/{id}/restart` | Restart the remote gateway over SSH. Refused for a chained crew, which this dashboard cannot run commands on ("Restart it from that crew"). |
-| `GET /api/instances/versions` | Every CONNECTED crew's version beside this gateway's: `{local_version, instances: [{id, name, version, behind, updatable, error}]}`. One `/api/version` read per connected crew through `SshTunnelManager.peer_capability` (the closed path set capabilities uses), run concurrently. `behind` is `_remote_is_behind(local, peer)`: strictly older by the update checker's own pre-release-aware ordering (`_is_newer`), so `0.9.0rc3` is behind `0.9.0`; an empty or unparseable version is never behind. A crew that does not answer reports `version: ""` and its read failure in `error` (the carrier's code, e.g. `capability_unreachable`), which the row and the post-update offer report. `updatable` is false for a chained, fargate or headless crew (`_can_run_remote_commands`, the display side of the manager's refusals), so the dashboard offers Update only where the gateway would run it. The capabilities reply carries the same `behind` beside `version_match`, which the crew-window header reads. Strings cross `_cap_str` (redact + clamp). Owner-only: `_guard` plus an explicit `is_owner_dashboard_request`. |
-| `POST /api/instances/{id}/update` | The explicit "Update remote" action. Starts a background job (`SshTunnelManager.start_remote_update`) that runs the fixed literal `kirocrew update` on the remote through `_run_remote_subcommand` -- the same SSH / SSM runner `restart` uses, resolved through the same run-marker launcher -- with a `REMOTE_UPDATE_TIMEOUT_SECS` (600s) budget and a redacted stdout tail on failure, then `kirocrew restart` only when the update exits 0. A zero exit does not prove an install (`kirocrew update` also exits 0 when it is already current or managed elsewhere, and the running gateway reports a new version only after its restart), so the job then reads the crew's own `/api/version` through `peer_capability` until it differs from the version read before the update, for up to `REMOTE_UPDATE_VERIFY_SECS` (180s, every 5s): a different version is `succeeded`, the same one `unchanged`, no answer `unverified`. Peer version strings are kept only when version-shaped (`clean_version`) and unchanged by the credential redactor. The request takes no body and nothing from it reaches the command. Refused before anything runs, by the gate `restart` shares (`_remote_command_target`): `404 not_found`, `400 invalid_transport`, `409 chained`, `409 headless` (fargate or a headless provisioner), and `409 already_running` while this crew's job runs. Answers `202 {ok, job}`. The remote's own update policy provider, install layout and updater decide what `update` does; an expired transport credential surfaces as the runner's own error. Owner-only: `_guard` plus an explicit `is_owner_dashboard_request`, so an app token is refused. Nothing schedules it: it runs only on this request. |
-| `GET /api/instances/{id}/update` | The latest update job for this crew (`instances/remote_update.py`): `{job: {state: running/succeeded/unchanged/unverified/failed, phase: updating/restarting/verifying/done, started_at, finished_at, elapsed_secs, error, version_before, version_after}}`, or `{job: null}` when none ran since the gateway started. A failed job keeps the phase it failed in and a redacted, clamped error tail; an exception in the job body records only its type name. The job outlives the crew's restart and reconnect, so the dashboard reads the outcome here, not from the tunnel state. Gateway shutdown cancels a running job. Same owner gate as the POST, and every allowed read is audited. |
+| `POST /api/instances/{id}/restart` | Restart the remote gateway over SSH. Refused for a chained crew, which this dashboard cannot run commands on ("Restart it from that crew"). Runs `restart --when-idle --max-wait 0` on the remote: one check of its in-flight work, then a restart only if there is none. That command and the forced bare `restart` run on `REMOTE_RESTART_TIMEOUT_SECS`: the connect at the operator's `mint_timeout_secs` ceiling (120s) plus the restart command's own stop wait (30s) and the clamp ceiling of its ready wait (180s), each pinned to the CLI's constant by a test, so a restart that takes a minute or more is read from the command's own exit instead of the runner's 60s default timeout (`rc=-1`, reported as a failed restart of a crew that did come back). Before the restart the hub reads the crew's `/api/status` once; when it reports `update_armed_at`, the command runs on `REMOTE_RESTART_APPLY_TIMEOUT_SECS` instead (330s plus `update_next_start.APPLY_BOUND_SECS`, 900s), because a foreground or in-place restart of such a crew waits for its boot-time apply before the new gateway serves. A failed read, or a crew that does not report the field, keeps 330s. A service-managed crew's restart returns after its settle window, so nothing changes there. The route answers synchronously, so a busy crew is refused `409 busy` with `turns` and `background`, a crew too old to check is refused `409 peer_cannot_wait`, and a crew that cannot establish it is idle (including a busy exit whose marker is not exactly `kirocrew-restart-busy` and a JSON object with non-negative integer `turns` and `background`) is refused `409 idle_check_failed`. The optional body `{"force": true}` runs the bare `restart`. Any other body is `400 invalid_body`. No dashboard control posts to this route (the panel's restart is the Update job's "Restart now", below); its callers are API clients, which send `force` themselves. |
+| `GET /api/instances/bots` | Every CONNECTED crew's bots, for the Bots page's other-crews section: `{crews: [{id, bots: [{name, display_name}], error, omitted}]}`. One `/api/agents` read per connected crew through `SshTunnelManager.peer_capability` (the closed path set capabilities uses; no path is added to it and the proxy is unchanged), run concurrently. The reply is unwrapped with `_cap_list(payload, "agents")` and reshaped by `_cap_rows` to those two fields (redact + clamp, row cap 500). The rows are the crew's roster up to that cap, not the subset its own Bots page lists by default: `/api/agents` rows carry none of the fields that page filters on. The rows past the cap are counted in `omitted` (0 for a failed read), and the page shows "N more bots" under that crew's group for them, with or without a search typed. A crew whose read fails reports no bots and the carrier's code in `error` (`capability_unreachable` when the read raised), so the page says it could not be read instead of leaving it out. The page names each group from `GET /api/instances`, lists only the Remote Crew connections the switcher has a tab for, and shows a crew missing from this reply by its tab's state: a tab in the error state gets the same "Couldn't reach this crew" notice a failed read gets, with the tunnel's error (or the read's code) as its message and the ask-agent hand-off, and any other state shows the tab's state word (`crewBadge`, the Sessions list's crew-group words). Owner-only through `_guard`. |
+| `GET /api/instances/versions` | Every CONNECTED crew's version beside this gateway's: `{local_version, instances: [{id, name, version, behind, updatable, error}]}`. One `/api/version` read per connected crew through `SshTunnelManager.peer_capability` (the closed path set capabilities uses), run concurrently. `behind` is `_remote_is_behind(local, peer)`: strictly older by the update checker's own pre-release-aware ordering (`_is_newer`), so `0.9.0rc3` is behind `0.9.0`; an empty or unparseable version is never behind. A crew that does not answer reports `version: ""` and its read failure in `error` (the carrier's code, e.g. `capability_unreachable`), which the row and the post-update offer report. A reply naming no version, or an all-zero placeholder such as `0` (`apps.version.known_version`), reports `version: ""` with `error: capability_malformed_reply`, never a version to compare. `updatable` is false for a chained, fargate or headless crew (`_can_run_remote_commands`, the display side of the manager's refusals), so the dashboard offers Update only where the gateway would run it. The capabilities reply carries the same `behind` beside `version_match`, which the crew-window header reads, and `ahead`, the same compare with the two sides swapped. Strings cross `_cap_str` (redact + clamp). Owner-only: `_guard` plus an explicit `is_owner_dashboard_request`. |
+| `POST /api/instances/{id}/update` | The explicit "Update remote" action. Starts a background job (`SshTunnelManager.start_remote_update`) that runs `kirocrew update` on the remote through `_run_remote_subcommand` -- the same SSH / SSM runner `restart` uses, resolved through the same run-marker launcher -- with a `REMOTE_UPDATE_TIMEOUT_SECS` (600s) budget and a redacted stdout tail on failure, then, only when the update exits 0, a restart that waits for the crew's in-flight work (`_restart_when_idle`). Each check is one remote `restart --when-idle --max-wait 0` (see [cli](cli.md)), on the `REMOTE_RESTART_TIMEOUT_SECS` budget the Restart route uses (the same command restarts when the crew is idle; a busy answer returns at once), as is the "Restart now" bare `restart`. The job reads the crew's `/api/status` once before its idle-gated asks, and once before "Restart now"; when it reports `update_armed_at`, those commands run on `REMOTE_RESTART_APPLY_TIMEOUT_SECS` (330s plus `update_next_start.APPLY_BOUND_SECS`, 900s), because a foreground or in-place restart of such a crew waits for its boot-time apply. A failed read, or a crew that does not report the field, keeps 330s; a service-managed crew's restart returns after its settle window, so nothing changes there. The crew's own gateway counts its turns, subagents, workflows and other background work with the quiescence census, and restarts only at zero. While it is busy the job is in phase `waiting_for_idle` with the last counts in `waiting: {turns, background}` and, best-effort, the work the crew named in `waiting.holders` / `waiting.holders_more`, and it asks again every `REMOTE_UPDATE_IDLE_POLL_SECS` (15s) for up to `REMOTE_UPDATE_IDLE_WAIT_SECS` (600s, pinned equal to the CLI's `--when-idle` default wait). If the crew is still busy then, the job fails with `code: still_busy` and nothing restarted. Each check asks the runner for its stdout tail and reads the busy marker, the last line, by an exact prefix and `json.loads` of the counts after it, because the CLI prints the marker last on stdout while the runner keeps only the head of stderr. The names come from the line just before the marker in the stdout part of the runner's message (after its ` | stdout tail: ` join; a line before the join is stderr, which a login banner or proxy controls, and is never read): exactly the `kirocrew-restart-holders` prefix plus one JSON object, read with `work_holders.read_payload`, which re-cleans each kind and name with `clean_name` (a peer's reply is untrusted), keeps at most `work_holders.LIST_CAP` (5) entries and adds the rest to `holders_more`. Anything unreadable (missing, clipped or damaged by the tail, a wrong shape) means no names for that answer, never a different outcome: the counts and `busy` are decided as without it. No log line, audit record or error sentence the hub writes from a readable answer carries a name (the crew checks the line against its own build's copy of this stdout handling; a hub whose redaction differs could read such a crew `refused`, and the runner's message then carries what the crew printed), and the restart route (`POST /api/instances/{id}/restart`) does not read them. A crew whose CLI or gateway predates the check (argparse exit 2, or exit 69) fails with `code: peer_cannot_wait` ("Update it from its own dashboard"), also without restarting. A crew that cannot establish it is idle (exit 78 with its refused marker: the check failed, or a restart there would reach more than the gateway it checked) fails with `code: idle_check_failed` and the crew's reason in `error`. The optional body `{"force": true}` is the panel's confirmed "Restart now", offered on all three codes. The panel's message for each of these codes, and for a failed restart, says only that the update ran: `update` also exits 0 when nothing was newer, so it never says a new version is installed, and it offers "Restart now" as the way to start a version the update may have installed. It skips the `update` that job already ran, runs the bare `kirocrew restart`, then verifies as usual, and `job.force` records it. Any other body is `400 invalid_body`. A zero exit does not prove an install (`kirocrew update` also exits 0 when it is already current or managed elsewhere, and the running gateway reports a new version only after its restart), so the job then reads the crew's own `/api/version` through `peer_capability` until it differs from the version read before the update, for up to `REMOTE_UPDATE_VERIFY_SECS` (180s, every 5s): a different version is `succeeded`, the same one `unchanged`, no answer `unverified`. When the version before the update could not be read, any answer is `unverified` too, with that answer in `version_after`: nothing proves it changed, so the panel shows that version without calling it an upgrade (an all-zero placeholder such as `0` is no answer: `peer_version` reads it through `known_version`). Peer version strings are kept only when version-shaped (`clean_version`) and unchanged by the credential redactor. Nothing from the request body reaches the command: `force` only skips the update step and the idle wait. On a release-build hub (`release_channel.release_refs(__version__)` non-empty and the version passing `clean_version`) the update step is `update --release <this hub's own version>` (`remote_update.update_subcommand`), so a crew detached at a release tag moves to the hub's release tag instead of origin's main branch (see [cli](cli.md)); any other hub sends the bare `update`. When the crew answers argparse's exit 2 (`_ARGPARSE_USAGE_EXIT`: a CLI that predates `--release`), the job reruns the bare `update` once, with the same budget, and uses that result. Refused before anything runs, by the gate `restart` shares (`_remote_command_target`): `404 not_found`, `400 invalid_transport`, `409 chained`, `409 headless` (fargate or a headless provisioner), and `409 already_running` while this crew's job runs. Answers `202 {ok, job}`. The remote's own update policy provider, install layout and updater decide what `update` does; an expired transport credential surfaces as the runner's own error. Owner-only: `_guard` plus an explicit `is_owner_dashboard_request`, so an app token is refused. Nothing schedules it: it runs only on this request. |
+| `GET /api/instances/{id}/update` | The latest update job for this crew (`instances/remote_update.py`): `{job: {state: running/succeeded/unchanged/unverified/failed, phase: updating/waiting_for_idle/restarting/verifying/done, started_at, finished_at, elapsed_secs, error, code, waiting: {turns, background, holders, holders_more}, force, version_before, version_after}}` (`code` is `still_busy`, `peer_cannot_wait` or `idle_check_failed` on a job that stopped short of its restart, else `""`), or `{job: null}` when none ran since the gateway started. `waiting.holders` lists the crew's named holders (`{kind, name, since_secs, count}`, best-effort, `[]` and `holders_more: 0` when none were readable); like every `/api/instances` route, this read answers only the hub's machine owner. A failed job keeps the phase it failed in and a redacted, clamped error tail; an exception in the job body records only its type name. The job outlives the crew's restart and reconnect, so the dashboard reads the outcome here, not from the tunnel state. Gateway shutdown cancels a running job. Same owner gate as the POST, and every allowed read is audited. |
 | `POST /api/instances/{id}/crew-turn` | One chat turn against a CONNECTED headless crew on the MicroVM lane (`src/kiro_crew/dashboard/handlers_crew_turn.py`). Body `{"thread", "message", "stream"}`: `thread` is the crew's slot id, so the same id continues one conversation for as long as the VM holds its transcript; `stream` defaults to `true`. Owner-only, like the proxy: it runs with the owner's AWS credentials and sends the crew's control secret. Only `TURN_LANE` (`microvm`) is served; any other lane, Fargate included, is refused `409 crew_lane_not_served` BEFORE any secret is read, and its crew stays reachable at the turn URL its card shows. The gateway resolves the target from the live status's `turn_url` (`409 crew_not_connected` when there is none), reads the per-crew control secret named by the lane's crew record through the AWS CLI off the event loop (`503 crew_secret_unavailable` when the reference is unrecorded or unreadable), addresses the turn to the crew name the deployment serves rather than the instance's display name (`503 crew_name_unavailable`), and sends the secret in the control header. The reply passes the peer redactor on the way out: a non-streamed body that cannot be redacted is refused `502 crew_reply_unredactable`, and a streamed reply is reassembled into whole SSE events, each redacted before it is relayed, with an event too large to scrub ending the stream. An unreachable crew answers `502 crew_unreachable`. Request validation answers `400 bad_request`, `413 message_too_large`, `404 instance_unknown` and `503 instances_unavailable`. |
-| `GET /api/instances/{id}/capabilities` | What a CONNECTED peer can do, read by New chat on crew and the crew window: `version` (+ `local_version` and `version_match`, which is `versions_compatible(local, peer)`: same major.minor, exact string equality for a non-semver build id, false for an empty peer version), `agents` + `default_agent`, `models`, `effort_levels`, `workspaces` + `default_workspace`. Aggregates five fixed peer reads (`/api/version`, `/api/agents`, `/api/models`, `/api/effort-levels`, `/api/workspaces`) through `SshTunnelManager.peer_capability` — a closed path set, deliberately NOT the prefix-fenced proxy below, which would have granted the peer's mutating `PUT /api/agents/{name}` in the same stroke. The reads fan out concurrently, each under `DEFAULT_CAPABILITY_PROXY_TIMEOUT_SECS` (8s) except `/api/models`, which gets `DEFAULT_MODELS_CAPABILITY_PROXY_TIMEOUT_SECS` (20s): the model list is the one read whose COLD path runs bounded subprocess work on the peer (up to 5s sandbox-backend detection + up to 10s `kiro-cli chat --list-models` + up to 3s entitlement revalidation, ~18s worst case — the named production bounds `_SANDBOX_BACKEND_PROBE_TIMEOUT_SECS`, `_LIST_MODELS_SUBPROCESS_TIMEOUT_SECS` and `_READ_PATH_PROBE_DEADLINE_SECS`), so an 8s budget would kill every cold read and report a healthy peer as `capability_unreachable`. One failed read does not fail the request: the reply is a PARTIAL document with the miss named per-field in `unavailable` (`capability_unreachable`, `capability_unauthorized`, `capability_peer_too_old`, `capability_peer_revalidating`, …), so the frontend disables exactly that control. A peer whose `/api/models` answers its deliberate `503 model_list_revalidating` (an entitlement revalidation in flight) maps to `capability_peer_revalidating`; any other non-2xx is `capability_peer_refused`. The dashboard reads it in two places: New chat on crew (`chat-sidebar/create.ts`) refuses to create a session on a peer whose `version_match` is false, and the crew window (`CrewChatWindow`) re-reads it every 5s until `version_match` is true, so a reconnect unlocks the window; the window's model picker (`useCrewWindowModelPicker`) marks the model list failed when `unavailable.models` is set rather than showing an empty list. Replies are untrusted input: every string crosses the redact + clamp chain (`_cap_str` / `_cap_rows`, row cap 500) before reaching a picker. Owner-only, like the proxy and the federated search. |
+| `GET /api/instances/{id}/capabilities` | What a CONNECTED peer can do, read by New chat on crew and the crew window: `version` (+ `local_version` and `version_match`, which is `versions_compatible(local, peer)`: same major.minor, exact string equality for a non-semver build id, false for an empty peer version; an all-zero placeholder such as `0` reads as empty, and an empty version always carries its reason in `unavailable.version`, `capability_malformed_reply` when the read answered without one), `agents` + `default_agent`, `models`, `effort_levels`, `workspaces` + `default_workspace`. Aggregates five fixed peer reads (`/api/version`, `/api/agents`, `/api/models`, `/api/effort-levels`, `/api/workspaces`) through `SshTunnelManager.peer_capability` — a closed path set, deliberately NOT the prefix-fenced proxy below, which would have granted the peer's mutating `PUT /api/agents/{name}` in the same stroke. The reads fan out concurrently, each under `DEFAULT_CAPABILITY_PROXY_TIMEOUT_SECS` (8s) except `/api/models`, which gets `DEFAULT_MODELS_CAPABILITY_PROXY_TIMEOUT_SECS` (20s): the model list is the one read whose COLD path runs bounded subprocess work on the peer (up to 5s sandbox-backend detection + up to 10s `kiro-cli chat --list-models` + up to 3s entitlement revalidation, ~18s worst case — the named production bounds `_SANDBOX_BACKEND_PROBE_TIMEOUT_SECS`, `_LIST_MODELS_SUBPROCESS_TIMEOUT_SECS` and `_READ_PATH_PROBE_DEADLINE_SECS`), so an 8s budget would kill every cold read and report a healthy peer as `capability_unreachable`. One failed read does not fail the request: the reply is a PARTIAL document with the miss named per-field in `unavailable` (`capability_unreachable`, `capability_unauthorized`, `capability_peer_too_old`, `capability_peer_revalidating`, …), so the frontend disables exactly that control. A peer whose `/api/models` answers its deliberate `503 model_list_revalidating` (an entitlement revalidation in flight) maps to `capability_peer_revalidating`; any other non-2xx is `capability_peer_refused`. The dashboard reads it in two places: New chat on crew (`chat-sidebar/create.ts`) refuses to create a session on a peer whose `version_match` is false, and the crew window (`CrewChatWindow`) re-reads it every 5s until `version_match` is true, so a reconnect unlocks the window; both word a mismatch through `crewVersionMismatchText` (the reason for an unknown version, else which side is older from `behind` / `ahead`); the window's model picker (`useCrewWindowModelPicker`) marks the model list failed when `unavailable.models` is set rather than showing an empty list. Replies are untrusted input: every string crosses the redact + clamp chain (`_cap_str` / `_cap_rows`, row cap 500) before reaching a picker. Owner-only, like the proxy and the federated search. |
 | `GET /api/instances/{id}/approval-state` | A CONNECTED peer's machine-wide YOLO flag, for the crew window's approval-mode picker: `yolo` (bool; `null` when the read failed or carried no boolean). Reads the peer's `/api/status` through the same closed `SshTunnelManager.peer_capability` carrier and forwards that one field and nothing else. A route of its own so the window's 30 s poll reads one peer endpoint, not the roster. A failed or raising read answers 200 with `yolo: null`. Owner-only, like the capability read. |
-| `GET /api/instances/{id}/chat-slots` | A CONNECTED peer's live sessions for the merged Sessions sidebar (`read_peer_slots`). Read-only. Each row is re-shaped to an allowlist of fields (`_clean_peer_slot`), a `parent` citation keeps only its string `slot` and `key` halves (`_clean_peer_parent`), and the server stamps each keyed row's `row_identity` as `<instance_id>:<key>`. Every peer row is listed, including the peer's own row for a local relay archive's chat; the archive projects its own local key, so the two never share a sidebar identity. See the feature map's merged-sessions row. |
-| `ANY /api/instances/{id}/proxy/{path}` | Generic chat proxy — the carrier for the remote-crew chat view. Forwards a **bounded slice** of a CONNECTED peer's `/api/` surface over the already-open tunnel via `SshTunnelManager.proxy_request`, relaying the reply redacted (a proxied chat turn streams SSE for minutes, so the client timeout is connect + read-idle, never total). Credential rules match the federated search: the manager-held token travels as the port-scoped cookie and never reaches the browser; a `401/403` gets exactly one transparent re-mint retry; `allow_redirects=False` (a compromised peer answering 30x must not steer the hub — SSRF). Path policy is a **canonicalization**, not a pattern check, and runs before any URL is built: the caller's path is percent-decoded to a fixed point (bounded by `PROXY_PATH_MAX_DECODE_PASSES`, a deeper chain is refused), then every segment must be a plainly-named token — no empty segment, no all-dots segment, and only unreserved/sub-delim characters — and the forwarded path is **rebuilt from exactly those vetted segments**. Vetting the decoded form and forwarding the rebuilt one is what closes encoded traversal at any depth: a half-decoded `%252e%252e` matches no denylist rule yet still normalizes back into the control plane. On that canonical form the vet policy is a **positive prefix allowlist** (`_PROXY_ALLOWED_PREFIXES`, `api/chat` + `api/stream` today): only the peer's `api/chat` subtree and its `api/stream` event feed are forwarded — each a prefix grant, so every route under one is reachable, which is the chat feature's own wire surface — and everything outside the named prefixes is refused by default: the peer's own `api/instances` plane (one hub cannot chain through a peer into a third machine's SSH control plane), the peer's token-minting routes (whose JSON replies would carry a minted peer credential back through the hub in-band), and any endpoint the peer grows outside the allowlisted prefixes. `api/stream` is the peer's own SSE broadcast endpoint and the out-of-turn half of the chat view: the per-turn reply streams back from `api/chat`, while session-list and slot-state changes arrive on `api/stream`. It is deliberately that endpoint and **not** its WebSocket sibling `api/ws` — a WS row would need a `101 Switching Protocols` to cross this proxy, and the reply content-type gate below exists precisely to stop a peer serving anything but JSON/SSE onto the authenticated hub origin, so an upgrade would tunnel straight through it. Note what the row admits: that feed is per-client but not per-slot, so a hub holding it receives the peer's whole notification/slot broadcast rather than only the session on screen — peer content crossing to a hub user who is already the peer's owner (this route is owner-only), so it widens volume, not privilege, and is the reason it is a named row rather than a blanket `api/` grant. A new prefix is added to the constant explicitly, never by widening back to deny-only; the constant's exact value is pinned by a test so widening is always a reviewed act. Methods limited to GET/POST/PUT/PATCH/DELETE; inbound bodies capped at `PROXY_REQUEST_BODY_MAX_BYTES` before buffering. No browser Origin or cookies are forwarded to the peer (the hub presents as a same-origin loopback client), and the hub's own `?token=` credential is **stripped from the forwarded query** — the browser may authenticate the proxy request with it, and forwarding it would hand the peer a replayable hub credential. Replies are gated to an **allowlist**: only `application/json` and `text/event-stream` content types are forwarded (a compromised peer must not serve active content that executes on the hub origin), and only allowlisted headers (`Content-Type`, `Cache-Control`, `X-Accel-Buffering`) cross back on an SSE reply — `Set-Cookie` and everything else is dropped, with `X-Content-Type-Options: nosniff` added. **Every reply is redacted before the browser sees it** (the crew window renders peer text directly), with the `redact_peer_text` chain (`dashboard/peer_redaction.py`): an `application/json` body is buffered whole and redacted as one decoded document, then re-sent as a fresh JSON response; an SSE stream is cut into events (CR/CRLF normalised, an event's `data:` lines joined into one payload, the way the browser reads it) and each event is redacted before it is written. Both are bounded by `PROXY_REDACT_BUFFER_MAX_BYTES`: a JSON reply past it is refused with `proxy_reply_too_large` (502), an SSE event past it ends the stream; a reply nested past the recursion limit is refused as `proxy_reply_unredactable`. Nothing is ever forwarded unredacted, and the allowed content types are pinned to exactly the two with a redaction path. Typed failures (`proxy_peer_not_connected`, `proxy_no_credential`, `proxy_unauthorized`, `proxy_peer_unreachable`) map to 5xx with a machine-readable `code`. |
+| `GET /api/instances/{id}/chat-slots` | A CONNECTED peer's live sessions for the merged Sessions sidebar (`read_peer_slots`). Read-only. Each row is re-shaped to an allowlist of fields (`_clean_peer_slot`), a `parent` citation keeps only its string `slot` and `key` halves (`_clean_peer_parent`), and the server stamps each keyed row's `row_identity` as `<instance_id>:<key>`. Every peer row is listed, including the peer's own row for a local relay archive's chat; the archive projects its own local key, so the two never share a sidebar identity. While this hub is restarting the crew (`SshTunnelManager.restart_in_progress`: a remote command that may restart its gateway is running, a plain Restart's crew has not answered its `/api/version` again within `REMOTE_UPDATE_VERIFY_SECS`, or its update job is `verifying`), a read the crew does not answer (`proxy_peer_unreachable`, `peer_slots_interrupted`) is answered `503 proxy_peer_restarting`, which the sidebar's poll leaves out of the error journal; every other failure keeps its own code. See the feature map's merged-sessions row. |
+| `ANY /api/instances/{id}/proxy/{path}` | Generic chat proxy — the carrier for the remote-crew chat view. Forwards a **bounded slice** of a CONNECTED peer's `/api/` surface over the already-open tunnel via `SshTunnelManager.proxy_request`, relaying the reply redacted (a proxied chat turn streams SSE for minutes, so the client timeout is connect + read-idle, never total). Credential rules match the federated search: the manager-held token travels as the port-scoped cookie and never reaches the browser; a `401/403` gets exactly one transparent re-mint retry; `allow_redirects=False` (a compromised peer answering 30x must not steer the hub — SSRF). Path policy is a **canonicalization**, not a pattern check, and runs before any URL is built: the caller's path is percent-decoded to a fixed point (bounded by `PROXY_PATH_MAX_DECODE_PASSES`, a deeper chain is refused), then every segment must be a plainly-named token — no empty segment, no all-dots segment, and only unreserved/sub-delim characters — and the forwarded path is **rebuilt from exactly those vetted segments**. Vetting the decoded form and forwarding the rebuilt one is what closes encoded traversal at any depth: a half-decoded `%252e%252e` matches no denylist rule yet still normalizes back into the control plane. On that canonical form the vet policy is a **positive prefix allowlist** (`_PROXY_ALLOWED_PREFIXES`, `api/chat` + `api/stream` today): only the peer's `api/chat` subtree and its `api/stream` event feed are forwarded — each a prefix grant, so every route under one is reachable, which is the chat feature's own wire surface — and everything outside the named prefixes is refused by default: the peer's own `api/instances` plane (one hub cannot chain through a peer into a third machine's SSH control plane), the peer's token-minting routes (whose JSON replies would carry a minted peer credential back through the hub in-band), and any endpoint the peer grows outside the allowlisted prefixes. `api/stream` is the peer's own SSE broadcast endpoint and the out-of-turn half of the chat view: the per-turn reply streams back from `api/chat`, while session-list and slot-state changes arrive on `api/stream`. When the crew window's event feed opens again after a loss it reads the peer's slot row and page again, because frames sent in the gap are not replayed. It is deliberately that endpoint and **not** its WebSocket sibling `api/ws` — a WS row would need a `101 Switching Protocols` to cross this proxy, and the reply content-type gate below exists precisely to stop a peer serving anything but JSON/SSE onto the authenticated hub origin, so an upgrade would tunnel straight through it. Note what the row admits: that feed is per-client but not per-slot, so a hub holding it receives the peer's whole notification/slot broadcast rather than only the session on screen — peer content crossing to a hub user who is already the peer's owner (this route is owner-only), so it widens volume, not privilege, and is the reason it is a named row rather than a blanket `api/` grant. A new prefix is added to the constant explicitly, never by widening back to deny-only; the constant's exact value is pinned by a test so widening is always a reviewed act. Methods limited to GET/POST/PUT/PATCH/DELETE; inbound bodies capped at `PROXY_REQUEST_BODY_MAX_BYTES` before buffering. No browser Origin or cookies are forwarded to the peer (the hub presents as a same-origin loopback client), and the hub's own `?token=` credential is **stripped from the forwarded query** — the browser may authenticate the proxy request with it, and forwarding it would hand the peer a replayable hub credential. Replies are gated to an **allowlist**: only `application/json` and `text/event-stream` content types are forwarded (a compromised peer must not serve active content that executes on the hub origin), and only allowlisted headers (`Content-Type`, `Cache-Control`, `X-Accel-Buffering`) cross back on an SSE reply — `Set-Cookie` and everything else is dropped, with `X-Content-Type-Options: nosniff` added. **Every reply is redacted before the browser sees it** (the crew window renders peer text directly), with the `redact_peer_text` chain (`dashboard/peer_redaction.py`): an `application/json` body is buffered whole and redacted as one decoded document, then re-sent as a fresh JSON response; an SSE stream is cut into events (CR/CRLF normalised, an event's `data:` lines joined into one payload, the way the browser reads it) and each event is redacted before it is written. Both are bounded by `PROXY_REDACT_BUFFER_MAX_BYTES`: a JSON reply past it is refused with `proxy_reply_too_large` (502), an SSE event past it ends the stream; a reply nested past the recursion limit is refused as `proxy_reply_unredactable`. Nothing is ever forwarded unredacted, and the allowed content types are pinned to exactly the two with a redaction path. Typed failures (`proxy_peer_not_connected`, `proxy_no_credential`, `proxy_unauthorized`, `proxy_origin_refused`, `proxy_peer_unreachable`) map to 5xx with a machine-readable `code`; a GET the crew does not answer while this hub is restarting it (as on the chat-slots route) is `503 proxy_peer_restarting` instead of `proxy_peer_unreachable`, and a write keeps the 502. |
 
 **Three routes cross the token boundary, and they are the only three.** `connect`,
 `refresh-token` and `embed-token` each return a minted dashboard token in their
@@ -708,8 +961,9 @@ posts `mc-auth-expired` for the active pane (rate-limited client-side to one
 re-mint per instance per 10s so a persistently-rejecting remote cannot spin a
 reload storm). `embed-token` exists because a hub chaining through us has no key of
 its own for the crew behind us, so we mint with the hub's embed-parent port and hand
-the result back (§17.3). The invariant is the same on all three: the token is
-delivered to the authenticated owner only, is **never logged**, and **never**
+the result back (§17.3), and because our own page served through a forward on another
+port needs a token naming that port (§4). The invariant is the same on all three: the
+token is delivered to the authenticated owner only, is **never logged**, and **never**
 appears in a list or status payload. The count is what to keep straight, since a
 narrower reading would leave a route out of any audit of where tokens leave the
 gateway: the set is `connect` + `refresh-token` + `embed-token`, and nothing else.
@@ -784,8 +1038,18 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
 - **Loopback-only forwards.** `ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote>`,
   with `AddressFamily=inet` to avoid an unexpected `::1` bind, `BatchMode=yes`
   so a missing credential fails fast instead of prompting, and
-  `ExitOnForwardFailure=yes` so a forward that cannot bind is a detected failure
-  rather than a silent hang. `-N` without `-f` is deliberate: `-f` would fork ssh
+  `ExitOnForwardFailure=no` so a `LocalForward` the user's ssh_config adds for
+  the host on another port, already held by their own ssh session, cannot end
+  the tunnel. The tunnel's own forward failing to bind is still a detected
+  failure rather than a silent hang: ssh names that port on stderr
+  (`cannot listen to port: <n>`, kept on by the `LogLevel=INFO` pin), and the
+  stderr drain ends the child on it, at connect or later, so the connect fails
+  or self-heal runs with the same
+  `ssh forward bind failed` error; a line naming another port neither ends the
+  child nor classifies a later exit as a bind failure, while a forward the
+  ssh_config adds on the tunnel's own port number prints the same line and
+  counts as the tunnel's own.
+  `-N` without `-f` is deliberate: `-f` would fork ssh
   into the background and leave the gateway unable to supervise or kill the real
   forwarder. The multiplexing pins in §9 close the same hole from the
   ssh_config side.
@@ -803,16 +1067,49 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
   currently-warm tunnel before trusting any message. The kinds it accepts are
   the ones `InstancesViewport`'s `onMessage` handles (unread slots, auth expired,
   switch instance, readiness and boot, chained-crew, crew pin, stable order,
-  focus mode and chrome, cursor-away watch and cancel, drag gaps, native notify,
-  pane active slot);
-  a switch target is re-validated against the known instance list. `mc-native-notify`
+  focus mode and chrome, cursor-away watch and cancel, scroll-touch watch and
+  cancel, clipboard image, drag gaps, native notify, pane active slot);
+  a switch target is re-validated against the known instance list; a
+  `relay:<endpointId>` target (a pane's Remote Crews row) brings an open relay tab
+  forward, or for a Crew this window lists brings Local forward and opens it from
+  the top bar (`?relay_crew=`), whose cover and refusal notice say how it went;
+  any other id does nothing (`lib/paneRelayCrews.ts`). In the desktop app the host
+  model sent to the pane in front carries those rows (`relayCrews`: endpoint ID, name, type, the relay's
+  state words, last seen, open and current; never the Crew's URL, a token or
+  the account), so the
+  switcher an SSH Crew draws lists the Remote Crews too. `relayCrewsFailed` says
+  the window's latest read failed (the rows are the last ones loaded, none on a
+  first read), and that switcher then shows the same notice the top bar's group
+  does. Opening that switcher posts `mc-relay-crews-watched` up, and the host
+  re-reads its list as its own switcher's open does (`useRelayViewerCrews`'s
+  `refreshOnOpen`: no re-read within 5 s of an answer, and the 15 s pace for an
+  offline Crew for a few minutes), accepted only from the pane in front, the one
+  sent the rows. `mc-native-notify`
   carries user-visible text, so it is accepted only from a resolved tunnel origin
   and only when every field has exactly the expected type
   (`parseNativeNotifyEnvelope`), with title, body and tag bounded.
   `mc-pane-active-slot` is accepted only from a resolved warm tunnel origin, and
-  its key is shape-checked (`isPaneSlotKey`, `[A-Za-z0-9._:-]{1,128}`) before it
+  its key is shape-checked (`isPaneSlotKey`, `[A-Za-z0-9._:-]{1,259}`: the gateway's 249-character
+  slot-key cap plus the `dashboard:` prefix) before it
   is stored under the instance id that origin resolved to. The parent's outbound
-  `postMessage` is addressed to the pane's exact origin, never `*`.
+  `postMessage` is addressed to the pane's exact origin, never `*`. Inbound, the
+  pane accepts the host model, the ready ack, `mc-open-slot` and `mc-open-member`
+  only from `window.parent` (whose origin the pane's CSP `frame-ancestors` pins).
+- **Pane MessagePort (RFC `rfc-remote-crew-pane-relay`, Phase 3, partial).** Once
+  a pane has received the first host model by `postMessage` (which is how it
+  learns the host's origin), it sends `mc-pane-port-hello` and the parent answers
+  only the window it mounted for that pane (`event.source === iframe.contentWindow`)
+  with one `MessagePort` (`lib/panePort.ts`), addressed to the origin the hello came
+  from: a direct pane's loopback origin, or `*` for a relayed pane, whose opaque
+  origin cannot be named. A reload says hello again and gets a fresh port; the old one
+  is closed, as is the port of a pane that leaves the warm set. What the pane
+  sends over its port goes through the same handler as a window message, as that
+  pane's own; the parent's model, scroll-touch, cursor-away and clipboard replies
+  go over the port when there is one and by `postMessage` when there is not, and a
+  pane that never says hello keeps `postMessage` for everything. The pane hands each
+  port message to its listeners as a `message` event from its parent at the recorded
+  host origin. Only the unread count, drag gaps and those replies use the port so
+  far; the other senders move in later changes.
 - **Last-chat hint on reconnect.** A pane's own `mc-active-slot-<mode>`
   lives in its origin, which carries the tunnel's local port, so a reconnect on a
   new port starts the pane with empty storage. The pane therefore reports its
@@ -823,11 +1120,145 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
   changes the src of a pane that is already loaded. The pane uses the hint once,
   for its first automatic pick, and only if that chat is still in its own slot
   list. It is not a `?sid=` deep link: a gone chat falls back to the stored chat,
-  then the first chat, with no error banner.
+  then the first chat, with no error banner. On a Shared Crew that first chat is
+  the first one no other person started, or a new chat when there is none
+  (`pages/chat/sharedCrewLanding.ts`). Its one other writer is an accepted
+  crew deep link whose select is about to (re)load the pane (below).
+- **Crew deep link.** `kirocrew://chat?crew=<crew id>&sid=<key>` opens a session
+  on a remote crew (`website/src/lib/crewDeepLink.ts`; the desktop grammar is
+  `website/electron/deep-link.js`). `crew` is the registry id, never the display
+  name (names are not unique); the key follows the slot-key rule capped at 128
+  characters, within the hint store's limit. The resolver rebuilds it as
+  `/chat?crew=<id>&crewSid=<key>`, with no `sid`, so an older hub never opens a
+  same-named local session; a `crew` that is not an id becomes the value-free
+  `/chat?crewError=1`. The app window host sends the same route when a window a
+  crew serves asks to show one of its sessions (app-kit-platform, *What a window
+  the user is acting in may ask of the shell*). The hub runs the link (pane
+  switch, connect rule) only from the native navigate channel, and matches the
+  id against a crew list read fresh for the link (not the cached
+  `['instances']`, which can still say
+  `connected` for a tunnel that died while the window was hidden). The same
+  route on the dashboard's own address only opens the crew window (below). The newest
+  native link wins: a crew link whose read answers after a later link arrived,
+  or after the user switched panes, is dropped silently. A link that arrives
+  before a reloading window has restored its remembered pane wins over that
+  restore, which then finds no pane to restore. A
+  malformed link, an unknown id, a crew turned off, a crew with no dashboard
+  pane, or a list that failed to load each raises its own message in the shell's
+  error banner (`agentSwitchNotice`, drawn over every local page and above the
+  crew window), so the user reads which one to fix, and opens nothing: only the
+  local crew comes forward so the banner is on screen.
+  - **Connect rule.** With auto-connect on, the link selects the crew the way a
+    tab click does, connecting it if needed. With it off, the link never brings
+    a tunnel up: it asks with `onlyIfConnected` and, if no tunnel is up, refuses
+    with "crew not connected".
+  - **Delivery.** The hub holds one pending key in total
+    (`instances.pendingPaneSlot`, shared with a bot click, below; a newer link or
+    click replaces it, a switch to another pane or that pane going away drops it)
+    and posts `mc-open-slot` (key only)
+    once the pane is ready for a page loaded after the link (a pane whose tunnel
+    died waits for its reconnect's reload). The pane opens it with the nav intent
+    a local session link uses, from any page, and a gone chat gets the usual
+    notice. When the link's select starts a connect (auto-connect on, and no pane
+    yet or a tunnel that is down), the key is also written as the last-chat hint,
+    so a remote crew on an older build, which ignores the message, still opens it
+    on load; in every other case (auto-connect off, a live pane) only the crew
+    switches there. Known limit: a dead forwarder the gateway has not noticed yet
+    still reads `connected`, so the key reaches the pane on screen, which a tab
+    click would show just as broken.
+  - **On the dashboard address.** `/chat?crew=<crew id>&crewSid=<key>` (and
+    `/chat/<slug>?…`) typed or linked into the hub's own address opens that
+    session in the crew window over the local chat page, the window the
+    sidebar's crew rows open (`useCrewAddressLink`). It runs in the hub only,
+    never in a pane, a popout or an `/embed/` frame (the embedded chat keeps its
+    own `?crew=&key=`), on every new address entry that carries the route. It
+    drops `crew`, `crewSid` and `crewError` from the live address at once (the
+    chat page's URL writer copies every other param, so a reload never re-reads
+    them; it copies the router's committed search, which can still hold the
+    route while the replace's transition is pending, so it leaves out each of
+    the three the live address no longer carries, `withoutSpentCrewLink`),
+    forgets a remembered pane and brings the local crew forward, then
+    checks the id against the shared `['instances']` list: a malformed link, an
+    unknown id, a crew turned off, a crew with no dashboard pane or a list that
+    failed to load raises the same message as the native link and opens nothing.
+    A link whose list read answers after a newer address link arrived, after
+    the user picked or opened a session or closed the window, or while a crew
+    pane is in front or another page is shown, opens nothing and shows nothing.
+    It has no connect rule: it never switches to the crew's pane and never
+    starts a tunnel, because any web page can open a dashboard address. A crew
+    that is not connected opens the window in its not-connected state, which
+    goes live once the tunnel is up; known limit: a crew outside the warm set
+    stays not connected until the user connects it from its tab. The address
+    takes no `sid`: a `sid` beside it is read as a local session, as always.
+- **A bot on another crew.** A click on a bot in the Bots page's other-crews
+  section (`pages/members/OtherCrewsBots.tsx`) selects that crew the way its tab
+  does, then holds the bot's roster name in the same single pending slot a crew
+  deep link uses (a newer link or click replaces it; a switch away or the pane
+  going away drops it; a pane the select reloads gets it only for its new page).
+  Once the pane is ready the hub posts `mc-open-member` (name only, to the pane's
+  exact origin), and the pane opens `/members?member=<name>` with the nav intent
+  a local link uses, from any page, without a reload: a page with unsaved changes
+  is asked first, and a name the crew no longer has gets the Bots page's usual
+  handling. The pane takes a non-empty name of at most 128 characters, the
+  length the hub's bot read keeps; a roster name is free text, so it is encoded,
+  not shape-checked. No capability is read and no last-chat hint is written: a
+  crew on an older build has no listener for the message, so it shows the page
+  its tab would.
+- **Active pane on reload.** `mc-active-pane` in sessionStorage
+  (`lib/activePaneMemory.ts`) stores only the crew id, never a port or token.
+  Reload keeps it. A new window starts empty and opens on Local. The first
+  instances poll restores it once through the viewport's own connect, the one
+  Retry uses, with the same connect condition as a tab click. An id that
+  is not a switcher tab falls back to Local and is dropped. A crew picked, or
+  a crew deep link opened, before that poll wins. Embedded panes never save or
+  restore it.
+- **Why a connect failed, on the pane.** Every pane connect path (tab click,
+  auto-connect, auto-warm, Retry) runs `connectInstanceInto`, which stores a
+  refused connect's message per crew (`instances.connectError`). The in-pane
+  panel shows it after Retry's own error and the polled `status.error`, so a
+  crew whose tunnel is up but whose gateway is not still says why. A connect
+  that warms the crew clears it, and so do leaving the crew and dropping its
+  warm entry.
+- **Auto-connect backoff.** The fan-out (`useAutoConnectInstances`) runs on
+  every `['instances']` poll (60 s), so a crew whose connect keeps failing would
+  be dialled once a minute all day. After each failed auto-connect the crew
+  waits `connectBackoffDelay(failures)` before the next one
+  (`website/src/lib/connectBackoff.ts`): `CONNECT_BACKOFF_BASE_MS` (one poll)
+  after the first failure, doubling after each, capped at
+  `CONNECT_BACKOFF_MAX_MS` (30 minutes). A short drop still comes back on the
+  next poll. Returning to the window fans out like a poll, so it does not try
+  a crew that is still backing off: the 20 s per-attempt cooldown keeps
+  guarding focus bursts, and the backoff decides on top of it. A refused key
+  does not change when the window regains focus, so letting focus skip the
+  wait would bring back a dial on every return to the window.
+  The relay Crew prewarm (`useCrewWarmKeeper`) uses the same record, keyed by
+  `relayCrewKey`. Only these background connects are held back: a tab click,
+  Retry or Connect in Settings always connects and clears the record
+  (`connectInstanceInto` with `via` `select` or `retry`, and both Settings
+  panels' connect), and so does bringing a relay Crew to the front, a connect
+  that writes the crew's warm entry, or a prewarm that opens its pane.
+  The record is per window and in memory, so a reload starts it again.
 - **CSP.** `frame-ancestors` is `'self'` plus the exact parent origin carried in
   the minted token's signed `embed_parent_port` claim, never a wildcard and never
   a hardcoded port, so a local page with no validly-signed token can never frame
-  the dashboard.
+  the dashboard. The claim survives the link-to-session exchange and every
+  `/api/auth/refresh` rotation: it rides on the refresh chain the link opens and
+  on each access token a rotation mints, so a pane reloaded after a refresh keeps
+  its parent.
+- **App web origins in a pane.** The same claim lets the crew serve an app's web
+  origin (`http://<app>.apps.localhost:<pane port>`) on the pane's forward port,
+  which is not one of the crew's dashboard ports: the crew's token layer records
+  the pane port and its parents from a pane token it authenticates, and its app
+  web origin router admits only recorded, unexpired ports (App Kit spec §18k).
+  An SSH mint also passes the forward's local port, so the token carries a signed
+  `embed_forward_port` and records only that port. The hub sends it as the
+  `KIROCREW_EMBED_FORWARD_PORT` environment variable of the remote `kirocrew
+  token` (which turns it into `/api/token/local?embed_forward_port=`), not as a
+  flag, because a crew whose CLI predates the claim would refuse an unknown flag
+  and fail the mint. An `embed-token` mint for this gateway's own page carries
+  it as the hop port; a mint lent to another gateway, a chained mint and an SSM
+  mint carry none, and the crew then records the port in `Host`. It rides the
+  link-to-session exchange and every rotation like `embed_parent_port`.
 - **Untrusted ssh stderr.** A proxy banner is ANSI-stripped, credential- and
   exfiltration-redacted, and truncated before it is surfaced in status, and it is
   a secondary detail only: failure *classification* keys on real ssh signals, so
@@ -854,6 +1285,16 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
   `is_sensitive_path` floor, so agent file tools can neither read nor write it.
   See §12 and [security.md](security.md).
 - **SEL audit trail.** Every control-plane action is audited, reads included.
+- **An add link fills in a form, nothing more.** The desktop app's
+  `kirocrew://remote-crew/add` link can be opened by any program or web page
+  that can hand the OS a URL, so it reaches no control-plane call: it writes the
+  add form's draft in the dashboard's memory and opens the page. The record is
+  created only by the user's Add click, through the same validation as typed
+  input. That click is the trust decision: from it on the crew is one the user
+  added, so with **Auto-connect crews** on (the default) its tunnel opens once it
+  is added if it falls inside the warm set (§4, item 2), as for a crew typed by hand, and
+  otherwise when it is opened. That is why the form names the link and
+  its SSH host. See [Adding a crew from a link](#adding-a-crew-from-a-link).
 - **Addressing fields locked for a correlated cloud instance.** `PATCH
   /api/instances/{id}` rejects an edit to `connection_method`/`ssm_target`/
   `aws_profile`/`aws_region` (`400`, `code: "cloud_instance_addressing_locked"`)
@@ -877,8 +1318,9 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
 1. **Enable** on the hub: `kirocrew config set instances.enabled true && kirocrew restart`
    (or the Settings → Remote Crew toggle, then a restart).
 2. Open the dashboard and go to **Settings → Remote Crew**. This panel is the
-   control plane only; it does not embed remote dashboards.
-3. **Add** an instance:
+   control plane only; it does not embed remote dashboards. See
+   [The Remote Crew page](#the-remote-crew-page) for its layout.
+3. **Add** an instance: **+ Add Crew → Connect a machine you have**.
    - *Name*: any label.
    - *SSH host / alias*: what you would type after `ssh` (see §9).
    - *Remote port*: the port the remote gateway listens on. Instances may share
@@ -887,17 +1329,103 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
    - *Remote kirocrew path*: only needed when `kirocrew` lives somewhere
      non-standard on the remote.
 4. Click **Connect**. The hub opens the tunnel and mints a token.
-5. **Switch** panes from the switcher dropdown in the top header (**Local**
-   returns to your own dashboard). In the Electron shell, Cmd/Ctrl+digit jumps
+5. **Switch** panes from the switcher in the top header (the **Local** chip,
+   always shown, returns to your own dashboard). In the Electron shell, Cmd/Ctrl+digit jumps
    between panes in switcher order. Each row names its tunnel state in words on
    screen next to the status dot — colour is reinforcement, not the carrier, so
    the row that errored is findable without hovering every entry. Crews you switch
    between often can be PINNED beside the trigger as chips, so the switch costs no
-   dropdown click — see [Pinned crew chips](#pinned-crew-chips).
-6. **Diagnose** a flaky instance (runs the ladder), or **Disconnect** from its
-   row. **Edit settings** / **Remove** live in the row's overflow menu — a row
-   shows two primary actions plus that menu, so everything past them is one
-   menu deep.
+   dropdown click — see [Pinned crew chips](#pinned-crew-chips). While a crew's
+   pane fills the page, the browser tab is titled with that crew's name instead
+   of the hidden local page.
+6. **Diagnose** a flaky instance (runs the ladder), or **Disconnect** it, from
+   its row's details. A row shows one main action for its state; **Diagnose**,
+   **Edit settings**, **Remove** and the rest sit behind the row's chevron, so
+   everything past the main action is one click deep.
+
+### The Remote Crew page
+
+`RemoteCrewPanel` (`website/src/pages/settings/`) draws three sections and one
+modal:
+
+- **My Crews** — every crew this gateway added or launched, a launch still
+  creating its machine, and the person's own relay Crews: the relay list's
+  `PERSONAL` entries (their own machines hosting on their sign-in), drawn after
+  the other rows as `SharedCrewsCards`' rows with the **Private** tag
+  (`usePersonalRelayCrews`, `PersonalRelayCrewRows`). Those show while the
+  other rows are loading or failed to load, and hide while the relay list is
+  hidden. The
+  header carries the count of all of them, Refresh (which also re-reads the relay
+  list) and **+ Add Crew**; the "no crews" text shows only when none of them is
+  there and the relay list has answered, not while it is unread or its read
+  failed.
+- **Shared with me** — the Shared Crews this person can open over the relay
+  (`SharedCrewsCards`, the list behind the header switcher's Remote Crews
+  group, in the desktop app and a browser alike), every entry but the
+  `PERSONAL` ones, with the admin note; hidden while the relay viewer is off.
+  Where the page has no **My Crews** section (management off, owner or not),
+  `SharedCrewsCards` draws the `PERSONAL` entries itself in a **My Crews**
+  section above it, only when there is one.
+- **Settings** — **Auto-connect crews** and the default destination crew.
+  The personal **Remote Control** card (Turn off) sits below it, at the foot
+  of the page: Settings > Advanced is not routed, so it cannot move there.
+
+**+ Add Crew** opens a modal with two choices. **Set up a new Crew** shows the
+built-in launcher (the AWS prerequisites checklist, the launch form and the
+progress card) or the lane an edition draws; **Connect a machine you have**
+shows the add form. Both forms' state is held by the panel and the store
+(`crewForms`), so closing the modal and opening it again loses nothing, and the
+setup form's provisioner and preflight queries run only while it is on screen. A
+successful add closes the modal: the crew is a row of My Crews. A launch keeps
+running when the modal closes, and shows as a row of My Crews. A
+`kirocrew://remote-crew/add` link opens the modal on the add form.
+
+A crew row, collapsed, shows its icon, name, status (Connected, Disconnected,
+Stopped, Connections: Off; Deleting… or Stopping… while a delete or stop of
+that cloud crew is in flight, since its tunnel reports Connected until the
+machine is gone) and source badges (**EC2** and **SSM** or **SSH**),
+any blocking tag (**Needs sign-in**, **Can't connect** for a tunnel error, the
+**Behind** version badge), and ONE main action for its state, in this order:
+an armed confirm or a teardown in progress holds the slot; then **Start** for
+a stopped cloud crew (before sign-in: signing in needs it running), **Sign in**
+(opens the details on the sign-in block), nothing for a crew switched off, **Diagnose** for a tunnel error, the
+**Update** control while the crew is behind, **Open** (switches to the crew
+as its switcher entry does, `useSelectInstance`) for a connected crew with a
+dashboard, with a finished update's outcome beside it, and otherwise **Connect**. A connected fargate crew has no main
+action: it has no dashboard to open.
+
+The chevron (a disclosure button with `aria-expanded`) opens the details: the
+instance or host with its region, the port, the Connections switch, who manages
+the crew, why it needs attention (the tunnel error, the stopped note or the
+missing sign-in), a contribution's detail, the fargate turn URL, the sign-in
+block, and the other actions: Connect or Disconnect, Diagnose, Edit settings,
+then Stop / Start / Delete… for a correlated cloud crew or Remove… for any other.
+These replace the old overflow menu; a contributed provisioner's menu items keep
+a small menu of their own there (`remoteCrewRowActions`). A row that needs
+sign-in opens with its details showing, also when the box check reports it
+signed out after the row first drew. While a confirm is armed or a teardown
+runs, the other actions stand down.
+
+A launch still creating its machine is a **Setting up** row. Its status (for
+example "Setting up · 2 of 4") is a disclosure button that opens the launch
+steps, "Keeps running if you leave this page." and the Cancel that removes the
+crew. While the provision step runs, a line under the status shows the time
+since Launch (cloud.md). While the launch is `awaiting_signin` the status reads "Waiting for you
+to sign in · 3 of 4" with the key mark, the sign-in step shows the key instead
+of a spinner, and the row shows the same sign-in box as the setup card
+(`SigninPromptBlock`: code, Copy, Open sign-in page) outside the disclosure, so
+the code is visible without opening the row or the Add Crew modal. A polite
+status region announces the code once when it arrives. From "Yes, remove",
+through the list's and the polled copy's re-reads of the job, and while the
+gateway holds the accepted Cancel (`cancel_requested` on the job), the button,
+here and on the setup card, reads "Cancelling…" and stays disabled until the
+launch acts on it. A
+cancelled launch keeps its row while its instance is deleted, and for 2 minutes
+(`LAUNCH_CARD_SHOWN_MS`) after the job's last write: the status is a
+**Cancelled** badge and a line under it reads
+"Removing <tag>…" with a spinner, then "Removed <tag> after cancellation." once
+AWS confirms, or the error when the delete failed or did not confirm. The list
+keeps polling while a removal runs, and "No crews yet" waits for the row to go.
 
 Every configured row carries separate source and transport badges from the
 instance record. `connection_method="ssm"` shows **SSM**; every other transport
@@ -948,13 +1476,13 @@ stopping the wait does not undo it. When no save is pending, the button reads
 remount, enabled for another save. The server may still apply a request despite
 the client cancellation, even after that one refresh;
 the shared `['instances']` cache is re-read every 60 seconds by the instances
-viewport and on window focus, so the list shows the server's record within a
-minute. If the record changed meanwhile, the shared Rebase path reconciles the
+viewport and on window focus (while the feature is on, § 2), so the list shows the
+server's record within a minute. If the record changed meanwhile, the shared Rebase path reconciles the
 restored draft with the record that exists now.
 
 An unsaved edit is held by the PANEL, keyed by crew, not by the form component.
-The crew list unmounts for any number of reasons the form cannot see — switching
-to the **Set up a new one** tab is enough — and an edit whose only home was the
+The crew list unmounts for any number of reasons the form cannot see — the agent
+hand-off navigates out of Settings, and so does any sidebar click — and an edit whose only home was the
 form's own state came back silently reverted to the stored record. Because a
 guard can only refuse the exits it enumerates, the values are lifted instead of
 defended: the form is re-seeded from that draft when it remounts. The draft carries
@@ -1001,19 +1529,68 @@ rather than guessing from which fields changed, so a name-or-ttl-only edit (whic
 tears nothing down) keeps its working pane. Opening a DIFFERENT crew's editor while one
 holds unsaved changes is still refused outright — that is about two editors being
 open at once, not about the unmount — and the refusal renders at the row that was
-clicked, since the menu has already closed by then.
+clicked, so it reads beside the Edit settings button that was pressed.
 
 > Prerequisite: you can already `ssh <ssh_host>` non-interactively from the hub
 > (a valid key or cert in your `ssh-agent`, no password prompt), and the remote
 > has `kirocrew` installed with a gateway running on its loopback port.
 
+### Adding a crew from a link
+
+A page that lists a user's machines can hand one to the desktop app with
+
+```
+kirocrew://remote-crew/add?host=<ssh host>[&user=<u>][&port=<n>][&name=<label>]
+```
+
+The app comes forward on **Settings → Remote Crew** with the add form filled
+in and a line above the fields saying the values came from a link. The link
+fills in fields and does nothing else: no record is written and no tunnel opens
+until the user presses **Add remote crew**. That click is the decision to trust
+the host. After it the crew is handled like one typed by hand: with
+**Auto-connect crews** on (the default) it connects once added if it falls inside
+the warm set (§4, item 2: the `instances.warm_set_cap` Crews opened most recently, then the
+rest in the order they were added) and otherwise when it is opened; with it off
+it waits for **Connect**.
+
+| Key | Form field | Rule |
+|---|---|---|
+| `host` (required) | SSH host / alias | With `user`, the field gets `user@host`. The result must pass a copy of `validate_ssh_host` (§11). |
+| `user` | SSH host / alias | The user part of `user@host`; refused if `host` already names one. |
+| `port` | Remote port | The REMOTE GATEWAY's port, `1`-`65535` with no leading zero. The port ssh dials, like the user's identity and jump hosts, stays in `~/.ssh/config`, as for a crew typed by hand. |
+| `name` | Name | Not blank, at most `INSTANCE_NAME_MAX` characters, no control or invisible formatting character. |
+
+`website/electron/deep-link.js` resolves the link. It refuses, with a logged
+reason and no other effect, a link over 8192 characters, a path other than
+`/add`, a key outside the four or a repeated one, credentials or a port in the
+authority, a fragment, and any value outside its rule. An accepted link becomes
+the route `/settings/instances?host=…[&port=…][&name=…]`, rebuilt from the
+checked values and delivered over the `navigate` channel the native menu uses.
+The shell's handler (`lib/remoteCrewAddLink.ts`) is the only reader of that
+query: it brings the local Crew forward (Remote Crew is its page), asks the page
+on screen before leaving it, hands the values to the store
+(`prefillCrewAddForm`) and opens the bare `/settings/instances`. The page never
+reads its own URL, so a browser opening the same address fills in nothing.
+
+The add form holds one draft, so the newest link replaces whatever it held,
+typed values included. Each link bumps a counter that keys the Remote Crew
+panel, so a panel already open remounts with the Add Crew modal open on the add
+form with the newest values, and the form scrolls into view once on that mount.
+A later visit, with the link's values already taken by the form, does not open
+the modal on its own. The link stays on the
+draft while the user edits it, so the line naming it stays too; a successful Add
+or a form cleared back to its defaults drops both. A link opened while Remote
+Crew is turned off waits in the draft until the add form can show it.
+
 ### Pinned crew chips
 
-Switching between two crews through the dropdown costs a click every time. Any
-entry — including **Local** — can be PINNED from the pin icon on its own dropdown
-row (lit for pinned, unlit outline for not), which lifts it out of the menu into
-an always-visible chip beside the trigger. Nothing is pinned by default, so a
-single-crew user pays no header width for the feature and sees no chip row at all.
+Switching between two crews through the dropdown costs a click every time. Two
+chips are always shown: **Local**, the place every crew is reached from, and the
+crew on screen. Any other crew can be PINNED from the pin icon on its own
+dropdown row (lit for pinned, unlit outline for not), which lifts it out of the
+menu into an always-visible chip beside them. Local's row has no pin. Nothing is
+pinned by default. A chip click only switches crews; only the `▾` caret, always
+shown and bordered, opens the menu.
 
 The pin sits on the row rather than in a second list of the same crews below it,
 and it is a SIBLING menu item of the row's switch target rather than a button
@@ -1029,11 +1606,13 @@ is what keeps that budget spendable on the ones actually being switched between.
 
 | Concern | Behaviour |
 |---|---|
-| Storage | `localStorage` key `mc-crew-switcher-pinned`, a JSON array of instance ids (`__local__` for the local dashboard). A module-level store broadcasts changes, because several bars in one realm are mounted at once and hidden with `display:none` rather than unmounted — a per-component hook would leave a hidden bar on a stale value until it remounted. A remote pane's embedded bar is a separate cross-origin realm and so carries its own pin set. |
-| Migration | The predecessor was one expand-everything flag, `mc-crew-switcher-expanded`. On first read a `'1'` there migrates to a pinned **Local** rather than to an empty set: that user wanted chips, and migrating them to nothing would read as the feature having been removed. The legacy key is dropped in the same pass. |
-| Order | The crew on screen leads as its own chip, then the pinned chips, then the dropdown. The dropdown TRAILS the chips so it stays adjacent to the last one and reads as "and the rest"; it carries the aggregate unread for every crew not on screen, clipped ones included. The active crew is never also a pinned chip — two copies of one name would spend the budget twice. |
-| Width bound | None of its own. The switcher sits in the topbar's left grid track (`minmax(0,1fr)`) inside `.tb-left`, which carries `min-width:0` and `overflow:hidden`, so the track structurally prevents it from reaching the centered search column — see [the three-track topbar](#pinned-crew-chips). Earlier revisions of this feature carried a `vw`-derived `max-width` because the search overlay was absolutely positioned and a left-side cluster could squeeze it; the grid layout removed that failure mode along with the need for the cap. |
-| Overflow | The row is a single `nowrap` line with `overflow: hidden`, and the chip at the boundary is CUT rather than dropped. Wrapping into a hidden second row would keep every chip whole, but a wrapped row still holds its full ALLOCATED width with the wrapped chips' space empty — which pushes the trailing dropdown away from the last visible chip by a gap that changes with the viewport. Filling the row keeps the two adjacent (measured at the 4px flex gap, asserted by the capture harness). A trailing fade marks the cut edge, so a cut chip reads as "there is more, in the dropdown next to me" rather than as a rendering fault. Cut chips stay reachable in the dropdown, whose row marks them *no room* so a pin with no visible chip does not read as a pin that failed. |
+| Storage | `localStorage` key `mc-crew-switcher-pinned`, a JSON array of instance ids. A stored `__local__` (the local dashboard, pinnable before Local became an always-shown chip) still parses and changes nothing. A module-level store broadcasts changes, because several bars in one realm are mounted at once and hidden with `display:none` rather than unmounted — a per-component hook would leave a hidden bar on a stale value until it remounted. A remote pane's embedded bar is a separate cross-origin realm and does not read that store: the parent relays its pin set into each pane (`pinnedCrews` in `mc-host-model`) and a pin toggled in a pane posts `mc-set-crew-pin` back up, so every bar shares one pin set. |
+| Migration | The predecessor was one expand-everything flag, `mc-crew-switcher-expanded`. On first read a `'1'` there still migrates to a pinned `__local__`, which is now a no-op because Local is always a chip. The legacy key is dropped in the same pass. |
+| Order | The crew on screen leads as its own chip, then Local (unless Local is the crew on screen) and the pinned chips, then the dropdown. Every chip, the leading one included, only switches crews; the leading chip is a plain tab and does not open the menu. The dropdown TRAILS the chips so it stays adjacent to the last one and reads as "and the rest"; it carries the aggregate unread for every crew not on screen, clipped ones included. The active crew is never also a pinned chip — two copies of one name would spend the budget twice. |
+| Width bound | None of its own. The switcher sits in the topbar's left grid track (`minmax(0,1fr)`) inside `.tb-left`, which carries `min-width:0` and `overflow:hidden`, so the track structurally prevents it from reaching the centered search column — see [the three-track topbar](#pinned-crew-chips). The one exception is the phone Bots page, below. |
+| Phone Bots page | The phone bar is one row, and on the Bots page the Bot's identity stack is centred on the viewport with a 7rem floor ([crew-mode](crew-mode.md), the phone shell bar). The chip row sits before the drawer toggle, so each pinned chip moves the toggle toward that floor, and no grid track knows the floor. There the page caps the row: `useBarStackCap` measures how far the lead's innermost control, at its 44px touch target, stays short of the floor less 4px, and publishes the row's width plus that room as the row's budget (`setCrewChipRowBudget` in `components/crewChipRowFit.ts`). The sum does not depend on the row's width when measured, so the fit settles in one pass. The row keeps the whole chips that end within the budget (`wholeChipsWidth`) and is capped at the last one's edge, so no chip is cut through. The rest are clipped past that edge and their menu rows say *no room*, as for any cut chip. Only the icon-only chips of that bar (`compact`, below) are fitted. With stable order, the crew on screen is one of the row's chips; when the fit cuts it, it leads as its own chip, as in the default order, and its menu row is not marked *no room*, so the bar always names the crew on screen. On the local Bots page that crew is Local, the row's first chip, which the fit cuts below 330px. With a 34px chip, the caret and the drawer toggle after it, no pinned chip fits below 406px, one does from 406px and two from 482px. Other pages publish no budget, and the named chips are unchanged. |
+| Overflow | The row is a single `nowrap` line with `overflow: hidden`, and the chip at the boundary is CUT rather than dropped. Wrapping into a hidden second row would keep every chip whole, but a wrapped row still holds its full ALLOCATED width with the wrapped chips' space empty — which pushes the trailing dropdown away from the last visible chip by a gap that changes with the viewport. Filling the row keeps the two adjacent (measured at the 4px flex gap, asserted by the capture harness). A trailing fade marks the cut edge, so a cut chip reads as "there is more, in the dropdown next to me" rather than as a rendering fault. Cut chips stay reachable in the dropdown, whose row marks them *no room* so a pin with no visible chip does not read as a pin that failed. The pin's accessible name and hint carry the mark everywhere. In the Bots page's phone bar (`compact`), which has no hover, the row also shows it as a muted line under the crew's name (`pinned_no_room`, `aria-hidden` because the pin's name already says it). |
+| Phone form | On the Bots page's phone bar (`compact`, which `shellHeader.tsx` sets on the members route of the phone single bar) every chip, the crew on screen included, is icon-only: Local is its house, and a remote crew is a badge (`CrewLetterBadge` in `components/crewStateMark.tsx`) in place of its state dot. The badge holds the crew's icon (see [Crew icons](#crew-icons)), or, for a chip with no icon (a Relay Crew tab), the crew's letters. Neither the name nor the state word is drawn, because that bar shares one row with the page's own controls and the Bot's centred identity stack. Every other surface keeps the named chip, phones included: the chat page's phone bar, the crew strips and an embedded pane's switcher. The badge is the crew's first letter, or the shortest prefix of at most two characters that tells it apart from the other remote crews the switcher lists (`crewBadgeLetters`, case-insensitive). It counts every listed crew, not only the connected ones, so a badge does not change when another crew connects. It is filled with the state colour while the tunnel is live. Otherwise it is outlined in the state colour with a 1px border whose style names the state, so the state does not rest on colour alone: dashed for a tunnel error, dotted while connecting, and solid when stopped or disconnected. A tunnel error or a stopped tunnel also puts a small pip on the badge's outline at its lower right (`BadgeStateMark`), over the icon or the letters alike: Lucide `CircleAlert`, a disc with `!`, for an error, and a filled Lucide `Square` for stopped. That tells the two states a reader acts on apart without the outline and without colour. The pip is absolutely positioned, so the chip is no wider with it, and it is `aria-hidden` because the name already carries the state. While a tunnel connects, the chip shows its spinner in place of the badge. The name and the state stay in the chip's `aria-label` and hint, and the menu rows keep both in words. An icon-only chip is never shrinkable: it has no name to give up. The named chip is unchanged. |
 
 **Why the switcher needs no width cap.** The topbar is a three-track CSS grid:
 `minmax(0,1fr) | clamp(240px,22vw,480px) | minmax(0,1fr)`. The search column is a
@@ -1061,7 +1640,43 @@ edge passes the row's visible width is cut) is a pure function, `clippedChipIds`
 because jsdom performs no layout and a rendered test could never distinguish a
 fitted row from a clipped one. `offsetLeft` is only sound there because the row
 carries `position: relative`, making it the chips' offsetParent and putting both
-in the same coordinate space as its `clientWidth`.
+in the same coordinate space as its `clientWidth`. The phone Bots page's fit
+does size the row from its chips, and stays sound for the same reason: a
+`nowrap` line of chips that never shrink places each chip at an offset that does
+not depend on the row's own width.
+
+### Add remote crew and Settings
+
+The switcher's menu ends with two actions behind a separator, **Add remote
+crew** and **Settings** (`crewSwitcherActions.tsx`). Managing crews belongs to
+the whole window rather than to the crew on screen, so both open the Remote
+Crews window over whichever crew is visible instead of that crew's Settings.
+
+| Concern | Behaviour |
+|---|---|
+| No remote crew | The bar is a single `+` (desktop widths only; a phone's empty header cell stays empty) whose menu is Local plus the two actions. It shows only once the instances list has loaded, and not while the feature is turned off. |
+| The window | `remoteCrewsWindow.tsx`: a modal holding today's `RemoteCrewPanel`, mounted once by the shell header and rendered in the global overlay scope, so it stays above whichever pane is visible. Its open state is a module store, like the pins. **Settings** opens it on the crew list. |
+| Add-only | **Add remote crew** shows Add a Crew alone; the panel mounts hidden behind it because it owns the add forms' state. The list appears only after a crew is added, a cloud launch is accepted or still pending, or when management is turned off; a cancel closes everything. |
+| Closing | Picking a crew closes the window, reselecting the crew already on screen included. A successful chat hand-off closes it and brings Local forward. |
+| Local Settings | When Local is visible on a Settings route, the window never mounts a second panel: **Settings** navigates to `/settings/instances`, and **Add remote crew** opens Add a Crew on that page's panel. |
+| Inside a remote pane | The window is the host's. The pane's actions post `mc-open-remote-crews` (`{add}`) up, and the host opens its window. They are shown only when the host model carries `crewActions: true`; an older host omits it, so its pane shows neither action rather than a click that does nothing. |
+
+### Crew icons
+
+A remote crew's name is the only thing that tells it apart from the others, and
+the Bots page phone bar's chip draws no name. So each remote crew
+wears an icon on its chip and its switcher row, and on that bar the icon is the
+whole chip. **Local** keeps the house.
+The store and the glyphs live in `website/src/components/crewIcons.tsx`, and the Settings picker in `website/src/components/crewIconPicker.tsx`.
+
+| Concern | Behaviour |
+|---|---|
+| Icon set | Twenty `lucide-react` glyphs, stored by word (`star`, `moon`, ...). None is a glyph the switcher uses for something else: house, lock, pin, cloud. |
+| Assignment | The top-level bar assigns an icon to every crew with a dashboard the first time a list read succeeds, before paint. Each new crew draws at random from the icons the listed crews use least, so duplicates appear only once all twenty are taken. A crew no longer listed does not count, so its icon is free again. A failed read assigns nothing, because an empty fallback is not the crew list. |
+| Storage | `localStorage` key `mc-crew-switcher-icons`, a JSON object from instance id to icon word, in `DURABLE_PREF_KEYS` so the host backup restores it on a new profile. A module-level store broadcasts changes, for the same reason as the pin set. Every write and every adopt starts from the map in storage at that moment, with this tab's copy filling in only an entry storage lacks, so a tab never writes its older copy over a pick made in another one, even while that tab's `storage` event is still queued. After storage refuses a write, this tab's copy wins instead for as long as storage still holds the value it held then, so an assignment does not re-roll and a pick does not snap back. A write from another tab changes that value and makes the stored entry win again. The `storage` listener re-reads storage rather than taking the event's value, which can be older than a later write. Every read goes through `crewIconOf`, an own-key lookup, because a crew id can be `constructor`. A stored word that names no icon is dropped on read. Entries for removed crews are not pruned. |
+| Setting | Settings > Remote Crew, a crew's details, **Icon**: a picker that applies at once, like the on/off switch. Settings loads it on demand through `lazyRetry`, so its icon names and option grid stay off the first load, and a failed load shows one line with Try Again in its place. It saves through `savePrefExplicitly`, because a pick is the user's own choice and an assignment is only a default. A fargate crew has no dashboard pane and no chip, so it gets no icon and no picker. An embedded pane's Settings shows no picker either, because that pane's switcher draws the icons its host relays. |
+| Connection state | On an icon-only chip (the Bots page phone bar) the icon sits in the badge's disc and takes its fill and outline styles, so the state reads from the shape there too: filled while live, dashed for an error, solid when stopped or disconnected, and the spinner while a tunnel connects. In the switcher's rows and on a named chip a 6px mark on the icon's corner carries the state, and its shape says it too (`markShape`): a filled dot while live, a diamond for a tunnel error, a hollow ring when stopped or disconnected. The rows keep the state word, and a named chip still says any non-ok state in words. With no icon (a Relay Crew tab, or a pane whose host relays none) the mark is the whole glyph. Every desktop form is 1em square, so a chip's shrink floor is fixed arithmetic. |
+| Remote panes | A pane is a separate realm, so the parent relays each tab's icon in `mc-host-model` (`tabs[].icon`). The pane keeps only a word from its own icon table and drops anything else. An older host sends no icon, and its pane shows the bare mark. |
 
 ---
 
@@ -1069,8 +1684,9 @@ in the same coordinate space as its `clientWidth`.
 
 The only thing that varies per remote is the **SSH host** you configure: the hub
 always runs a fixed `ssh <ssh_host> ...` argv (`BatchMode=yes`,
-`ExitOnForwardFailure=yes`, `ServerAliveInterval=30`, `ServerAliveCountMax=3`,
-`AddressFamily=inet`, `ControlPath=none`, `ControlMaster=no`, `-L`/`-N`, plus `-C` <!-- wokeignore:rule=master -->
+`ExitOnForwardFailure=no`, `LogLevel=INFO`, `ServerAliveInterval=30`,
+`ServerAliveCountMax=3`, `AddressFamily=inet`, `ControlPath=none`,
+`ControlMaster=no`, `-L`/`-N`, plus `-C` <!-- wokeignore:rule=master -->
 when compression is on). Anything `ssh` can reach **non-interactively** works.
 `ssh_host` accepts `host`, `host.fqdn`, an `~/.ssh/config` alias, or
 `user@host`, and rejects any segment starting with `-` (ssh option-injection
@@ -1093,9 +1709,21 @@ first, so a pinned `-o` silently discards theirs. The two multiplexing pins are
 safe because a supervised tunnel must never share a connection, but the same
 move on, say, `IgnoreUnknown` would drop the pattern a cross-platform config
 relies on and turn a working setup into `Bad configuration option`.
+`ExitOnForwardFailure=no` and `LogLevel=INFO` also discard the user's values,
+and only for this child. The host block's `LocalForward`/`RemoteForward`/
+`DynamicForward` lines are inherited (only `ClearAllForwardings`, which also clears
+the tunnel's `-L`, could drop them), and with `yes` one of them already held
+elsewhere ended every connect. The child's stderr is read by the gateway alone, and
+the tunnel's own bind failure is read off it (§7), so its verbosity is pinned.
 
-The diagnostics probes are a different case and are left alone: they are
-one-shot commands whose exit status is the whole result, with no forward to own.
+The one-shot ssh commands are a different case: the token mint,
+`restart_remote` and the diagnostics probes (`token_mint._build_ssh_argv`), and
+the desktop app's token fetch (`website/electron/remote-token.js`). Their exit
+status is the whole result and they own no forward, so their multiplexing is left
+alone. They do pin `ClearAllForwardings=yes`: an inherited `LocalForward` would
+let a one-shot ssh bind that port while it is free, keep running after its
+command for the connections riding it, and drop them all when its timeout kills
+it.
 
 **An inherited `ProxyCommand` runs under the ssh child's `PATH`.** A
 GUI-launched desktop-app gateway has launchd's minimal `PATH`, and the proxies in
@@ -1105,13 +1733,67 @@ every ssh child failed with `ssh exited 255: Error: session-manager-plugin is no
 installed` while the plugin sat in `/usr/local/bin`. Every ssh spawn — tunnel,
 token mint, `restart_remote`, the diagnostics probes — therefore goes through
 `token_mint.ssh_spawn_argv_env`: the `ssh` head is resolved against the inherited
-`PATH` only, and the child gets `deploy.engine.tool_spawn_env`, the same env the
-SSM transport's `aws` child gets. That helper APPENDS the well-known install dirs
-(`/opt/homebrew/bin`, `/usr/local/bin`) and withholds them for a bare head, so
+`PATH` only (`resolve_ssh_bin`, which logs the file it found and the `PATH`
+entry that matched by the file's folder (`via=cwd` when Windows searched the current
+directory before `PATH` and found it there), or `via=not_found`, at INFO once per process per distinct
+answer, through `program_resolution.resolution_record` with the home folder
+written `~`), and the child gets `deploy.engine.tool_spawn_env`, the env the
+SSM transport's `aws` child is built from. That helper APPENDS the well-known install dirs
+(`/opt/homebrew/bin`, `/usr/local/bin`; on Windows the plugin installer's
+`%ProgramFiles%\Amazon\SessionManagerPlugin\bin` and the CLI v2 installer's
+`%ProgramFiles%\Amazon\AWSCLIV2`, which a gateway started before the
+install never has on its `PATH`) and withholds them for a bare head, so
 the inherited `PATH` keeps first claim on every name and an `ssh` found only in
-those dirs is never exec'd. When the proxy still cannot find its program, the
-tunnel and mint errors say so and name the `PATH` the child was given, instead of
-the "connection closed" that ssh prints afterwards reading as a network drop.
+those dirs is never exec'd. Before building that env, each spawn re-runs the
+provenance walk for `session-manager-plugin` and `aws`, so a dir holding a
+refused copy stays off the child's `PATH` whether or not an SSM check ran first,
+and a repaired copy is back at the next spawn without a restart. Each spawn starts
+with the env that call returned with its argv; the supervised ssh tunnel takes
+both from one worker-thread step (`_SshTunnel._spawn_argv_env`) and builds no
+second env on the event loop. That holds for one start of a tunnel object at a
+time; every connection attempt builds its own object. The SSM tunnel's env is
+built after its argv, in that same step. The SSM
+transport's `aws` child also drops the
+gateway's Python interpreter settings (`sandbox.without_python_env`), because
+aws-cli v1 is Python; the ssh children keep them, since a `ProxyCommand` can run
+any program of the user's and stripping there would change more than `aws`. When
+the proxy still cannot find its program, the tunnel and mint errors say so and
+name the `PATH` the child was given, instead of the "connection closed" that ssh
+prints afterwards reading as a network drop. "Cannot find" means ssh exited 255
+and its stderr holds a phrase in `token_mint.PROXY_TOOL_MISSING_SIGNALS`: the SSM
+plugin's "not installed" wording, a POSIX shell's "not found", or Windows
+OpenSSH's `posix_spawnp: No such file or directory` (it starts a `ProxyCommand`
+without a shell). Its `CreateProcessW failed error:2` line is not used, because
+`error:2` also begins unrelated codes such as `error:225`. When that program is a refused
+`session-manager-plugin`, they name its file, the refusal, for an ownership
+refusal every file and folder the provenance check refuses on the way to it
+(each path terminal-escaped), and
+the fix instead (`cloud.ssm.session_manager_plugin_unavailable_message`), and the
+proxy's own output is logged at warning level, not shown: it is the plugin's "not installed, run setup"
+line, and that setup reinstalls the refused file (`token_mint.with_proxy_output`).
+For any other
+missing program, a refused plugin or `aws` is named when it is what hid that
+program: the program sits in the refused tool's dir (such as
+`/opt/homebrew/bin`) and that dir is not on the child's `PATH`. A refused `aws`
+is named, for an ownership refusal, with every file and folder the check refuses
+on the way to it (`cloud.ssm.refused_components_sentence`). The diagnosis
+ladder's `ssh_unreachable` reason adds the same text for a host whose
+`ProxyCommand` runs the plugin.
+
+An accepted `session-manager-plugin` can still be out of a child's reach: the
+fallback dir it was found in (for AWS's installer link that is `/usr/local/bin`,
+never the folder the link resolves to) fails the directory check, or holds
+another refused tool, so it is not on the child's `PATH`
+(`deploy.engine.aws_tool_left_off`). When the directory check refuses that dir,
+a program missing from a `ProxyCommand` that sits in it (the plugin, or `aws`
+beside it) is named with that dir and the check's reason
+(`token_mint.left_off_plugin_folder`, read only when no plugin is refused). The
+SSM forward's plugin error names the dir and why for both causes instead of the
+install step, and so does the `ssh_unreachable` reason for a host whose
+`ProxyCommand` runs the plugin by name (`token_mint.left_off_plugin_message`).
+None of this changes what is accepted, offered or started. The read runs no
+sweep: on the ssh lane a refusal an earlier sweep recorded may be stale until the
+next one.
 
 ### Dev host / home server (primary)
 
@@ -1185,21 +1867,85 @@ persisted in the config dir — normally nothing, since nothing there could have
 created a job, though a config dir carried over from a POSIX host still reports
 its real jobs.
 
+**On a Windows gateway the Set up a new Crew form shows one notice, not the AWS checklist.**
+`RemoteCrewWindowsNotice` replaces the built-in lane's prerequisites card and
+launch form when the gateway platform reads `windows` (`useGatewayPlatform`), or
+when the preflight answers `400 posix_host_required` (the platform signal may not
+be cached yet). A known-Windows gateway does not send the preflight at all. The
+refusal comes before any AWS call, so the notice says the profile was not used
+and is not the problem, and never shows the credentials row or a disabled Launch. When the refusal is how
+the form learned it, that sentence renders through `ErrorNotice` with the
+rejection's report and the agent hand-off; a known-Windows gateway gets it as
+plain text. It names the two ways forward: `kirocrew cloud launch` in PowerShell,
+which runs on Windows (by its full path from a desktop install, which adds nothing
+to `PATH`), and a gateway inside WSL. It links the guide in
+[windows-install.md](../../guides/windows-install.md#launch-a-cloud-crew-from-windows).
+A lane an edition draws itself keeps its own form.
+
+**A host with no sandbox answers `503 sandbox_unavailable`, not a 500.** Every
+AWS CLI call goes through `cloud.aws.run_aws`, which wraps it with `wrap_argv`.
+On a host with no sandbox backend and `allow_unsandboxed_exec` unset that raises
+`SandboxUnavailableError` before anything reaches AWS. The refusal stands, but
+the preflight, the task read and stop/start/delete answer it as a `503` carrying
+`code: sandbox_unavailable`, the exception's `kind`, `detail` and `remedy`, and
+an `error` that says the credentials were not checked and points at `kirocrew
+doctor`. The setup form keys on the code to show that sentence in the
+reader's language. For the `apparmor_userns` remedy the `503` also carries
+`fix_command`, the install guide's fix for this launch: `kirocrew service
+install`, or, on an AppImage launch, the bundled CLI by absolute path (plain
+`kirocrew` when that path cannot be found) running `sandbox install-profile
+--path <the AppImage>`, shell-quoted. The `error` and the setup alert name that
+command instead of `kirocrew doctor`, and the alert offers it to copy, saying it
+asks for a sudo password and needs a restart after it. When the
+preflight fails for any reason, its no-result line says the check did not run
+instead of "check your credentials".
+
+**A service row is not checked when the credentials are not.**
+`iam.reachability_check` calls EC2, CloudFormation and SSM only after
+`sts get-caller-identity` succeeds, so with `reachable: false` their three flags
+are `false` without having been checked. The setup form draws those rows as "Not
+checked yet" with a hollow mark and no Copy policy JSON, never as a missing
+permission, the same as `kirocrew cloud doctor`, which lists them only
+when AWS is reachable.
+
+**A failed credentials check names its cause.** `iam.reachability_check` sets `cause`
+to `cli_missing`, `profile_not_found` (with `profile_missing`, the name the CLI could
+not find) or `region_rejects_credentials`, and puts the fix in plain words in `note`;
+`detail` stays the CLI's own text. The Region verdict is `InvalidClientTokenId` from
+STS in the chosen Region while the same read-only call succeeds in `us-east-1`. That
+does not prove the Region is disabled (an enabled opt-in Region also rejects a session
+token valid only in Regions enabled by default), so the note names both causes and
+their fixes. With no Region, or `us-east-1`, it stays a credentials failure. The setup form leads the
+credentials row with that sentence and folds `detail` behind a collapsed Details toggle
+under it, as it does under the missing-helper and env-credentials sentences; the row's
+agent hand-off still carries `detail`. `cloud doctor` prints
+`note`, a launch job's pre-flight failure leads with it, and `cloud list` prints the same
+sentence in place of `tag:GetResources failed: ...`; so do `stop`, `start` and the
+dispatch safety net behind the `status`, `connect`, `login`, `logout` and `destroy`
+lookups, in place of `could not query stack ...`. When the CLI error reads like a
+security token the Region rejects or a program the CLI could not start, the verb runs
+doctor's check and prints the cause it names, or the missing-helper fix; any other error
+prints at once. Doctor and these verbs name the one AWS CLI install guide
+(`aws.AWS_CLI_INSTALL_URL`).
+
 | Method and path | Purpose |
 |---|---|
-| `GET /api/cloud/preflight?profile=&region=` | AWS reachability + the prerequisite checklist (the doctor checks as JSON). |
+| `GET /api/cloud/preflight?profile=&region=` | AWS reachability + the prerequisite checklist (the doctor checks as JSON). An installed plugin whose folder the gateway's children do not get on their `PATH` keeps `session_manager_plugin: true` and adds `session_manager_plugin_left_off_path`, `_folder` and `_reason` (each `""` otherwise), and `session_manager_plugin_left_off_code`, `"strict_policy"` when the strict check (`KIROCREW_PROVIDER_BIN_STRICT`) left the folder off, else `""`. A refused plugin or `aws` CLI carries `session_manager_plugin_refused_components` or `aws_cli_refused_components`: for an ownership refusal, every file and folder the check refuses on the way, as `{path, reason}` (`ssm.refused_components_to_name`; `[]` otherwise), which the Add Crew row shows one per line under its sentence. |
 | `GET /api/cloud/identity` | The launching machine's own Kiro sign-in (from `kiro-cli whoami`), so the launch form can preselect a sign-in target. A suggestion only: never a credential and never the launch's authority. |
+| `GET /api/cloud/instance-types?profile=&region=` | The EC2 instance types the Region offers for a Crew host, `{region, instance_types: [{instance_type, vcpu, memory_gib, arch, zones}]}` (`cloud/instance_types.py`, cached five minutes). Backs the launch form's Custom instance type; the form says offered is not in stock. |
 | `GET /api/cloud/iam-policy` | The minimum IAM policy document to paste into the user's account. |
-| `GET /api/cloud/provisioners` | The lanes the Set-up tab may offer: `{id, kind, label, posix_only, steps}` per provisioner, from the CPP `remote_provisioners` seam ([platform-context.md](platform-context.md)). The stock build lists the single `aws_ec2` lane. Answers on every platform, like the two history routes: the tab needs it to pick a form, and each row's `posix_only` carries the platform answer for that lane. Adding a lane: [adding-a-remote-provisioner.md](../../guides/adding-a-remote-provisioner.md). |
+| `GET /api/cloud/provisioners` | The lanes the Set up a new Crew form may offer: `{id, kind, label, posix_only, steps}` per provisioner, from the CPP `remote_provisioners` seam ([platform-context.md](platform-context.md)). The stock build lists the single `aws_ec2` lane. Answers on every platform, like the two history routes: the tab needs it to pick a form, and each row's `posix_only` carries the platform answer for that lane. Adding a lane: [adding-a-remote-provisioner.md](../../guides/adding-a-remote-provisioner.md). |
 | `GET /api/cloud/launch` | List launch jobs, in progress and finished. |
-| `POST /api/cloud/launch` | Start a launch job; returns the job immediately. `409` when one is already in flight. Body `{provider_id?, profile, region, size_key, subnet_id?, login_target?, confirm_recipient?}`; `provider_id` defaults to `aws_ec2`, and an id the seam does not list or cannot back answers `400 unknown_provisioner` before any job file exists. `subnet_id` pins a built-in EC2 launch to that subnet; an invalid one, or one sent with any other provisioner, answers `400 invalid_subnet`. The job carries `provider_id` and `subnet_id`, and its step labels are the provisioner's. |
+| `POST /api/cloud/launch` | Start a launch job; returns the job immediately. `409` when one is already in flight. Body `{provider_id?, profile, region, size_key, subnet_id?, instance_type?, login_target?, skip_signin?, confirm_recipient?}`; `skip_signin: true` launches without the Kiro sign-in (the step is skipped and no login starts on the box), and a non-boolean answers `400 invalid_body`; `provider_id` defaults to `aws_ec2`, and an id the seam does not list or cannot back answers `400 unknown_provisioner` before any job file exists. `instance_type` (built-in EC2 lane only) launches that type instead of the `size_key` tier and is refused with 400 `invalid_instance_type` unless the Region offers it for a Crew host. The check reads AWS, so it runs after the provisioner's POSIX gate: on a Windows gateway a body naming a type answers `400 posix_host_required` with no AWS read, as one without a type does. `subnet_id` pins a built-in EC2 launch to that subnet; an invalid one, one sent with any other provisioner, or one the launch's own subnet check refuses (run before any job file exists), answers `400 invalid_subnet`, and any other AWS failure of that check answers `502 aws_call_failed`. The job carries `provider_id` and `subnet_id`, and its step labels are the provisioner's. |
 | `GET /api/cloud/launch/{id}` | Poll one job: per-step state plus the device-code prompt while signing in. |
+| `DELETE /api/cloud/launch/{id}` | Remove a failed launch that left nothing behind (`left_nothing`: no instance, never registered, and provisioning never started or its rollback confirmed the delete, `rolled_back: true`); the launch card calls it when the person closes that card. `409 launch_job_kept` for any other job, whose record may name a billing machine or a registered crew; the card is then only hidden in that browser. `404` for an unknown job. Not POSIX-gated: it removes one local file (`dashboard/handlers_cloud_launch_close.py`). |
 | `GET /api/cloud/launch/{id}/task` | The current ECS state of the container task a finished Fargate launch recorded: one `describe-tasks` for that ARN, answered as `{job_id, task_arn, read_at, task}` where `task` is the sighting (cluster, task id, `last_status`, `desired_status`, `started_at`, `stopped_at`, `stopped_reason`) or `null` when ECS does not list the ARN, and `read_at` is when this read happened. Read-only and owner-only; POSIX-gated like every route here that runs the AWS CLI. Refusals name their cause: `launch_job_not_found` (404), `launch_task_not_recorded` and `unknown_provisioner` (400), `provisioner_cannot_describe` (400, a lane without this read, by capability rather than by id), `aws_call_failed` (502). |
-| `POST /api/cloud/launch/{id}/cancel` | Request cancellation; honored between steps and inside the sign-in wait. A cancel during provisioning is acted on when the deploy returns, and the stack it created is rolled back. It also stops the remote `kiro-cli login` **before** that rollback and regardless of whether the rollback confirms: teardown can end in `DELETE_FAILED`, and an instance that survives with a login still polling would sign the crew in minutes after the owner cancelled. Stopping the login is deliberately not a `logout` — the box may hold an older session the cancelled attempt never touched. |
+| `POST /api/cloud/launch/{id}/cancel` | Request cancellation; honored between steps and inside the sign-in wait. A cancel during provisioning is acted on when the provision step returns; the EC2 engine ends its deploy within about a second of the cancel (a launch resumed after a restart still waits for its stack), and the stack it created is rolled back. It also stops the remote `kiro-cli login` **before** that rollback and regardless of whether the rollback confirms: teardown can end in `DELETE_FAILED`, and an instance that survives with a login still polling would sign the crew in minutes after the owner cancelled. Stopping the login is deliberately not a `logout` — the box may hold an older session the cancelled attempt never touched. The job is saved `cancelled` at once with the provision step `active` and "Removing <tag>…" until the delete confirms, then `done` with "Removed <tag> after cancellation.", or `failed` with the error on the job; the dashboard keeps polling a cancelled job while that step is active. The cancel is written to the job file before the `200`, so a gateway restart before the worker acts on it still rolls the stack back (the `launch_job.py` row of [cloud.md](cloud.md)). |
 | `POST /api/cloud/launch/{id}/signin` | Acknowledge the device-code prompt (`409` when none is pending). |
 | `POST /api/cloud/launch/{id}/signin/restart` | Re-run **only** the sign-in step on a crew that already exists, for a launch that finished unsigned: a fresh device code, run with the job's stored `login_target` so a company-SSO crew is not retried through a Builder ID prompt. Owner-only; never re-provisions. `400` when the job never created a crew, `409` while a launch or sign-in is already running on the same instance, or while a launch has not created its instance yet; a job on another crew's instance does not block it. The RUNNING transition is persisted under the launch lock that admitted the request, so a second restart arriving in that window cannot pass the same check. That lock is one for every crew and covers only the check and the claim, not the remote login, so two restarts on one crew still serialize. |
-| `POST /api/cloud/{tag}/stop` | Stop the instance behind a stack tag. |
-| `POST /api/cloud/{tag}/start` | Start it again. |
+| `POST /api/cloud/launch/{id}/signin/skip` | Go on to Connect without the Kiro sign-in while a launch is signing in (`202`, the job). It sets the running worker's skip event: the worker stops the remote `kiro-cli login` the way a cancel does (so a later approval of a shown code cannot sign the crew in), marks the sign-in step skipped with `signin_skipped: true`, and registers the crew. A skipped crew is not badged **Needs sign-in**, gets no sign-in box and is not probed; the card's sign-in step reads "Skipped." and the card carries the one line that says it can sign in later in its own Settings → Kiro Account. The crew row is decided by the instance's newest launch only, so an older unsigned launch on a reused stack cannot put its code back on the row. `404` for an unknown job; `409 signin_skip_unavailable` once the worker closes skip acceptance at the end of the sign-in step (before Connect), the launch is over, or no worker in this process runs it. The skip is written to the job file before the `202`, so a gateway restart before the worker acts on it still skips the sign-in; a code already showing then cannot be stopped, and the step says so. `kirocrew cloud launch --no-login` is the CLI's form. |
+| `POST /api/cloud/{tag}/stop` | Stop the instance behind a stack tag. On success the crew's Instances row (every row whose `ssm_target` is the instance EC2 acted on) gets `cloud_stopped`, and its tunnel is torn down under the manager lock (`handlers_cloud_paused.py`), so the panel row (`RemoteCrewPanelCrewRow.tsx`) shows it as Stopped with Start as its button, `selectAutoConnectTargets` skips it, and no connect path dials it. When a row cannot be saved, the answer is `500` with `code: cloud_state_not_saved` and `action_completed: true`: the AWS action happened, and pressing the button again retries the save. |
+| `POST /api/cloud/{tag}/start` | Start it again, and clear every matching row's `cloud_stopped`; a save failure answers like Stop. |
 | `DELETE /api/cloud/{tag}` | Terminate the stack (`wait=False`; a denied human-action check surfaces as `403`). |
 
 **A launch is a durable job, not a request.** It outlives both the HTTP call and
@@ -1211,19 +1957,62 @@ transition, so progress survives navigating away and a reload. The steps are
 `preflight → provision → signin → connect`, and
 `RealLaunchEngine` (`cloud/launch_engine.py`) binds them to the existing
 `iam.reachability_check`, `ec2.deploy`, `login.start_device_login` and
-`connect.register_instance` — the dashboard path adds no AWS logic of its own,
-and registration lands in this registry exactly as the CLI's does.
+`connect.register_instance` — the dashboard path adds no AWS logic of its own
+beyond reading `ec2.list_stack_events` for the provision step's sub-step
+(cloud.md), and registration lands in this registry exactly as the CLI's does. A failed
+provision step is rolled back through `teardown` whether or not a stack was
+created. The engine's optional `resource_exists` (`ec2.find_stack` for the EC2
+lane; for the Fargate lane its `startedBy` task lookup, the one teardown uses) is
+read first, so a confirmed delete of a stack that never existed reads
+"was never created, so it is not billing" instead of "was removed", and the job
+saves `never_created: true`. The built-in `aws_ec2` Set up form treats that job
+like a failure before provisioning: its line says how to retry and Launch itself
+is the retry. Any other failure from provisioning on keeps its same-settings
+guard, so repeating the settings takes "Launch another crew".
 
-**A restart does not resume a launch — it terminalizes it.** The worker is a
-daemon thread, so a gateway restart takes it with the process while the job file
-still reads `running`. `LaunchJobStore.reap_orphans()` runs on first store use in
-a new process and marks every non-terminal job it does not own as `failed`
-("interrupted"), because the alternative is worse than an error: a progress card
+**A launch that did not start keeps the end of its machine's output.** An
+exception from `provision` may carry `failure_log`, the machine's last output
+before it was removed; when the provision step is the one that failed, `run_launch` stores it on the job as `failure_log`
+(`cloud/launch_failure_log.py`: credentials redacted through
+`redact_via_context`, the user name in a home path replaced by `~`, the last 60
+lines of at most 400 characters, the truncation marker included). The job's error line and the step detail get the same home-path scrub. The managed-environment lane passes the output
+of the install step that stopped. The failed launch card shows it behind
+**Show log** / **Hide log**, drops the "runs on the gateway" line, and can be
+closed: closing a `left_nothing` job deletes its record (`DELETE
+/api/cloud/launch/{id}`), any other failed job is hidden in that browser only. Closing
+a failed card records its `created_at` in this browser (`mc-cloud-launch-closed-before`),
+and no finished launch from then or before gets the card back, so an older one does
+not take its place. The card stays when the person leaves the page, and the next
+launch replaces it. `LaunchJobStore.create` deletes the same lane's earlier
+`left_nothing` records (best effort: one it cannot remove waits for the next launch),
+so at most one such record per lane waits on disk.
+
+**A skip during sign-in startup is honored when startup returns**, even if it
+returns no device-code URL. An unconfirmed login is stopped and marked skipped;
+an already-confirmed sign-in or verified identity refusal keeps its result.
+
+The launch form keeps an off **Sign in to Kiro on the new crew** choice in its
+in-memory `CrewLaunchDraft`, alongside the subnet and identity, so navigating to
+chat and back does not turn it on. An absent `signinOnLaunch` means on; an
+untouched form still has no draft. A successful launch drops only the draft it
+used, including that toggle, and preserves edits made while the request ran.
+
+**A restart resumes a launch its engine can resume, and terminalizes the rest.**
+The worker is a daemon thread, so a gateway restart takes it with the process
+while the job file still reads `running`. On first store use in a new process, a
+job a restart stopped after provisioning began and before its crew connected
+runs again on a new worker when its lane's engine has `resume_provision` (the
+built-in EC2 lane does): it waits for the stack the launch started instead of
+creating one ([cloud.md](cloud.md), the `launch_job.py` row). Then
+`LaunchJobStore.reap_orphans()` marks every other non-terminal job it does not own
+as `failed` ("interrupted"), because the alternative is worse than an error: a progress card
 that can never advance, and a `cancel` that returns 200 while signalling a thread
 that no longer exists. Ownership is tracked (`adopt()`) so a live process never
 reaps its own in-flight jobs. The CloudFormation stack may well have completed in
 AWS, so the message points the user at their crew list rather than implying
-nothing was created.
+nothing was created. A cancelled job whose removal step is still `active` is the
+one terminal shape the reaper touches: its step goes `failed` with an
+"Interrupted — … restarted while removing … may still be running and billing" error.
 
 One shape is parked rather than failed: a job whose connect step already ran.
 The crew exists and is registered, so `failed` would hide a working instance
@@ -1265,15 +2054,19 @@ whose current variable parts are all charset-bound literals.
 |---------|--------------------|
 | Settings → Remote Crew shows the opt-in card | `instances.enabled` is false. Set it and restart. |
 | Enabled but the panel says "not active" | The flag was set after the gateway started; the SSH manager is created at startup only. Restart. |
+| "Pop out to window" in a crew's pane, in the desktop app | Opens a desktop window that frames the crew's own pop-out page. The pane runs on the crew's tunnel port, and the desktop window-open handler (`website/electron/external-scheme.js`) opens in-app only a page on the window's own origin, so the pane (it knows its hub is the desktop app from the host model's `electron` field, `isDesktopAppPane` in `website/src/lib/hostRelay.ts`) opens the HUB's `/popout/crew?port=<pane port>&path=<pop-out path>` instead (`website/src/lib/crewPopout.ts`). That page (`website/src/pages/CrewPopoutFrame.tsx`) frames the path only when `port` is a connected crew's tunnel port and the path stays on that crew's origin under `/popout/`, with the credential the viewport's warm path gets (`onlyIfConnected`, `paneCredentialFor`) and the pane's own `allow` list; otherwise it says so and frames nothing. It answers the framed page's handshake with a host model naming the desktop app, so a pop-out opened inside it takes the same path, and closes its window when the framed page's Return asks (`mc-close-popout`). The framed pop-out does not get the pane's clipboard-image or native-notification relays. The pane takes this path only when its hub's host model advertises the framing page (`crewPopout`), so under an older desktop hub, or before any host model, it still says the desktop app can't open it. A pane whose hub is a browser opens its own window. A crew opened through the relay, in the desktop app's relay window or pane, opens its pop-out as a desktop window on the crew's own session (`website/electron/relay-crew-window.js`: a window open on the crew's own origin is allowed, gets the view's guards and window-open handler and no preload, and closes with the crew). Decisions: [2026-11-22](../../decisions/2026-11-22-a-remote-crew-pane-pops-out-into-a-framed-desktop-window.md), and for relay crews [2026-11-30](../../decisions/2026-11-30-a-relay-crews-pop-out-opens-a-desktop-window-on-the-crews-own-session.md). |
 | Iframe is blank or black | On a loopback dashboard origin, the pane's embedded SPA never announced readiness within 15s, so the error panel with **Retry** appears (Retry force-reloads even an identical src). An iframe reports no load error to its parent, so this watchdog is the only signal. On a non-loopback origin the CSP `frame-src` refuses the frame outright, so no iframe is mounted and no watchdog runs: the pane shows the "needs a local dashboard" card (see §4 step 1), and Retry would not help — open the dashboard on a loopback origin instead. |
-| Connect fails with `ssh tunnel transport drop (… check this instance's ssh_host)` | The ssh child died before the forward ever came up, which is how a proxy answers for a host that no longer exists under that name (rebuilt, renamed, decommissioned). Fix `ssh_host` in the instance's settings. A drop on a tunnel that was up does not carry this hint — that host was reachable. |
-| Token mint fails with `exited 127` / `kirocrew binary not found` | The remote's `kirocrew` is in none of the candidate paths (§12.1). The stderr names the override: set the instance's `remote_bin` to its path in `~/` form. |
+| A widget's "Open in new tab" in a crew's pane, in the desktop app | Opens the widget's own artifact in the artifact pop-out, which takes the framed path of "Pop out to window" in a crew's pane, because the desktop app refuses the `blob:` window the pane would make. "Own" means the artifact saved for this widget, found by the slug derived from its message and body, never a slug the agent named; when the cached probe says there is none, the click probes once more (`website/src/components/WidgetFrame.tsx`). A welcome widget, a widget the agent gave a slug, and a widget with no artifact (an Incognito or Temporary chat) keep the `blob:` window, which the desktop app refuses, and the widget says so; under an older desktop hub the artifact pop-out's own "can't open" message shows. Decision: [2026-11-28](../../decisions/2026-11-28-a-widget-in-a-remote-crew-pane-pops-out-as-its-artifact.md). |
+| Connect fails with `the remote machine is stopped (start it, then Connect)` | The crew's `ProxyCommand` printed `… is not running (status: STOPPED)` and ssh exited 255 (`_SSH_MACHINE_STOPPED_SIGNALS`). The host name is right, so this row never carries the `ssh_host` hint, whatever line ssh adds after the proxy's. Start the machine, then press Connect. Any other status the proxy prints is classified as before: a guess at "start it" would send the person the wrong way. **Diagnose** reads the same line from its ssh probe's stderr, on the same exit 255: its `ssh_unreachable` reason then says the remote machine is stopped and to start it, then Connect, instead of pointing at SSH access or the host alias. |
+| Connect fails with `ssh tunnel transport drop (… check this instance's ssh_host)` | The ssh child died before the forward ever came up, which is how a proxy answers for a host that no longer exists under that name (rebuilt, renamed, decommissioned). Fix `ssh_host` in the instance's settings. A drop on a tunnel that was up does not carry this hint — that host was reachable. Nor does a 255 whose stderr holds the `mint-and-attach:` line of Kiro Crew's own managed-environment `ProxyCommand` (`managed_env.remote._MINT_LINE`): that line already names the cause, so Connect shows `ssh exited 255: mint-and-attach: …` whatever line ssh adds after it, and no proxy or transport phrase inside it picks another cause. |
+| Token mint fails with `exited 127` / `kirocrew binary not found` | The remote's `kirocrew` is in none of the candidate paths (§12). The stderr names the override: set the instance's `remote_bin` to its path in `~/` form. |
+| The pane says the crew's token could not be confirmed or re-minted, while the top pill reads connected | The SSH forward is up but the remote gateway does not answer for the token, and a fresh mint failed too. Start the remote gateway (see the `Could not reach gateway on port N` row), or use **Diagnose**. |
 | Token mint fails with `Could not reach gateway on port N` | Nothing is listening on the remote: an installer put the binary there but never started a gateway. The stderr names the remedy: `kirocrew gateway` for this login, or `kirocrew service install` for one that survives logout. |
 | Connect fails with an SSH auth error | Refresh your SSH credentials (re-add the key to `ssh-agent`); `BatchMode` never prompts, so a missing credential is an immediate failure. Tunnels self-heal once auth is restored. |
-| Connect fails for another reason | Use **Diagnose**. The ladder reports the first broken link: `ssh_unreachable` (check SSH access or the host alias), `remote_down` (remote gateway not listening), `not_connected` (SSH and remote are fine, this instance has no tunnel yet: click Connect), or `tunnel_down` (reconnect). |
+| Connect fails for another reason | Use **Diagnose**. The ladder reports the first broken link: `ssh_unreachable` (check SSH access or the host alias), `ssh_client_missing` (the local OpenSSH client could not be started: install it or put `ssh` on the gateway's PATH), `remote_down` (remote gateway not listening), `not_connected` (SSH and remote are fine, this instance has no tunnel yet: click Connect), or `tunnel_down` (reconnect). |
 | "local port N was taken while connecting" | The allocator picked a port that something grabbed in the moment before `ssh` bound it. Retry. If it persists, stop whatever keeps taking ports in that range or move `instances.tunnel_base_port` to a quieter one. |
-| Instance keeps dropping | The health probe plus 2-tier self-heal retry: a rebuild that fails outright spans roughly a two-minute window (8 attempts, capped-exponential backoff), while a forward that re-binds but whose far end stays dead additionally spends one probe window per attempt (`probe_failure_threshold` x `probe_interval`, 3 x 30s), so handoff to diagnosis takes `attempts x (90s + backoff)` ~= 16 minutes at the defaults. Tune `instances.max_recovery_attempts` / `recover_backoff_max_secs` / `probe_failure_threshold`; both recovery values are clamped so they cannot loop indefinitely. If self-heal gives up, diagnosis runs automatically. Check the remote gateway and SSH stability. |
-| A pane vanished from the warm set but its switcher entry is still there | It was LRU-evicted (warm set full). The tunnel is untouched: selecting the crew re-warms it, though the re-mint plus SPA cold boot makes that look like a reconnect. Only an explicit `instances.warm_set_cap`, or a fleet past the automatic ceiling (`WARM_SET_CAP_AUTO_CEILING`), can now be below the number of registered crews — set it to `0` to let the cap track the registry. |
+| Instance keeps dropping | The health probe plus 2-tier self-heal retry: a rebuild that fails outright spans roughly a two-minute window (8 attempts, capped-exponential backoff), while a forward that re-binds but whose far end stays dead additionally spends one probe window per attempt (`probe_failure_threshold` x `probe_interval`, 3 x 10s), so handoff to diagnosis takes `attempts x (30s + backoff)` ~= 6 minutes at the defaults. Tune `instances.max_recovery_attempts` / `recover_backoff_max_secs` / `probe_failure_threshold`; both recovery values are clamped so they cannot loop indefinitely. If self-heal gives up, diagnosis runs automatically. Check the remote gateway and SSH stability. |
+| A pane vanished from the warm set but its switcher entry is still there | Its Crew fell out of the warm set: more recently opened Crews, SSH or relay, filled `warm_set_cap`. The tunnel is untouched: selecting the crew re-warms it, though the re-mint plus SPA cold boot makes that look like a reconnect. Raise `instances.warm_set_cap` to keep more Crews warm. |
 | Every token mint fails on one remote, though its gateway is healthy | The remote's `~/.local/bin/kirocrew` probably points at an uninstalled checkout. See §12: the run-marker is what makes mint follow the *running* gateway's install. |
 
 ---
@@ -1317,7 +2110,19 @@ Where it is called, and what each caller does with a rejection:
 | `SshTunnelManager._recover()` | Aborts self-heal for that instance with a warning (no point retrying an unusable record). |
 | `SshTunnelManager._refresh_token_once()` | Aborts the refresh with a warning. |
 | `SshTunnelManager.restart_remote()` | Returns `{ok: false, message: "invalid ssh settings: ..."}`. |
+| `SshTunnelManager.start_remote_update()` | Returns `{ok: false, code: "invalid_transport", message: "invalid ssh settings: ..."}`. |
+| `SshTunnelManager.mint_embed_token()` | Answers `400` with code `instance_invalid`. |
+| `SshTunnelManager._remint_parent_under_lock()` | Aborts the parent-hop re-mint with a warning. |
+| `tunnel_keeper.run()` | Prints `Refusing tunnel: ...` and exits `2` before spawning `ssh`. |
 | `diagnostics.diagnose_instance()` | Short-circuits to an `unknown` diagnosis with a clear reason, **before** spawning any `ssh`. |
+
+The desktop app's add link checks its host against a JavaScript copy of the
+`validate_ssh_host` rule (`isSshHost` in `website/electron/deep-link.js`), so a
+link can never fill in a host the gateway would refuse. The copy is stricter in
+one way only: it refuses surrounding whitespace instead of stripping it.
+`website/electron/test/fixtures/ssh-host-samples.json` is run through both sides
+(`deep-link.test.js`, `test/test_cli_open.py`), which also pin the copy's
+255-character cap to `_MAX_HOST_LEN` and its label cap to `INSTANCE_NAME_MAX`.
 
 The remaining variable parts of the remote command are bounded by their own
 validators in `token_mint.py`: `_validate_ttl` (`<1-4 digits>[hm]`) and
@@ -1334,7 +2139,9 @@ launcher path), `<data-home>/run/gateway-<port>.pid` (its pid) and
 `<data-home>/run/gateway-<port>.start` (that pid's start-time identity, section
 12.2). It also names the two internal-API credential sidecars a serving gateway
 publishes beside those, `<data-home>/run/gateway-<port>.secret` and
-`<data-home>/run/gateway-<port>-<address>.secret` (section 12.1). It has two
+`<data-home>/run/gateway-<port>-<address>.secret` (section 12.1). A gateway on a
+non-default data home also writes `~/.kiro/crew/run/gateway-<port>.home` (its
+home path and launcher) into the default run dir, consumer 1 below. It has two
 unrelated consumers, and separating them is the point of the module.
 
 ### Consumer 1: remote token mint targets the running gateway's install
@@ -1359,7 +2166,11 @@ when it names an executable file, `exec`s it, so mint uses the same venv as the
 live gateway. The snippet probes three data homes in priority order, since the
 remote's non-interactive SSH shell usually does not export `KIROCREW_HOME`:
 
-1. `$KIROCREW_HOME` when set and non-empty,
+1. `$KIROCREW_HOME` when set and non-empty; else, when
+   `$HOME/<CONFIG_DIR_NAME>/run/gateway-<port>.home` names a data home holding
+   the port's marker and an executable launcher (lines one and two), the snippet
+   runs that launcher with `KIROCREW_HOME` set to that home. The pointed marker
+   only gates liveness and is never read or run, and neither line is eval'd,
 2. `$HOME/<CONFIG_DIR_NAME>` (the current default, `.kiro/crew`),
 3. `$HOME/<LEGACY_CONFIG_DIR_NAME>` (`.kirocrew`, for a not-yet-migrated remote).
 
@@ -1371,8 +2182,57 @@ through to the candidate search, so nothing regresses on an older remote. An
 explicit `remote_bin` is never overridden by the marker: it is the user's
 deliberate choice.
 
-`restart_remote()` resolves `kirocrew restart` through the same path, keyed by
-the instance's `remote_port`.
+A remote shell without `KIROCREW_HOME` never sees a marker under another data
+home (a second gateway on `KIROCREW_HOME=~/.kiro/crew-wrapped`), so outside a pod
+such a gateway also writes `gateway-<port>.home`, naming its data home and its
+launcher, into the default run dir when that dir already exists. A
+`--test-mode` gateway neither writes nor removes the pointer: it is a throwaway
+on a temp data home, and its pointer would land in the real home. A source-tree
+launch has no launcher, so it writes an empty launcher line, which mint ignores.
+With no default run dir there is no pointer, which is logged (sandbox priming
+creates it; see security.md). In both cases mint behaves as it does without a
+pointer. A default-home gateway removes the pointer for its own port, and a
+clean stop removes it when it still names the stopping
+gateway's home. A gateway writes or removes the pointer only when it published a
+listener covering `127.0.0.1` on that port (that address or `0.0.0.0`), mint's
+IPv4 target; otherwise it leaves the pointer alone and logs the skip at boot.
+Discovery and pruning list only `gateway-*.bin`, so a pointer is never pruned or
+advertised as a port. The pointer lives in the fenced default run dir, but the
+home it names is on no other gateway's floor, so mint runs only the launcher the
+pointer names and uses the pointed home's marker as a liveness gate, never
+reading or running it.
+
+Known limits of the pointer:
+
+- Where a host lets `127.0.0.1` and `0.0.0.0` share a port, two gateways from
+  different data homes can both cover `127.0.0.1` there. The last writer decides
+  the pointer; pointer selection and the forwarded listener can disagree, so
+  the mint is refused. A clean stop can race another home's pointer write on the
+  same port and remove it; that gateway has no pointer until its next boot.
+  A default-home gateway, and one that cannot take the pointer lock, remove the
+  port's pointer even while another home's gateway still covers it there.
+- A SIGKILLed gateway leaves its pointer, and mint follows it to that home until
+  its marker goes, another home's gateway on that port rewrites the pointer, or
+  a default-home gateway covering `127.0.0.1` on that port takes the marker
+  lock.
+- On Windows, where the listener guard rebinds a lost listener, coverage is read
+  only at the boot write and the clean stop: a boot write during a rebind leaves
+  no pointer until the next boot, and a stop during one leaves the pointer,
+  inert without its `.bin`.
+- Pointer writes on a port hold `gateway-<port>.home.lock` in the default run
+  dir. A write whose gateway has already stopped writes nothing, and one that
+  lands after the stop removes itself, so it never replaces another home's
+  pointer. A gateway that cannot take that lock removes the port's pointer and
+  writes none until its next boot: a boot write that stalls past shutdown's 5 s
+  wait holds it, and so can an agent that holds the readable lock file.
+- A data-home path containing a newline is not supported by the two-line pointer.
+
+`restart_remote()` and the remote update (`kirocrew update`, then `restart`)
+resolve their verbs through the same path, pointer included, keyed by the
+instance's `remote_port`, over SSH and SSM alike (`_run_remote_subcommand`).
+The pointer branch runs `restart --port <port>` (and `restart --port <port>
+--when-idle --max-wait 0` for the idle-gated form), because a bare `restart`
+restarts the default home's service unit.
 
 The launcher path is derived from `sys.executable`'s sibling console script
 (`kirocrew`, or `kirocrew.exe` on Windows) and is deliberately **not** resolved
@@ -1396,8 +2256,10 @@ graceful shutdown, so a crash or SIGKILL leaves the file behind and an unrelated
 process may since have bound that port. Because client commands send the local
 secret (`X-Local-Secret`) to whatever answers, the consumer must verify the
 listener before trusting a discovered port. `port_resolution._gateway_owns_port()`
-does that in four fail-closed steps: the recorded pid must exist, must be among
-`platform_compat.find_listening_pids(port)`, must be owned by the caller's uid
+does that in four fail-closed steps: the recorded pid must exist, must itself
+hold a listener on the port, on any address
+(`platform_compat.process_owns_port_listener(pid, port)` is `True`), must be
+owned by the caller's uid
 (which closes pid recycling into another user's process), and must look like a
 gateway by argv (defense in depth only, never the sole proof). Discovery is
 skipped outright on non-POSIX hosts, where no owner can be reported and the
@@ -1417,7 +2279,7 @@ closed by RETURNING FALSE rather than raising -- non-POSIX returns False outrigh
 and a missing or throwing listener-lookup tool is folded into False as well -- so a
 False answer means "ownership not proven", NOT "process gone", and the two cases are
 indistinguishable from the caller. Such a marker still prunes, so markers do not
-accumulate forever -- but the prune removes only the marker and pid sidecar, never
+accumulate forever -- but the prune removes only the marker, the pid sidecar and its start identity, never
 the credential, because treating False as death would strip a LIVE incumbent's
 credential on every Windows host and push its clients onto a shared file a newcomer
 may have replaced. `clear_marker()` owns credential deletion. It deletes the
@@ -1437,7 +2299,16 @@ that.
 **Publication lifecycle.** Marker reads and writes for one port serialise on a
 per-port lock, `run/gateway-<port>.lock` (`marker_lock_path`), because a pid-record
 check and the write it authorises must not be separable. `write_marker` declines
-when the pid record names another live gateway. A gateway that loses one bound
+when the pid record names another live gateway. The pid record and its `.start`
+token are first written by `write_identity_record`, under the same lock and check,
+at the start of the credential publication (`_write_instance_credentials`), so
+they are on disk before any credential, before `/api/ready` answers 200 and before
+`KIROCREW_READY`: every CLI command that sends the owner secret checks its peer
+against that record. Taking the lock there can hold READY back by at most
+`_MARKER_LOCK_TIMEOUT_SECS` (5 s). The write is best-effort, as `write_marker`'s
+is: an unavailable lock, a record naming another live gateway or a failed write
+skips it and boot goes on. `write_marker` still runs after READY, for the launcher
+marker, the pointer and the prune, and rewrites the same record. A gateway that loses one bound
 address while it keeps serving the others retracts that address's listener
 credential and its in-memory record together (`withdraw_published_listener`, via
 `listener_claims._withdraw_listener_sidecar`) before it rebinds, and publishes it
@@ -1466,8 +2337,9 @@ refuses when it is absent, because an entry that merely shares the port is a
 fail-open wearing a hit's clothing. What the credential buys is a dashboard token,
 and that token is a bearer, so the question is which listeners the name a client
 dials can reach. The answer is made safe at the SOURCE rather than by rewriting
-the destination: a gateway bound to a loopback literal also binds the other
-loopback family on the same port and the same `web.AppRunner`
+the destination: a gateway bound to a loopback literal, to `0.0.0.0` (which
+already serves `127.0.0.1`), or to `::` (bound `IPV6_V6ONLY`, so it already serves
+`::1` but not `127.0.0.1`), also binds the other loopback family on the same port and the same `web.AppRunner`
 (`_start_secondary_loopback_site`), publishing one address-keyed entry per bound
 address. A client about to dial an ambiguous name therefore requires an entry for
 EVERY family that name resolves to, and refuses when one is missing
@@ -1481,16 +2353,43 @@ and because several call sites compare the configured origin string by exact
 equality. The second bind is best-effort and degrades with one log line, in which
 case the coverage requirement simply refuses and the user signs in.
 
+The one sender that cannot read the sidecars first is a login link, which carries
+its token to whatever the browser reaches. So the second bind's outcome is
+published too: when the gateway does not end up holding the address (the bind
+fails with any error but `EADDRNOTAVAIL`, `EAFNOSUPPORT` or an address-family
+lookup error, which mean this host has no such family, or the bound site cannot
+start), it logs a WARNING and writes `run/gateway-<port>.login-host` holding the
+loopback literal it does hold. So does a Windows gateway whose second listener
+dies and cannot be bound again (`_secondary_listener_given_up`).
+`urls.login_link_host` reads it, so every link that names `localhost` for this
+host's listener names that literal instead: the startup link and the auto-open,
+`kirocrew token`, the `kirocrew restart` banner, the Slack DM link and the
+channel `/dashboard` links without a `dashboard.url`. The startup lines of an SSH
+or SSM session keep `http://localhost` for the laptop's end of the forward, and
+their `ssh -NL` forward target, which this host resolves, names the literal, as
+does `kirocrew doctor`'s remote-access hint (`urls.ssh_forward_spec`, which
+double-quotes the spec when it names `[::1]` so the user's shell never globs it). A
+configured `dashboard.url` or host is printed as configured. Every other outcome
+removes the record at boot, as `clear_marker()` does at shutdown, so links are
+`localhost` whenever both families are held or the other one does not exist on
+the host.
+
 The server's host-canonical 302 (`should_canonicalize_host`) converges the
 loopback names AND literals for the SPA's per-origin settings, since every
 spelling in that set reaches this same gateway. What it never does is move a
 CREDENTIAL: a navigation carrying `?token=` is served where it was addressed
-rather than redirected, because a 302 preserves the query. That gate does not
-depend on which families are bound. The redirect itself does: when the canonical
+rather than redirected, because a 302 preserves the query. A navigation that
+already bears this gateway's session cookie (`mc_token_<port>` or
+`mc_refresh_<port>` for the port in its Host, `refresh_tokens.bears_session_cookie_for_host`)
+is served in place too: the cookie is host-only, so a browser signed in on
+`127.0.0.1` would arrive at `localhost` with no session and read "Session
+expired". That gate does not depend on which families are bound. The redirect itself does: when the canonical
 host is an ambiguous loopback name, the 302 is withheld while this gateway does not
 hold every loopback family that name resolves to
 (`build_host_canonical_redirect(holds_every_family=...)`), because the browser
-would follow it carrying the host-only session cookie. The document is then served
+would follow it carrying the host-only session cookie. A `0.0.0.0` primary never
+counts as holding them: its `::1` is its own network namespace's, and a container
+that publishes only its IPv4 port leaves the browser's `[::1]` free. The document is then served
 in place, with a `not canonicalizing` warning, at the cost of split per-origin
 settings while a family is uncovered. A caller that names the loopback ADDRESS it dials reads the
 address-keyed entry and refuses when the family that address reaches is uncovered
@@ -1553,13 +2452,14 @@ Two rules keep the two halves paired:
   explicitly and passes it, where the choice is reviewable. Each TCP-loopback caller
   names the IPv4 loopback LITERAL (`127.0.0.1`) as its `dial_host` -- `cli_server`
   (`_CLI_LOOPBACK`), `mcp_core` (derived from the base it dials), `mcp_shared`,
-  `mcp_cron`, `cron_script`, `cron_trigger`, `computer_use/screencast`, `cli_commands_gateway_api`
-  and the Sage review driver -- and dials that same literal in its URL, NOT the
+  `mcp_cron`, `mcp_listing_relay`, `cron_script`, `cron_trigger`, `computer_use/screencast`,
+  `cli_commands_gateway_api`, `doctor_checks/workload` and the Sage review driver -- and dials that same literal in its URL, NOT the
   ambiguous `localhost`. A literal reaches ONE family, so a gateway that bound only v4,
-  or a wildcard/container bind (`0.0.0.0`) that publishes a single v4-family entry,
-  still authenticates; the ambiguous name would demand BOTH families and refuse such
+  or a wildcard/container bind (`0.0.0.0`) whose `::1` bind failed and so publishes a
+  single v4-family entry, still authenticates; the ambiguous name would demand BOTH families and refuse such
   an ordinary single-family deployment even though the dial reaches that very gateway.
-  `app_lifecycle_client` is the one caller that passes NO `dial_host`: its request
+  `app_lifecycle_client` passes NO `dial_host`, as do `memory_forget_client`,
+  `mcp_secrets` and `kas_connection_bridge`: each request
   travels the owner-only UNIX SOCKET, not TCP loopback, so the credential is not paired
   to a dialed TCP address and a listener lookup would wrongly fail closed on a bind
   with no v4 counterpart, silently dropping an uninstall to its file-only path while
@@ -1692,16 +2592,72 @@ verdict and runs no probe, since the SSH ladder would dial whatever `ssh_host`
 the record holds.
 
 SSM-only registry fields: `ssm_target` (an EC2 `i-…` or SSM managed-instance
-`mi-…` id), plus optional `aws_profile`, `aws_region` and `ssm_run_as`. Only the
-profile **name** is persisted — never a credential; the AWS CLI resolves
-credentials via its own provider chain.
+`mi-…` id, or a resolver, below), plus optional `aws_profile`, `aws_region` and
+`ssm_run_as`. Only the profile **name** is persisted — never a credential; the
+AWS CLI resolves credentials via its own provider chain.
+
+**Resolver targets.** On the `ssm` method only, `ssm_target` may say where the
+id is found instead of being one: `asg:<group>` names an Auto Scaling group,
+whose one `InService` instance is the target, and `param:<name>` names an SSM
+parameter whose value is the id. `validation.split_ssm_resolver` owns both
+shapes (charset-bound, never starting with `-`, AWS's own length caps); the
+registry's ssm arm admits them beside `ssm_target_matches`, which stays closed
+to them, as does `validate_ssm_target`. `cloud.ssm.resolve_ssm_target` makes the
+one read-only call (`autoscaling describe-auto-scaling-groups`, or `ssm
+get-parameter` without decryption) with the row's own profile and region, and
+raises `validation.SsmTargetUnresolvedError` (an `SsmValidationError`) unless it
+gets exactly one EC2 or managed-instance id; its message never quotes the
+parameter's value. The id it returns still goes through `_resolve_transport`
+and `validate_ssm_target` before any argv is built, and nothing writes it back
+to the row.
+
+Where it is looked up follows what the call is for. The paths that build a
+forward -- `connect` and `_recover` -- call `_with_resolved_target` before
+`_resolve_transport`, off the event loop, so a replaced instance is reached on
+the next rebuild. `_recover` still validates under its Phase 1 lock (against the
+dead forward's dialled id), looks the target up after releasing it, and then
+re-reads its stamp under the lock and stands down if a connect or disconnect
+landed during the lookup, as it does after a chained mint; it retries an
+unresolved lookup on the usual backoff within the attempt cap, because zero or
+two `InService` instances is what a rolling replacement looks like for a moment,
+and any other invalid target still stands it down. Tier 1 reuses the held
+token, which only the instance the old forward reached issued: when the lookup
+names another instance the token is dropped, and a resolver crew holding none
+goes straight to tier 2, which mints from the new instance before it rebuilds
+and stores that credential only once the rebuild has installed the forward to
+it. The stamp moves as a failed tier-1 install would move it, so tier 2 binds to
+the generation it expects and a mint still in flight for the old forward is
+refused. One that lands first -- a refresh started after that move still mints
+over the old forward -- is dropped by the install itself: `_rebuild` drops the
+held token whenever the forward it installs dials another `ssm_target` than the
+one it replaces. A failed tier-2 mint retries the same way next attempt, so the
+crew is never left connected without a credential from the instance it reaches,
+nor with one from another. The mints that serve an
+already open forward -- the token refresh, the lent hop and the parent-hop
+re-mint -- call `_with_dialled_target` instead, which takes the id from the live
+tunnel's `TunnelStatus.ssm_target`: a fresh lookup could name a replacement the
+open port does not reach, and the credential has to come from the machine it
+leads to. The remote verbs do the same while the crew is connected, so restart
+and update act on, and read back, the machine its pane shows; with no connected
+forward they look the target up. Diagnose always makes its own lookup: it
+answers what a connect would reach now. A failed spawn of `aws`
+during a lookup is raised as `SsmTargetUnresolvedError` too, so no caller dials
+anything. `connect` reports it as "could not look up the SSM target: …".
+
+A resolver row is never a launched or correlated cloud crew: `is_launched_instance`,
+`cloud destroy`'s `unregister_instance`, `register_instance`'s re-launch match,
+the Stop/Start row match, `handlers_crew_turn._record_for` and the panel's
+cloud-tag lookup (which alone offers the Stop/Start/Delete buttons that call
+`coordsOf`) all compare the row's literal `ssm_target` with an instance or node
+id, which an `asg:`/`param:` value never equals. `hasDashboardPane` reads only
+the method, so a resolver row keeps its pane.
 
 `ssm_run_as` is the **remote POSIX user** SSM commands run as: `cloud.ssm.run_command`
 wraps every remote command in `sudo -u <user> -i bash`, and its default
 (`ec2-user`) is a *launcher* assumption that holds only for provisioned AL2023
 boxes. Without a per-instance override, an Ubuntu AMI would bring the tunnel up
 and then fail the mint — and, because the readiness probe also runs through that
-same wrapper, `diagnose_instance_ssm` would report `remote_down` for a perfectly
+same wrapper, `diagnose_instance_ssm` reports `ssm_user_unknown` for a perfectly
 healthy remote gateway. The field defaults to `ec2-user` (so existing records and
 launcher-provisioned boxes are unaffected), is charset-validated as a Unix
 username like the other SSM coordinates, and an empty value resolves to the
@@ -1726,7 +2682,14 @@ Two SSM-specific behaviours:
   `session-manager-plugin` grandchild is what actually holds the forwarded port:
   `terminate()` on the `aws` wrapper alone orphans it and wedges the port. Doing
   this with raw `os.killpg`/`os.getpgid` would silently degrade to
-  wrapper-only termination on Windows, which Kiro Crew supports.
+  wrapper-only termination on Windows, which Kiro Crew supports. Windows records
+  no process group and `taskkill /T` cannot walk a tree whose root has exited,
+  so the wrapper's creation time is read at spawn. When either pipe is still
+  open after the settle wait, teardown drains what the exited wrapper anchors
+  through `platform_compat.kill_process_tree_pinned` against that identity, off
+  the loop, and waits for the forward to settle. Only when the identity is
+  missing, the drain refuses or raises, or the pipes stay open does it log one
+  WARNING naming the instance and `127.0.0.1:<port>`.
 - **Readiness timeout.** `session-manager-plugin` completes a WebSocket handshake
   with the SSM service before binding, so the SSM transport uses a longer default
   connect timeout than a direct ssh TCP connect. An explicit caller-supplied
@@ -1736,7 +2699,18 @@ Two SSM-specific behaviours:
 credentials, `ssm:StartSession` denial, missing plugin, target not a connected
 managed node, local bind conflict) rather than running SSM stderr through the ssh
 auth/transport matchers, which would mislabel an `AccessDenied` as an ssh auth
-failure.
+failure. The detail it quotes is cut to 200 characters (`_BANNER_DETAIL_MAX_CHARS`),
+except an IAM denial, which is kept whole up to the stderr buffer's own bound
+(`_MAX_STDERR_CHARS`), so AWS's one sentence still names the action, the
+resource to grant and the policy gap however long the role, session or resource
+name. A denial whose text names StartSession (not, say, a refused AssumeRole)
+also sets
+`TunnelStatus.error_code = "ssm_start_session_denied"`, kept beside the reason
+after the failed tunnel is dropped (`last_error_code`, read only while
+`last_error` still answers that reason). Settings → Remote Crew shows a plain
+sentence for that code in the row's Why and the Connect failure, with the
+error's own text (ARNs and account IDs included, never redacted) folded under
+it.
 
 Stderr is not the only input. The plugin exits `0` with an empty stderr whether
 the session went idle, the transport was lost, or the session never started, so
@@ -1755,12 +2729,72 @@ window is a Session Manager preference, not a value this code knows.
 `diagnose_instance_ssm` mirrors the SSH ladder with an SSM first rung, so an
 offline agent is not reported as a dead remote gateway:
 
-1. managed node online? (`describe-instance-information`) → no ⇒ `ssm_unreachable`
-2. remote dashboard up? (`send-command` + curl on the remote loopback) → no ⇒ `remote_down`
+0. for a resolver target only: does the lookup name one id? → no ⇒
+   `ssm_target_unresolved`, with the lookup's own message as the reason (a
+   sandbox refusal of the `aws` spawn is `unknown`, as in rung 1); the later
+   rungs probe the id it names, and a `ssm_target_missing` for that id says to
+   wait for its agent to register or to update the parameter, never to type a
+   fixed id over the resolver
+1. managed node online? (`describe-instance-information`) → no ⇒ `ssm_unreachable`,
+   or `ssm_target_missing` when the read succeeded and SSM lists no node with that id
+2. remote dashboard up? (`send-command` + curl on the remote loopback, with `--noproxy '*'` so a proxy the remote's environment sets is never asked; the SSH ladder's curl is the same) → no ⇒ `remote_down`,
+   or one of the four causes below when the probe can tell
 3. local forward reachable? → no ⇒ `tunnel_down`, else `ok`
 
-`ssm_unreachable` is an SSM-specific diagnosis code; the shared rungs reuse SSM-worded
-reasons so the copy never tells an SSM user to "check SSH access".
+Rung 2 does not stop at "nothing answers". Its one `send-command` runs a snippet that
+also curls each port a gateway run-marker names (`run/gateway-<port>.bin` under the
+data homes the mint reads, `$KIROCREW_HOME` then the default and legacy ones, and the
+default run dir's `gateway-<port>.home`) and
+checks whether the launcher the mint would run for `remote_bin` is executable (a bare
+command name is looked up through `PATH`, the way the shell runs it). Every
+line it prints is tagged (`status`, `port`, `bin`), so a login shell's own output is not
+read as an answer. The causes, each worded with the crew setting that fixes it, are
+picked in this order once the configured port is silent:
+
+| Code | What the probe saw | Reason names |
+|---|---|---|
+| `ssm_access_denied` | `send-command` itself failed with an authorization error | the three SSM permissions, no ARN or account id |
+| `ssm_user_unknown` | sudo's `unknown user` on stderr: the `ssm_run_as` account does not exist | **Remote user** |
+| `remote_wrong_port` | a marker port other than `remote_port` answers and no marker names `remote_port` itself (a live gateway prunes other ports' dead markers, so one for `remote_port` means that crew's gateway ran here and is down: `remote_down`) | **Remote port**, set to the lowest such port |
+| `remote_not_installed` | the snippet ran to its end and found no executable launcher and, unless a custom `remote_bin` is set, no run-marker (the mint runs a marker's launcher first, and only a gateway that ran writes one) | **Remote kirocrew path**, or installing for that user |
+
+A marker outlives a crashed gateway, so only a marker port that answers counts. A
+snippet that did not run to its end (a timeout, a cancel) proves nothing about the
+remote and stays `remote_down`, as do every other dispatch failure and an installed
+remote with no live gateway. Nothing here is a new AWS call or permission: the probe
+already ran over `send-command`.
+
+Connect's mint names two of those causes itself. When the SSM mint fails with sudo's
+`unknown user` on stderr, or with the candidate search's own
+`NO_LAUNCHER_MARKER` line (no launcher where the mint looked; a bare exit 127, which a
+launcher that ran or a custom `remote_bin` can return too, does not count), its
+`TokenMintError` starts with the same sentence as `ssm_user_unknown` /
+`remote_not_installed`, then the raw status and redacted tails. The sentences live in
+`ssm_token_mint` and the ladder imports them, so Connect and Diagnose cannot word one
+cause two ways. The not-installed sentence carries its own way out: the Session
+Manager shell for the target (with the crew's AWS profile and Region when set,
+`ssm_token_mint.not_installed_reason`), `sudo -iu` to the remote user, the one-line install and
+`kirocrew service install`, and a link to the EC2 guide's SSM section.
+
+`ssm_unreachable` and `ssm_target_missing` are SSM-specific diagnosis codes; the shared
+rungs reuse SSM-worded reasons so the copy never tells an SSM user to "check SSH access".
+`ssm_target_missing` exists because `ssm_target` is a fixed id: after an instance is
+terminated or replaced (an Auto Scaling instance refresh gives it a new id) the row keeps
+the old one, and `StartSession` answers that id with the same "not connected" error as
+an offline agent. The first rung's own read already separates the two -- a listed node
+with a non-`Online` `PingStatus` versus no listed node at all -- so this costs no extra
+AWS call and no extra permission. An instance whose agent never registered (no instance
+profile, no agent, no route to SSM) and a wrong account or region also list no node, so
+the reason names all three causes. A terminated instance SSM still lists, a read that prints
+nothing, and a read that errors all read as `ssm_unreachable`, so if SSM answers an
+unknown id with an error rather than an empty list the result is the less specific code,
+never a wrong one. Nothing resolves a fixed `ssm_target` to its replacement; a
+row that should follow one uses a resolver target instead (above).
+
+A `SandboxUnavailableError` from rung 1's `aws` spawn is not an SSM answer: the hub's
+own sandbox refused to start the CLI, so no call reached AWS. The ladder stops there
+with `unknown` and the error's own message, never `ssm_unreachable` and its SSM agent
+and IAM advice.
 
 ### Reuse of the launcher's SSM primitives
 
@@ -1819,6 +2853,15 @@ transcript read, under its `TRANSFER` rules),
 `handlers_instances.api_instances_send_session` (control plane), and the frontend
 `SendToInstanceSubmenu` mounted inside the shared `SessionActionsMenu`.
 
+The submenu lists the **default destination crew** first, marked as the
+default: the session's folder's `default_destination_crew` when it names a
+registered crew, else `instances.default_destination` (§5). It only orders and
+marks the menu; an offline default is disabled like any other offline crew, and
+nothing is sent without the click. The override is per folder: a subfolder does
+not inherit its parent's value and falls back to the global default. In Folder
+settings the empty choice names the crew that global default resolves to, or
+"(none)" when it names no registered crew.
+
 ### 14.1 Why it needs no new transport
 
 A session is a portable JSONL transcript (`<data-home>/sessions/<key>.jsonl`:
@@ -1827,8 +2870,9 @@ already knows how to turn one into a live tab — that is what
 `chat_persistence` does on every gateway restart. So a transfer reuses two
 things that exist: the tunnel from §4 and the rehydrate path.
 
-The gateway binds loopback unconditionally (`dashboard/urls.py:is_local_only`
-always returns `True` in the public build), so an instance tunnel is the only
+The gateway binds loopback by default (`dashboard/urls.py:is_local_only`
+always returns `True` in the public build; only a `KIROCREW_BIND` override, meant
+for containers, widens the bind), so an instance tunnel is the only
 sanctioned way to reach a peer. Nothing here opens a socket.
 
 ### 14.1a Two layers — and why Layer B is what makes resume real
@@ -1855,7 +2899,11 @@ On import Layer B's **host-naming fields** are rewritten — a fresh `sid`
 (so copy-never-move holds and a repeat send cannot collide), `cwd` and the
 filesystem `allowed_*_paths` cleared (matching the `project` decision below —
 the session arrives unscoped), `agent_name` set to the target-resolved agent —
-while the **conversation payload travels byte-exact**. That distinction is
+and the sender's tool grants (`permissions.trusted_tools`,
+`permissions.allowed_commands`) are emptied, so this host's approval posture
+applies, as the KAS import already does by dropping `autopilot`; the deny-only
+fields (`denied_tools`, the filesystem `denied_*_paths`) are kept. The
+**conversation payload travels byte-exact**. That distinction is
 forced, not stylistic: thinking blocks inside `conversation_metadata` carry a
 provider `signature` over their own content, which is validated when the
 conversation is replayed, so rewriting any covered byte makes the peer's *next
@@ -1868,7 +2916,34 @@ scrub of the payload. **Layer A keeps its redaction** — that text is rendered 
 re-read as context. Inbound Layer B is validated structurally (parse-only, never
 rewritten) and refused whole if any record fails to parse. Materialisation is
 **best-effort**: if it fails, the import still succeeds as the transcript-only
-copy rather than failing an already-persisted session.
+copy rather than failing an already-persisted session. The pair is installed
+only when the new slot starts on kiro-cli (`_slot_starts_on`, the provider
+factory's own member-aware gate): it joins with provider `acp`, so a slot on KAS
+or any other backend would drop it at its first turn (`detect_provider_switch`)
+and reopen from the transcript. There it imports transcript-only and its tab is
+marked.
+
+**A KAS session travels as `layer_b_kas`.** The default engine keeps a session
+as `<kiro home>/sessions/<bucket>/sess_<id>/` (`session.json` + `messages.jsonl`),
+not as the pair above, so the sender reads it there (a `sess_` sid is KAS's own
+mark) and ships it under its own key, with the same `{envelope, events}` shape.
+Not under `layer_b`, which an older importer would install as a kiro-cli pair: it
+drops the unknown `layer_b_kas` and lands transcript-only, and the bundle's
+`layer_b_skipped` marks its tab. `messages.jsonl` travels byte-exact;
+`session.json` leaves without `_meta` (the sender's MCP server URLs and headers)
+and `description`. On arrival it is installed under a fresh `sess_` id, owner-only,
+in the bucket of the runtime's default work dir (`<data home>/workspace`), with an
+empty title, no `_meta`, `description` or `autopilot`, and that directory as its
+paths (KAS refuses to load a session with none), then joined with provider `kas`.
+KAS finds a session by id in any bucket, so a resume from another directory (a
+crew member's) still loads it. `agentMode` is kept: a resolved agent is re-applied
+on resume, and KAS falls back from a mode it does not have. A failure removes the
+session's files and directory and imports transcript-only, as for the pair. It is
+installed only when the new slot starts on KAS (the same `_slot_starts_on`
+gate): a slot on another backend would drop a `kas` join at its first turn and
+reopen from the transcript, so it imports transcript-only and its tab is marked,
+as before this key. The size and v1
+fallbacks of the send drop both keys.
 
 Sub-agent conversations deliberately do **not** travel. Their results were
 already injected into the parent conversation, so they are inside Layer B
@@ -1890,16 +2965,17 @@ existing session, on either side. Consequences worth stating:
 
 | Field | Travels? | Why |
 |---|---|---|
-| transcript (`user` / `assistant` turns) | yes | Layer A — the portable display copy. Tool and system frames are dropped from it: they reference local tool state. |
-| **`layer_b`** (kiro-cli context: envelope + events) | **yes (v2)** | Layer B — the real context window, so the session RESUMES rather than replaying a lossy ~8K prefix. Only host-naming fields are rewritten on arrival (fresh `sid`, cleared `cwd`/`allowed_*_paths`, target agent); the conversation payload travels **byte-exact and unredacted**, because its thinking-block signatures are validated on replay. Optional, and best-effort on import. |
+| transcript (`user` / `assistant` turns) | yes | Layer A — the portable display copy. Tool and system frames are dropped from it: they reference local tool state. An `inject` row that opened a turn (`TURN_OPENING_INJECT_KINDS`: `cron`, `mcp_app`, `resource`, `synthesis`, `automation_notice`, `workflow`, `heartbeat`) travels as the `user` prompt the model received, with an additive `injected: <kind>` key, in a sent copy and in both export formats (§14.7). An importer stores it as a `user` turn marked `personAuthorityWithheld`, so a Regenerate there does not lend the cron's or app's text the person's authority over session directives, and `textInjected`, so that Regenerate runs it as injected text, not as the person's words; it also carries `importedInjected`, so a re-export sends it as `injected: "injected"` again and the next import withholds the person's authority too; an older importer drops the key. |
+| **`layer_b`** (kiro-cli context: envelope + events) | **yes (v2)** | Layer B — the real context window, so the session RESUMES rather than replaying a lossy ~8K prefix. Only host-naming fields are rewritten on arrival (fresh `sid`, cleared `cwd`/`allowed_*_paths`, target agent), and the sender's tool grants (`trusted_tools`, `allowed_commands`) are emptied so this host's approval posture applies, as for KAS's `autopilot`; deny-only fields are kept. The conversation payload travels **byte-exact and unredacted**, because its thinking-block signatures are validated on replay. Optional, and best-effort on import. |
+| **`layer_b_kas`** (a KAS session: `session.json` + `messages.jsonl`) | **yes (v2)** | The same, for the default engine's session store (§14.1a). `messages.jsonl` is byte-exact; `session.json` drops `_meta` and `description` before it leaves, and gets a fresh `sess_` id, an empty title and this host's default workspace on arrival. |
 | sub-agent conversations | no | Their results are already inside Layer B as injected context. Only `spawn_continue` on one specific sub-agent is lost. |
 | memory (preferences, semantic KV, lessons) | no | A workspace's memory is a per-instance scope, and copying it across hosts is the risky, hard-to-undo part of a transfer. The peer keeps its own. |
-| `title` | yes | Prefixed `⇄ ` and suffixed `(from <origin>)` on arrival, so a transferred tab is never mistaken for a locally-born one. The prefix is stripped before re-bundling so a session bounced back and forth does not accumulate one prefix per hop. |
+| `title` | yes | Prefixed `⇄ ` and suffixed `(from <origin>)` on arrival, so a transferred tab is never mistaken for a locally-born one. The prefix is stripped before re-bundling so a session bounced back and forth does not accumulate one prefix per hop. The sender's `origin` is its `dashboard.instance_label` when set, else its host's first DNS label (`local_instance_label`), so two gateways on one host send distinguishable origins only once each has a label. |
 | `agent` | hint only | Applied only if the target has an agent by that name, else dropped. An agent template is a local object; carrying the name blindly would leave the slot pointing at nothing. |
 | **`project`** | **no** | The headline decision. The source's checkout path almost never exists on the target (a Mac worktree path on a Linux dev desk), and a slot pointing at a missing directory scopes file search and steering to nothing. The session arrives **unscoped** and the user re-picks a project. |
 | `model` | no | Accounts differ in entitlement, so an id the source is served can fail at runtime on the target. The target resolves its own default ([model-selection](../common/model-selection.md)). |
 | `workspace` | no | Workspaces are per-instance memory scopes; a matching name still means a different memory. |
-| `folder_id`, `tags`, `tags_revision`, `pinned`, `artifact`, `app`, `linked_session_key`, `forked_from` | no | Local-graph references that would dangle (`tags_revision` is the per-instance change identity of `tags`; it travels with them). |
+| `folder_id`, `tags`, `tags_revision`, `pinned`, `artifact`, `app`, `linked_session_key`, `forked_from`, `forked_from_created_at`, `fork_point_mid`, `fork_point_ts`, `fork_direction` | no | Local-graph references that would dangle (`tags_revision` is the per-instance change identity of `tags`; it travels with them). |
 
 `bundle_version` is refused when **outside the supported set** (`{1, 2}`) rather
 than best-effort parsed: the two ends are independently-updated installs, and a
@@ -1912,11 +2988,11 @@ versions is what lets a v2 instance still receive a copy from a v1 one.
 |---|---|
 | `POST /api/instances/{id}/send-session` | Sending side. Body `{"slot": "<local slot key>"}`. Bundles the local session and delivers it over that instance's open tunnel. |
 | `GET /api/chat/slots/{slot}/export` | Sending side, file hop. Streams the SAME bundle as a gzipped download instead of over a tunnel — see §14.7. `?format=md` streams it as a human-readable Markdown transcript instead; see §14.7a. |
-| `POST /api/chat/slots/import` | Receiving side, for BOTH arrival routes. Accepts a bundle — gzipped or plain JSON, sniffed from its own bytes — and materialises a new slot. See §14.5a. |
+| `POST /api/chat/slots/import` | Receiving side, for BOTH arrival routes. Accepts a bundle — gzipped or plain JSON, sniffed from its own bytes — and materialises a new slot. Answers `{ok, key, title, messages, resume_mode, folder_id}`; `folder_id` is the arrival folder in THIS instance's own tree (`""` when unfiled), so the client can open its path. See §14.5a. |
 
 `send-session` goes through the same `_guard()` as every other route in §6
-(owner-only, never Slack, feature-gated, SEL-audited as
-`instances_send_session`). It returns `{ok, instance, remote_key, messages, resume_mode}` (`resume_mode` is the peer's, `""` from an older peer).
+(owner-only, never Slack, feature-gated, SEL-audited by `_audit` as `instances_<operation>` with
+operation `send_session`). It returns `{ok, instance, remote_key, messages, resume_mode}` (`resume_mode` is the peer's, `""` from an older peer).
 
 Status codes: `404` unknown instance or unknown local slot, `400` a
 non-persistent source session or a malformed body, `503` the manager is not
@@ -1944,7 +3020,7 @@ would make the proxy a token-crossing route without touching this file.
 The transfer needs the
 credential but the browser does not, so the
 request is issued **inside `SshTunnelManager.send_session_bundle`** — the token
-never leaves the manager and is never logged. The minted token is a one-time
+never leaves the manager and is never logged. The minted token is a sign-in
 link, which the peer refuses as a cookie, so the manager trades it once at
 `GET /api/status?token=` and sends only the resulting session cookie (so it
 cannot land in the peer's access log). The trade runs as soon as the link is
@@ -1992,7 +3068,9 @@ that same file off disk sends whatever its platform guesses, and the tunnel send
 asking any caller to relabel what it already sends. The tunnel's plain-JSON body
 is unchanged on purpose: the sender is an independently-updated install, so a
 receiver that started demanding compression would refuse every peer that has not
-shipped this yet.
+shipped this yet. Either way the document is read as UTF-8. One leading
+byte-order mark (`EF BB BF`), which a Windows editor writes when it saves "UTF-8
+with BOM", is dropped before the parse, as `json.loads` drops it from bytes.
 
 **The body streams to disk; it is never held in memory.** The raw body is
 written to a temp file under the crew home a chunk at a time
@@ -2103,7 +3181,8 @@ text). It is admitted
 only once the available memory, less what other admitted imports have reserved
 and a fixed headroom, covers it. Both memory readings are the host's clamped to
 the gateway's own cgroup (`_gateway_memory`): the tightest `memory.max` on its
-ancestry and the headroom under it, the walk subagent sizing uses, so a gateway in
+ancestry and the headroom under it (`_cgroup_memory_bounds`, over the walk subagent
+sizing uses, `subagent._container_cgroup_reading`), so a gateway in
 a memory-limited unit or container is budgeted against that limit, not the host. Short of that it WAITS, re-reading every
 `_MEMORY_POLL_SECS`, so a large session imports late rather than not at all, and
 two large imports run one after the other. It refuses only when waiting cannot
@@ -2120,7 +3199,10 @@ A corrupt or truncated stream answers `transfer_invalid_gzip`, distinct from
 document has a syntax error" send a reader to different places. A concatenated
 (multi-member) gzip is refused rather than decoded to its first member: the
 export writes exactly one member, so decoding one and dropping the rest would be
-a truncation nobody asked for.
+a truncation nobody asked for. A body opening with the zip signature
+(`PK\x03\x04`, the shape of a Kiro IDE session export) answers
+`transfer_unsupported_format`: the file is fine, its format is one the import
+does not read.
 
 **The session is filed under `Imported` / `from <sender>`.** The second rule, and
 the reason it lives beside the first: a gzipped file arriving from a person and a
@@ -2148,7 +3230,7 @@ Four properties make the filing safe to run on an authenticated write route:
   body.
 - **Placement is resolved only after the slot exists**, as the last `await` before
   the durable save. The handler re-checks the live-slot cap after its own last
-  `await` and can answer `429` there, and a folder written in front of that check
+  `await` and can answer `409` there, and a folder written in front of that check
   is left behind when it fires.
 - **Find-or-create is atomic across both levels**, inside one `mutate_folders`
   transaction — the shape `ensure_channel_folder` already uses (§ chat folders) —
@@ -2363,13 +3445,32 @@ since an import creates a session.
 menus close on window `blur`, so the row unmounts before the user confirms a
 file. The picker therefore opens from an input on `document.body` with a native
 `change` listener, and the upload runs through `useMutation` option-level
-callbacks, which still fire for an unmounted row. On success the slot list is
-refreshed and the imported session is always opened, wherever the user is; a
-failed refresh is not surfaced, because the switch loads the session by key and
-the next slot frame lists it. Only a refused import is reported: the unmounted
-row cannot show it, so `ImportSessionOutcomeNotice`, mounted once above the
-app's layout branch so the dashboard, popout and embed layouts all render it,
-does. An import in flight keeps every mounted import row disabled.
+callbacks, which still fire for an unmounted row. On success the row is listed
+in the answer's `folder_id` and the slot list is refreshed; a failed refresh is
+not surfaced, because the switch loads the session by key and the next slot
+frame lists it. The resume answer in `chat_api/resume.py` carries the same
+`folder_id`, on both the revive and the already-open path, so a resumed session
+in a collapsed folder opens that path the same way.
+
+**The import respects a move made during the upload.** The row captures the
+user's position with `captureForkOrigin` when it is chosen, and on success
+switches only if `forkMayOpen` says the user has not moved since, the rule a
+create or fork follows. When it switches, it does so with `keepTargetOnMissing`
+(right after the answer, a 404 is the create/fetch race) and asks the sidebar
+to open the folder path with `requestSlotFolderOpen`, so a collapsed Imported
+folder shows the row. When the user has moved, the import stays listed and does
+not switch.
+
+**The outcome lands in a shell notice.** The unmounted row cannot show an
+outcome, so `ImportSessionOutcomeNotice` does. Each layout mounts one copy: the
+popout and embed frames above the app's layout branch, the dashboard inside its
+local pane. A refused import is always reported there. A success is reported
+there only when the import did not switch because the user moved: it names the
+session ("Imported: <title>") with Open and Dismiss. Open switches with
+`announceOnMissing`, because a session that is gone or fails to load minutes
+later is a real failure, and opens the folder path. The dashboard's copy also
+goes to `/chat` through `useGuardedLeave`; the frames' copies route themselves.
+An import in flight keeps every mounted import row disabled.
 
 **Why the hop exists.** §14.4's send is a request/response between two live
 gateways, so it needs both machines up at the same moment, reachable from one
@@ -2577,7 +3678,9 @@ rendered text is never resident, and both formats are reclaimed by one sweep.
 only `session_transfer._VISIBLE_ROLES` (`user`, `assistant`), and the transcript's
 `tool` rows are filtered out before the bundle exists. Rendering them means
 widening the egress boundary with its own redaction pass over tool inputs, which
-is its own change.
+is its own change. A `user` message marked `injected` (§14.3) is headed by its
+sender (`## Cron`, `## App`, `## Workflow`, else `## Injected`) rather than
+`## User`.
 
 ### 14.8 The `source` provenance record — recorded, never applied
 
@@ -2652,20 +3755,30 @@ port-scoped cookie so it cannot land in the peer's access log, and a `401/403`
 gets exactly one transparent re-mint retry, because a retained credential can go
 stale while the tunnel stays `CONNECTED`.
 
-"Follows the same rules" is **enforced rather than asserted**: all three
-peer-request methods — `send_session_bundle`, `search_sessions_remote` and
-`proxy_request` — resolve their target and credential through one shared private
+"Follows the same rules" is **enforced rather than asserted**: all four
+peer-request methods — `send_session_bundle`, `search_sessions_remote`,
+`peer_capability` and `proxy_request` — resolve their target and credential through one shared private
 pair, `_peer_target` (connected-only, loopback target, port-scoped cookie name)
 and `_peer_cookie_header` (credential re-read per attempt, sent as a cookie,
-never logged). A fourth caller inherits the invariant instead of copying it.
+never logged). A new caller inherits the invariant instead of copying it.
 Every peer carrier also refuses when the resolved forward's `(port, generation)`
 moved before the credential is spent (`_require_peer_forward`): a teardown in the
 await window frees the port, and the next connect may take that exact port for
 another crew.
 What is deliberately *not* shared is each method's error contract: the
-`proxy_`/`transfer_`/`search_` code families belong to three separate route
+`proxy_`/`transfer_`/`search_`/`capability_` code families belong to separate route
 contracts, so the helper reports a neutral reason and each caller names its own
-code as a literal — a drift test asserts the three stay distinct.
+code as a literal — a drift test asserts the first three stay distinct.
+
+One 403 is not a credential failure: the crew's CSRF barrier refusing a write's
+`Origin` (its whole body is `CSRF check failed: request origin not allowed.`).
+A fresh credential cannot change that answer, so `proxy_request` and
+`send_session_bundle`, which write to any connected crew, spend no re-mint on it
+and report it as `proxy_origin_refused` / `transfer_origin_refused`, which says
+the crew's origin check refused the request and points at the crew's gateway
+log. The read-only carriers only send `GET`, which that barrier never checks,
+and the chained mint (`_mint_through_parent`) writes only to a top-level parent,
+which always gets its own loopback `Origin`.
 
 Each peer request runs under `DEFAULT_SEARCH_PROXY_TIMEOUT_SECS` (6s) — sized
 between the token probe (2s, a bare ping, which would produce false
@@ -2703,7 +3816,9 @@ browser: only known fields are copied, strings are type-checked, and `title` /
 peer claims to have redacted, but this hub does not take its word for it. Rows
 from a peer additionally carry `instance_id` + `instance_name`; local rows carry
 neither, so the reply shape for a hub with no peers degrades to exactly the
-local search's own.
+local search's own. A local row a live slot owns gets `open: true`, the same
+mark the plain search sets; `open` is not on the peer allowlist, so a remote row
+never carries it, even from a peer that set it.
 
 The endpoint runs behind the same `_guard()` as every §6 route (owner-only,
 never Slack, `instances.enabled`, SEL-audited as `instances_search_sessions`)
@@ -2721,9 +3836,10 @@ neither resume nor delete it:
 - **Activation switches panes.** Both surfaces route through
   `useSelectInstance` (the single owner of switch-to-a-pane semantics, §3), so
   clicking a remote row activates that instance's embedded pane —
-  reconnecting it first if needed. Deep-linking to the specific session inside
-  the embedded SPA is a follow-up: the iframe protocol has no open-session
-  message yet.
+  reconnecting it first if needed. With the "Chat on a crew" preview on, the
+  sidebar's peer rows open the crew window instead. The iframe protocol's
+  open-session message, `mc-open-slot`, is used by the crew deep link (§7);
+  these rows do not send it yet.
 - **The local delete action is hidden** on remote rows. `deleteHistorySession`
   targets the LOCAL session file; with colliding keys across gateways it would
   delete a same-keyed, unrelated local conversation.
@@ -2856,7 +3972,12 @@ validates the coordinates and splits the target (an invalid value answers
 broken link:
 
 1. `task_exec_ready`: the `describe-tasks` exec-readiness preflight on the task.
-   Not ready answers `ssm_unreachable` with the preflight's own reason.
+   Not ready answers `ssm_unreachable` with the preflight's own reason. An `aws`
+   CLI that cannot be started (any `OSError` other than a missing binary, which
+   the preflight already reports) answers `ssm_unreachable` with that reason, not
+   an error out of the ladder. A `SandboxUnavailableError` (the hub's own sandbox
+   refused to start `aws`) answers `unknown` with the error's message, as in the
+   SSM ladder.
 2. If no local port is recorded, `not_connected`.
 3. `local_forward`: a TCP connect to `127.0.0.1:<local_port>`. Refused answers
    `tunnel_down`.
@@ -3040,8 +4161,8 @@ A pane's token carries an `embed_parent_port` claim, and the crew's CSP admits o
 that port as its pane's frame ancestor. A hub therefore needs a token for C minted
 with the HUB's port -- and it has no key for C.
 
-So it asks B. `POST /api/instances/{id}/embed-token` takes one field
-(`embed_parent_port`) and mints over the transport B already holds, returning the
+So it asks B. `POST /api/instances/{id}/embed-token` takes `embed_parent_port`
+(and an optional `own_page` flag, below) and mints over the transport B already holds, returning the
 token, B's own loopback port for that crew, the lifetime B issued the token under,
 and B's own IDENTITY for the hop -- `hop_id` and `hop_gen`. It is owner-only like every other
 route in this plane. B stores nothing: the token belongs to the hub's page, and
@@ -3058,6 +4179,22 @@ before the mint, confirms the tunnel generation, connected state and port are al
 unmoved after it, and refuses (`instance_hop_changed`) rather than answering with a
 pair it cannot vouch for. The generation is compared as well as membership because
 a reconnect satisfies membership again.
+
+**A page of the hub's own on another port.** The same route answers the hub's OWN
+page when the browser reaches the hub through a port forward on another number (§4):
+it names that page's port and sets `own_page`. That pane rides the hub's forward to
+the crew and no hop further, the depth the hub's own pane already has, so for a crew
+the hub reaches through B the depth refusal does not apply. The hub asks B by this
+same route, with the page's port in the one field (`_mint_through_parent`'s
+`embed_parent_port`), so B's own refusal still sees the hub as the asker. B's reply
+then passes what a stored chained credential passes: the far end of the hub's forward
+must answer as the gateway B named, the reply's hop and identity must match the ones
+the forward was built against (`_credential_forward_moved`, which retires the forward
+on a mismatch, as a B answering that the crew is not one it holds does, the same as
+on the refresh), and the hub's own port is leased for the lifetime B issued. Without
+`own_page` the refusal stands, because a gateway asking would ride one hop further
+than its own registry counts. The flag gives the owner-only caller nothing it lacks:
+`connect` returns the same crew's token, minted for the hub's own port.
 
 This is a NARROW carrier (`_mint_through_parent`), deliberately not a widening of the
 generic `/proxy/{path}` route in §6. That route's prefix allowlist refuses the peer's
@@ -3367,7 +4504,8 @@ local forward from this gateway (`chain_parent_not_ssh`).
 The cap is enforced from BOTH ends, and the second end is not redundant: a hub counts
 hops in its own registry and cannot see that the parent reaches that crew through a
 further one. So `mint_embed_token` refuses to mint for a crew it is itself chained
-behind.
+behind, unless the asker is one of its own pages (`own_page`, §17.3), whose pane rides
+no hop past it.
 
 **Width cap.** `MAX_CHAINED_PER_PARENT` is 8, counted over one parent's direct
 children, and `api_instances_add` refuses a further crew behind a parent already
@@ -3412,11 +4550,22 @@ child is re-pointed after its parent reconnects on a new port.
 
 **Cycle guard.** A stable `gateway_id` (one random id per `KIROCREW_HOME`, minted on
 first read, exposed on `/api/health` behind the same direct-local gate as `version`)
-is what tells two dashboard ports apart. After a chained forward comes up, the hub
+is what tells two dashboard ports apart. People see it too, as its first 8
+characters: `kirocrew token` prints the prefix of the minting gateway's id on stderr
+beside its sign-in URL, and the sign-in banner names the serving gateway's prefix
+when it refuses a pasted URL whose signature it cannot verify (only when
+`/api/health` sees the browser as direct-local), so a person can tell which Kiro
+Crew a URL is for ([cli](cli.md), [dashboard-token-auth](dashboard-token-auth.md)).
+After a chained forward comes up, the hub
 reads the far end's id: equal to its own, or to any ancestor's, and the forward is
 torn down and the connect refused. Ids are compared, never `ssh_host` strings -- one
 machine answers to many spellings, so a string comparison would refuse unrelated
-crews and still admit real loops. The file is a READONLY sandbox leaf (`sandbox._CREW_READONLY_LEAVES`; the Linux spawn
+crews and still admit real loops. The refused status carries
+`error_code = "chain_cycle"`. The row is already stored by then, because the check
+needs the hop open, and a loop never connects on a retry, so the hub dashboard
+removes the row its own announcement adoption just added when its connect answers
+that code, and relays the reason to the pane. A connect that fails for any other
+reason keeps the row. The file is a READONLY sandbox leaf (`sandbox._CREW_READONLY_LEAVES`; the Linux spawn
 mints the real id before sealing, so the seal has a name to bind) and write-protected on
 the agent file tools, so a sandboxed process cannot write the `gateway_id` name. The
 mint itself still writes a temp file beside it in the data home, which is not sealed.
@@ -3439,7 +4588,10 @@ Remote Crew is present inside a pane, and a refused connect explains itself.
 The switcher draws the tree: a chained crew renders under its parent, indented one
 step with a connector glyph, and its subtitle names the crew it goes through as well
 as the machine. Children grey out with their parent, because they share its tunnel.
-The tab bar itself stays flat -- a chained crew's chip carries the path
+A chained crew whose parent has no tab (never connected) is drawn at the top level
+rather than hidden, still names that parent in its subtitle (resolved from the full
+instance list), and reads unreachable through it, since a parent with no tab is not
+connected. The tab bar itself stays flat -- a chained crew's chip carries the path
 (`parent › child`) instead of an indent, so it does not read as just another
 top-level crew.
 
@@ -3448,3 +4600,362 @@ top-level crew.
 SSM as the B-to-C transport. The hop A rides must be ssh, and a chained crew's own
 transport is whatever B uses to reach it -- which A never touches. Chaining a crew
 behind an SSM-reached parent is refused with a named code rather than half-working.
+
+---
+
+## 18. Crew-scoped session reads (the `crew=` MCP scope)
+
+§15 gives the **dashboard** a federated read; this gives the **agent** one. The
+three kirocrew-core session read tools — `search_chat_history`, `list_sessions`,
+`get_chat_session` — take an optional `crew=<id|name>`. Without it they read the
+local `ConversationLog` exactly as before; with it they read that remote crew's
+own sessions over the tunnel. The local (no-`crew`) path is byte-for-byte
+unchanged, so a peerless install and every existing call are unaffected.
+
+### 18.1 Why a new endpoint set, not the §15 route
+
+The MCP process is a separate process from the gateway and reaches it over the
+`X-Internal-Secret` handshake — it cannot present as an owner *dashboard*
+request, which is what `api_instances_search_sessions` (§15) requires. Rather
+than teach that bulk-disclosure route a second identity type (dual-auth on the
+one endpoint that fans every peer's titles/snippets is exactly the shape that
+invited the §6 proxy's repeated findings), the agent gets its own three GET
+endpoints:
+
+| endpoint | backs | peer route reached |
+|---|---|---|
+| `GET /api/crew-sessions/search?crew=&q=&limit=` | `search_chat_history` | `/api/sessions/search` |
+| `GET /api/crew-sessions/list?crew=&limit=` | `list_sessions` | `/api/sessions` |
+| `GET /api/crew-sessions/read?crew=&key=&max_messages=` | `get_chat_session` | `/api/sessions/{key}` |
+
+The handlers live in `handlers_instances_crew_reads.py`, an owner module of the
+`handlers_instances` facade beside `_gate` and `_peer`. They are **STRICT
+internal-secret** (`server_internal_paths._STRICT_INTERNAL_API_PATHS`, prefix
+`/api/crew-sessions`) — no browser calls them, exactly like
+`/api/sessions/summarize`. They are registered in `_register_mcp_routes`
+(`server_runtime/mcp_routes.py`), NOT the dashboard-only connections block, so
+both gateway entrypoints route them. A headless `--slack-only` gateway builds no
+tunnel manager, so there (and with `instances.enabled=false`) the handlers answer
+`instances_manager_unavailable` (`MANAGER_UNAVAILABLE_CODE`, the same answer every
+instances route gives without a manager) rather than a route miss the tool would
+read as "no such endpoint", and never `crew_unknown` for a crew that is in the
+registry. The binder imports the facade on first request, so the boot path does
+not pay for it. Each
+handler re-asserts authorization itself
+(`_authorize_crew_read`): strict is not self-enforcing at the handler, since
+a header-absent request falls through to cookie auth and a `local_only=False`
+deployment reclassifies strict paths as mixed, and these reads disclose remote
+session data. That assertion is **positive, not a denylist**, and it is the bar the
+guide routes already apply to a tool call that acts for the person: the gate
+delegates its shared arms to `handlers/guide.py`'s `_resolve_agent_caller`, the one
+caller resolver the guide, card and member routes share, and keeps only the arms a
+crew read adds. One resolver, so a fix to it reaches every gate at once. The arms, in
+order, each with its own refusal code so an audit reader sees which signal failed:
+
+0. **Feature flag** (`crew_reads_disabled`): `instances.crew_reads_enabled` (§5) is
+   read first, per call. Off (the default), the route refuses before anything is
+   resolved for the caller and before any peer is reached, and the refusal is
+   audited like every other arm. Its own code, so the tool can tell "disabled on
+   this install" from a refused identity. A separate switch from `instances.enabled`
+   because turning Remote Crew on for the dashboard must not, by itself, put a
+   peer's transcripts into the agent's context.
+1. **Owner-minted namespace** (`owner_only`): a declared `X-Session-Key` that is not
+   `is_owner_minted_session_key` (`dashboard:` or its persisted `dashboard_` spelling)
+   is refused before anything is resolved for it. `subagent`, `side`, `cron`, every
+   channel namespace, the legacy `channel:{id}:{agent}` shape, the workflow family and
+   anything minted by a transport added later all take this refusal, so an unforeseen
+   identity class fails closed. A positive test, because a denylist cannot secure
+   this: a channel-born session carries NO app claim and the app-platform `channel:`
+   prefix is absent from `CHANNEL_SESSION_NAMESPACES`, so each denylist addition
+   closes one reported class and leaves the next open. First, because it is a
+   property of the key's spelling and needs no trust, and because the resolver's
+   `caller_slot_key` maps a channel session key onto the dashboard slot that mirrors
+   it -- right for a guide, wrong here. An absent key is left to the resolver.
+2. **The shared caller resolver** (`_resolve_agent_caller`, called with
+   `instances.crew_{search,list,read}`, which are in its `_USER_TURN_OPERATIONS`), with
+   its own codes: the internal secret (`internal_secret_required`); no app claim
+   (`app_caller`); a present key (`missing_session_key`, 400) that the transport
+   attests (`unattested_caller`: the Unix-socket peer attestation `token_auth` sets, or
+   the signed per-session token the MCP launcher publishes and `_get` forwards as
+   `X-Session-Token` -- every same-machine process the gateway spawns holds the
+   internal secret, so a declared key with nothing behind it is the caller's word); a
+   live slot for it (`no_live_slot`, 409, which also covers an app-owned tab popped
+   with a call in flight); not app-scoped (`app_scoped_caller`); not an unattended cron
+   or workflow slot (`unattended_caller`); a turn running in it (`no_dashboard_turn`,
+   409, the arm that refuses a channel's own session answering a message the dashboard
+   merely mirrors); not a turn a channel participant opened or steered
+   (`channel_caller`, the `_turn_channel_origin` / `_turn_channel_narrowed` flags set
+   at the turn's outermost start or at a steer's admission and cleared at its end); and
+   a turn **a person sent** (`not_user_turn`, `_turn_user_sent`, which a `session_send`,
+   a cron or app injection, a loop wake and a sub-agent completion never set and a
+   steer that is not the user's clears). The MCP side resolves the caller through
+   `require_strict_session_key` **before** any crew read and sends the key that gate
+   returned, so a tool whose identity degraded refuses at the tool rather than
+   reaching this route headless; the key is a **required** parameter on all three crew
+   helpers. The resolver's refusal is re-audited here as a crew-read denial carrying
+   the caller's key.
+3. **Private-memory fence** (`private_memory`): the resolved key is checked with
+   `private_memory_store_for_session`; a session bound to a private member store is
+   refused, and so is one whose binding cannot be read (`OSError` / `ValueError`).
+   §18.4 describes the same fence in the three tools; it is held HERE too because the
+   tool process is not the only caller that can present the internal secret and an
+   attested key. A fenced member's own shell can read the sandbox-visible
+   `.local_secret` and call this route over the gateway's socket with its own
+   `X-Session-Key`, and `_verify_unix_peer` attests that key because the process IS
+   that session; only a gateway-side check stops that call, which is how
+   `workflows/service.py` holds the same fence.
+4. **The crew-specific slot arms** (`_slot_refusal`, read from gateway memory the turn
+   runner writes and clears, never the agent-writable metadata line): a turn **the
+   owner sent** (`not_owner_turn`, `_turn_owner_sent`, below); and not a slot
+   automation opened on another caller's behalf (`owner_only`, either the in-process
+   mint witness `_lineage_minted` or the restored `_created_by`).
+5. **Non-owner dashboard subject**: if a `user` claim is present at all (a
+   `!dashboard`-minted browser token reaching a mixed-internal route), it must be the
+   configured owner, delegated to `is_owner_dashboard_request` (§15.1's bar).
+
+**No ancestry is resolved, and `crew=` is an owner's-tab capability.** A delegated
+session carries a key the gateway minted, but a key says nothing about *for whom*:
+`spawn_run` mints `subagent:<id>` identically whether the parent is the person's tab
+or a Slack participant's thread. The records that could say so are each unfit to
+decide it, and each was found, in turn, to let a channel participant's or a cron's
+work read a peer with the owner's authority: a subagent's run folder is
+agent-writable (`subagent_persistence` writes `parent_session` into `state.json`
+there); a slot's `created_by` is restored from the agent-writable metadata line after
+a restart, so a worker's agent can clear it and come back as an unattributed tab;
+`CronJob.session_key` lives in `crons.json`, which the crew sandbox exposed
+read-write when this was decided (now sealed read-only as the `cron-store` directory); and a parent slot's turn
+provenance is reset when the parent's turn ends while a background child is still
+running, so a child spawned from a channel participant's turn would outlive the
+flags that refused it. So a delegated caller is refused by namespace, and a child
+that needs a peer's history asks its parent, which is where the person is. The
+adjacent security layer reaches the same conclusion about delegated callers:
+`mcp_dashboard._DELEGATED_CALLER_PREFIXES` refuses them because their absence of an
+app "proves nothing about who it runs for".
+
+**The user-sent arm is the one the authorization rests on.** A slot's creator can be
+cleared by its own agent or lost across a restart; the opener of the turn that is
+making the call cannot be invented, and the gateway holds it for exactly the turn's
+duration. The creator arm refuses the ordinary worker cheaply (a cron's
+`send_to_session` into its own worker is not user-sent either, since `chat_send` reads
+the attested `cron:` key into `_person_send`, so both arms refuse it), and the one chain it
+cannot see, a worker whose restored attribution was cleared, is closed by the
+user-sent arm on its own: `cron_creator_admission` fences a cron to slots that still
+carry its `_created_by` (a blank one "matches no caller", `_created_by_other`), so the
+orphan's cron can no longer send into it; a `session_send` runs a turn that is not
+user-sent; and the only user-sent turn such a slot can run is the person opening the
+tab and typing, at which point the person *is* there. This also states the
+capability's shape plainly: a `crew=` read works from the turn the person is having
+with their agent, not from a loop wake, a cron's run or a delegated worker.
+
+**The owner arm says *which* person.** `_turn_user_sent` records that a person sent
+the turn, not who: `/kirocrew dashboard` on Telegram, Teams and Webex mints a
+dashboard token for a channel user the install allow-lists, and their sends reach
+`api_chat` as a non-app request exactly as the owner's do, so a turn they open in
+the owner's install is user-sent and passes every arm above. The tool call itself
+carries no `user` claim (identity on the internal-secret transport comes from the
+calling session), so arm 5 never sees them either. What these routes disclose is the
+owner's peer corpus, read with the owner's manager-held credential, so the gateway
+records the owner predicate for the request that dispatched each turn and keeps it
+for the turn's duration, as `_turn_owner_sent` on the slot (`slot_ladder`):
+
+- **passed by the dispatcher on the turn's own call**
+  (`_run_chat(_directive_owner_origin=)`), never written onto the slot: `api_chat`'s
+  idle send, `regenerate` and `rewind` each pass `is_host_owner_dashboard_request(request)`
+  (decided at request time; a Shared Crew teammate passes the owner gate but is not
+  the owner, so its turn carries no mark). The mark lives in that one dispatch, so a dispatch that
+  never starts (a Shared Crew admission that expires or is refused, a task cancelled
+  before its first step) takes it with it;
+- **carried on a queued entry** as `_directive_owner_origin`, stamped by the
+  composer's busy-slot and held-behind-sub-agents paths and by the responsive path,
+  reset to the *editor's* on a queue edit, and never persisted
+  (`slot_queue_repository` drops it on restore with its two siblings, for the same
+  reason: the transcript line is agent-writable). The drain reduces it with **`all`**
+  over every entry a successor turn consumes, so a merged batch that folds another
+  dashboard user's words in with the owner's runs without the mark, and passes the
+  result on the successor's own `_run_chat` call;
+- **adopted at every turn's outermost entry** (`turn_entry`): the call's value is
+  read into `_turn_owner_sent` only when the opener is also user-sent, so a dispatch
+  that declares nothing (`openai_compat`, the spec-builder runtime, a loop wake, a
+  cron) starts from False and nothing an earlier dispatch or turn left on the slot is
+  ever read; and **cleared on every turn exit** (`queue_cycle`), the
+  handed-off depth-1 exit of a `/prompts get` expansion included, which the other
+  provenance flags' depth-0-only reset does not cover -- a mark that survived that
+  exit would be authority left on the slot, and clearing early costs only a refusal;
+- **narrowed by a steer that is not the owner's**: `steer_into_running_turn` takes an
+  `owner_origin` keyword, defaulting to False, and clears the running turn's mark at
+  admission, before the RPC, for the same reason it clears `_turn_user_sent` for a
+  non-user steer: the model can act on the injected text before the RPC returns. The
+  composer passes the owner predicate; every other caller (a peer's `session_send`, a
+  channel steer, a nudge) says nothing and narrows. A steer the turn ended before
+  consuming requeues with the mark its own sender earned, from a `_steer_owner_origin`
+  map kept in lockstep with the user and channel maps;
+- **carried by a recovery requeue as the dying turn held it**: `_queue_recovery`
+  (`turn_ledgers`), the one requeue every runtime-loss arm uses (the dead process,
+  the retryable ACP error, a Stop's recovery), stamps `_directive_owner_origin` from
+  the slot's `_turn_owner_sent` as it stands at the requeue, and never wider than
+  the user mark. A recovery is a second turn of the same request: without the stamp
+  the drain would compute False for the successor and the owner's retried lookup
+  would be refused as `not_owner_turn`; read off the slot rather than the turn, a
+  non-owner steer that narrowed the dying turn narrows its retry too. The entry is
+  process-local like every other carrier of the mark, so a durable restore still
+  drops it.
+
+The arm's absence is a refusal, not an admission: a slot double from before the field
+existed reads as not-owner. `openai_compat` and the spec-builder runtime dispatch
+user-origin turns without declaring, so their turns consume a False declaration and
+cannot `crew=` read; that is the fail direction, and neither is the dashboard composer.
+
+`crew` is a **query param** (not a `{id}` path segment) so the
+paths stay static and match the strict prefix set cleanly; the handler resolves
+it against the registry — an **exact id first, then a name** (so an id is never
+shadowed by another entry whose name collides with it) — off the loop, and 404s
+an unknown crew (`crew_unknown`). A name resolves only when **exactly one** crew
+carries it: the registry de-duplicates ids, never names, so a shared name is
+refused with `409 crew_ambiguous` and the agent is told to use the id, rather than
+silently reading whichever row came first. The caller's value arrives through
+`sanitize_string` (NFC, hidden characters dropped) while registry names are stored as
+typed, so a name is compared **through the same pipeline**: a name the owner typed with
+a decomposed accent still resolves, and two names that differ only in a form the
+pipeline folds away are `crew_ambiguous` rather than silently the first one (ids are
+slugs and compare as stored). The tool schema's `crew` pattern accepts any registry display
+name (spaces/Unicode; control characters barred), because the registry allows
+them and a tighter charset silently broke `crew=<name>` for ordinary names.
+
+### 18.2 Transport reuse — no fourth hand-rolled peer request
+
+All three legs ride the **generic `mgr.proxy_request` carrier** (§6) — `search`
+too, because it needs the peer's confirmation header and
+`mgr.search_sessions_remote` (§15.1) returns only the body — and the same
+`_peer_target`/`_peer_cookie_header` invariant holds: the token never leaves the
+manager, travels as the port-scoped cookie, and gets one transparent re-mint on
+`401/403`. So no new peer-request method is added; the handlers only read the
+response. Reading is delegated to `read_capped_response` (the helper the adopt
+path and the peer-slots read already use, §15) under
+`PEER_SESSIONS_REPLY_MAX_BYTES` (8 MiB) because a peer is untrusted input — an
+unbounded body must not exhaust hub memory before any per-field clamp runs, and a
+single `read(n)` on a chunked reply would resolve at the first buffered chunk and
+silently yield a truncated body. That cap is its own symbol rather than a reuse of
+`PEER_SLOTS_REPLY_MAX_BYTES`: this one is sized against a **full transcript**, not
+a row list, so the row-list bound would truncate honest payloads.
+
+### 18.3 Peer replies are untrusted input (same rule as §15.3)
+
+Every field a peer returns is re-shaped locally: only known keys are copied,
+types are checked, `key` is length-bounded, and human text is **redacted (local
+credential + exfiltration patterns) BEFORE any clamp** — the peer's own
+redaction is not taken on faith, and redacting first keeps a credential
+straddling `_PEER_FIELD_MAX_CHARS` from being split into an unmatched fragment.
+Search titles/snippets and list previews are then clamped to
+`_PEER_FIELD_MAX_CHARS`; transcript **message bodies are redacted without that
+short clamp** (legitimately long, already bounded by the 8 MB buffer cap). The
+decode and that re-shaping pass run as one unit, **off the event loop for a reply
+over `_OFF_LOOP_BYTES`** (64 KiB, the peer proxy's `_redact_sse_event_async`
+threshold): the gateway runs every chat stream and the liveness heartbeat on one
+loop, and a megabyte transcript's decode plus the multi-pattern redaction of every
+message would otherwise hold it for the whole pass; a small reply stays inline,
+where the thread hop would cost more than the work. The pass runs outside the peer
+time budget, since a thread cannot be cancelled and a slow redaction is not a slow
+peer. A **short field over `_FIELD_MAX_RAW_CHARS`** (four times the clamp) is
+**replaced by a placeholder, never cut**, so a hostile peer cannot put megabytes of
+redaction work behind a 2 KiB field; the field is judged whole or refused whole,
+because cutting the raw text can split a credential so its detector cannot see
+the shape (the chain strips hidden Unicode after any cut, so zero-width padding
+could move a secret's delimiter past a fixed cut and then vanish, leaving the
+secret inside the clamp). An honest short field never approaches the bound. A
+refused `key` on the read leg (separators, `..`, over-long) is audited as a
+denied `crew_read` with `crew_bad_key` before the 400, like every other arm's
+refusal, since the audit middleware skips GETs. Two
+guarantees of the local tools are carried onto the crew path: **incognito /
+temporary sessions are excluded**, on all three legs, and the exclusion is held to
+a **capability gate** on each ([#11954](https://github.com/kirodotdev/KiroCrew/issues/11954),
+shape 2). The hub sends `exclude_incognito=1` on every peer call, and the peer's
+three routes (`handlers/sessions_parts/history_reads.py`) answer every 200 of that
+arm with `INCOGNITO_EXCLUDED_HEADER` (`X-KiroCrew-Incognito-Excluded: 1`), their
+proof that the parameter was understood. A peer from before the arm existed ignores
+the unknown parameter, serves unfiltered rows and sets no header, and the hub
+refuses that reply **before reading its body** with `502 crew_peer_too_old` — the
+exclusion is enforced by the reader, never merely honored by the peer. The gate is
+on the reply itself rather than on a version table, so there is no list of which
+builds understand which parameter to keep current. The header is defined once,
+beside `INCOGNITO_MEMORY_MODES` in `history_derivation.py`, because it is the wire
+form of the same privacy contract.
+
+What the peer does under that arm is the same discipline on each route, because a
+row's `memory_mode` is a SNAPSHOT and the content beside it (a preview, a snippet,
+the rows) is a later read: a writer tightening the line between the two would
+otherwise ship restricted content under a persistent label. On `GET /api/sessions`
+restricted rows are dropped BEFORE paging (so `limit` counts eligible sessions and
+a restricted session at the head cannot hide an eligible one), then each page row's
+ON-DISK line is re-judged under its transcript lock in the same hold as its preview
+read (`transcript_withholds_derivation`), and a row whose line tightened, or cannot
+be read, goes with its preview. On `GET /api/sessions/search`
+(`_search_excluding_incognito`) the ranking is asked for its WHOLE bounded scan
+window (`search_candidate_cap`, the same pull the local `search_chat_history` makes
+before it filters, because any window sized off the caller's limit is a count of
+restricted matches above which an eligible one goes silently missing), each match
+is re-judged against its on-disk line and its snippet RE-READ under one lock hold,
+restricted matches are dropped before the limit, and a busy lock drops the row
+("cannot vouch"). On `GET /api/sessions/{key}` the arm reads through the history
+DERIVATION seam (`ConversationLog.derive_messages`), the same seam the local
+`get_chat_session` uses: the on-disk line is validated with the rows under one
+lock hold, a restricted line answers `[]` (header still set), and a busy transcript
+lock or a line that cannot be read answers `503 transcript_busy` rather than `[]`
+(the seam raises `TranscriptBusy` for both: nothing about the session's privacy
+was measured), so a retryable state is never read as an empty conversation; every
+arm fails closed and none ships rows. The hub still drops any
+returned row whose `memory_mode` is restricted, through the canonical
+case-normalizing `is_incognito_transcript` (a peer is untrusted input, so
+`Incognito` refuses like `incognito`); that is the version-independent floor, and
+it costs nothing. And **`read` filters to
+`RECALL_ROLES`** before tail-capping, dropping the `system`/tool rows that
+`get_chat_session` also excludes. The hub sends its `max_messages` to the peer with
+the read, and a peer that knows the parameter answers through
+`ConversationLog.derive_recent`, the read the local `get_chat_session` makes: the
+newest `max_messages` rows of `RECALL_ROLES` (role and content, task-brief rows left
+out, at most 200), taken from the end of the file under the same lock hold as the
+line's verdict. Its cost and its reply then follow the count and not the
+transcript's size. A peer from before the parameter ignores it and answers the
+whole transcript; the hub shapes either reply the same way, so a transcript over
+`PEER_SESSIONS_REPLY_MAX_BYTES` is refused only by such a peer. `read` additionally vets the `session_key` (no
+separator, no `..`) and percent-encodes it into the peer path so it cannot
+traverse — the same "validate then rebuild" discipline as the §6 proxy. The
+`search`/`list`/`read` proxy read is bounded by a total-time budget (`_CREW_PROXY_TIMEOUT`,
+under the MCP client's own read timeout) so a reachable-but-slow peer maps to a
+clean `504` rather than a false "unreachable". The peer's own answer survives the
+hop with its meaning intact (`_peer_status_error`): its `503` (the transcript lock
+the `exclude_incognito` arm reports as retryable) is `503 crew_peer_busy`, its
+`404` is `404 crew_session_not_found`, any other refusal is `502 crew_peer_refused`
+naming the status and nothing from the peer's body, and a reply over the read cap
+is `502 crew_reply_too_large`; `crew_malformed_reply` is reserved for a 2xx that is
+not JSON. Every call emits a SEL audit event
+(tool name `instances_` plus `crew_search`, `crew_list` or `crew_read`) carrying the resolved instance id
+**and the originating MCP caller's session key**, so an audit reviewer can see
+which agent session read which remote crew's history.
+
+### 18.4 What the scope does NOT do
+
+- **Not on by default.** `instances.crew_reads_enabled` (§5) is a second opt-in on
+  top of `instances.enabled`; until it is set the gateway answers every crew read
+  `403 crew_reads_disabled` (§18.1 arm 0) and the tool reports that message.
+- **Search-and-read only.** There is no crew-scoped write, resume, or delete;
+  the agent cannot continue a remote session through these tools.
+- **Connected peers only.** An offline crew returns a clean "unreachable" error,
+  never a silent empty result.
+- **Not federated.** Unlike §15, a crew read targets exactly one named crew — it
+  does not fan out across every connection.
+- **No cross-scope filters.** Local-only knobs (`before`/`after`/
+  `all_workspaces` on search, `summarize` on list) do not apply in `crew` mode.
+- **Not available to a private-memory session.** A Crew Member fenced to a
+  private V2 store cannot use `crew` on any of the three tools. No local record can
+  adjudicate a peer key — a remote crew's transcripts carry no local private-store
+  provenance at all — and reading a peer crew's whole corpus is the boundary
+  crossing the fence exists to prevent. The three tools therefore resolve the
+  caller's own binding (`_caller_private_store`, over
+  `private_memory_store_for_session`) **before** the `crew` branch and refuse when
+  it returns a non-empty store name; `""` is an ordinary session. An unreadable
+  binding refuses too, since "unknown" on a cross-crew read has to fail closed.
+  The key resolved by each tool's entry `require_strict_session_key` is the key
+  used for this check *and* the key put on the wire, so no path checks one identity
+  and acts as another. The gateway route holds the same fence on the attested key
+  (§18.1 step 3), because the tool process is not the only caller that can reach the
+  route with the internal secret and that session's own attested key.

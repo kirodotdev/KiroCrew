@@ -3,9 +3,12 @@ import { useNavigate } from 'react-router-dom'
 import type { NavigateFunction } from 'react-router-dom'
 import { useMutation } from '@tanstack/react-query'
 
-import { useAppDispatch, useAppSelector } from '../../store'
-import { createSlot, setPendingInput } from '../../store/chatSlice'
-import { useMayLeaveForNavigation, useIsCurrentUrl } from '../NavigationLeaveGuard'
+import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
+import { setPendingInput } from '../../store/chatSlice'
+import { joinDraft, keepInComposer } from '../../utils/composerRestore'
+import { loadDrafts } from '../../utils/chatDrafts'
+import { createChatForView, reportCreateFailure, showCreatedChat } from '../../lib/createdChatView'
+import { useMayLeaveForNavigation, useIsCurrentUrl, useAskingNavigate } from '../NavigationLeaveGuard'
 
 /**
  * Shared §2 Enter-matrix engine for the Search Everywhere command palette.
@@ -24,7 +27,7 @@ import { useMayLeaveForNavigation, useIsCurrentUrl } from '../NavigationLeaveGua
  * filesystem path from user input. Concretely, the only thing this module ever
  * does with a skill / prompt name is splice it into a plain token string
  * (`$<name>` / `@<fullName>`) and hand that string to the existing chat-submit
- * path via `setPendingInput` (insert into the current composer) or
+ * path via `keepInComposer` (join it to the current composer's draft) or
  * `createSlot` + `setPendingInput` (seed a new session's composer). Resolution
  * then happens server-side on submit, exactly as it does for the inline
  * `$` / `@` pickers:
@@ -72,15 +75,14 @@ export function resolveInvokableEnter(
  * Live palette actions wired to the chat store + router. Providers call this in
  * their hook and use it to build their result activations per the §2 matrix.
  *
- * `newSessionWithToken` mirrors the established FE pattern
- * (`dispatch(createSlot(...)).unwrap().then(...)`, see `ChatSidebar` /
- * `ChatPage`): `createSlot` sets the new slot active, so seeding
- * `pendingInput` afterwards lands the token in the *new* session's composer.
+ * `newSessionWithToken` seeds `pendingInput` only after `createChatForView`
+ * reports that the new session took the view, so the token lands in the *new*
+ * session's composer and never in one the user switched to meanwhile.
  */
 export interface PaletteActions {
   /** Whether a chat session is currently active. */
   hasActiveChat: boolean
-  /** Insert a token into the active composer (`setPendingInput`). */
+  /** Join a token to the active chat's draft (`keepInComposer`). */
   insertToken: (token: string) => void
   /** Open a new session and seed its composer with the token. */
   newSessionWithToken: (token: string) => void
@@ -91,11 +93,13 @@ export interface PaletteActions {
    */
   enterInsertOrNewSession: (token: string) => void
   /** Navigate to an in-app route (open / preview surfaces). */
-  navigate: (route: string) => void
+  /** False when a leave guard kept the page on screen. */
+  navigate: (route: string) => boolean
 }
 
 export function usePaletteActions(): PaletteActions {
   const dispatch = useAppDispatch()
+  const store = useAppStore()
   const navigate: NavigateFunction = useNavigate()
   // The palette jumps between whole pages, so it destroys an unsaved draft on
   // the page it leaves exactly as the global sidebar does — and it is a headline
@@ -104,27 +108,39 @@ export function usePaletteActions(): PaletteActions {
   // below rather than calling `navigate` themselves.
   const mayLeave = useMayLeaveForNavigation()
   const isCurrentUrl = useIsCurrentUrl()
+  // The create can take seconds, so its navigate asks when it runs.
+  const askingNavigate = useAskingNavigate()
   const hasActiveChat = useAppSelector((s) => s.chat.activeSlot !== null)
 
   const { mutate: doCreateSlot } = useMutation({
-    mutationFn: () => dispatch(createSlot(undefined)).unwrap(),
-    onError: (err: unknown) => {
-      // The palette has already closed by the time this settles, so there is no
-      // surface left to render the failure on and no other record of it.
-      // eslint-disable-next-line no-console -- sole diagnostic for a failed session create; without it the row silently does nothing
-      console.error('[palette] failed to create session:', err)
-    },
+    mutationFn: () => createChatForView(dispatch, store.getState, { defaultFolder: true, crewModeDefault: true, previousProject: true }),
+    // The palette has already closed by the time this settles, so the failure
+    // goes to the shell notice.
+    onError: (err: unknown) => reportCreateFailure(dispatch, err),
   })
 
+  // Joins the token to what the composer already holds (or the chat's stored
+  // draft); a `pendingInput` seed would replace the unsent text. `@prompt` and
+  // `@knowledge` work only at the start of a message, so they go in front of the
+  // draft; `$skill` works anywhere and goes after it. When the browser refuses
+  // the draft write, the seed carries the unsent text with the token.
   const insertToken = useCallback((token: string) => {
-    dispatch(setPendingInput(token))
-  }, [dispatch])
+    const slot = store.getState().chat.activeSlot
+    if (!slot) { dispatch(setPendingInput(token)); return }
+    const place = token.startsWith('@') ? 'first' : 'after'
+    if (keepInComposer(slot, token, place) === 'lost') dispatch(setPendingInput(joinDraft(place, loadDrafts()[slot], token)))
+  }, [dispatch, store])
 
   const newSessionWithToken = useCallback((token: string) => {
     doCreateSlot(undefined, {
-      onSuccess: () => { dispatch(setPendingInput(token)); navigate('/chat') },
+      // `pendingInput` belongs to whichever composer is mounted. If the user
+      // moved to another session or page during the create, it would land in
+      // that session's composer, so the token is staged only when the new
+      // session is the one on screen, and not when the page the user stayed
+      // on refused to be left.
+      onSuccess: (view) => { if (showCreatedChat(view, askingNavigate)) dispatch(setPendingInput(token)) },
     })
-  }, [doCreateSlot, dispatch, navigate])
+  }, [doCreateSlot, dispatch, askingNavigate])
 
   return useMemo<PaletteActions>(() => ({
     hasActiveChat,
@@ -135,11 +151,14 @@ export function usePaletteActions(): PaletteActions {
     navigate: (route: string) => {
       // A jump to where we already are unmounts nothing, so it must not ask.
       const asked = !isCurrentUrl(route)
-      if (asked && !mayLeave()) return
       // `leaveGranted` (the guide's `enter` and the rail's `NavItem` write the
       // same mark): the guards were asked in this step, so a page that stays
       // mounted through the jump and acts on it must not ask again.
-      navigate(route, asked ? { state: { leaveGranted: true } } : undefined)
+      const go = () => navigate(route, asked ? { state: { leaveGranted: true } } : undefined)
+      // A confirmed discard in the page's own dialog finishes the jump.
+      if (asked && !mayLeave(go)) return false
+      go()
+      return true
     },
   }), [hasActiveChat, insertToken, newSessionWithToken, navigate, mayLeave, isCurrentUrl])
 }

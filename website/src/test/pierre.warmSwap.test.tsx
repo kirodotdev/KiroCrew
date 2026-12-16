@@ -51,8 +51,9 @@ describe('WarmSwap', () => {
     expect(screen.queryByTestId('impl')).toBeNull()
   })
 
-  it('does not duplicate fallback text inside hidden staging', () => {
-    const view = render(<PierrePatch patch={PATCH} />)
+  it('does not duplicate fallback text inside hidden staging', async () => {
+    let view!: ReturnType<typeof render>
+    await act(async () => { view = render(<PierrePatch patch={PATCH} />) })
     expect(view.container.querySelectorAll('pre')).toHaveLength(1)
     expect(view.container.querySelectorAll('[aria-hidden="true"] pre')).toHaveLength(0)
   })
@@ -155,9 +156,38 @@ describe('WarmSwap', () => {
     }
   })
 
-  it('remount of a known surface freezes the box at the last painted height', async () => {
+  it('reads no height in the commit that mounts the surface; the observer delivery does', async () => {
+    // A read in the mount commit forced style and layout of the whole new row
+    // mid-scroll. The paint check waits for the observer, which a browser
+    // delivers after its own layout.
+    let roCallback: (() => void) | null = null
     class StubRO {
+      constructor(cb: () => void) { roCallback = cb }
       observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', StubRO)
+    let height = 0
+    const spy = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(() => height)
+    try {
+      render(<PierrePatch patch={PATCH} />)
+      expect(await screen.findByTestId('impl')).toBeTruthy()
+      expect(spy).not.toHaveBeenCalled()
+      height = 120
+      await act(async () => { roCallback?.() })
+      expect(spy).toHaveBeenCalled()
+      expect(screen.getByTestId('impl').closest('[aria-hidden="true"]')).toBeNull()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('remount of a known surface freezes the box at the last painted height', async () => {
+    // Delivers once on observe(), as a browser's observer does after layout:
+    // the first paint check rides on that delivery.
+    class StubRO {
+      constructor(private readonly cb: () => void) {}
+      observe() { this.cb() }
       disconnect() {}
     }
     vi.stubGlobal('ResizeObserver', StubRO)

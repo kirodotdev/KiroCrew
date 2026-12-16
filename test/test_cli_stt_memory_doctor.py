@@ -6,12 +6,17 @@ The full report (``TestDoctor``) is in ``test_cli.py``; the MCP section is in
 
 import contextlib
 import json
+import logging
+import os
 import sys
 import urllib.error
 from unittest.mock import MagicMock, patch
 
 import pytest
-from cli_helpers import (  # noqa: F401 -- the autouse fixture registers by import
+from cli_helpers import (  # noqa: F401 -- the autouse fixtures register by import
+    _doctor_reads_current_tz_data,
+    _doctor_reads_no_installed_service,
+    _doctor_reads_roomy_temp_roots,
     _doctor_reads_the_warm_probe_cache,
     _healthy_agent_file,
     _noop_probe_server,
@@ -26,10 +31,9 @@ class TestDoctorStaleProjectDir:
     """Tests for doctor stale project_dir detection."""
 
     @pytest.fixture(autouse=True)
-    # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- pre-existing class autouse fixture moved verbatim; no test of this class calls monkeypatch.undo()
-    def _hermetic_config(self, monkeypatch):
+    def _hermetic_config(self, _floor_monkeypatch):
         """Pin config to a pristine default (see ``_pin_default_config``)."""
-        _pin_default_config(monkeypatch)
+        _pin_default_config(_floor_monkeypatch)
 
     def test_doctor_detects_stale_project_dir(self, tmp_path, capsys):
         proj_file = tmp_path / "project_dir"
@@ -68,6 +72,34 @@ class TestDoctorStaleProjectDir:
         assert "stale" in out
         assert "source dir:  ⚠️  not set" not in out  # should NOT show fallback message
 
+    def test_an_unreadable_project_dir_file_is_a_row_not_a_traceback(self, tmp_path, capsys):
+        from kiro_crew.doctor_checks import install
+
+        # Not UTF-8; a root-owned 0600 file takes the same path as a PermissionError.
+        (tmp_path / "project_dir").write_bytes(b"/home/\xff\xfe/clone\n")
+        issues: list[str] = []
+        with (
+            patch("kiro_crew.cli_doctor.config_dir", return_value=tmp_path),
+            patch.dict("os.environ", {"KIROCREW_PROJECT_DIR": ""}, clear=False),
+        ):
+            assert install._doctor_project(issues) == ""
+        out = capsys.readouterr().out
+        assert "unreadable" in out
+        assert issues == ["unreadable project_dir"]
+
+    def test_the_unreadable_row_quotes_a_home_with_spaces(self, tmp_path, capsys):
+        from kiro_crew.doctor_checks import install
+
+        home = tmp_path / "my home"
+        home.mkdir()
+        (home / "project_dir").write_bytes(b"\xff\n")
+        with (
+            patch("kiro_crew.cli_doctor.config_dir", return_value=home),
+            patch.dict("os.environ", {"KIROCREW_PROJECT_DIR": ""}, clear=False),
+        ):
+            install._doctor_project([])
+        assert f"rm '{home / 'project_dir'}'" in capsys.readouterr().out
+
 
 class TestDoctorStt:
     """Doctor's Speech-to-Text section, driven through ``_doctor()``.
@@ -79,8 +111,7 @@ class TestDoctorStt:
     """
 
     @pytest.fixture(autouse=True)
-    # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- pre-existing class autouse fixture moved verbatim; no test of this class calls monkeypatch.undo()
-    def _hermetic_doctor(self, monkeypatch):
+    def _hermetic_doctor(self, _floor_monkeypatch):
         """Pin every section EXCEPT Speech-to-Text.
 
         Same reasoning as ``TestDoctor``'s fixtures: the vendored embedding runtime
@@ -89,16 +120,25 @@ class TestDoctorStt:
         the runner instead of the STT arm under test.
         """
         import kiro_crew.cli_doctor as _doc
+        from kiro_crew.doctor_checks import confinement
 
-        _pin_default_config(monkeypatch)
-        monkeypatch.setattr(_doc, "_load_llama_class", lambda: object)
-        monkeypatch.setattr(_doc, "model_file_present", lambda path=None: False)
-        monkeypatch.setattr(_doc.sandbox, "detect_backend", lambda config_mode="auto": "namespace")
-        # POSIX severity: a missing prerequisite is a hard issue. The Windows note
-        # arm is pinned in ``TestDoctor::test_doctor_stt_marker_arms_match_platform``.
-        monkeypatch.setattr(_doc.platform_compat, "IS_WINDOWS", False)
+        _pin_default_config(_floor_monkeypatch)
+        _floor_monkeypatch.setattr(_doc, "_load_llama_class", lambda: object)
+        _floor_monkeypatch.setattr(_doc, "model_file_present", lambda path=None: False)
+        _floor_monkeypatch.setattr(
+            _doc.sandbox, "detect_backend", lambda config_mode="auto": "namespace"
+        )
+        # POSIX, source install (no bundled interpreter here): a missing voice part
+        # is a note. The desktop arm is pinned by the bundled tests below, the
+        # Windows arm in ``TestDoctor::test_doctor_stt_marker_arms_match_platform``.
+        _floor_monkeypatch.setattr(_doc.platform_compat, "IS_WINDOWS", False)
+        # A source install whose interpreter has pip, so the install hints print.
+        # Left real, a test interpreter without pip (a uv venv) drops them.
+        _floor_monkeypatch.setattr(_doc, "pip_install_channel_available", lambda: True)
+        # Unconfined: run from an agent's shell, a macOS miss would read as a skip.
+        _floor_monkeypatch.setattr(confinement, "_doctor_vantage_confined", lambda: False)
         # Left real, this prepends to the process PATH for every later test.
-        monkeypatch.setattr(_doc, "ensure_ffmpeg_in_path", lambda: None)
+        _floor_monkeypatch.setattr(_doc, "ensure_ffmpeg_in_path", lambda: None)
 
     @staticmethod
     def _stt(monkeypatch, **fields):
@@ -159,9 +199,16 @@ class TestDoctorStt:
         _healthy_agent_file(tmp_path / "kirocrew.json")
         mock_run = MagicMock(returncode=0, stdout="kiro-cli 1.0.0", stderr="")
 
-        def _which(binary, **_kw):
-            if binary == "ffmpeg" and not ffmpeg:
+        def _which(binary, **kw):
+            if os.path.basename(binary) == "ffmpeg" and not ffmpeg:
                 return None
+            # A probe of one directory answers from that directory: the trusted
+            # ffmpeg lookup refuses a hit outside the directory it asked about.
+            if os.path.dirname(binary):
+                return binary
+            search = kw.get("path")
+            if search:
+                return os.path.join(search.split(os.pathsep)[0], binary)
             return f"/usr/local/bin/{binary}"
 
         # `ffmpeg` has to answer BOTH routes into `transcribe._find_ffmpeg`. The
@@ -209,19 +256,9 @@ class TestDoctorStt:
     ):
         """``_report``'s ``modules=`` faking must not corrupt a co-runner's module identity.
 
-        The doctor run inside ``_report`` reaches ``kiro_crew.acp.skill_projection``
-        lazily (through the ACP driver), so on a cold xdist worker that submodule is
-        imported for the FIRST time inside the module-faking block. The faking must
-        leave it in place: after ``_report`` returns, ``sys.modules``, the
-        ``kiro_crew.acp`` package attribute and a re-import all have to name one
-        module object.
-
-        A whole-dict ``patch.dict("sys.modules", ...)`` restores its entry snapshot
-        on exit and so evicts that submodule while the package attribute still
-        names it. A later test on the same worker then re-imports it as a second
-        object, monkeypatches that one, and the runtime's function-local
-        ``from kiro_crew.acp.skill_projection import ...`` resolves the unpatched
-        real preparer. This drives the real helper, so it fails on that restore.
+        On a cold worker ``kiro_crew.acp.skill_projection`` is first imported inside the
+        faking block. A whole-dict ``patch.dict("sys.modules", ...)`` would evict it on
+        exit, so a later test would patch a second copy the runtime never imports.
         """
         import importlib
 
@@ -295,31 +332,77 @@ class TestDoctorStt:
         )
         assert code == 0
 
-    def test_doctor_stt_local_engine_failure_names_its_code(self, tmp_path, capsys, monkeypatch):
-        """An unloadable recogniser is a hard issue on POSIX, and the summary
-        carries the machine-readable code.
+    def test_doctor_stt_missing_voice_extra_on_a_source_install_is_a_note(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """A plain CLI install on Linux/macOS has no voice extra and no ffmpeg.
 
-        The code is what distinguishes "install the extra" from "this platform has
-        no wheel", so a report that only said "speech recogniser" would send the
-        user to the wrong fix.
+        STT is on by default, so this is the normal state of a fresh install, not
+        a fault: both lines are a warning with the fix, and doctor still passes.
         """
+        import kiro_crew.cli_doctor as _doc
+
+        self._stt(monkeypatch, provider="local")
+        # The fix hint follows the host OS; pin Linux so a Windows runner prints it too.
+        monkeypatch.setattr(_doc._plat, "system", lambda: "Linux")
+        self._engine(
+            monkeypatch,
+            _doc.stt.Availability(False, _doc.stt.CODE_EXTRA_MISSING, "needs the voice extra"),
+        )
+
+        out, code = self._report(tmp_path, capsys, ffmpeg=False)
+
+        section = self._stt_section(out)
+        assert "engine:      ⚠️  needs the voice extra" in section
+        assert "ffmpeg:      ⚠️  not found" in section
+        assert _doc._FFMPEG_LINUX_HINT in section
+        assert "❌" not in section
+        assert "Fix these issues" not in out
+        assert code == 0
+
+    def test_doctor_stt_installed_but_broken_engine_on_a_source_install_is_a_hard_issue(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """Only "not installed" is optional. A recogniser that is installed but
+        cannot import or load will never transcribe, so it still fails doctor."""
         import kiro_crew.cli_doctor as _doc
 
         self._stt(monkeypatch, provider="local")
         self._engine(
             monkeypatch,
             _doc.stt.Availability(
-                False,
-                _doc.stt.CODE_NO_WHEEL,
-                "no prebuilt speech recogniser for Intel macOS",
+                False, _doc.stt.CODE_IMPORT_FAILED, "recogniser failed to import"
             ),
         )
 
         out, code = self._report(tmp_path, capsys)
 
-        assert "engine:      ❌ no prebuilt speech recogniser for Intel macOS" in out
-        assert "❌ Fix these issues: " in out
-        assert "speech recogniser (stt_no_wheel_for_platform)" in out
+        assert "engine:      ❌ recogniser failed to import" in out
+        assert "speech recogniser (stt_import_failed)" in out.split("❌ Fix these issues: ", 1)[1]
+        assert code == 1
+
+    def test_doctor_stt_desktop_release_missing_engine_is_a_hard_issue(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """A macOS/Linux desktop release ships the recogniser (build-gated), so its
+        absence there is a damaged install: a hard issue whose summary carries the
+        machine-readable code that tells the user which fix applies."""
+        import kiro_crew.cli_doctor as _doc
+
+        self._stt(monkeypatch, provider="local")
+        monkeypatch.setattr(_doc.platform_compat, "is_bundled_interpreter", lambda: True)
+        monkeypatch.setattr(
+            stt_decoder, "platform_key", lambda *a, **k: stt_decoder.ARTIFACTS[0].platform_key
+        )
+        self._engine(
+            monkeypatch,
+            _doc.stt.Availability(False, _doc.stt.CODE_EXTRA_MISSING, "needs the voice extra"),
+        )
+
+        out, code = self._report(tmp_path, capsys)
+
+        assert "engine:      ❌ needs the voice extra" in out
+        assert "speech recogniser (stt_extra_missing)" in out.split("❌ Fix these issues: ", 1)[1]
         assert code == 1
 
     def test_doctor_stt_disabled(self, tmp_path, capsys, monkeypatch):
@@ -331,6 +414,10 @@ class TestDoctorStt:
 
         section = self._stt_section(out)
         assert "status:      ⏹ disabled" in section
+        # Wired to the constant pinned against the dashboard's own labels.
+        from kiro_crew.doctor_checks import features
+
+        assert f"enable from dashboard → {features._STT_SETTINGS_PATH}" in section
         assert "ffmpeg:      ⏭  not installed (not needed)" in section
         assert "engine:" not in section
         assert "model:" not in section
@@ -359,15 +446,15 @@ class TestDoctorStt:
             },
         )
 
-        assert "ffmpeg:      ❌ not found" in out
+        # A source install brings no ffmpeg, so the gap is a warning with the fix.
+        assert "ffmpeg:      ⚠️  not found" in out
         # The wiring assertion: doctor must print the module constant the
         # resolvable-hint tests hold against the resolver's candidate list, so
         # nobody can inline a literal back into the _os_fix_hint call.
         assert _doc._FFMPEG_LINUX_HINT in out
         assert "reinstall Kiro Crew" not in out
-        assert "❌ Fix these issues: " in out
-        assert "ffmpeg" in out.split("❌ Fix these issues: ", 1)[1]
-        assert code == 1
+        assert "Fix these issues" not in out
+        assert code == 0
 
     def test_doctor_bundled_desktop_never_requests_a_system_ffmpeg_install(
         self, tmp_path, capsys, monkeypatch
@@ -381,7 +468,7 @@ class TestDoctorStt:
         monkeypatch.setattr(
             stt_decoder, "platform_key", lambda *a, **k: stt_decoder.ARTIFACTS[0].platform_key
         )
-        out, _code = self._report(
+        out, code = self._report(
             tmp_path,
             capsys,
             ffmpeg=False,
@@ -394,8 +481,62 @@ class TestDoctorStt:
 
         section = self._stt_section(out)
         assert "reinstall Kiro Crew (the bundled audio decoder is missing)" in section
+        # The release ships the decoder, so its absence fails the run on macOS/Linux.
+        assert "ffmpeg:      ❌ not found" in section
+        assert "ffmpeg" in out.split("❌ Fix these issues: ", 1)[1]
+        assert code == 1
         assert "brew install ffmpeg" not in section
         assert "winget install" not in section
+
+    def _confined_release_without_its_decoder(self, tmp_path, capsys, monkeypatch, *, macos):
+        """Doctor's report from a sandboxed shell of a release whose decoder is not found."""
+        import kiro_crew.cli_doctor as _doc
+        from kiro_crew.doctor_checks import confinement
+
+        self._stt(monkeypatch, provider="transcribe")
+        monkeypatch.setattr(_doc.platform_compat, "is_bundled_interpreter", lambda: True)
+        monkeypatch.setattr(
+            stt_decoder, "platform_key", lambda *a, **k: stt_decoder.ARTIFACTS[0].platform_key
+        )
+        monkeypatch.setattr(_doc.platform_compat, "IS_MACOS", macos)
+        monkeypatch.setattr(confinement, "_doctor_vantage_confined", lambda: True)
+        out, _code = self._report(
+            tmp_path,
+            capsys,
+            ffmpeg=False,
+            modules={
+                "amazon_transcribe": MagicMock(),
+                "amazon_transcribe.client": MagicMock(),
+                "boto3": MagicMock(),
+            },
+        )
+        return self._stt_section(out), out.partition("Fix these issues: ")[2]
+
+    def test_doctor_in_a_confined_macos_shell_does_not_report_the_decoder_missing(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """A confined macOS shell cannot stage the decoder, so a miss there is no verdict.
+
+        The snapshot every macOS decoder but a fixed system one runs from sits
+        under a root the agent sandbox denies.
+        """
+        section, issues = self._confined_release_without_its_decoder(
+            tmp_path, capsys, monkeypatch, macos=True
+        )
+        assert "ffmpeg:      ⏭  not checkable from this shell" in section
+        assert "reinstall Kiro Crew" not in section
+        assert "ffmpeg" not in issues
+
+    def test_doctor_in_a_confined_linux_shell_still_reports_the_decoder_missing(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """Linux stages the decoder into a memfd the sandbox allows, so a miss is real."""
+        section, issues = self._confined_release_without_its_decoder(
+            tmp_path, capsys, monkeypatch, macos=False
+        )
+        assert "ffmpeg:      ❌ not found" in section
+        assert "not checkable" not in section
+        assert "ffmpeg" in issues
 
     def test_doctor_release_without_a_bundled_decoder_points_at_a_system_ffmpeg(
         self, tmp_path, capsys, monkeypatch
@@ -412,7 +553,7 @@ class TestDoctorStt:
         monkeypatch.setattr(
             stt_decoder, "platform_key", lambda *a, **k: stt_decoder.DECODERLESS_BUNDLE_PLATFORM
         )
-        out, _code = self._report(
+        out, code = self._report(
             tmp_path,
             capsys,
             ffmpeg=False,
@@ -424,9 +565,11 @@ class TestDoctorStt:
         )
 
         section = self._stt_section(out)
-        assert "ffmpeg:" in section and "not found" in section
+        assert "ffmpeg:      ⚠️  not found" in section
         assert "reinstall Kiro Crew" not in section
         assert "Fix: " in section
+        # Like a source install, this release never shipped the part, so it is a note.
+        assert code == 0
 
     def test_doctor_stt_transcribe_provider(self, tmp_path, capsys, monkeypatch):
         """The local-only lines belong to the local provider. Printing an engine or
@@ -536,14 +679,13 @@ class TestDoctorEmbeddings:
     """Tests for the doctor Vector Memory (in-process embeddings) section."""
 
     @pytest.fixture(autouse=True)
-    # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- pre-existing class autouse fixture moved verbatim; no test of this class calls monkeypatch.undo()
-    def _hermetic_config(self, monkeypatch):
+    def _hermetic_config(self, _floor_monkeypatch):
         """Pin config to a pristine default (see ``_pin_default_config``)."""
-        _pin_default_config(monkeypatch)
+        _pin_default_config(_floor_monkeypatch)
         # LLAMA_CPP_LIB_PATH selects between two mutually exclusive diagnoses:
         # the bundled tree or an operator override. Each test owns whether the
         # live environment or the startup-removal record supplies that value.
-        monkeypatch.delenv("LLAMA_CPP_LIB_PATH", raising=False)
+        _floor_monkeypatch.delenv("LLAMA_CPP_LIB_PATH", raising=False)
 
     @staticmethod
     def _run_doctor(
@@ -556,6 +698,7 @@ class TestDoctorEmbeddings:
         missing_libs: dict | None = None,
         lib_path_override: str | None = None,
         dropped_lib_path: str | None = None,
+        loader=None,
     ):
         """Run _doctor with the embedding and library-path state stubbed.
 
@@ -575,7 +718,9 @@ class TestDoctorEmbeddings:
             monkeypatch.setenv("LLAMA_CPP_LIB_PATH", lib_path_override)
 
         monkeypatch.setattr(doc, "dropped_inherited_lib_path", lambda: dropped_lib_path)
-        monkeypatch.setattr(doc, "_load_llama_class", lambda: object if runtime_ok else None)
+        monkeypatch.setattr(
+            doc, "_load_llama_class", loader or (lambda: object if runtime_ok else None)
+        )
         monkeypatch.setattr(
             doc, "_platform_libs_dirname", lambda: "macos_arm64" if platform_supported else None
         )
@@ -610,6 +755,67 @@ class TestDoctorEmbeddings:
         # packaging — that would send the user reinstalling for nothing.
         assert "incomplete" not in out
 
+    def test_doctor_names_why_the_loader_refused_the_runtime(
+        self, tmp_path, capsys, monkeypatch, caplog
+    ):
+        """A refusal the loader states only in its log record is named in the row."""
+        from kiro_crew import embeddings_native
+
+        caplog.set_level(logging.WARNING, logger=embeddings_native.logger.name)
+
+        def refusing_loader():
+            embeddings_native.logger.warning(
+                "Bundled Linux x86_64 llama.cpp runtime requires CPU features %s; "
+                "this host is missing %s.",
+                "avx2, fma",
+                "avx2",
+            )
+            return None
+
+        self._run_doctor(
+            tmp_path, monkeypatch, runtime_ok=False, model_present=False, loader=refusing_loader
+        )
+        out = capsys.readouterr().out
+        row = out.split("runtime:     ❌ vendored runtime failed to load\n", 1)[1]
+        assert row.startswith(
+            "               Bundled Linux x86_64 llama.cpp runtime requires CPU features "
+            "avx2, fma; this host is missing avx2.\n"
+        )
+
+    def test_doctor_names_the_refusal_under_an_error_log_level(
+        self, tmp_path, capsys, monkeypatch, caplog
+    ):
+        """``agent.log_level=ERROR`` neither hides the refusal nor logs it anywhere."""
+        from kiro_crew import embeddings_native
+
+        loader_log = embeddings_native.logger
+        # What _setup_cli_logging does with that setting: kiro_crew, the parent.
+        caplog.set_level(logging.ERROR, logger="kiro_crew")
+        # At NOTSET the handler shows any loader record that propagates to root.
+        caplog.handler.setLevel(logging.NOTSET)
+        before = (loader_log.level, loader_log.propagate)
+
+        def refusing_loader():
+            embeddings_native.logger.warning(
+                "Bundled Linux x86_64 llama.cpp runtime requires CPU features %s; "
+                "this host is missing %s.",
+                "avx2, fma",
+                "avx2",
+            )
+            return None
+
+        self._run_doctor(
+            tmp_path, monkeypatch, runtime_ok=False, model_present=False, loader=refusing_loader
+        )
+        out = capsys.readouterr().out
+        row = out.split("runtime:     ❌ vendored runtime failed to load\n", 1)[1]
+        assert row.startswith(
+            "               Bundled Linux x86_64 llama.cpp runtime requires CPU features "
+            "avx2, fma; this host is missing avx2.\n"
+        )
+        assert [r for r in caplog.records if r.name == loader_log.name] == []
+        assert (loader_log.level, loader_log.propagate) == before
+
     def test_doctor_names_the_missing_native_libs(self, tmp_path, capsys, monkeypatch):
         """An incomplete shipped payload names the absent files.
 
@@ -618,17 +824,8 @@ class TestDoctorEmbeddings:
         after the CPU arch instead of the packaging rule that dropped the file
         on every arch.
         """
-        # This test asserts the NO-override branch, so the var must be absent.
-        # It is not, reliably: the doctor branches on LLAMA_CPP_LIB_PATH and the
-        # value can arrive from outside this test -- a dev shell that exports it,
-        # or the sibling override test, whose helper sets it via a raw
-        # os.environ.setdefault that escapes pytest teardown. Either way the
-        # doctor takes the "libs load from the override dir" path and this
-        # assertion can never match. Clearing it here (mirroring the sibling,
-        # which explicitly setenv-s) makes the expectation independent of both
-        # the ambient environment and test order -- pytest-split reshuffles
-        # shards whenever the suite test count changes, so the leak surfaced on
-        # an unrelated PR that merely added tests elsewhere.
+        # The NO-override branch needs LLAMA_CPP_LIB_PATH absent. A dev shell or the
+        # sibling override test's raw os.environ.setdefault can leak it in, so clear it.
         monkeypatch.delenv("LLAMA_CPP_LIB_PATH", raising=False)
         self._run_doctor(
             tmp_path,
@@ -803,3 +1000,152 @@ class TestDoctorEmbeddings:
         out = capsys.readouterr().out
         assert "model url:   ❌ unreachable" in out
         assert "Check network connectivity" in out
+
+
+class TestDoctorRefusedEmbeddingModel:
+    """The Vector Memory section says so when the loader refuses a present model file."""
+
+    REMEDY = "Replace the link with a plain copy"
+
+    @pytest.fixture
+    def models(self, tmp_path, _floor_monkeypatch):
+        import kiro_crew.cli_doctor as doc
+        import kiro_crew.embeddings as emb
+
+        _pin_default_config(_floor_monkeypatch)
+        _floor_monkeypatch.delenv("LLAMA_CPP_LIB_PATH", raising=False)
+        root = tmp_path / "models"
+        root.mkdir()
+        gguf = root / "model.gguf"
+        gguf.write_bytes(b"GGUF" + b"\0" * 2048)
+        _floor_monkeypatch.setattr(emb, "models_dir", lambda: root)
+        _floor_monkeypatch.setattr(doc, "default_model_path", lambda: gguf)
+        _floor_monkeypatch.setattr(doc, "model_file_present", lambda path=None: True)
+        _floor_monkeypatch.setattr(doc, "resolve_custom_model", lambda: None)
+        _floor_monkeypatch.setattr(doc, "_load_llama_class", lambda: object)
+        _floor_monkeypatch.setattr(emb, "ollama_backend_selected", lambda memory=None: False)
+        return gguf
+
+    @staticmethod
+    def _section(capsys):
+        from kiro_crew.doctor_checks import features
+
+        issues: list[str] = []
+        features._doctor_vector_memory(issues)
+        return capsys.readouterr().out, issues
+
+    @staticmethod
+    def _refuse(monkeypatch, message):
+        from kiro_crew import sandbox
+
+        def refuse(path, *, fd):
+            raise sandbox.SandboxCeilingUnsealable(message)
+
+        monkeypatch.setattr(sandbox, "require_unaliased_model_file", refuse)
+
+    def test_a_refused_model_file_is_a_row_with_the_reason_and_remedy(
+        self, models, capsys, _floor_monkeypatch
+    ):
+        self._refuse(_floor_monkeypatch, f"the verified model file has two names. {self.REMEDY}.")
+        out, issues = self._section(capsys)
+        assert "model load:  ❌ the loader refuses this model file" in out
+        assert (
+            f"Refusing to load the embedding model: the verified model file has two names. {self.REMEDY}."
+            in out
+        )
+        assert "meaning-based recall" in out
+        assert issues == ["embedding model refused"]
+
+    def test_a_second_hard_link_is_refused_in_the_row(self, models, capsys):
+        alias = models.with_name("alias.gguf")
+        try:
+            os.link(models, alias)
+        except OSError:
+            pytest.skip("hard links are not available here")
+        if os.stat(models).st_nlink < 2:
+            pytest.skip("this file system does not count hard links")
+        out, issues = self._section(capsys)
+        assert "model load:  ❌" in out
+        assert "embedding model refused" in issues
+
+    def test_a_lone_model_file_reports_no_refusal(self, models, capsys):
+        out, issues = self._section(capsys)
+        assert f"model:       ✅ {models}" in out
+        assert "model load:" not in out
+        assert "embedding model refused" not in issues
+
+    def test_a_server_backend_does_not_judge_the_file(self, models, capsys, _floor_monkeypatch):
+        import kiro_crew.embeddings as emb
+
+        self._refuse(_floor_monkeypatch, f"two names. {self.REMEDY}.")
+        _floor_monkeypatch.setattr(emb, "ollama_backend_selected", lambda memory=None: True)
+        out, issues = self._section(capsys)
+        assert "model load:" not in out
+        assert "embedding model refused" not in issues
+
+
+class TestModelUrlUnreachableCause:
+    """The unreachable model url line leads with the cause and keeps url secrets off screen."""
+
+    @staticmethod
+    def _probe(monkeypatch, capsys, url, exc):
+        import kiro_crew.cli_doctor as doc
+
+        monkeypatch.setattr(doc, "_resolve_model_url", lambda: url)
+        with patch("urllib.request.urlopen", side_effect=exc):
+            doc._doctor_model_url_reachable([])
+        return capsys.readouterr().out
+
+    def test_unresolved_host_names_the_cause(self, monkeypatch, capsys):
+        import socket
+
+        err = urllib.error.URLError(socket.gaierror(-2, "Name or service not known"))
+        out = self._probe(monkeypatch, capsys, "https://mirror.example/m.gguf", err)
+        assert (
+            "❌ unreachable (the host name could not be resolved) https://mirror.example/m.gguf"
+            in out
+        )
+        assert "Errno" not in out
+
+    def test_refused_connection_names_the_cause(self, monkeypatch, capsys):
+        err = urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+        out = self._probe(monkeypatch, capsys, "https://mirror.example/m.gguf", err)
+        assert "❌ unreachable (connection refused)" in out
+
+    def test_other_failures_keep_their_text(self, monkeypatch, capsys):
+        out = self._probe(
+            monkeypatch, capsys, "https://mirror.example/m.gguf", OSError("disk on fire")
+        )
+        assert "❌ unreachable (disk on fire)" in out
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://user:hunter2@mirror.example/m.gguf",
+            "https://user:pa:hunter2@mirror.example/m.gguf",
+            "https://mirror.example/m.gguf?sig=hunter2",
+            "https://mirror.example/m.gguf#hunter2",
+        ],
+        ids=["password", "password-with-colon", "query", "fragment"],
+    )
+    def test_a_secret_bearing_url_never_reaches_the_error_text(self, monkeypatch, capsys, url):
+        out = self._probe(
+            monkeypatch, capsys, url, ValueError("nonnumeric port: 'hunter2@x' hunter2")
+        )
+        assert "hunter2" not in out
+        assert "❌ unreachable (the model url could not be opened)" in out
+
+    def test_a_real_urllib_error_for_a_colon_password_is_not_echoed(self, monkeypatch, capsys):
+        import kiro_crew.cli_doctor as doc
+
+        url = "https://user:pa:hunter2@mirror.example/m.gguf"
+        monkeypatch.setattr(doc, "_resolve_model_url", lambda: url)
+        doc._doctor_model_url_reachable([])
+        out = capsys.readouterr().out
+        assert "hunter2" not in out
+        assert "❌ unreachable (the model url could not be opened)" in out
+
+    def test_a_secret_bearing_url_still_names_a_known_cause(self, monkeypatch, capsys):
+        err = urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+        out = self._probe(monkeypatch, capsys, "https://user:pw@mirror.example/m.gguf", err)
+        assert "❌ unreachable (connection refused)" in out

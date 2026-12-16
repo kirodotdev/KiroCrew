@@ -40,6 +40,11 @@ from kiro_crew.taskrunner import TaskRunner
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_taskrunner_bindings")
 
+SHARED_BINDINGS_CHECKS = (
+    "the_field_scan_counts_every_read_and_write_shape",
+    "the_class_only_scan_can_fail",
+)
+
 #: Member -> (kind, coroutine, signature digest, owning module). Frozen at the split: the
 #: kind, coroutine flag and signature are BASE's; the owner is where the member lives now
 #: (``taskrunner`` for the class body itself).
@@ -53,18 +58,19 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_bound_history_key": ("function", True, "ec09f2c0755e", "run_scope"),
     "_build_resume_context": ("function", False, "41bb689ce7c8", "run_registry"),
     "_build_task_prompt": ("function", True, "4c406dd14756", "run_steps"),
-    "_call_llm_for_lesson": ("function", True, "1a3c02a39576", "run_reporting"),
+    "_call_llm_for_lesson": ("function", True, "402a11554e2b", "run_reporting"),
     "_capture_execution": ("function", False, "d1b2657e6a4e", "run_scope"),
-    "_clamp_parallel_steps": ("staticmethod", False, "2edea9f8215c", "run_inputs"),
+    "_clamp_parallel_steps": ("staticmethod", False, "1f5bd599b639", "run_inputs"),
     "_cleanup_run_sessions": ("function", True, "859f30be3e40", "run_scope"),
     "_commit_snapshot": ("function", False, "04bd86086d4a", "run_registry"),
-    "_decompose": ("function", True, "4b43246cbda4", "plan_mode"),
+    "_decompose": ("function", True, "fce458600dfa", "plan_mode"),
     "_ensure_resumable_workspace": ("function", True, "c658adc36b67", "run_lifecycle"),
     "_execute_single_task": ("function", True, "b60a0d3a7a41", "run_steps"),
     "_execute_tasks": ("function", True, "2bd591d8085c", "run_steps"),
     "_extract_lesson": ("function", True, "24d670a02d2c", "run_reporting"),
     "_grant_run_trust": ("function", True, "3c343146e57d", "run_scope"),
     "_group_parallel_tasks": ("staticmethod", False, "2c337d19d4fd", "plan_mode"),
+    "_live_config_with_cap": ("function", True, "4b9a26e3b6cd", "run_inputs"),
     "_load_checkpoint": ("function", False, "92d4fec79650", "run_registry"),
     "_load_runs": ("function", False, "b60c5fea256e", "run_registry"),
     "_log_task": ("function", False, "8eb91f39d77e", "run_reporting"),
@@ -74,7 +80,8 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_notify": ("function", True, "f44be43c94ec", "run_reporting"),
     "_parse_tasks": ("function", False, "2194d0d5a170", "plan_mode"),
     "_persist_runs": ("function", False, "b60c5fea256e", "run_registry"),
-    "_refresh_from_config": ("function", False, "b60c5fea256e", "run_inputs"),
+    "_refresh_from_config": ("function", False, "b879be3a9b82", "run_inputs"),
+    "_register_run_origin": ("function", False, "719e2c93c1a3", "run_scope"),
     "_release_run_runtime": ("function", True, "859f30be3e40", "run_scope"),
     "_release_start": ("function", False, "2b842e351101", "run_lifecycle"),
     "_require_workflow_ready": ("function", False, "b60c5fea256e", "workflow_port"),
@@ -84,6 +91,8 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_runs_path": ("function", False, "b08d8e6a45bd", "run_registry"),
     "_save_progress": ("function", False, "859f30be3e40", "run_registry"),
     "_serialize_runs": ("function", False, "bb418bb7ece8", "run_registry"),
+    "_settle_stopped_run": ("function", True, "b0978b777415", "run_lifecycle"),
+    "_stopping": ("function", False, "a6632a57e602", "run_lifecycle"),
     "_taskq_admit_step": ("function", True, "26f0eeb8d4b4", "taskq_bridge"),
     "_taskq_begin_run": ("function", True, "859f30be3e40", "taskq_bridge"),
     "_taskq_end_run": ("function", True, "859f30be3e40", "taskq_bridge"),
@@ -100,12 +109,16 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "adopt_task_rows": ("function", True, "f540ddf6da0a", "taskq_bridge"),
     "attach_task_admission": ("function", False, "a1392cfcab90", "taskq_bridge"),
     "attach_workflow_service": ("function", False, "91113ebd1b19", "workflow_port"),
+    "begin_shutdown": ("function", False, "b60c5fea256e", "run_lifecycle"),
     "cancel": ("function", False, "241c3dd35dec", "run_lifecycle"),
+    "cancel_paused": ("function", True, "ae22938dd735", "run_lifecycle"),
     "cancel_plan": ("function", False, "b60c5fea256e", "plan_mode"),
     "current_run": ("property", False, "d9897e592c2e", "taskrunner"),
     "defer_workflow_attachment": ("function", False, "f14c5ff17c14", "workflow_port"),
     "delete_run": ("function", True, "ae22938dd735", "run_lifecycle"),
-    "execute_plan": ("function", True, "c7716637826e", "taskrunner"),
+    "end_recovery_wait": ("function", False, "b60c5fea256e", "taskq_bridge"),
+    "execute_plan": ("function", True, "912f368aeeb5", "taskrunner"),
+    "mint_task_id": ("function", False, "1c1aaf154bb8", "run_lifecycle"),
     "pause": ("function", False, "2b842e351101", "run_lifecycle"),
     "plan": ("function", True, "75ded80d96af", "plan_mode"),
     "plan_to_chat_context": ("function", False, "5e6fa4118b91", "plan_mode"),
@@ -113,7 +126,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "run": ("function", True, "009afad1e01c", "run_lifecycle"),
     "running": ("property", False, "a6632a57e602", "taskrunner"),
     "self_review": ("function", True, "bcadeb840115", "run_steps"),
-    "start_background": ("function", True, "46d9c2194fcb", "run_lifecycle"),
+    "start_background": ("function", True, "0baf5ef763ef", "run_lifecycle"),
     "start_workflow_definition": ("function", True, "aee20a6f3206", "plan_mode"),
     "status": ("function", False, "44dc9acb7120", "run_registry"),
     "task_admission": ("property", False, "48800026c1b4", "taskrunner"),
@@ -234,11 +247,6 @@ def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[s
         if isinstance(spelled, str) and spelled.startswith("__") and not spelled.endswith("__"):
             found.append(spelled)
     return found
-
-
-def test_the_class_only_scan_can_fail() -> None:
-    tree = ast.parse("def f(self):\n    super().g()\n    return __class__, self.__hidden\n")
-    assert sorted(_class_only_constructs(tree.body[0])) == ["__class__", "__hidden", "super()"]
 
 
 @pytest.mark.parametrize("owner", taskrunner._OWNERS)
@@ -383,16 +391,6 @@ def _fields(fns: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> tuple[set[str]
     return written - set(_MEMBERS), read - written - set(_MEMBERS)
 
 
-def test_the_field_scan_counts_every_read_and_write_shape() -> None:
-    tree = ast.parse(
-        "def f(self):\n"
-        "    self.a = 1\n    del self.b\n    self.c[k] = v\n    del self.d[k]\n"
-        "    self.e.add(1)\n    self.f.setdefault(k, v)\n    setattr(self, 'g', 1)\n"
-        "    return self.h, getattr(self, 'i', None), hasattr(self, 'j'), self.e\n"
-    )
-    assert _fields([tree.body[0]]) == ({"a", "b", "c", "d", "e", "f", "g"}, {"h", "i", "j"})
-
-
 def _listed(doc: str, label: str) -> set[str]:
     match = re.search(rf"{label}: (.*?)\.(?:\n\n|\n?$)", doc, re.S)
     return set(re.findall(r"``(\w+)``", match.group(1))) if match else set()
@@ -431,9 +429,7 @@ def test_the_initializing_refusal_names_the_facade() -> None:
     assert isinstance(error, RuntimeError) and error.code == "workflow_initializing"
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_texts() -> list[tuple[str, str]]:

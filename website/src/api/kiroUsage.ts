@@ -7,11 +7,41 @@
  * One parser means the reading the modal shows after a click can never be
  * normalized differently from the reading the pill polls thirty seconds later.
  */
-import type { KiroCreditUsage, KiroUsagePayload } from './client'
+import type { KiroCreditUsage, KiroUsageBar, KiroUsagePayload, KiroUsageWindow } from './client'
 
 const MAX_KIRO_BONUS_GRANT_NAME_CHARS = 100
-const MAX_KIRO_BONUS_CREDITS = 1_000_000
+// Matches the gateway's usage API credit cap; well below 2**53.
+const MAX_KIRO_BONUS_CREDITS = 1_000_000_000
 const MAX_KIRO_BONUS_DAYS_LEFT = 3_650
+// Bounds on the gateway's usage windows: a share used past ten times the limit,
+// or more bars than any plan has, is a malformed reading, not one to draw.
+const MAX_KIRO_WINDOW_PERCENT = 1_000
+const MAX_KIRO_WINDOWS = 8
+const KIRO_WINDOW_KINDS: readonly KiroUsageWindow['window'][] = ['five_hour', 'weekly', 'monthly']
+
+/** One validated bar, or `undefined` for a malformed one. */
+function parseUsageBar(raw: unknown): KiroUsageBar | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const { percent, resets_at: resetsAt } = raw as { percent?: unknown; resets_at?: unknown }
+  if (typeof percent !== 'number' || !Number.isFinite(percent) || percent < 0 || percent > MAX_KIRO_WINDOW_PERCENT) return undefined
+  const resets = typeof resetsAt === 'number' && Number.isFinite(resetsAt) && resetsAt > 0
+    ? resetsAt * 1000
+    : undefined
+  return { percent, resetsAt: resets }
+}
+
+/** The gateway's usage windows, validated; empty when it sent none. A window of a
+ *  kind this view does not name is dropped, as the gateway drops one. */
+function parseUsageWindows(raw: unknown): KiroUsageWindow[] {
+  if (!Array.isArray(raw)) return []
+  return raw.slice(0, MAX_KIRO_WINDOWS).flatMap(entry => {
+    const bar = parseUsageBar(entry)
+    const kind = (entry as { window?: unknown } | null)?.window
+    if (!bar) return []
+    const window = KIRO_WINDOW_KINDS.find(k => k === kind)
+    return window ? [{ window, ...bar }] : []
+  })
+}
 
 /**
  * What the envelope resolves to: a reading, or one of the terminal sentinels the
@@ -20,13 +50,51 @@ const MAX_KIRO_BONUS_DAYS_LEFT = 3_650
  */
 export type KiroUsageState =
   | KiroCreditUsage
+  | KiroAccountOnly
   | 'none'
-  | 'api-key'
   | 'signin-required'
+  | 'signin-rejected'
+  | 'api-key'
+  | 'no-limit'
   | null
 
+/**
+ * A sign-in with no balance (`reason: account_unproven`): the whoami names
+ * the provider and no user, so only the account type is known. The gateway
+ * publishes this state only when email and start URL are absent, so the type
+ * is the one field it carries.
+ */
+export interface KiroAccountOnly {
+  accountOnly: true
+  accountType?: string
+}
+
+/** True for the signed-in-account-without-a-balance state. */
+export const isAccountOnly = (state: unknown): state is KiroAccountOnly =>
+  typeof state === 'object' && state !== null && (state as { accountOnly?: unknown }).accountOnly === true
+
+/**
+ * The gateway sends `windows` (and `pack`) only while the `usage_limit_windows`
+ * Feature Preview is on and the usage service reports windows, so a payload
+ * without them parses exactly as it did before they existed.
+ */
 export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefined): KiroUsageState {
   const u: KiroUsagePayload = d?.usage || {}
+  const windows = parseUsageWindows(u.windows)
+  const pack = parseUsageBar(u.pack)
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
+  const identity = {
+    stale: u.stale === true,
+    account: str(u.account),
+    email: str(u.email),
+    accountType: str(u.account_type),
+    startUrl: str(u.start_url),
+    userId: str(u.user_id),
+  }
+  const bars = {
+    ...(windows.length > 0 ? { windows } : {}),
+    ...(windows.length > 0 && pack ? { pack } : {}),
+  }
   // Kiro credit plan (internal) — the only usage this pill surfaces.
   // Number.isFinite guards against a stray NaN ever rendering as "NaN / NaN".
   if (typeof u.credits_plan === 'number' && Number.isFinite(u.credits_plan)) {
@@ -71,7 +139,6 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
           }]
         })
       : []
-    const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
     const parsedOverageRate = typeof u.overage_rate === 'number'
       ? u.overage_rate
       : Number.parseFloat(u.overage_rate ?? '')
@@ -84,26 +151,98 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
       costUsd: u.cost_usd,
       overageRate: Number.isFinite(parsedOverageRate) ? parsedOverageRate : undefined,
       bonusCredits,
-      stale: u.stale === true,
-      account: str(u.account),
-      email: str(u.email),
-      accountType: str(u.account_type),
-      startUrl: str(u.start_url),
+      ...bars,
+      ...identity,
     }
     return normalized
   }
+  // A reading of usage windows with no credit plan: the windows are the whole
+  // reading, so the credit fields are zero and the views draw only the bars.
+  if (windows.length > 0 && u.available !== false) {
+    return { used: 0, limit: 0, overage: 0, plan: str(u.plan), bonusCredits: [], ...bars, ...identity }
+  }
   // No reading (kiro-cli absent, or neither the API nor the /usage scrape
-  // produced a plan) -> 'none': on the Kiro backend a dash whose modal carries
+  // produced a plan) -> 'none': on a Kiro harness a dash whose modal carries
   // the Refresh that can fill it, so the segment stays on screen; on any other
-  // harness shell/topbar/kiroUsageReadout.tsx hides the segment (see isKiroBackend). API-key auth -> terminal "not
-  // available for this auth type" (a dash with that reason; for this account
-  // type the state is permanent, not a warming cache). No readable Kiro
-  // credential -> also terminal, with its remedy named: sign in again. Empty
-  // cache (Kiro warming) -> spinner.
+  // harness shell/topbar/kiroUsageReadout.tsx hides the segment (see
+  // isKiroHarness). No readable Kiro credential -> terminal, with its remedy
+  // named: sign in again. Empty cache (Kiro warming) -> spinner. On kiro-cli,
+  // API-key auth with no stored login is not a terminal state: the /usage scrape
+  // returns the real balance for it just as it does for an SSO sign-in, so it
+  // resolves to a reading. A KIRO_API_KEY beside a stored login, or the key the
+  // built-in engine signs in with, is `api-key`, below.
   if (u.available === false) {
-    if (u.reason === 'api_key_auth') return 'api-key' as const
-    if (u.reason === 'signin_required') return 'signin-required' as const
+    // `signin-rejected`: the API refused a credential, so a read failed.
+    // `signin-required`: no credential was read, so there may be no sign-in.
+    if (u.reason === 'signin_required') {
+      return u.credential_rejected === true ? 'signin-rejected' as const : 'signin-required' as const
+    }
+    // The sessions run on a KIRO_API_KEY while kiro-cli's own login is another
+    // identity, or the built-in engine signs in with the key: the gateway reads
+    // no balance for the key's account. Permanent until the key is removed, so a
+    // terminal state like `signin-required`, with no refresh to offer.
+    if (u.reason === 'api_key') return 'api-key' as const
+    if (u.reason === 'account_unproven') {
+      const type = u.account_type
+      return { accountOnly: true, accountType: typeof type === 'string' && type ? type : undefined }
+    }
+    // `no-limit`: the usage service reports a used amount and no credit limit
+    // for this account, so there is no balance to show, now or on a re-read.
+    if (u.reason === 'plan_without_limit') return 'no-limit' as const
     return 'none' as const
   }
   return null
+}
+
+/** Fast poll while the reading has not settled; the steady cadence once it has. */
+export const KIRO_USAGE_WARMING_POLL_MS = 2_500
+export const KIRO_USAGE_STEADY_POLL_MS = 30_000
+
+/**
+ * How often the credit pill should re-poll `/api/sessions/usage`, given the last
+ * settled state and whether the last read errored.
+ *
+ * The gateway serves the reading from a cache that the GET itself warms in the
+ * background: a reopen hits an empty cache (`null`) and, before kiro-cli
+ * readiness is verified, a 503 the query surfaces as an error with no data. At
+ * the steady cadence each of those unsettled reads costs a full interval before
+ * the next poll sees the warmed value, so the pill sits "checking" for roughly
+ * two intervals after a reopen. Polling fast while the state is unsettled
+ * collapses that wait to a couple of seconds; a settled state — a real reading,
+ * or a terminal `none` / `api-key` / `no-limit` / `signin-required` / `signin-rejected` the next poll would not
+ * change — drops back to the steady cadence so a resolved pill is not polled
+ * every few seconds forever.
+ *
+ * `null` is the warming cache. `isError` is the pre-readiness 503 (and any other
+ * failed read): the query holds no data, so `state` is `null` there too, but it
+ * is called out explicitly because an errored read is exactly the boot condition
+ * this acceleration targets.
+ *
+ * The fast cadence is bounded by `settledReads`, the number of reads the query
+ * has finished so far (data plus error updates). A reopen settles within a few
+ * reads; a state that never settles — a signed-out kiro-cli's standing 503, a
+ * gateway that is down, a cache that stays empty — or a pill that had a reading
+ * and then starts failing is past the cap, so it falls back to the steady
+ * cadence instead of polling 12x faster for as long as the tab is open.
+ */
+export const KIRO_USAGE_WARMING_MAX_READS = 12
+
+/**
+ * A failed read backs off: the warming cadence doubles with each failure
+ * (`failedReads`, the errors the query has settled so far), up to the steady
+ * cadence. A boot 503 is retried in seconds; a standing one (kiro-cli missing
+ * or signed out) stops being asked every few seconds after the first few.
+ */
+export function kiroUsageRefetchInterval(
+  state: KiroUsageState,
+  isError: boolean,
+  settledReads: number,
+  failedReads: number,
+): number {
+  if (settledReads >= KIRO_USAGE_WARMING_MAX_READS) return KIRO_USAGE_STEADY_POLL_MS
+  if (isError) {
+    return Math.min(KIRO_USAGE_WARMING_POLL_MS * 2 ** Math.max(failedReads - 1, 0), KIRO_USAGE_STEADY_POLL_MS)
+  }
+  if (state === null) return KIRO_USAGE_WARMING_POLL_MS
+  return KIRO_USAGE_STEADY_POLL_MS
 }

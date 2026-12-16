@@ -15,19 +15,18 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from redaction_structured_cases import github_classic
 from telegram_parity_helpers import (  # noqa: F401 -- the autouse fixture registers by import
-    _AWS_KEY,
     _drop_live_config_snapshot,
     _forum_msg,
     _msg,
 )
+from telegram_wire_helpers import telegram_wire
 from test_telegram import _dispatcher, _dm
 
 from kiro_crew.telegram.commands import COMMAND_SPEC, bot_command_payload, parse_command
 
-# ---------------------------------------------------------------------------
 # The command surface
-# ---------------------------------------------------------------------------
 
 
 class TestCommandSurface:
@@ -196,9 +195,11 @@ class TestTitleCommand:
         dispatcher, _, _ = _dispatcher({1})
         log = MagicMock()
         dispatcher.conv_log = log
-        await dispatcher.handle_message(_msg(f"/title a\n\nb  c {_AWS_KEY} " + "z" * 200))
+        # A GitHub token: an AWS key ID is an identifier the redactor keeps visible.
+        token = github_classic(seed=210)
+        await dispatcher.handle_message(_msg(f"/title a\n\nb  c {token} " + "z" * 200))
         title = log.set_title.call_args.args[1]
-        assert _AWS_KEY not in title and "\n" not in title and len(title) <= 80
+        assert token[:8] not in title and "\n" not in title and len(title) <= 80
 
     @pytest.mark.asyncio
     async def test_a_write_failure_is_reported_not_raised(self) -> None:
@@ -566,6 +567,165 @@ class TestAgentPicker:
         # rows, so the notice cannot become a pressable index.
         assert all(label != "" for _v, label in choices)
         assert not any("not shown" in label for _v, label in choices)
+
+    def test_a_bound_crew_copy_is_labelled_by_the_crew_not_its_hex_id(self) -> None:
+        """The reported harm: a crew's private copy is named ``crew-<hex>`` and
+        the button showed that id. A copy its crew is still bound to shows the
+        crew's display name (else its name); a copy no crew is bound to says
+        reads "No crew"; a shared template keeps its own name."""
+        from kiro_crew.agent_discovery import AgentInfo
+        from kiro_crew.config import loader
+        from kiro_crew.telegram import transport_dispatch as td
+
+        def _spec(name: str, private_to: str = "") -> AgentInfo:
+            return AgentInfo(
+                name=name,
+                filename=f"{name}.json",
+                description="",
+                model="auto",
+                private_to=private_to,
+            )
+
+        roster = [
+            _spec("crew-3cc49292d162a41643f706a9", private_to="finance"),
+            _spec("crew-aaaaaaaaaaaaaaaaaaaaaaaa", private_to="tax"),
+            _spec("crew-684020c058dd1862549784a6", private_to="finance"),  # orphan
+            _spec("crew-bbbbbbbbbbbbbbbbbbbbbbbb", private_to="gone"),  # crew removed
+            _spec("crew-cccccccccccccccccccccccc", private_to="essay"),
+            _spec("shared-template"),
+        ]
+        crews = {
+            "finance": SimpleNamespace(kiro_agent="crew-3cc49292d162a41643f706a9", display_name=""),
+            "tax": SimpleNamespace(kiro_agent="crew-aaaaaaaaaaaaaaaaaaaaaaaa", display_name="Tax"),
+            "essay": SimpleNamespace(
+                kiro_agent="crew-cccccccccccccccccccccccc", display_name="x" * 80
+            ),
+            "helper": SimpleNamespace(kiro_agent="shared-template", display_name="Helper"),
+        }
+        with (
+            patch.object(td, "list_agents", lambda: roster),
+            patch.object(loader.KiroCrewConfig, "load", lambda: SimpleNamespace(agents=crews)),
+        ):
+            labels = td.TelegramDispatcher._agent_labels()
+
+        assert labels == {
+            "crew-3cc49292d162a41643f706a9": "finance",
+            "crew-aaaaaaaaaaaaaaaaaaaaaaaa": "Tax",
+            "crew-cccccccccccccccccccccccc": "x" * 47 + "…",
+            "crew-684020c058dd1862549784a6": "No crew (crew-6840…)",
+            "crew-bbbbbbbbbbbbbbbbbbbbbbbb": "No crew (crew-bbbb…)",
+        }
+
+    def test_the_first_crewmates_copy_is_labelled_as_the_dashboard_labels_it(self) -> None:
+        """The first crewmate's key is ``mate``, an id nobody chose: with no display
+        name its button reads "Bot", as the Bots page does (``agent_files.member_label``).
+        A display name still wins."""
+        from kiro_crew.agent_discovery import AgentInfo
+        from kiro_crew.config import loader
+        from kiro_crew.telegram import transport_dispatch as td
+
+        copy = AgentInfo(
+            name="crew-dddddddddddddddddddddddd",
+            filename="crew-dddddddddddddddddddddddd.json",
+            description="",
+            model="auto",
+            private_to="mate",
+        )
+        for display_name, shown in (("", "Bot"), ("  ", "Bot"), ("Mia", "Mia")):
+            crews = {"mate": SimpleNamespace(kiro_agent=copy.name, display_name=display_name)}
+            with (
+                patch.object(td, "list_agents", lambda: [copy]),
+                patch.object(loader.KiroCrewConfig, "load", lambda: SimpleNamespace(agents=crews)),
+            ):
+                assert td.TelegramDispatcher._agent_labels() == {copy.name: shown}
+
+    @pytest.mark.asyncio
+    async def test_a_crewless_copy_is_labelled_and_still_selects_its_id(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A ``crew-<hex>`` copy no crew is bound to -- with or without its
+        ``private_to`` record -- shows as "No crew" instead of a bare hash,
+        stays pickable, and a press still stores the exact id. A user's own spec
+        that merely starts with ``crew-`` keeps its name."""
+        from test_telegram import _press
+
+        from kiro_crew.agent_discovery import AgentInfo
+        from kiro_crew.config import loader
+        from kiro_crew.telegram import transport_dispatch as td
+
+        orphan = "crew-6f74da5cdcb1d25e0b608f92"
+        roster = [
+            AgentInfo(name=orphan, filename=f"{orphan}.json", description="", model="auto"),
+            AgentInfo(name="crew-notes", filename="crew-notes.json", description="", model="auto"),
+        ]
+        monkeypatch.setattr(td, "list_agents", lambda: roster)
+        monkeypatch.setattr(
+            loader.KiroCrewConfig, "load", staticmethod(lambda: SimpleNamespace(agents={}))
+        )
+        dispatcher, client, _ = _dispatcher({1})
+        await dispatcher.handle_message(_msg("/agent"))
+        _text, markup = client.sent[-1]
+        labels = [row[0]["text"] for row in markup["inline_keyboard"]]
+        assert labels[1:] == ["No crew (crew-6f74…)", "crew-notes"]
+
+        await dispatcher.on_callback(_press("g:1", uid=1))
+        assert dispatcher._agent_picks.get(("direct", "1")) == orphan
+
+    def test_an_unreadable_config_falls_back_to_the_ids(self) -> None:
+        from kiro_crew.config import loader
+        from kiro_crew.telegram import transport_dispatch as td
+
+        def _boom() -> Any:
+            raise OSError("config gone")
+
+        with patch.object(loader.KiroCrewConfig, "load", _boom):
+            assert td.TelegramDispatcher._agent_labels() == {}
+
+    @pytest.mark.asyncio
+    async def test_a_labelled_button_still_selects_the_exact_id(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The label is display only: the press resolves to the spec id, the
+        reply names the label, and the audit records the id."""
+        from test_telegram import _press
+
+        rows: list[dict[str, Any]] = []
+        monkeypatch.setattr(
+            "kiro_crew.telegram.transport_dispatch.sel",
+            lambda: SimpleNamespace(log_api_access=lambda **kw: rows.append(kw)),
+        )
+        from kiro_crew.agent_discovery import AgentInfo
+        from kiro_crew.config import loader
+        from kiro_crew.telegram import transport_dispatch as td
+
+        hex_id = "crew-3cc49292d162a41643f706a9"
+        roster = [
+            AgentInfo(
+                name=hex_id,
+                filename=f"{hex_id}.json",
+                description="",
+                model="auto",
+                private_to="finance",
+            ),
+            AgentInfo(name="plain", filename="plain.json", description="", model="auto"),
+        ]
+        crews = {"finance": SimpleNamespace(kiro_agent=hex_id, display_name="")}
+        monkeypatch.setattr(td, "list_agents", lambda: roster)
+        monkeypatch.setattr(
+            loader.KiroCrewConfig, "load", staticmethod(lambda: SimpleNamespace(agents=crews))
+        )
+        dispatcher, client, _ = _dispatcher({1})
+        await dispatcher.handle_message(_msg("/agent"))
+        _text, markup = client.sent[-1]
+        labels = [row[0]["text"] for row in markup["inline_keyboard"]]
+        assert labels[1:] == ["finance", "plain"]
+        assert hex_id not in labels
+
+        await dispatcher.on_callback(_press("g:1", uid=1))
+        assert dispatcher._agent_picks.get(("direct", "1")) == hex_id
+        assert "Agent set to finance" in client.edits[-1][1]
+        audit = [r for r in rows if r["operation"] == "telegram.set_agent"]
+        assert audit and audit[-1]["resources"] == f"agent={hex_id}"
 
 
 class TestSharedSessionsCollector:
@@ -1067,6 +1227,22 @@ class TestServiceAndDashboardCharacterization:
         assert [kw["outcome"] for kind, kw in _dashboard["order"] if kind == "sel"] == ["error"]
         assert client.sent[-1][0] == "⚠️ Could not generate dashboard link: boom"
 
+    def test_the_local_fallback_names_the_held_loopback_literal(
+        self, _dashboard: dict[str, Any]
+    ) -> None:
+        # While another process holds the loopback family the gateway could not
+        # bind, the fallback link names the literal the gateway holds.
+        from kiro_crew.dashboard.urls import parse_dashboard_url
+        from kiro_crew.instances import run_marker
+
+        _, port = parse_dashboard_url("")
+        # ``getattr``: prove.py runs this against the base, which has no writer.
+        getattr(run_marker, "write_login_host", lambda *_a: None)(port, "127.0.0.1")
+        client = self._dm_dashboard(_dashboard, "/kirocrew dashboard", "")
+        assert client.sent[-1][0] == (
+            f"🔗 Dashboard link (valid 1h):\nhttp://127.0.0.1:{port}/?token=tok123"
+        )
+
 
 class TestHostListingAudienceCharacterization:
     """The host-wide listings: who may receive them, and what a refusal says."""
@@ -1138,13 +1314,37 @@ class TestHostListingAudienceCharacterization:
         ]
 
     @pytest.mark.asyncio
-    async def test_the_picker_gets_its_arguments(self) -> None:
+    async def test_the_picker_gets_its_arguments(self, tmp_path: Any, monkeypatch: Any) -> None:
         from unittest.mock import call
 
-        d, client, _sess = _dispatcher({7})
-        picker = AsyncMock()
+        from off_loop_helpers import off_loop
+        from telegram_sessions_helpers import _dispatcher as _resume_dispatcher
+        from telegram_sessions_helpers import _log
+
+        log = _log(tmp_path)
+
+        def _seed_other() -> None:
+            log.append("dashboard:chat-2", "assistant", "other work")
+            log.set_title("dashboard:chat-2", "Budget review")
+
+        off_loop(_seed_other)
+        d, _client, _sess, _log_ = _resume_dispatcher(tmp_path, log=log)
+        picker = AsyncMock(wraps=d._session_resume.show_picker)
         d._session_resume.show_picker = picker  # type: ignore[method-assign]
-        await d.handle_message(_dm("/sessions launch"))
+        async with telegram_wire(monkeypatch) as wire:
+            d.client = wire.client  # type: ignore[assignment]
+            await d.handle_message(_dm("/sessions launch"))
+
+        [sent] = wire.messages()
+        assert "for “launch”" in sent.get("text")
+        buttons = [row[0]["text"] for row in sent.get("reply_markup")["inline_keyboard"]]
+        assert buttons == ["1. Launch plan"]
         assert picker.await_args == call(
-            client, 7, 7, "private", None, query="launch", native_key="telegram:kirocrew:direct:7"
+            wire.client,
+            7,
+            7,
+            "private",
+            None,
+            query="launch",
+            native_key="telegram:kirocrew:direct:7",
         )

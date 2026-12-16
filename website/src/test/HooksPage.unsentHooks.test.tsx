@@ -5,7 +5,8 @@
  * with the reason the gateway gave as visible text and in the mark's name.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, within, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, within, fireEvent, waitFor, act } from '@testing-library/react'
+import { i18next } from '../i18n/all'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { NormalizedProviderHook, NormalizedUnsentHook } from '../providers/types'
@@ -102,6 +103,20 @@ describe('Provider hooks — hooks the provider was never handed', () => {
     expect(mark.getAttribute('title')).toContain('kiro-cli has no event for this trigger')
   })
 
+  it('words the mark label as one sentence, with no English dash in Japanese', async () => {
+    await act(async () => { await i18next.changeLanguage('ja') })
+    try {
+      unsent = [row({ reason: 'trigger' })]
+      renderPage()
+      const [r] = await screen.findAllByTestId('unsent-hook-row')
+      const mark = within(r).getByText('自動実行されない')
+      expect(mark.getAttribute('aria-label')).toMatch(/^自動実行されない：/)
+      expect(mark.getAttribute('aria-label')).not.toContain(' — ')
+    } finally {
+      await act(async () => { await i18next.changeLanguage('en') })
+    }
+  })
+
   it('lists them after the hooks kiro-cli runs, with no order number', async () => {
     unsent = [row({})]
     renderPage()
@@ -126,6 +141,22 @@ describe('Provider hooks — hooks the provider was never handed', () => {
     renderPage()
     const [r] = await screen.findAllByTestId('unsent-hook-row')
     expect(r).toHaveTextContent('Not sent to kiro-cli.')
+  })
+
+  it('shows a cut-off command of a sent or a left-out hook in the tip on keyboard focus, never in a native title', async () => {
+    unsent = [row({}), row({ actionType: 'agent', command: '', reason: 'agent_action' })]
+    renderPage()
+    const rows = await screen.findAllByTestId('unsent-hook-row')
+    for (const text of ['/home/me/guard.sh', '/home/me/.kiro/hooks/lint.sh']) {
+      const line = await screen.findByText(text)
+      expect(line).toHaveAttribute('title', '')
+      expect(line).toHaveAttribute('tabindex', '0')
+      fireEvent.focus(line)
+      expect(screen.getByRole('tooltip')).toHaveTextContent(text)
+      fireEvent.blur(line)
+    }
+    // A hook with no command gets no empty tab stop.
+    expect(rows[1].querySelector('[tabindex="0"]')).toBeNull()
   })
 
   it('adds nothing for a provider with no reader', async () => {

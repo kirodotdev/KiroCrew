@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { KeyRound, ExternalLink, Loader2 } from 'lucide-react'
 
-import { api } from '../../api/client'
+import { acpBackendName } from '../../api/acpBackend'
+import { api, type ConnectionMintState } from '../../api/client'
 import { queryClient } from '../../api/queryClient'
 import { i18nT } from '../../i18n/t'
-import type { McpServer } from '../../types'
+import type { McpHarnessSignInUnused, McpKasChatSignIn, McpServer } from '../../types'
+import ErrorNotice from '../../components/ErrorNotice'
+import ShownLink from '../../components/ShownLink'
+import { CrewSignInSettingLink } from '../../components/CrewSignInSettingLink'
 import OAuthRelayAffordance, { isSafeOAuthUrl, type RelayStrings } from '../../components/OAuthRelayAffordance'
+import { OAUTH_ENDPOINT_ALLOWLIST_GUIDE_URL } from '../../utils/docsLink'
+import { useMcpHandoffHint, useMcpHandoffWouldLoseEdits } from '../connections/mcpStagedEditsContext'
 
 /** Take a FRESH probe and repaint the table with it, returning whether the
  *  named server was observed signed in. GET /api/mcp replays the last probe's
@@ -89,30 +95,109 @@ function mintStateFor(target: McpSignInTarget) {
   return 'slug' in target ? api.connectionsMintState(target.slug) : api.connectionsMintServerState(target.server)
 }
 
-export default function McpRowSignIn({
-  target,
-  serverName,
-  again = false,
-}: {
+type McpRowSignInProps = {
   target: McpSignInTarget
   serverName: string
   /** The row already holds a grant: the control reads "Sign in again". The mint
    *  checks the held grant first and asks for consent only when it does not work. */
   again?: boolean
-}) {
+  /** The row's `kasChatSignIn`: chats run on KAS and do not use the sign-in this
+   *  row holds or offers (#24693), so the row says where theirs comes from. */
+  kasChatNote?: McpKasChatSignIn
+  /** The row's `harnessSignInUnused`: chats run on a harness that does not use
+   *  the sign-in this row holds or offers, so the row says so. */
+  harnessNote?: McpHarnessSignInUnused
+}
+
+/**
+ * The row's sign-in control, plus one line when a KAS chat does not use its
+ * sign-in. `chat`: the sign-in lands in kiro-cli's cache, which a KAS chat never
+ * reads, so the chat asks with its own Authorize card. `again`: a sign-in made here
+ * is saved for KAS chats, but the one the row holds is kiro-cli's only. The control
+ * itself is unchanged; the line only says where the sign-in a KAS chat uses happens.
+ */
+export default function McpRowSignIn({ kasChatNote, harnessNote, ...props }: McpRowSignInProps) {
+  // One wrapper, with the control always its first child, so a list refetch
+  // that flips the line never remounts the control mid-sign-in.
+  return (
+    <span className="flex flex-col items-start gap-1">
+      <McpRowSignInControl {...props} />
+      {kasChatNote && (
+        <span className="text-warn text-[12px]" data-testid="mcp-sign-in-kas-chat-note">
+          {kasChatNote === 'again'
+            ? i18nT('pages.overview.mcpTab.sign_in_kas_chat_again_note')
+            : i18nT('pages.overview.mcpTab.sign_in_kas_chat_note')}
+        </span>
+      )}
+      {harnessNote && <HarnessSignInNote note={harnessNote} />}
+    </span>
+  )
+}
+
+/**
+ * The line for a chat harness that does not use this row's sign-in: the row's
+ * Sign in runs on Kiro CLI and the grant it reads is Kiro CLI's or Kiro Agent's.
+ * It never says the chat has no tools: a sign-in made inside the harness itself
+ * may still work. Where the harness reaches MCP sign-in by Kiro Crew, the line
+ * also says turning it on gives those chats a sign-in that works, and links to it.
+ */
+function HarnessSignInNote({ note }: { note: McpHarnessSignInUnused }) {
+  const harness = acpBackendName({ id: note.backend })
+  return (
+    <span className="text-warn text-[12px]" data-testid="mcp-sign-in-harness-note">
+      {note.crewSignIn
+        ? i18nT('pages.overview.mcpTab.sign_in_harness_crew_note', { harness })
+        : i18nT('pages.overview.mcpTab.sign_in_harness_note', { harness })}
+      {note.crewSignIn && (
+        <>
+          {' '}
+          <CrewSignInSettingLink />
+        </>
+      )}
+    </span>
+  )
+}
+
+function McpRowSignInControl({
+  target,
+  serverName,
+  again = false,
+}: Omit<McpRowSignInProps, 'kasChatNote' | 'harnessNote'>) {
   const [phase, setPhase] = useState<Phase>('idle')
   const [oauthUrl, setOauthUrl] = useState('')
   const [error, setError] = useState('')
+  // The refused endpoint the error names, so the row can show where to list it.
+  const [rejectedEndpoint, setRejectedEndpoint] = useState('')
   // Guards a stale poll loop from a superseded attempt writing state after the
   // component started a new mint or unmounted.
   const attemptRef = useRef(0)
+  // The hand-off navigates to /chat, which would drop the table's staged edits.
+  const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
+  const handoffHint = useMcpHandoffHint()
 
   useEffect(() => () => { attemptRef.current += 1 }, [])
+
+  /** A mint that ended `failed`/`expired`. A URL the credential gate refused
+   *  gets the Connections card's copy, naming the endpoint when the backend
+   *  could reduce it to one: retrying alone never clears that refusal, and the
+   *  endpoint is what the user lists in oauth_endpoints.json. */
+  const failMint = ({ reason, rejected_endpoint: endpoint = '' }: ConnectionMintState) => {
+    setPhase('error')
+    if (reason !== 'mint_url_rejected') {
+      setError(i18nT('pages.overview.mcpTab.sign_in_mint_failed'))
+      return
+    }
+    setRejectedEndpoint(endpoint)
+    setError(endpoint
+      ? i18nT('pages.connectionsPage.mint_failure_url_rejected_endpoint', { endpoint })
+      : i18nT('pages.connectionsPage.mint_failure_url_rejected'))
+  }
 
   const startSignIn = async () => {
     const attempt = (attemptRef.current += 1)
     setPhase('minting')
     setError('')
+    setRejectedEndpoint('')
     setOauthUrl('')
     try {
       await mintFor(target)
@@ -155,8 +240,7 @@ export default function McpRowSignIn({
         return
       }
       if (state.state === 'failed' || state.state === 'expired') {
-        setPhase('error')
-        setError(i18nT('pages.overview.mcpTab.sign_in_mint_failed'))
+        failMint(state)
         return
       }
     }
@@ -186,8 +270,7 @@ export default function McpRowSignIn({
         return
       }
       if (state.state === 'failed' || state.state === 'expired') {
-        setPhase('error')
-        setError(i18nT('pages.overview.mcpTab.sign_in_mint_failed'))
+        failMint(state)
         return
       }
     }
@@ -201,6 +284,7 @@ export default function McpRowSignIn({
   const onDeadEnd = (message: string) => {
     setPhase('error')
     setError(message)
+    setRejectedEndpoint('')
   }
 
   if (phase === 'idle') {
@@ -232,7 +316,21 @@ export default function McpRowSignIn({
   if (phase === 'error') {
     return (
       <div className="flex flex-col gap-1.5">
-        <p className="text-[12px] leading-4 text-danger" role="alert">{error}</p>
+        <ErrorNotice variant="inline" message={error} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
+        {rejectedEndpoint && (
+          <span className="text-[12px] leading-4 text-muted">
+            {i18nT('pages.connectionsPage.mint_failure_url_rejected_endpoint_detail', { endpoint: rejectedEndpoint })}{' '}
+            <a
+              href={OAUTH_ENDPOINT_ALLOWLIST_GUIDE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-accent hover:text-accent-hover"
+            >
+              {i18nT('pages.connectionsPage.documentation')}{' '}
+              <ExternalLink className="lucide-inline" size={13} aria-hidden="true" />
+            </a>
+          </span>
+        )}
         <button
           type="button"
           onClick={() => void startSignIn()}
@@ -257,6 +355,7 @@ export default function McpRowSignIn({
         {i18nT('pages.overview.mcpTab.sign_in_authorize', { name: serverName })}
         <ExternalLink className="lucide-inline" size={13} aria-hidden="true" />
       </a>
+      <ShownLink url={oauthUrl} testId="mcp-row-sign-in-url" />
       <OAuthRelayAffordance serverName={serverName} strings={relayStrings()} onDeadEnd={onDeadEnd} />
       {/* The row's badge is the source of truth for success, not this component:
           after the relay delivers the code (or a local authorize completes) the

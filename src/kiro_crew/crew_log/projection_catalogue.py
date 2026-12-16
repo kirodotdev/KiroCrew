@@ -12,11 +12,17 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from kiro_crew.crew_log.entry_types import (
+    CUSTOM_FOLD_NAME,
     DASHBOARD_FOLD_NAME,
+    GOAL_FOLD_NAME,
     MISTAKES_FOLD_NAME,
+    OBJECTS_FOLD_NAME,
+    RETIRED_SESSION_ENTRY_TYPES,
     SESSION_ENTRY_TYPES,
+    SLOT_CARRY_ENTRY_TYPE,
+    WAITING_FOLD_NAME,
 )
-from kiro_crew.crew_log.schema import Entry
+from kiro_crew.crew_log.schema import Entry, GuestAwareTypes
 
 #: The crew-log folds' one logger, still named for the facade module so a log filter
 #: or capture keyed on that name keeps matching; a module that logs imports this one.
@@ -56,7 +62,16 @@ PROJECTION_NAMES: Final[tuple[str, ...]] = (
 #: name through the crew-log bus rather than through a side panel, so advertising it
 #: would push a frame to every owner socket on every turn for a reader that is not a
 #: browser.
-INTERNAL_PROJECTION_NAMES: Final[tuple[str, ...]] = ("class", "outline", "otel_usage")
+#: ``otel_session_tree`` joins them for the reason ``otel_usage`` does: its one reader
+#: is the OTel export subscriber (:mod:`kiro_crew.metrics.crew_log_export`), which asks
+#: for the fold by name through the crew-log bus, so advertising it would push a frame
+#: to every owner socket for a reader that is not a browser.
+INTERNAL_PROJECTION_NAMES: Final[tuple[str, ...]] = (
+    "class",
+    "outline",
+    "otel_usage",
+    "otel_session_tree",
+)
 
 #: Folds keyed by one SESSION, which are the ones the projection kernel drives
 #: (:func:`_session_registry`). The advertised panel set plus the internal ``class``:
@@ -69,6 +84,13 @@ SESSION_FOLD_NAMES: Final[tuple[str, ...]] = PROJECTION_NAMES + INTERNAL_PROJECT
 #: constants because :data:`SLOT_PROJECTION_NAMES` below names it and that table is
 #: built at import, before the fold's own section is reached.
 WORKSTREAMS_FOLD_NAME: Final[str] = "workstreams"
+#: The worker sessions a crewmate created and what each is doing
+#: (:mod:`~kiro_crew.crew_log.projection_workers`).
+WORKERS_FOLD_NAME: Final[str] = "workers"
+#: One worker session's own row, folded over that worker's own units only. Read only
+#: through ``workers`` (:func:`~kiro_crew.crew_log.projection_readers.read_slot_projection`
+#: merges one per worker), so each worker's cell continues on its own growth.
+WORKER_FOLD_NAME: Final[str] = "worker"
 
 #: Projections keyed by a SLOT instead of by one crew log. A slot owns one ACP
 #: session id at a time, so a fact that belongs to the slot for its whole life --
@@ -85,20 +107,23 @@ WORKSTREAMS_FOLD_NAME: Final[str] = "workstreams"
 #: forget the lesson precisely when a fresh context most needs both.
 SLOT_PROJECTION_NAMES: Final[tuple[str, ...]] = (
     "ledger",
-    "radar",
     "work",
     "panel",
     DASHBOARD_FOLD_NAME,
     MISTAKES_FOLD_NAME,
     WORKSTREAMS_FOLD_NAME,
+    GOAL_FOLD_NAME,
+    WAITING_FOLD_NAME,
+    CUSTOM_FOLD_NAME,
+    OBJECTS_FOLD_NAME,
+    WORKERS_FOLD_NAME,
 )
 
-#: The slot-keyed fold served by its OWNER and by no generic route. This fold's owner
-#: (the Issue Radar crew store) orders a crew's units by the order the crew recorded
-#: into them and pins the live unit last; a generic read has neither fact, and a
-#: per-unit read would serve a part of the record as the whole. The dashboard's
-#: projection routes refuse this name the way they refuse an unregistered one.
-OWNER_SERVED_SLOT_PROJECTION: Final[str] = "radar"
+#: Slot-keyed folds no page binds and no route serves: each is a PART of an advertised
+#: slot fold, read only by the reader that merges it. ``worker`` is one worker's row,
+#: kept in a cell of its own so one worker's growth continues that cell instead of
+#: refolding every worker's log (``workers`` with two or more workers did).
+INTERNAL_SLOT_PROJECTION_NAMES: Final[tuple[str, ...]] = (WORKER_FOLD_NAME,)
 
 #: The fold's registry name, spelled HERE for :data:`TREE_PROJECTION_NAMES`' sake, the
 #: way :data:`WORKSTREAMS_FOLD_NAME` is spelled above its own table.
@@ -138,9 +163,49 @@ WORKTREE_FOLD_NAME: Final[str] = "worktree"
 #: a tree fold without one.
 TREE_PROJECTION_NAMES: Final[tuple[str, ...]] = (WORKTREE_FOLD_NAME,)
 
+#: The session folds a slot's newest unit carries for the reads that fold them over the
+#: slot. A session fold answers for one unit, and four are also read over a slot's
+#: units: ``status`` by the gone rows of ``session_status``, ``usage`` by the context
+#: panel, ``tools`` by the root card and ``subagents`` by the Subagents panel, the child
+#: lookups of ``resolve`` and the task timeline. Only ``status`` is carried, because a
+#: gone row DECIDES on it: an older unit's open or unclean last turn makes a later tab
+#: close read ``lost``, and without the carry collecting that unit would turn the row
+#: ``closed``, the answer that tells a conductor to stop looking for the worker.
+#: ``usage``, ``tools`` and ``subagents`` show past turns and sub-agent runs, and lose
+#: those of collected units (crew-log-core.md, "A slot's units are carried"); a child
+#: this process still pins to an older unit, or still owes a closer there, stands the
+#: carry down. ``tools`` could not be carried as a slot fold anyway: the
+#: card folds the slot's succession chain, a reset starts a new one, and a carry written
+#: for the slot would bring an earlier conversation's calls into the next.
+CARRIED_SESSION_FOLD_NAMES: Final[tuple[str, ...]] = ("status",)
+
+#: The folds a slot's newest unit CARRIES: every slot-keyed fold, advertised or part of
+#: one, every tree fold, and the session folds above. No fold carries a retired type's
+#: entry or an app's own guest entry, so an older unit holding one is never closed
+#: ``superseded`` (``emit_session._fold_carry``). A ``session/carried`` entry holds
+#: one of them's state over every unit the slot ran under before it, and the drivers that
+#: fold a slot's units replace the state with it
+#: (:func:`~kiro_crew.crew_log.projection_kernel.carried_state`), so a unit the slot
+#: moved past stops changing the answer and retention may collect it. A tree fold is
+#: here because it reads the ROOT board's own units
+#: (:func:`~kiro_crew.crew_log.projection_readers.tree_fold_units`), the very units the
+#: root's carry replaces, so it is carried under the root's slot like a slot fold. A
+#: carried session fold is replaced only where a driver folds a slot: a read of one unit
+#: names no slot, so it still answers for that unit alone.
+CARRIED_FOLD_NAMES: Final[frozenset[str]] = frozenset(
+    SLOT_PROJECTION_NAMES
+    + INTERNAL_SLOT_PROJECTION_NAMES
+    + TREE_PROJECTION_NAMES
+    + CARRIED_SESSION_FOLD_NAMES
+)
+
 #: Every fold the registry (``_FOLDS``) holds, in registry order.
 FOLD_NAMES: Final[tuple[str, ...]] = (
-    PROJECTION_NAMES + INTERNAL_PROJECTION_NAMES + SLOT_PROJECTION_NAMES + TREE_PROJECTION_NAMES
+    PROJECTION_NAMES
+    + INTERNAL_PROJECTION_NAMES
+    + SLOT_PROJECTION_NAMES
+    + INTERNAL_SLOT_PROJECTION_NAMES
+    + TREE_PROJECTION_NAMES
 )
 
 #: The SHAPE of what these folds store, which is what a savepoint holds. It lives
@@ -162,6 +227,12 @@ FOLD_NAMES: Final[tuple[str, ...]] = (
 #: fold's stored state against its own version, so forgetting the move fails CI rather
 #: than shipping.
 #:
+#: A CARRIED state (``session/carried``, :data:`CARRIED_FOLD_NAMES`) is not retired by a
+#: move. It records the version it was written under, but it is the only record left of
+#: the units it came from once retention collects them, so a carried fold that changes
+#: what it stores reads its older carried states too
+#: (:func:`~kiro_crew.crew_log.projection_kernel.carried_state`).
+#:
 #: THE NUMBER IS PER FOLD (:attr:`_Fold.state_version`), and this is the value a fold
 #: that has never moved still stands at. A savepoint file records the version of the
 #: fold it holds, so a bump retires THAT fold's files and leaves every other fold's
@@ -174,8 +245,18 @@ _FOLD_STATE_VERSION_BASE: Final[int] = 4
 #: DECLARED session vocabulary rather than the types these folds branch on: a
 #: declared type these folds ignore is a fact they chose not to use, while an
 #: undeclared one is a fact they do not know exists, and only the second can
-#: change what the entries after it mean.
-KNOWN_TYPES: Final[frozenset[str]] = frozenset(SESSION_ENTRY_TYPES)
+#: change what the entries after it mean. It also holds every app guest type
+#: (:class:`~kiro_crew.crew_log.schema.GuestAwareTypes`): an app's own entry in the
+#: session of its own chat slot is a fact no fold here interprets and none after it
+#: depends on, so it is passed by as known rather than skipped as unknown, which would
+#: leave the seq gap the ``class`` fold reads as damage. Hand this object on as it is:
+#: a set rebuilt from it (``frozenset(KNOWN_TYPES)``, a union) holds the declared types
+#: alone, and a reader given that one skips the guest entries again. It holds the
+#: retired types too (``RETIRED_SESSION_ENTRY_TYPES``): no writer appends one now, but a
+#: log an earlier build wrote holds them, and an unknown one would stop the fold there.
+KNOWN_TYPES: Final[frozenset[str]] = GuestAwareTypes(
+    (*SESSION_ENTRY_TYPES, *RETIRED_SESSION_ENTRY_TYPES)
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -221,72 +302,53 @@ class Projection:
 class _Fold:
     """One projection's three pure pieces.
 
-    ``bind_slot`` is the fourth piece a SLOT-keyed fold has: the reader knows
-    which slot it is folding and says so before the first entry, so the fold
-    never has to infer its board from whichever entry happens to come first.
+    ``bind_slot`` is the fourth piece a SLOT-keyed fold has: the reader names the slot
+    before the first entry, so the fold never infers its board from the first entry.
 
-    ``affects`` and ``copy_state`` are what let a MUTATING ``step`` serve as the
-    projection kernel's pure ``apply`` (:class:`_SessionFold`). ``step`` edits the
-    dict it is handed, and the kernel requires a new object on a real change and the
-    SAME object on none -- so ``apply`` copies first and steps the copy, and skips
-    both when the entry cannot touch this fold.
+    ``affects`` and ``copy_state`` let a MUTATING ``step`` serve as the kernel's pure
+    ``apply`` (:class:`_SessionFold`): the kernel needs a new object on a real change
+    and the SAME object on none, so ``apply`` copies, steps the copy, and skips both
+    when the entry cannot touch this fold.
 
-    ``affects`` is the set of entry types whose ``step`` can change this fold's
-    state, or ``None`` for a fold every entry moves. It may be WIDER than the truth
-    and must never be narrower: a type wrongly included costs a copy and, for a
-    client watching the change feed, one frame for an entry that changed nothing,
-    while a type wrongly left out drops a real change and serves a stale value with
-    nothing raised.
+    ``affects`` is the set of entry types ``step`` can change, or ``None`` for every
+    type. It may be WIDER than the truth, never narrower: an extra type costs a copy and
+    one change-feed frame, a missing one silently serves a stale value.
 
-    ``copy_state`` must copy every container ``step`` can reach, transitively --
-    ``None`` falls back to a deep copy, which is always correct and pays for the
-    whole state. A shallower copy is what makes the per-entry cost bounded, and
-    ``test_a_fold_never_reaches_into_the_state_it_was_handed`` is what keeps it
-    honest: a nested container left shared shows up there as the prior state moving.
+    ``copy_state`` must copy every container ``step`` can reach, transitively; ``None``
+    falls back to a deep copy. ``test_a_fold_never_reaches_into_the_state_it_was_handed``
+    catches a nested container left shared.
 
-    ``state_version`` is the version of what THIS fold stores, and it is the number
-    its savepoint files carry. It is per fold so that retiring one fold's stored
-    meaning costs a cold fold to that fold alone -- see
-    :data:`_FOLD_STATE_VERSION_BASE` for the rule that moves it.
+    ``state_version`` is the version of what THIS fold stores and the number its
+    savepoint files carry; per fold, so retiring one fold's meaning cold-folds only it
+    (see :data:`_FOLD_STATE_VERSION_BASE`).
 
-    ``mode`` decides WHEN the fold runs, and ``"eager"`` IS THE DEFAULT. An eager fold
-    is advanced off the append path, so a reader is served a value that was already
-    current (:mod:`kiro_crew.crew_log.eager`); a lazy one is folded when a reader asks,
-    which is the posture every fold had before and the one a reader pays a walk of the
-    whole log for. The default is eager because that is the posture a dashboard wants
-    and because leaving it implicit is what let the other folds stay lazy by nobody
-    having decided -- so ``"lazy"`` now costs a ``lazy_reason``, and a fold with no
-    reason to be lazy is eager without anyone writing the word.
+    ``mode`` decides WHEN the fold runs; ``"eager"`` IS THE DEFAULT. An eager fold is
+    advanced off the append path, so a reader gets an already-current value
+    (:mod:`kiro_crew.crew_log.eager`); a lazy one walks the log when a reader asks.
+    ``lazy_reason`` is REQUIRED of a lazy fold, so a lazy fold is a stated decision and
+    not an oversight, and refused on an eager one. An eager fold must also spell out
+    ``affects``: the worker skips entries a fold does not name, and ``None`` would not
+    tell "all of them" from "not decided". Both are checked at import.
 
-    ``lazy_reason`` is that one line, REQUIRED of a lazy fold and refused on an eager
-    one. Required because "lazy" is the exception and an exception with no stated ground
-    is indistinguishable from an oversight; refused on an eager fold because a reason
-    sitting on one describes a posture this registry does not hold.
+    ``count_rows`` is how many rows the state RETAINS, which the warm memo's byte budget
+    charges a cell by (:func:`slot_fold_cell_bytes`). It must count every container,
+    INCLUDING a list nested in each item, and stay O(the item cap): ``len`` calls and one
+    pass over the items, never a serialization.
 
-    An eager fold must also declare ``affects``, spelled out even when it is every type:
-    the worker skips the copy and the step for an entry a fold does not name, and a
-    ``None`` there would leave a reader unable to tell "all of them" from "not decided".
-    Both are checked here, at import, because a registry the process cannot honour is
-    not a thing to discover under load.
+    ``count_opaque`` counts values kept WHOLE and unclamped, each charged
+    :data:`MAX_ENTRY_BYTES`, under the same O(item cap) rule. ``work`` has three: an
+    item's ``acceptance``, its ``artifacts`` map, and each parked entry.
 
-    ``count_rows`` is how much this fold's state RETAINS, as a count of rows rather than
-    a count of bytes, and it is what the warm memo's byte budget charges a cell by
-    (:func:`slot_fold_cell_bytes`). It must count every container the state keeps,
-    INCLUDING a list nested inside each item -- that nesting is why no single
-    measured-at-caps figure can bound these states. It must stay O(the item cap): a few
-    ``len`` calls and one pass over the items, never a serialization.
+    ``carried_defaults`` is a CARRIED fold's ``(key, value)`` pairs for keys an older
+    build's carry lacks, filled before the shape check
+    (:func:`~kiro_crew.crew_log.projection_kernel.carried_state`). A carry is the only
+    record of its units once retention collects them, so a fold that adds a key names its
+    default here rather than have the check refuse the older carry. A key the carry has
+    is never replaced, and the check still refuses any other shape.
 
-    ``count_opaque`` counts what ``count_rows`` cannot charge by a row cost: a retained
-    value the fold keeps WHOLE and does not clamp, so the only bound on it is the entry
-    that carried it. Each one is charged :data:`MAX_ENTRY_BYTES`. Same O(the item cap)
-    rule, no serialization. ``work`` has three: an item's ``acceptance`` (the one field the
-    store does not cap), its ``artifacts`` map (values unclamped), and each parked entry.
-
-    ``None`` means the fold declares no row count, and a cell of it is charged the
-    one-row floor. That is right for a SESSION-keyed fold, which has no warm SLOT cell at
-    all -- its own memo weighs it by serialized size (:func:`session_fold_state_bytes`);
-    a slot-keyed fold without one is refused at import, because the budget would
-    then be charging it a constant while its state grows.
+    ``None`` for ``count_rows`` charges the one-row floor. That suits a SESSION-keyed
+    fold, whose memo weighs it by serialized size (:func:`session_fold_state_bytes`); a
+    slot-keyed fold without one is refused at import, since its state grows.
     """
 
     name: str
@@ -301,8 +363,14 @@ class _Fold:
     lazy_reason: str = ""
     count_rows: Callable[[Mapping[str, Any]], int] | None = None
     count_opaque: Callable[[Mapping[str, Any]], int] | None = None
+    carried_defaults: tuple[tuple[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
+        if self.carried_defaults and self.name not in CARRIED_FOLD_NAMES:
+            raise ValueError(
+                f"the {self.name} fold sets carried_defaults but is not carried, so no "
+                "carry would ever be read with them"
+            )
         if self.mode == "eager" and self.affects is None:
             raise ValueError(
                 f"the {self.name} fold is eager with no affects set: an eager fold is "
@@ -323,7 +391,7 @@ class _Fold:
 
     def touched_by(self, entry: Entry) -> bool:
         """Whether *entry* can move this fold, so a copy is worth making."""
-        return self.affects is None or entry.type in self.affects
+        return self.touched_by_type(entry.type)
 
     def touched_by_type(self, entry_type: str) -> bool:
         """:meth:`touched_by` for a caller holding only the TYPE, not the entry.
@@ -332,8 +400,13 @@ class _Fold:
         the entry back, so it has the type and nothing else. Same answer as
         :meth:`touched_by`, from the same set, rather than a second membership test that
         could drift from it.
+
+        A carried fold is also moved by ``session/carried``, which the driver folding
+        its slot applies rather than its ``step`` (:data:`CARRIED_FOLD_NAMES`).
         """
-        return self.affects is None or entry_type in self.affects
+        if self.affects is None or entry_type in self.affects:
+            return True
+        return entry_type == SLOT_CARRY_ENTRY_TYPE and self.name in CARRIED_FOLD_NAMES
 
     def copied(self, state: dict[str, Any]) -> dict[str, Any]:
         """*state* copied deeply enough that :attr:`step` cannot reach the original."""

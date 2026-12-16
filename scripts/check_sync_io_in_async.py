@@ -23,9 +23,8 @@ when you got it wrong. This gate is the thing that fails.
 
 **A wait reachable from the event loop must be shorter than the watchdog budget
 -- or, better, must not be reachable from the loop at all.** SQLite
-``busy_timeout`` values in this tree run to 30s
-(``apps/builtins/auto_research/campaign/storage.py``), 10s (``knowledge/store.py``) and
-5s (``vector_memory_lifecycle.py``), none of them chosen against
+``busy_timeout`` values run to 30s (an app's campaigns database), 10s
+(``knowledge/store.py``) and 5s (``vector_memory_lifecycle.py``), none of them chosen against
 ``dashboard.loop_stall_exit_after_secs=25``. A 30s lock wait REACHABLE FROM THE
 LOOP kills the process by arithmetic, with no bug anywhere else.
 
@@ -63,23 +62,23 @@ blocks the calling thread:
   what keeps ``.get(`` away from ``dict.get``. ``httpx.AsyncClient`` is excluded
   on purpose: its verbs are awaitable and correct.
 * **sleep** -- ``time.sleep``.
-* **fs** -- a stat or resolve: ``os.stat`` / ``lstat`` / ``listdir`` /
-  ``scandir`` / ``walk``, ``os.path.realpath`` / ``isfile`` / ``isdir`` /
-  ``exists``, the builtin ``open`` as a bare call, and the ``pathlib`` methods
+* **fs** -- a stat, resolve or open: ``os.stat`` / ``lstat`` / ``listdir`` /
+  ``scandir`` / ``walk`` / ``access`` / ``open``, ``os.path.realpath`` /
+  ``isfile`` / ``isdir`` / ``exists`` / ``getsize``, the builtin ``open`` as a
+  bare call, and the ``pathlib`` methods
   ``.resolve()`` / ``.stat()`` / ``.lstat()`` / ``.exists()`` / ``.is_file()`` /
-  ``.is_dir()`` with no positional argument (#10517). Each is microseconds on a
+  ``.is_dir()`` with no positional argument (#10517), and the ``pathlib`` reads
+  and writes ``.read_text()`` / ``.read_bytes()`` / ``.open()`` with no
+  positional argument and ``.write_text(data)`` / ``.write_bytes(data)`` with
+  exactly one (#22086) -- or, for ``.read_text()`` / ``.open()`` /
+  ``.write_text()``, one more positional when it is a string literal, the
+  encoding or mode (``p.read_text("utf-8")``). Each is microseconds on a
   healthy disk, and that is the trap: the cost belongs to the mount, not the
   call. On an NFS or FUSE mount that stopped answering, it blocks in the kernel
   for as long as the mount takes. Offload it, or mark a path that cannot hang
   (one under the data home, say). ``security/paths_resolver.py``'s
   ``_resolved_forms_bounded`` is the bounded resolver for the gate that must
   stay callable anywhere; no gated name runs lexically there.
-
-The set is deliberately the high-severity end, not everything that touches a
-descriptor. Pathlib reads and writes (``read_text()``, ``read_bytes()``,
-``write_text()``, ``.open()``) open the file too and can hang on the same
-mount, yet they are not gated here: no stat need precede them, so this is a
-gap, not a guarantee, and gating them is follow-up work.
 
 ## What is NOT a violation, and why
 
@@ -119,8 +118,9 @@ tracked at #7078 -- until it lands this gate is the whole defence and it does no
 cover that shape). Matching is by NAME, so an aliased
 ``from requests import get as fetch`` escapes; the ratchet's job is to stop the
 ordinary spelling from growing back, not to outrun a determined author. The
-``fs`` path methods are matched by name AND arity: a zero-argument
-``.exists()`` on an object that is not a path is flagged, and takes the marker.
+``fs`` path methods are matched by name AND arity (plus a literal encoding or
+mode where ``Path`` takes one): a zero-argument ``.exists()`` on an object that
+is not a path is flagged, and takes the marker.
 
 ## The opt-out marker
 
@@ -184,11 +184,13 @@ from __future__ import annotations
 
 import argparse
 import ast
+import codecs
 import importlib.util
 import io
 import re
 import tokenize
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -221,10 +223,18 @@ MODULE_FUNCS: dict[str, dict[str, str]] = {
         "listdir": "fs",
         "scandir": "fs",
         "walk": "fs",
+        "access": "fs",
+        "open": "fs",
     },
     # Reached as `os.path.<attr>` through an `os` alias, through `import os.path as
     # p` / `from os import path`, or as a bare `from os.path import isdir`.
-    "os.path": {"realpath": "fs", "isfile": "fs", "isdir": "fs", "exists": "fs"},
+    "os.path": {
+        "realpath": "fs",
+        "isfile": "fs",
+        "isdir": "fs",
+        "exists": "fs",
+        "getsize": "fs",
+    },
     "time": {"sleep": "sleep"},
     "requests": {
         "get": "http",
@@ -260,20 +270,58 @@ NAME_FUNCS: dict[str, str] = {
 }
 
 # Matched as a bare call only: `zipfile.open(...)`, `webbrowser.open(...)` and
-# `self.open()` are not the builtin.
+# `self.open()` are not the builtin (`self.open()` is still `Path.open`'s shape,
+# which PATH_METHODS below flags).
 BUILTIN_FUNCS: dict[str, str] = {"open": "fs"}
 
-# `pathlib.Path` methods that stat or resolve the path, matched on ANY receiver
-# but only with no positional argument. The receiver's type is unknowable to a
-# name-based scan; the arity is what keeps `store.exists(key)` and
-# `cache.stat(name)` out, and every zero-argument receiver in this tree is a path.
-PATH_METHODS: dict[str, str] = {
-    "resolve": "fs",
-    "stat": "fs",
-    "lstat": "fs",
-    "exists": "fs",
-    "is_file": "fs",
-    "is_dir": "fs",
+# `pathlib.Path` methods that stat, resolve, read or write the path, matched on
+# ANY receiver but only with the positional-argument count `Path` itself takes:
+# none for the stats, resolves, reads and `.open()`, exactly one (the data) for
+# the writes -- or, for the three in PATH_STRING_OPTION_METHODS below, more when
+# the next slot is a literal encoding or mode. The receiver's type is unknowable
+# to a name-based scan; the arity is what keeps `store.exists(key)`,
+# `cache.stat(name)`, `z.open(name)` and `reader.read_text(blob)` out.
+PATH_METHODS: dict[str, tuple[str, int]] = {
+    "resolve": ("fs", 0),
+    "stat": ("fs", 0),
+    "lstat": ("fs", 0),
+    "exists": ("fs", 0),
+    "is_file": ("fs", 0),
+    "is_dir": ("fs", 0),
+    "read_text": ("fs", 0),
+    "read_bytes": ("fs", 0),
+    "open": ("fs", 0),
+    "write_text": ("fs", 1),
+    "write_bytes": ("fs", 1),
+}
+
+
+# The `Path` methods whose NEXT positional is a string option -- `encoding` for
+# `.read_text()`, `mode` for `.open()`, `encoding` after the data for
+# `.write_text()` -- so a call with more positionals than the arity above also
+# matches when that slot holds a string LITERAL that IS such an option: a codec
+# name `codecs.lookup` knows, or a mode spelt from `rwxabt+`. `p.read_text(
+# "utf-8")` and `p.open("rb")` are the same calls as `p.read_text()` and
+# `p.open()`; `p.read_text("utf-8", "strict")` is too. A variable in that slot
+# (`reader.read_text(blob)`) or a literal that is no option (`z.open(
+# "member.txt")`, `webbrowser.open("https://x")`, `store.read_text("key")`)
+# still reads as some other API.
+def _is_codec_name(text: str) -> bool:
+    try:
+        codecs.lookup(text)
+    except LookupError:
+        return False
+    return True
+
+
+def _is_open_mode(text: str) -> bool:
+    return bool(text) and set(text) <= set("rwxabt+")
+
+
+PATH_STRING_OPTION_METHODS: dict[str, Callable[[str], bool]] = {
+    "read_text": _is_codec_name,
+    "write_text": _is_codec_name,
+    "open": _is_open_mode,
 }
 
 # Verbs that perform a request, checked on a receiver PROVEN to be a synchronous
@@ -590,8 +638,19 @@ def _family(
             and fn.attr in MODULE_FUNCS["os.path"]
         ):
             return MODULE_FUNCS["os.path"][fn.attr], None
-        if fn.attr in PATH_METHODS and not node.args:
-            return PATH_METHODS[fn.attr], None
+        if fn.attr in PATH_METHODS:
+            family, arity = PATH_METHODS[fn.attr]
+            if len(node.args) == arity:
+                return family, None
+            is_option = PATH_STRING_OPTION_METHODS.get(fn.attr)
+            if is_option is not None and len(node.args) > arity:
+                option = node.args[arity]
+                if (
+                    isinstance(option, ast.Constant)
+                    and isinstance(option.value, str)
+                    and is_option(option.value)
+                ):
+                    return family, None
         if fn.attr in NAME_FUNCS:
             return NAME_FUNCS[fn.attr], None
         if fn.attr in HTTP_VERBS:
@@ -1085,8 +1144,11 @@ _FLAGGED: dict[str, str] = {
     "from-imported os.path function": (
         "from os.path import isfile\nasync def f(p):\n    return isfile(p)\n"
     ),
+    "os.path.getsize": ("import os\nasync def f(p):\n    return os.path.getsize(p)\n"),
     "os.stat": ("import os\nasync def f(p):\n    return os.stat(p)\n"),
     "os.scandir": ("import os\nasync def f(p):\n    return list(os.scandir(p))\n"),
+    "os.access": ("import os\nasync def f(p):\n    return os.access(p, os.X_OK)\n"),
+    "os.open": ("import os\nasync def f(p):\n    return os.open(p, os.O_RDONLY)\n"),
     "builtin open": ("async def f(p):\n    with open(p) as fh:\n        return fh.read()\n"),
     "Path.resolve with no argument": (
         "from pathlib import Path\nasync def f(p):\n    return Path(p).resolve()\n"
@@ -1096,6 +1158,37 @@ _FLAGGED: dict[str, str] = {
     "Path.resolve with a strict keyword is still a resolve": (
         "async def f(path):\n    return path.resolve(strict=True)\n"
     ),
+    "Path.read_text with no argument": ("async def f(p):\n    return p.read_text()\n"),
+    "Path.read_text with an encoding keyword is still a read": (
+        "async def f(p):\n    return p.read_text(encoding='utf-8')\n"
+    ),
+    "Path.read_text with a literal encoding positional is still a read": (
+        "async def f(p):\n    return p.read_text('utf-8')\n"
+    ),
+    "Path.read_text with literal encoding and errors positionals": (
+        "async def f(p):\n    return p.read_text('utf-8', 'strict')\n"
+    ),
+    "Path.read_bytes with no argument": ("async def f(p):\n    return p.read_bytes()\n"),
+    "Path.open with no positional argument": (
+        "async def f(p):\n    with p.open() as fh:\n        return fh.read()\n"
+    ),
+    "Path.open with only a mode keyword": (
+        "async def f(p):\n    with p.open(mode='w') as fh:\n        fh.write('x')\n"
+    ),
+    "Path.open with a literal mode positional": (
+        "async def f(p):\n    with p.open('rb') as fh:\n        return fh.read()\n"
+    ),
+    "Path.open with a literal mode and a buffering positional": (
+        "async def f(p):\n    with p.open('rb', 0) as fh:\n        return fh.read()\n"
+    ),
+    "Path.write_text with the data": ("async def f(p, s):\n    p.write_text(s)\n"),
+    "Path.write_text with the data and an encoding keyword": (
+        "async def f(p, s):\n    p.write_text(s, encoding='utf-8')\n"
+    ),
+    "Path.write_text with the data and a literal encoding positional": (
+        "async def f(p, s):\n    p.write_text(s, 'utf-8')\n"
+    ),
+    "Path.write_bytes with the data": ("async def f(p, b):\n    p.write_bytes(b)\n"),
 }
 
 _CLEAN: dict[str, str] = {
@@ -1113,7 +1206,42 @@ _CLEAN: dict[str, str] = {
         "async def f(p):\n"
         "    return await asyncio.to_thread(lambda: p.exists() and p.is_dir())\n"
     ),
-    "a read is not gated": ("async def f(p):\n    return p.read_text()\n"),
+    "a read_text that takes a positional argument is not Path's": (
+        "async def f(reader, blob):\n    return reader.read_text(blob)\n"
+    ),
+    "a read_bytes that takes a positional argument is not Path's": (
+        "async def f(reader, blob):\n    return reader.read_bytes(blob)\n"
+    ),
+    "a read_bytes with a string literal is not Path's either": (
+        "async def f(reader):\n    return reader.read_bytes('key')\n"
+    ),
+    "an open whose positional is a variable is not a Path mode": (
+        "async def f(z, name):\n    return z.open(name)\n"
+    ),
+    "an exists with a string literal is still a store lookup": (
+        "async def f(store):\n    return store.exists('key')\n"
+    ),
+    "an open whose literal is no mode is an archive member or a URL": (
+        "import webbrowser\nasync def f(z):\n    z.open('member.txt')\n"
+        "    webbrowser.open('https://example.test')\n"
+    ),
+    "a read_text whose literal is no codec is a store key": (
+        "async def f(store):\n    return store.read_text('key')\n"
+    ),
+    "a write_text with no argument is not Path's": ("async def f(w):\n    w.write_text()\n"),
+    "a write_bytes with two positional arguments is not Path's": (
+        "async def f(w, k, b):\n    w.write_bytes(k, b)\n"
+    ),
+    "a path read handed to to_thread": (
+        "import asyncio\nasync def f(p):\n    return await asyncio.to_thread(p.read_text)\n"
+    ),
+    "a path write inside a nested def": (
+        "import asyncio\n"
+        "async def f(p, s):\n"
+        "    def work():\n"
+        "        p.write_text(s)\n"
+        "    await asyncio.to_thread(work)\n"
+    ),
     "a bounded probe pool takes the function": (
         "from kiro_crew.dashboard.file_api.path_probe import _run_path_probe\n"
         "async def f(check, p):\n"

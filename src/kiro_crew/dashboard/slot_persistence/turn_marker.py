@@ -18,8 +18,17 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
-from kiro_crew.dashboard.chat_delivery import ATTACHMENT_LIST_MAX_ITEMS, ATTACHMENT_PATH_MAX_LEN
-from kiro_crew.dashboard.state import is_stop_event_row, is_turn_interrupted
+from kiro_crew.dashboard.chat_delivery import (
+    ATTACHMENT_LIST_MAX_ITEMS,
+    ATTACHMENT_PATH_MAX_LEN,
+    normalize_send_id,
+)
+from kiro_crew.dashboard.state import (
+    is_model_unavailable_row,
+    is_stop_event_row,
+    is_turn_interrupted,
+    newest_first_past_file_changes_row,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
@@ -52,12 +61,22 @@ def record_close_interruption(slot: _ChatSlot) -> bool:
     """
     if is_turn_interrupted(slot.messages) or _latest_turn_was_deliberately_stopped(slot.messages):
         return False
+    # Lazy import: the persistence facade's owner-import contract forbids a
+    # module-level import this facade does not already carry.
+    from kiro_crew.dashboard.gateway_notice import (
+        GATEWAY_NOTICE_TURN_INTERRUPTED_CLOSE,
+        gateway_notice_meta,
+    )
+
     slot.append(
         "error",
         _CLOSE_INTERRUPTION_MSG,
         "msg msg-err",
         broadcast=False,
-        meta={"kind": _CLOSE_INTERRUPTION_KIND},
+        meta={
+            "kind": _CLOSE_INTERRUPTION_KIND,
+            **gateway_notice_meta(GATEWAY_NOTICE_TURN_INTERRUPTED_CLOSE),
+        },
     )
     return True
 
@@ -74,7 +93,36 @@ def _local_turn_generation(meta: Mapping[str, object]) -> int:
 
 
 _LOCAL_TURN_PROMPT_ROLES = frozenset({"user", "nudge", "subagent", "inject"})
-_LOCAL_TURN_PROMPT_META_KEYS = ("mid", "files", "dirs", "injectKind")
+#: The row's identity (``mid``, the client's ``sendId``), its attachment lists, the
+#: inject kind, and the marks that say whose text the row is. Each mark only ever
+#: narrows what a later reader does with the row (Regenerate sends a marked row as
+#: context, a card's Continue keeps the card's limits), so a planted one can cost
+#: a row something but never gain it anything.
+_LOCAL_TURN_PROMPT_META_KEYS = (
+    "mid",
+    "files",
+    "dirs",
+    "injectKind",
+    "sendId",
+    "textInjected",
+    "cardOrigin",
+    "slackText",
+    "personAuthorityWithheld",
+    "channelOrigin",
+    "turnActor",
+    "appLabel",
+    "author",
+)
+#: Marks kept only as the literal ``True`` their writers stamp.
+_LOCAL_TURN_PROMPT_TRUE_MARKS = (
+    "textInjected",
+    "cardOrigin",
+    "slackText",
+    "personAuthorityWithheld",
+    "channelOrigin",
+)
+#: Marks kept as a non-empty string, bounded like the identity fields.
+_LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel")
 #: Bounds on the opening-row copy the marker retains. The attachment bounds are
 #: the send path's own (``chat_delivery.ATTACHMENT_LIST_MAX_ITEMS`` entries of
 #: ``ATTACHMENT_PATH_MAX_LEN`` chars), so every row the send path accepts fits
@@ -84,7 +132,9 @@ _LOCAL_TURN_PROMPT_META_KEYS = ("mid", "files", "dirs", "injectKind")
 #: this gateway produced. An out-of-bounds copy is dropped whole, never
 #: truncated: the restore re-appends it as the user's own transcript row, and a
 #: shortened row would misstate what they sent. A dropped copy leaves the
-#: generation alone to flag the turn.
+#: generation alone to flag the turn. The writers of the metadata line also drop
+#: a copy past ``slot_buffers.TURN_PROMPT_LINE_MAX_BYTES``, the room the line's
+#: bounded readers and the pins leave it, so an opener over about 48 KB is not kept on disk.
 _LOCAL_TURN_PROMPT_MAX_ATTACHMENTS = ATTACHMENT_LIST_MAX_ITEMS
 _LOCAL_TURN_PROMPT_MAX_FIELD_CHARS = ATTACHMENT_PATH_MAX_LEN
 _LOCAL_TURN_PROMPT_MAX_BYTES = 128 * 1024 + 2 * ATTACHMENT_LIST_MAX_ITEMS * (
@@ -97,16 +147,17 @@ def local_turn_prompt_within_bounds(prompt: Mapping[str, object]) -> bool:
 
     Checked at retention (``_local_turn_opening_row``) so an oversize copy is
     never written, and again at restore (:func:`_local_turn_prompt`) because
-    the metadata line is a writable file. ``content`` is bounded only through
-    the serialized total; ``ts``, ``mid``, ``injectKind`` and each
-    attachment path are bounded per field, and the attachment lists per count.
+    the metadata line is a writable file. ``content`` and ``author`` are bounded
+    only through the serialized total; ``ts``, ``mid``, ``injectKind``, the label
+    marks and each attachment path are bounded per field, and the attachment
+    lists per count. ``sendId`` has its own shape bound (``normalize_send_id``).
     """
     ts = prompt.get("ts")
     if isinstance(ts, str) and len(ts) > _LOCAL_TURN_PROMPT_MAX_FIELD_CHARS:
         return False
     meta = prompt.get("meta")
     if isinstance(meta, Mapping):
-        for key in ("mid", "injectKind"):
+        for key in ("mid", "injectKind", *_LOCAL_TURN_PROMPT_LABEL_MARKS):
             value = meta.get(key)
             if isinstance(value, str) and len(value) > _LOCAL_TURN_PROMPT_MAX_FIELD_CHARS:
                 return False
@@ -134,8 +185,11 @@ def _local_turn_prompt(meta: Mapping[str, object]) -> dict | None:
     ordinary writable file, so every field is re-checked rather than trusted.
     A copy that is not a dict, names a role that never opens a turn, or has
     no content is dropped. ``meta`` is reduced to the row's identity, its
-    attachment lists and the inject kind; a restored row must not arrive
-    wearing a flag that changes what a later reader does with it.
+    attachment lists, the inject kind and the marks that say whose text it is
+    (:data:`_LOCAL_TURN_PROMPT_META_KEYS`); a restored row must not arrive
+    wearing a flag that grants a later reader anything, so the person-typed
+    mark and every directive flag stay off it. The send id comes back so a
+    writer that puts an accepted send's row back after a restart finds this one.
     """
     stored = meta.get("turn_in_flight_prompt")
     if not isinstance(stored, dict) or not local_turn_prompt_within_bounds(stored):
@@ -157,6 +211,24 @@ def _local_turn_prompt(meta: Mapping[str, object]) -> dict | None:
         kind = raw_meta.get("injectKind")
         if isinstance(kind, str) and kind:
             kept_meta["injectKind"] = kind
+        send_id = normalize_send_id(raw_meta.get("sendId"))
+        if send_id:
+            kept_meta["sendId"] = send_id
+        for key in _LOCAL_TURN_PROMPT_TRUE_MARKS:
+            if raw_meta.get(key) is True:
+                kept_meta[key] = True
+        for key in _LOCAL_TURN_PROMPT_LABEL_MARKS:
+            label = raw_meta.get(key)
+            if isinstance(label, str) and label:
+                kept_meta[key] = label
+        author = raw_meta.get("author")
+        if isinstance(author, dict):
+            # Lazy import: the persistence facade's owner-import contract forbids a
+            # module-level import this facade does not already carry.
+            from kiro_crew.shared_crew.attribution import author_stamp
+            from kiro_crew.shared_crew.contracts import principal_or_unknown
+
+            kept_meta["author"] = author_stamp(principal_or_unknown(author))
     ts = stored.get("ts")
     # No ``cls`` is read: the transcript never persists one for these roles,
     # and a JSON ``cls`` on the re-appended row would be parsed into ``meta``
@@ -209,6 +281,41 @@ def _latest_turn_was_deliberately_stopped(messages: list[dict]) -> bool:
     return False
 
 
+def _latest_turn_shows_an_error(messages: list[dict]) -> bool:
+    """Whether the newest turn already ends in an error row the person can read.
+
+    The one shape that needs no restart row: the cut turn already says it
+    failed. An unanswered opener proves the interruption to the classifier but
+    shows the person nothing, so a chat cut after a tool call read as silent,
+    with no reply and no error.
+    """
+    for message in newest_first_past_file_changes_row(messages):
+        if message.get("role") == "error":
+            return True
+        if message.get("role") in ("user", "assistant", "nudge", "subagent", "inject", "tool"):
+            return False
+    return False
+
+
+def _latest_turn_settled_by_refused_model(messages: list[dict]) -> bool:
+    """Whether the newest turn ends in the card a refused model's spent ladder leaves.
+
+    A tail walk that stops at the first row a later turn could have written. That
+    card settles the turn (see ``state.is_model_unavailable_row``), so a marker that outlived
+    the process after the card was written must not land an interruption row
+    that offers Resume to the same refused model.
+    """
+    for message in reversed(messages):
+        if is_model_unavailable_row(message):
+            return True
+        # Any row a later turn writes ends the walk: a newer opener (a user row,
+        # a monitor nudge, a drained sub-agent completion, an inject) or its work (assistant text, a tool row)
+        # belongs to a turn the card did not settle.
+        if message.get("role") in ("user", "assistant", "nudge", "subagent", "inject", "tool"):
+            return False
+    return False
+
+
 def _reconcile_local_turn_marker(
     slot: _ChatSlot,
     generation: int,
@@ -234,11 +341,12 @@ def _reconcile_local_turn_marker(
     window bound into the frozen prefix, and a check against the window alone
     would append a duplicate that the next save then writes for good. Callers
     that hold only the window pass nothing and the window is searched. Only
-    then is the tail judged: when the transcript already proves the
-    interruption (an unanswered user row, a trailing error) no second row is
-    needed; when the newest turn ends in the user's own Stop card, that intent
-    wins. Otherwise one ``error`` row lands at the tail so the classifier,
-    composer and sidebar agree.
+    then is the tail judged: when the newest turn already ends in an error row
+    no second row is needed; when it ends in the user's own Stop card, that
+    intent wins. Otherwise one ``error`` row lands at the tail so the
+    classifier, composer and sidebar agree. An unanswered opener gets the row
+    too: it proves the interruption to the classifier, but a person reading
+    the chat saw no reply and no error.
 
     Every window save rewrites the window from its first row, so a lost
     opener implies every row after it is lost too and the tail is where it
@@ -249,6 +357,15 @@ def _reconcile_local_turn_marker(
     """
     if generation <= 0:
         return False
+    # The dispatcher's evidence, kept past the clear below for a reader that runs
+    # later (a code channel's restart resume): the cut turn's generation and the
+    # identity of the row the turn was started from, when the copy names one.
+    prompt_meta_in = prompt.get("meta") if prompt is not None else None
+    slot._restored_turn_marker = {
+        "generation": generation,
+        "ts": str(prompt.get("ts") or "") if prompt is not None else "",
+        "mid": str(prompt_meta_in.get("mid") or "") if isinstance(prompt_meta_in, dict) else "",
+    }
     if prompt is not None and not _window_holds_row(
         slot.messages if persisted is None else persisted, prompt
     ):
@@ -263,15 +380,27 @@ def _reconcile_local_turn_marker(
             broadcast=False,
             meta=dict(prompt_meta) if isinstance(prompt_meta, dict) and prompt_meta else None,
         )
-    if not is_turn_interrupted(slot.messages) and not _latest_turn_was_deliberately_stopped(
-        slot.messages
+    if (
+        not _latest_turn_shows_an_error(slot.messages)
+        and not _latest_turn_was_deliberately_stopped(slot.messages)
+        and not _latest_turn_settled_by_refused_model(slot.messages)
     ):
+        # Lazy import: the persistence facade's owner-import contract forbids a
+        # module-level import this facade does not already carry.
+        from kiro_crew.dashboard.gateway_notice import (
+            GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART,
+            gateway_notice_meta,
+        )
+
         slot.append(
             "error",
             _RESTART_INTERRUPTION_MSG,
             "msg msg-err",
             broadcast=False,
-            meta={"kind": _RESTART_INTERRUPTION_KIND},
+            meta={
+                "kind": _RESTART_INTERRUPTION_KIND,
+                **gateway_notice_meta(GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART),
+            },
         )
     slot._turn_in_flight_generation = 0
     slot._turn_in_flight_prompt = None

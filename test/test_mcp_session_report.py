@@ -5,11 +5,14 @@ from __future__ import annotations
 import inspect
 import sys
 
+from redaction_structured_cases import github_classic
+
 from kiro_crew.acp import session_handle
 from kiro_crew.acp.mcp_session_report import (
     _BUCKET_CAP,
     _ERROR_CAP,
     _NAME_CAP,
+    _STATUS_CAP,
     STATE_CONNECTED_WITHOUT_PROVENANCE,
     KasMcpReadiness,
     McpSessionReport,
@@ -26,6 +29,10 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_UPDATE,
     JsonRpcMessage,
 )
+
+# A GitHub token with a valid checksum, which the plan redacts. An AWS key ID
+# stays visible as an identifier, so it cannot show that a value is redacted.
+_SECRET_TOKEN = github_classic(seed=33)
 
 
 def _frame(method: str, name: str = "", **params: object) -> JsonRpcMessage:
@@ -77,8 +84,14 @@ class TestBuckets:
             "ready": ["github-mcp"],
             "failed": [],
             "awaiting_auth": [],
+            "states": {},
+            "states_omitted": 0,
             "failures": {},
             "restart_to_load": [],
+            "reload_pending": [],
+            "withheld": {},
+            "withheld_omitted": 0,
+            "sign_in_suspected": [],
         }
 
     def test_failure_records_its_reason(self):
@@ -112,8 +125,14 @@ class TestBuckets:
             "ready": ["builder-mcp"],
             "failed": [],
             "awaiting_auth": [],
+            "states": {},
+            "states_omitted": 0,
             "failures": {},
             "restart_to_load": [],
+            "reload_pending": [],
+            "withheld": {},
+            "withheld_omitted": 0,
+            "sign_in_suspected": [],
         }
 
     def test_initialized_then_failure_moves_to_failed(self):
@@ -238,10 +257,10 @@ class TestSanitization:
         # A failing server's startup error can carry a credential; this payload
         # reaches a browser.
         r = McpSessionReport()
-        r.record_frame(_failed("s", "denied for AKIAIOSFODNN7EXAMPLE"), owned=True)
+        r.record_frame(_failed("s", f"denied for {_SECRET_TOKEN}"), owned=True)
         payload = r.payload()
         assert payload is not None
-        assert "AKIAIOSFODNN7EXAMPLE" not in payload["failures"]["s"]
+        assert _SECRET_TOKEN not in payload["failures"]["s"]
 
     def test_failure_text_is_capped(self):
         r = McpSessionReport()
@@ -345,25 +364,25 @@ class TestSupersetSemantics:
 
     def test_bucket_is_capped(self):
         r = McpSessionReport()
-        for i in range(_BUCKET_CAP + 25):
+        for i in range(_STATUS_CAP + 25):
             r.record_frame(_ready(f"s{i}"), owned=True)
         payload = r.payload()
         assert payload is not None
-        assert len(payload["ready"]) == _BUCKET_CAP
+        assert len(payload["ready"]) == _STATUS_CAP
 
     def test_a_dropped_failure_does_not_leave_its_reason_behind(self):
         # The reasons dict must obey the same cap as the bucket: storing a reason
         # for a name the cap dropped grows this payload without bound in exactly
         # the case the cap exists to bound.
         r = McpSessionReport()
-        for i in range(_BUCKET_CAP):
+        for i in range(_STATUS_CAP):
             r.record_frame(_failed(f"s{i}", f"boom {i}"), owned=True)
         r.record_frame(_failed("overflow", "boom overflow"), owned=True)
         payload = r.payload()
         assert payload is not None
         assert "overflow" not in payload["failed"]
         assert "overflow" not in payload["failures"]
-        assert len(payload["failures"]) == _BUCKET_CAP
+        assert len(payload["failures"]) == _STATUS_CAP
 
     def test_a_tracked_server_transitioning_into_a_full_bucket_is_not_erased(self):
         # The original bug's exact shape: a server the report already tracked
@@ -374,7 +393,7 @@ class TestSupersetSemantics:
         # report still tracks it. The transition must land: the tracked
         # server moves, and the oldest ready entry is evicted to make room.
         r = McpSessionReport()
-        for i in range(_BUCKET_CAP):
+        for i in range(_STATUS_CAP):
             r.record_frame(_ready(f"s{i}"), owned=True)
         r.record_frame(_failed("mover", "boom"), owned=True)
         r.record_frame(_ready("mover"), owned=True)
@@ -383,14 +402,14 @@ class TestSupersetSemantics:
         assert "mover" in payload["ready"]
         assert "mover" not in payload["failed"]
         assert "mover" not in payload["failures"]
-        assert len(payload["ready"]) == _BUCKET_CAP
+        assert len(payload["ready"]) == _STATUS_CAP
 
     def test_eviction_cleans_the_evicted_servers_failure_reason(self):
         # The evicted entry degrades to "no report"; leaving its reason in the
         # dict would keep presenting evidence about a server the buckets no
         # longer describe, and would let the dict outgrow the cap.
         r = McpSessionReport()
-        for i in range(_BUCKET_CAP):
+        for i in range(_STATUS_CAP):
             r.record_frame(_failed(f"s{i}", f"boom {i}"), owned=True)
         r.record_frame(_ready("mover"), owned=True)
         r.record_frame(_failed("mover", "moved boom"), owned=True)
@@ -401,7 +420,7 @@ class TestSupersetSemantics:
         # s0 was the oldest failed entry; its slot and reason both went.
         assert "s0" not in payload["failed"]
         assert "s0" not in payload["failures"]
-        assert len(payload["failures"]) == _BUCKET_CAP
+        assert len(payload["failures"]) == _STATUS_CAP
 
 
 class TestEventOwnershipReachesTheReport:
@@ -468,7 +487,14 @@ class TestEventOwnershipReachesTheReport:
             "def _record_session_mcp_event(\n"
         )
         assert calls == 3, f"expected 3 call sites, found {calls} — re-point this guard"
-        forwarded = src.count("fanout_no_owner=event.runtime_global")
+        # The OAuth draw is shared by the mid-turn arm and the between-turns
+        # link, so it forwards its own parameter and the arm hands it the event's.
+        helper_forwards = src.count("fanout_no_owner=runtime_global,")
+        assert helper_forwards == 1, "re-point this guard at the shared OAuth draw"
+        assert (
+            "        runtime_global=event.runtime_global,\n" in src
+        ), "the mid-turn OAuth arm does not hand the event's ownership to the draw"
+        forwarded = src.count("fanout_no_owner=event.runtime_global") + helper_forwards
         assert forwarded == calls, (
             "a _record_session_mcp_event call site does not forward the event's "
             "ownership, so that MCP kind still contaminates every co-tenant's report"
@@ -636,9 +662,8 @@ class TestKasReadinessExposure:
     ``origin: client`` and an 82-entry ``tools`` catalog, and EVERY
     ``_kiro/tools/didChange`` snapshot of the session lists only ``builtin``
     tags (``read``, ``write``, ``shell``, ``web``) -- with or without
-    ``tool_search`` in the agent's ``tools``. No MCP tag ever arrives. A barrier
-    that needed one timed out every KAS session start on that release with
-    ``kirocrew-core: tools not advertised``.
+    ``tool_search`` in the agent's ``tools``. No MCP tag ever arrives, so a barrier
+    that waits for one times out with ``kirocrew-core: tools not advertised``.
     """
 
     def _builtin_tags(self) -> JsonRpcMessage:
@@ -693,7 +718,7 @@ class TestKasReadinessExposure:
         ready.record(_tags("@kirocrew-dashboard/ping"))
         assert not ready.pending
         # A later full tag snapshot without the dashboard tag retracts the TAG
-        # evidence, as before this change; the core's catalog evidence stays.
+        # evidence; the core's catalog evidence stays.
         ready.record(self._builtin_tags())
         assert ready.pending == "kirocrew-dashboard: tools not advertised"
         assert "kirocrew-core" in ready.advertised

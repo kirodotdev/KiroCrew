@@ -6,12 +6,16 @@ import asyncio
 
 import pytest
 from slack_handler_helpers import _clean_approval_state  # noqa: F401
-from slack_handler_helpers import FakeProvider, FakeSessionManager
+from slack_handler_helpers import FakeProvider, FakeSessionManager, hide_slack_timing_footer
 
 from conftest import MockSlackClient
 from kiro_crew.messaging import auto_title
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.slack.handler import handle_message, set_allowed_users, set_owner_id
+
+#: These tests start background helper turns, which are skipped while the host's
+#: memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
 #: These tests exercise the SLACK side (thread renaming), not the record
 #: pin, so they pass the value production supplies when there is nothing to
@@ -371,7 +375,9 @@ class TestAutoTitleSlack:
             )
 
         assert not [
-            r for r in caplog.records if r.levelno >= logging.WARNING
+            r
+            for r in caplog.records
+            if r.name == auto_title.logger.name and r.levelno >= logging.WARNING
         ], "timeout must not warn"
         assert [
             r
@@ -469,6 +475,8 @@ class TestAutoTitleSlack:
             conversation_log=mock_log,
         )
         mock_log.set_title.assert_called_once_with("thread1", "ETL Debug")
+        titled = [a[1]["title"] for a in slack.actions if a[0] == "set_thread_title"]
+        assert titled == ["ETL Debug"]
 
 
 class TestCompactCommand:
@@ -726,6 +734,20 @@ class TestCompactCommand:
         assert footer["blocks"][0]["type"] == "context"
         assert "Finished in" in footer["text"]
         assert "ctx" not in footer["text"], "Footer must NOT include stale ctx% after compact"
+
+    @pytest.mark.asyncio
+    async def test_compact_posts_no_footer_when_the_timing_footer_is_hidden(
+        self, monkeypatch, tmp_path
+    ):
+        hide_slack_timing_footer(monkeypatch, tmp_path)
+        provider = self._make_provider_with_compact()
+        sessions = self._make_sessions_with_active(provider)
+        slack = MockSlackClient()
+
+        await handle_message(slack, sessions, "C1", "!compact", "thread1", "msg1", "U_OWNER")
+
+        assert "Context compacted" in " ".join(self._posted_texts(slack))
+        assert [a for a in slack.actions if a[0] == "blocks"] == [], "no footer may post"
 
     @pytest.mark.asyncio
     async def test_compact_timeout_reports_gracefully(self):

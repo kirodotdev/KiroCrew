@@ -19,14 +19,30 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew.messaging.link import canonical_key
-from kiro_crew.session_lifecycle_parts.parked_queue import _park_queue
+from kiro_crew.session_lifecycle_parts.parked_queue import _park_queue, allocation_identity
 from kiro_crew.session_lifecycle_parts.stop_decline import StopOutcome, _compaction_waits_for_turn
+from kiro_crew.session_lifecycle_parts.teardown import _track_respawn, _untrack_respawn
 
 if TYPE_CHECKING:
-    from kiro_crew.session_lifecycle import SessionLifecycleService
+    from kiro_crew.session_lifecycle import SessionLifecycleService, _SessionEntry
 
 
 CancelOutcome = Literal["acked", "timeout", "no_turn", "error"]
+
+#: How often stopping a parent's shared runs re-reads whether each run's reap has
+#: started. Short: the caller is held until they have.
+_SHARED_CHILD_POLL_SECS = 0.05
+
+#: Cap on how long stopping a parent's shared runs holds its caller. The wait
+#: ends once every reap has started, which takes a few loop turns, so this only
+#: bounds a reap that never starts. Short, because the hard Stop is the escape
+#: hatch for a parent process that has stopped responding.
+_SHARED_CHILD_STOP_WAIT_SECS = 2.0
+
+#: How long a cancelled respawn waits for the teardown of the closed chat's successor
+#: it already took out of the registry (``_end_closed_successor``): long enough for a
+#: provider shutdown, bounded so a hung one cannot hold ``close_all`` past it.
+_CLOSED_SUCCESSOR_END_WAIT_SECS = 10.0
 
 
 @dataclass(slots=True)
@@ -100,6 +116,18 @@ def open_replay_gap(self: SessionLifecycleService, key: str) -> None:
         self.state.replay_gaps[gap_key] = _ReplayGap(owner=asyncio.current_task())
 
 
+def has_open_replay_gap(self: SessionLifecycleService, key: str) -> bool:
+    """Whether *key* is held in a reset-to-reacquire window right now.
+
+    While the gap is open the live session is popped, so ``is_busy`` reads
+    False even though a turn is mid-reprojection on the key. The dashboard
+    Stop probe reads this too, so a Stop pressed during the gap routes through
+    :meth:`stop_turn` (which records it via :meth:`note_stop`) instead of
+    returning idle and letting the re-claimed turn run.
+    """
+    return canonical_key(key) in self.state.replay_gaps
+
+
 def close_replay_gap(self: SessionLifecycleService, key: str) -> None:
     """End the window :meth:`open_replay_gap` opened. Idempotent.
 
@@ -124,12 +152,40 @@ def _discard_replay_gap(self: SessionLifecycleService, gap_key: str) -> None:
         gap.closed.set()
 
 
-def _orphan_turn_holder(self: SessionLifecycleService, key: str, session: Any) -> None:
-    """Remember the task holding a popped session's permit; see ``orphaned_holders``."""
+def _orphan_turn_holder(self: SessionLifecycleService, key: str, session: Any) -> bool:
+    """Remember the task holding a popped session's permit; see ``orphaned_holders``.
+
+    Returns whether a holder was recorded. A locked permit with no named holder
+    is one a release has just handed to a parked claimant that has not run yet
+    (``release`` clears ``turn_owner`` in the same step): nobody here owes it a
+    release, and the claimant gives it back itself when it finds the session
+    gone. Records of holders that already finished are dropped on the way in,
+    so a holder that never made its owed release cannot pin the entry.
+    """
     holder = getattr(session, "turn_owner", None)
     if holder is None or not getattr(session, "semaphore").locked():
-        return
-    self.state.orphaned_holders.setdefault(canonical_key(key), set()).add(holder)
+        return False
+    holders = self.state.orphaned_holders.setdefault(canonical_key(key), set())
+    holders.difference_update([task for task in holders if task.done()])
+    holders.add(holder)
+    return True
+
+
+def retire_turn_permit(self: SessionLifecycleService, key: str, session: Any) -> None:
+    """Settle the turn permit of a session every teardown verb has just popped.
+
+    Run in the same lock hold as the pop, before any await. When a turn still
+    holds the popped permit, the holder is recorded first, so its late
+    key-only release is absorbed rather than landing on a successor, and the
+    permit is then released once so the claimants parked on it wake, find the
+    session gone and re-enter the claim. That release ends the holding, so it
+    clears ``turn_owner`` as every release does. A permit nobody holds, or one
+    already handed to a claimant that has not run yet, is left alone: releasing
+    it again would over-release the semaphore.
+    """
+    if self._orphan_turn_holder(key, session):
+        session.turn_owner = None
+        self._wake_turn_waiters(session)
 
 
 def _calling_task() -> asyncio.Task[Any] | None:
@@ -186,6 +242,7 @@ def _wake_turn_waiters(session: Any) -> None:
     release wakes the next. Called in the same tick as the pop, so the
     woken task's validation cannot observe the session still registered.
     A permit nobody holds has nobody waiting on it and is left alone.
+    Reached only through ``retire_turn_permit``, once a holder is recorded.
     """
     semaphore = getattr(session, "semaphore", None)
     if semaphore is not None and semaphore.locked():
@@ -363,36 +420,161 @@ async def stop_turn(
             self._deps.monotonic() - t0,
         )
 
-    # Abort pooled gateway work before killing the owning provider.
-    await owner._send_abort_for_session(key, session)
-    if preserve_queue:
-        # ``reset`` pops the session and unlinks whatever its queue still
-        # holds. A caller that asked to keep the queue has usually detached
-        # it already, but an entry admitted between that detach and this
-        # line sits on the session now: parked here, so the successor
-        # handoff (``hand_queue_to_successor``) delivers it too.
-        late = tuple(session.queue)
-        if late:
-            session.queue.clear()
-            _park_queue(owner, key, late)
-    await owner.reset(key)
+    # A close during the cancel wait popped this session, and a reopened chat may
+    # have registered its own since: the Stop then has nothing left to end and
+    # starts no successor. ``expect_session`` keeps the reset on this session
+    # across the abort's await too.
+    ck = canonical_key(key)
+    marker = asyncio.current_task()
+    torn = closed = False
+    if owner._sessions.get(key) is session:
+        # Tracked like a respawn until the reset returns, so a ``remove`` or
+        # ``destroy`` during the abort or the reset's teardown marks it.
+        if marker is not None:
+            self.state.respawns.setdefault(ck, set()).add(marker)
+        try:
+            # Abort pooled gateway work before killing the owning provider.
+            await owner._send_abort_for_session(key, session)
+            if preserve_queue and owner._sessions.get(key) is session:
+                # ``reset`` pops the session and unlinks whatever its queue still
+                # holds. A caller that asked to keep the queue has usually detached
+                # it already, but an entry admitted between that detach and this
+                # line sits on the session now: parked here, so the successor
+                # handoff (``hand_queue_to_successor``) delivers it too.
+                late = tuple(session.queue)
+                if late:
+                    session.queue.clear()
+                    _park_queue(owner, key, late)
+            # The runs that share this parent's process die with it, so the reset
+            # stops them first, by name, after its pop (``stop_shared_children``).
+            torn = await owner.reset(key, expect_session=session, stop_shared_children=True)
+        finally:
+            if marker is not None:
+                closed = self.state.closed_respawns.pop(marker, None) is not None
+                _untrack_respawn(self.state, ck, marker)
     elapsed = self._deps.monotonic() - t0
     logger.info(
         "stop_turn outcome=hard-done session=%s elapsed=%.2fs",
         key,
         elapsed,
     )
-    # Retain the task strongly until completion; the event loop alone keeps
-    # only a weak reference.
-    task = asyncio.create_task(owner._eager_respawn(key))
-    owner._background_tasks.add(task)
-    task.add_done_callback(owner._background_tasks.discard)
+    # The successor starts under the stopped session's own identity, as the
+    # reset successor does: a later claim takes a live session as-is, so the
+    # chat runs on the agent it is set to. Retain the task strongly until
+    # completion; the event loop alone keeps only a weak reference.
+    if torn and not closed:
+        task = asyncio.create_task(self._respawn_as(key, allocation_identity(owner, key, session)))
+        owner._background_tasks.add(task)
+        task.add_done_callback(owner._background_tasks.discard)
+        _track_respawn(self.state, key, task)
+    else:
+        logger.info("stop_turn: %s closed during the Stop; no successor started", key)
     if on_hard:
         try:
             await on_hard()
         except Exception:
             logger.warning("on_hard hook failed for %s", key, exc_info=True)
     return "hard"
+
+
+def _select_shared_children(self: SessionLifecycleService, key: str) -> tuple[Any, ...]:
+    """The run records of *key*'s sub-agents that share its process, for a hard Stop's reset.
+
+    The reset is a recycle and spares the parent's runs by design, but it shuts
+    down the process a session-sharing run lives on (the parent's own runtime, or
+    the companion runtime the reset releases). Left to that, each such run dies
+    as a runtime death nothing claimed: ``_run`` reads the death as an echo of a
+    teardown only under ``_reap_started``, so it records a failure with
+    "killed (provider shutdown)" for a run the user just stopped. The reset
+    therefore stops these runs itself (:func:`_stop_shared_children`) before the
+    provider shutdown. A run on a dedicated process survives the recycle and is
+    left alone. The compaction restart's wait for co-tenants
+    (``CompactionCoordinator._live_cotenants``) reads the same selection.
+
+    Synchronous, for the reason ``_snapshot_parent_children`` is: the reset calls
+    it in the lock hold that pops the session, before any await could let a
+    successor's runs register under the same key.
+    """
+    runs: Any = self._child_teardown
+    if runs is None or not key:
+        return ()
+    try:
+        return tuple(
+            info
+            for info in runs.running
+            if info.parent_session_key == key
+            and runs.has_live_shared_session(info.conversation_key or f"subagent:{info.id}")
+        )
+    except Exception:
+        self._deps.logger.exception(
+            "Listing the sub-agents that share the process of %s failed", key
+        )
+        return ()
+
+
+async def _stop_shared_children(
+    self: SessionLifecycleService,
+    key: str,
+    targets: "tuple[Any, ...]",
+    *,
+    origin: str = "stopped by a hard Stop of the parent",
+) -> None:
+    """Stop the runs :func:`_select_shared_children` named, ahead of the shutdown.
+
+    The one stop step for runs that share a parent's process, used by a hard
+    Stop's reset and by the compaction restart's wait for co-tenants. Each run is
+    named as a neutral user stop with *origin*, unless a reap already in flight
+    wrote its own cause. The stamps go on inside each run's cancel coroutine,
+    with no await before ``cancel``, so a deadline reap cannot start between the
+    stamp and the cancel.
+
+    ``cancel`` is the ordinary single-run Stop. The cancels run as a background
+    task, and this waits only until each run's reap has started
+    (``_reap_started``) or its ending is recorded (``done``). That is what makes
+    the death the shutdown then causes read as the echo of this stop, and a reap
+    sets it before its first await, so the wait is normally a few loop turns
+    even when the shared process has stopped responding. The rest of each reap, its
+    session teardown and the "stopped" report into the conversation that
+    resumes, continues in the background. ``_SHARED_CHILD_STOP_WAIT_SECS`` caps
+    the wait for a reap that never starts.
+    """
+    runs: Any = self._child_teardown
+    if runs is None or not targets:
+        return
+    logger = self._deps.logger
+
+    async def _cancel_one(info: Any) -> bool:
+        if not info._reap_started:
+            if not info._reap_reason:
+                info._reap_reason = "user_stop"
+            if not info._stop_origin:
+                info._stop_origin = origin
+        return await runs.cancel(info.id)
+
+    async def _cancel_targets() -> None:
+        await asyncio.gather(*(_cancel_one(info) for info in targets), return_exceptions=True)
+
+    ids = [info.id for info in targets]
+    logger.warning("%s: stopping sub-agents %s that share the process of %s", origin, ids, key)
+    task = asyncio.create_task(_cancel_targets())
+    self._owner._background_tasks.add(task)
+    task.add_done_callback(self._owner._background_tasks.discard)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _SHARED_CHILD_STOP_WAIT_SECS
+    while not task.done() and not all(info._reap_started or info.done for info in targets):
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            logger.warning(
+                "%s: the reaps of sub-agents %s of %s did not start within %.0fs; they "
+                "continue in the background",
+                origin,
+                ids,
+                key,
+                _SHARED_CHILD_STOP_WAIT_SECS,
+            )
+            return
+        # ``asyncio.wait`` never cancels the task it watches.
+        await asyncio.wait({task}, timeout=min(remaining, _SHARED_CHILD_POLL_SECS))
 
 
 async def _send_abort_for_session(self: SessionLifecycleService, key: str, session: Any) -> None:
@@ -455,8 +637,9 @@ async def _eager_respawn(self: SessionLifecycleService, key: str) -> None:
 async def _respawn_as(self: SessionLifecycleService, key: str, identity: dict[str, Any]) -> None:
     """Start a successor for *key* under *identity* and release its lease.
 
-    The reset's counterpart of :meth:`_eager_respawn`: registration adopts the
-    entries the reset parked, and the release wakes their channels' drains.
+    The reset's and the hard Stop's counterpart of :meth:`_eager_respawn`:
+    registration adopts the entries the reset parked, and the release wakes
+    their channels' drains.
     The successor's first-turn observation belongs to the first queued turn,
     not to this call: a non-speculative creator registers its session with
     nothing armed and keeps the observation for itself, so it is re-armed
@@ -464,6 +647,10 @@ async def _respawn_as(self: SessionLifecycleService, key: str, identity: dict[st
     still reads as a fresh start and the queued turn replays the history.
     """
     owner = self._owner
+    me = asyncio.current_task()
+    if me in self.state.closed_respawns:
+        self._deps.logger.debug("Respawn of %s skipped: its chat closed before it ran", key)
+        return
     try:
         provider, is_new, resumed = await owner.get_or_create(key, **identity)
     except Exception:
@@ -471,15 +658,82 @@ async def _respawn_as(self: SessionLifecycleService, key: str, identity: dict[st
         return
     try:
         live = owner._sessions.get(key)
+        if not is_new or live is None or live.provider is not provider:
+            live = None  # not the session this start registered
         constants = self._deps.constants()
-        if (
-            is_new
-            and live is not None
-            and live.provider is provider
-            and live.first_turn is constants.first_turn_nothing_armed
-        ):
+        if live is not None and live.first_turn is constants.first_turn_nothing_armed:
             live.first_turn = (
                 constants.first_turn_resumed if resumed else constants.first_turn_fresh
             )
+        if live is not None and me in self.state.closed_respawns:
+            registered_by = getattr(live, "registered_by", None)
+            if registered_by is None or registered_by() is not me:
+                # A concurrent start (a prewarm of the reopened chat) registered
+                # the session and this start lost the race: it is not ours to end.
+                self._deps.logger.info(
+                    "Respawn of %s lost to another start after its chat closed", key
+                )
+                return
+            # Closed (``remove``) or deleted (``destroy``) while this start was in
+            # flight, so the close found no session to end. Ended here with the
+            # same verb while this task still holds the permit, so no claim took
+            # the session first; the release below is absorbed as the popped
+            # permit's. ``destroy`` again deletes the map entry the registration
+            # wrote, and keeps the autocompact override the first one already
+            # handled. Each verb parks the session's queue for the key's next
+            # session in its own pop's lock hold, because its task is closed.
+            self._deps.logger.info("Respawn of %s started after its chat closed; ending", key)
+            await _end_closed_successor(self, key, me, live)
     finally:
         owner.release(key)
+
+
+async def _end_closed_successor(
+    lifecycle: SessionLifecycleService,
+    key: str,
+    me: Any,
+    successor: _SessionEntry,
+) -> None:
+    """End the successor a closed respawn registered, even if the respawn is cancelled.
+
+    The verb ends *successor* only: in its pop's lock hold it checks that the key
+    still holds that session (``remove`` through ``successor_endings``, ``destroy``
+    through ``should_destroy``), so a close and a reopen that land before it leave
+    the reopened chat's session alone. A ``destroy`` also runs when the key holds no
+    session and no start is in flight, so a close that ended the successor first
+    still leaves the deleted chat unmapped.
+
+    After the verb pops the successor out of the registry, ``close_all`` cannot
+    see it, so a cancel of the respawn there (``close_all`` cancels the background
+    tasks) would leave its process running. The verb runs as its own task, carrying
+    the respawn's closed mark so it parks the queue as the respawn would, and that
+    mark holds it until it ends; it is kept out of the background tasks
+    ``close_all`` cancels. A cancel waits for it, bounded, then propagates.
+    """
+    owner = lifecycle._owner
+    closed = lifecycle.state.closed_respawns
+    destroyed = closed[me]
+
+    def still_the_successors() -> bool:
+        current = owner._sessions.get(key)
+        return current is successor or (
+            current is None and not owner._has_allocation_reservation(key)
+        )
+
+    ending = asyncio.create_task(
+        lifecycle.destroy(
+            key, should_destroy=still_the_successors, preserve_autocompact_override=True
+        )
+        if destroyed
+        else lifecycle.remove(key, forget_unused_start=True)
+    )
+    closed[ending] = destroyed
+    endings = lifecycle.state.successor_endings
+    endings[ending] = successor
+    ending.add_done_callback(lambda done: (closed.pop(done, None), endings.pop(done, None)))
+    try:
+        await asyncio.shield(ending)
+    except asyncio.CancelledError:
+        if not ending.done():
+            await asyncio.wait({ending}, timeout=_CLOSED_SUCCESSOR_END_WAIT_SECS)
+        raise

@@ -14,8 +14,8 @@ import logging
 import os
 import re
 import threading
-import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -67,6 +67,14 @@ class TestRotateAtCap:
         assert not live.exists()
 
 
+def _rotation_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING and r.name == "kiro_crew.jsonl_util"
+    ]
+
+
 class TestBestEffort:
     """NEVER raises: any failure degrades to not rotating, so the caller's
     append still lands the record. Failures are induced with REAL ``OSError``s
@@ -85,6 +93,35 @@ class TestBestEffort:
         assert (tmp_path / "log.jsonl.1").is_dir()
         assert live.exists(), "a failed rotation must leave the live file appendable"
 
+    def test_refused_rename_warns_once_per_interval(self, tmp_path, caplog, monkeypatch):
+        """A refused rename is the log passing its bound; it must leave a record,
+        but not one per append while the holder keeps refusing."""
+        clock = [1_000.0]
+        monkeypatch.setattr(
+            jsonl_util, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False
+        )
+        live = tmp_path / "log.jsonl"
+        live.write_bytes(b"x" * (CAP + 10))
+        (tmp_path / "log.jsonl.1").mkdir()
+
+        def warnings() -> list[str]:
+            return _rotation_warnings(caplog)
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.jsonl_util"):
+            rotate_jsonl_at(live, CAP)
+            assert len(warnings()) == 1, "a refused rename must leave a record"
+            assert str(live) in warnings()[0]
+            assert "IsADirectoryError" in warnings()[0] or "PermissionError" in warnings()[0]
+
+            clock[0] += 300.0  # the next append, well inside the interval
+            rotate_jsonl_at(live, CAP)
+            assert len(warnings()) == 1, "a retry inside the interval repeats nothing"
+
+            clock[0] += jsonl_util.ROTATE_REFUSED_WARN_INTERVAL_SECS
+            rotate_jsonl_at(live, CAP)
+            assert len(warnings()) == 2, "the interval elapsed: the stuck bound is reported again"
+        assert live.exists()
+
     def test_lock_open_failure_does_not_raise(self, tmp_path):
         """An unopenable lock file (fd exhaustion, restrictive dir ACL) must
         degrade to not rotating — fd/disk exhaustion is a leading cause of the
@@ -96,6 +133,42 @@ class TestBestEffort:
         rotate_jsonl_at(live, CAP)  # must not raise
         assert not (tmp_path / "log.jsonl.1").exists()
         assert live.exists()
+
+    def test_unopenable_lock_file_warns_once_per_interval_while_over_cap(
+        self, tmp_path, caplog, monkeypatch
+    ):
+        """A lock file that cannot be opened stops the rotation before the rename,
+        so an over-cap log needs the same rate-limited record a refused rename
+        leaves; a log that needs no rotation (under the cap, or missing) leaves none."""
+        clock = [1_000.0]
+        monkeypatch.setattr(
+            jsonl_util, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False
+        )
+        live = tmp_path / "log.jsonl"
+        live.write_bytes(b"x" * (CAP - 1))
+        (tmp_path / "log.jsonl.lock").mkdir()
+        absent = tmp_path / "absent.jsonl"
+        (tmp_path / "absent.jsonl.lock").mkdir()
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.jsonl_util"):
+            rotate_jsonl_at(live, CAP)
+            rotate_jsonl_at(absent, CAP)
+            assert _rotation_warnings(caplog) == [], "nothing needed rotating"
+
+            live.write_bytes(b"x" * (CAP + 10))
+            rotate_jsonl_at(live, CAP)
+            warned = _rotation_warnings(caplog)
+            assert len(warned) == 1, "an over-cap log that cannot rotate must leave a record"
+            assert str(live) in warned[0]
+            assert "IsADirectoryError" in warned[0] or "PermissionError" in warned[0]
+
+            clock[0] += 300.0  # the next append, well inside the interval
+            rotate_jsonl_at(live, CAP)
+            assert len(_rotation_warnings(caplog)) == 1, "a retry inside the interval is silent"
+
+            clock[0] += jsonl_util.ROTATE_REFUSED_WARN_INTERVAL_SECS
+            rotate_jsonl_at(live, CAP)
+            assert len(_rotation_warnings(caplog)) == 2, "the interval elapsed: reported again"
 
     def test_unusable_path_value_does_not_raise(self, tmp_path):
         """The contract covers ``ValueError`` too (e.g. an embedded NUL, which
@@ -308,14 +381,28 @@ class TestBoundedRecordReaders:
     def test_strict_reader_does_not_drain_the_hostile_tail(self, tmp_path):
         """Aborting must not first walk a multi-GB line to its end.
 
-        Proven by position: the handle stops within one read of the cap rather
-        than at EOF, so the reader never paid for the rest of the record.
+        Proven by position: the handle stops within one read-ahead chunk of the
+        cap rather than at EOF, so the reader never paid for the rest of the record.
         """
-        path = self._write(tmp_path, b"y" * 5000 + b"\n")
+        from kiro_crew.jsonl_util import _FRAME_CHUNK
+
+        path = self._write(tmp_path, b"y" * (4 * _FRAME_CHUNK) + b"\n")
         with open(path, "rb") as fh:
             with pytest.raises(OversizedRecord):
                 list(strict_records(fh, path, cap=200))
-            assert fh.tell() <= 201 * 2, f"drained to {fh.tell()} of {path.stat().st_size}"
+            limit = 201 * 2 + _FRAME_CHUNK
+            assert fh.tell() <= limit, f"drained to {fh.tell()} of {path.stat().st_size}"
+
+    def test_taking_one_record_reads_one_chunk_at_the_default_cap(self, tmp_path):
+        """A page read stops early; at the default 128 MiB cap the read-ahead must
+        still be one chunk, not the rest of the file."""
+        from kiro_crew.jsonl_util import _FRAME_CHUNK
+
+        path = self._write(tmp_path, *([b'{"a":1}\n'] * (4 * _FRAME_CHUNK // 8)))
+        with open(path, "rb") as fh:
+            first = next(iter(strict_raw_records(fh, path)))
+            assert first == b'{"a":1}\n'
+            assert fh.tell() <= 2 * _FRAME_CHUNK, f"read {fh.tell()} of {path.stat().st_size}"
 
     def test_raw_readers_yield_undecoded_bytes(self, tmp_path):
         """A byte no codec can decode survives the raw readers verbatim."""
@@ -458,7 +545,7 @@ class TestBoundedRecordReaders:
         """A pending carriage return is a TERMINATOR half, not body.
 
         `readline(cap + 1)` stops after the carriage return of a CRLF whose line
-        feed is in the next read. `_boundary_end` rightly refuses to split there,
+        feed is in the next read. `_BoundaryScan.end` rightly refuses to split there,
         so that byte sits in the buffer -- but counting it as body makes an
         exactly-at-cap record look like cap + 1 and rejects a record that is
         legal. Downstream that suppressed a real activity entry.
@@ -495,10 +582,10 @@ class TestBoundedRecordReaders:
         - Searching ``\\n`` afresh per record without the cache walks to the end
           of a file that holds no ``\\n`` until its last byte, once per record.
 
-        Cost added OFF the seam -- say, copying the tail once per record while
-        still searching by offset -- is invisible to any trace, so a generous
-        absolute ``process_time`` budget backstops a catastrophic blowup, per the
-        testing convention's "keep a small-n absolute assertion alongside".
+        Cost added OFF the seam in Python -- say, a per-record walk over what was
+        already read while still searching by offset -- is invisible to the
+        trace, so the interpreter instructions the whole read executes are counted
+        at three file sizes and must grow linearly.
         """
 
         class _TraceFind:
@@ -568,17 +655,31 @@ class TestBoundedRecordReaders:
         # nothing to the constant per-buffer overhead.
         assert len(doubled) - len(base) == count, (len(base), len(doubled))
 
-        # Catastrophic-blowup backstop: two orders of magnitude of headroom that
-        # neither a loaded shared runner nor coverage tracing crosses.
-        budget_path = tmp_path / f"dense{count * 2}.jsonl"
-        begin = time.process_time()
-        with open(budget_path, "rb") as fh:
-            again = sum(1 for _ in bounded_raw_records(fh, budget_path, cap=64 * 1024 * 1024))
-        elapsed = time.process_time() - begin
-        assert again == count * 2, again
-        assert elapsed < 5.0, (
-            f"reading {count * 2} records took {elapsed:.2f}s of process time, "
-            "a catastrophic blowup no runner slowness explains"
+        # Off-seam backstop: the read's interpreter work at 2 000, 4 000 and 6 000
+        # records grows by the same amount per step, so no per-record cost grows
+        # with the records already read. The count is fixed by what the code
+        # does, so neither a loaded runner nor coverage moves it.
+        from denied_commands_security_helpers import _interpreter_work, _linear_work
+
+        def read_all(records: int) -> int:
+            budget_path = tmp_path / f"work{records}.jsonl"
+            budget_path.write_bytes(b'{"a":1}\r' * records + b"\n")
+            got: list[int] = []
+
+            def read() -> None:
+                with open(budget_path, "rb") as fh:
+                    got.append(
+                        sum(1 for _ in bounded_raw_records(fh, budget_path, cap=64 * 1024 * 1024))
+                    )
+
+            work = _interpreter_work(read)
+            assert got == [records], got
+            return work
+
+        work = [read_all(records) for records in (2_000, 4_000, 6_000)]
+        assert _linear_work(work), (
+            f"interpreter work {work} at 2000/4000/6000 records: the read does more "
+            "per record the more records it has already read"
         )
 
     def test_strict_reader_refuses_invalid_utf8_rather_than_replacing_it(self, tmp_path):
@@ -629,6 +730,7 @@ class TestBoundedRecordReaders:
 # Kernel-synthesised pseudo-files: an agent cannot write a multi-GB newline-free
 # line into /proc, and the line lengths are fixed by the kernel.
 _KERNEL_PSEUDO_FILE_READERS = {
+    ("kernel_oom_log.py", "/proc/vmstat"),
     ("dashboard/handlers_system.py", "/proc/meminfo"),
     ("dashboard/handlers_system.py", "/proc/net/dev"),
     ("platform_compat_liveness.py", "/proc/<pid>/status"),
@@ -655,11 +757,18 @@ _DEFERRED_READERS: set[str] = set()
 # over-cap record either -- its count has to equal the whole-file read's.
 _WHOLE_FILE_PEERS = {"transcript_count.py"}
 
+# Iterates an HTTP response, not a file: the stdio bridge reads the event stream
+# a remote MCP server answers with, from the url in the operator's own agent
+# file. No agent-writable tree is read, and the same response's JSON branch is
+# one whole-body `read()`, so a line of the stream is no larger than that read.
+_NETWORK_STREAM_READERS = {"kas_http_bridge.py"}
+
 _ALLOWED_UNBOUNDED_FILES = (
     {path for path, _ in _KERNEL_PSEUDO_FILE_READERS}
     | _FENCED_READERS
     | _DEFERRED_READERS
     | _WHOLE_FILE_PEERS
+    | _NETWORK_STREAM_READERS
 )
 
 
@@ -905,3 +1014,45 @@ class TestFramingMatchesTheRegexWalk:
         new = list(jsonl_util._frames_with_offsets(_ReadlineOnly(data), 8))
         old = list(_reference_frames_with_offsets(_ReadlineOnly(data), 8))
         assert new == old
+
+    @pytest.mark.parametrize("chunk,block", [(1, 1), (3, 2), (5, 64), (64, 3), (64, 1 << 18)])
+    def test_tiny_reads_and_blocks_frame_identically(self, tmp_path, monkeypatch, chunk, block):
+        # Small read-ahead chunks and line blocks put a chunk or block edge
+        # inside records, terminators and CRLF pairs on most cases.
+        import random
+
+        monkeypatch.setattr(jsonl_util, "_FRAME_CHUNK", chunk)
+        monkeypatch.setattr(jsonl_util, "_FRAME_BLOCK", block)
+        rng = random.Random(chunk * 1000 + block)
+        tokens = [b"\n", b"\r", b"\r\n", b"{}", b"x", b"\xe4\xb8\xad"]
+        for case in range(150):
+            cap = rng.choice([1, 2, 5, 8, 64])
+            data = b"".join(
+                b"y" * rng.randrange(0, cap + 4) if rng.random() < 0.3 else rng.choice(tokens)
+                for _ in range(rng.randrange(0, 40))
+            )
+            new, old = self._both(tmp_path, data, cap)
+            assert new == old, (case, cap, data)
+
+    def test_a_chunk_of_short_records_is_taken_in_blocks(self, tmp_path, monkeypatch):
+        # One call per record from the read-ahead made framing a short-row
+        # transcript about twice as slow; whole lines come in blocks instead.
+        path = tmp_path / "rows.jsonl"
+        path.write_bytes(b'{"a":1}\n' * 2000)
+        calls = 0
+
+        def counted(real):
+            def wrapper(self, size):
+                nonlocal calls
+                calls += 1
+                return real(self, size)
+
+            return wrapper
+
+        for name in ("readline", "read_lines"):
+            real = getattr(jsonl_util._ChunkedLines, name)
+            monkeypatch.setattr(jsonl_util._ChunkedLines, name, counted(real))
+        with open(path, "rb") as fh:
+            frames = list(jsonl_util._frames_with_offsets(fh, 1024))
+        assert len(frames) == 2000
+        assert calls < 20, calls

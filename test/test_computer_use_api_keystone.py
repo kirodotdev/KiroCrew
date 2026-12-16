@@ -60,7 +60,7 @@ def _app_client(app_name: str = "pwn") -> TestClient:
 
 
 class TestAnAppTokenCannotWriteTheKeystone:
-    """The one write the keystone design exists to prevent (reviewer finding).
+    """The one write the keystone design exists to prevent.
 
     ``enable_state.save_state`` deliberately bypasses ``is_sensitive_path`` — that is
     what lets the operator's own Settings panel write a file the agent cannot read or
@@ -121,7 +121,7 @@ class TestAnAppTokenCannotWriteTheKeystone:
 
 
 class TestMixedSaveIsAllOrNothing:
-    """A mixed state+limits PUT must not half-apply (reviewer finding).
+    """A mixed state+limits PUT must not half-apply.
 
     The keystone write lands first, so a corrupt ``config.json`` can leave the
     SECURITY state applied — the feature enabled, or the real-pointer opt-in set —
@@ -390,6 +390,32 @@ class TestEnableRestartsSessions:
         assert held == [True], "the spec rebuild ran outside the config lock"
 
     @pytest.mark.asyncio
+    async def test_the_flip_rewrites_each_app_under_its_lifecycle_lock(
+        self, state_file, monkeypatch
+    ):
+        """App agents copy the gated ``kirocrew-computer`` entry too, so the flip
+        rewrites them, each under its app's lifecycle lock (an update or disable in
+        flight must not interleave) and outside the config lock nested inside it."""
+        from kiro_crew.apps import bridges
+        from kiro_crew.apps.manager import app_lifecycle_lock
+        from kiro_crew.dashboard.handlers.agents import _get_config_lock
+
+        self._spy(monkeypatch)
+        config_lock = _get_config_lock()
+        app_lock = app_lifecycle_lock("an-app")
+        held: list[tuple[str, bool, bool]] = []
+        monkeypatch.setattr(bridges, "list_apps", lambda: [{"name": "an-app", "enabled": True}])
+        monkeypatch.setattr(
+            bridges,
+            "refresh_app_agents_if_enabled",
+            lambda name: held.append((name, app_lock.locked(), config_lock.locked())),
+        )
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"enabled": True})
+        assert resp.status == 200
+        assert held == [("an-app", True, False)]
+
+    @pytest.mark.asyncio
     async def test_no_test_here_can_reach_the_REAL_spec_rebuild(self, state_file, monkeypatch):
         """Ratchet for the ``no_agent_spec_rewrite`` autouse fixture.
 
@@ -581,3 +607,103 @@ class TestAMalformedKeystoneStillRendersSettings:
         state_file.write_text(json.dumps({"enabled": True, "allowed_apps": "Preview"}))
         with pytest.raises(PolicyStateError):
             enable_state.load_policy_config()
+
+
+class TestKeepScreenAwakeLivesInTheKeystone:
+    """Keep the screen awake also holds off the screen lock, so it is the owner's switch."""
+
+    @pytest.mark.asyncio
+    async def test_it_reads_off_by_default(self, home):
+        async with _client() as client:
+            body = await (await client.get("/api/computer-use/config")).json()
+        assert body["keep_screen_awake"] is False
+
+    @pytest.mark.asyncio
+    async def test_the_owner_turns_it_on_in_the_keystone_only(
+        self, state_file: Path, config_file: Path
+    ):
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"keep_screen_awake": True})
+            body = await resp.json()
+        assert resp.status == 200
+        assert body["keep_screen_awake"] is True
+        assert json.loads(state_file.read_text(encoding="utf-8"))["keep_screen_awake"] is True
+        if config_file.exists():
+            section = json.loads(config_file.read_text(encoding="utf-8")).get("computer_use", {})
+            assert "keep_screen_awake" not in section
+
+    @pytest.mark.asyncio
+    async def test_a_non_boolean_is_refused(self, state_file: Path):
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"keep_screen_awake": "yes"})
+            body = await resp.json()
+        assert resp.status == 400
+        assert body["code"] == "invalid_field_type"
+        assert not state_file.exists()
+
+    @pytest.mark.asyncio
+    async def test_an_app_token_cannot_turn_it_on(self, home, state_file):
+        async with _app_client() as client:
+            resp = await client.put("/api/computer-use/config", json={"keep_screen_awake": True})
+        assert resp.status == 403
+        assert (
+            not state_file.exists()
+            or json.loads(state_file.read_text()).get("keep_screen_awake") is not True
+        )
+
+    def test_a_config_json_value_does_not_turn_it_on(self, home, config_file: Path):
+        config_file.write_text(
+            json.dumps({"computer_use": {"keep_screen_awake": True}}), encoding="utf-8"
+        )
+        assert enable_state.keep_screen_awake() is False
+
+
+class TestThePrivateDesktopSwitchLivesInTheKeystone:
+    """``virtual_desktop`` runs apps outside the sandbox, so only Start and Stop write it."""
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [(True, True), (False, False), ("true", False), (1, False), (None, False)],
+    )
+    def test_only_a_real_true_turns_it_on(self, value, expected) -> None:
+        assert enable_state.virtual_desktop({"virtual_desktop": value}) is expected
+
+    def test_an_absent_or_unreadable_keystone_reads_off(self, state_file: Path) -> None:
+        assert enable_state.virtual_desktop() is False
+        state_file.write_text("{not json", encoding="utf-8")
+        assert enable_state.virtual_desktop() is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("value", [True, False])
+    async def test_the_put_refuses_the_key_in_any_value(self, state_file: Path, value) -> None:
+        before = json.dumps({"enabled": True, "virtual_desktop": not value})
+        state_file.write_text(before, encoding="utf-8")
+        async with _client() as client:
+            resp = await client.put(
+                "/api/computer-use/config", json={"virtual_desktop": value, "enabled": True}
+            )
+            body = await resp.json()
+        assert resp.status == 400
+        assert body["code"] == "virtual_desktop_read_only"
+        assert "Settings > Computer Use" in body["error"]
+        assert state_file.read_text(encoding="utf-8") == before
+
+    @pytest.mark.asyncio
+    async def test_a_save_of_other_keys_keeps_it(self, state_file: Path) -> None:
+        state_file.write_text(
+            json.dumps({"enabled": False, "driver": "native", "virtual_desktop": True}),
+            encoding="utf-8",
+        )
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"keep_screen_awake": True})
+        assert resp.status == 200
+        saved = json.loads(state_file.read_text(encoding="utf-8"))
+        assert saved["virtual_desktop"] is True
+        assert saved["driver"] == "native"
+        assert enable_state.virtual_desktop() is True
+
+    def test_a_config_json_value_does_not_turn_it_on(self, home, config_file: Path) -> None:
+        config_file.write_text(
+            json.dumps({"computer_use": {"virtual_desktop": True}}), encoding="utf-8"
+        )
+        assert enable_state.virtual_desktop() is False

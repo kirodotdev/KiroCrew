@@ -3,7 +3,7 @@
  * config, renders the credential fields, and that Save posts the draft (with
  * the secret write-only) to PUT /api/teams/config.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -283,5 +283,73 @@ describe('TeamsPanel — threshold validation', () => {
     })
     await waitFor(() =>
       expect(screen.getByText(/rejected these settings \(zz_threshold_invalid\)/)).toBeInTheDocument())
+  })
+})
+
+describe('TeamsPanel — the saved line follows the latest save', () => {
+  const SAVE = /Save Teams settings/
+  const RESTART = 'Saved. Restart the gateway to apply.'
+
+  afterEach(() => { vi.useRealTimers() })
+
+  async function clickSave() {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: SAVE })) })
+  }
+
+  it('drops the Saved line when the next save is rejected', async () => {
+    saveTeamsConfig
+      .mockReset()
+      .mockResolvedValueOnce({ ok: true, restart_required: false })
+      .mockRejectedValueOnce(new Error('boom'))
+    render(ui())
+    await screen.findByRole('heading', { name: 'Microsoft Teams' })
+    await clickSave()
+    await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument())
+    await clickSave()
+    await waitFor(() => expect(screen.getByText('boom')).toBeInTheDocument())
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+
+  it('drops the restart line when the next save is rejected', async () => {
+    saveTeamsConfig
+      .mockReset()
+      .mockResolvedValueOnce({ ok: true, restart_required: true })
+      .mockRejectedValueOnce(new Error('boom'))
+    render(ui())
+    await screen.findByRole('heading', { name: 'Microsoft Teams' })
+    await clickSave()
+    await waitFor(() => expect(screen.getByText(RESTART)).toBeInTheDocument())
+    await clickSave()
+    await waitFor(() => expect(screen.getByText('boom')).toBeInTheDocument())
+    expect(screen.queryByText(RESTART)).not.toBeInTheDocument()
+  })
+
+  it('shows Saved again after a second good save', async () => {
+    saveTeamsConfig.mockReset().mockResolvedValue({ ok: true, restart_required: false })
+    render(ui())
+    await screen.findByRole('heading', { name: 'Microsoft Teams' })
+    await clickSave()
+    await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument())
+    await clickSave()
+    await waitFor(() => expect(saveTeamsConfig).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument())
+  })
+
+  it('keeps the second save\'s line for its own six seconds', async () => {
+    saveTeamsConfig.mockReset().mockResolvedValue({ ok: true, restart_required: false })
+    render(ui())
+    await screen.findByRole('heading', { name: 'Microsoft Teams' })
+    vi.useFakeTimers()
+    await clickSave()
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+    expect(screen.getByText('Saved.')).toBeInTheDocument()
+    await clickSave()
+    // 6.5 s after the first save: its own timer would have hidden the line by now.
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500) })
+    expect(saveTeamsConfig).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('Saved.')).toBeInTheDocument()
+    // Past six seconds after the second save, it goes.
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
   })
 })

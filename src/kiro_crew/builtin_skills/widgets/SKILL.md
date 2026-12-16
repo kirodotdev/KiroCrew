@@ -1,7 +1,7 @@
 ---
 name: widgets
 description: Render rich HTML inline via `<mcwidget>` tags with theme-aware styling. Load when emitting an mcwidget so the iframe inherits the dashboard theme instead of clashing with light / dark / custom palettes.
-triggers: mcwidget, widget iframe, chart, table, visual, dashboard, render widget
+triggers: mcwidget, widget iframe, chart, visual, dashboard, render widget
 ---
 
 # Inline widgets (`<mcwidget>`)
@@ -14,21 +14,37 @@ cards, visual summaries, simple interactive probes.
 
 Tailwind is preloaded and ready without any setup — it is served from the
 dashboard's own origin, not from `cdn.tailwindcss.com`, which the iframe CSP
-does NOT allow. Other libraries (Chart.js, D3, etc.) need a
-`<script src="…">` tag pulling from one of the CSP-allowed CDNs listed under
-Rules below.
+does NOT allow. Draw charts and diagrams as inline SVG: other libraries
+(Chart.js, D3, etc.) load from a CDN listed under Rules below, and many
+corporate networks block those CDNs, which leaves the widget blank.
 
 ## When to use
 
-- **Use** when styled HTML genuinely helps comprehension — Chart.js graphs,
-  color-coded comparison tables, status cards, before/after previews, small
-  interactive probes.
-- **Don't use** for content markdown already handles well — plain prose,
-  bullet lists, fenced code, simple tables. Widget iframes cost more to render
-  and add more context than markdown; default to markdown.
-- **Save to file** for anything large. `<mcwidget>` bodies fit comfortably
-  up to a few KB; beyond that, write an HTML file and return the absolute
-  path so the dashboard shows a thumbnail / link instead.
+- **Use** when styled HTML genuinely helps comprehension — inline SVG charts
+  and diagrams, color-coded comparison tables, status cards, before/after
+  previews, small interactive probes.
+- **Skip it** when markdown already says it: plain prose, a bullet list,
+  code, a simple table.
+- **Save to file** past about 50 KB: write an HTML file and return its
+  absolute path so the dashboard shows a thumbnail / link instead.
+
+## Make it look designed
+
+- **The explanation goes in your reply text; the widget holds only the
+  picture.** No sentences inside boxes.
+- **You default to cards of text.** For *how does X work*, draw the
+  mechanism; for *what are the steps*, draw the flow. Cards are only for lists.
+- **Lint a drawing before you show it:** `python3 scripts/lint.py body.html`
+  (`scripts/` beside this file) draws it and prints a JSON list of geometry
+  faults. If the list is not empty, fix exactly those items once. Change
+  nothing else; a last `more-faults` item means run it once more. Exit 3
+  means no browser could draw it: say you checked the code, not the pixels.
+- **Draw the shape the content has**: a sequence as lanes, a flow as arrows,
+  a quantity as a chart; cards and tables are for lists. Lead with the part
+  the question asks about.
+- **Every word reads in light and dark**, dimmed text too: dim with
+  `var(--muted)`, not text opacity below 0.6.
+- **Nothing clips at 390 px wide.**
 
 ## Theme-aware styling (critical)
 
@@ -53,6 +69,9 @@ Core palette (use these first):
 | `var(--danger)` | Error / destructive state       |
 | `var(--info)`   | Info / neutral callout (blue)   |
 
+Give colour a job: `--accent` marks what matters now, and status colours
+mean status.
+
 Extended palette (also available):
 
 | Variable                | Role                                                |
@@ -60,7 +79,7 @@ Extended palette (also available):
 | `var(--bg-elevated)`    | Raised surface above `--bg` (headers, modals)       |
 | `var(--bg-hover)`       | Hover state for interactive backgrounds             |
 | `var(--text-strong)`    | High-contrast text emphasis                         |
-| `var(--muted-strong)`   | Stronger muted text (still secondary, more legible) |
+| `var(--muted-strong)`   | Resting icons; in most dark themes fainter than `--muted` |
 | `var(--border-strong)`  | High-contrast border for emphasis                   |
 | `var(--accent-hover)`   | Hover state for accent elements                     |
 | `var(--accent-subtle)`  | Tinted background using accent (badges, highlights) |
@@ -72,6 +91,17 @@ With Tailwind, use arbitrary values: `bg-[var(--card)]`,
 `text-[var(--card-fg)]`, `border-[var(--border)]`. Avoid `bg-gray-900`,
 `text-white`, `bg-white`, etc — they clash the moment the user switches
 themes.
+
+Only the names in these two tables reach the sandboxed frame; a parent
+theme override cannot add more. Two common names are aliased for you:
+`--surface` resolves to `--card` and `--surface-secondary` to
+`--bg-elevated`. Any other name (`--surface-raised`, `--panel`, ...) is
+undefined inside the frame, so `var(--panel, #1e1e1e)` always paints its
+dark literal and is unreadable on a light theme.
+
+The frame marks the active scheme as `data-mode="light"` or `data-mode="dark"`
+on `<body>`; Tailwind `dark:` utilities read it. The body carries no class, so
+a widget's own `.light` or `.dark` rule styles only the widget's own elements.
 
 ### The theme contract
 
@@ -125,6 +155,7 @@ renders in the same themed iframe:
 The opening tag takes two attributes: `title=` and `slug=`. A `slug=` binds the
 impression to an artifact that already exists and suppresses registration; omit
 it for new content.
+Put `<mcwidget>` on its own line after a blank line, never glued to a closing ``` fence.
 
 ## Every widget is already an artifact
 
@@ -147,8 +178,8 @@ Rules:
   short `<style>` block are all fine. Inline `<script>` is permitted for
   small visualization code; third-party `<script src="…">` must target one
   of the CSP-allowed CDNs (`cdn.jsdelivr.net`, `cdnjs.cloudflare.com`).
-- For Chart.js, pull the library from jsdelivr and instantiate against a
-  `<canvas>` inside the widget body, e.g.:
+- If you do use Chart.js, pull the library from jsdelivr and instantiate
+  against a `<canvas>` inside the widget body, e.g.:
   ```html
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <canvas id="c"></canvas>

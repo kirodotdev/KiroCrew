@@ -119,12 +119,15 @@ def schedule_abort_for(
 
 
 def build_abort_frame(pids: list[int], reason: str) -> dict:
-    """Assemble the one-shot abort frame sent to gatewayd."""
-    return {
-        "type": "abort",
-        "pids": pids,
-        "reason": reason,
-    }
+    """Assemble the one-shot abort frame sent to gatewayd, with its sender proof.
+
+    Reads the token-signing key on the first call in a process, so call it off the
+    event loop.
+    """
+    # Imported here, not at module top, to keep it off the MCP tool-listing path.
+    from kiro_crew.mcp_gateway import control_proof
+
+    return control_proof.sign({"type": "abort", "pids": pids, "reason": reason})
 
 
 async def _send_abort_inner(
@@ -133,7 +136,7 @@ async def _send_abort_inner(
     reason: str,
 ) -> dict:
     """Unbounded socket round-trip; ``send_abort`` enforces the time budget."""
-    frame = build_abort_frame(pids, reason)
+    frame = await asyncio.to_thread(build_abort_frame, pids, reason)
     reader, writer = await transport.connect(socket_path)
     try:
         writer.write(json.dumps(frame).encode("utf-8") + b"\n")

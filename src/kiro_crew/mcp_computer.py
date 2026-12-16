@@ -30,15 +30,15 @@ auditing happen IN THE GATEWAY (``computer_use/tools.py`` →
   The ceiling, the profile store and the SEL trust root are all gateway state.
 * **No native code in this process.** This module imports no ctypes, loads no
   framework, and touches no accessibility API — so a driver fault can never take
-  down the process kiro-cli is talking to, and this file is byte-identical in
-  behavior on macOS, Linux and Windows.
+  down the process kiro-cli is talking to, and this file behaves the same on
+  macOS, Linux and Windows except for the ``app`` examples its tool text gives.
 
 Identity is resolved with :func:`mcp_core._resolve_session_key_strict` — the
 gateway-injected per-call caller block first (this server advertises
 ``kirocrew.caller-identity``, so gatewayd injects one whenever it can name the
 caller — the only identity source that works on a pooled backend serving many
 sessions), then the env var, then ``KIROCREW_HOST_PID`` plus the HMAC sidecar
-signed with the keystone-protected ``sel_hmac.key``. The lenient resolver is
+signed with ``sel_hmac.key`` (``VISIBLE`` in-sandbox). The lenient resolver is
 deliberately NOT used: it walks ``/proc`` ancestors over
 ``session_pid_<pid>.txt``, which ``mcp_core`` itself documents as
 "agent-writable and therefore forgeable".
@@ -86,6 +86,7 @@ import urllib.request
 from typing import Any
 
 from kiro_crew.computer_use import enable_state
+from kiro_crew.computer_use.backend import platform_id_for_current_os
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -113,8 +114,10 @@ from kiro_crew.computer_use.types import (
     MIN_SCREEN_COORD,
     MIN_SCROLL_PAGES,
     MOUSE_BUTTONS,
+    PLATFORM_WINDOWS,
     REFUSAL_DISABLED,
     SCROLL_DIRECTIONS,
+    SNAPSHOT_TTL_SECS,
     TOOL_CLICK,
     TOOL_DRAG,
     TOOL_END_TURN,
@@ -126,20 +129,27 @@ from kiro_crew.computer_use.types import (
     TOOL_SCROLL,
     TOOL_SET_VALUE,
     TOOL_TYPE_TEXT,
+    with_resend_note,
 )
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.mcp_caller import current_tenant_nonce
-from kiro_crew.mcp_core import (
+from kiro_crew.mcp_core_parts.gateway import (
     _http_error_body,
     _internal_secret,
     _replay_target,
     _resolve_api_target,
     _session_key_header_error,
     _session_token_header,
-    require_strict_session_key,
 )
+from kiro_crew.mcp_core_parts.identity import require_strict_session_key
+from kiro_crew.mcp_instructions import COMPUTER as _INSTRUCTIONS
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
-from kiro_crew.validation import MCP_COMPUTER_SCHEMAS, ValidationError, validate_tool_args
+from kiro_crew.validation import (
+    MCP_COMPUTER_SCHEMAS,
+    ValidationError,
+    coerce_mcp_tool_args,
+    validate_tool_args,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -298,11 +308,17 @@ def _tool_definitions() -> list[dict[str, Any]]:
     ``computer_get_state`` first, address by ``element_index``, read the
     screenshot only if the tree is insufficient.
     """
+    # Windows has no bundle id: its resolver matches an app name or an image name.
+    if platform_id_for_current_os() == PLATFORM_WINDOWS:
+        app_examples = "an app name ('Notepad') or an image name ('notepad.exe')"
+        app_id_field = "image name"
+    else:
+        app_examples = "a display name ('Finder', 'Preview') or a bundle id ('com.apple.finder')"
+        app_id_field = "bundle id"
     app_prop = {
         "type": "string",
         "description": (
-            "Application to target: a display name ('Finder', 'Preview') or a "
-            f"bundle id ('com.apple.finder'). Call {TOOL_LIST_APPS} to see what "
+            f"Application to target: {app_examples}. Call {TOOL_LIST_APPS} to see what "
             "is on screen."
         ),
     }
@@ -326,7 +342,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
             "name": TOOL_LIST_APPS,
             "description": (
                 "List desktop applications that currently have an on-screen "
-                "window, with their bundle id and window title. Start here when "
+                f"window, with their {app_id_field} and window title. Start here when "
                 "you do not already know how the user names the app."
             ),
             "inputSchema": {"type": "object", "properties": {}},
@@ -340,10 +356,12 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "filesystem path, a command line and a document are all refused, "
                 "because this opens an application and nothing else. Returns the "
                 "new window's element tree, so you can act on it without a "
-                f"separate {TOOL_GET_STATE} call. If the app already has a window "
-                f"this is refused: call {TOOL_GET_STATE} instead of opening a "
-                "second copy. A cold start can take ten seconds; the result says "
-                "how long it took, so do NOT call this twice for one app."
+                f"separate {TOOL_GET_STATE} call. If the app already has a window, "
+                "no second copy is opened: the refusal names that window and carries "
+                "its element tree to act on. A cold start can take ten seconds; the "
+                "result says how long it took, so do NOT call this twice for one app. "
+                "The app can still come forward as it opens, so it may cover the "
+                "user's own window."
             ),
             "inputSchema": {
                 "type": "object",
@@ -455,9 +473,15 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             f"'{CLICK_METHOD_APP_POST}' sends a click at x/y to the "
                             "target app WITHOUT moving the pointer — correct for a "
                             "background window, and macOS-only: WINDOWS HAS NO "
-                            "PER-PROCESS MOUSE ROUTE, so it is refused there (as is "
-                            f"'{CLICK_METHOD_AUTO}' with x/y). On Windows, pass an "
-                            "element_index for a pointer-free click, or name "
+                            "PER-PROCESS MOUSE ROUTE, so it is refused there. On "
+                            f"Windows, '{CLICK_METHOD_AUTO}' with x/y presses the "
+                            "control Windows reports at the point, matched to your "
+                            f"last {TOOL_GET_STATE} (a button, check box, radio "
+                            "button, list or tree item, menu item, tab or link), "
+                            "without moving the pointer, or refuses; in a browser "
+                            "page that can be a "
+                            "control under another element, so check the control "
+                            "the result names. Name "
                             f"'{CLICK_METHOD_GLOBAL}' to accept the cursor move. "
                             f"'{CLICK_METHOD_GLOBAL}' MOVES THE USER'S REAL MOUSE "
                             "POINTER and clicks there, so only ask for it when a "
@@ -556,7 +580,11 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "text": {
                         "type": "string",
                         "maxLength": MAX_TYPE_TEXT_LEN,
-                        "description": "The literal text to type.",
+                        "description": (
+                            "The literal text to type. A newline is typed as the "
+                            "character U+000A, which each app handles its own way; "
+                            f"to press Enter, use {TOOL_PRESS_KEY} with key 'return'."
+                        ),
                     },
                     # REQUIRED, matching ``MCP_COMPUTER_SCHEMAS``. Keystrokes go
                     # only to an element KiroCrew can inspect: with no index there
@@ -632,8 +660,11 @@ def _tool_definitions() -> list[dict[str, Any]]:
         {
             "name": TOOL_SCROLL,
             "description": (
-                "Scroll a scrollable element by whole pages. Address the "
-                "scroll area (or a list/table) by its index."
+                "Scroll a scrollable element by pages. Address the "
+                "scroll area (or a list/table) by its index. On Windows a page "
+                "is what the app itself treats as one (as Page Down does), and "
+                "the result gives the scroll position before and after, so "
+                "read how far the view moved from it."
             ),
             "inputSchema": {
                 "type": "object",
@@ -649,7 +680,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
                         "type": "number",
                         "minimum": MIN_SCROLL_PAGES,
                         "maximum": MAX_SCROLL_PAGES,
-                        "description": "Pages to scroll (default 1).",
+                        "description": (
+                            "Pages to scroll (default 1). On Windows only whole "
+                            "pages are sent, and at least one."
+                        ),
                     },
                 },
                 "required": ["app", "element_index", "direction"],
@@ -660,8 +694,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
             "description": (
                 "Perform a named accessibility action on an element — use this "
                 "for the actions the element advertises in its "
-                f"{TOOL_GET_STATE} line (e.g. 'AXShowMenu' to open a context "
-                "menu, 'AXIncrement' on a stepper). Prefer "
+                f"{TOOL_GET_STATE} line (e.g. 'AXIncrement' on a stepper), and on "
+                "macOS for 'AXShowMenu' (open a context menu) or "
+                "'AXScrollToVisible', which lines do not list. Prefer "
                 f"{TOOL_CLICK} for a plain press."
             ),
             "inputSchema": {
@@ -673,7 +708,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                         "type": "string",
                         "maxLength": MAX_ACTION_LEN,
                         "description": (
-                            "An action name the element advertised, e.g. 'AXShowMenu'."
+                            "An action name the element advertised, e.g. 'AXShowMenu'. "
+                            "An element without it refuses."
                         ),
                     },
                 },
@@ -683,10 +719,12 @@ def _tool_definitions() -> list[dict[str, Any]]:
         {
             "name": TOOL_END_TURN,
             "description": (
-                "Release every cached window state when you are finished driving "
-                "the desktop. Optional housekeeping — cached state also expires "
-                "on its own — but calling it makes the next turn start from a "
-                "fresh read instead of a refusal."
+                "Drop this session's cached window state now. A task does not "
+                "need to end with it: cached state expires on its own "
+                f"{SNAPSHOT_TTL_SECS} seconds after the read that made it. Call it "
+                "to release that state early, for example before a long pause, "
+                "and to end this session's hold on the screen at once when Keep "
+                "the screen awake is on."
             ),
             "inputSchema": {"type": "object", "properties": {}},
         },
@@ -701,11 +739,19 @@ def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
     with unvalidated arguments could synthesize input into a live window, and the
     gateway re-validates anyway — so refusing here just makes the failure early
     and legible.
+
+    It is the MCP entry, so a value the caller sent as text is read the way
+    ``coerce_mcp_tool_args`` describes, ``scalar_strings`` included: some runtimes
+    send ``screenshot: "false"`` or ``pages: "2"``. The gateway's own entry, which
+    the CLI also reaches, keeps the strict types.
     """
     schema = MCP_COMPUTER_SCHEMAS.get(name)
     if schema is None:
         raise ValidationError("name", f"unknown computer-use tool '{name}'")
-    return validate_tool_args(args, schema)
+    try:
+        return validate_tool_args(coerce_mcp_tool_args(args, schema, scalar_strings=True), schema)
+    except ValidationError as exc:
+        raise ValidationError(exc.field, with_resend_note(name, exc.field, exc.message)) from exc
 
 
 def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
@@ -878,7 +924,7 @@ def _invoke(session_key: str, name: str, args: dict[str, Any]) -> dict[str, Any]
 #: backend advertised this capability — so without the advertisement the block
 #: never arrives, and this server's resolver reads an empty identity no matter how
 #: correctly it is written. Nothing declines to POOL an unadvertised backend
-#: (``rewriter.UNPOOLABLE_SERVERS`` is empty and documents that the capability is
+#: (``rewriter.UNPOOLABLE_SERVERS`` lists only credential vendors and documents that the capability is
 #: read only to decide injection), so the unadvertised state was not "per-session
 #: spawn" — it was pooled AND identity-blind. For this server that silently
 #: degraded every pooled call to the unresolved-identity path: the call still
@@ -900,4 +946,5 @@ def run_mcp_server() -> None:
         _list_tools,
         _call_tool,
         advertise_caller_identity=ADVERTISE_CALLER_IDENTITY,
+        instructions=_INSTRUCTIONS,
     )

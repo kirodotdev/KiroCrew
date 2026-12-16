@@ -10,12 +10,15 @@
  * the text, because the verdict decides whether the panel offers an editor at
  * all. It is read from the `X-File-Binary` header, not from the body: a `.json`
  * TEXT file is served as `application/json` too, so the content type cannot
- * tell the two apart. The same goes for the two PARTIAL verdicts -- the body
- * was cut at the gateway's cap (`X-Truncated`) or had credentials redacted
- * (`X-Redacted`): a body cannot tell either about itself (a whole file may
- * quote the redaction tag verbatim), so they ride in headers, and the panel
- * that keeps the last copy of a deleted file names a partial one as partial.
+ * tell the two apart. The same goes for the PARTIAL verdicts -- the body was
+ * cut at the gateway's cap (`X-Truncated`), had credentials redacted
+ * (`X-Redacted`) or was decoded with replacement (`X-Lossy-Decode`): a body
+ * cannot tell any of them about itself (a whole file may quote the redaction
+ * tag verbatim), so they ride in headers, and the panel
+ * that keeps the last copy of a deleted file names a partial one as partial,
+ * and why.
  */
+import { i18nT } from '../i18n/t'
 import { fileReadUrl } from './fileReadUrl'
 
 /** What a `['file-read', path]` cache entry holds. */
@@ -34,14 +37,40 @@ export interface FileReadResult {
   /** The body is not the file as written: the bytes were not valid UTF-8 and
    *  the decode substituted replacement characters (`X-Lossy-Decode`). */
   lossy: boolean
+  /** The refusal's machine `code` from a failed read's JSON body, when it has one. */
+  code?: string
 }
 
-/** Whether a read handed over less than the file as written -- the verdict a
- *  tab carries as `partial`, so a copy of a deleted file is never offered under
- *  the file's own name as if whole. One predicate for every caller that stamps
- *  a tab, so no site can forget a header the gateway adds. */
-export function isPartialRead(r: Pick<FileReadResult, 'truncated' | 'redacted' | 'lossy'>): boolean {
-  return r.truncated || r.redacted || r.lossy
+/** The sentence a failed (non-404) read is reported with. A network path the
+ *  gateway will not open (`unc_path_refused`) says why and what to do; any
+ *  other failure names its HTTP status. */
+export function fileReadFailureMessage(filePath: string, r: Pick<FileReadResult, 'status' | 'code'>): string {
+  if (r.code === 'unc_path_refused') return i18nT('pages.chatPage.could_not_read_unc_path', { path: filePath })
+  return i18nT('pages.chatPage.could_not_read_file_reason', { path: filePath, reason: i18nT('pages.chatPage.http_status', { status: r.status }) })
+}
+
+async function failureCode(res: Response): Promise<string | undefined> {
+  try {
+    const body: unknown = await res.json()
+    const code = (body as { code?: unknown } | null)?.code
+    return typeof code === 'string' ? code : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Why a read handed over less than the file as written. */
+export type PartialCause = 'truncated' | 'redacted' | 'lossy'
+
+/** The verdict a tab carries as `partial`: the cause when a read handed over
+ *  less than the file as written, `false` when it is whole -- so a copy of a
+ *  deleted file is never offered under the file's own name as if whole, and
+ *  the panel can say which cause it was. One function for every caller that
+ *  stamps a tab, so no site can forget a header the gateway adds. When more
+ *  than one applies, the cut is named: a redaction tag or a replacement
+ *  character shows in the text, a cut does not. */
+export function partialReadCause(r: Pick<FileReadResult, 'truncated' | 'redacted' | 'lossy'>): PartialCause | false {
+  return r.truncated ? 'truncated' : r.redacted ? 'redacted' : r.lossy ? 'lossy' : false
 }
 
 /** How long a read of one path stays fresh. Shared by every caller of the key
@@ -57,8 +86,8 @@ export function fileReadQueryKey(filePath: string): readonly [string, string] {
 /** Read a file for a panel tab. Never throws for an HTTP status -- `ok` carries
  *  it, so each caller decides what a 404 means for its own surface. A transport
  *  failure still rejects. */
-export async function fetchFileRead(filePath: string, signal?: AbortSignal): Promise<FileReadResult> {
-  const res = await fetch(fileReadUrl(filePath), signal ? { signal } : undefined)
+export async function fetchFileRead(filePath: string, signal?: AbortSignal, slot?: string | null): Promise<FileReadResult> {
+  const res = await fetch(fileReadUrl(filePath, slot), signal ? { signal } : undefined)
   const binary = res.headers.get('X-File-Binary') === 'true'
   return {
     text: res.ok && !binary ? await res.text() : '',
@@ -68,5 +97,6 @@ export async function fetchFileRead(filePath: string, signal?: AbortSignal): Pro
     truncated: res.headers.get('X-Truncated') === 'true',
     redacted: res.headers.get('X-Redacted') === 'true',
     lossy: res.headers.get('X-Lossy-Decode') === 'true',
+    ...(res.ok ? {} : { code: await failureCode(res) }),
   }
 }

@@ -19,12 +19,14 @@ foreground, so we use ``-N`` (no remote command) *without* ``-f``, mirroring how
 ``TunnelManager`` supervises its own child. Connection multiplexing is pinned
 off in the argv (``ControlPath=none``) for the same reason: it lets a user's
 ``~/.ssh/config`` recreate that fork-and-exit shape from outside this module.
-``ExitOnForwardFailure=yes`` ensures
-ssh exits if the local forward can't be bound, so a failed connect is detected
-rather than hanging. The SSM transport gets the equivalent detection from the
-generic ready-poll (:meth:`_Tunnel._wait_until_ready`) plus a post-hoc ownership
-recheck, since the ``session-manager-plugin`` child does not expose an
-``ExitOnForwardFailure``-style flag.
+A local forward that can't be bound is a detected failure rather than a hang:
+ssh names the port it could not listen on, and the stderr drain ends the child
+when that is this tunnel's own port, so the exit is reported as ssh's own exit
+was. ``ExitOnForwardFailure=no`` keeps a forward the user's ssh_config adds for
+the same host, on another port, from ending the tunnel when that port is already
+taken. The SSM transport gets its detection from the generic ready-poll
+(:meth:`_Tunnel._wait_until_ready`) plus a post-hoc ownership recheck, since the
+``session-manager-plugin`` child prints no such line.
 
 Scope (Phase 1 / Stage 4): connect, disconnect, status, and shutdown-all, with
 port allocation + token mint wired in. The health-probe loop and 2-tier
@@ -55,6 +57,7 @@ import logging
 import re  # noqa: F401
 import sys as _sys
 import time  # noqa: F401
+from collections import Counter as _Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass  # noqa: F401
 from dataclasses import replace as dataclass_replace  # noqa: F401
@@ -187,6 +190,14 @@ from kiro_crew.instances.registry import (  # noqa: F401
 from kiro_crew.instances.remote_update import (  # noqa: F401
     PHASE_RESTARTING,
     PHASE_VERIFYING,
+)
+from kiro_crew.instances.remote_update import (
+    REMOTE_UPDATE_IDLE_POLL_SECS as _REMOTE_UPDATE_IDLE_POLL_SECS,
+)
+from kiro_crew.instances.remote_update import (
+    REMOTE_UPDATE_IDLE_WAIT_SECS as _REMOTE_UPDATE_IDLE_WAIT_SECS,
+)
+from kiro_crew.instances.remote_update import (  # noqa: F401
     REMOTE_UPDATE_TIMEOUT_SECS,
     REMOTE_UPDATE_VERIFY_INTERVAL_SECS,
     REMOTE_UPDATE_VERIFY_SECS,
@@ -257,6 +268,7 @@ class SshTunnelManager:
     shutdown = _lifecycle.shutdown
     status = _lifecycle.status
     last_error = _lifecycle.last_error
+    last_error_code = _lifecycle.last_error_code
     status_all = _lifecycle.status_all
     _error_status = _lifecycle._error_status
     # Local forward ports, lent-hop holds and orphan reclaim: ``ssh_tunnel_manager_ports``.
@@ -275,6 +287,8 @@ class SshTunnelManager:
     _resolve_transport = _transport._resolve_transport
     _resolve_chained_transport = _transport._resolve_chained_transport
     _with_parent = _transport._with_parent
+    _with_resolved_target = _transport._with_resolved_target
+    _with_dialled_target = _transport._with_dialled_target
     _peer_gateway_id = _transport._peer_gateway_id
     _peer_identity = _transport._peer_identity
     _chain_cycle_reason = _transport._chain_cycle_reason
@@ -302,22 +316,30 @@ class SshTunnelManager:
     _token_refresh_loop = _tokens._token_refresh_loop
     _refresh_token_once = _tokens._refresh_token_once
     refresh_token = _tokens.refresh_token
+    last_refresh_error = _tokens.last_refresh_error
     # Self-heal after a child exits: ``ssh_tunnel_manager_self_heal``.
     _track_recovery = _self_heal._track_recovery
     _cancel_recovery = _self_heal._cancel_recovery
     _on_tunnel_healthy = _self_heal._on_tunnel_healthy
     _on_tunnel_exit = _self_heal._on_tunnel_exit
     _recover_after = _self_heal._recover_after
+    _retry_recovery = _self_heal._retry_recovery
     _rebuild = _self_heal._rebuild
     _mark_recovered = _self_heal._mark_recovered
     _recover = _self_heal._recover
+    _resume_if_superseding_connect_failed = _self_heal._resume_if_superseding_connect_failed
+    _recover_tiers = _self_heal._recover_tiers
     # Operations on a crew's own gateway: ``ssh_tunnel_manager_remote_ops``.
     diagnose = _remote_ops.diagnose
     restart_remote = _remote_ops.restart_remote
     _remote_command_target = _remote_ops._remote_command_target
     _run_remote_subcommand = _remote_ops._run_remote_subcommand
+    _run_restart_command = _remote_ops._run_restart_command
+    _hold_until_answered = _remote_ops._hold_until_answered
+    restart_in_progress = _remote_ops.restart_in_progress
     start_remote_update = _remote_ops.start_remote_update
     _update_then_restart = _remote_ops._update_then_restart
+    _restart_when_idle = _remote_ops._restart_when_idle
     _peer_version = _remote_ops._peer_version
     _await_peer_version_change = _remote_ops._await_peer_version_change
     remote_update_job = _remote_ops.remote_update_job
@@ -334,6 +356,7 @@ class SshTunnelManager:
     _peer_cookie_header = _peer._peer_cookie_header
     _prime_peer_session = _peer._prime_peer_session
     proxy_request = _peer.proxy_request
+    proxy_websocket = _peer.proxy_websocket
     send_session_bundle = _peer.send_session_bundle
     peer_capability = _peer.peer_capability
     peer_version = _peer.peer_version
@@ -364,9 +387,9 @@ class SshTunnelManager:
         # its own port but spawns the backend without passing it through — the
         # two disagree, the claim names a port the parent is not served on, and
         # the remote's ``frame-ancestors`` then blocks the iframe ("Pane failed
-        # to load"). The gateway already knows its real port (``app["port"]``,
-        # passed to ``_register_instances_hooks``), so it is threaded in here
-        # rather than re-derived.
+        # to load"). The gateway already knows its real port (the reserved
+        # socket's name, passed to ``_register_instances_hooks``), so it is
+        # threaded in here rather than re-derived.
         self._parent_port = parent_port if parent_port else _LOCAL_DASHBOARD_PORT
         self._allocator = PortAllocator(base_port=base_port)
         self._connect_timeout = connect_timeout_secs
@@ -390,6 +413,10 @@ class SshTunnelManager:
         # report *why* (e.g. a startup auto-revive that couldn't reach the host).
         # Cleared on a successful connect or an explicit disconnect.
         self._last_error: dict[str, str] = {}
+        # The ``TunnelStatus.error_code`` of a retained failure, beside the reason it
+        # came with: read only while ``_last_error`` still holds that reason, so a
+        # later writer of a different reason never inherits it.
+        self._last_error_code: dict[str, tuple[str, str]] = {}
         # The TTL a CHAINED crew's current token was actually issued under, keyed
         # by our id for that crew. A chained token is minted by the parent under
         # the PARENT's record for the crew, which this gateway cannot know: our own
@@ -445,6 +472,8 @@ class SshTunnelManager:
         # successful rebuild) + live recovery task refs (stored so they aren't
         # GC'd mid-flight; cancelled on shutdown).
         self._recover_attempts: dict[str, int] = {}
+        #: Monotonic time of the first failed recovery of the current outage, per instance.
+        self._recover_since: dict[str, float] = {}
         self._recovery_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
         # Same tasks, indexed by instance: a reconfiguration must cancel the
         # recovery in flight for ITS instance only, and a recovery that
@@ -453,10 +482,15 @@ class SshTunnelManager:
         # The explicit "Update remote" jobs: the latest one per instance plus
         # the task refs that keep each running job alive until it finishes.
         self._remote_updates = RemoteUpdateJobs()
+        # Per instance, the remote commands that may be restarting its gateway
+        # right now, each held until the crew answers again (restart_in_progress).
+        self._restarting: _Counter[str] = _Counter()
         # The post-restart version check's window and cadence; attributes so a
         # test can close the window without waiting it out.
         self._remote_update_verify_secs = REMOTE_UPDATE_VERIFY_SECS
         self._remote_update_verify_interval_secs = REMOTE_UPDATE_VERIFY_INTERVAL_SECS
+        self._remote_update_idle_wait_secs = _REMOTE_UPDATE_IDLE_WAIT_SECS
+        self._remote_update_idle_poll_secs = _REMOTE_UPDATE_IDLE_POLL_SECS
         # Instances whose coordinates are being rewritten right now. Self-heal
         # reads the record before it takes the lock, so cancelling the recoveries
         # in flight is not enough on its own: a tunnel exiting mid-edit schedules
@@ -465,6 +499,8 @@ class SshTunnelManager:
         # write, and recovery refuses to run for an instance named in it — which
         # closes the window instead of racing it with a retry loop.
         self._reconfiguring: set[str] = set()
+        # Set first thing by ``shutdown``; the self-heal seams schedule nothing past it.
+        self._shut_down = False
         # Generation counter per instance, bumped every time a tunnel is
         # INSTALLED and every time one is torn down (_teardown_locked): both
         # events end the generation a slow unlocked mint or rebuild ran for.
@@ -485,6 +521,9 @@ class SshTunnelManager:
         self._refresh_tasks: dict[str, asyncio.Task] = {}  # type: ignore[type-arg]
         self._token_minted_at: dict[str, float] = {}
         self._token_ttl_secs: dict[str, int] = {}
+        # Why the latest re-mint failed, as (code, bounded text), kept until the
+        # next one starts or the crew disconnects, so the route that asked can say why.
+        self._refresh_errors: dict[str, tuple[str, str]] = {}
         # The transport tunables above are copies of instances.*, so a config write
         # reaches them only through apply_config(). Held on self because the watcher
         # holds the owner weakly. ``fail_closed=False``: the section carries no

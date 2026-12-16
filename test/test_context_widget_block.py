@@ -13,6 +13,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
+from kiro_crew.crew_mode import CONDUCTOR_TEMPLATES
+
 
 def _resolve(prompt: str, session_key: str, density: str = "more") -> str:
     """Call the private template resolver with a canned config."""
@@ -37,11 +41,13 @@ class TestWidgetBlockPlaceholder:
             assert result == "prefix  suffix"
 
     def test_dashboard_more_density_emits_pointer(self):
-        # The `more` branch should encourage widgets and point at the skill.
+        # The `more` branch should encourage widgets and point at the skill: it
+        # says WHEN to draw one unasked, not only how.
         result = _resolve("{{WIDGET_BLOCK}}", "dashboard:abc", density="more")
         assert "## Inline Widgets" in result
         assert "<mcwidget" in result
         assert "`widgets` skill" in result
+        assert "draw it as one widget without being asked" in result
 
     def test_dashboard_less_density_emits_pointer(self):
         # The `less` branch should discourage widgets but still point at the skill.
@@ -50,6 +56,7 @@ class TestWidgetBlockPlaceholder:
         assert "<mcwidget" in result
         assert "`widgets` skill" in result
         assert "prefer" in result.lower()
+        assert "without being asked" not in result
 
     def test_pointer_does_not_restate_skill_content(self):
         # The main-prompt pointer must NOT inline the theme-variable table,
@@ -70,10 +77,11 @@ class TestWidgetBlockPlaceholder:
         # (~1000 / ~560) once answer-only widgets shipped unreadable in dark
         # mode because the model never loaded the skill, and once more by the
         # animation baseline (~1320 / ~630), which must reach agents whose
-        # skill:// mapping hides the skill. Budgets sit just above today's
-        # sizes to keep catching accidental regrowth toward inlining full
-        # skill docs.
-        budgets = {"more": 1340, "less": 660}
+        # skill:// mapping hides the skill, and for "more" by the when-to-draw
+        # sentence (~1530), which no skill load can supply. Budgets sit just
+        # above today's sizes to keep catching accidental regrowth toward
+        # inlining full skill docs.
+        budgets = {"more": 1550, "less": 660}
         for density, budget in budgets.items():
             result = _resolve("{{WIDGET_BLOCK}}", "dashboard:abc", density=density)
             assert len(result) < budget, f"{density} pointer too long: {len(result)} chars"
@@ -118,6 +126,114 @@ class TestWidgetBlockPlaceholder:
         # tokens — the wording may evolve.
         assert "`widgets` skill" in result, "skill pointer missing"
         assert "prefer" not in result.lower(), "less-branch wording leaked"
+
+
+def _spec_body(agent: str) -> str:
+    """*agent*'s charter, the text its installer's spec prompt is built from."""
+    from kiro_crew.agent_parts import spec_prompts
+
+    return {
+        "kirocrew-worker": spec_prompts._WORKER_SYSTEM_PROMPT,
+        "kirocrew-team-lead": spec_prompts._TEAM_LEAD_SYSTEM_PROMPT,
+        "kirocrew-pipeline-conductor": spec_prompts._PIPELINE_CONDUCTOR_SYSTEM_PROMPT,
+        "kirocrew-security-conductor": spec_prompts._SECURITY_CONDUCTOR_SYSTEM_PROMPT,
+    }.get(agent, spec_prompts._CONDUCTOR_SYSTEM_PROMPT)
+
+
+class TestConductorCarriesTheWidgetBlock:
+    """Every shipped conductor talks to a person in the dashboard chat, so its
+    contract block carries the per-surface widget pointer. Its spec prompt does
+    not: kiro-cli loads that text natively and a crewmate's essentials deliver it
+    verbatim, so a placeholder there would never be resolved. A worker reports
+    to its conductor, not a person, and gets no pointer."""
+
+    @staticmethod
+    def _contract(tmp_path, monkeypatch, agent, session_key, *, private_owner):
+        import json
+
+        from kiro_crew.context import ContextBuilder
+        from kiro_crew.memory import MemoryStore
+        from kiro_crew.skills import SkillsLoader
+
+        agents_dir = tmp_path / ".kiro" / "agents"
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        (agents_dir / f"{agent}.json").write_text(
+            json.dumps({"name": agent, "prompt": _spec_body(agent)}), encoding="utf-8"
+        )
+        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+        monkeypatch.setattr("kiro_crew.agent.KIRO_AGENTS_DIR", agents_dir)
+        monkeypatch.setattr("kiro_crew.agent_discovery._KIRO_AGENTS_DIR", agents_dir)
+        builder = ContextBuilder(
+            memory=MemoryStore(workspace=tmp_path / "ws"),
+            skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
+        )
+        fake_cfg = SimpleNamespace(dashboard=SimpleNamespace(widget_density="more"))
+        with patch("kiro_crew.context.KiroCrewConfig.load", return_value=fake_cfg):
+            return builder._resolve_agent_prompt(
+                agent,
+                project=None,
+                mode="",
+                session_key=session_key,
+                private_owner=private_owner,
+                session_start=True,
+            )
+
+    @pytest.mark.parametrize("agent", [*sorted(CONDUCTOR_TEMPLATES), "kirocrew-worker"])
+    def test_the_spec_prompts_carry_no_unresolved_placeholder(self, agent):
+        assert "{{" not in _spec_body(agent)
+
+    @pytest.mark.parametrize("agent", sorted(CONDUCTOR_TEMPLATES))
+    @pytest.mark.parametrize("private_owner", [True, False])
+    def test_every_conductor_gets_the_pointer_on_the_dashboard(
+        self, tmp_path, monkeypatch, agent, private_owner
+    ):
+        # private_owner=True is the crewmate path: its own prompt arrives through
+        # the essentials, so the contract block holds the pointer alone.
+        contract = self._contract(
+            tmp_path, monkeypatch, agent, f"dashboard_member-{agent}", private_owner=private_owner
+        )
+        assert "## Inline Widgets" in contract
+        assert "The frame is themed" in contract
+        assert "{{WIDGET_BLOCK}}" not in contract
+        assert (_spec_body(agent).splitlines()[0] in contract) is not private_owner
+
+    @pytest.mark.parametrize("private_owner", [True, False])
+    def test_a_conductor_gets_no_pointer_off_the_dashboard(
+        self, tmp_path, monkeypatch, private_owner
+    ):
+        contract = self._contract(
+            tmp_path,
+            monkeypatch,
+            "kirocrew-conductor",
+            "slack:C123:123.456",
+            private_owner=private_owner,
+        )
+        assert "Inline Widgets" not in contract
+        assert "{{WIDGET_BLOCK}}" not in contract
+        # A crewmate whose block held only the pointer gets no block at all.
+        assert (contract == "") is private_owner
+
+    def test_the_team_lead_gets_no_pointer_off_the_dashboard(self, tmp_path, monkeypatch):
+        contract = self._contract(
+            tmp_path, monkeypatch, "kirocrew-team-lead", "slack:C123:123.456", private_owner=False
+        )
+        assert "# Kiro Crew Team Lead" in contract
+        assert "Inline Widgets" not in contract
+        assert "{{WIDGET_BLOCK}}" not in contract
+
+    @pytest.mark.parametrize(
+        ("agent", "heading"),
+        [("kirocrew-worker", "# Kiro Crew Worker"), ("kirocrew-mate-worker", "## Output Format")],
+    )
+    def test_a_worker_gets_no_pointer(self, tmp_path, monkeypatch, agent, heading):
+        # The crewmate's worker is default-named, so its contract is the default
+        # prompt, whose own token would otherwise resolve to the pointer.
+        contract = self._contract(
+            tmp_path, monkeypatch, agent, "dashboard:abc", private_owner=False
+        )
+        assert heading in contract
+        assert "Inline Widgets" not in contract
+        assert "{{WIDGET_BLOCK}}" not in contract
 
 
 class TestMaxSubagentsPlaceholder:

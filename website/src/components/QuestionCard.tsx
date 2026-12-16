@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, memo, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, memo, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
@@ -7,6 +7,7 @@ import { Glass } from './Glass'
 
 import { i18nT } from '../i18n/t'
 import { ASK_MAX_ANSWER_LEN, NATIVE_MAX_ANSWER_LEN } from '../utils/askQuestionTool'
+import { reportUiControlClick } from '../lib/uiControlTelemetry'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 interface QuestionOption {
   label: string
@@ -18,6 +19,9 @@ interface Question {
   header?: string
   options: QuestionOption[]
   multiSelect?: boolean
+  /** Only a choice answers it: the free-text box is not drawn. The gateway sets
+   *  it on a browser step's card; an agent's own question never carries it. */
+  choicesOnly?: boolean
 }
 
 interface QuestionCardProps {
@@ -56,7 +60,7 @@ function seedDraft(questions: Question[], answers: Record<string, string> | unde
       selections[index] = new Set([answer])
     } else if (parts.length > 1 && parts.every(part => labels.has(part))) {
       selections[index] = new Set(parts)
-    } else {
+    } else if (!question.choicesOnly) {
       // Keep the raw text: a draft saved mid-answer ("New ") must resume with its
       // trailing space, or continuing to type joins the words. Submit trims.
       customInputs[index] = raw
@@ -75,6 +79,11 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
   const [selections, setSelections] = useState<Record<number, Set<string>>>(initialDraft.current.selections)
   const [customInputs, setCustomInputs] = useState<Record<number, string>>(initialDraft.current.customInputs)
   const reduceMotion = useReducedMotion()
+  /* Ids for the option group's name (the question text) and its description (the
+     selection rule), so assistive technology hears which rule the options follow. */
+  const groupIdBase = useId()
+  const questionTextId = `${groupIdBase}-question`
+  const selectionRuleId = `${groupIdBase}-rule`
   /* Which question is on screen. ONE index replaces the three mechanisms a
      stacked card needed to stay usable — a fold-all-but-the-first on mount, an
      auto-fold that opened the next unanswered question on every answer, and a
@@ -134,7 +143,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
   /** The answer for question *i*: a typed custom answer wins over picks, mirroring
    *  the mutual exclusion the two inputs enforce. `''` when unanswered. */
   const answerOf = (i: number) => {
-    const custom = customInputs[i]?.trim()
+    const custom = questions[i]?.choicesOnly ? '' : customInputs[i]?.trim()
     if (custom) return custom
     const selected = selections[i]
     return selected?.size ? [...selected].join(', ') : ''
@@ -250,7 +259,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
     // Built from entries so any question text, `__proto__` included, stays an own key.
     const entries: Array<[string, string]> = []
     questions.forEach((q, i) => {
-      const custom = customInputs[i] ?? ''
+      const custom = q.choicesOnly ? '' : customInputs[i] ?? ''
       const selected = selections[i]
       const answer = custom.trim() ? custom : selected?.size ? [...selected].join(', ') : ''
       if (answer) entries.push([q.question, answer])
@@ -262,8 +271,12 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
   useEffect(() => {
     draftRef.current?.(currentDraftAnswers)
   }, [currentDraftAnswers])
-  const handleSubmit = () =>
+  const handleSubmit = () => {
+    // Only whether a typed answer was used is reported, never the answer.
+    const typed = Object.values(customInputs).some(v => (v ?? '').trim() !== '')
+    reportUiControlClick(typed ? 'question_card_freetext' : 'question_card_answer')
     onSubmit(Object.fromEntries(Object.entries(currentDraftAnswers).map(([q, a]) => [q, a.trim()])))
+  }
 
   /* Every question must be answered before Submit unlocks. The answer map is
      keyed by question text, so a partial submit resumes the blocked agent with
@@ -351,7 +364,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
               never wider than the row. */}
           <div className="flex flex-wrap gap-2 items-start">
             {q.header && <span className="text-[11px] font-semibold uppercase tracking-wider text-accent bg-accent-subtle px-2 py-0.5 rounded mt-px">{q.header}</span>}
-            <span className="flex-1 min-w-0 text-[13px] font-medium text-text">{q.question}</span>
+            <span id={questionTextId} className="flex-1 min-w-0 text-[13px] font-medium text-text">{q.question}</span>
             {/* Top-right pager. Only when there is more than one question: on a
                 single question it would be a permanently disabled pair of arrows
                 next to "1/1", which says nothing and takes the header's width. */}
@@ -407,7 +420,22 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
               exit="exit"
               transition={{ duration: reduceMotion ? 0.1 : 0.16 }}
             >
-              <div className="pt-2.5 flex flex-col gap-1.5">
+              {/* The options' group, named by the question and described by its
+                  selection rule. aria-pressed tells each option's state; only the
+                  group can say whether one or several may be chosen, and the
+                  single-select sentence also says a second press clears the pick,
+                  which is why this is a plain group and not a radiogroup. */}
+              <div
+                role="group"
+                aria-labelledby={questionTextId}
+                aria-describedby={selectionRuleId}
+                className="pt-2.5 flex flex-col gap-1.5"
+              >
+                <span id={selectionRuleId} className="sr-only">
+                  {q.multiSelect
+                    ? i18nT('components.questionCard.select_many_rule')
+                    : i18nT('components.questionCard.select_one_rule')}
+                </span>
                 {q.options.map(opt => {
                   const isSelected = !!selections[page]?.has(opt.label)
                   return (
@@ -457,48 +485,53 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                   )
                 })}
               </div>
-              <input
-                ref={bindCustomInput}
-                type="text"
-                aria-label={i18nT('components.questionCard.custom_answer')}
-                placeholder={i18nT('components.questionCard.or_type_a_custom_answer')}
-                maxLength={answerLimit}
-                value={customInputs[page] || ''}
-                onChange={e => {
-                  if (page !== pageRef.current) return
-                  setCustomInputs(prev => ({ ...prev, [page]: e.target.value }))
-                  setSelections(prev => ({ ...prev, [page]: new Set() }))
-                }}
-                {...ime.bindComposition()}
-                onKeyDown={e => {
-                  if (page !== pageRef.current) return
-                  if (e.key !== 'Enter') return
-                  // Rule 1: single-line input; the readiness test stays outside.
-                  if (ime.isComposing(e)) return
-                  if (busy) return
-                  /* `isLast` as well as `allAnswered`: Submit belongs at the end
-                     of the walk, and a page that renders no Submit button must
-                     not fire one from the keyboard either. Answering out of order
-                     — Q2 via the arrows, back to Q1, retype, Enter — would
-                     otherwise resume the agent from a page whose visible primary
-                     action is Next. */
-                  if (allAnswered && isLast) { handleSubmit(); return }
-                  /* Otherwise Enter means "done with this one" and moves on —
-                     but only once this question actually has an answer, so a
-                     stray Enter in an empty box cannot skip past it. */
-                  if (isAnswered(page) && !isLast) {
-                    carryFocus.current = true
-                    goTo(page + 1)
-                  }
-                }}
-                className="mt-2 w-full px-3 py-2 rounded-lg border border-border bg-bg text-text text-[13px] placeholder:text-muted focus-visible:border-accent focus:outline-hidden"
-              />
-              {/* Always mounted so the live region exists before the count lands in it. */}
-              <p aria-live="polite" className="mt-1 text-[12px] leading-4 text-muted empty:hidden" data-testid="custom-answer-chars-left">
-                {atLimit
-                  ? i18nT('components.questionCard.answer_at_limit', { count: answerLimit })
-                  : showCharsLeft && i18nT('components.questionCard.chars_left', { count: answerLimit - customLength })}
-              </p>
+              {/* A browser step's card is answered by a choice alone: no box. */}
+              {!q.choicesOnly && (
+                <>
+                <input
+                  ref={bindCustomInput}
+                  type="text"
+                  aria-label={i18nT('components.questionCard.custom_answer')}
+                  placeholder={i18nT('components.questionCard.or_type_a_custom_answer')}
+                  maxLength={answerLimit}
+                  value={customInputs[page] || ''}
+                  onChange={e => {
+                    if (page !== pageRef.current) return
+                    setCustomInputs(prev => ({ ...prev, [page]: e.target.value }))
+                    setSelections(prev => ({ ...prev, [page]: new Set() }))
+                  }}
+                  {...ime.bindComposition()}
+                  onKeyDown={e => {
+                    if (page !== pageRef.current) return
+                    if (e.key !== 'Enter') return
+                    // Rule 1: single-line input; the readiness test stays outside.
+                    if (ime.isComposing(e)) return
+                    if (busy) return
+                    /* `isLast` as well as `allAnswered`: Submit belongs at the end
+                       of the walk, and a page that renders no Submit button must
+                       not fire one from the keyboard either. Answering out of order
+                       — Q2 via the arrows, back to Q1, retype, Enter — would
+                       otherwise resume the agent from a page whose visible primary
+                       action is Next. */
+                    if (allAnswered && isLast) { handleSubmit(); return }
+                    /* Otherwise Enter means "done with this one" and moves on —
+                       but only once this question actually has an answer, so a
+                       stray Enter in an empty box cannot skip past it. */
+                    if (isAnswered(page) && !isLast) {
+                      carryFocus.current = true
+                      goTo(page + 1)
+                    }
+                  }}
+                  className="mt-2 w-full px-3 py-2 rounded-lg border border-border bg-bg text-text text-[13px] placeholder:text-muted focus-visible:border-accent focus:outline-hidden"
+                />
+                {/* Always mounted so the live region exists before the count lands in it. */}
+                <p aria-live="polite" className="mt-1 text-[12px] leading-4 text-muted empty:hidden" data-testid="custom-answer-chars-left">
+                  {atLimit
+                    ? i18nT('components.questionCard.answer_at_limit', { count: answerLimit })
+                    : showCharsLeft && i18nT('components.questionCard.chars_left', { count: answerLimit - customLength })}
+                </p>
+                </>
+              )}
             </motion.div>
           </AnimatePresence>
         </div>

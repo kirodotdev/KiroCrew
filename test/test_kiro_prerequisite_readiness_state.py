@@ -23,6 +23,7 @@ from kiro_prerequisite_helpers import _FakeRuntime, _make_executable, _no_audit
 from kiro_crew import kiro_prerequisite as prerequisite_module
 from kiro_crew.dashboard.kiro_readiness import kiro_session_ready
 from kiro_crew.kiro_prerequisite import KiroPrerequisiteService, ProcessResult
+from kiro_crew.testing.wait import await_until
 
 
 class TestKiroPrerequisiteWorkflowReadinessLatch:
@@ -502,7 +503,7 @@ class TestKiroPrerequisiteWorkflowReadinessLatch:
 
         task = service.warm_up()
         assert task is not None
-        await asyncio.wait_for(probe_started.wait(), timeout=1)
+        await await_until(probe_started, what="the warm-up probe starting")
 
         await service.close()
 
@@ -610,6 +611,33 @@ class TestKiroPrerequisiteWorkflowReadinessLatch:
         )
 
         assert service._initial_setup_complete is False
+
+    def test_what_a_first_gateway_start_writes_does_not_skip_first_run_setup(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """A restart reads the home the first start left, which holds no message."""
+
+        data_home = tmp_path / "data-home"
+        sessions = data_home / "sessions"
+        (sessions / ".index").mkdir(parents=True)
+        (sessions / ".index" / "session_index.db").write_bytes(b"SQLite format 3\x00")
+        chat = sessions / "dashboard_chat-1-1795440046.jsonl"
+        chat.write_text('{"_type": "metadata", "last_consolidated": 0}\n', encoding="utf-8")
+        (sessions / ".msg-count").mkdir()
+        (sessions / ".msg-count" / f"{chat.name}.json").write_text(
+            '{"size": 46, "mtime_ns": 0, "count": 0}', encoding="utf-8"
+        )
+
+        restarted = KiroPrerequisiteService(
+            platform_name="linux",
+            environ={"HOME": str(tmp_path), "PATH": ""},
+            home=tmp_path,
+            data_home=data_home,
+            audit_writer=_no_audit,
+        )
+
+        assert restarted._initial_setup_complete is False
 
     def test_nonempty_persisted_session_marks_installation_established(
         self,
@@ -1045,9 +1073,13 @@ class TestKasRecordsFirstRunSetup:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installed: bool
     ) -> None:
         # agent.kas_bundle on, and NO kiro-cli anywhere on this host: the route
-        # never runs kiro-cli, so the marker must follow the installed engine --
-        # and nothing may try to spawn the absent binary while deciding.
-        from kiro_crew.agent_sdk import kas_bundle
+        # never runs kiro-cli, so the marker must follow the engine -- installed,
+        # or installable by the first spawn -- and nothing may try to spawn the
+        # absent binary while deciding. Here the host cannot run the engine, so
+        # only an installed one completes setup.
+        from kiro_crew.agent_sdk import backend_install, kas_bundle
+
+        monkeypatch.setattr(backend_install, "_engine_installable_here", lambda: False)
 
         calls: list[tuple[str, list[str]]] = []
 
@@ -1179,6 +1211,35 @@ class TestKasRecordsFirstRunSetup:
         # The SERVED snapshot must agree without a forced probe: a non-owner's
         # poll cannot force one, so a stale latch would hold it on setup forever.
         assert (await service.snapshot())["initial_setup_complete"] is True
+
+    @pytest.mark.parametrize(
+        "installed, restart_required",
+        [("unknown", False), ("missing", False), ("installed", True)],
+        ids=["probe-unknown", "probe-missing", "restart-required"],
+    )
+    async def test_kas_refused_unless_the_probe_proves_it_can_start(
+        self, tmp_path: Path, monkeypatch, installed: str, restart_required: bool
+    ) -> None:
+        # The shared rule with ``unknown_blocks``: only a proven install with no
+        # restart pending records setup (``backend_install.startable_now``).
+        from kiro_crew.agent_sdk import backend_install
+
+        service = self._service(tmp_path, monkeypatch, acp_supported=True)
+        service._has_probed = True
+
+        async def _same_identity() -> bool:
+            return False
+
+        monkeypatch.setattr(service, "identity_changed_since_probe", _same_identity)
+        monkeypatch.setattr(
+            backend_install,
+            "probe_backend",
+            lambda backend: backend_install.BackendInstallState(
+                backend, backend, installed, restart_required=restart_required
+            ),
+        )
+        assert await service.record_independent_backend_setup("kas") is False
+        assert service.initial_setup_complete is False
 
     async def test_kas_refused_when_kiro_cli_too_old_for_acp(
         self, tmp_path: Path, monkeypatch

@@ -1,17 +1,25 @@
-"""Session selection is part of the canonical execution record."""
+"""Session selection is part of the canonical execution record.
+
+It also holds the Crew Bot binding a channel starts a session with
+(:class:`ChannelCrew`, :func:`resolve_channel_crew`, :func:`chat_runs_bot`), so a
+Slack thread and a Discord or Telegram conversation that resumed a dashboard chat
+collapse a Bot to its template by one rule.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import uuid
+from dataclasses import dataclass
 from dataclasses import replace as dataclass_replace
 from typing import Any, NamedTuple
 
 from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX
 from kiro_crew.config.loader import (
     ResolvedBindings,
-    dispatch_kiro_agent,
+    refresh_materialized_agents,
     resolve_agent_bindings,
 )
 from kiro_crew.execution_context import (
@@ -24,6 +32,8 @@ from kiro_crew.execution_context import (
     resolve_member_execution,
 )
 from kiro_crew.memory_stores import UnknownMemoryStore
+
+logger = logging.getLogger(__name__)
 
 _LEGACY_BINDING_FIELDS = ("memory_store", "memory_mode")
 
@@ -103,6 +113,76 @@ def _source_of_view(name: str) -> str:
     return name if source is None else source
 
 
+def _member_record_agent(bound_kiro_agent: str, template_id: str) -> str:
+    """The agent a ``member`` record's chat runs.
+
+    The conductor when the member's CURRENT bound ``kiro_agent`` from config owns a
+    crewmate file (``mate_worker.member_record_template``), whatever older template
+    the record kept (a pre-conductor ``kirocrew-conductor``). Any other member runs
+    its recorded *template_id* through ``mate_worker.member_chat_agent``, so a
+    record naming the crewmate's own file still chats on the conductor and a
+    shared-agent crewmate keeps the agent its thread recorded. No record is
+    rewritten.
+    """
+    from kiro_crew.mate_worker import (
+        MATE_CONDUCTOR_AGENT,
+        member_chat_agent,
+        member_record_template,
+    )
+
+    if member_record_template(template_id, bound_kiro_agent) == MATE_CONDUCTOR_AGENT:
+        return MATE_CONDUCTOR_AGENT
+    return member_chat_agent(template_id)
+
+
+def _member_record_agents(member_cfg: Any, template_id: str) -> tuple[str, str]:
+    """``(record, new_chat)`` for a ``member`` record whose member row is *member_cfg*.
+
+    *record* is :func:`_member_record_agent` under the member's current binding;
+    *new_chat* is ``member_template_id`` of the row, what a new chat with the
+    member records (``resolve_member_execution``), and ``""`` when the config no
+    longer names the member (*member_cfg* None). One ownership read of the
+    binding answers both: a binding whose new chat is not the conductor owns no
+    crewmate file, so the record is read without asking again, and a binding the
+    agents snapshot does not know is rescanned once, not twice.
+    """
+    from kiro_crew.config.loader import member_template_id
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
+
+    if member_cfg is None:
+        return _member_record_agent("", template_id), ""
+    new_chat = member_template_id(member_cfg)
+    bound = ""
+    if new_chat == MATE_CONDUCTOR_AGENT:
+        bound = getattr(member_cfg, "kiro_agent", "") or ""
+    return _member_record_agent(bound, template_id), new_chat
+
+
+def _record_member_row(config: Any, execution: ExecutionContext) -> tuple[str, Any]:
+    """``(selection, member row)`` of a record; the row only for a member with an id."""
+    # Member display labels may change; the durable ID and store do not.
+    if execution.member_id is not None and execution.selection_kind == "member":
+        try:
+            return member_config_for_id(config, execution.member_id)
+        except UnknownMemoryStore:
+            return execution.selection_name or execution.member_id, None
+    return execution.selection_name or execution.template_id, None
+
+
+def _record_agents(execution: ExecutionContext, member_cfg: Any) -> tuple[str, str | None]:
+    """``(agent the chat runs, new-chat agent or None)``; a template id stays exact."""
+    kiro_agent = _source_of_view(execution.template_id)
+    if execution.selection_kind == "member":
+        return _member_record_agents(member_cfg, kiro_agent)
+    return kiro_agent, None
+
+
+def chat_record_agent(config: Any, execution: ExecutionContext) -> str:
+    """The ``kiro_agent`` :func:`resolve_session_agent_bindings` reads off *execution*."""
+    member_cfg = _record_member_row(config, execution)[1]
+    return _record_agents(adopt_removed_synced_crewmate(execution, config), member_cfg)[0]
+
+
 def resolve_session_agent_bindings(
     resolver,
     config,
@@ -122,19 +202,22 @@ def resolve_session_agent_bindings(
     once, but a non-owner create (an app token) leaves the first send to resolve
     from the stamp alone.
     """
-    execution = read_session_execution(session_key)
+    execution = read_session_execution(
+        session_key, repair_project=project_dir[0] if project_dir else None
+    )
+    # A crewmate's worker runs on its crewmate's backend: publishing the key here,
+    # on the read every turn and resume prefetch makes before allocating, is what
+    # the backend selection then reads (``members.select_provider_backend``).
+    from kiro_crew.mate_worker import note_worker_session
+
+    note_worker_session(session_key, execution)
     # No name and no record is the default TEMPLATE, not the default crewmate
     # alias: the resolver answers an empty name with that session.
     selected = agent_name or ""
+    # The member's CURRENT row from config, when its record names one.
+    member_cfg: Any = None
     if execution is not None:
-        # Member display labels may change; the durable ID and store do not.
-        if execution.member_id is not None and execution.selection_kind == "member":
-            try:
-                selected, _ = member_config_for_id(config, execution.member_id)
-            except UnknownMemoryStore:
-                selected = execution.selection_name or execution.member_id
-        else:
-            selected = execution.selection_name or execution.template_id
+        selected, member_cfg = _record_member_row(config, execution)
     selected = _source_of_view(selected)
     if execution is not None:
         # The decoder already re-reads a record bound to a pruned synced
@@ -159,13 +242,9 @@ def resolve_session_agent_bindings(
         raise UnknownMemoryStore("Conversation agent selection is unavailable") from exc
     if execution is not None:
         bindings.memory_store_name = execution.store.store_id
-        # Both recorded kinds can need a skill-view repair. Only a MEMBER's
-        # template id came from a crewmate row that may hold a package filename;
-        # a template id is already the provider selection and must stay exact.
-        kiro_agent = _source_of_view(execution.template_id)
-        if execution.selection_kind == "member":
-            kiro_agent = dispatch_kiro_agent(kiro_agent)
-        bindings.kiro_agent = kiro_agent
+        bindings.kiro_agent, new_chat = _record_agents(execution, member_cfg)
+        if new_chat is not None:
+            bindings.new_chat_agent = new_chat
         bindings.execution_context = execution
     bindings.selection_revision = _revision(execution)
     return bindings
@@ -174,6 +253,10 @@ def resolve_session_agent_bindings(
 def record_provider_agent_switch(config, session_key, prior_agent, new_agent, project_dir):
     prior = read_session_execution(session_key)
     selected = resolve_agent_bindings(config, new_agent, project_dir, selection_kind="template")
+    if not selected.requested_resolved:
+        # kiro-cli switched to a spec on disk that the snapshot may not hold yet.
+        refresh_materialized_agents()
+        selected = resolve_agent_bindings(config, new_agent, project_dir, selection_kind="template")
     if not selected.requested_resolved:
         raise UnknownMemoryStore("Conversation agent selection is unavailable")
     selected.selection_revision = _revision(prior)
@@ -267,10 +350,13 @@ def record_agent_selection(
         # record's own ``member_id`` a few lines above, so a config re-read agrees
         # with a forged record by construction instead of checking it.
         #
-        # A restart therefore drops the own-store admission until the owner
-        # re-selects the agent, which binds afresh through the durable path. That is
-        # the fail-closed direction, and a regression test pins the refusal so it is
-        # a stated property rather than something rediscovered later.
+        # A restart therefore drops the own-store admission until a gate-verified
+        # admission re-vouches it, or the owner starts a new chat with the agent.
+        # Picking the agent again does not: it ends here, or on the `replace` path
+        # below, which publishes with this call's `vouch` (False from the owner's
+        # switch). That is the fail-closed direction, and a regression test pins
+        # the refusal so it is a stated property rather than something
+        # rediscovered later.
         return None
     execution = dataclass_replace(execution, selection_revision=uuid.uuid4().hex)
     # With no execution record, the line's own store and mode are the binding the
@@ -287,8 +373,8 @@ def record_agent_selection(
 def restore_agent_selection(session_key: str, change: SelectionChange | None) -> None:
     if change is None:
         return
-    from kiro_crew.atomic_write import atomic_write
     from kiro_crew.history import ConversationLog
+    from kiro_crew.history_rewrite import rewrite_transcript
 
     prior, published, legacy = change
     from kiro_crew.execution_context import restore_live_session_execution
@@ -301,7 +387,8 @@ def restore_agent_selection(session_key: str, change: SelectionChange | None) ->
         if not readable or metadata.get("execution_context") != published:
             return
         if prior is not None:
-            log._update_metadata_locked(
+            # Synced: the rollback restores the session's memory contract.
+            log._metadata_projection._update_metadata_locked(
                 session_key,
                 {
                     "execution_context": prior,
@@ -312,6 +399,7 @@ def restore_agent_selection(session_key: str, change: SelectionChange | None) ->
                     ),
                     "memory_mode": prior["memory_mode"],
                 },
+                durable=True,
             )
             return
         path = log._path(session_key)
@@ -325,4 +413,101 @@ def restore_agent_selection(session_key: str, change: SelectionChange | None) ->
             else:
                 metadata.pop(field, None)
         rows[0] = json.dumps(metadata, ensure_ascii=False) + "\n"
-        atomic_write(path, "".join(rows))
+        # Synced: the replacement carries every row of the conversation.
+        rewrite_transcript(path, "".join(rows))
+        # Under the lock, as every writer does, so the listing index and this
+        # process's caches re-read the restored line.
+        log._invalidate_cache(session_key)
+
+
+@dataclass(frozen=True)
+class ChannelCrew:
+    """What a channel-bound Crew agent record starts a session with."""
+
+    #: The kiro-cli agent mode the record runs (``agents.<name>.kiro_agent``).
+    kiro_agent: str
+    #: The record's own name, passed as ``crew_agent`` so member identity holds.
+    crew_agent: str
+    #: The record's workspace directory, anchored by the one placement rule.
+    cwd: str
+
+    def allocation_kwargs(self, *, with_cwd: bool) -> dict[str, Any]:
+        """The ``get_or_create`` keyword arguments this binding supplies.
+
+        Without *with_cwd* for a session the channel does not own: no cwd is passed, as
+        that chat's folder is the dashboard's to set.
+        """
+        kwargs: dict[str, Any] = {"agent": self.kiro_agent, "crew_agent": self.crew_agent}
+        if with_cwd:
+            kwargs["cwd"] = self.cwd
+        return kwargs
+
+
+def resolve_channel_crew(name: str | None) -> ChannelCrew | None:
+    """Resolve a channel's agent *name* to its Crew record's mode and workspace.
+
+    Blocking (a config read when no live snapshot exists): call it off the loop.
+    Returns ``None`` for an empty name, a name that is not a ``config.agents``
+    key, or any failure to read the record, so the caller keeps its current
+    behaviour rather than starting a session under a guess.
+    """
+    if not name:
+        return None
+    try:
+        from kiro_crew.config import KiroCrewConfig, live
+        from kiro_crew.config.loader import resolve_agent_bindings
+        from kiro_crew.config.loader_locations import usable_workspace_dir_from_entry
+
+        # The last APPLIED reload first, so a record created at runtime is seen
+        # without a gateway restart (the cron resolver reads the same way).
+        cfg = live.snapshot() or KiroCrewConfig.load()
+        record = (getattr(cfg, "agents", None) or {}).get(name)
+        if record is None:
+            return None
+        # validate_memory_files=False: only the mode is read here; the session's
+        # own execution-context resolution validates its store later.
+        bindings = resolve_agent_bindings(cfg, name, validate_memory_files=False)
+        kiro_agent = bindings.kiro_agent or ""
+        if not kiro_agent:
+            return None
+        # bindings.workspace_dir is the RAW configured value (the shipped default
+        # is the relative "workspace"); as a provider cwd that would resolve
+        # against the gateway process directory. workspace_dir_from_entry anchors
+        # a relative dir under the data home and an unmapped name to the base
+        # workspace directory, never another workspace's.
+        ws_entry = (getattr(cfg, "workspaces", None) or {}).get(record.workspace or "")
+        # A folder that is missing or sensitive falls back to the base workspace.
+        cwd = str(usable_workspace_dir_from_entry(ws_entry, record.workspace or ""))
+        return ChannelCrew(kiro_agent=kiro_agent, crew_agent=name, cwd=cwd)
+    except Exception:
+        logger.debug("channel agent %r: crew record not resolvable", name, exc_info=True)
+        return None
+
+
+def chat_runs_bot(session_key: str, bot: str, conversation_log: Any) -> bool:
+    """Whether the dashboard chat *session_key* runs the Crew Bot *bot*. Blocking.
+
+    Its execution record decides, as the chat's binder reads it: a member pick of *bot*
+    runs it, any other pick does not, whatever a Bot is called. A chat with no record runs
+    *bot* unless its transcript header marks its agent a template pick. A failed read
+    answers ``False``, so the session starts as selected.
+    """
+    from kiro_crew.config import KiroCrewConfig, live
+    from kiro_crew.execution_context import member_config_for_id, read_session_execution
+
+    try:
+        execution = read_session_execution(session_key)
+        if execution is None:
+            meta = conversation_log.get_metadata(session_key) if conversation_log else None
+            return (meta or {}).get("agent_kind") != "template"
+        if execution.selection_kind != "member":
+            return False
+        if execution.member_id is None:
+            return bool(execution.selection_name == bot)
+        name, _record = member_config_for_id(
+            live.snapshot() or KiroCrewConfig.load(), execution.member_id
+        )
+    except Exception:
+        logger.debug("linked chat %s: its agent pick is not readable", session_key, exc_info=True)
+        return False
+    return bool(name == bot)

@@ -1,16 +1,9 @@
 """A cron whose owner cannot outlive it says so at creation, not weeks later.
 
-``cron_add`` stamps the caller's session key as the owner and every mutating tool
-then demands an exact match, so two callers write a row they can never manage: a
-sub-agent (whose conversation the parent cannot present, and which is reaped) and a
-cron running with ``persistent_session=False`` (whose key carries a fresh per-run
-id). A third case is the job being created rather than the creator: an agent job
-with ``persistent_session=False`` can never satisfy an ownership check on a later
-run, including against jobs it scheduled itself.
-
-All three write a row they can never manage. These tests pin the warning AND
-the fact that it is only a warning -- execution is untouched and the durable
-callers stay quiet, which is what keeps the noise off the paths that already work.
+Mutating tools demand an exact owner key, so a sub-agent, a cron run with
+``persistent_session=False`` (fresh per-run key), or an agent job created with
+``persistent_session=False`` writes a row it can never manage. The warning is only a
+warning: execution is untouched and durable callers stay quiet.
 """
 
 from __future__ import annotations
@@ -19,7 +12,12 @@ import uuid
 
 import pytest
 
-from kiro_crew.cron import CronService, cron_job_id_from_session_key, cron_session_key_is_stable
+from kiro_crew.cron import (
+    CronService,
+    build_cron_session_context,
+    cron_job_id_from_session_key,
+    cron_session_key_is_stable,
+)
 from kiro_crew.mcp_cron import (
     _SCOPED_EMPTY,
     _call_tool_inner,
@@ -43,11 +41,9 @@ def _isolate_cron_store(monkeypatch, tmp_path):
 class TestSessionKeyStabilityPredicate:
     """The two three-segment ``cron:`` keys mean opposite things.
 
-    ``build_cron_session_context`` mints ``cron:<id>:<run_id>`` with a fresh uuid
-    per fire (ephemeral); the sequential-agent path in the Slack gateway mints
-    ``cron:<id>:<agent>`` for an ``agent_sequence`` job (durable, and it ignores
-    ``persistent_session``). Separator counting cannot tell them apart, which is
-    why the caveat asks the job record.
+    ``cron:<id>:<run_id>`` is per-fire (ephemeral); ``cron:<id>:<agent>`` for a
+    persistent ``agent_sequence`` job is durable. Separator counting cannot tell them
+    apart, so the caveat asks the job record.
     """
 
     def test_a_default_job_is_stable(self):
@@ -62,17 +58,32 @@ class TestSessionKeyStabilityPredicate:
         )
         assert cron_session_key_is_stable(job) is False
 
-    def test_a_multi_agent_job_is_stable_even_with_persistence_off(self):
-        """The regression GPT caught: this shape has 2 colons and is DURABLE."""
+    def test_a_stateless_script_job_is_stable(self, tmp_path):
+        """A script run always presents ``cron:<job id>``, whatever the flag says."""
+        (tmp_path / "crons").mkdir()
+        (tmp_path / "crons" / "s.py").write_text("def run(ctx):\n    return 'ok'\n")
+        job = CronService().add_job(
+            name=_unique_name(),
+            message="",
+            every_secs=120,
+            persistent_session=False,
+            script=f"{tmp_path / 'crons' / 's.py'}:run",
+        )
+        assert cron_session_key_is_stable(job) is True
+        assert _owner_unusable_caveat(CronService(), f"cron:{job.id}", "abc12345") == ""
+
+    @pytest.mark.parametrize("persistent", [True, False])
+    def test_a_multi_agent_job_follows_persistent_session(self, persistent):
+        """Its ``cron:<id>:<agent>`` keys are durable only while the job is persistent."""
         svc = CronService()
         job = svc.add_job(
             name=_unique_name(),
             message="hi",
             every_secs=120,
-            persistent_session=False,
+            persistent_session=persistent,
             agent_sequence=["alpha", "beta"],
         )
-        assert cron_session_key_is_stable(job) is True
+        assert cron_session_key_is_stable(job) is persistent
 
     @pytest.mark.parametrize(
         ("key", "expected"),
@@ -118,17 +129,36 @@ class TestOwnerUnusableCaveat:
         assert "Tell the user" in out
         assert "kirocrew cron adopt abc12345" in out
 
-    def test_a_multi_agent_cron_caller_is_not_warned(self):
-        """The false positive GPT flagged: 2 colons, but a DURABLE per-agent key."""
+    @pytest.mark.parametrize("persistent", [True, False])
+    def test_a_multi_agent_cron_caller_is_warned_only_when_stateless(self, persistent):
+        """A persistent sequence's per-agent key has 2 colons but is DURABLE."""
         svc = CronService()
         caller = svc.add_job(
             name=_unique_name(),
             message="hi",
             every_secs=120,
-            persistent_session=False,
+            persistent_session=persistent,
             agent_sequence=["alpha", "beta"],
         )
-        assert _owner_unusable_caveat(svc, f"cron:{caller.id}:alpha", "abc12345") == ""
+        # The key a step presents: its agent's name, or a fresh run key when stateless.
+        step_key = (
+            f"cron:{caller.id}:alpha" if persistent else build_cron_session_context(caller)[0]
+        )
+        out = _owner_unusable_caveat(svc, step_key, "abc12345")
+        assert ("never match again" in out) is not persistent
+
+    def test_a_bot_terminal_run_is_told_no_later_chat_can_manage_the_job(self):
+        """A Bot's ``cli_chat:<run>`` key is minted per run, so it never matches again."""
+        out = _owner_unusable_caveat(CronService(), "cli_chat:0f3a9c", "abc12345")
+        assert "terminal chat's own run key" in out
+        assert "keeps running as scheduled" in out
+        assert "Schedule page" in out
+        assert "Tell the user" in out
+        assert "kirocrew cron adopt abc12345 --session-of <session>" in out
+
+    def test_a_plain_terminal_chat_gets_no_caveat(self):
+        """Every plain run presents the same ``cli_chat`` key, so it can manage its job."""
+        assert _owner_unusable_caveat(CronService(), "cli_chat", "abc12345") == ""
 
     def test_an_unknown_caller_job_is_not_warned(self):
         """No record means no evidence; an unsubstantiated warning is the bug."""
@@ -167,23 +197,12 @@ class TestEphemeralAuthorityCaveat:
     """Whether the job BEING written can manage crons on a later run."""
 
     def test_an_ephemeral_agent_job_is_warned(self):
-        out = _ephemeral_authority_caveat(persistent=False, is_agent_job=True, agent_sequence=[])
+        out = _ephemeral_authority_caveat(persistent=False, is_agent_job=True)
         assert "persistent_session is false" in out
         assert "including ones it creates itself" in out
 
     def test_a_persistent_agent_job_is_not_warned(self):
-        assert (
-            _ephemeral_authority_caveat(persistent=True, is_agent_job=True, agent_sequence=[]) == ""
-        )
-
-    def test_a_multi_agent_job_is_not_warned(self):
-        """That path mints a stable per-agent key and ignores the flag."""
-        assert (
-            _ephemeral_authority_caveat(
-                persistent=False, is_agent_job=True, agent_sequence=["a", "b"]
-            )
-            == ""
-        )
+        assert _ephemeral_authority_caveat(persistent=True, is_agent_job=True) == ""
 
     @pytest.mark.parametrize("persistent", [True, False])
     def test_a_command_or_script_job_is_never_warned(self, persistent):
@@ -192,12 +211,7 @@ class TestEphemeralAuthorityCaveat:
         A script cron is launched with ``KIROCREW_SESSION_KEY=cron:<job_id>``
         unconditionally and a command cron issues no MCP call at all.
         """
-        assert (
-            _ephemeral_authority_caveat(
-                persistent=persistent, is_agent_job=False, agent_sequence=[]
-            )
-            == ""
-        )
+        assert _ephemeral_authority_caveat(persistent=persistent, is_agent_job=False) == ""
 
 
 class TestCronAddSurfacesTheCaveat:
@@ -348,6 +362,7 @@ class TestAdoptIsNeverAddressedToTheModel:
             _SCOPED_EMPTY,
             _owner_unusable_caveat(svc, "subagent:conv-7", "abc12345"),
             _owner_unusable_caveat(svc, f"cron:{ephemeral.id}:run1", "abc12345"),
+            _owner_unusable_caveat(svc, "cli_chat:0f3a9c", "abc12345"),
         ]
 
     def test_every_adopt_mention_is_user_directed(self):

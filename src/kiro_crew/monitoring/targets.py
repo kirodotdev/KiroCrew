@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from urllib.parse import quote, unquote, urlparse
 
+from kiro_crew.config.sections_dashboard_hosts import (
+    gitlab_url_root_segments,
+    split_gitlab_host_entry,
+)
 from kiro_crew.monitoring.github_pull_request import parse_github_pull_request_target
+from kiro_crew.monitoring.plugins import (
+    MonitorKindPlugin,
+    registered_monitor_kind,
+    registered_monitor_kinds,
+)
 from kiro_crew.security import redact_credentials
+
+logger = logging.getLogger(__name__)
 
 _SEGMENT_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
 _AZURE_SEGMENT_RE = re.compile(r"^[^/:\\~&%;@'\"?<>|#$*}{,+=\[\]\x00-\x1f\x7f-\x9f\u2028\u2029]+$")
@@ -58,6 +70,9 @@ class GitLabMergeRequestTarget:
     host: str
     project_path: str
     iid: int
+    # The instance's relative URL root (``/gitlab``) from its
+    # ``dashboard.gitlab_hosts`` entry; part of the URL, never of the project.
+    url_root: str = ""
 
     @property
     def identity(self) -> str:
@@ -68,7 +83,7 @@ class GitLabMergeRequestTarget:
         path = PurePosixPath(
             *(quote(part, safe="._~-") for part in PurePosixPath(self.project_path).parts)
         ).as_posix()
-        return f"https://{self.host}/{path}/-/merge_requests/{self.iid}"
+        return f"https://{self.host}{self.url_root}/{path}/-/merge_requests/{self.iid}"
 
 
 @dataclass(frozen=True)
@@ -131,17 +146,27 @@ def parse_gitlab_merge_request_target(
     gitlab_hosts: list[str] | tuple[str, ...],
 ) -> GitLabMergeRequestTarget:
     actual_host, parts = _parts(raw, allow_port=True)
-    allowed = {"gitlab.com", *(host.lower() for host in gitlab_hosts)}
+    # An entry may carry the instance's relative URL root (``host/gitlab``).
+    url_roots = {"gitlab.com": ""}
+    for entry in gitlab_hosts:
+        authority, url_root = split_gitlab_host_entry(entry)
+        url_roots[authority.lower()] = url_root
     if len(parts) < 5 or tuple(parts[-3:-1]) != _GITLAB_MARKER:
         raise ValueError("target must be an allowed GitLab merge request")
-    if actual_host not in allowed:
+    if actual_host not in url_roots:
         raise GitLabHostNotAllowed("GitLab target host is not allowed")
-    # Path shape is <namespace...>/<repo>/-/merge_requests/<iid>.
-    project_parts = parts[:-3]
+    url_root = url_roots[actual_host]
+    root_parts = list(gitlab_url_root_segments(url_root))
+    if parts[: len(root_parts)] != root_parts:
+        raise ValueError("target must be an allowed GitLab merge request")
+    # Path shape is [<url root...>/]<namespace...>/<repo>/-/merge_requests/<iid>.
+    project_parts = parts[len(root_parts) : -3]
     if len(project_parts) < 2:
         raise ValueError("target must be an allowed GitLab merge request")
     iid = _positive_id(parts[-1])
-    target = GitLabMergeRequestTarget(actual_host, PurePosixPath(*project_parts).as_posix(), iid)
+    target = GitLabMergeRequestTarget(
+        actual_host, PurePosixPath(*project_parts).as_posix(), iid, url_root
+    )
     if target.url != raw:
         raise ValueError("target must use the canonical GitLab URL")
     return target
@@ -162,6 +187,38 @@ def parse_bitbucket_pull_request_target(raw: str) -> BitbucketPullRequestTarget:
     target = BitbucketPullRequestTarget(parts[0], parts[1], _positive_id(parts[3]))
     if target.url != raw:
         raise ValueError("target must use the canonical Bitbucket Cloud URL")
+    return target
+
+
+def _contributed_target(plugin: MonitorKindPlugin, raw: str) -> str:
+    """Run a contributed parser, folding anything it raises into ``ValueError``.
+
+    Every caller of target parsing handles ``ValueError`` alone, and inference
+    hands every contributed parser URLs it does not own, so one that raises a
+    ``TypeError`` on foreign input must read as "not mine", not escape as a 500.
+
+    The core backstops only the scheme: the canonical target must be an
+    ``https`` URL with a host. The host itself stays the registrant's to pin,
+    since the first consumer of this seam is an internal review host that a
+    blanket private-address rule would refuse.
+    """
+    try:
+        target = plugin.parse_target(raw)
+    except ValueError:
+        raise
+    except Exception as exc:
+        logger.warning(
+            "monitor kind %s: target parser raised %s", plugin.kind.name, type(exc).__name__
+        )
+        raise ValueError("target must be a supported pull-request URL") from exc
+    if not isinstance(target, str) or not target:
+        raise ValueError("target must be a supported pull-request URL")
+    try:
+        parsed = urlparse(target)
+    except ValueError as exc:
+        raise ValueError("target must be a supported pull-request URL") from exc
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("target must be an https pull-request URL")
     return target
 
 
@@ -188,6 +245,14 @@ def infer_pull_request_kind(
         except ValueError:
             continue
         return kind
+    # Built-ins first, so a contributed parser can never claim a URL a built-in
+    # provider owns.
+    for plugin in registered_monitor_kinds():
+        try:
+            _contributed_target(plugin, raw)
+        except ValueError:
+            continue
+        return plugin.kind.name
     raise ValueError("target must be a supported pull-request URL")
 
 
@@ -206,6 +271,8 @@ def normalize_pull_request_target(
         target = parse_azure_devops_pull_request_target(raw).url
     elif kind == "bitbucket_pull_request":
         target = parse_bitbucket_pull_request_target(raw).url
+    elif (plugin := registered_monitor_kind(kind)) is not None:
+        target = _contributed_target(plugin, raw)
     else:
         raise ValueError("kind is not a supported pull-request monitor")
 

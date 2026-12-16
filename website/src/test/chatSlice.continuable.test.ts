@@ -21,7 +21,7 @@ import type { ChatMessage } from '../types'
 const msg = (role: string, content = 'x', meta?: Record<string, unknown>): ChatMessage =>
   ({ role, content, cls: '', ...(meta ? { meta } : {}) }) as ChatMessage
 
-const state = (over: Partial<{ messages: ChatMessage[]; slotRunning: boolean; slotStopping: boolean; pendingTurnSlot: string | null }> = {}, slots: Array<{ key: string; subagents_running?: boolean; executor?: 'local' | 'remote' }> = []) =>
+const state = (over: Partial<{ messages: ChatMessage[]; slotRunning: boolean; slotStopping: boolean; pendingTurnSlot: string | null }> = {}, slots: Array<{ key: string; subagents_running?: boolean; executor?: 'local' | 'remote'; has_conversation?: boolean }> = []) =>
   ({
     chat: {
       messages: [],
@@ -99,6 +99,16 @@ describe('selectContinuable', () => {
     }))).toBe(true)
   })
 
+  it("reads a harness advisory as the turn's answer, and a mode report not", () => {
+    // Mirrors `test_a_turn_an_advisory_answered_does_not_read_as_interrupted`.
+    const advisory = msg('notice', '⚠️ Stop says: the test suite is still failing', { kind: 'harness_advisory' })
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), advisory] }))).toBe(false)
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), advisory, msg('error', 'boom')] }))).toBe(true)
+    // A held advisory the runner's teardown lands after the error row.
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('error', 'boom'), advisory] }))).toBe(true)
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('notice', 'ℹ️ This session switched to Plan mode.')] }))).toBe(true)
+  })
+
   it('is true when tool rows ran but no assistant text landed', () => {
     expect(selectContinuable(state({
       messages: [msg('user'), msg('tool_call', 'grep'), msg('tool_result', 'hit')],
@@ -124,6 +134,13 @@ describe('selectContinuable', () => {
     expect(selectContinuable(state({
       messages: [msg('tool_call', 'grep'), msg('tool_result', 'hit')],
     }))).toBe(false)
+  })
+
+  it.each([true, false])('takes the server guard when the loaded rows hold no floor: %s', has => {
+    // A long turn's tool rows fill all the rows a fresh open loads; the server's
+    // guard (`_has_conversation`) read rows this tab has not.
+    const rows = [...Array.from({ length: 99 }, () => msg('tool', 'read page')), msg('error', 'restarted')]
+    expect(selectContinuable(state({ messages: rows }, [{ key: 'slot-1', has_conversation: has }]))).toBe(has)
   })
 
   it('is false when a user row exists but carries no content', () => {
@@ -154,6 +171,10 @@ describe('selectContinuable', () => {
     // `relay_archive_refusal` answers 409 `relay_archive_read_only` for
     // `executor == "remote"`, so an offer here is a button that cannot work.
     expect(selectContinuable(state({ messages: [msg('user')] }, [{ key: 'slot-1', executor: 'remote' }]))).toBe(false)
+  })
+
+  it('is false on a read-only cron run transcript — the server refuses Continue there too', () => {
+    expect(selectContinuable(state({ messages: [msg('user')] }, [{ key: 'slot-1', executor: 'local', cron_run_read_only: true }]))).toBe(false)
   })
 
   it('is false on a crew-bound slot whose relayed turn died mid-stream', () => {
@@ -246,10 +267,45 @@ describe('selectContinuable', () => {
     ]))).toBe(true)
   })
 
-  it('is false when a queued message is waiting — the runner will resume on its own', () => {
-    // Offering Continue here would double-fire the turn.
+  it('is true even when restored queue items are present — they are never auto-drained', () => {
+    // A restored queue entry (meta.restored===true, from disk on restart) is
+    // never auto-drained, so there is no double-fire risk. The scan skips past
+    // restored queued rows to find the real conversation content.
     expect(selectContinuable(state({
-      messages: [msg('user'), msg('queued', 'next one')],
+      messages: [msg('user'), msg('queued', 'next one', { restored: true })],
+    }))).toBe(true)
+  })
+
+  it('is false when an interrupted slot has a live queued entry', () => {
+    // A live entry (no restored flag) may drain once its hold clears; Resume
+    // here would race that drain. Backend case 1b: refuses with 409.
+    expect(selectContinuable(state({
+      messages: [msg('user'), msg('error', '\u27F3 This turn was interrupted.', { kind: 'gateway_restart_interruption' }), msg('queued', 'live entry')],
+    }))).toBe(false)
+  })
+
+  it('is false when a finished turn has a queued follow-up — the runner will drain it', () => {
+    // A settled conversation (user + assistant) with a queue: not interrupted,
+    // so the runner is about to drain the queue and Continue would double-fire.
+    // The selectTurnInterrupted(state) inner call returns false, so the early
+    // return fires and selectContinuable returns false.
+    expect(selectContinuable(state({
+      messages: [msg('user'), msg('assistant', 'done'), msg('queued', 'next one')],
+    }))).toBe(false)
+  })
+
+  it('is false when a parked synthetic recovery entry is at the queue head', () => {
+    // After the first Resume press, continue_slot_turn inserts a recovery entry
+    // (kind='synthetic_recovery', no restored flag) at queue position 0. The
+    // recovery entry has no meta.restored, so selectContinuable returns false:
+    // the restored gate does not fire and the fallback return false runs.
+    // This matches backend case 1b: the recovery has no RESTORED_QUEUE_KEY.
+    expect(selectContinuable(state({
+      messages: [
+        msg('user', 'do the thing'),
+        msg('error', '\u27F3 This turn was interrupted when the app restarted.', { kind: 'gateway_restart_interruption' }),
+        msg('queued', '[Continue \u2014 requested by the user]', { kind: 'synthetic_recovery' }),
+      ],
     }))).toBe(false)
   })
 
@@ -257,6 +313,18 @@ describe('selectContinuable', () => {
     expect(selectContinuable(state({
       messages: [msg('user'), msg('inject', '[Continue — requested by the user]\nresume')],
     }))).toBe(true)
+  })
+
+  it("is true when a heartbeat prompt is the chat's only request and its turn failed", () => {
+    expect(selectContinuable(state({
+      messages: [msg('inject', '💓 Heartbeat\n\nreport', { injectKind: 'heartbeat' }), msg('error', 'session start timed out')],
+    }))).toBe(true)
+  })
+
+  it('is false when only a non-heartbeat inject row is present', () => {
+    expect(selectContinuable(state({
+      messages: [msg('inject', 'resume', { injectKind: 'recovery' })],
+    }))).toBe(false)
   })
 })
 
@@ -317,11 +385,31 @@ describe('selectTurnInterrupted', () => {
     expect(selectContinuable(s)).toBe(false)
   })
 
-  it('is true with a message queued, which also cannot gate the card alone', () => {
-    // `queued` is in CONTINUE_SCAN_SKIP, so this scan walks past it rather than
-    // refusing — only selectContinuable has the queued early-return.
-    const s = state({ messages: [msg('user', 'a'), msg('error', 'boom'), msg('queued', 'next')] })
+  it.each(['restored', 'withdrawable'])('is true with a %s message queued behind an interrupted turn', (flag) => {
+    // A restored queue entry, or a sign-in put-back, on an interrupted slot:
+    // both selectors return true and Resume is offered.
+    const s = state({ messages: [msg('user', 'a'), msg('error', 'boom'), msg('queued', 'next', { [flag]: true })] })
     expect(selectTurnInterrupted(s)).toBe(true)
+    expect(selectContinuable(s)).toBe(true)
+  })
+
+  it.each([[true, true], [false, false]])('a put-back head (%s) lets Resume past a plain card behind it: %s', (head, want) => {
+    const [held, plain] = [msg('queued', 'held', { withdrawable: true }), msg('queued', 'next')]
+    const s = state({ messages: [msg('user', 'a'), msg('error', 'boom'), ...(head ? [held, plain] : [plain, held])] })
+    expect(selectContinuable(s)).toBe(want)
+  })
+
+  it('reads the pane slot, not the active one, for a restored queue behind an interrupted turn', () => {
+    // Split view: the pane's own slot is interrupted with a restored queue
+    // while the active chat finished cleanly. The pane's Resume must follow
+    // the pane's transcript, and the active chat must stay unaffected.
+    const pane = [msg('user', 'a'), msg('error', 'boom'), msg('queued', 'next', { restored: true })]
+    const s = state({
+      messages: [msg('user', 'q'), msg('assistant', 'done'), msg('queued', 'later', { restored: true })],
+      slotMessages: { pane },
+      slotRun: {},
+    } as never)
+    expect(selectContinuable(s, 'pane')).toBe(true)
     expect(selectContinuable(s)).toBe(false)
   })
 
@@ -524,6 +612,11 @@ describe('slotIsRemoteBound', () => {
     expect(slotIsRemoteBound({})).toBe(false)
   })
 
+  it('is true for a cron run transcript reopened read-only — the server answers 409 `cron_run_read_only`', () => {
+    expect(slotIsRemoteBound({ executor: 'local', cron_run_read_only: true })).toBe(true)
+    expect(slotIsRemoteBound({ executor: 'local', cron_run_read_only: false })).toBe(false)
+  })
+
   it('is false for a missing slot (null / undefined)', () => {
     expect(slotIsRemoteBound(undefined)).toBe(false)
     expect(slotIsRemoteBound(null)).toBe(false)
@@ -533,5 +626,41 @@ describe('slotIsRemoteBound', () => {
     // The server refuses this same half-open shape; the predicate must agree by
     // reading `executor` alone, never the presence of an `instance_id`.
     expect(slotIsRemoteBound({ instance_id: 'nobita' } as { executor?: string })).toBe(false)
+  })
+})
+
+describe('selectTurnInterrupted on a model the backend refused', () => {
+  // The terminal card a spent ladder leaves on a capacity/rollout refusal
+  // settles the turn: Resume would send it to the same refused model. Mirrors
+  // `is_model_unavailable_row` in `state_parts/transcript_rows.py`.
+  const card = (carrier: 'meta' | 'kind') =>
+    carrier === 'meta'
+      ? msg('error', "❌ Model 'claude-haiku-5.5' is unavailable", { kind: 'model_unavailable' })
+      : ({ ...msg('error', "❌ Model 'claude-haiku-5.5' is unavailable"), kind: 'model_unavailable' } as ChatMessage)
+
+  it.each(['meta', 'kind'] as const)('reads the card as settled (%s carrier)', carrier => {
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), card(carrier)] }))).toBe(false)
+  })
+
+  it('looks past the retry notices before the card', () => {
+    const retrying = msg('error', '⟳ Connection unstable — retrying…')
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), retrying, card('meta')] }))).toBe(false)
+  })
+
+  it('still counts a later unanswered turn as interrupted', () => {
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), card('meta'), msg('user', 'again')] }))).toBe(true)
+  })
+
+  it('still counts a later sub-agent completion turn as interrupted', () => {
+    const sub = msg('subagent', '[sub-agent completion]')
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), card('meta'), sub] }))).toBe(true)
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), card('meta'), sub, msg('error', '❌ HTTP 503')] }))).toBe(true)
+  })
+
+  it.each([
+    ['a throttle', msg('error', '❌ Bedrock is throttling requests.')],
+    ['another kind', msg('error', '❌ limit', { kind: 'usage_limit' })],
+  ])('keeps Resume on %s', (_label, row) => {
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), row] }))).toBe(true)
   })
 })

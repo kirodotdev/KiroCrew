@@ -3,6 +3,7 @@ import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-li
 import userEvent from '@testing-library/user-event'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { renderWithProviders } from './helpers'
+import { namedCeiling } from './namedCeiling'
 import { TerminalTabsView } from '../components/BottomTerminalPanel'
 import {
   __resetBottomTerminal, addTab, removeTab, renameTab, setActiveTab, setTabsOrder, useBottomTerminal,
@@ -10,12 +11,15 @@ import {
 } from '../hooks/useBottomTerminal'
 
 const terminal = vi.hoisted(() => ({ title: 'workspace', autofocus: false, dispose: vi.fn(), del: vi.fn() }))
-vi.mock('../components/CliPanel', () => ({
+vi.mock('../components/LazyCliPanel', () => ({
   default: function MockCliPanel({ sessionId, visible }: { sessionId: string; visible: boolean }) {
     const ref = useRef<HTMLTextAreaElement>(null)
     useEffect(() => { if (visible && terminal.autofocus) ref.current?.focus() }, [visible])
     return <textarea ref={ref} tabIndex={-1} aria-label={`Terminal input ${sessionId}`} data-testid={`cli-${sessionId}`} />
   },
+}))
+vi.mock('../components/terminalSessions', () => ({
+  preloadTerminal: vi.fn(),
   disposeTerminalSession: terminal.dispose,
   useDeleteTerminalSession: () => ({ mutate: terminal.del }),
 }))
@@ -30,7 +34,7 @@ vi.mock('../utils/terminalPopout', () => ({
 }))
 
 beforeEach(() => { __resetBottomTerminal(); terminal.title = 'workspace'; terminal.autofocus = false; vi.clearAllMocks() })
-afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); __resetBottomTerminal() })
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); act(() => { __resetBottomTerminal() }) })
 
 function mount(variant: 'dock' | 'popout' = 'dock') {
   const id = addTab('/project')!
@@ -126,7 +130,7 @@ describe('terminal pointer selection', () => {
   })
 
   it.each(['new first click', 'Enter', ' ', 'assistive click', 'pointer cancel', 'native drag', 'reorder', 'F2', 'context menu', 'another selection and back'])(
-    'does not restore a stale prior selection after %s', (action) => {
+    'does not restore a stale prior selection after %s', async (action) => {
       const { id, tab, activeId } = inactive()
       fireEvent.click(tab, { detail: 1 })
       if (action === 'new first click') fireEvent.click(tab, { detail: 1 })
@@ -139,6 +143,8 @@ describe('terminal pointer selection', () => {
       } else if (action === 'context menu') {
         fireEvent.contextMenu(tab)
         fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+        // The closed menu hands focus back to the terminal on a later tick.
+        await waitFor(() => expect(screen.getByTestId(`cli-${id}`)).toHaveFocus())
       } else if (action === 'another selection and back') {
         act(() => setActiveTab(activeId))
         act(() => setActiveTab(id))
@@ -304,7 +310,10 @@ describe('terminal inline rename', () => {
   it('declines the committing Enter that lands just after compositionend', async () => {
     // WebKit reports isComposing=false on the keydown that commits a candidate;
     // only the shared latch (useImeGuard) knows that Enter still belongs to the IME.
-    mount()
+    const { queryClient } = mount()
+    // ThemeProvider's boot read settles during the 80 ms sleep below otherwise, outside act.
+    // (Its catalog query retries forever against no server, so only the boot key is awaited.)
+    await waitFor(() => expect(queryClient.isFetching({ queryKey: ['theme-boot'] })).toBe(0), namedCeiling('THEME_BOOT_SETTLED', 5000))
     fireEvent.keyDown(screen.getByRole('tab'), { key: 'F2' })
     fireEvent.compositionStart(editor())
     fireEvent.change(editor(), { target: { value: '端末' } })
@@ -329,7 +338,7 @@ describe('terminal inline rename', () => {
     expect(terminal.del).not.toHaveBeenCalled()
   })
 
-  it('carries no hover tooltip and does not reveal close on keyboard focus', () => {
+  it('carries no hover tooltip and does not reveal close when the chip takes keyboard focus', () => {
     mount()
     act(() => { addTab('/other') })
     const inactiveTab = screen.getAllByRole('tab')[0]
@@ -591,11 +600,10 @@ describe('terminal tab name persistence', () => {
     const first = addTab('/one')!
     const second = addTab('/two')!
     renameTab(first, '  Build  ')
-    setTabsOrder([...snapshot().tabs].reverse())
-    closeBottomTerminal()
-    openBottomTerminal()
+    const reversed = [...snapshot().tabs].reverse()
+    act(() => { setTabsOrder(reversed); closeBottomTerminal(); openBottomTerminal() })
     const saved = localStorage.getItem('mc-bottom-terminal')!
-    __resetBottomTerminal()
+    act(() => { __resetBottomTerminal() })
     localStorage.setItem('mc-bottom-terminal', saved)
     act(() => window.dispatchEvent(new StorageEvent('storage', { key: 'mc-bottom-terminal' })))
     expect(snapshot().tabs).toEqual([
@@ -646,6 +654,7 @@ describe('terminal tab middle-button mousedown (autoscroll guard)', () => {
   const mouseDown = (el: Element, button: number) => {
     const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button })
     fireEvent(el, ev)
+    fireEvent.mouseUp(el, { button })
     return ev
   }
 

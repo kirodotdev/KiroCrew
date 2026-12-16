@@ -48,7 +48,8 @@ PATTERNS: Tuple[Tuple[str, str], ...] = (
     # A recorder's scratch project directory. Not a home path, but the same class: an
     # absolute path that exists only on the machine that recorded the frame.
     (r"/tmp/[A-Za-z0-9._-]+", "an absolute scratch path"),
-    (r"(?i)runtime-[0-9a-f]{8}", "a scratch run id"),
+    # A scratch dir, as `scratch/<token8>` or as the `runtime-<token8>` the KAS fixture records.
+    (r"(?i)runtime-[0-9a-f]{8}|scratch[/\\\\]+[0-9a-f]{8}\b", "a scratch run id"),
     (r"(?i)\b(?:localhost|127\.0\.0\.1)\b", "a local endpoint"),
     (r"\.venv|site-packages|node_modules", "the recording toolchain"),
     (r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "a run or request uuid"),
@@ -77,19 +78,6 @@ PATTERNS: Tuple[Tuple[str, str], ...] = (
 #: re-recording that fixture through the capture script with the field pruned, then
 #: deleting its line -- and the gate will then hold it clean.
 BASELINE: dict = {
-    "test/fixtures/acp_frames/claude/session.expected.json": (
-        "a scratch run id",
-        "a run or request uuid",
-    ),
-    "test/fixtures/acp_frames/claude/session.jsonl": (
-        "a scratch run id",
-        "a run or request uuid",
-    ),
-    "test/fixtures/acp_frames/codex/session-live.expected.json": ("a run or request uuid",),
-    "test/fixtures/acp_frames/codex/session-live.jsonl": (
-        "a run or request uuid",
-        "the harness's own command inventory",
-    ),
     "test/fixtures/acp_frames/kas/session.expected.json": ("a run or request uuid",),
     "test/fixtures/acp_frames/kas/session.jsonl": (
         "a scratch run id",
@@ -97,33 +85,6 @@ BASELINE: dict = {
     ),
     "test/fixtures/acp_frames/kiro/session.expected.json": ("a run or request uuid",),
     "test/fixtures/acp_frames/kiro/session.jsonl": ("a run or request uuid",),
-    "test/fixtures/acp_frames/opencode/permission-request-live.expected.json": (
-        "a scratch run id",
-    ),
-    "test/fixtures/acp_frames/opencode/permission-request-live.jsonl": ("a scratch run id",),
-    "test/fixtures/acp_frames/opencode/session-live.jsonl": (
-        "the harness's own command inventory",
-    ),
-    "test/fixtures/acp_frames/opencode/session-load-live.jsonl": (
-        "the harness's own command inventory",
-    ),
-    "test/fixtures/acp_frames/opencode/tool-call-live.expected.json": ("a scratch run id",),
-    "test/fixtures/acp_frames/opencode/tool-call-live.jsonl": ("a scratch run id",),
-    "test/fixtures/acp_frames/pi/permission-request-live.expected.json": ("a run or request uuid",),
-    "test/fixtures/acp_frames/pi/permission-request-live.jsonl": (
-        "a run or request uuid",
-        "the harness's own command inventory",
-        "an absolute scratch path",
-    ),
-    "test/fixtures/acp_frames/pi/session-live.expected.json": ("a run or request uuid",),
-    "test/fixtures/acp_frames/pi/session-live.jsonl": (
-        "a run or request uuid",
-        "the harness's own command inventory",
-    ),
-    "test/fixtures/acp_frames/pi/session-load-live.jsonl": (
-        "a run or request uuid",
-        "the harness's own command inventory",
-    ),
 }
 
 

@@ -94,9 +94,7 @@ def _sessions_dir(tmp_path: Path) -> Path:
     return d
 
 
-# ---------------------------------------------------------------------------
 # The ranking key
-# ---------------------------------------------------------------------------
 
 
 class TestRanksByHumanActivity:
@@ -326,9 +324,7 @@ class TestRanksByHumanActivity:
         assert len(_collect_recent_sessions(None, sessions_dir=d, limit=None)) == 1  # type: ignore[arg-type]
 
 
-# ---------------------------------------------------------------------------
 # The writer
-# ---------------------------------------------------------------------------
 
 
 def _human(ts: str, content: str = "typed") -> dict:
@@ -356,8 +352,7 @@ class TestNewestHumanTurn:
         # _ChatSlot.enqueue_or_run_prompt appends ("user", prompt, "msg msg-u")
         # for an Issue Radar wake -- identical in role AND presentation class to a
         # typed message, so only the absent marker tells them apart. Counting it
-        # would let a background session displace the human-active ones, which is
-        # the exact failure this change exists to remove.
+        # would let a background session displace the human-active ones.
         rows = [
             _human(_iso(1_000_000), "mine"),
             {"role": "user", "content": "wake", "cls": "msg msg-u", "ts": _iso(1_000_900)},
@@ -450,9 +445,7 @@ class TestSlotSaveRecordsHumanActivity:
         # carry_unowned_metadata keeps the stored value instead.
         assert _META_LAST_USER_AT not in SLOT_OWNED_META_KEYS
 
-    # ---------------------------------------------------------------------------
     # The configurable limit
-    # ---------------------------------------------------------------------------
 
     def test_a_boundary_row_stamp_costs_only_itself(self):
         # Same hazard on the write side, and worse: an unguarded raise here aborts
@@ -621,11 +614,15 @@ class TestSessionsLimitConfig:
     def test_the_default_matches_the_collectors_own(self):
         assert SlackConfig().sessions_limit == _SESSIONS_DEFAULT_LIMIT
 
-    def test_the_loader_reads_the_key(self):
-        assert _build_slack_config({"sessions_limit": 40}).sessions_limit == 40
-
-    def test_the_loader_coerces_a_bad_value(self):
-        assert _build_slack_config({"sessions_limit": "lots"}).sessions_limit == 10
+    @pytest.mark.parametrize(
+        "expected, raw",
+        [
+            pytest.param(40, 40, id="the_loader_reads_the_key"),
+            pytest.param(10, "lots", id="the_loader_coerces_a_bad_value"),
+        ],
+    )
+    def test_the_loader_reads_sessions_limit(self, expected, raw):
+        assert _build_slack_config({"sessions_limit": raw}).sessions_limit == expected
 
     def test_the_spec_quotes_the_production_default(self):
         # The spec states the default in prose. Derived from the dataclass here,

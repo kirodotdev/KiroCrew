@@ -163,6 +163,7 @@ from kiro_crew.acp.session_handle_runtime_contract import (
     AcpRuntimeError,
     AcpRuntimeOverloaded,
     AcpRuntimeProtocol,
+    AcpScopeAdmissionTimeout,
 )
 from kiro_crew.acp.session_handle_steering import _STEERING_SETTLE_SECS
 from kiro_crew.acp.session_handle_watchdog import (
@@ -293,16 +294,21 @@ logger = logging.getLogger(__name__)
 # --------------------------------------------------------------------------- #
 #: Owner modules, lowest layer first: an owner imports only owners listed before it.
 _SESSION_HANDLE_OWNERS: tuple[str, ...] = (
+    "kiro_crew.acp.session_handle_agent_turns",
+    "kiro_crew.acp.session_handle_harness_surfaces",
     "kiro_crew.acp.session_handle_runtime_contract",
     "kiro_crew.acp.session_handle_watchdog",
+    "kiro_crew.acp.session_handle_tool_silence",
     "kiro_crew.acp.session_handle_mcp",
     "kiro_crew.acp.session_handle_kas",
     "kiro_crew.acp.session_handle_native_children",
+    "kiro_crew.acp.session_handle_claude_children",
     "kiro_crew.acp.session_handle_model_selection",
     "kiro_crew.acp.session_handle_steering",
     "kiro_crew.acp.session_handle_lifecycle",
     "kiro_crew.acp.session_handle_compaction",
     "kiro_crew.acp.session_handle_permissions",
+    "kiro_crew.acp.session_handle_elicitation",
     "kiro_crew.acp.session_handle_updates",
     "kiro_crew.acp.session_handle_turn",
     "kiro_crew.acp.session_handle_dispatch",

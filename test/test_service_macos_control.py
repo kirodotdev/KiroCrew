@@ -17,6 +17,7 @@ from service_helpers import (  # noqa: F401 -- fixtures are found by name
     _clear_sudo_user,
     _no_host_env_file,
     _no_host_unit_files,
+    _posix_installer_path,
     _restart_settle_without_waiting,
 )
 
@@ -61,6 +62,30 @@ class TestMacOSControlPaths:
         load_idx = next(i for i, c in enumerate(called) if c[:2] == ["launchctl", "bootstrap"])
         assert unload_idx < load_idx
 
+    def test_install_writes_a_launcher_that_runs_the_toolbox_launcher(self, tmp_path, monkeypatch):
+        """A Toolbox install's launcher must survive the update that removes its version dir."""
+        from kiro_crew.service import macos as svc_macos
+
+        plist_dir = tmp_path / "LaunchAgents"
+        log_dir = tmp_path / "Logs"
+        launcher = tmp_path / "live-gateway"
+        monkeypatch.setattr(svc_macos, "PLIST_DIR", plist_dir)
+        monkeypatch.setattr(svc_macos, "PLIST_PATH", plist_dir / f"{LAUNCHD_LABEL}.plist")
+        monkeypatch.setattr(svc_macos, "LOG_DIR", log_dir)
+        monkeypatch.setattr(svc_macos, "STDOUT_LOG", log_dir / "gateway.log")
+        monkeypatch.setattr(svc_macos, "STDERR_LOG", log_dir / "gateway.err")
+        monkeypatch.setattr(svc_macos, "LIVE_PROGRAM", launcher)
+        monkeypatch.setattr(svc_macos, "_BOOTOUT_SETTLE_SECS", 0.0)
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        versioned, stable = TestEnsureLiveProgram._toolbox(tmp_path)
+        monkeypatch.setattr(svc_macos.sys, "executable", str(Path(versioned).parent / "python3"))
+
+        ok = MagicMock(returncode=0, stdout="", stderr="")
+        with patch("kiro_crew.service.macos.subprocess.run", return_value=ok):
+            svc_macos.install()
+
+        assert launcher.read_text() == svc_macos.render_live_program(stable)
+
     def test_uninstall_unloads_and_removes_plist(self, tmp_path, monkeypatch):
         from kiro_crew.service import macos as svc_macos
 
@@ -84,12 +109,102 @@ class TestMacOSControlPaths:
         assert ["launchctl", "bootout", f"gui/{uid}/{LAUNCHD_LABEL}"] in called
         assert sentinel.read_text() == "user data"
 
+    def test_uninstall_reports_the_domain_that_still_holds_the_agent(self, tmp_path, monkeypatch):
+        """A refused bootout leaves the agent loaded: uninstall names the
+        domain holding it (here user/<uid>, an SSH install) and still removes
+        the plist and the launcher."""
+        from kiro_crew.service import macos as svc_macos
+
+        plist_path = tmp_path / f"{LAUNCHD_LABEL}.plist"
+        plist_path.write_text("<plist/>")
+        launcher = tmp_path / "kirocrew-live"
+        launcher.write_text("#!/bin/sh\n")
+        monkeypatch.setattr(svc_macos, "PLIST_PATH", plist_path)
+        monkeypatch.setattr(svc_macos, "LIVE_PROGRAM", launcher)
+        gui, user = svc_macos._legacy_domains()
+
+        def _print(argv, **_kw):
+            if argv[-1] == f"{user}/{LAUNCHD_LABEL}":
+                return MagicMock(returncode=0, stdout="state = running\n", stderr="")
+            return MagicMock(returncode=113, stdout="", stderr="Could not find service")
+
+        with (
+            patch.object(svc_macos, "_bootout", return_value=False),
+            patch("kiro_crew.service.macos.subprocess.run", side_effect=_print),
+        ):
+            assert svc_macos.uninstall() == user
+        assert not plist_path.exists()
+        assert not launcher.exists()
+
+    def test_uninstall_retry_still_reports_a_loaded_agent(self, tmp_path, monkeypatch):
+        """A refused run already removed the plist; running uninstall again
+        must not report success while launchd still holds the job."""
+        from kiro_crew.service import macos as svc_macos
+
+        monkeypatch.setattr(svc_macos, "PLIST_PATH", tmp_path / "missing.plist")
+        monkeypatch.setattr(svc_macos, "LIVE_PROGRAM", tmp_path / "kirocrew-live")
+        loaded = MagicMock(returncode=0, stdout="state = running\n", stderr="")
+        with patch("kiro_crew.service.macos.subprocess.run", return_value=loaded):
+            assert svc_macos.uninstall() == svc_macos._legacy_domains()[0]
+
+    def test_uninstall_of_an_agent_never_loaded_succeeds(self, tmp_path, monkeypatch):
+        """False from _bootout also means nothing was loaded: that is a clean
+        uninstall, not a failure."""
+        from kiro_crew.service import macos as svc_macos
+
+        plist_path = tmp_path / f"{LAUNCHD_LABEL}.plist"
+        plist_path.write_text("<plist/>")
+        monkeypatch.setattr(svc_macos, "PLIST_PATH", plist_path)
+        monkeypatch.setattr(svc_macos, "LIVE_PROGRAM", tmp_path / "kirocrew-live")
+
+        absent = MagicMock(returncode=113, stdout="", stderr="Could not find service")
+        with (
+            patch.object(svc_macos, "_bootout", return_value=False),
+            patch("kiro_crew.service.macos.subprocess.run", return_value=absent),
+        ):
+            assert svc_macos.uninstall() is None
+        assert not plist_path.exists()
+
+    def test_uninstall_does_not_probe_after_an_accepted_bootout(self, tmp_path, monkeypatch):
+        """An accepted bootout is asynchronous: a probe right after it could
+        still see the leaving job, so a clean uninstall never asks."""
+        from kiro_crew.service import macos as svc_macos
+
+        plist_path = tmp_path / f"{LAUNCHD_LABEL}.plist"
+        plist_path.write_text("<plist/>")
+        monkeypatch.setattr(svc_macos, "PLIST_PATH", plist_path)
+        monkeypatch.setattr(svc_macos, "LIVE_PROGRAM", tmp_path / "kirocrew-live")
+        with (
+            patch.object(svc_macos, "_bootout", return_value=True),
+            patch("kiro_crew.service.macos.subprocess.run") as run,
+        ):
+            assert svc_macos.uninstall() is None
+        run.assert_not_called()
+
+    def test_uninstall_with_nothing_installed_only_asks_launchd(self, tmp_path, monkeypatch):
+        """Nothing installed: uninstall asks launchd, boots nothing out and
+        reports success."""
+        from kiro_crew.service import macos as svc_macos
+
+        monkeypatch.setattr(svc_macos, "PLIST_PATH", tmp_path / "missing.plist")
+        monkeypatch.setattr(svc_macos, "LIVE_PROGRAM", tmp_path / "kirocrew-live")
+        absent = MagicMock(returncode=113, stdout="", stderr="Could not find service")
+        with patch("kiro_crew.service.macos.subprocess.run", return_value=absent) as run:
+            assert svc_macos.uninstall() is None
+        verbs = [c.args[0][1] for c in run.call_args_list]
+        assert verbs and set(verbs) == {"print"}
+
     def test_uninstall_idempotent_when_plist_missing(self, tmp_path, monkeypatch):
         from kiro_crew.service import macos as svc_macos
 
         monkeypatch.setattr(svc_macos, "PLIST_PATH", tmp_path / "missing.plist")
+        monkeypatch.setattr(svc_macos, "_loaded_domain", lambda: None)
+        live = tmp_path / "kirocrew-live"
+        live.write_text("#!/bin/sh\n")
+        monkeypatch.setattr(svc_macos, "LIVE_PROGRAM", live)
         with patch("kiro_crew.service.macos.subprocess.run") as run:
-            svc_macos.uninstall()
+            assert svc_macos.uninstall() is None
+        assert not live.exists()
         run.assert_not_called()
 
     def test_is_active_returns_false_when_launchctl_errors(self):
@@ -124,6 +239,23 @@ class TestMacOSControlPaths:
         with patch("kiro_crew.service.macos.subprocess.run", return_value=loaded_no_pid):
             assert svc_macos.is_active() is True
 
+    @pytest.mark.parametrize(
+        ("returncode", "stdout", "up"),
+        [
+            (0, '{\n\t"PID" = 1234;\n\t"Label" = "dev.kirocrew.gateway";\n}\n', True),
+            (0, '{\n\t"LastExitStatus" = 256;\n\t"Label" = "dev.kirocrew.gateway";\n}\n', False),
+            (0, '{\n\t"PID" = -;\n\t"Label" = "dev.kirocrew.gateway";\n}\n', False),
+            (113, "", False),
+        ],
+    )
+    def test_is_up_needs_a_running_pid(self, returncode, stdout, up):
+        """``status`` health: loaded without a PID (crashed, throttled) is down."""
+        from kiro_crew.service import macos as svc_macos
+
+        res = MagicMock(returncode=returncode, stdout=stdout, stderr="")
+        with patch("kiro_crew.service.macos.subprocess.run", return_value=res):
+            assert svc_macos.is_up() is up
+
     def test_stop_unloads_plist_when_present(self, tmp_path, monkeypatch):
         # ``launchctl stop`` would just send SIGTERM and KeepAlive would
         # restart the agent immediately. ``bootout`` removes the job from its
@@ -148,7 +280,7 @@ class TestMacOSControlPaths:
 
         monkeypatch.setattr(svc_macos, "PLIST_PATH", tmp_path / "missing.plist")
         with patch("kiro_crew.service.macos.subprocess.run") as run:
-            svc_macos.stop()
+            assert svc_macos.stop() is False
         run.assert_not_called()
 
     def test_restart_kickstarts_the_service_target(self, tmp_path, monkeypatch):
@@ -197,7 +329,7 @@ class TestMacOSControlPaths:
 
         monkeypatch.setattr(svc_macos, "PLIST_PATH", tmp_path / "missing.plist")
         with patch("kiro_crew.service.macos.subprocess.run") as run:
-            svc_macos.restart()
+            assert svc_macos.restart() is False
         run.assert_not_called()
 
     def test_status_returns_launchctl_output_when_loaded(self):
@@ -433,6 +565,111 @@ class TestEnsureLiveProgram:
         assert svc.ensure_live_program() is False
         assert "/wt/live" in launcher.read_text()
 
+    @classmethod
+    def _toolbox(cls, tmp_path, *, launcher=True):
+        """A Toolbox layout: one version dir and, optionally, the shared launcher."""
+        name = "kirocrew.exe" if os.name == "nt" else "kirocrew"
+        versioned = cls._exe(
+            tmp_path / "home" / ".toolbox" / "tools" / "kirocrew" / "1.2.3" / "bin" / name
+        )
+        stable = tmp_path / "home" / ".toolbox" / "bin" / name
+        if launcher:
+            cls._exe(stable)
+        return str(versioned), str(stable)
+
+    def test_restores_a_deleted_launcher_onto_the_toolbox_launcher(self, monkeypatch, tmp_path):
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, stable = self._toolbox(tmp_path)
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        monkeypatch.setattr(svc.sys, "executable", str(Path(versioned).parent / "python3"))
+
+        assert svc.ensure_live_program() is True
+
+        assert launcher.read_text() == svc.render_live_program(stable)
+
+    def test_repoints_a_plain_launcher_off_a_toolbox_version_dir(self, monkeypatch, tmp_path):
+        """A Toolbox update removes old version dirs; the agent must not name one."""
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        svc, launcher, plist = self._agent(monkeypatch, tmp_path)
+        versioned, stable = self._toolbox(tmp_path)
+        svc.write_live_program(svc.render_live_program(versioned), launcher)
+        before = plist.read_bytes()
+
+        assert svc.ensure_live_program() is True
+
+        assert launcher.read_text() == svc.render_live_program(stable)
+        assert os.access(launcher, os.X_OK)
+        assert plist.read_bytes() == before
+
+    def test_repoints_a_launcher_left_on_an_older_toolbox_version(self, monkeypatch, tmp_path):
+        """A newer gateway started by hand still heals a launcher on an old version dir."""
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, stable = self._toolbox(tmp_path)
+        newer = self._exe(Path(versioned).parents[2] / "1.2.4" / "bin" / Path(versioned).name)
+        monkeypatch.setattr(svc.sys, "executable", str(newer.parent / "python3"))
+        svc.write_live_program(svc.render_live_program(versioned), launcher)
+
+        assert svc.ensure_live_program() is True
+        assert launcher.read_text() == svc.render_live_program(stable)
+
+    def test_repoints_a_launcher_whose_version_folder_is_already_gone(self, monkeypatch, tmp_path):
+        """The update that broke the agent removed the folder; the heal must not need it."""
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, stable = self._toolbox(tmp_path)
+        svc.write_live_program(svc.render_live_program(versioned), launcher)
+        Path(versioned).unlink()
+
+        assert svc.ensure_live_program() is True
+        assert launcher.read_text() == svc.render_live_program(stable)
+
+    def test_never_repoints_a_launcher_outside_toolbox(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        self._toolbox(tmp_path)
+        name = "kirocrew.exe" if os.name == "nt" else "kirocrew"
+        target = self._exe(tmp_path / "opt" / name)
+        contents = svc.render_live_program(str(target))
+        svc.write_live_program(contents, launcher)
+
+        assert svc.ensure_live_program() is False
+        assert launcher.read_text() == contents
+
+    def test_keeps_a_toolbox_version_launcher_when_the_service_bin_is_pinned(
+        self, monkeypatch, tmp_path
+    ):
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, _stable = self._toolbox(tmp_path)
+        contents = svc.render_live_program(versioned)
+        svc.write_live_program(contents, launcher)
+        monkeypatch.setenv("KIROCREW_SERVICE_BIN", versioned)
+
+        assert svc.ensure_live_program() is False
+        assert launcher.read_text(encoding="utf-8") == contents
+
+    def test_keeps_a_toolbox_version_launcher_when_toolbox_has_no_launcher(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, _stable = self._toolbox(tmp_path, launcher=False)
+        svc.write_live_program(svc.render_live_program(versioned), launcher)
+
+        assert svc.ensure_live_program() is False
+        assert launcher.read_text() == svc.render_live_program(versioned)
+
+    def test_never_repoints_a_cutover_launcher(self, monkeypatch, tmp_path):
+        """A launcher with a working dir is a Dev Fleet cutover, whatever it execs."""
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, _stable = self._toolbox(tmp_path)
+        cutover = svc.render_live_program(versioned, working_dir="/wt/live")
+        svc.write_live_program(cutover, launcher)
+
+        assert svc.ensure_live_program() is False
+        assert launcher.read_text() == cutover
+
     def test_writes_nothing_when_no_agent_is_installed(self, monkeypatch, tmp_path):
         """No plist means no job whose launcher this would be — writing it is litter."""
         svc, launcher, plist = self._agent(monkeypatch, tmp_path)
@@ -447,6 +684,214 @@ class TestEnsureLiveProgram:
 
         assert svc.ensure_live_program() is False
         assert not launcher.exists()
+
+    def test_without_restore_a_missing_launcher_stays_missing(self, monkeypatch, tmp_path):
+        """The desktop bundle must never write a launcher that names itself."""
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, _stable = self._toolbox(tmp_path)
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        monkeypatch.setattr(svc.sys, "executable", str(Path(versioned).parent / "python3"))
+
+        assert svc.ensure_live_program(restore_missing=False) is False
+        assert not launcher.exists()
+
+    def test_without_restore_a_launcher_on_a_gone_version_is_still_repointed(
+        self, monkeypatch, tmp_path
+    ):
+        """The report: a launcher an older install wrote names a version folder a
+        Toolbox update removed, and only the bundle's gateway can start to heal it."""
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, stable = self._toolbox(tmp_path)
+        svc.write_live_program(svc.render_live_program(versioned), launcher)
+        Path(versioned).unlink()
+
+        assert svc.ensure_live_program(restore_missing=False) is True
+        assert launcher.read_text() == svc.render_live_program(stable)
+
+
+class TestLauncherNotes:
+    """`service status` and `doctor` name a launcher that cannot start the gateway."""
+
+    _agent = TestEnsureLiveProgram._agent
+    _exe = staticmethod(TestEnsureLiveProgram._exe)
+    _toolbox = TestEnsureLiveProgram._toolbox
+
+    def test_a_launcher_on_a_removed_version_folder_names_the_reinstall(
+        self, monkeypatch, tmp_path
+    ):
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, _stable = self._toolbox(tmp_path)
+        svc.write_live_program(svc.render_live_program(versioned), launcher)
+        Path(versioned).unlink()
+
+        notes = svc.launcher_notes()
+
+        assert len(notes) == 1
+        assert versioned in notes[0]
+        assert "`kirocrew service install`" in notes[0]
+
+    def test_a_headless_service_keeps_its_mode_in_the_command(self, monkeypatch, tmp_path):
+        svc, launcher, plist = self._agent(monkeypatch, tmp_path)
+        plist.write_bytes(
+            plistlib.dumps(
+                {"ProgramArguments": [str(launcher), "gateway", "--no-open", "--headless"]}
+            )
+        )
+        svc.write_live_program(svc.render_live_program(str(tmp_path / "gone" / "kirocrew")))
+
+        (note,) = svc.launcher_notes()
+
+        assert "`kirocrew service install --headless`" in note
+
+    def test_a_missing_launcher_names_the_reinstall(self, monkeypatch, tmp_path):
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+
+        (note,) = svc.launcher_notes()
+
+        assert str(launcher) in note
+        assert "`kirocrew service install`" in note
+
+    def test_a_launcher_whose_program_is_there_says_nothing(self, monkeypatch, tmp_path):
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        target = self._exe(tmp_path / "opt" / "kirocrew")
+        svc.write_live_program(svc.render_live_program(str(target)), launcher)
+
+        assert svc.launcher_notes() == []
+
+    def test_an_agent_that_bypasses_the_launcher_says_nothing(self, monkeypatch, tmp_path):
+        svc, _launcher, _plist = self._agent(monkeypatch, tmp_path, indirected=False)
+
+        assert svc.launcher_notes() == []
+
+    def test_no_agent_says_nothing(self, monkeypatch, tmp_path):
+        svc, _launcher, plist = self._agent(monkeypatch, tmp_path)
+        plist.unlink()
+
+        assert svc.launcher_notes() == []
+
+    def test_status_ends_with_the_note(self, monkeypatch, tmp_path):
+        svc, launcher, _plist = self._agent(monkeypatch, tmp_path)
+        svc.write_live_program(svc.render_live_program(str(tmp_path / "gone" / "kirocrew")))
+        loaded = MagicMock(returncode=0, stdout='{\n\t"LastExitStatus" = 32256;\n}', stderr="")
+
+        with patch("kiro_crew.service.macos.subprocess.run", return_value=loaded):
+            out = svc.status()
+
+        assert out.startswith(loaded.stdout + "\n")
+        assert out.rstrip("\n").endswith(svc.launcher_notes()[0])
+
+    def test_doctor_repeats_the_note(self, monkeypatch, tmp_path):
+        from kiro_crew.service import controller
+
+        svc, _launcher, _plist = self._agent(monkeypatch, tmp_path)
+        monkeypatch.setattr(controller, "current_platform", lambda: controller.Platform.LAUNCHD)
+
+        assert controller.stale_unit_notes() == svc.launcher_notes() != []
+
+
+class TestRestartRepairsADeadLauncher:
+    """`kirocrew restart` kickstarts the loaded agent, so it heals a dead launcher first."""
+
+    _agent = TestEnsureLiveProgram._agent
+    _exe = staticmethod(TestEnsureLiveProgram._exe)
+    _toolbox = TestEnsureLiveProgram._toolbox
+
+    def _dead(self, monkeypatch, tmp_path, *, launcher=True):
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        svc, live, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, stable = self._toolbox(tmp_path, launcher=launcher)
+        svc.write_live_program(svc.render_live_program(versioned), live)
+        Path(versioned).unlink()
+        return svc, live, stable
+
+    def test_a_launcher_on_a_removed_folder_is_repointed(self, monkeypatch, tmp_path):
+        svc, live, stable = self._dead(monkeypatch, tmp_path)
+
+        assert svc.repair_dead_launcher() is True
+        assert live.read_text() == svc.render_live_program(stable)
+
+    def test_without_the_toolbox_launcher_nothing_is_written(self, monkeypatch, tmp_path):
+        svc, live, _stable = self._dead(monkeypatch, tmp_path, launcher=False)
+        before = live.read_text()
+
+        assert svc.repair_dead_launcher() is False
+        assert live.read_text() == before
+
+    def test_a_missing_launcher_is_not_created(self, monkeypatch, tmp_path):
+        svc, live, _plist = self._agent(monkeypatch, tmp_path)
+        self._toolbox(tmp_path)
+
+        assert svc.repair_dead_launcher() is False
+        assert not live.exists()
+
+    def test_a_launcher_whose_program_is_there_is_left_alone(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        svc, live, _plist = self._agent(monkeypatch, tmp_path)
+        versioned, _stable = self._toolbox(tmp_path)
+        contents = svc.render_live_program(versioned)
+        svc.write_live_program(contents, live)
+
+        assert svc.repair_dead_launcher() is False
+        assert live.read_text() == contents
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+    def test_a_symlinked_launcher_is_left_alone(self, monkeypatch, tmp_path):
+        svc, live, _stable = self._dead(monkeypatch, tmp_path)
+        real = tmp_path / "real-launcher"
+        live.rename(real)
+        live.symlink_to(real)
+        before = real.read_text()
+
+        assert svc.repair_dead_launcher() is False
+        assert live.is_symlink()
+        assert real.read_text() == before
+
+    def test_a_relative_target_is_left_alone(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        svc, live, _plist = self._agent(monkeypatch, tmp_path)
+        self._toolbox(tmp_path)
+        monkeypatch.chdir(tmp_path / "home")
+        contents = svc.render_live_program(".toolbox/tools/kirocrew/0.0.1/bin/kirocrew")
+        svc.write_live_program(contents, live)
+
+        assert svc.repair_dead_launcher() is False
+        assert live.read_text() == contents
+
+    def _restart(self, monkeypatch, *, default_home):
+        from kiro_crew import beacon
+        from kiro_crew.service import controller, macos
+
+        calls: list[str] = []
+        monkeypatch.setattr(controller, "current_platform", lambda: controller.Platform.LAUNCHD)
+        monkeypatch.setattr(beacon, "is_default_home", lambda: default_home)
+        monkeypatch.setattr(macos, "is_loaded", lambda: True)
+        monkeypatch.setattr(macos, "repair_dead_launcher", lambda: calls.append("repair"))
+        monkeypatch.setattr(macos, "restart", lambda: calls.append("kickstart") or True)
+        controller.restart_service()
+        return calls
+
+    def test_restart_repairs_before_it_kickstarts(self, monkeypatch):
+        assert self._restart(monkeypatch, default_home=True) == ["repair", "kickstart"]
+
+    def test_a_dev_home_restart_never_touches_the_launcher(self, monkeypatch):
+        assert self._restart(monkeypatch, default_home=False) == ["kickstart"]
+
+    @pytest.mark.parametrize("error", [OSError, AttributeError])
+    def test_a_repair_that_fails_still_restarts(self, monkeypatch, error):
+        from kiro_crew import beacon
+        from kiro_crew.service import controller, macos
+
+        def boom():
+            raise error("unreadable plist")
+
+        monkeypatch.setattr(controller, "current_platform", lambda: controller.Platform.LAUNCHD)
+        monkeypatch.setattr(beacon, "is_default_home", lambda: True)
+        monkeypatch.setattr(macos, "is_loaded", lambda: True)
+        monkeypatch.setattr(macos, "repair_dead_launcher", boom)
+        monkeypatch.setattr(macos, "restart", lambda: True)
+
+        assert controller.restart_service()
 
 
 class TestLauncherReconcileIsProductionOnly:
@@ -482,13 +927,13 @@ class TestLauncherReconcileIsProductionOnly:
 
         assert cli_server._should_reconcile_launchd_launcher() is False
 
-    def test_the_desktop_bundle_never_reconciles(self, monkeypatch, tmp_path):
-        """The packaged app must not own this artifact.
+    def test_the_desktop_bundle_never_restores_a_launcher(self, monkeypatch, tmp_path):
+        """The bundle may repoint a launcher, never write one naming itself.
 
         launchd would run the bundled interpreter WITHOUT the environment the app
         supplies it — notably PYTHONPYCACHEPREFIX — so bytecode would land inside
-        the signed bundle and invalidate its signature. The launchd agent belongs
-        to a `service install`, not to an app that manages its own backend.
+        the signed bundle and invalidate its signature. A Toolbox install runs
+        this bundle, so it still moves a launcher off a removed version folder.
         """
         from kiro_crew import cli_server, platform_compat
 
@@ -506,4 +951,12 @@ class TestLauncherReconcileIsProductionOnly:
         )
         monkeypatch.setattr(cli_server.sys, "executable", str(bundled_python))
 
-        assert cli_server._should_reconcile_launchd_launcher() is False
+        assert cli_server._should_reconcile_launchd_launcher() is True
+        assert cli_server._launchd_launcher_restore_allowed() is False
+
+    def test_outside_the_bundle_a_launcher_may_be_restored(self, monkeypatch):
+        from kiro_crew import cli_server, platform_compat
+
+        monkeypatch.setattr(platform_compat, "is_bundled_interpreter", lambda: False)
+
+        assert cli_server._launchd_launcher_restore_allowed() is True

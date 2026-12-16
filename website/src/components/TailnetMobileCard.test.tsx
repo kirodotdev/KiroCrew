@@ -52,6 +52,7 @@ vi.mock('../api/client', () => ({
   api: {
     tailnetMobile: vi.fn(),
     tailnetMobileConfigure: vi.fn(),
+    tailnetMobileClearOverrides: vi.fn(),
     restartGateway: vi.fn(),
     tailnetMobilePublish: vi.fn(),
     tailnetMobileUnpublish: vi.fn(),
@@ -284,14 +285,34 @@ describe('TailnetMobileCard — the daemon detail line', () => {
 })
 
 describe('TailnetMobileCard — occupied', () => {
-  it('renders the manual command its copy tells the operator to run', async () => {
-    // Without this the body ("Publish it yourself if you are sure it is safe to
-    // overwrite") is an instruction with no means to follow it.
-    await mount(data({ step: 'occupied' }))
-    expect(screen.getByText('kirocrew tailnet up')).toBeInTheDocument()
+  it('renders the serve_command as the "replace it" remedy', async () => {
+    // The remedy must be the real `tailscale serve` publish, not `kirocrew
+    // tailnet up`, which re-runs the publish path that just refused.
+    await mount(
+      data({
+        step: 'occupied',
+        serve_command: 'tailscale serve --bg --https=443 http://127.0.0.1:7788',
+      }),
+    )
+    const cmd = 'tailscale serve --bg --https=443 http://127.0.0.1:7788'
+    expect(
+      screen.getByText((_, el) => el?.tagName === 'CODE' && el.textContent === cmd),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('kirocrew tailnet up')).toBeNull()
+    expect(screen.getByText(/If it is safe to replace, run/)).toBeInTheDocument()
+    expect(screen.getByText('tailscale serve --set-path')).toBeInTheDocument()
     // And no publish button: publishing here would replace whatever Tailscale is
     // already serving, which is exactly what this step exists to avoid.
     expect(screen.queryByRole('button', { name: /Set up & show QR/ })).toBeNull()
+  })
+
+  it('drops the "replace it" line when the server sends no command', async () => {
+    // The server sends no serve_command when it does not know its port. The
+    // card must not then tell the operator to run a command it cannot show.
+    await mount(data({ step: 'occupied', serve_command: '' }))
+    expect(screen.queryByText(/If it is safe to replace, run/)).toBeNull()
+    expect(screen.queryByText(/command below/)).toBeNull()
+    expect(screen.getByText('tailscale serve --set-path')).toBeInTheDocument()
   })
 })
 
@@ -558,6 +579,7 @@ describe('TailnetMobileCard — mutating actions', () => {
     await waitFor(() => expect(mockApi.restartGateway).toHaveBeenCalled())
     await waitFor(() => expect(mockApi.tailnetMobilePublish).toHaveBeenCalled())
     expect(await screen.findByAltText('QR code linking to this dashboard')).toBeInTheDocument()
+    expect(mockApi.restartGateway.mock.calls).toEqual([[{ keepTab: true }]])
   })
 
   it('migrates an already-ready user to persistent access before showing a QR', async () => {
@@ -602,6 +624,7 @@ describe('TailnetMobileCard — mutating actions', () => {
     await waitFor(() => expect(mockApi.restartGateway).toHaveBeenCalled())
     await waitFor(() => expect(mockApi.tailnetMobilePublish).toHaveBeenCalled())
     expect(await screen.findByAltText('QR code linking to this dashboard')).toBeInTheDocument()
+    expect(mockApi.restartGateway.mock.calls).toEqual([[{ keepTab: true }]])
   })
 
   it('labels the full operation as phone access setup while it is running', async () => {
@@ -671,6 +694,44 @@ describe('TailnetMobileCard — mutating actions', () => {
     fireEvent.click(screen.getByRole('button', { name: /Set up & show QR/ }))
 
     expect(await screen.findByText('zzz network unreachable')).toBeInTheDocument()
+    // Nothing in config.local.json caused it, so there is nothing to fix.
+    expect(screen.queryByRole('button', { name: 'Fix this' })).toBeNull()
+  })
+
+  it('removes the confirmed config.local overrides, then retries setup', async () => {
+    mockApi.tailnetMobileConfigure.mockRejectedValueOnce(Object.assign(
+      new Error('config.local.json overrides the safe phone-access settings'),
+      {
+        status: 409,
+        body: JSON.stringify({
+          code: 'config_overlay_conflict',
+          fields: ['dashboard.tailscale.allowed_logins'],
+          overrides: [{
+            field: 'dashboard.tailscale.allowed_logins',
+            local: ['someone@example.com'],
+            applies: ['owner@example.com'],
+          }],
+        }),
+      },
+    ))
+    mockApi.tailnetMobileClearOverrides.mockResolvedValue({
+      removed: ['dashboard.tailscale.allowed_logins'],
+    })
+    await mount(data({ step: 'trust_off' }))
+
+    fireEvent.click(screen.getByRole('button', { name: /Set up & show QR/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Fix this' }))
+
+    // Both values are on screen before anything is removed.
+    expect(await screen.findByText('["someone@example.com"]')).toBeInTheDocument()
+    expect(screen.getByText('["owner@example.com"]')).toBeInTheDocument()
+    expect(mockApi.tailnetMobileClearOverrides).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove and retry' }))
+
+    await waitFor(() => expect(mockApi.tailnetMobileClearOverrides)
+      .toHaveBeenCalledWith(['dashboard.tailscale.allowed_logins']))
+    await waitFor(() => expect(mockApi.tailnetMobileConfigure).toHaveBeenCalledTimes(2))
   })
 
   it('names the config.local overrides that block persistent setup', async () => {
@@ -706,10 +767,28 @@ describe('TailnetMobileCard — terminal steps', () => {
     expect(screen.queryByRole('button', { name: /Set up & show QR/ })).toBeNull()
   })
 
+  it('says tailnet is off by policy and offers no action', async () => {
+    await mount(data({ step: 'policy_off' }))
+    expect(screen.getByText('Off by policy')).toBeInTheDocument()
+    expect(screen.getByText(/Tailnet is off by policy/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Re-check/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Set up & show QR/ })).toBeNull()
+  })
+
   it('links to the Tailscale DNS console from enable_magicdns', async () => {
     await mount(data({ step: 'enable_magicdns' }))
     const link = screen.getByRole('link', { name: /Open Tailscale DNS settings/ })
     expect(link).toHaveAttribute('href', 'https://login.tailscale.com/admin/dns')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('sends a device waiting for approval to the admin console, not to a new sign-in', async () => {
+    await mount(data({ step: 'approve_device' }))
+
+    expect(screen.getByText('Waiting for device approval')).toBeInTheDocument()
+    expect(screen.queryByText('Sign in to Tailscale')).toBeNull()
+    const link = screen.getByRole('link', { name: 'Open Tailscale machines' })
+    expect(link).toHaveAttribute('href', 'https://login.tailscale.com/admin/machines')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
   })
 

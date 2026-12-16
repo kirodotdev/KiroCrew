@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import vector_memory
+from kiro_crew.learn import Lesson, LessonStore
 from kiro_crew.vector_memory import VectorMemoryStore
 from kiro_crew.vector_memory_runtime.lessons import (
     LESSON_TRUNCATION_MARKER,
@@ -109,10 +110,14 @@ class TestCharacterBudget:
     def test_cap_is_respected_and_omissions_reported(self, store: VectorMemoryStore) -> None:
         for rule in ALL_RULES:
             store.write_lesson(rule)
+        # Room for the counts line, the footer and some but not all of ALL_RULES,
+        # measured past the rendered header so rewording the header keeps the intent.
+        header = store.get_lessons_context().split("]\n", 1)[0]
+        cap = len(header) + 137
 
-        block = store.get_lessons_context(cap=250)
+        block = store.get_lessons_context(cap=cap)
 
-        assert len(block) <= 250
+        assert len(block) <= cap
         assert 0 < len(shown(block)) < len(ALL_RULES)
         assert f"of {len(ALL_RULES)} lessons" in block
         assert "omitted." in block
@@ -131,11 +136,8 @@ class TestCharacterBudget:
     ) -> None:
         """An oversized lesson is skipped, not treated as the end of the budget.
 
-        Stopping at the first lesson that does not fit would throw away every
-        shorter lesson ranked behind it, wasting the remaining budget. The
-        oversized rule is written second of three so it lands in the MIDDLE of
-        the recency order, which is the only arrangement where skipping and
-        stopping differ.
+        The oversized rule is written second of three so it lands in the MIDDLE of
+        the recency order, the only arrangement where skipping and stopping differ.
         """
         oversized = "Avoid " + "verbosity " * 60
         store.write_lesson(MIGRATION)  # ranked last
@@ -218,12 +220,16 @@ class TestRecallLessonShare:
     the block's frame, the marker and one character of text.
     """
 
+    # A NEW lesson is capped at MAX_SHORT_STRING characters; these rows stand for
+    # longer lessons already stored, which only the legacy import still writes.
+    STORED_LONG = "migration"
+
     def test_short_lessons_are_returned_when_the_top_match_is_too_long(
         self, store: VectorMemoryStore
     ) -> None:
         for rule in SHORT_RULES:
             store.write_lesson(rule)
-        store.write_lesson(long_lesson(900))
+        store.write_lesson(long_lesson(900), source=self.STORED_LONG)
 
         result = store.recall(CERTIFICATE, cap=RECALL_CAP)
 
@@ -233,7 +239,7 @@ class TestRecallLessonShare:
         self, store: VectorMemoryStore
     ) -> None:
         long = long_lesson(1200)
-        store.write_lesson(long)
+        store.write_lesson(long, source=self.STORED_LONG)
 
         result = store.recall(CERTIFICATE, cap=RECALL_CAP)
 
@@ -254,12 +260,12 @@ class TestRecallLessonShare:
         assert "omitted" not in result["lessons_context"]
         assert LESSON_TRUNCATION_MARKER not in result["lessons_context"]
 
-    @pytest.mark.parametrize(("cap", "kept"), [(483, True), (480, False)])
+    @pytest.mark.parametrize(("cap", "kept"), [(717, True), (714, False)])
     def test_a_lone_lesson_is_kept_only_from_the_stated_cap(
         self, store: VectorMemoryStore, cap: int, kept: bool
     ) -> None:
-        """The spec's 483 is the smallest cap whose share fits one in-scope lesson's frame."""
-        store.write_lesson(long_lesson(1200))
+        """The spec's 717 is the smallest cap whose share fits one in-scope lesson's frame."""
+        store.write_lesson(long_lesson(1200), source=self.STORED_LONG)
 
         result = store.recall(CERTIFICATE, cap=cap)
 
@@ -268,20 +274,20 @@ class TestRecallLessonShare:
     @pytest.mark.parametrize(
         ("query", "order", "cap", "kept"),
         [
-            (CERTIFICATE, "most relevant", 651, True),
-            (CERTIFICATE, "most relevant", 648, False),
-            ("what is the status of", "most recent", 645, True),
-            ("what is the status of", "most recent", 642, False),
+            (CERTIFICATE, "most relevant", 885, True),
+            (CERTIFICATE, "most relevant", 882, False),
+            ("what is the status of", "most recent", 879, True),
+            ("what is the status of", "most recent", 876, False),
         ],
     )
     def test_with_a_second_lesson_counted_it_is_kept_only_from_the_stated_cap(
         self, store: VectorMemoryStore, query: str, order: str, cap: int, kept: bool
     ) -> None:
-        """The spec's 651, or 645 for a query with no recall terms, is the
+        """The spec's 885, or 879 for a query with no recall terms, is the
         smallest cap whose share also fits the counts line."""
-        store.write_lesson(long_lesson(1200))
+        store.write_lesson(long_lesson(1200), source=self.STORED_LONG)
         other = TABS + " " + " ".join(f"padding{index}" for index in range(1200))
-        store.write_lesson(other[:1200])
+        store.write_lesson(other[:1200], source=self.STORED_LONG)
 
         result = store.recall(query, cap=cap)
 
@@ -290,6 +296,59 @@ class TestRecallLessonShare:
         if kept:
             assert f"Showing 1 of 2 lessons, {order} first" in lessons
             assert len(lessons) <= cap // 3
+
+
+class TestRecallLessonTotal:
+    def test_lessons_count_is_the_total_the_counts_line_names(
+        self, store: VectorMemoryStore
+    ) -> None:
+        """One reply, one lesson total: a lesson withheld from this session is in neither."""
+        for rule in ALL_RULES:
+            store.write_lesson(rule)
+        # Scoped to a repository; a recall with no project withholds it.
+        assert store.write_lesson(
+            "Regenerate the protobuf bindings after a schema edit",
+            "knowledge",
+            repo_scope="src/pkg",
+        )
+
+        result = store.recall(CERTIFICATE, cap=900)
+
+        assert f"of {len(ALL_RULES)} lessons" in result["lessons_context"]
+        assert result["lessons_count"] == len(ALL_RULES)
+        # The stored total other readers use is unchanged.
+        assert store.count_lessons() == len(ALL_RULES) + 1
+
+
+class TestRuleBlockAuthority:
+    """A retained rule reads the same whichever path delivers it.
+
+    The session is told recalled text is evidence, not instructions, and the
+    session-start block says stored inferences do not override the current
+    user. Recall ranks user-taught and inferred rows together, so a recall
+    header calling every row user-taught and saying the rows override default
+    behavior promoted an inference the moment an agent looked it up.
+    """
+
+    def test_every_rule_block_opens_like_the_session_start_block(
+        self, store: VectorMemoryStore, tmp_path: Path
+    ) -> None:
+        store.write_lesson(CERTIFICATE, source="consolidation")
+        jsonl = LessonStore(base_dir=tmp_path / "jsonl")
+        jsonl.save(Lesson(ts="2026-01-01T00:00:00+00:00", rule=CERTIFICATE, category="knowledge"))
+
+        startup = store.get_lessons_context(CERTIFICATE, background=True)
+        others = {
+            "memory_recall": store.recall(CERTIFICATE)["lessons_context"],
+            "JSONL session start": jsonl.get_context(query_text=CERTIFICATE),
+        }
+
+        opening = startup.split("]\n", 1)[0]
+        assert "stored inferences do not override the current user" in opening
+        for path, block in others.items():
+            assert CERTIFICATE in block, path
+            assert block.split("]\n", 1)[0] == opening, path
+            assert "override default behavior" not in block, path
 
 
 class TestTruncateExplicitLessons:
@@ -343,17 +402,11 @@ class TestStoredVectorComparability:
     ) -> None:
         """A vector of another dimensionality is incomparable, not a match.
 
-        Rows written under a previous embedding model keep that model's
-        dimensionality. Comparing one against a query from the current model used
-        to score only the leading elements while each norm still used its own
-        full vector, so the shorter row could reach a perfect 1.0 and outrank the
-        row that genuinely matches.
+        Rows written under an older embedding model keep its dimensionality. Scoring
+        only the leading elements would let the shorter row reach a perfect 1.0.
 
-        The blob is rewritten directly because that is the only way the mismatch
-        arises: ``write_lesson`` embeds every row with whatever ``embed_fn`` is
-        bound at the time, and handing it a short vector up front instead trips
-        the dedup comparison — which truncates the same way — so the row is
-        treated as a duplicate and never stored at all.
+        The blob is rewritten directly: a short vector from ``embed_fn`` would trip
+        the dedup comparison, which truncates the same way, and never be stored.
         """
         probe = "unrelated probe phrasing"
         vectors = {
@@ -455,3 +508,56 @@ class TestImportedLessonShapes:
 
         assert shown(block) == [TABS]
         assert "omitted" not in block
+
+
+class TestRowCjkPartsMemo:
+    """A lesson with a negative clause carries a non-ASCII separator in its rendered text."""
+
+    RULES = (
+        "Zorblax routing uses staged gateways",
+        "Quenthil caches expire after midnight",
+        "Vorpelt queues drain in batches",
+    )
+
+    def _seed(self, store: VectorMemoryStore) -> None:
+        for rule in self.RULES:
+            store.write_lesson(rule, negative=f"Never skip the {rule.split()[0]} check")
+
+    def test_second_ranking_does_not_rescan_unchanged_rows(
+        self, store: VectorMemoryStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each row's CJK parts are derived once, not once per ranking."""
+        from kiro_crew.vector_memory_runtime import lessons
+
+        self._seed(store)
+        real = lessons.cjk_parts
+        scanned: list[str] = []
+
+        def counting(text: str) -> set[str]:
+            if "check" in text:
+                scanned.append(text)
+            return real(text)
+
+        monkeypatch.setattr(lessons, "cjk_parts", counting)
+
+        first = store.get_lessons_context(query_text="zorblax gateways")
+        scanned.clear()
+        second = store.get_lessons_context(query_text="zorblax gateways")
+
+        assert second == first
+        assert scanned == []
+        assert shown(second)[0].startswith(self.RULES[0])
+
+    def test_cjk_row_still_matches_a_cjk_request_on_a_repeat_read(
+        self, store: VectorMemoryStore
+    ) -> None:
+        """The memoised parts keep a CJK lesson reachable by a CJK request."""
+        store.write_lesson("部署前必须运行数据库迁移", negative="不要跳过迁移")
+        for rule in self.RULES:
+            store.write_lesson(rule)
+
+        first = store.get_lessons_context(query_text="数据库")
+        second = store.get_lessons_context(query_text="数据库")
+
+        assert shown(second)[0].startswith("部署前必须运行数据库迁移")
+        assert second == first

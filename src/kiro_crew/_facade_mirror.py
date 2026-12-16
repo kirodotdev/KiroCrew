@@ -53,7 +53,8 @@ Four properties make that hold, and each is deliberate:
   imported again is the one that is patched. A write or delete never imports: an owner
   missing from :data:`sys.modules` holds nothing to patch, and a teardown must not run an
   owner's body. (A forwarded name is the exception: it keeps the forwarding facade's
-  import of its one owner.) A read imports on a miss, after the store, so a test that stubs
+  import of its one owner. A *lazy* owner is the other: a write imports it, see below.)
+  A read imports on a miss, after the store, so a test that stubs
   ``importlib.import_module`` for its own reasons does not reroute every read of an
   indexed name (a forwarded name's read fetches its owner the way the forwarding facade
   did, ``forward_reads`` below). An owner
@@ -87,7 +88,16 @@ forwarded, and a write of it through the facade follows the creation rule, which
 every owner's own binding alone; so a test cannot reach it through the facade by
 accident, and an undo cannot delete it. One the facade binds itself (an owner helper the
 facade imports for its own code) is facade-only: a write of it through the facade
-reaches the facade's own reads and no owner's. A facade may also keep a module-level
+reaches the facade's own reads and no owner's.
+
+An owner that only a few commands need may be declared *lazy*, with every name it binds
+(*lazy* in :func:`install`). It need not be imported at install: its declared names are
+indexed with it as a holder, so the index stays static and knows every holder. A read
+of a name it answers imports it, as any read of an unloaded owner does; a write of a
+name it holds, and a write that creates a name, import it first, so the value reaches
+its code whenever that code runs; a delete never imports it. An install that finds it
+loaded indexes its namespace as for any owner, and refuses one whose names differ from
+the declaration. A facade may also keep a module-level
 ``__getattr__`` (:pep:`562`) for names of its own. It answers before the mirror, so
 :func:`install` refuses one that answers a name the mirror indexes or forwards.
 
@@ -208,6 +218,15 @@ def _present(dotted_names: Iterable[str]) -> list[ModuleType]:
     return found
 
 
+def _reached(index: MirrorIndex, dotted_names: Iterable[str]) -> list[ModuleType]:
+    """The named modules a write reaches: each lazy one imported for it, then every loaded one."""
+    names = tuple(dotted_names)
+    for dotted in names:
+        if dotted in index.lazy:
+            _loaded(dotted)
+    return _present(names)
+
+
 def _indexable(name: str, value: object) -> bool:
     """Whether a binding in an owner names something a caller could patch.
 
@@ -244,6 +263,8 @@ class MirrorIndex:
     forward_reads: str = "sys_modules_first"
     #: Names the facade binds at install that no owner shares: they stay on the facade.
     facade_only: frozenset[str] = frozenset()
+    #: Owners imported on first use instead of before the install (see :func:`install`).
+    lazy: frozenset[str] = frozenset()
 
     @property
     def served(self) -> dict[str, str]:
@@ -297,7 +318,11 @@ class MirrorIndex:
         for name, holders in self.holders.items():
             bound = self.members_binding(name)
             values = list(bound.values())
-            missing = any(holder not in bound for holder in holders)
+            missing = any(
+                holder not in bound
+                for holder in holders
+                if holder not in self.lazy or holder in sys.modules
+            )
             shadowed = name in self.exports and self.facade in bound
             if missing or shadowed or any(value is not values[0] for value in values[1:]):
                 drifted.append(name)
@@ -316,11 +341,14 @@ def install(
     forwards: Mapping[str, str] | None = None,
     surface: Iterable[str] | None = None,
     forward_reads: Literal["sys_modules_first", "import_module"] = "sys_modules_first",
+    lazy: Mapping[str, Iterable[str]] | None = None,
 ) -> MirrorIndex:
     """Index *owners* for *facade* and leave the index where :class:`MirroredModule` reads it.
 
     Every owner must already be imported: the index is a picture of the family as it
-    stands, so an owner imported later would be missing from it for good. *excluded* is
+    stands, so an owner imported later would be missing from it for good. The exception
+    is an owner in *lazy*, which maps it to every name it binds: that declaration stands
+    in for its namespace until it is imported (see the module docstring). *excluded* is
     the set of names the facade expects to be bound to different objects across the
     family; an index whose exclusions differ is refused, because it means an owner is
     patched directly while the index is being taken. *forwards* is a legacy name -> owner
@@ -341,7 +369,11 @@ def install(
         raise ValueError(f"{facade.__name__} cannot be one of its own owners")
     if forward_reads not in ("sys_modules_first", "import_module"):
         raise ValueError(f"{facade.__name__}: unknown forward_reads {forward_reads!r}")
-    unloaded = [name for name in owner_names if name not in sys.modules]
+    declared_by = {owner: frozenset(names) for owner, names in (lazy or {}).items()}
+    strays = sorted(set(declared_by) - set(owner_names))
+    if strays:
+        raise ValueError(f"{facade.__name__}: lazy {strays} are not among its owners")
+    unloaded = [n for n in owner_names if n not in sys.modules and n not in declared_by]
     if unloaded:
         raise RuntimeError(
             f"{facade.__name__}: import every owner before installing the mirror; "
@@ -367,8 +399,20 @@ def install(
     holders_of: dict[str, list[str]] = {}
     objects_of: dict[str, list[object]] = {}
     for owner in owner_names:
-        for name, value in vars(sys.modules[owner]).items():
-            if not _indexable(name, value):
+        module = sys.modules.get(owner)
+        declared_names = declared_by.get(owner)
+        bindings: Mapping[str, object] = (
+            vars(module) if module is not None else dict.fromkeys(declared_names or (), _ABSENT)
+        )
+        if module is not None and declared_names is not None:
+            bound = {name for name, value in bindings.items() if _indexable(name, value)}
+            if bound != declared_names:
+                raise RuntimeError(
+                    f"{facade.__name__}: lazy owner {owner} binds {sorted(bound - declared_names)}"
+                    f" beyond its declaration and not {sorted(declared_names - bound)}"
+                )
+        for name, value in bindings.items():
+            if value is not _ABSENT and not _indexable(name, value):
                 continue
             if name in forwarded:
                 if owner != forwarded[name]:
@@ -381,7 +425,8 @@ def install(
             if within is not None and name not in within:
                 continue
             holders_of.setdefault(name, []).append(owner)
-            objects_of.setdefault(name, []).append(value)
+            if value is not _ABSENT:  # an unloaded lazy owner's object is unknown yet
+                objects_of.setdefault(name, []).append(value)
 
     declared = sorted(set(excluded))
     reinstall = facade.__name__ in _INSTALLED
@@ -391,7 +436,7 @@ def install(
     exports: dict[str, str] = {}
     found_excluded: list[str] = []
     for name, holder_names in holders_of.items():
-        objects = objects_of[name]
+        objects = objects_of.get(name, [])
         if name in facade_namespace:
             objects = [*objects, facade_namespace[name]]
         if any(value is not objects[0] for value in objects[1:]):
@@ -435,6 +480,7 @@ def install(
         excluded=tuple(declared),
         forwards=MappingProxyType(forwarded),
         forward_reads=forward_reads,
+        lazy=frozenset(declared_by),
         facade_only=frozenset(
             name
             for name in facade_namespace
@@ -557,8 +603,8 @@ def _family_definitions(modules: Iterable[ModuleType | None]) -> set[str]:
 
 def _resync(name: str, holder_names: Iterable[str], value: object) -> None:
     """Rebind imported *name* in every holder to *value*, the facade's fresh binding."""
-    for holder in holder_names:
-        setattr(sys.modules[holder], name, value)
+    for module in _present(holder_names):
+        setattr(module, name, value)
 
 
 def _index_of(facade: ModuleType) -> MirrorIndex | None:
@@ -603,7 +649,8 @@ def _creation_owners(
         return record[name]
     if name in facade.__dict__:
         return ()  # bound here by the facade's own code after install: not a creation
-    record[name] = tuple(m.__name__ for m in _present(index.owners) if name not in vars(m))
+    reached = _reached(index, index.owners)
+    record[name] = tuple(m.__name__ for m in reached if name not in vars(m))
     return record[name]
 
 
@@ -651,12 +698,12 @@ class MirroredModule(ModuleType):
         if holders is not None:
             if name not in index.exports:
                 super().__setattr__(name, value)
-            for module in _present(holders):
+            for module in _reached(index, holders):
                 setattr(module, name, value)
             return
         owners = _creation_owners(self, index, name, value)
         super().__setattr__(name, value)
-        for module in _present(owners):
+        for module in _reached(index, owners):
             setattr(module, name, value)
 
     def __delattr__(self, name: str) -> None:

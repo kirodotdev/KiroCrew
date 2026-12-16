@@ -9,6 +9,7 @@ autouse fixture comes from ``autonudge_wake_judge_helpers.py``.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 from typing import Any
 from unittest.mock import patch
@@ -23,6 +24,7 @@ from kiro_crew.autonudge import (
     AutoNudgeService,
     NudgeLoop,
 )
+from kiro_crew.conductor_patrol import PATROL_MESSAGE
 from kiro_crew.decisions.points import nudge_wake as point
 from kiro_crew.decisions.types import Answer
 from kiro_crew.irq import Outcome, Verdict
@@ -32,18 +34,15 @@ from kiro_crew.validation import JUDGE_OFF_KEY
 class TestAnOwedWakeSurvives:
     """A judge verdict that says fire must not be lost if the fire never happens.
 
-    The judge advances DURABLE read cursors before deciding, so a process that stops
-    between the verdict and the fire leaves the next tick reading nothing new: it would
-    answer quiet and suppress the very turn that is owed. The marker lives on the loop
-    rather than on ``MonitorState`` because a judge-only loop has no monitor record, so
-    every mechanism guarded by ``monitor is not None`` misses it.
+    The judge advances DURABLE cursors before deciding, so the next tick reads nothing
+    new. The marker lives on the loop: a judge-only loop has no ``MonitorState``.
     """
 
     @staticmethod
     def _fired(outcome: Outcome) -> NudgeLoop:
         svc = _service()
 
-        async def collect(loop: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def collect(loop: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             return (
                 [
                     {
@@ -91,7 +90,7 @@ class TestAnOwedWakeSurvives:
         svc = _service()
         asked: list[str] = []
 
-        async def collect(loop: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def collect(loop: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             asked.append("collected")
             return [], 0, {}
 
@@ -113,20 +112,15 @@ class TestAnOwedWakeSurvives:
 class TestAScreenedPullRequestTickLeavesTheProbesQuietAlone:
     """A gated PR watch must not pay a turn for a tick its own probe re-armed free.
 
-    On the gated path the judge is asked only AFTER the typed probe returned quiet, so
-    the subject HAS been read. The canonical observation the PR collector wants has one
-    writer and it is on the structured path, so the reader finds none -- and the
-    question that decides this loop's cost is whether that counts as an unread target.
-    Counted unread it is a FALLBACK, which fires: a turn, a durable write and a notice
-    row every interval, for the life of the watch, against one turn per streak floor
-    without any judge at all. So the screen would invert its own purpose for the
-    commonest gated loop there is.
+    The judge runs only after the typed probe read the subject, but the canonical
+    observation is written only on the structured path. Counting that as unread would
+    FALLBACK and fire every interval.
     """
 
     def test_a_probe_covered_tick_answers_quiet(self) -> None:
         svc = _service()
 
-        async def collect(loop: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def collect(loop: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             # What the reader produces for the probe's own subject with no canonical
             # facts behind it: nothing to judge, and nothing unread either.
             return [], 0, {}
@@ -147,7 +141,7 @@ class TestAScreenedPullRequestTickLeavesTheProbesQuietAlone:
         """The control, and the reason the drop exists at all."""
         svc = _service()
 
-        async def collect(loop: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def collect(loop: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             return [], 1, {}
 
         svc._collect_judge_evidence = collect
@@ -191,7 +185,7 @@ class TestARetargetDoesNotLeakOrLie:
         loop = _loop({"quiet_when": "the run is green"})
         loop.message = "watch chat-1-1"
 
-        async def collect(lp: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def collect(lp: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             # The retarget lands while this tick is reading, which is the whole window.
             lp.message = "watch chat-2-2"
             return (
@@ -262,7 +256,7 @@ class TestANarrowedWatchIsNeverWidened:
         loop = _loop({"wake_when": "x", "targets": ["!!!bad!!!"]})
         loop.message = "watch chat-7-7"
 
-        async def collect(lp: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def collect(lp: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             raise AssertionError("a loop with no usable target must not collect evidence")
 
         svc._collect_judge_evidence = collect
@@ -279,7 +273,7 @@ class TestANarrowedWatchIsNeverWidened:
         # another whole floor with nothing recording that one was due.
         svc = _service()
 
-        async def collect(loop: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def collect(loop: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             return (
                 [
                     {
@@ -321,11 +315,8 @@ class TestANarrowedWatchIsNeverWidened:
 class TestCursorsMoveOnlyWithAVerdict:
     """Read positions are a consequence of a verdict, so they land only with one.
 
-    The judge await is cancellable -- a user typing cancels exactly that task -- so a
-    tick can end after the reading and before any commit. Publishing the advanced
-    positions before that point consumes rows for a verdict that never happened: the
-    next tick reads nothing new, answers quiet, and the wake those rows had earned is
-    gone, silently, until the streak floor.
+    User input cancels the judge await, so publishing positions before the verdict would
+    consume rows nobody judged.
     """
 
     @staticmethod
@@ -333,7 +324,7 @@ class TestCursorsMoveOnlyWithAVerdict:
         svc = _service()
         advanced = {"chat-2-2": 99}
 
-        async def collect(loop: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def collect(loop: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             return (
                 [
                     {
@@ -401,6 +392,7 @@ def _service() -> AutoNudgeService:
     svc = AutoNudgeService.__new__(AutoNudgeService)
     svc._collect_judge_evidence = None
     svc._emit_judge_notice = None
+    svc._worker_closed_resolver = None
 
     # Built without ``__init__``, so it holds no service lock, no store path and no
     # in-flight task set: the real durable write would fail on all three. The judge
@@ -408,8 +400,11 @@ def _service() -> AutoNudgeService:
     # land, so leaving these out would make every quiet tick here report a fire and
     # hide what the test is actually about.
     svc._inflight_adds = set()
+    # The mutation-admission lease a timer callback carries: unset here, as on a
+    # tick driven outside a timer task.
+    svc._mutation_admission = contextvars.ContextVar("test_admission", default=None)
 
-    async def _no_disk() -> None:
+    async def _no_disk(**_kwargs: Any) -> None:
         return None
 
     svc._persist_locked = _no_disk  # type: ignore[method-assign]
@@ -442,15 +437,12 @@ class TestTickLeavesEverythingAloneWhenItShould:
     def test_the_seam_refusing_stores_the_brief_and_ignores_it(self) -> None:
         """Refused means the loop is a plain timer, and the brief waits for later.
 
-        One test, because the service does not tell the two refusals apart: a missing
-        ``nudge_evidence`` scope and a lane with no runner installed both arrive as
-        ``is_enabled`` answering False, which is the seam resolving the lane and its
-        arming together. Keeping the brief is what makes granting the scope later arm
-        every loop already carrying one, with no re-arming.
+        A missing ``nudge_evidence`` scope and a missing runner both arrive as
+        ``is_enabled`` False. Keeping the brief lets a later grant arm the loop.
         """
         svc = _service()
 
-        async def never(loop: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def never(loop: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             raise AssertionError("collected evidence while the seam refused")
 
         svc._collect_judge_evidence = never
@@ -462,12 +454,8 @@ class TestTickLeavesEverythingAloneWhenItShould:
     def test_the_tick_asks_the_seam_and_resolves_no_lane_of_its_own(self) -> None:
         """One rule, and it is the gate's.
 
-        The gate arms Jev only on consent AND this point's scope. A resolver here that
-        arms it on endpoint consent alone picks the Jev lane on a machine that consented
-        without granting the scope; the gate then refuses that lane and the judge is
-        skipped, when the gate itself picks the small-model lane, which needs neither.
-        So this asserts against the module's SYMBOLS rather than a call: the fault is a
-        second rule existing at all, and a call-level test passes either way.
+        A second resolver could pick a lane the gate refuses. The test checks the
+        module's SYMBOLS: a call-level test passes even when a second rule exists.
         """
         from kiro_crew import autonudge as _autonudge
 
@@ -491,7 +479,7 @@ class TestTickVerdicts:
     def _armed(verdict_answers: dict[str, Answer] | None) -> tuple[AutoNudgeService, NudgeLoop]:
         svc = _service()
 
-        async def collect(loop: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def collect(loop: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             return (
                 [
                     {
@@ -536,7 +524,9 @@ class TestTickVerdicts:
         svc, loop = self._armed(None)
         loop.judge_cursors = {"chat-2-2": 5}
 
-        async def replace_then_read(loop_: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def replace_then_read(
+            loop_: NudgeLoop, targets: list[str]
+        ) -> tuple[list[dict], int, dict]:
             loop_.judge = {"wake_when": "something else entirely"}
             return (
                 [
@@ -566,7 +556,7 @@ class TestTickVerdicts:
     def _reads(svc: AutoNudgeService, dropped: int) -> None:
         """Make the collector return an empty delta, with *dropped* targets unread."""
 
-        async def read(loop: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def read(loop: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             return [], dropped, {}
 
         svc._collect_judge_evidence = read  # type: ignore[method-assign]
@@ -617,7 +607,7 @@ class TestTickVerdicts:
         """
         svc, loop = self._armed(None)
 
-        async def refuse() -> None:
+        async def refuse(**_kwargs: Any) -> None:
             raise OSError("disk is gone")
 
         svc._persist_locked = refuse  # type: ignore[method-assign]
@@ -629,7 +619,7 @@ class TestTickVerdicts:
         svc, loop = self._armed(None)
         calls: list[int] = []
 
-        async def landed() -> None:
+        async def landed(**_kwargs: Any) -> None:
             calls.append(1)
 
         svc._persist_locked = landed  # type: ignore[method-assign]
@@ -681,7 +671,7 @@ class TestTickVerdicts:
     def test_collector_failure_spends_a_turn(self) -> None:
         svc, loop = self._armed(None)
 
-        async def boom(loop_: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def boom(loop_: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             raise RuntimeError("slot read exploded")
 
         svc._collect_judge_evidence = boom
@@ -698,7 +688,7 @@ class TestTheDefaultBrief:
         asked: list[tuple[str, str]] = []
         sink: list[str] = []
 
-        async def collect(loop: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def collect(loop: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             return (
                 [
                     {
@@ -801,6 +791,116 @@ class TestTheDefaultBrief:
         assert got is True
         assert asked == [("RULING", "")]
 
+    def test_a_default_brief_with_no_readable_target_leaves_the_probe_s_answer(self) -> None:
+        # The gateway's conductor patrol names no session and no pull request, so the
+        # default brief has nothing to read. Firing there turned every quiet probe tick
+        # into a turn once the evidence scope was granted; with no judge applying, the
+        # tick keeps the answer it has with the scope off.
+        svc, asked, _ = self._sees_criteria()
+
+        async def collect(lp: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
+            raise AssertionError("a loop with no readable target must not collect evidence")
+
+        svc._collect_judge_evidence = collect
+        loop = _loop()
+        loop.message = PATROL_MESSAGE
+        assert judge.parse_targets(judge.default_spec(), loop.message) == []
+        assert self._run(svc, loop, asked) is None
+        assert asked == [], "the judge was not asked"
+
+    def test_an_owner_brief_with_no_readable_target_still_fires(self) -> None:
+        # The owner armed a criterion, so a watch that reads nothing spends the turn.
+        svc, asked, _ = self._sees_criteria()
+        loop = _loop({"wake_when": "RULING"})
+        loop.message = PATROL_MESSAGE
+        assert self._run(svc, loop, asked) is False
+        assert asked == []
+
+    def test_a_default_brief_whose_only_session_is_gone_leaves_the_probe_s_answer(self) -> None:
+        # A closed or deleted worker session never comes back on its own, so counting it
+        # as unread fired every quiet probe tick until the loop ended.
+        svc, asked, _ = self._sees_criteria()
+
+        async def collect(lp: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
+            raise AssertionError("a loop whose only session is gone must not collect evidence")
+
+        svc._collect_judge_evidence = collect
+        svc._worker_closed_resolver = lambda key: key == "chat-2-2"
+        assert self._run(svc, _loop(), asked) is None
+        assert asked == [], "the judge was not asked"
+
+    def test_a_default_brief_whose_session_is_only_unreadable_for_now_still_fires(self) -> None:
+        # The session is still open, so an unread tick spends the turn as before.
+        svc, _, _ = self._sees_criteria()
+
+        async def unread(lp: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
+            return [], 1, {}
+
+        svc._collect_judge_evidence = unread
+        svc._worker_closed_resolver = lambda key: False
+        loop = _loop()
+        with (
+            patch("kiro_crew.decisions.is_enabled", lambda *a, **k: True),
+            patch("kiro_crew.decisions.judge_evidence_scope_granted", lambda **k: True),
+        ):
+            assert asyncio.run(svc._judge_tick_is_quiet(loop)) is False
+        assert loop.judge_last_verdict["outcome"] == "fallback"
+
+    @staticmethod
+    def _beside_a_gone_session(
+        brief: dict, cursors: dict[str, int] | None = None, ticks: int = 1
+    ) -> tuple[list[bool | None], list[list[str]], NudgeLoop]:
+        """Tick a loop naming an open session and a gone one, nothing new on either."""
+        svc, _, _ = TestTheDefaultBrief._sees_criteria()
+        read: list[list[str]] = []
+
+        async def collect(lp: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
+            read.append(list(targets))
+            # The gone session's read refuses, which the collector counts as dropped,
+            # and the cursors come back pruned to the targets read, as the gateway's do.
+            kept = {t: c for t, c in lp.judge_cursors.items() if t in targets}
+            return [], targets.count("chat-3-3"), kept
+
+        svc._collect_judge_evidence = collect
+        svc._worker_closed_resolver = lambda key: key == "chat-3-3"
+        loop = _loop(brief)
+        loop.message = "watch chat-2-2 and chat-3-3"
+        loop.judge_cursors = dict(cursors or {})
+        quiet: list[bool | None] = []
+        with (
+            patch("kiro_crew.decisions.is_enabled", lambda *a, **k: True),
+            patch("kiro_crew.decisions.judge_evidence_scope_granted", lambda **k: True),
+        ):
+            for _ in range(ticks):
+                quiet.append(asyncio.run(svc._judge_tick_is_quiet(loop)))
+                loop.judge_wake_pending = False  # the turn a fire owed was delivered
+        return quiet, read, loop
+
+    def test_a_default_brief_judges_an_open_session_beside_a_gone_one_alone(self) -> None:
+        # A conductor's loop still names a finished worker whose tab was closed. Counted
+        # as unread, that one session would fire every tick while the open one is quiet.
+        quiet, read, loop = self._beside_a_gone_session({})
+        assert quiet == [True]
+        assert read == [["chat-2-2"]], "the gone session is not read"
+        assert loop.judge_last_verdict["outcome"] == "quiet"
+
+    def test_a_session_gone_since_its_last_read_fires_that_one_tick(self) -> None:
+        # A worker that writes its last line and closes its own tab between two ticks:
+        # nothing it wrote after the last read can be read once it is gone, so that
+        # tick fires.
+        quiet, read, loop = self._beside_a_gone_session(
+            {}, cursors={"chat-2-2": 4, "chat-3-3": 7}, ticks=2
+        )
+        assert quiet == [False, True], "it fires once, then reads around the gone session"
+        assert read == [["chat-2-2"], ["chat-2-2"]]
+        assert loop.judge_cursors == {"chat-2-2": 4}
+
+    def test_an_owner_brief_still_counts_a_gone_session_as_unread(self) -> None:
+        quiet, read, loop = self._beside_a_gone_session({"wake_when": "RULING"})
+        assert quiet == [False]
+        assert read == [["chat-2-2", "chat-3-3"]]
+        assert loop.judge_last_verdict["outcome"] == "fallback"
+
     def test_the_notice_names_the_default_brief(self) -> None:
         svc, asked, sink = self._sees_criteria()
         self._run(svc, _loop(), asked)
@@ -823,7 +923,7 @@ class TestPersistBeforePublish:
         svc = _service()
         trail: list[str] = []
 
-        async def collect(loop: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def collect(loop: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             return (
                 [
                     {
@@ -882,7 +982,7 @@ class TestPersistBeforePublish:
         loop = _loop({"wake_when": "RULING"})
         emitted: list[str] = []
 
-        async def collect(inner: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def collect(inner: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             return (
                 [
                     {
@@ -927,7 +1027,7 @@ class TestTranscriptNotice:
         svc = _service()
         sink: list[str] = []
 
-        async def collect(loop: NudgeLoop) -> tuple[list[dict], int, dict]:
+        async def collect(loop: NudgeLoop, targets: list[str]) -> tuple[list[dict], int, dict]:
             return (
                 [
                     {

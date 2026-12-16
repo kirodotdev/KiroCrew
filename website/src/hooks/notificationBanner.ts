@@ -89,7 +89,20 @@ export interface BannerGateContext {
   activeSlot: string | null | undefined
   /** `document.hasFocus() && !document.hidden`: the user can see the view. */
   windowFocused: boolean
+  /** The thread a non-chat surface (the Members page) registered as on screen
+   *  (`lib/viewedThread`); registration already implies a focused window. */
+  viewedThread?: string | null
+  /** A relay Crew tab fills the page, so no local view is on screen. */
+  relayCovered?: boolean
 }
+
+/** The channel of a crewmate's message in its DM thread
+ *  (`dashboard/member_message_notes.py`). */
+export const MEMBER_MESSAGE_CHANNEL = 'system.member'
+
+/** The channel a stopped-chat alert rides (`notifications/bus.py`
+ *  `system.turn`, `dashboard/chat_turn/turn_reply_seams.py`). */
+export const STOPPED_CHAT_CHANNEL = 'system.turn'
 
 /**
  * True when *n* describes something already on the user's screen. A note for
@@ -97,10 +110,21 @@ export interface BannerGateContext {
  * a note whose deep link IS the current route likewise. Re-announcing either
  * is noise, so the gate refuses it. Away from the window nothing is "on
  * screen", and the note banners.
+ *
+ * A crewmate's message is on screen only when its own thread is: its deep link
+ * is the Members page, which shows one thread at a time, so matching the route
+ * would hide every other crewmate's message while the page is open.
  */
-export function targetsCurrentView(n: Notification, ctx: Pick<BannerGateContext, 'pathname' | 'activeSlot' | 'windowFocused'>): boolean {
-  if (!ctx.windowFocused) return false
+export function targetsCurrentView(n: Notification, ctx: Pick<BannerGateContext, 'pathname' | 'activeSlot' | 'windowFocused' | 'viewedThread' | 'relayCovered'>): boolean {
+  if (!ctx.windowFocused || ctx.relayCovered) return false
   if (n.slot && ctx.activeSlot && n.slot === ctx.activeSlot && isChatPath(ctx.pathname)) return true
+  if (n.channel === MEMBER_MESSAGE_CHANNEL) return !!n.slot && n.slot === ctx.viewedThread
+  // A stopped-chat alert is view-targeted ONLY by its slot (handled above): its
+  // deep link is `/chat?sid=<dying slot>`, so the generic url-path branch below
+  // would strip the query and match the bare `/chat` route, suppressing the
+  // banner whenever the operator is on ANY chat page -- including a DIFFERENT
+  // chat, which is the exact "work stopped elsewhere" case it exists for.
+  if (n.channel === STOPPED_CHAT_CHANNEL) return false
   if (n.url) {
     const path = n.url.split(/[?#]/)[0]
     if (path === ctx.pathname) return true
@@ -118,7 +142,8 @@ export function shouldBannerNote(n: Notification, ctx: BannerGateContext): boole
   if (!ctx.enabled) return false
   if (isSilencedNote(n)) return false
   if (ctx.popoverOpen) return false
-  if (ctx.pathname === '/notifications' || ctx.pathname.startsWith('/notifications/')) return false
+  // The feed shows the note, unless a relay Crew tab covers the page.
+  if (!ctx.relayCovered && (ctx.pathname === '/notifications' || ctx.pathname.startsWith('/notifications/'))) return false
   if (targetsCurrentView(n, ctx)) return false
   return true
 }

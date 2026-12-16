@@ -22,17 +22,24 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
+from pathlib import Path
 
 from kiro_crew.app_lifecycle_client import _socket_unavailable
+from kiro_crew.asset_downloader import network_failure_cause
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.dashboard.urls import dashboard_socket_path
-from kiro_crew.instances import run_marker
 from kiro_crew.loopback_http import unix_socket_urlopen
-from kiro_crew.mcp_gateway.socketsec import get_peer_pid
 from kiro_crew.port_resolution import resolve_client_port_ex
 from kiro_crew.terminal_safe import safe_terminal_line
 
 _TIMEOUT_SECS = 30
+
+#: How long a batch reuses one minted credential: half the ``ttl=2m`` it is minted
+#: with, so it is never sent near its expiry. Each mint registers a one-time link
+#: nonce and the gateway keeps only the newest 50, so a mint per key would push out
+#: sign-in links nobody has opened yet.
+CREDENTIAL_REUSE_SECS = 60.0
 
 #: The dashboard's own static session key, which the browser dashboard sends too.
 #: ``_memory_write_gate`` checks it only after the owner gate has already passed.
@@ -75,34 +82,48 @@ def _gateway_peer_verifier(port: int):
 
     The socket file sits in a directory its owner can rewrite, so a same-UID
     process could rebind it and receive the local secret and the credential. The
-    kernel names the listener's pid on the connected socket; it must equal the
-    pid the gateway recorded for *port*, and that pid must still have the start
-    identity recorded beside it, or nothing is sent.
+    check is the recorded-identity check the unix arm of
+    ``_owner_verified_secret_urlopen`` also applies
+    (``cli_server_peer._connected_unix_peer_is_recorded_gateway``): the kernel
+    names the listener's pid on the connected socket, and it must equal the pid
+    the gateway recorded for *port*, with the start identity recorded beside it,
+    or nothing is sent. A record that is missing, or whose start token does not
+    match the live pid, refuses before connecting, so the operator hears why
+    rather than a generic socket refusal.
     """
-    record = run_marker.read_pid_record_path(run_marker.pid_path(port))
-    if record is None or not record[1]:
+    from kiro_crew.cli_server_peer import (
+        _audit_peer_allowed,
+        _audit_peer_denied,
+        _connected_unix_peer_is_recorded_gateway,
+        _recorded_gateway_pid,
+    )
+
+    if _recorded_gateway_pid(port) is None:
         raise ForgetRefused(
-            "the running gateway's pid record could not be read, so the process "
-            "answering its socket cannot be verified. Nothing was forgotten."
+            "the running gateway's pid record could not be read or does not match "
+            "the running gateway, so the process answering its socket cannot be "
+            "verified. If this is your own gateway, restart it to re-publish its "
+            "identity record. Nothing was forgotten."
         )
 
     def _verify(sock: socket.socket) -> None:
-        pid, start = record
-        if get_peer_pid(sock) != pid or run_marker.pid_start_token(pid) != start:
+        # Both arms of this permission decision are audited, in the same SEL
+        # shape the CLI's other connection-bound proofs emit.
+        if not _connected_unix_peer_is_recorded_gateway(sock, port):
+            _audit_peer_denied(
+                "memory_forget", port, "connected socket peer is not this install's gateway"
+            )
             raise ForgetRefused(
                 "the dashboard socket is not answered by the recorded gateway; "
                 "nothing was forgotten."
             )
+        _audit_peer_allowed("memory_forget", port)
 
     return _verify
 
 
-def forget_via_gateway(key: str, *, expect_value_json: str, superseded_by: str | None) -> None:
-    """Tombstone *key* through the gateway's owner-gated delete route.
-
-    Returns only when the gateway answered ``ok``. Raises :class:`AlreadyAbsent` on
-    404 and :class:`ForgetRefused` on every other refusal, including no gateway.
-    """
+def _gateway() -> tuple[str, str, Path, Callable[[socket.socket], None]]:
+    """``(base url, local secret, socket path, peer check)`` for this home's gateway."""
     port, _evidence_backed = resolve_client_port_ex(None)
     # The socket carries the request, so the secret is the port-keyed one; see
     # app_lifecycle_client._post_lifecycle_action for why no dial_host is passed.
@@ -112,9 +133,16 @@ def forget_via_gateway(key: str, *, expect_value_json: str, superseded_by: str |
             "no running gateway for this home; start it with `kirocrew gateway`. "
             "Nothing was forgotten."
         )
-    socket_path = dashboard_socket_path(port)
-    verify_peer = _gateway_peer_verifier(port)
     base = "http://127.0.0.1:%d" % port
+    return base, secret, dashboard_socket_path(port), _gateway_peer_verifier(port)
+
+
+def mint_credential() -> str:
+    """Mint a two-minute owner credential through ``/api/token/local``.
+
+    Raises :class:`ForgetRefused` when no verified gateway grants one.
+    """
+    base, secret, socket_path, verify_peer = _gateway()
     mint = urllib.request.Request(
         f"{base}/api/token/local?ttl=2m", headers={"X-Local-Secret": secret}
     )
@@ -139,11 +167,31 @@ def forget_via_gateway(key: str, *, expect_value_json: str, superseded_by: str |
                 "the gateway's dashboard socket is not reachable from here; delete the "
                 "key from the dashboard Memory page instead. Nothing was forgotten."
             ) from exc
-        raise ForgetRefused(f"could not reach the gateway: {exc}") from exc
+        why = network_failure_cause(exc) or exc
+        raise ForgetRefused(f"could not reach the gateway: {why}") from exc
     credential = minted.get("token") if isinstance(minted, dict) else None
     if not isinstance(credential, str) or not credential:
         raise ForgetRefused("the gateway returned an empty local credential")
+    return credential
 
+
+def forget_via_gateway(
+    key: str,
+    *,
+    expect_value_json: str,
+    superseded_by: str | None,
+    credential: str | None = None,
+) -> None:
+    """Tombstone *key* through the gateway's owner-gated delete route.
+
+    *credential* is one :func:`mint_credential` returned, which a batch reuses for
+    up to :data:`CREDENTIAL_REUSE_SECS`; without it, one is minted for this delete.
+    Returns only when the gateway answered ``ok``. Raises :class:`AlreadyAbsent` on
+    404 and :class:`ForgetRefused` on every other refusal, including no gateway.
+    """
+    if credential is None:
+        credential = mint_credential()
+    base, _secret, socket_path, verify_peer = _gateway()
     body: dict[str, str] = {"expect_value_json": expect_value_json}
     if superseded_by is not None:
         body["superseded_by"] = superseded_by
@@ -175,8 +223,9 @@ def forget_via_gateway(key: str, *, expect_value_json: str, superseded_by: str |
             "the gateway returned a malformed response; check `kirocrew memory list`"
         ) from exc
     except OSError as exc:
+        why = network_failure_cause(exc) or exc
         raise ForgetRefused(
-            f"the gateway stopped answering ({exc}); check `kirocrew memory list`"
+            f"the gateway stopped answering ({why}); check `kirocrew memory list`"
         ) from exc
     if not (isinstance(result, dict) and result.get("ok") is True):
         raise ForgetRefused("the gateway did not confirm the delete; check `kirocrew memory list`")

@@ -31,7 +31,9 @@ const { switchSlotMock, resumeFromHistoryMock } = vi.hoisted(() => ({
   // needs its own `unwrap` to match that shape now that chat-sidebar/HistoryPane.tsx's resume
   // handler chains off it (#3624). Never-resolving is fine — these tests only
   // assert the dispatch call happened, not what resume does after it resolves.
-  resumeFromHistoryMock: vi.fn(() => ({ type: 'chat/resumeFromHistory/pending', meta: {}, unwrap: () => new Promise(() => {}) })),
+  // The pending reducer reads `meta.arg.key` and `meta.startedAt`, as on a
+  // real pending action.
+  resumeFromHistoryMock: vi.fn((arg?: unknown) => ({ type: 'chat/resumeFromHistory/pending', meta: { arg, requestId: 'r-offline', startedAt: 0 }, unwrap: () => new Promise(() => {}) })),
 }))
 
 vi.mock('../store/chatSlice', async (importOriginal) => {
@@ -79,6 +81,7 @@ globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.res
 import ChatSidebar from '../pages/ChatSidebar'
 import type { ChatSlot, ChatHistoryItem } from '../types'
 import type { RootState } from '../store'
+import { pressMouse } from './mousePress'
 
 const slot = (key: string, title?: string): ChatSlot => ({
   key, title: title ?? key, messages: 1, running: false, mode: '', created: '', last_ts: '2026-01-01T00:00:00Z',
@@ -184,7 +187,7 @@ describe('ChatSidebar – offline guards', () => {
     fireEvent.click(screen.getByRole('button', { name: /^older sessions$/i }))
     const histRow = screen.getByText('History 1').closest('div') as HTMLElement | null
     expect(histRow).not.toBeNull()
-    fireEvent.mouseDown(histRow!)
+    pressMouse(histRow!)
     expect(resumeFromHistoryMock).not.toHaveBeenCalled()
   })
 
@@ -193,7 +196,7 @@ describe('ChatSidebar – offline guards', () => {
     fireEvent.click(screen.getByRole('button', { name: /^older sessions$/i }))
     const histRow = screen.getByText('History 1').closest('div') as HTMLElement | null
     expect(histRow).not.toBeNull()
-    fireEvent.mouseDown(histRow!)
+    pressMouse(histRow!)
     expect(resumeFromHistoryMock).toHaveBeenCalled()
   })
 

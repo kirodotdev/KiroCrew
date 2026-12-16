@@ -37,6 +37,7 @@ from kiro_crew.agent import kiro_agents_dir_path
 from kiro_crew.agent_discovery import AgentInfo
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, config_path
 from kiro_crew.memory_stores import provision_member_memory
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 @pytest.fixture(autouse=True)
@@ -726,6 +727,114 @@ class TestKeptOnDoubt:
         assert KiroCrewConfig.load().agents["scout"].model == "some-model"
         assert not mig.marker_path().exists()
 
+    @pytest.mark.parametrize("trigger", ["refuse", "crash"])
+    def test_rows_a_refused_or_interrupted_pass_deleted_stay_listed_as_removed(
+        self, trigger, old_style_config, bindings_dir, log, monkeypatch
+    ):
+        # radar and scout are both never chatted and judged in that order: the
+        # first pass deletes radar, then refuses scout (its spec vanished while
+        # judged) or dies before judging it. Neither writes a marker.
+        from kiro_crew.execution_context import (
+            EXECUTION_CONTEXT_KEY,
+            ExecutionContext,
+            MemoryStoreRef,
+            execution_from_record,
+        )
+
+        monkeypatch.setattr(mig, "_removed_cache", None)
+        original = mig.remove_never_chatted
+
+        def _second_goes_wrong(cfg_, cands, **kw):
+            if "scout" in cands:
+                if trigger == "crash":
+                    raise RuntimeError("the pass died after the radar delete")
+                _spec_path("scout").unlink()
+            return original(cfg_, cands, **kw)
+
+        with patch.object(mig, "remove_never_chatted", _second_goes_wrong):
+            if trigger == "crash":
+                with pytest.raises(RuntimeError):
+                    _run(old_style_config, log)
+            else:
+                assert _run(old_style_config, log).refused == ["scout"]
+        assert not mig.marker_path().exists()
+        assert "radar" not in KiroCrewConfig.load().agents
+        assert mig.removed_crewmate_names() == frozenset({"radar"})
+        record = ExecutionContext(
+            None, MemoryStoreRef("default"), "member", "radar", selection_name="radar"
+        )
+        decoded = execution_from_record({EXECUTION_CONTEXT_KEY: record.to_record()})
+        assert decoded.selection_kind == "template"
+
+        # The next pass judges scout again; both removals stay listed.
+        report = _run(old_style_config, log)
+        assert report.removed == ["scout"]
+        assert json.loads(mig.marker_path().read_text())["removed"] == ["scout"]
+        assert mig.removed_crewmate_names() == frozenset({"radar", "scout"})
+
+    def test_a_torn_journal_line_does_not_hide_the_next_entry(self, monkeypatch):
+        from kiro_crew.config.paths import config_dir
+
+        monkeypatch.setattr(mig, "_removed_cache", None)
+        journal = config_dir() / mig.PRUNE_JOURNAL
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text('"radar"\n"sco')  # an append torn before its sync
+        mig._journal_removal("scout")
+        assert mig.removed_crewmate_names() == frozenset({"radar", "scout"})
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
+    def test_a_fifo_at_the_journal_path_fails_the_pass_without_a_hang(
+        self, old_style_config, bindings_dir, log
+    ):
+        from kiro_crew.config.paths import config_dir
+
+        os.mkfifo(config_dir() / mig.PRUNE_JOURNAL)
+        with pytest.raises(OSError, match="not a regular file"):
+            _run(old_style_config, log)  # raises: neither open waits on the FIFO
+        assert {"radar", "scout"} <= set(KiroCrewConfig.load().agents)
+        assert not mig.marker_path().exists()
+        assert mig.removed_crewmate_names() == frozenset()
+
+    def test_a_delete_whose_config_write_is_refused_is_not_listed_as_removed(
+        self, old_style_config, bindings_dir, log, monkeypatch
+    ):
+        # An outside edit of config.json is pending, so the first delete's write is
+        # refused after its journal entry was synced; the entry must go with it.
+        from config_pending_helpers import make_config_json_pending
+
+        from kiro_crew.config.loader import PendingEditBlocksSave
+        from kiro_crew.config.paths import config_dir
+
+        monkeypatch.setattr(mig, "_removed_cache", None)
+        journal = config_dir() / mig.PRUNE_JOURNAL
+        journal.write_bytes(b'"gone"\n')  # an earlier pass's entry, which stays
+        make_config_json_pending(monkeypatch)
+        with pytest.raises(PendingEditBlocksSave):
+            _run(old_style_config, log)
+        assert {"radar", "scout"} <= set(KiroCrewConfig.load().agents)
+        assert not mig.marker_path().exists()
+        assert journal.read_bytes() == b'"gone"\n'
+        assert mig.removed_crewmate_names() == frozenset({"gone"})
+
+    def test_a_link_at_the_journal_path_fails_the_pass_and_leaves_its_target(
+        self, old_style_config, bindings_dir, log, monkeypatch, tmp_path
+    ):
+        from kiro_crew.config.paths import config_dir
+
+        monkeypatch.setattr(mig, "_removed_cache", None)
+        target = tmp_path / "elsewhere.json"
+        target.write_bytes(b'{"kept": true}')
+        try:
+            os.symlink(target, config_dir() / mig.PRUNE_JOURNAL)
+        except OSError as exc:
+            pytest.skip(f"cannot create a symlink here: {exc}")
+        with pytest.raises(OSError):
+            _run(old_style_config, log)
+        assert {"radar", "scout"} <= set(KiroCrewConfig.load().agents)
+        assert not mig.marker_path().exists()
+        assert mig.removed_crewmate_names() == frozenset()
+        assert target.read_bytes() == b'{"kept": true}'
+
     def test_a_legacy_row_with_fewer_keys_is_still_removed(
         self, old_style_config, bindings_dir, log
     ):
@@ -925,19 +1034,31 @@ class TestCandidates:
         assert "kirocrew-conductor" in KiroCrewConfig.load().agents
         assert mig.marker_path().exists()
 
-    def test_a_spec_that_became_runtime_owned_under_the_lock_refuses_the_delete(
-        self, old_style_config, bindings_dir, log
+    @pytest.mark.parametrize(
+        "filename",
+        [
+            # The bound file is now one of ``OWNED_KIRO_AGENT_FILES``: discovery
+            # still derives ``builtin`` from it (the stem is not ``<pkg>-scout``),
+            # so only the ``kirocrew_owned`` re-check can refuse.
+            pytest.param(
+                "kirocrew-conductor.json",
+                id="test_a_spec_that_became_runtime_owned_under_the_lock_refuses_the_delete",
+            ),
+            pytest.param(
+                "kirocrew.json", id="test_a_spec_replaced_by_a_kirocrew_source_refuses_the_delete"
+            ),
+        ],
+    )
+    def test_a_spec_replaced_by_a_runtime_file_refuses_the_delete(
+        self, old_style_config, bindings_dir, log, filename
     ):
-        # The bound file is now one of ``OWNED_KIRO_AGENT_FILES``: discovery
-        # still derives ``builtin`` from it (the stem is not ``<pkg>-scout``),
-        # so only the ``kirocrew_owned`` re-check can refuse.
         specs = dict(old_style_config)
-        specs["scout"] = _spec("scout", filename="kirocrew-conductor.json")
+        specs["scout"] = _spec("scout", filename=filename)
         original = mig.remove_never_chatted
 
         def _replace_spec_then_remove(cfg_, cands, **kw):
-            (Path(kiro_agents_dir_path()) / "kirocrew-conductor.json").write_text(
-                json.dumps({"name": "scout", "description": "now the conductor"})
+            (Path(kiro_agents_dir_path()) / filename).write_text(
+                json.dumps({"name": "scout", "description": "runtime replacement"})
             )
             return original(cfg_, cands, **kw)
 
@@ -995,25 +1116,6 @@ class TestCandidates:
 
         with patch.object(mig, "remove_never_chatted", _make_spec_private_then_remove):
             report = _run(old_style_config, log)
-        assert report.refused == ["scout"]
-        assert "scout" in KiroCrewConfig.load().agents
-        assert not mig.marker_path().exists()
-
-    def test_a_spec_replaced_by_a_kirocrew_source_refuses_the_delete(
-        self, old_style_config, bindings_dir, log
-    ):
-        specs = dict(old_style_config)
-        specs["scout"] = _spec("scout", filename="kirocrew.json")
-        original = mig.remove_never_chatted
-
-        def _replace_spec_then_remove(cfg_, cands, **kw):
-            (Path(kiro_agents_dir_path()) / "kirocrew.json").write_text(
-                json.dumps({"name": "scout", "description": "runtime replacement"})
-            )
-            return original(cfg_, cands, **kw)
-
-        with patch.object(mig, "remove_never_chatted", _replace_spec_then_remove):
-            report = _run(specs, log)
         assert report.refused == ["scout"]
         assert "scout" in KiroCrewConfig.load().agents
         assert not mig.marker_path().exists()
@@ -1501,11 +1603,15 @@ class TestAwaitSettled:
         waiter = asyncio.ensure_future(
             server_mod.await_crewmate_prune_settled(state, before="cron")
         )
-        await asyncio.sleep(0.2)
-        assert state.crewmate_prune_abandon.is_set()
+        # Poll for the flag: a stalled loop can start the waiter late, so any
+        # fixed sleep can end before its 0.05 s budget does.
+        await async_wait_until(
+            state.crewmate_prune_abandon.is_set,
+            describe=lambda: "the prune gate never set crewmate_prune_abandon",
+        )
         assert not waiter.done()  # the writer does not start beside the pass
         state.crewmate_prune_settled.set()
-        await asyncio.wait_for(waiter, timeout=1)
+        await await_until(waiter, what="the prune gate's waiter finishing")
 
     @pytest.mark.asyncio
     async def test_deferred_transcript_removal_runs_only_after_the_pass_returns(self, monkeypatch):
@@ -1531,16 +1637,12 @@ class TestAwaitSettled:
         await asyncio.sleep(0.05)
         assert calls == []  # nothing removed beside a pass that can still delete
         state.crewmate_prune_settled.set()
-        for _ in range(50):
-            if calls:
-                break
-            await asyncio.sleep(0.01)
+        await async_wait_until(lambda: calls, describe=lambda: "the deferred removal never ran")
         assert calls == [{"dashboard_slots": claimed, "remove": True}]
-        for _ in range(50):
-            if not state._background_tasks:
-                break
-            await asyncio.sleep(0.01)
-        assert not state._background_tasks
+        await async_wait_until(
+            lambda: not state._background_tasks,
+            describe=lambda: f"background tasks still live: {state._background_tasks}",
+        )
 
 
 class TestOneProcess:
@@ -1610,12 +1712,27 @@ class TestOneProcess:
                 holding.set()
                 release.wait(5)
 
+        # Released from inside the wait loop, on its second expired wait, so the
+        # count does not depend on how much of a wall-clock window the runner
+        # spent before the first wait began.
+        real_warning = mig.logger.warning
+        expired_waits = 0
+
+        def _counting_warning(msg, *args, **kwargs):
+            nonlocal expired_waits
+            if msg.startswith("crewmate prune still waiting"):
+                expired_waits += 1
+                if expired_waits == 2:
+                    release.set()
+            real_warning(msg, *args, **kwargs)
+
+        monkeypatch.setattr(mig.logger, "warning", _counting_warning)
         other = threading.Thread(target=_other_gateway)
         other.start()
         assert holding.wait(5)
-        threading.Timer(0.45, release.set).start()
         report = _run(old_style_config, log)
         other.join(5)
+        assert not other.is_alive()
         # It waited through more than one budget rather than returning.
         assert report.lock_waits >= 2
         assert report.skipped_marker is False
@@ -1641,6 +1758,47 @@ class TestOneProcess:
         assert report.removed == []
         assert "scout" in KiroCrewConfig.load().agents
 
+    def test_a_lock_error_that_is_not_contention_is_raised_not_retried(
+        self, old_style_config, bindings_dir, log, monkeypatch
+    ):
+        # Only a lock that is HELD is waited on again. A filesystem with no
+        # lock service answers at once with a real errno, so waiting for the
+        # "holder" would spin with no sleep and log a line per turn. The pass
+        # raises that error instead (the gateway logs it once and settles its
+        # barrier), deletes nothing and writes no marker, so the next boot
+        # tries again. The stand-in fails the sixth call so a retry loop ends
+        # the test without a clock.
+        import errno
+
+        calls = []
+
+        def _no_lock_service(*_args, **_kwargs):
+            calls.append(1)
+            if len(calls) > 5:
+                raise AssertionError("lock error retried")
+            raise OSError(errno.ENOLCK, "No locks available")
+
+        monkeypatch.setattr(mig, "file_lock", _no_lock_service)
+        with pytest.raises(OSError) as raised:
+            _run(old_style_config, log)
+        assert raised.value.errno == errno.ENOLCK
+        assert len(calls) == 1
+        assert not mig.marker_path().exists()
+        assert "scout" in KiroCrewConfig.load().agents
+
+    def test_a_held_lock_still_ends_the_wait_with_an_error_that_has_no_errno(self):
+        # What the pass keys on to tell contention from a real lock error: the
+        # timeout `file_lock` raises for a held lock carries no errno.
+        from kiro_crew.platform_compat import file_lock, open_lock_file
+
+        mig.lock_path().parent.mkdir(parents=True, exist_ok=True)
+        with open_lock_file(mig.lock_path()) as holder, file_lock(holder, exclusive=True):
+            with open_lock_file(mig.lock_path()) as waiter:
+                with pytest.raises(OSError) as raised:
+                    with file_lock(waiter, exclusive=True, timeout=0):
+                        pass
+        assert raised.value.errno is None
+
     def test_the_marker_is_created_exclusively(self, bindings_dir):
         mig._write_marker(mig.PruneReport(kept=["radar"]))
         with pytest.raises(FileExistsError):
@@ -1664,7 +1822,8 @@ class TestOneProcess:
         from kiro_crew.platform_compat import file_lock, open_lock_file
 
         log.dm("radar")
-        _run(old_style_config, log)
+        report = _run(old_style_config, log)
+        assert report.removed == ["scout"]
         # A second opener can take it at once: the pass did not leak its hold.
         with open_lock_file(mig.lock_path()) as fd:
             with file_lock(fd, exclusive=True, wait=False):

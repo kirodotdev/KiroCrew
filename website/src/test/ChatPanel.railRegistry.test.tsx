@@ -44,11 +44,19 @@ vi.mock('../api/client', () => ({
     voiceConfig: () => Promise.resolve({ enabled: false, voice: 'Ruth', engine: 'neural', rate: '100%', autoSpeak: false, aws_profile: '', region: '' }),
     sttConfig: () => Promise.resolve({ enabled: false, provider: '', model: '', available: false, streaming: false, transcribe_region: '', transcribe_profile: '', language_code: 'en-US', models: {}, language_codes: [] }),
     // user_role 'other': the Describe your role input renders only for it.
+    // autocompact_pct off the presets: the Exact Threshold field renders only for it.
     kirocrewConfig: () => Promise.resolve({
+      session: { autocompact_pct: 63.5 },
       agent: { completion_keep: 'head', completion_keep_chars: 3000, model: 'auto', reasoning_effort: '' },
       dashboard: { user_role: 'other', user_role_other: 'SRE', user_technical_level: 'expert' },
     }),
     models: () => Promise.resolve([{ model_name: 'auto', description: 'Default' }]),
+    // The Optimize Prompt Instructions editor renders once its prompt has loaded.
+    optimizerInstructions: () => Promise.resolve({
+      framing: 'Fixed framing.\n\n', default_instructions: 'Rules.', max_chars: 4000,
+    }),
+    // The Title instructions editor renders once the built-in prompt loads.
+    titlePrompt: () => Promise.resolve({ default_instructions: 'Short title.', max_chars: 1000, prompts: [] }),
     patchConfig: () => Promise.resolve({}),
     updateDashboardConfig: () => Promise.resolve({}),
     updateVoiceConfig: () => Promise.resolve({}),
@@ -63,7 +71,16 @@ vi.mock('../api/client', () => ({
   },
 }))
 
+// Chat > Sessions ends with the Session colors cards, whose palette reads the
+// theme (useSessionPalette). A fixed theme stands in for <ThemeProvider>, which
+// would fetch and apply the user's themes through API calls this file does not mock.
+vi.mock('../hooks/useTheme', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/useTheme')>(),
+  useTheme: () => ({ theme: 'dark', colorTheme: 'default', themeVersion: 0 }),
+}))
+
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 import { createTestStore } from './helpers'
 
 const CHAT_ENTRIES = SETTINGS_REGISTRY.filter(e => e.tab === 'chat')
@@ -80,7 +97,7 @@ describe('ChatPanel — registry entries resolve on their tagged rail page', () 
     render(
       <MemoryRouter initialEntries={[`/settings/chat/${key}`]}>
         <Provider store={createTestStore()}>
-          <QueryClientProvider client={qc}><ChatPanel basePath="/settings" /></QueryClientProvider>
+          <QueryClientProvider client={qc}><UIModeProvider><ChatPanel basePath="/settings" /></UIModeProvider></QueryClientProvider>
         </Provider>
       </MemoryRouter>,
     )

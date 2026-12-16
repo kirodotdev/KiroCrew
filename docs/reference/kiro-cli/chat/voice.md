@@ -5,7 +5,8 @@
 
 Kiro Crew supports hands-free interaction through voice input (speech-to-text)
 and voice output (text-to-speech). Input works in the dashboard and on supported
-messaging attachments; output works in the dashboard, Slack, and Telegram.
+messaging attachments; output works in the dashboard, Slack, Telegram, and
+WhatsApp.
 
 ## Voice Input (Speech-to-Text)
 
@@ -34,7 +35,7 @@ fallback).
 ### Messaging Voice Notes
 
 When STT is enabled, audio and voice attachments received through Slack, Discord,
-Teams, Telegram, Webex, WeCom, Weixin, and WhatsApp are automatically transcribed
+Feishu, Teams, Telegram, Webex, WeCom, Weixin, and WhatsApp are automatically transcribed
 through the shared attachment path. Kiro Crew responds to the transcribed text as
 if it had been typed. A channel may impose its own attachment-size and media-type
 limits before transcription.
@@ -47,14 +48,14 @@ download their selected model. For a source install, add the recognizer to the e
 gateway:
 
 ```bash
-pip install 'pywhispercpp>=1.5,<2'
+pip install "pywhispercpp>=1.5,<2"
 ```
 
 Compressed input still needs an authenticated FFmpeg decoder for WebM, M4A, and
 ogg/Opus. Desktop releases carry and verify a pinned decoder, except on Intel
 Macs, which use a system FFmpeg (`brew install ffmpeg`). A source install
 first checks fixed system locations and, if no usable binary exists, **Settings >
-Voice** offers a one-click download of the pinned `imageio-ffmpeg==0.6.0` artifact
+Voice** offers a one-click download of the pinned audio-only FFmpeg executable
 into `<data home>/models/ffmpeg/`; its SHA-256 is verified before every execution.
 Kiro Crew deliberately does not execute a decoder from an agent-writable project
 venv. Platforms without a pinned artifact must install FFmpeg into one of the
@@ -82,7 +83,7 @@ Once the recognizer and decoder are available, there is no separate transcriptio
 program or provider-specific runtime to install. `kirocrew doctor` reports the
 recognizer, model, and resolved decoder.
 
-The other two providers, the full setting list and the retired providers are in
+The other providers (`apple`, `transcribe`, `codex`, and `off`), the full setting list and the retired providers are in
 Kiro Crew's own [configuration reference](../../../../src/kiro_crew/docs/configuration.md).
 
 ### CPU threads (many-core hosts)
@@ -112,14 +113,15 @@ extrapolating onto a 64-core host nobody measured.
 
 ## Voice Output (Text-to-Speech)
 
-Kiro Crew can speak responses aloud. Three providers are available, and the
+Kiro Crew can speak responses aloud. Two providers are available, and the
 default needs nothing installed:
 
 | Provider | What it needs | Notes |
 |---|---|---|
 | `system` (default) | nothing on macOS and Windows | The host's own engine: `say` on macOS, `System.Speech` through Windows PowerShell on Windows, `espeak-ng` (or legacy `espeak`) on Linux/BSD when installed. Linux is the one platform where it can be missing; install `espeak-ng` or pick another provider. |
-| `piper` | the `piper` binary plus a voice model on disk | Best offline quality. `pip install piper-tts` publishes wheels for macOS, Linux and Windows x64. |
 | `polly` | the `aws` CLI, AWS credentials, network | Paid AWS service, and it asks you to confirm the account first. |
+
+There is no `piper` provider: its engine and voice models would be installed unpinned and unverified, and the engine is GPL-licensed. A config that still names `piper`, or still carries `piper_model`, speaks with `system` and logs one warning per gateway start; set `provider` to `system` (or `polly`) in `config.json` to silence it. The `piper_*` keys are ignored and nothing on disk is removed; delete a Piper install or voice files yourself if you no longer want them.
 
 Two playback modes are available:
 
@@ -132,8 +134,8 @@ synthesizes each sentence as soon as it's complete.
 **How it works:**
 1. The assistant starts streaming a response.
 2. As each sentence completes (detected by `.` `!` `?` boundaries), it's sent
-   for synthesis. Polly streams sentence by sentence; the local providers
-   return one clip per request.
+   for synthesis. Polly streams sentence by sentence; the built-in engine
+   returns one clip per request.
 3. Audio chunks arrive via WebSocket and play sequentially.
 4. When the response finishes, any remaining text is spoken.
 
@@ -158,19 +160,36 @@ Open the **More actions** menu on any non-blank assistant reply and choose
 Use the `/kirocrew voice` slash command to open a settings modal where you can
 configure voice, engine, speed, and pitch.
 
-The legacy `!voice` inline commands still work but are deprecated:
+The `!voice` inline commands work in any thread, also when the `/kirocrew` slash
+command is turned off:
 
 | Command | Effect |
 |---------|--------|
 | `!voice on` | Enable voice replies in this thread |
-| `!voice off` | Disable voice replies |
+| `!voice off` | Clear this thread's `!voice on` and its voice settings. It does not silence a thread while `voice_reply.enabled` is `true` |
+| `!voice global on` / `!voice global off` | Turn global voice replies on or off; a bare `!voice global` toggles them. Saved to `voice_reply.enabled` in `config.json`, like the Voice settings, so it survives a restart. Like `enabled`, it also moves the `auto_reply_to_voice` default when that key is unset. When `config.local.json` sets `voice_reply.enabled`, that value still wins and the reply says so |
 | `!voice Ruth` | Switch to a specific Polly voice |
 | `!voice engine generative` | Change engine type |
 | `!voice speed 120%` | Adjust speech rate |
 | `!voice pitch +10%` | Adjust pitch (neural/standard engines only) |
 
+A Slack reply is spoken when any of these holds: `voice_reply.enabled` is `true`,
+the thread ran `!voice on` (or set a voice, engine, speed or pitch), or the message
+was a voice memo and `auto_reply_to_voice` is on. Setting `voice_reply.enabled` to
+`false` turns off the default for every thread; a thread that ran `!voice on`, and a
+voice memo under an explicit `auto_reply_to_voice: true`, still get audio. A running
+gateway picks up a `voice_reply` change in `config.json` without a restart, read with
+`config.local.json` merged over it. An edit that touches only `config.local.json` is
+not picked up live; a restart applies it.
+
+In a thread linked to a dashboard session the same rules apply to the session's answer
+to a message sent in the thread. These are answered in text only: a message that waits
+in the session's queue (behind a running turn, or while the session is paused), an
+answer given by a retry or continuation turn, a code channel's messages, and a turn
+typed in the dashboard.
+
 Voice replies are uploaded to the Slack thread alongside the text response.
-File format depends on the provider (MP3 for Polly, WAV for Piper).
+File format depends on the provider (MP3 for Polly, WAV for the built-in engine).
 
 ### Telegram Voice Replies
 
@@ -178,6 +197,13 @@ Set `telegram.voice_replies: true` for the default, or use `/voice on` and
 `/voice off` in one conversation to override it. Telegram always receives the
 text answer first; TTS is then delivered silently as a voice/audio message, so a
 synthesis failure never removes the usable text response.
+
+### WhatsApp Voice Replies
+
+Set `whatsapp.auto_reply_to_voice: true` and a WhatsApp voice note is answered
+with a voice note after the text answer; a text message still gets text only.
+It needs `provider: "polly"`: a WhatsApp voice note plays Ogg/Opus, which Polly
+writes directly and the built-in engine does not.
 
 ### Configuration
 
@@ -199,11 +225,6 @@ Settings are in **Settings > Voice**, or directly in
     "aws_profile": "",
     "region": "",
 
-    "piper_binary": "",
-    "piper_model": "",
-    "piper_model_config": "",
-    "piper_length_scale": 1.0,
-
     "system_voice": ""
   }
 }
@@ -212,23 +233,17 @@ Settings are in **Settings > Voice**, or directly in
 | Setting | Default | Purpose |
 |---------|---------|---------|
 | `enabled` | `false` | Turn on voice replies for **every** Kiro Crew response (text-triggered). Also seeds the `auto_reply_to_voice` default — see below. |
-| `provider` | `"system"` | TTS backend: `"system"` (the host's built-in engine, nothing to install), `"piper"` (local, offline, better quality) or `"polly"` (AWS, cloud, and billed). An unrecognized value falls back to `system` with a warning logged: reaching for a paid service is not a choice a typo may make for you. If the key is ABSENT but `piper_model` is set, Piper is kept, so an existing Piper install is not silently downgraded on upgrade. |
+| `provider` | `"system"` | TTS backend: `"system"` (the host's built-in engine, nothing to install) or `"polly"` (AWS, cloud, and billed). An unrecognized value falls back to `system` with a warning logged: reaching for a paid service is not a choice a typo may make for you. The removed `"piper"`, or an absent key beside a leftover `piper_model`, also resolves to `system`, with one warning. |
 | `auto_reply_to_voice` | _follows `enabled`_ | **Voice-triggered**: when the user sends a voice memo, auto-respond with voice. Defaults to whatever `enabled` is — set explicitly to override. |
-| `rate` | `100%` | 50%–200%. Shared by `polly` and `system`; `piper` uses `piper_length_scale` instead |
+| `rate` | `100%` | A percentage such as `120%`; Settings offers 80%–150%, and a malformed value falls back to `100%`. Shared by `polly` and `system` |
 | **Built-in-engine-specific** | | ignored by the other providers |
 | `system_voice` | _(OS default)_ | The engine's own voice selector: a voice name for `say` and Windows, a language code for `espeak-ng`. Pick one in **Settings > Voice** rather than typing it |
 | **Polly-specific** | | ignored by the other providers |
 | `voice_id` | `Ruth` | Any [Amazon Polly voice](https://docs.aws.amazon.com/polly/latest/dg/voicelist.html) |
 | `engine` | `generative` | `generative`, `neural`, `long-form`, `standard` |
-| `pitch` | `+0%` | -20% to +20% (neural/standard only) |
+| `pitch` | `+0%` | A signed percentage such as `+10%`; Slack offers -20% to +20% (neural/standard only) |
 | `aws_profile` | _(empty)_ | AWS CLI profile; empty = default credentials |
 | `region` | _(empty)_ | AWS region for Polly; empty = CLI default |
-| **Piper-specific** | | ignored by the other providers |
-| `piper_binary` | _(auto-detect)_ | Path to `piper` CLI. Auto-detects `piper` on `PATH`, then the console script in `~/piper-venv` (`Scripts\piper.exe` on Windows, `bin/piper` elsewhere) |
-| `piper_model` | _(required)_ | Absolute path to a piper voice `.onnx` model |
-| `piper_model_config` | _(optional)_ | Path to `.onnx.json` config; piper auto-detects one next to the `.onnx` |
-| `piper_length_scale` | `1.0` | Speech speed. `<1` faster, `>1` slower |
-
 ### Voice-in → voice-out (symmetric voice)
 
 `auto_reply_to_voice` controls whether sending a Slack voice memo
@@ -243,8 +258,8 @@ You can also set `auto_reply_to_voice: true` explicitly while leaving
 `enabled: false` if you want voice **only** as a response to voice memos —
 i.e. text replies stay text, voice memos get a spoken reply.
 
-If TTS is **not configured** (missing `aws` CLI for Polly, missing binary or
-model for Piper), Kiro Crew posts a one-shot **ephemeral** explaining why and
+If TTS is **not configured** (missing `aws` CLI for Polly, or no built-in
+engine on the host), Kiro Crew posts a one-shot **ephemeral** explaining why and
 replies with text only. The ephemeral fires for every opt-in path —
 globally enabled, per-thread `!voice on`, or voice-memo auto-reply — so
 silent fallback never surprises the user.
@@ -278,46 +293,9 @@ Responses are cleaned for natural speech before synthesis:
   1. Run `aws configure --profile polly` (or your credential provider) in your
      terminal to set up a named profile.
   2. In **Settings > Voice**, enter `polly` in the
-     **AWS Profile** field (or set `"aws_profile": "polly"` in config.json).
+     **AWS Profile (Amazon Polly)** field (or set `"aws_profile": "polly"` in config.json).
   3. Leave the profile blank to use your default AWS CLI credentials
      (`~/.aws/credentials` default profile or environment variables).
-
-### Prerequisites — Piper (`provider: "piper"`)
-
-Piper is a local, offline neural TTS — no credentials, no network. Good when
-you can't or don't want to use Amazon Polly.
-
-1. **Install piper-tts** into a Python 3.11 venv (PyPI wheels don't yet
-   support Python 3.12):
-   ```bash
-   # Using mise, pyenv, or system python3.11:
-   python3.11 -m venv ~/piper-venv
-   ~/piper-venv/bin/pip install 'numpy<2' piper-tts
-   ```
-   The `~/piper-venv/bin/piper` path is auto-detected.
-
-2. **Download a voice model** from the
-   [Piper voices on HuggingFace](https://huggingface.co/rhasspy/piper-voices/tree/main):
-   ```bash
-   mkdir -p ~/piper
-   BASE="https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium"
-   curl -fsSL "$BASE/en_US-lessac-medium.onnx" -o ~/piper/en_US-lessac-medium.onnx
-   curl -fsSL "$BASE/en_US-lessac-medium.onnx.json" -o ~/piper/en_US-lessac-medium.onnx.json
-   ```
-
-3. **Set the config** in `~/.kiro/crew/config.json`:
-   ```json
-   "voice_reply": {
-     "enabled": true,
-     "provider": "piper",
-     "piper_model": "/home/<you>/piper/en_US-lessac-medium.onnx"
-   }
-   ```
-
-4. **ffmpeg is NOT required for Piper output** (it emits WAV directly that Slack
-   and Telegram can play). Compressed voice input still needs the authenticated
-   decoder described above, whether it comes from the desktop bundle, a trusted
-   system location, or the digest-verified decoder store.
 
 - **ffmpeg** for audio stitching (replay/Slack uploads). Not needed for
   streaming playback in the dashboard.

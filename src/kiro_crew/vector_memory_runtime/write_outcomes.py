@@ -22,6 +22,15 @@ class SemanticRejectCode(str, Enum):
     VALUE_ENCODING = "value_encoding"
     INJECTION = "injection_blocked"
     CONFLICT = "conflict_skip"
+    #: A consolidation ``project.*`` item the model tagged ``state`` (status a real
+    #: source already holds), kept out of semantic memory by
+    #: ``memory.kind_routing = "enforce"`` (``kiro_crew.memory_kind_routing``).
+    WORK_STATE = "work_state"
+    #: A consolidation value over ``_MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS``. Each
+    #: consolidation write path refuses it on the answer kind routing returned, before
+    #: its first write; ``validate_semantic`` never returns it, so owner edits and
+    #: imports cannot meet it.
+    CONSOLIDATION_VALUE_SIZE = "consolidation_value_size"
 
 
 class LessonWriteOutcome(str, Enum):
@@ -50,20 +59,20 @@ class LessonWriteOutcome(str, Enum):
 class EpisodicWriteOutcome(str, Enum):
     """What an episodic write DID, for callers that must tell refusals apart.
 
-    ``write_episodic`` returns ``False`` for both refusals. A caller that
-    records refused rows as handled (the ops-mission-control ledger cursor) must
-    retry an ``AT_CAPACITY`` refusal once space frees, but never a final one, so
-    it needs the cause the store decided, not a guess made afterwards.
+    ``write_episodic`` returns ``False`` for every refusal. A caller that
+    records refused rows as handled (a cursor over its own source rows) must
+    retry an ``AT_CAPACITY`` refusal once space frees, but never a final one, and
+    a copy counts a ``DUPLICATE`` as already there, so each needs the cause the
+    store decided, not a guess made afterwards.
     """
 
     WRITTEN = "written"
-    #: Treated as final: an active row already has this text (prefix/exact dedup)
-    #: or a similar vector (similarity conflict), or the text itself is
-    #: unacceptable (length bounds, injection screen). Only the text refusals are
-    #: final in fact; a dedup or similarity refusal can change once the colliding
-    #: row is tombstoned, and a caller that cursors ``REFUSED`` (the ledger
-    #: indexer) accepts losing that later retry.
+    #: The text itself is unacceptable (length bounds, injection screen): final.
     REFUSED = "refused"
+    #: An active row already has this text (prefix/exact dedup) or a similar
+    #: vector (similarity conflict). Treated as final by the ledger indexer; it
+    #: can change once the colliding row is tombstoned, a retry it accepts losing.
+    DUPLICATE = "duplicate"
     #: A merge-only (``preserve_existing``) write found a full V1 store.
     AT_CAPACITY = "at_capacity"
 
@@ -139,6 +148,16 @@ class LessonWriteResult:
     #: Read from the row, not the submission. The route turns it into the delete
     #: selector for that row before it leaves the process.
     winner_repo_scope: str | None = None
+    #: The semantic key of the row this call wrote, on ``INSERTED`` and
+    #: ``ENRICHED``. The chat row for a saved lesson carries it so the dashboard
+    #: can open that row. ``None`` on every outcome that wrote nothing.
+    key: str | None = None
+    #: On ``UNCHANGED``, the semantic key of the stored row that already holds this
+    #: exact rule, so a caller can act on the lesson as stored (pinned memory pins
+    #: it). ``None`` on every other outcome, ``DEDUPED`` included: a row that contains
+    #: the rule or is close to it can say the opposite. ``key`` keeps meaning "the
+    #: row this call wrote".
+    match_key: str | None = None
 
     def __bool__(self) -> bool:
         """``wrote`` -- the exact predicate the old ``bool`` return answered.

@@ -24,6 +24,8 @@ from typing import Iterable
 import pytest
 import yaml
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 pytestmark = pytest.mark.skipif(
     os.name == "nt",
     reason="the gate step runs under bash on ubuntu-latest",
@@ -91,6 +93,7 @@ def _git(repo: Path, *args: str) -> None:
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env={
             **os.environ,
             "GIT_AUTHOR_NAME": "gate test",
@@ -98,6 +101,7 @@ def _git(repo: Path, *args: str) -> None:
             "GIT_COMMITTER_NAME": "gate test",
             "GIT_COMMITTER_EMAIL": "gate@example.invalid",
         },
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 
@@ -183,7 +187,7 @@ def _run(
         ["bash", "-c", _gate_script()],
         cwd=repo,
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         env={
             "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
             "HOME": str(repo),
@@ -270,6 +274,19 @@ def test_gate_checks_out_full_history() -> None:
     steps = _workflow()["jobs"][GATE_JOB]["steps"]
     checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
     assert checkout["with"]["fetch-depth"] == 0
+
+
+def test_gate_full_history_checkout_is_blobless_and_has_headroom() -> None:
+    """Full history on the runner group only fits with a blobless filter.
+
+    The filter keeps every commit and tag (the gate resolves the stable tag and
+    reads CHANGELOG.md at it) while skipping old blobs; the timeout leaves room
+    for a slow clone instead of cancelling the gate mid-checkout.
+    """
+    job = _workflow()["jobs"][GATE_JOB]
+    checkout = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"]["filter"] == "blob:none"
+    assert int(job["timeout-minutes"]) >= 20
 
 
 def test_gate_job_can_read_workflow_runs() -> None:

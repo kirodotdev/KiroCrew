@@ -11,18 +11,20 @@ rebase, merge, cherry-pick or revert is handled. ``TestPushGuardOperations`` cal
 from __future__ import annotations
 
 import io
+import itertools
 import os
 import shlex
 import shutil
 import signal
 import subprocess
 import sys
-import time
+import types
 from pathlib import Path
 
 import push_guard_helpers
 import pytest
 from installer_test_helpers import run_bounded
+from printed_command_helpers import HOST_SHELLS, run_printed, shell_blocks
 from push_guard_helpers import (
     _INPROCESS_TIMEOUT_S,
     _PG,
@@ -41,9 +43,12 @@ from push_guard_helpers import (
     _run_from,
     _run_push_guard,
     _spy_popen,
+    copy_repo_pair,
 )
 
+from conftest import requires_symlinks
 from kiro_crew import platform_compat
+from kiro_crew.testing.wait import default_timeout
 
 # pytest resolves a fixture in the requesting test's module, so each shared
 # fixture this module uses is bound here by name.
@@ -60,6 +65,12 @@ def _hang_on(monkeypatch, match):
             raise subprocess.TimeoutExpired(argv, timeout)
 
     _spy_popen(monkeypatch, on_wait=hang)
+
+
+def _shown(name: str) -> str:
+    """How a refusal lists a plain path: single-quoted for sh, double-quoted on Windows."""
+    spec = ":(top,literal)" + name
+    return '"{}"'.format(spec) if platform_compat.IS_WINDOWS else shlex.quote(spec)
 
 
 def _staged_list(stderr: str) -> list[bytes]:
@@ -84,9 +95,32 @@ class TestPushGuardIndex:
 
         rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"])
         assert rc == 41, stderr
-        assert "':(top,literal)README.md'   (*)" in stderr
+        assert _shown("README.md") + "   (*)" in stderr
         assert "1 staged path(s) differ from HEAD (0 not in HEAD)" in stderr
         assert "git worktree add" in stderr
+        assert _staged_list(stderr) == [b":(top,literal)README.md"]
+
+    @pytest.mark.parametrize(
+        "mode",
+        [
+            "GIT_LITERAL_PATHSPECS",
+            "GIT_GLOB_PATHSPECS",
+            "GIT_NOGLOB_PATHSPECS",
+            "GIT_ICASE_PATHSPECS",
+        ],
+    )
+    def test_a_callers_pathspec_mode_still_finds_the_staged_file(
+        self, repo_pair, monkeypatch, mode
+    ):
+        """The guard's ``:(top)`` magic is read as a name under the literal mode."""
+        clone_dir, _ = repo_pair
+        _feature(clone_dir)
+        Path(clone_dir, "README.md").write_text("not mine\n")
+        _git(clone_dir, "add", "README.md")
+        monkeypatch.setenv(mode, "1")
+
+        rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"])
+        assert rc == 41, stderr
         assert _staged_list(stderr) == [b":(top,literal)README.md"]
 
     def test_the_whole_list_remedy_clears_it_from_a_subdirectory(self, repo_pair):
@@ -110,11 +144,113 @@ class TestPushGuardIndex:
         rc, stdout, stderr = _run_push_guard(clone_dir, ["--check-index"])
         assert rc == 0 and "INDEX MATCHES HEAD" in stdout, stderr
 
+    @pytest.mark.parametrize(
+        "folder",
+        [
+            "my repo",
+            "O'Brien",
+            pytest.param(
+                'say "hi"',
+                marks=pytest.mark.skipif(platform_compat.IS_WINDOWS, reason='no " in a name'),
+            ),
+            "100% sure",
+            "Hey!",
+            "R^D",
+            "R&D",
+            "Grüße 文档",
+        ],
+    )
+    def test_the_whole_list_remedy_runs_as_printed_in_each_shell(
+        self, _repo_pair_template, tmp_path, folder
+    ):
+        """The restore line runs as printed in every shell it is printed for, from a
+        subdirectory, and clears the list. cmd.exe gets no line for a list file whose
+        path holds %, ! or a ", which it would expand or end the quoting on.
+
+        The guard writes UTF-8 here because a console shows its text losslessly, while a
+        Windows pipe would encode it in the ANSI code page and drop the CJK folder name."""
+        clone_dir, _ = copy_repo_pair(_repo_pair_template, tmp_path / folder)
+        old_main = _rev(clone_dir, "HEAD")
+        _overlay(clone_dir)
+        Path(clone_dir, "sub").mkdir()
+        as_a_console_shows_it = {"PYTHONIOENCODING": "utf-8"}
+        for shell in HOST_SHELLS:
+            _git(clone_dir, "checkout", old_main, "--", ".")
+            rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"], as_a_console_shows_it)
+            assert rc == 41, stderr
+            lines = stderr.splitlines()
+            label = lines.index("  To clear them here instead — only when none is yours:")
+            blocks = shell_blocks(lines[label + 1 :])
+            if shell == "cmd" and any(ch in folder for ch in '%!"'):
+                assert sorted(blocks) == ["powershell"], stderr
+                continue
+            assert len(blocks[shell]) == 1, stderr
+            ran = run_printed(shell, blocks[shell][0], Path(clone_dir, "sub"), tmp_path)
+            assert ran.returncode == 0, (shell, blocks[shell][0], ran.stderr)
+            rc, stdout, stderr = _run_push_guard(clone_dir, ["--check-index"])
+            assert rc == 0 and "INDEX MATCHES HEAD" in stdout, (shell, stderr)
+
+    def test_the_whole_list_remedy_has_a_line_per_windows_shell(self, repo_pair, monkeypatch):
+        """On Windows the restore command is printed once for PowerShell, with the call
+        operator, and once for cmd.exe, every word double-quoted."""
+        clone_dir, _ = repo_pair
+        _overlay(clone_dir)
+        real = _PG._quoting
+        on_windows = types.SimpleNamespace(
+            shell_lines=lambda commands, windows: real.shell_lines(commands, True),
+            windows_word=real.windows_word,
+        )
+        rc, _, stderr = _inprocess(
+            monkeypatch, clone_dir, extra_args=["--check-index"], overrides={"_quoting": on_windows}
+        )
+        assert rc == 41, stderr
+        lines = stderr.splitlines()
+        list_file = next(line.split(": ", 1)[1] for line in lines if "Full list" in line)
+        label = lines.index("  To clear them here instead — only when none is yours:")
+        words = ["git", "restore", "--source=HEAD", "--staged", "--worktree"]
+        words += ["--pathspec-from-file=" + list_file, "--pathspec-file-nul"]
+        assert lines[label + 1 : label + 5] == [
+            "In PowerShell:",
+            "    & " + " ".join("'{}'".format(w) for w in words),
+            "In cmd.exe:",
+            "    " + " ".join('"{}"'.format(w) for w in words),
+        ], stderr
+
+    def test_a_listed_path_on_windows_is_quoted_for_both_shells(self, monkeypatch):
+        """Double quotes, which PowerShell and cmd.exe both read; a path either shell
+        would expand or cut there is escaped and named through the list file."""
+        plain = "a b&c^d'e(f),g.txt"
+        unsafe = ["100%.txt", "hey!.txt", "$x.txt", "tick`.txt", 'say "hi".txt', "Grüße.txt"]
+        # os.name is process-wide, so it is restored before pytest reports anything.
+        with monkeypatch.context() as windows:
+            windows.setattr(_PG.os, "name", "nt")
+            shown = {name: _PG._display(name.encode()) for name in [plain, *unsafe]}
+        assert shown[plain] == '":(top,literal){}"'.format(plain)
+        for name in unsafe:
+            assert shown[name] == "{} (escaped; use the list file)".format(ascii(name)), name
+        assert _PG._quoting.windows_word("C:\\dir\\") is None
+
+    @pytest.mark.parametrize("name", ["a b.txt", "O'Brien.txt", "R&D.txt", "R^D.txt", "f(x),y.txt"])
+    def test_a_listed_path_names_its_file_in_each_shell(self, repo_pair, tmp_path, name):
+        """Pasted after ``--``, a listed path names that one file in every shell."""
+        clone_dir, _ = repo_pair
+        Path(clone_dir, name).write_text("x\n")
+        _git(clone_dir, "add", "--", name)
+        rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"])
+        assert rc == 41, stderr
+        shown = next(line.strip() for line in stderr.splitlines() if line.startswith("    "))
+        Path(clone_dir, "sub").mkdir()
+        for shell in HOST_SHELLS:
+            line = "git diff --cached --name-only -- " + shown
+            ran = run_printed(shell, line, Path(clone_dir, "sub"), tmp_path)
+            assert ran.returncode == 0, (shell, line, ran.stderr)
+            assert ran.stdout.decode().splitlines() == [name], (shell, line, ran.stdout)
+
     def test_a_staged_deletion_with_a_copy_on_disk_is_marked(self, repo_pair):
         clone_dir, _ = repo_pair
         _git(clone_dir, "rm", "-q", "--cached", "README.md")
         rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"])
-        assert rc == 41 and "':(top,literal)README.md'   (*)" in stderr, stderr
+        assert rc == 41 and _shown("README.md") + "   (*)" in stderr, stderr
 
     def test_a_staged_gitlink_hidden_by_gitmodules_is_refused(self, repo_pair):
         clone_dir, _ = repo_pair
@@ -300,7 +436,7 @@ class TestPushGuardIndex:
         assert "MATCHES" not in stdout
         assert _staged_list(stderr) == [b":(top,literal)" + name.encode()]
         if name.isprintable():
-            assert shlex.quote(":(top,literal)" + name) in stderr
+            assert _shown(name) in stderr
         else:
             assert "use the list file" in stderr
 
@@ -367,7 +503,7 @@ class TestPushGuardGitFailures:
                 ["--require-single-on-base"],
                 lambda a: "cat-file" in a,
                 "cat-file",
-                "not exactly",
+                "not one commit of",
                 id="head-parents",
             ),
             pytest.param(
@@ -392,49 +528,85 @@ class TestPushGuardGitFailures:
         assert "SAFE TO PUSH" not in stdout
 
     @staticmethod
-    def _slow_fetch_git(tmp_path: Path, chatter_s: float) -> list[str]:
-        """A git whose fetch prints progress every 0.2 s for ``chatter_s`` s and for as
-        long as the real fetch it runs takes (silent when 0, and then it hangs)."""
+    def _slow_fetch_git(tmp_path: Path, release: Path | None = None) -> list[str]:
+        """A git whose fetch prints progress every 0.2 s until ``release`` exists and for as
+        long as the real fetch it runs takes (silent without ``release``, and then it hangs)."""
         script = tmp_path / "slow_fetch_git.py"
         script.write_text(
-            "import subprocess, sys, time\n"
+            "import os, subprocess, sys, time\n"
             "args = sys.argv[1:]\n"
             "fetch = 'fetch' in args\n"
-            "if fetch and not {chatter}:\n"
+            "release = {release!r}\n"
+            "if fetch and not release:\n"
             # flake-ok: the fake git's silent hang is the stall under test, cut at FETCH_STALL_S
             "    time.sleep({hang})\n"
-            # flake-ok: the fake git's own clock times its progress chatter; no test asserts on it
-            "end = time.monotonic() + {chatter}\n"
             "proc = subprocess.Popen([{git!r}] + args)\n"
-            # Progress until the chatter is over AND the real fetch is done, so
-            # no silence window is ever spent on spawning or fetching.
-            # flake-ok: the fake git chatters until its own clock passes the end; moved verbatim
-            "while fetch and (proc.poll() is None or time.monotonic() < end):\n"
+            "lost_run = time.monotonic() + {lost_run}\n"
+            # Progress until the test releases it AND the real fetch is done, so
+            # no silence window is ever spent on spawning or fetching. The lost-run
+            # deadline ends a fetch that is never released or never finishes.
+            "while fetch and (proc.poll() is None or (release and not os.path.exists(release))):\n"
+            "    if time.monotonic() > lost_run:\n"
+            "        proc.kill()\n"
+            "        sys.exit('the fetch was not released or did not finish')\n"
             "    sys.stderr.write('Receiving objects: x\\r'); sys.stderr.flush()\n"
             # flake-ok: the fake git's 0.2 s progress cadence is its output, not a test barrier
             "    time.sleep(0.2)\n"
             "sys.exit(proc.wait(timeout={hang}))\n".format(
-                chatter=chatter_s, hang=_SUBPROCESS_TIMEOUT_S, git=shutil.which("git")
+                release=str(release or ""),
+                hang=_SUBPROCESS_TIMEOUT_S,
+                git=shutil.which("git"),
+                lost_run=default_timeout(),
             )
         )
         return [sys.executable, str(script)]
+
+    @staticmethod
+    def _release_past_the_stall_window(monkeypatch, release: Path, stall_s: float) -> None:
+        """Create ``release`` once the guard has polled the fetch for more than ``stall_s`` s.
+
+        Each poll is a ``Popen.wait`` that runs its whole timeout while the fetch lives, so at
+        the next poll the fetch has kept receiving for longer than the stall bound and was not
+        cut.
+        """
+        waited = 0.0
+
+        def poll(argv, timeout):
+            nonlocal waited
+            if "fetch" in argv:
+                if waited > stall_s:
+                    release.touch()
+                waited += timeout or 0
+
+        _spy_popen(monkeypatch, on_wait=poll)
 
     def test_a_stalled_fetch_is_stopped_and_names_the_manual_fetch(
         self, repo_pair, monkeypatch, tmp_path
     ):
         clone_dir, _ = repo_pair
-        # flake-ok: real-clock start of a loose ceiling, half the 30 s bound, on a 1 s stall
-        start = time.monotonic()
+        fetch_waits: list[float | None] = []
+        _spy_popen(
+            monkeypatch,
+            on_wait=lambda argv, timeout: fetch_waits.append(timeout) if "fetch" in argv else None,
+        )
         rc, _, stderr = _inprocess(
             monkeypatch,
             clone_dir,
-            self._slow_fetch_git(tmp_path, 0),
+            self._slow_fetch_git(tmp_path),
             overrides={"FETCH_STALL_S": 1},
         )
         assert rc == 40 and "made no progress for 1 s" in stderr, stderr
         assert "git fetch origin main by hand" in stderr, stderr
-        # flake-ok: loose real-time ceiling, half the 30 s bound, on a stall the guard cuts at 1 s
-        assert time.monotonic() - start < _SUBPROCESS_TIMEOUT_S / 2
+        # Cut at the 1 s stall, not ridden out to the fake's 30 s hang: every poll
+        # of the silent fetch before the guard stops it is bounded by the stall,
+        # and there are only a few of them. The usual run is two polls (the first
+        # records the output size, the second sees it unchanged for the stall);
+        # a wait returning early on a coarse clock, or output that lands late
+        # from a slow child start, adds one each, so four leaves that margin
+        # while a guard that rides out the hang polls about thirty times.
+        polls = list(itertools.takewhile(lambda t: t != _PG._KILL_GRACE_S, fetch_waits))
+        assert polls and all(t is not None and t <= 1 for t in polls), fetch_waits
+        assert len(polls) <= 4, f"the guard polled the stalled fetch for {polls}"
 
     def test_a_slow_fetch_that_keeps_receiving_is_never_cut_off(
         self, repo_pair, monkeypatch, tmp_path
@@ -442,11 +614,14 @@ class TestPushGuardGitFailures:
         """The bound is on silence, not on the total: a slow link finishes."""
         clone_dir, _ = repo_pair
         _feature(clone_dir)
+        stall_s = 2
+        release = tmp_path / "release"
+        self._release_past_the_stall_window(monkeypatch, release, stall_s)
         rc, stdout, stderr = _inprocess(
             monkeypatch,
             clone_dir,
-            self._slow_fetch_git(tmp_path, 3),
-            overrides={"FETCH_STALL_S": 2},
+            self._slow_fetch_git(tmp_path, release),
+            overrides={"FETCH_STALL_S": stall_s},
         )
         assert rc == 0 and "SAFE TO PUSH" in stdout, stderr
 
@@ -834,7 +1009,7 @@ class TestPushGuardPrivateIndex:
             _PG._parse_args([mode, "-F", "-", "--", "a.py"])
         assert exc.value.code == _PG.EXIT_USAGE
 
-    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="needs a symlink")
+    @requires_symlinks
     def test_a_path_through_a_symlinked_directory_is_the_same_path(self, repo_pair, tmp_path):
         clone_dir, _ = repo_pair
         _git(clone_dir, "checkout", "-q", "-b", "feature/x")
@@ -949,8 +1124,8 @@ class TestPushGuardStagedReport:
         rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"])
         assert rc == 41, stderr
         for i in range(5, 30):
-            assert f"':(top,literal)f{i:02}.txt'   (*)" in stderr, i
-        assert "git restore --source=HEAD" not in stderr
+            assert _shown(f"f{i:02}.txt") + "   (*)" in stderr, i
+        assert "To clear them here instead" not in stderr
         assert len(_staged_list(stderr)) == 30
 
     def test_an_unmarked_list_beyond_the_cap_offers_the_clear_command(self, repo_pair):
@@ -960,7 +1135,7 @@ class TestPushGuardStagedReport:
         _git(clone_dir, "add", "-A")
         rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"])
         assert rc == 41 and "... and 10 more, none marked (*)" in stderr, stderr
-        assert "git restore --source=HEAD" in stderr
+        assert "To clear them here instead" in stderr
 
     def test_each_refusal_reads_its_own_list(self, repo_pair):
         """Another session's refusal can never rewrite the list a printed remedy reads."""

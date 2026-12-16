@@ -15,6 +15,8 @@ adapter; the submit and settle path every append takes (:func:`_write`, :func:`_
 from __future__ import annotations
 
 import atexit
+import functools
+import importlib
 import sys
 import time
 import traceback
@@ -26,6 +28,7 @@ from kiro_crew.crew_log.emit_state import (
     _MAX_OPEN_CREW_LOGS,
     _SRC_ACP,
     _SRC_GATEWAY,
+    _child_closers_owed,
     _child_origin,
     _creation_failed,
     _crew_log,
@@ -55,7 +58,13 @@ if TYPE_CHECKING:  # pragma: no cover -- typing only; the runtime imports stay g
     # whether a frame can hold a handle. A handle passed in as ``Any`` is invisible to it.
     from kiro_crew.crew_log.store import CrewLog
     from kiro_crew.crew_log.turn_tracker import TurnTracker
-    from kiro_crew.crew_log.writer import CrewLogWriter, WarningBudget, WriteJob, WriterLimits
+    from kiro_crew.crew_log.writer import (
+        CrewLogWriter,
+        GroupPart,
+        WarningBudget,
+        WriteJob,
+        WriterLimits,
+    )
 
 
 #: How many child origins were dropped while their child was still running, so
@@ -122,9 +131,10 @@ def _writer() -> "CrewLogWriter":
     """The installed durable writer, built on first use.
 
     Its adapters are this module's: :func:`_late_handle` opens a unit for the writer's
-    own loss markers, :func:`_writer_pool` hands it the one-worker crew-log pool (and
+    own loss markers, :func:`_writer_pool` hands it the crew-log pool, one worker per lane (and
     registers the exit drain on first use), :func:`_notify_growth` tells the registered
-    listeners a log grew, and :func:`_late_retry_delay` is the retry schedule. The two
+    listeners a log grew, :func:`_late_retry_delay` is the retry schedule, and
+    ``writer_groups.hold_key`` keeps one slot's units on one lane at a time. The two
     ``_late_*`` adapters read their target by name at call time, because tests patch
     :func:`_handle` and :func:`_retry_delay` here, and a writer built while a patch was
     in force must not keep it after the patch is undone. Logging stays on this module's
@@ -136,6 +146,8 @@ def _writer() -> "CrewLogWriter":
         warnings = _warnings()
         with _install_lock:
             if _writer_instance is None:
+                # Imported here: the writer modules stay off the gateway boot path.
+                from kiro_crew.crew_log import writer_groups
                 from kiro_crew.crew_log.writer import DEFAULT_LIMITS, CrewLogWriter
 
                 _writer_instance = CrewLogWriter(
@@ -146,6 +158,7 @@ def _writer() -> "CrewLogWriter":
                     on_grew=_notify_growth,
                     warnings=warnings,
                     logger=logger,
+                    hold_key=writer_groups.hold_key,
                 )
             writer = _writer_instance
     return writer
@@ -204,13 +217,32 @@ def _retry_delay(attempts: int) -> float:
     return writer.limits.retry_delay(attempts)
 
 
-def flush(timeout: float = 5.0) -> bool:
-    """Wait until no append is queued. True when the queue drained in time.
+_RELAY_FEED: Final = "kiro_crew.crew_log.work_relay_feed"
+
+
+def _relay_feed() -> Any:
+    """The relay module once a job has loaded it, else None; never loads it first.
+
+    Through ``import_module``, not ``sys.modules`` alone: a module another thread is
+    still importing is already listed there without its functions, and only the
+    import machinery waits for that import to finish.
+    """
+    return importlib.import_module(_RELAY_FEED) if _RELAY_FEED in sys.modules else None
+
+
+def flush(timeout: "float | None" = 5.0) -> bool:
+    """Wait until no append and no board-relay copy is queued. True when both drained.
+
+    *timeout* ``None`` waits without a deadline, as the writer's own flush does.
 
     For a caller that must read the file it just wrote -- a test, a shutdown
     path -- since an entry point returns as soon as the work is HANDED to the
     writer. Never called from the turn path: waiting there would reintroduce the
     block this queue exists to remove.
+
+    The board relay decides off the writer and hands its copies back to it, and a
+    copy can be relayed once more up a nested board, so True means one round found
+    the writer quiet, the relay idle and no wake noted since the round began.
 
     Terminates even against a filesystem that never answers: a batch the writer
     cannot write is retried a bounded number of times and then dropped, so the
@@ -218,7 +250,29 @@ def flush(timeout: float = 5.0) -> bool:
     A process that never wrote has no writer, and nothing to wait for.
     """
     writer = _writer_instance
-    return True if writer is None else writer.flush(timeout=timeout)
+    if writer is None:
+        return True
+    deadline = None if timeout is None else time.monotonic() + timeout
+
+    def left() -> "float | None":
+        return None if deadline is None else max(deadline - time.monotonic(), 0.0)
+
+    while True:
+        # Read every round: the relay module can be loaded by a job this wait drains.
+        feed = _relay_feed()
+        before = feed.generation() if feed is not None else 0
+        if not writer.flush(timeout=left()):
+            return False
+        if feed is None:
+            if _relay_feed() is None:
+                return True
+            continue
+        if not feed.drain(left()):
+            return False
+        if writer.flush(timeout=0) and feed.generation() == before and feed.idle():
+            return True
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
 
 
 def dropped_writes() -> int:
@@ -309,8 +363,8 @@ def reset_caches(*, limits: "WriterLimits | None" = None) -> None:
     could not write. Reaching that point means the writer is wedged, and the handles
     those jobs would have written through are being dropped in this same call -- so
     keeping them would leave the writer retrying entries against a crew log this
-    process has stopped believing in. A successful wait makes the discard a no-op,
-    which is every call that is not recovering from a wedge. The writer is retired
+    process has stopped believing in. A successful wait leaves only parked loss debt to
+    discard, which is every call that is not recovering from a wedge. The writer is retired
     while still installed, so a job that queues follow-on work during that wait queues
     it into the writer being retired rather than building a new one.
 
@@ -340,7 +394,13 @@ def reset_caches(*, limits: "WriterLimits | None" = None) -> None:
         _last_config.clear()
         _last_class.clear()
         _child_origin.clear()
+        _child_closers_owed.clear()
         _creation_failed.clear()
+        # Imported here: the writer modules stay off the gateway boot path.
+        from kiro_crew.crew_log import late_writes, writer_groups
+
+        writer_groups.clear()
+        late_writes.clear()
         _repair_walked.clear()
         _lost_child_origins = 0
         _lost_origin_reported = False
@@ -399,6 +459,7 @@ def _submit(
     *,
     after: Callable[[], None] | None = None,
     on_permanent_drop: Callable[[], None] | None = None,
+    group: "GroupPart | None" = None,
 ) -> None:
     """Hand one ordinary append to the writer.
 
@@ -412,7 +473,9 @@ def _submit(
 
     _hand_over(
         session_id,
-        WriteJob.append(job, what, nbytes=nbytes, after=after, on_drop=on_permanent_drop),
+        WriteJob.append(
+            job, what, nbytes=nbytes, after=after, on_drop=on_permanent_drop, group=group
+        ),
     )
 
 
@@ -507,6 +570,53 @@ def _ensure_shutdown_hook() -> None:
     atexit.register(drain_for_shutdown)
 
 
+#: Most writer-and-relay rounds the shutdown drain runs. Each nested board adds one round
+#: (its copy is relayed up only once it is written), so this is far above any real chain.
+_SHUTDOWN_RELAY_ROUNDS: Final[int] = 16
+
+
+def _drain_writer_and_relay(writer: "CrewLogWriter", started: float, timeout: float) -> bool:
+    """Alternate the relay's decisions and the writer's shutdown drain until both are quiet.
+
+    A copy the drain writes into a nested board is relayed up only after that, by the
+    relay, as a follow-on the writer never writes inline, so one drain is not enough: the
+    writer is drained again until a round queues nothing new. The relay module is looked
+    up every round, since the drain's own first relayable append may be what loads it.
+    Bounded by *timeout* from *started* and by :data:`_SHUTDOWN_RELAY_ROUNDS`; work still
+    owed when either runs out is logged and answers False.
+    """
+    for round_no in range(_SHUTDOWN_RELAY_ROUNDS):
+        feed = _relay_feed()
+        before = feed.generation() if feed is not None else 0
+        if feed is not None:
+            try:
+                feed.drain(max(started + timeout - time.monotonic(), 0.0))
+            except Exception:  # pragma: no cover - a relay must not cost the shutdown
+                # Rendered text, never ``exc_info``, for the reason ``_note_eager`` gives.
+                logger.debug("crew log relay drain failed:\n%s", traceback.format_exc().rstrip())
+        left = started + timeout - time.monotonic()
+        if round_no == 0:
+            left = max(left, _EAGER_SETTLE_FLOOR_SECONDS)
+        if left <= 0:
+            break
+        report = writer.drain_for_shutdown(left)
+        feed = _relay_feed()
+        if report.drained and (feed is None or (feed.idle() and feed.generation() == before)):
+            return True
+        if not report.drained:
+            break
+    feed = _relay_feed()
+    stats = writer.stats()
+    logger.warning(
+        "crew log shutdown drain ran out with work left: %d append(s) buffered, %d entry(ies) "
+        "claimed, %d relay decision(s) pending",
+        stats.buffered,
+        stats.claimed,
+        feed.pending() if feed is not None else 0,
+    )
+    return False
+
+
 def drain_for_shutdown(timeout: float = _SHUTDOWN_DRAIN_SECONDS) -> bool:
     """Write out everything buffered, then let the eager folder finish what it was handed.
 
@@ -525,7 +635,7 @@ def drain_for_shutdown(timeout: float = _SHUTDOWN_DRAIN_SECONDS) -> bool:
     """
     started = time.monotonic()
     writer = _writer_instance
-    drained = True if writer is None else writer.drain_for_shutdown(timeout).drained
+    drained = True if writer is None else _drain_writer_and_relay(writer, started, timeout)
     eager = sys.modules.get("kiro_crew.crew_log.eager")
     settle = getattr(eager, "drain", None)
     if settle is not None:
@@ -568,6 +678,20 @@ def live_turn(session_id: str) -> int:
     if not session_id or tracker is None:
         return 0
     return tracker.live_turn(session_id)
+
+
+def asking_turn(session_id: str) -> "tuple[int, int]":
+    """``(turn, attempt)`` of the turn that can be asking for a dispatch, or ``(0, 0)``.
+
+    The reader for pinning a child's origin. It differs from :func:`live_turn` in one
+    case: a turn whose terminal is already queued for the writer has ended, so a
+    dispatch arriving then (a cron, a hook, a slash command) has no asking turn and
+    gets none. See :meth:`TurnTracker.asking_turn`.
+    """
+    tracker = _tracker_instance
+    if not session_id or tracker is None:
+        return (0, 0)
+    return tracker.asking_turn(session_id)
 
 
 def _bound_open() -> None:
@@ -723,11 +847,25 @@ def _write(
         # names, which is nearly all of them.
         _note_eager(entry, entry_type, session_id, data)
 
+    def _landed(entry: Any) -> None:
+        # The grouped twin of the job's tail above: the same steps, run once the whole
+        # group commit is durable. None is a session with no log, as in the job.
+        if entry is None:
+            if settle is not None:
+                settle.fail()
+            return
+        if settle is not None:
+            settle.wrote()
+        _note_eager(entry, entry_type, session_id, data)
+
     def _after() -> None:
         if settle is not None:
             settle.after()
         if after is not None:
             after()
+
+    # Imported here: the writer module stays off the gateway boot path.
+    from kiro_crew.crew_log.writer import GroupPart
 
     _submit(
         _job,
@@ -735,7 +873,28 @@ def _write(
         session_id,
         after=_after if (settle is not None or after is not None) else None,
         on_permanent_drop=settle.fail if settle is not None else on_permanent_drop,
+        group=GroupPart(
+            key=("append", src),
+            item={"type": entry_type, "data": data, "ignorable": ignorable},
+            commit=functools.partial(_commit_appends, session_id, src),
+            landed=_landed,
+        ),
     )
+
+
+def _commit_appends(session_id: str, src: str, items: "list[dict[str, Any]]") -> "list[Any]":
+    """Write a run of :func:`_write` entries for *session_id* as ONE durable append.
+
+    One lock, one tail read, one ``write()`` and one ``fsync`` for the run
+    (``CrewLog.append_many``), which is the point: on a loaded host every one of those
+    syscalls re-takes the GIL, and the writer thread pays that per append otherwise.
+    Each entry keeps its own seq, in order; they share one ``time``. Returns one Entry
+    per item, or ``None`` for each when the session has no log (the job's own no-op).
+    """
+    log = _handle(session_id)
+    if log is None:
+        return [None] * len(items)
+    return list(log.append_many(items, src=src))
 
 
 def _queue_tail_repair(previous_sid: str, slot: str, *, walked: "tuple[str, ...]" = ()) -> None:
@@ -1120,7 +1279,8 @@ def _child_gone_probe(session_id: str) -> "Callable[[str], bool] | None":
     then shows an opener with no match while the registry omits the child. Closing on that reading puts a synthesised ``unknown`` ahead of the
     real outcome and leaves both standing in a file nothing rewrites. The debt
     set is the exact record of what is still owed -- queued, claimed by the
-    writer, retained, and owed loss markers alike -- and it is the one source
+    writer, retained, and owed loss markers alike, bar a parked one no pass will
+    write -- and it is the one source
     here carrying no bound that
     could shed a pending child, which the manager's completed-run retention does
     carry. An entry a hard ceiling refuses is absent from the debt set, which is
@@ -1157,8 +1317,12 @@ def _child_gone_probe(session_id: str) -> "Callable[[str], bool] | None":
     return _gone
 
 
-def remember_child_origin(agent_id: str, session_id: str, turn: int) -> None:
+def remember_child_origin(agent_id: str, session_id: str, turn: int, attempt: int = 0) -> None:
     """Pin the parent session and turn that dispatched *agent_id*, unopened.
+
+    *attempt* is which try at *turn* asked, 0 when unobserved. A regenerate or rewind
+    reruns the same ordinal, so the turn alone cannot tell the two tries' children
+    apart. It is kept only with a turn: an attempt of no turn names nothing.
 
     A child's later facts -- its ``subagent/spawned`` entry, a steer, its terminal
     outcome -- are produced after the parent's turn has ended, often while the
@@ -1206,7 +1370,7 @@ def remember_child_origin(agent_id: str, session_id: str, turn: int) -> None:
     with _lock:
         if agent_id in _child_origin:
             return
-        _child_origin[agent_id] = (session_id, int(turn), False)
+        _child_origin[agent_id] = (session_id, int(turn), False, int(attempt) if turn else 0)
         if len(_child_origin) <= _MAX_CHILD_ORIGINS:
             return
         oldest = list(_child_origin)[:_ORIGIN_REAP_SCAN]
@@ -1290,9 +1454,23 @@ def open_child_origin(agent_id: str) -> "tuple[str, int]":
         found = _child_origin.get(agent_id)
         if found is None:
             return ("", 0)
-        session_id, turn, _opened = found
-        _child_origin[agent_id] = (session_id, turn, True)
+        session_id, turn, _opened, attempt = found
+        _child_origin[agent_id] = (session_id, turn, True, attempt)
         return (session_id, turn)
+
+
+def child_origin_attempt(agent_id: str) -> int:
+    """Which try at its pinned turn asked for *agent_id*, or 0 when unobserved.
+
+    Read beside :func:`open_child_origin` by the ``subagent/spawned`` writer. A
+    separate reader rather than a third field on the pair, because every other
+    reader of a pin wants only the session and the turn.
+    """
+    if not agent_id:
+        return 0
+    with _lock:
+        found = _child_origin.get(agent_id)
+        return 0 if found is None else found[3]
 
 
 def child_origin(agent_id: str) -> "tuple[str, int]":
@@ -1332,6 +1510,46 @@ def dispatch_origin(agent_id: str) -> "tuple[str, int]":
         return (found[0], found[1])
 
 
+def child_pinned_to(session_id: str) -> bool:
+    """Whether a child this process dispatched from *session_id* can still write there.
+
+    Opened or not: a pending pin opens later and then writes into that unit. The pin
+    covers a child until its closer is handed to the writer, which is when the closer path
+    releases it; from then until the closer lands or is dropped, the closer still owed
+    covers it (:func:`owe_child_closer`). A pin cleared or evicted means its closer is
+    dropped, not written.
+    """
+    if not session_id:
+        return False
+    with _lock:
+        if session_id in _child_closers_owed:
+            return True
+        return any(found[0] == session_id for found in _child_origin.values())
+
+
+def owe_child_closer(session_id: str) -> Callable[[], None]:
+    """Count one child closer for *session_id* as handed over; return what settles it.
+
+    Taken just before the closer's :func:`_write`, whose ``after`` is the returned
+    release: ``after`` runs once whether the closer lands, is dropped past its retry
+    budget, is rejected at the writer's ceiling or is never asked for (the crew log off).
+    So :func:`child_pinned_to` stays True from the hand-over, after which the closer path
+    releases the child's pin, until the closer resolves.
+    """
+    with _lock:
+        _child_closers_owed[session_id] = _child_closers_owed.get(session_id, 0) + 1
+
+    def _release() -> None:
+        with _lock:
+            left = _child_closers_owed.get(session_id, 0) - 1
+            if left > 0:
+                _child_closers_owed[session_id] = left
+            else:
+                _child_closers_owed.pop(session_id, None)
+
+    return _release
+
+
 def forget_child_origin(agent_id: str) -> "tuple[str, int]":
     """Release *agent_id*'s origin and return it, or ``("", 0)``.
 
@@ -1353,11 +1571,82 @@ def forget_child_origin(agent_id: str) -> "tuple[str, int]":
         return (found[0], found[1])
 
 
+def _release_landed_handle(session_id: str, landed: bool) -> None:
+    """Let go of *session_id*'s cached handle, and its write lease, once an entry LANDED.
+
+    An ``on_settled`` hook for an entry after which no session of this process serves
+    the unit: ``session/closed`` and ``session/unrestored``. Nothing happens when the
+    entry did not land, or while a turn of the session is live; ``on_session_closed``
+    says why for both. A later write to the unit opens a handle and takes the lease
+    again (:func:`_handle`).
+    """
+    if not landed:
+        return
+    tracker = _tracker_instance
+    dropped: "Any" = None
+    with _lock:
+        if tracker is not None:
+            dropped = tracker.pop_unless_live(_open, session_id)
+        else:
+            dropped = _open.pop(session_id, None)
+    if dropped is not None:
+        dropped.release_ownership()
+
+
+def _forget_session(session_id: str) -> None:
+    tracker = _tracker_instance
+    with _lock:
+        # Only when no turn of this session is still running. A forced reset
+        # tears a session down MID-TURN, and that turn goes on writing through
+        # this handle -- which also carries the unit's write ownership, so
+        # dropping it here releases the log to whichever process asks next
+        # while the turn is still producing entries, and a successor's repair
+        # then closes a turn that completes for real a moment later. A handle
+        # left behind is not a leak: it belongs to a live turn, and the
+        # capacity rule reclaims it once that turn is gone. With no tracker
+        # installed, no turn of this process is live.
+        if tracker is not None:
+            tracker.pop_unless_live(_open, session_id)
+        else:
+            _open.pop(session_id, None)
+        # A later session reusing this id must write its own configuration
+        # rather than inheriting a closed session's as "unchanged".
+        _last_config.pop(session_id, None)
+        # The creation-failure flag is per SESSION, so it dies with the
+        # session rather than living until the next ``reset_caches``: the
+        # flag makes every later entry for this id a counted loss, and a
+        # successor reusing the id creates its own crew log and must not
+        # inherit that verdict. Cleared here rather than on the write path
+        # because this runs as terminal cleanup, so it also runs when the
+        # closing entry itself was dropped -- which is the case for exactly
+        # the sessions the flag is set on.
+        _creation_failed.discard(session_id)
+    # The writer's overflow tally is per SESSION and is only ever read while that
+    # session is writing, so it dies with the session. Left behind, a gateway that
+    # runs for weeks keeps one entry per session that ever overflowed; and a
+    # successor reusing the id would inherit a count it did not earn.
+    writer = _writer_instance
+    if writer is not None:
+        writer.forget(session_id)
+    # Its hold key too: a closed session writes nothing more that needs one, and the
+    # map is bounded. Imported here, like the writer, to keep it off the boot path.
+    from kiro_crew.crew_log import writer_groups
+
+    writer_groups.forget(session_id)
+    # The attempt counts go with the session (a resume reseeds them from the file),
+    # and so do the open calls and settled markers of turns already gone. A live
+    # turn's are its own: dropping its open calls here would leave them open for the
+    # life of the file, and a mid-teardown turn still suppresses its own duplicates.
+    if tracker is not None:
+        tracker.forget_session(session_id)
+
+
 def on_session_closed(
     session_id: str,
     reason: str,
     *,
     on_settled: "Callable[[bool], None] | None" = None,
+    by_self: bool = False,
 ) -> None:
     """Record a session teardown and drop its cached state.
 
@@ -1397,57 +1686,48 @@ def on_session_closed(
     see :func:`awaiting_commit`. The deliberate-close path uses it so the ``removed``
     edge lands before the conductor is woken; every other caller omits it and keeps
     the fire-and-forget behaviour.
+
+    ``by_self`` adds ``"by": "self"`` when the session closed its own tab
+    (``close_target`` with the caller as the target), so a reader can tell the
+    turn that close cancelled from work another caller cut off. Unset, the entry
+    is exactly what it always was.
     """
 
-    def _forget() -> None:
-        tracker = _tracker_instance
-        with _lock:
-            # Only when no turn of this session is still running. A forced reset
-            # tears a session down MID-TURN, and that turn goes on writing through
-            # this handle -- which also carries the unit's write ownership, so
-            # dropping it here releases the log to whichever process asks next
-            # while the turn is still producing entries, and a successor's repair
-            # then closes a turn that completes for real a moment later. A handle
-            # left behind is not a leak: it belongs to a live turn, and the
-            # capacity rule reclaims it once that turn is gone. With no tracker
-            # installed, no turn of this process is live.
-            if tracker is not None:
-                tracker.pop_unless_live(_open, session_id)
-            else:
-                _open.pop(session_id, None)
-            # A later session reusing this id must write its own configuration
-            # rather than inheriting a closed session's as "unchanged".
-            _last_config.pop(session_id, None)
-            # The creation-failure flag is per SESSION, so it dies with the
-            # session rather than living until the next ``reset_caches``: the
-            # flag makes every later entry for this id a counted loss, and a
-            # successor reusing the id creates its own crew log and must not
-            # inherit that verdict. Cleared here rather than on the write path
-            # because this runs as terminal cleanup, so it also runs when the
-            # closing entry itself was dropped -- which is the case for exactly
-            # the sessions the flag is set on.
-            _creation_failed.discard(session_id)
-        # The writer's overflow tally is per SESSION and is only ever read while that
-        # session is writing, so it dies with the session. Left behind, a gateway that
-        # runs for weeks keeps one entry per session that ever overflowed; and a
-        # successor reusing the id would inherit a count it did not earn.
-        writer = _writer_instance
-        if writer is not None:
-            writer.forget(session_id)
-        # The attempt counts go with the session (a resume reseeds them from the file),
-        # and so do the open calls and settled markers of turns already gone. A live
-        # turn's are its own: dropping its open calls here would leave them open for the
-        # life of the file, and a mid-teardown turn still suppresses its own duplicates.
-        if tracker is not None:
-            tracker.forget_session(session_id)
+    # on_settled fires BEFORE after (via _after: settle.after() then after()), and
+    # fires with True only when the session/closed entry LANDED (the writer's _job
+    # ran and log.append returned). That is the one path where per-unit FIFO ordering
+    # proves every prior append for this session already resolved, so releasing the
+    # write lease there is safe.
+    #
+    # On the REJECTED path (_settle_rejected, writer queue full) and on permanent
+    # drop (attempt budget spent), on_settled fires with False. An earlier append
+    # may still hold the write lock after reading the tail; freeing the lease there
+    # would let remove_unit unlink the segment and leave the stalled _append_line to
+    # recreate the directory with a headerless log. Keeping release on those paths
+    # preserves main's behaviour: the handle stays held in _open until the GC cycle
+    # collects it, remove_unit keeps returning REMOVE_OWNED, and the write completes.
+    #
+    # writer.close() discards jobs silently without calling any hook, so path C
+    # (reset_caches retiring the writer) never reaches _forget_session or _on_settled.
+    # The handle stays in _open until reset_caches clears it, as before.
+    #
+    # Because on_settled runs before after, the handle is still in _open here and
+    # can be popped and released in one step under the lock. The subsequent pop in
+    # _forget_session finds nothing and is a no-op.
+    def _on_settled_with_release(
+        landed: bool, _existing: "Callable[[bool], None] | None" = on_settled
+    ) -> None:
+        if _existing is not None:
+            _existing(landed)
+        _release_landed_handle(session_id, landed)
 
     _write(
         session_id,
         "session/closed",
-        {"reason": reason},
+        {"reason": reason, "by": "self"} if by_self else {"reason": reason},
         src=_SRC_GATEWAY,
-        after=_forget,
-        on_settled=on_settled,
+        after=functools.partial(_forget_session, session_id),
+        on_settled=_on_settled_with_release,
     )
 
 

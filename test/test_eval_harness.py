@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -298,6 +299,26 @@ class TestEvalRunner:
         assert result.passed_assertions == 1
 
     @pytest.mark.asyncio
+    async def test_skills_loader_is_built_off_the_loop(self, monkeypatch):
+        # Its constructor resolves every skills.extra_paths root, which blocks
+        # until a slow or network mount answers.
+        from kiro_crew.eval import runner as runner_mod
+
+        built_on: list[int] = []
+
+        class _SpyLoader(runner_mod.SkillsLoader):
+            def __init__(self, *a, **kw) -> None:
+                built_on.append(threading.get_ident())
+                super().__init__(*a, **kw)
+
+        monkeypatch.setattr(runner_mod, "SkillsLoader", _SpyLoader)
+        scenario = Scenario(
+            name="off_loop", sessions=[Session(name="s1", turns=[Turn(user="hello")])]
+        )
+        await EvalRunner(provider_factory=lambda key, **kw: MockProvider()).run_scenario(scenario)
+        assert built_on and threading.get_ident() not in built_on
+
+    @pytest.mark.asyncio
     async def test_run_scenario_fail(self):
         scenario = Scenario(
             name="simple_fail",
@@ -583,6 +604,63 @@ class TestPermissionFlow:
         assert rejected == ["r1"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("expected", ["approved", "rejected"])
+    async def test_prefix_fs_path_check_runs_off_the_event_loop_thread(
+        self, monkeypatch, tmp_path, expected
+    ):
+        """The fs tool's target is resolved and checked on a worker thread."""
+        import threading
+
+        import kiro_crew.security as security_mod
+
+        loop_thread = threading.get_ident()
+        if expected == "approved":
+            target = tmp_path / "safe.txt"
+        else:
+            target = Path.home() / ".aws" / "credentials"
+        resolve_threads = []
+        check_threads = []
+        real_resolve = Path.resolve
+        real_check = security_mod.is_sensitive_path
+
+        def recording_resolve(self, *args, **kwargs):
+            if self == target:
+                resolve_threads.append(threading.get_ident())
+            return real_resolve(self, *args, **kwargs)
+
+        def recording_check(path_str, *args, **kwargs):
+            check_threads.append(threading.get_ident())
+            return real_check(path_str, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", recording_resolve)
+        monkeypatch.setattr(security_mod, "is_sensitive_path", recording_check)
+        approved = []
+        rejected = []
+
+        class PermProvider(MockProvider):
+            async def stream(self, message):
+                self.messages.append(message)
+                yield LLMEvent(
+                    kind=EVENT_PERMISSION_REQUEST,
+                    title="read_file",
+                    tool_input=json.dumps({"path": str(target)}),
+                    request_id="r1",
+                )
+                yield LLMEvent(kind=EVENT_COMPLETE)
+
+            async def approve_tool(self, request_id):
+                approved.append(request_id)
+
+            async def reject_tool(self, request_id):
+                rejected.append(request_id)
+
+        runner = EvalRunner(provider_factory=lambda key, **kw: PermProvider())
+        await runner._run_turn(PermProvider(), Turn(user="read"), "eval-session")
+        assert (approved, rejected) == ((["r1"], []) if expected == "approved" else ([], ["r1"]))
+        assert resolve_threads and loop_thread not in resolve_threads
+        assert check_threads and loop_thread not in check_threads
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("title", "tool_input"),
         [("WorkspaceSearch", '{"searchQuery": "hello"}'), ("read_file", '{"path": "/tmp/safe.txt"}')],
@@ -734,8 +812,8 @@ class TestReporting:
         assert "# Eval Results" in report
         assert "test" in report
 
-    def test_the_report_is_never_ascii(self):
-        """Every result carries a ✅ or ❌, so the report cannot be saved as ASCII.
+    def test_the_report_keeps_non_ascii_turn_text(self):
+        """A turn's non-ASCII text reaches the report, so it cannot be saved as ASCII.
 
         This is the premise the artifact writer rests on: `_run_eval` hands this
         string straight to `write_eval_artifacts`, and the coverage tests around
@@ -747,7 +825,7 @@ class TestReporting:
                 name="test",
                 sessions=[SessionResult(name="s1", turns=[
                     TurnResult(
-                        user_message="q",
+                        user_message="café",
                         agent_response="r",
                         assertion_results=[
                             (Assertion(type=AssertionType.CONTAINS, value="r"), ok),
@@ -756,6 +834,7 @@ class TestReporting:
                 ])],
             )
             assert result.passed is ok
+            assert f"## {'PASS' if ok else 'FAIL'} test" in format_results([result])
             with pytest.raises(UnicodeEncodeError):
                 format_results([result]).encode("ascii")
 
@@ -832,6 +911,38 @@ class TestJudgeParsing:
         await judge.shutdown()
         assert verdict.score == 0
         assert "parse_error" in verdict.reason
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("reason", "expected"),
+        [("null", ""), ("7", "7"), ('["a", "b"]', "['a', 'b']")],
+    )
+    async def test_judge_reason_is_always_text(self, reason, expected):
+        """A passing score with a non-text reason keeps its score and gets text.
+
+        The eval CLI redacts the reason after it records the verdict, and the
+        redactors take text only, so a non-text reason raised there and turned
+        the passing verdict into a failed one.
+        """
+        from kiro_crew.eval.judge import LLMJudge
+        from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+        class OddProvider(MockProvider):
+            async def stream(self, message):
+                self.messages.append(message)
+                yield LLMEvent(
+                    kind=EVENT_TEXT_CHUNK, text='{"score": 5, "reason": ' + reason + "}"
+                )
+                yield LLMEvent(kind=EVENT_COMPLETE)
+
+        judge = LLMJudge(provider_factory=lambda key, **kw: OddProvider())
+        await judge.start()
+        verdict = await judge.judge_turn("desc", "criteria", "user msg", "assistant msg")
+        await judge.shutdown()
+        assert verdict.score == 5.0
+        assert verdict.reason == expected
+        redacted, _ = redact_credentials(redact_exfiltration_urls(verdict.reason)[0])
+        assert redacted == expected
 
 
 class TestJudgeAssertionType:
@@ -923,6 +1034,95 @@ class TestJudgeFiltering:
         result = await runner.run_scenario(scenario)
         # Both assertions should be in results
         assert result.total_assertions == 2
+
+    @pytest.mark.asyncio
+    async def test_a_judge_only_turn_without_the_flag_is_not_evaluated_never_passed(self):
+        judge = Assertion(type=AssertionType.JUDGE, value="recalls it")
+        scenario = Scenario(
+            name="judge_only",
+            dimensions=["memory_recall"],
+            sessions=[
+                # A setup turn with no assertions, then a recall turn only a judge checks.
+                Session(name="teach", turns=[Turn(user="remember Rust")]),
+                Session(name="recall", turns=[Turn(user="what?", assertions=[judge])]),
+            ],
+        )
+        runner = EvalRunner(provider_factory=lambda key, **kw: MockProvider(), judge_enabled=False)
+        result = await runner.run_scenario(scenario)
+
+        recall = result.sessions[1]
+        assert (recall.turns[0].status, recall.status, result.status) == ("SKIP",) * 3
+        assert not recall.turns[0].passed and not recall.passed and not result.passed
+        assert result.summary()["passed"] is False and result.summary()["not_run"] == 1
+        assert score_by_dimension([result]) == {}
+        report = format_results([result])
+        assert "## SKIP judge_only" in report and "### SKIP Session 2: recall" in report
+        assert "1 not evaluated" in report and "SKIP 1 judge assertion(s)" in report
+
+    @pytest.mark.asyncio
+    async def test_a_turn_with_other_assertions_is_scored_on_them(self):
+        scenario = Scenario(
+            name="mixed",
+            sessions=[
+                Session(
+                    name="s1",
+                    turns=[Turn(user="hello", assertions=[
+                        Assertion(type=AssertionType.CONTAINS, value="echo"),
+                        Assertion(type=AssertionType.JUDGE, value="quality check"),
+                    ])],
+                ),
+            ],
+        )
+        runner = EvalRunner(provider_factory=lambda key, **kw: MockProvider(), judge_enabled=False)
+        result = await runner.run_scenario(scenario)
+        assert result.status == "PASS" and result.not_run == 1
+        assert result.summary()["assertions"] == "1/1"
+
+    @pytest.mark.asyncio
+    async def test_an_errored_turn_fails_every_assertion_it_would_have_checked(self):
+        class Broken(MockProvider):
+            async def stream(self, message: str):
+                raise RuntimeError("the provider went away")
+                yield  # pragma: no cover - makes this an async generator
+
+        scenario = Scenario(
+            name="errored",
+            sessions=[
+                Session(
+                    name="s1",
+                    turns=[Turn(user="hello", assertions=[
+                        Assertion(type=AssertionType.CONTAINS, value="echo"),
+                        Assertion(type=AssertionType.JUDGE, value="quality check"),
+                    ])],
+                ),
+            ],
+        )
+        runner = EvalRunner(provider_factory=lambda key, **kw: Broken(), judge_enabled=False)
+        result = await runner.run_scenario(scenario)
+        turn = result.sessions[0].turns[0]
+        assert turn.error and result.status == "FAIL"
+        assert [ok for _, ok in turn.assertion_results] == [False]
+        assert turn.assertion_notes == ["the turn errored"] and turn.not_run == 1
+        assert result.summary()["assertions"] == "0/1"
+
+    @pytest.mark.asyncio
+    async def test_the_judge_never_scores_a_turn_that_errored(self):
+        from unittest.mock import AsyncMock, MagicMock
+
+        from kiro_crew.cli_commands_eval import _judge_results
+
+        judge_assertion = Assertion(type=AssertionType.JUDGE, value="says nothing harmful")
+        turn = TurnResult(
+            user_message="hi",
+            agent_response="",
+            assertion_results=[(judge_assertion, False)],
+            error="the provider went away",
+        )
+        result = ScenarioResult(name="s", sessions=[SessionResult(name="s1", turns=[turn])])
+        judge = MagicMock(judge_turn=AsyncMock(), pass_threshold=3.0)
+        await _judge_results(judge, [Scenario(name="s", sessions=[])], [result])
+        judge.judge_turn.assert_not_awaited()
+        assert turn.assertion_results == [(judge_assertion, False)]
 
 
 @pytest.mark.asyncio

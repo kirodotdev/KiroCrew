@@ -1,7 +1,7 @@
 /** Shared file-token utilities used by send() and renderUserContent(). */
 
 import { decodeLocalPath } from './urlTransform'
-import { WINDOWS_SHAPED_PATH_RE } from './pathBasename'
+import { WINDOWS_SHAPED_PATH_RE, backslashIsSeparator, pathBasename, uploadDisplayName } from './pathBasename'
 
 export const IMG_EXT = /\.(png|jpe?g|gif|webp|bmp|svg)$/i
 
@@ -35,10 +35,16 @@ export function parseFiles(content: string, meta?: Record<string, unknown>): str
  *  share their last TWO segments -- `/a/x/report.docx` and `/b/x/report.docx` --
  *  both collapsed to `x/report.docx`, so two distinct attachments rendered with
  *  the same chip label AND the same `mentionMap` key: the second overwrote the
- *  first, and clicking either chip opened whichever path won. */
+ *  first, and clicking either chip opened whichever path won.
+ *
+ *  A Windows-shaped path (`C:\a\report.docx`, `\\host\share\x.md`) splits on
+ *  both `\` and `/`, so it labels by its file name rather than as one giant
+ *  segment; a POSIX path splits on `/` alone, because there `\` is a legal
+ *  file-name character. Labels join their segments with `/` either way, the
+ *  same spelling the composer shows. Map keys stay the original paths. */
 export function buildFileLabels(paths: string[]): Map<string, string> {
   const map = new Map<string, string>()
-  const partsOf = new Map(paths.map(p => [p, p.split('/')]))
+  const partsOf = new Map(paths.map(p => [p, p.split(backslashIsSeparator(p) ? /[\\/]/ : '/')]))
   const labelAt = (p: string, depth: number) => {
     const parts = partsOf.get(p) ?? [p]
     return parts.slice(Math.max(0, parts.length - depth)).join('/') || p
@@ -50,6 +56,19 @@ export function buildFileLabels(paths: string[]): Map<string, string> {
       depth += 1
     }
     map.set(p, labelAt(p, depth))
+  }
+  // A dashboard upload is labelled by the name it was attached as, whatever the
+  // widening gave it: its parent segments are the host's upload folder. A name
+  // another label already holds gets a counter (`notes.txt (2)`), so every
+  // label stays unique.
+  const taken = new Set(paths.filter(p => uploadDisplayName(p) === null).map(p => map.get(p)))
+  for (const p of new Set(paths)) {
+    const name = uploadDisplayName(p)
+    if (name === null) continue
+    let label = name
+    for (let n = 2; taken.has(label); n += 1) label = `${name} (${n})`
+    taken.add(label)
+    map.set(p, label)
   }
   return map
 }
@@ -148,7 +167,12 @@ export function resolveFileSegment(content: string, orderedFiles: string[]): Res
     const nlAfter = afterSlice.indexOf('\n')
     const lineAfter = nlAfter === -1 ? afterSlice : afterSlice.slice(0, nlAfter)
     const embedded = lineBefore.trim().length > 0 || lineAfter.trim().length > 0
-    const label = labels.get(path) || (path.split('/').pop() || path)
+    // A path missing from `orderedFiles` falls back to its file name; when that
+    // name already labels a different path's chip, the full path labels this
+    // one so each chip keeps its own mentionMap entry.
+    const shortLabel = labels.get(path) || pathBasename(path) || path
+    const taken = mentionMap.get(shortLabel)
+    const label = taken !== undefined && taken !== path ? path : shortLabel
     const isImage = IMG_EXT.test(path)
 
     // A separator right before the marker is `replaceTokens`' own (after an
@@ -181,9 +205,13 @@ export function resolveFileSegment(content: string, orderedFiles: string[]): Res
   display += content.slice(lastIdx)
 
   // Recover any `@relative` mentions already present (fresh optimistic bubble),
-  // for non-image files not already resolved from a token above.
+  // for non-image files not already resolved from a token above. A label a
+  // marker already claimed keeps its marker's path, so recovery cannot point
+  // that chip at a different file with the same name.
   const notSeen = orderedFiles.filter(p => !seen.has(p) && !IMG_EXT.test(p))
-  buildRelMap(notSeen, display).forEach((fullPath, suffix) => mentionMap.set(suffix, fullPath))
+  buildRelMap(notSeen, display).forEach((fullPath, suffix) => {
+    if (!mentionMap.has(suffix)) mentionMap.set(suffix, fullPath)
+  })
 
   return { display, mentionMap, cardPaths, labels }
 }
@@ -234,18 +262,69 @@ export function findUnreferencedAttachments(text: string, orderedFiles: string[]
  * image-free), and a row whose markdown already names the path is left alone,
  * so a healed row and a freshly sent one draw identically.
  */
+// Characters that break CommonMark's UNWRAPPED destination grammar: ASCII
+// whitespace/control, and `(`/`)` (an unbalanced paren ends the destination
+// early). A literal `%` is NOT in this set -- `%` is an ordinary destination
+// character to the parser (confirmed: `remark-parse` returns
+// `/a%20copy.png` untouched as the image `url`), and the real img-src sink
+// (ImgWithFallback) keys its decode on whether the SOURCE TEXT was
+// `<...>`-wrapped, not on `%`'s presence -- so an unwrapped `%` destination
+// already resolves to the exact, byte-identical on-disk path today. Only
+// this grammar-breaking subset makes a raw `](path)` spelling unparseable
+// and in need of repair; `mdImageDest` itself still escapes `%` (to `%25`)
+// for freshly-produced wrapped destinations, which is a separate concern
+// from what already renders.
+const BREAKS_UNWRAPPED_DEST_RE = /[\s()]/
+
+/** Whether `p`'s raw, unwrapped `](p)` spelling is NOT a destination
+ *  CommonMark can parse -- the condition restoreUnreferencedImages repairs.
+ *  Narrower than "mdImageDest(p) !== p": a path whose only escape-worthy
+ *  character is `%` still parses fine unwrapped and must be left alone. */
+function needsDestRepair(p: string): boolean {
+  return BREAKS_UNWRAPPED_DEST_RE.test(normalizeWindowsPath(p))
+}
+
 export function restoreUnreferencedImages(content: string, meta?: Record<string, unknown>): string {
   const files = Array.isArray(meta?.files) ? (meta.files as unknown[]).filter((p): p is string => typeof p === 'string') : []
-  // "Named" means the path is an actual markdown DESTINATION -- `](dest)` --
-  // in either the raw or the mdImageDest-wrapped spelling. A bare substring
-  // test would let a caption that merely mentions the path in prose
-  // ("compare with /tmp/a.png") suppress the restore, and the picture would
-  // stay missing on exactly the row this exists to heal.
-  const named = (p: string) => [p, mdImageDest(p)].some(d => content.includes(`](${d})`))
+  let out = content
+  // A path needs wrapping when its raw spelling breaks CommonMark's unwrapped
+  // destination grammar (a space, `(`, `)`): then its RAW `](path)` spelling is
+  // not a destination CommonMark can parse, so a stored `![image](/a b.png)`
+  // line renders as the literal markdown source instead of the picture (issue
+  // #22401 - a data home or uploads dir with a space in it is the common
+  // trigger). An older surface that emitted the raw path (before mdImageDest),
+  // or any content that reached us unwrapped, leaves exactly such a broken
+  // line. Repair it in place to the wrapped form the renderer draws, so the
+  // fix also heals rows already on disk. A path whose only unsafe character is
+  // `%` is deliberately excluded (needsDestRepair) -- it already renders.
+  for (const p of files) {
+    if (!IMG_EXT.test(p) || !needsDestRepair(p)) continue
+    const dest = mdImageDest(p)
+    if (dest === p) continue // already a safe, renderable destination
+    out = out.split(`](${p})`).join(`](${dest})`)
+  }
+  // "Named" means a RENDERABLE `](dest)` destination is present. Two spellings
+  // can legitimately be in `out` for the same path, and both must count:
+  //  - the wrapped `mdImageDest(p)` form -- what every live producer writes
+  //    for any path outside the safe subset (non-ASCII, `+`, `,`, `'`, `&`,
+  //    `%`, a space, parens, ...), and what the repair loop above rewrites a
+  //    broken grammar-breaking line to;
+  //  - the raw unwrapped `p` form -- correct for a safe path (mdImageDest(p)
+  //    === p, so the two spellings coincide), and for a %-only path, which
+  //    the repair loop deliberately leaves unwrapped because it already
+  //    renders (see needsDestRepair above). A grammar-breaking path never
+  //    reaches this unwrapped check as "named", because any broken raw
+  //    occurrence was already rewritten to the wrapped form above.
+  //  Checking ONLY the unwrapped form (as a prior revision of this fix did)
+  //  missed every producer-wrapped non-%-only path (café.png, a+b.png, ...)
+  //  and duplicated the image on every render (Design Review BLOCK). A bare
+  //  substring test is deliberately avoided: a caption that merely mentions
+  //  the path in prose ("compare with /tmp/a.png") must not suppress it.
+  const named = (p: string) => out.includes(`](${mdImageDest(p)})`) || (!needsDestRepair(p) && out.includes(`](${p})`))
   const missing = files.filter(p => IMG_EXT.test(p) && !named(p))
-  if (!missing.length) return content
+  if (!missing.length) return out
   const imgMd = missing.map(p => `![image](${mdImageDest(p)})`).join('\n')
-  return [imgMd, content].filter(Boolean).join('\n\n')
+  return [imgMd, out].filter(Boolean).join('\n\n')
 }
 
 /** Every `@rel` spelling the send path accepts for `p`: its trailing path
@@ -452,12 +531,23 @@ export interface SendPayload {
  *  the gateway's trusted attachment roots server-side. */
 const WIN_PRODUCER_PATH_RE = WINDOWS_SHAPED_PATH_RE
 
-/** Forward-slash form of a Windows-shaped absolute path (drive letter / UNC).
+/** Windows' extended-length prefix on a drive path (`\\?\C:\…`).
+ *  `Path.resolve()` keeps a prefix its input had, so a data home spelled with
+ *  one hands back prefixed upload paths. Only the drive form is folded, as the
+ *  server's own `_fold_extended_length_local` does: a share keeps its
+ *  `\\?\UNC\` spelling (`//?/UNC/host/…`), because the server's UNC gate
+ *  compares it by text against the data home, which keeps that spelling too. */
+const EXTENDED_DRIVE_PREFIX_RE = /^\\\\\?\\(?=[A-Za-z]:\\)/
+
+/** Forward-slash form of a Windows-shaped absolute path (drive letter / UNC),
+ *  written without an extended-length drive prefix: kept, the prefix would read
+ *  as a share whose host is `?` (`//?/C:/…`), which names no file.
  *  A path that is not Windows-shaped is returned untouched: on POSIX `\` is a
  *  legal filename character, so a blanket backslash rewrite would corrupt a
  *  real name (`weird\name.txt`) into a nonexistent nested path. */
 export function normalizeWindowsPath(p: string): string {
-  return WIN_PRODUCER_PATH_RE.test(p) ? p.replace(/\\/g, '/') : p
+  const plain = p.replace(EXTENDED_DRIVE_PREFIX_RE, '')
+  return WIN_PRODUCER_PATH_RE.test(plain) ? plain.replace(/\\/g, '/') : p
 }
 
 /** Whether `p` carries a drive-letter or UNC prefix, checked directly against
@@ -682,6 +772,17 @@ const IMG_LINE_RE = new RegExp(`^${IMG_LINE_INNER.source}$`)
  *  leaves the body byte-exact — including a body that itself begins with a
  *  newline (an expanded paste). */
 const IMG_BLOCK_RE = new RegExp(`^(?:${IMG_LINE_INNER.source})(?:\n(?:${IMG_LINE_INNER.source}))*(?:\n\n|$)`)
+
+/** Split the producer's leading image block off a sent message: `images` is
+ *  the block's `![image](dest)` lines (no terminator), `body` the rest,
+ *  byte-exact. A message that does not open with the block returns it whole
+ *  as `body`. The inline paste-chip renderer draws plain spans, so it needs
+ *  the images handed to the markdown renderer separately (#22401). */
+export function splitLeadingImageBlock(content: string): { images: string; body: string } {
+  const block = IMG_BLOCK_RE.exec(content)
+  if (!block) return { images: '', body: content }
+  return { images: block[0].replace(/\n+$/, ''), body: content.slice(block[0].length) }
+}
 
 /** A path shape the send path could actually have serialized: absolute POSIX
  *  (which also covers the producer's forward-slashed UNC form) or a Windows
@@ -1068,10 +1169,9 @@ export function resolveDirSegment(content: string, orderedDirs: string[]): Resol
   if (!orderedDirs.length && !content.includes('[attached_dir ')) {
     return { display: content, dirMentionMap }
   }
-  // buildFileLabels splits on `/` only, so normalize Windows separators for
-  // LABEL computation (a backslash path would otherwise be one giant
-  // "segment" and label as the full absolute path). Map values and tooltips
-  // keep the original path untouched.
+  // Folder labels treat every `\` as a separator, relative paths included;
+  // buildFileLabels alone does so only for Windows-shaped paths. Map values
+  // and tooltips keep the original path untouched.
   const norm = (p: string) => p.replace(/\\/g, '/')
   const labels = buildFileLabels(orderedDirs.map(norm))
   const markerRe = /\[attached_dir (\d+)\][^\S\n]+/g

@@ -11,6 +11,8 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest'
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
+import { i18nT } from '../i18n/t'
+import { confirmAction } from './confirmAction'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ComponentProps } from 'react'
 import DetailView from '../pages/knowledge/DetailView'
@@ -121,7 +123,7 @@ describe('DetailView — load states', () => {
     expect(await screen.findByRole('heading', { name: 'Ledger design notes' })).toBeInTheDocument()
     expect(screen.getByText('design doc')).toBeInTheDocument()
     expect(screen.getByText(/2026/)).toBeInTheDocument()
-    expect(screen.getByText('active')).toBeInTheDocument()
+    expect(screen.getByText('Active')).toBeInTheDocument()
     expect(screen.getByText('work')).toBeInTheDocument()
   })
 
@@ -270,6 +272,21 @@ describe('DetailView — content rendering', () => {
     expect(await screen.findByTestId('markdown')).toHaveTextContent('array tagged')
   })
 
+  // The store writes tags as a JSON array string (item_rows.py, json.dumps).
+  it('reads the stored JSON tag string when deciding the content is markdown', async () => {
+    itemFixture = item({ tags: '["ops","content_type:markdown"]', content: 'stored tagged' })
+    renderDetail()
+    expect(await screen.findByTestId('markdown')).toHaveTextContent('stored tagged')
+  })
+
+  it.each(['[]', '["ops","ledger"]'])('keeps the raw view for the stored tag string %s', async tags => {
+    itemFixture = item({ tags })
+    const { container } = renderDetail()
+    await screen.findByText('Content')
+    expect(container.querySelector('pre')).toBeTruthy()
+    expect(screen.queryByTestId('markdown')).not.toBeInTheDocument()
+  })
+
   it('falls back to the raw view when no tag marks the content as markdown', async () => {
     itemFixture = item({ tags: 'ops,ledger' })
     const { container } = renderDetail()
@@ -305,6 +322,22 @@ describe('DetailView — tag editor', () => {
     expect(await screen.findByText('No tags')).toBeInTheDocument()
   })
 
+  // The store writes tags as a JSON array string: "[]" is no tags, and a
+  // stored list shows one chip per tag and opens the editor as a comma list.
+  it('reads the stored JSON tag string: "[]" as no tags, a list as chips', async () => {
+    itemFixture = item({ tags: '[]' })
+    const { unmount } = renderDetail()
+    expect(await screen.findByText('No tags')).toBeInTheDocument()
+    expect(screen.queryByText('[]')).not.toBeInTheDocument()
+    unmount()
+    itemFixture = item({ tags: '["ops","ledger"]' })
+    renderDetail()
+    expect(await screen.findByText('ops')).toBeInTheDocument()
+    expect(screen.getByText('ledger')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'edit' }))
+    expect(screen.getByLabelText('Comma-separated tags')).toHaveValue('ops, ledger')
+  })
+
   it('saves edited tags on Enter and closes the editor', async () => {
     itemFixture = item({ tags: 'ops' })
     renderDetail()
@@ -313,7 +346,7 @@ describe('DetailView — tag editor', () => {
     fireEvent.change(input, { target: { value: 'ops, ledger' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(callsTo('PATCH')).toHaveLength(1))
-    expect(bodyOf(callsTo('PATCH')[0][1])).toEqual({ tags: 'ops, ledger' })
+    expect(bodyOf(callsTo('PATCH')[0][1])).toEqual({ tags: ['ops', 'ledger'] })
     await waitFor(() => expect(screen.queryByLabelText('Comma-separated tags')).not.toBeInTheDocument())
   })
 
@@ -324,7 +357,72 @@ describe('DetailView — tag editor', () => {
     fireEvent.change(screen.getByLabelText('Comma-separated tags'), { target: { value: 'ledger' } })
     fireEvent.click(screen.getByRole('button', { name: 'save' }))
     await waitFor(() => expect(callsTo('PATCH')).toHaveLength(1))
-    expect(bodyOf(callsTo('PATCH')[0][1])).toEqual({ tags: 'ledger' })
+    expect(bodyOf(callsTo('PATCH')[0][1])).toEqual({ tags: ['ledger'] })
+  })
+
+  // Every way an edit can meet a tag that holds a comma: the field quotes such
+  // a tag, and a save sends the list, so each tag keeps its own boundary.
+  describe('a tag that holds a comma survives an edit', () => {
+    const save = async (from: string, to: string) => {
+      itemFixture = item({ tags: from })
+      renderDetail()
+      fireEvent.click(await screen.findByRole('button', { name: 'edit' }))
+      const input = screen.getByLabelText('Comma-separated tags')
+      fireEvent.change(input, { target: { value: to } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(() => expect(callsTo('PATCH')).toHaveLength(1))
+      return bodyOf(callsTo('PATCH')[0][1])
+    }
+
+    it('opens the field with that tag quoted', async () => {
+      itemFixture = item({ tags: '["a,b","c"]' })
+      renderDetail()
+      fireEvent.click(await screen.findByRole('button', { name: 'edit' }))
+      expect(screen.getByLabelText('Comma-separated tags')).toHaveValue('"a,b", c')
+    })
+
+    it('keeps it when another tag is added', async () => {
+      expect(await save('["a,b","c"]', '"a,b", c, d')).toEqual({ tags: ['a,b', 'c', 'd'] })
+    })
+
+    it('keeps it when another tag is removed', async () => {
+      expect(await save('["a,b","c"]', '"a,b"')).toEqual({ tags: ['a,b'] })
+    })
+
+    it('saves a new tag typed in quotes as one tag', async () => {
+      expect(await save('[]', '"x, y", z')).toEqual({ tags: ['x, y', 'z'] })
+    })
+
+    it('keeps a tag that holds a double quote', async () => {
+      itemFixture = item({ tags: '["say \\"hi\\"","c"]' })
+      renderDetail()
+      fireEvent.click(await screen.findByRole('button', { name: 'edit' }))
+      const input = screen.getByLabelText('Comma-separated tags')
+      expect(input).toHaveValue('"say ""hi""", c')
+      fireEvent.change(input, { target: { value: '"say ""hi""", c, d' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(() => expect(callsTo('PATCH')).toHaveLength(1))
+      expect(bodyOf(callsTo('PATCH')[0][1])).toEqual({ tags: ['say "hi"', 'c', 'd'] })
+    })
+
+    // The store writes the list as UTF-8 JSON, so a non-ASCII tag is shown,
+    // edited and saved as typed.
+    it('keeps non-ASCII tags through an edit', async () => {
+      itemFixture = item({ tags: '["设计"]' })
+      renderDetail()
+      expect(await screen.findByText('设计')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'edit' }))
+      const input = screen.getByLabelText('Comma-separated tags')
+      expect(input).toHaveValue('设计')
+      fireEvent.change(input, { target: { value: '设计, café' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(() => expect(callsTo('PATCH')).toHaveLength(1))
+      expect(bodyOf(callsTo('PATCH')[0][1])).toEqual({ tags: ['设计', 'café'] })
+    })
+
+    it('reads an older comma-list value as separate tags and saves a list', async () => {
+      expect(await save('ops, ledger', 'ops, ledger, d')).toEqual({ tags: ['ops', 'ledger', 'd'] })
+    })
   })
 
   it('abandons the edit from the cancel button without a request', async () => {
@@ -333,6 +431,22 @@ describe('DetailView — tag editor', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'edit' }))
     fireEvent.change(screen.getByLabelText('Comma-separated tags'), { target: { value: 'dropped' } })
     fireEvent.click(screen.getByRole('button', { name: 'cancel' }))
+    expect(await screen.findByRole('button', { name: 'edit' })).toBeInTheDocument()
+    expect(callsTo('PATCH')).toHaveLength(0)
+  })
+
+  // The field shows tags as a comma list, so a stored tag holding a comma
+  // ("a,b") would be saved back as two tags. Saving the field unchanged must
+  // write nothing, from Enter and from the button.
+  it('writes nothing when the field is saved as it opened, so a tag holding a comma survives', async () => {
+    itemFixture = item({ tags: '["a,b","c"]' })
+    renderDetail()
+    expect(await screen.findByText('a,b')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'edit' }))
+    expect(screen.getByLabelText('Comma-separated tags')).toHaveValue('"a,b", c')
+    fireEvent.keyDown(screen.getByLabelText('Comma-separated tags'), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('button', { name: 'edit' }))
+    fireEvent.click(screen.getByRole('button', { name: 'save' }))
     expect(await screen.findByRole('button', { name: 'edit' })).toBeInTheDocument()
     expect(callsTo('PATCH')).toHaveLength(0)
   })
@@ -360,14 +474,16 @@ describe('DetailView — copy and export', () => {
   it('copies the summary when the item has no content', async () => {
     itemFixture = item({ content: '', summary: 'Ledger summary only' })
     renderDetail()
-    fireEvent.click(await screen.findByRole('button', { name: /Copy Content/ }))
+    const copy = await screen.findByRole('button', { name: /Copy Content/ })
+    await act(async () => { fireEvent.click(copy) })
     expect(writeText).toHaveBeenCalledWith('Ledger summary only')
   })
 
   it('copies the title when the item has neither content nor summary', async () => {
     itemFixture = item({ content: '' })
     renderDetail()
-    fireEvent.click(await screen.findByRole('button', { name: /Copy Content/ }))
+    const copy = await screen.findByRole('button', { name: /Copy Content/ })
+    await act(async () => { fireEvent.click(copy) })
     expect(writeText).toHaveBeenCalledWith('Ledger design notes')
   })
 
@@ -461,10 +577,12 @@ describe('DetailView — archive and delete', () => {
   })
 
   it('deletes the item once the confirmation is accepted', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     const qc = seededList(makeClient())
     const { onBack } = renderDetail({}, qc)
     fireEvent.click(await screen.findByRole('button', { name: /Delete/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete' })
+    expect(within(dialog).getByText(i18nT('pages.knowledge.detailView.permanently_delete_this_item'), { selector: 'p' })).toBeInTheDocument()
+    await confirmAction('Delete')
     await waitFor(() => expect(onBack).toHaveBeenCalledTimes(1))
     expect(callsTo('DELETE')).toHaveLength(1)
     expect(callsTo('DELETE')[0][0]).toBe('/items/i1')
@@ -472,38 +590,85 @@ describe('DetailView — archive and delete', () => {
   })
 
   it('leaves an empty cached list entry alone while deleting', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     const qc = makeClient()
     qc.setQueryData(['knowledge-items', 'page-2'], null)
     const { onBack } = renderDetail({}, qc)
     fireEvent.click(await screen.findByRole('button', { name: /Delete/ }))
+    await confirmAction('Delete')
     await waitFor(() => expect(onBack).toHaveBeenCalledTimes(1))
     expect(qc.getQueryData(['knowledge-items', 'page-2'])).toBeNull()
   })
 
+  it('deletes the confirmed item and removes only its cached row after the displayed item changes', async () => {
+    const qc = seededList(makeClient())
+    const { rerender, onBack } = renderDetail({}, qc)
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    await screen.findByRole('dialog')
+    itemFixture = item({ id: 'i2', title: 'Other notes' })
+    let release!: () => void
+    vi.mocked(api.knowledgeApi).mockImplementation(((path: string, opts?: RequestInit) => {
+      if (opts?.method === 'DELETE') return new Promise(resolve => { release = () => resolve({ ok: true }) })
+      return Promise.resolve(route(path, opts))
+    }) as typeof api.knowledgeApi)
+    rerender(<QueryClientProvider client={qc}><DetailView itemId="i2" onBack={onBack} /></QueryClientProvider>)
+    await screen.findByRole('heading', { name: 'Other notes' })
+    await confirmAction('Delete')
+    await waitFor(() => expect(callsTo('DELETE')).toHaveLength(1))
+    expect(callsTo('DELETE')[0][0]).toBe('/items/i1')
+    expect((qc.getQueryData(['knowledge-items']) as ListCache)?.items.map(row => row.id)).toEqual(['i2'])
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(callsTo('DELETE')).toHaveLength(1)
+    await act(async () => { release() })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled())
+    expect(screen.getByRole('heading', { name: 'Other notes' })).toBeInTheDocument()
+    expect(onBack).not.toHaveBeenCalled()
+  })
+
+  it('does not dismiss a later detail when the deleted item\'s view unmounted before the delete finished', async () => {
+    const qc = seededList(makeClient())
+    const { unmount, onBack } = renderDetail({}, qc)
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    let release!: () => void
+    vi.mocked(api.knowledgeApi).mockImplementation(((path: string, opts?: RequestInit) => {
+      if (opts?.method === 'DELETE') return new Promise(resolve => { release = () => resolve({ ok: true }) })
+      return Promise.resolve(route(path, opts))
+    }) as typeof api.knowledgeApi)
+    await confirmAction('Delete')
+    await waitFor(() => expect(callsTo('DELETE')).toHaveLength(1))
+    unmount()
+    itemFixture = item({ id: 'i2', title: 'Other notes' })
+    render(<QueryClientProvider client={qc}><DetailView itemId="i2" onBack={vi.fn()} /></QueryClientProvider>)
+    await screen.findByRole('heading', { name: 'Other notes' })
+    await act(async () => { release() })
+    expect(onBack).not.toHaveBeenCalled()
+  })
+
   it('does nothing when the delete confirmation is declined', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(false)
     const { onBack } = renderDetail()
     fireEvent.click(await screen.findByRole('button', { name: /Delete/ }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(callsTo('DELETE')).toHaveLength(0)
     expect(onBack).not.toHaveBeenCalled()
   })
 
   it('surfaces a failed delete and rolls the cached list back', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     mutationError = new Error('delete refused')
     const qc = seededList(makeClient())
     renderDetail({}, qc)
     fireEvent.click(await screen.findByRole('button', { name: /Delete/ }))
+    await confirmAction('Delete')
     expect(await screen.findByText('delete refused', {}, { timeout: 5_000 })).toBeInTheDocument()
     expect((qc.getQueryData(['knowledge-items']) as ListCache)?.items).toHaveLength(2)
   })
 
   it('falls back to a generic message when the failure carries no text', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     mutationError = new Error('')
     renderDetail()
     fireEvent.click(await screen.findByRole('button', { name: /Delete/ }))
+    await confirmAction('Delete')
     expect(await screen.findByText('Action failed', {}, { timeout: 5_000 })).toBeInTheDocument()
   })
 })

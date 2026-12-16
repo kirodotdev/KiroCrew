@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from ...subagent import (
+        _MAX_SPAWN_DEPTH,
         AGENT_NOT_AVAILABLE_CODE,
         MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE,
         MEMORY_CAUSE_READ_UNANSWERED,
@@ -31,8 +32,10 @@ if TYPE_CHECKING:
         _cost_bucket,
         _dedicated_start_price_gb,
         _inherited_member_agent,
+        _parent_runs_remotely,
         _shared_start_price_gb,
         _spawn_memory_floor_and_cost,
+        _spawning_agents,
         _startup_memory_reserve_gb,
         _validate_agent,
         _validate_app_agent_ownership,
@@ -42,6 +45,7 @@ if TYPE_CHECKING:
         check_memory_available,
         logger,
         on_event_loop,
+        parent_project_dirs,
         parent_spawn_policy,
         platform_compat,
         pop_memory_check_cause,
@@ -65,6 +69,8 @@ class _GateMixin(ManagerComponent):
         WINDOW_ENTRY_RECOVERING: str
         MEMORY_WAIT_UNTIL_KEY: str
         MEMORY_CAUSE_LANE_SHARE: str
+
+        def track_store_task(self, task: "asyncio.Task[Any]") -> "asyncio.Task[Any]": ...
 
     # Each name below IS its owner module's function, whose first parameter is ``self``:
     # ``_hoist_impls`` and ``bind_component_globals`` see a bound ``*_impl`` exactly as
@@ -106,20 +112,33 @@ class _GateMixin(ManagerComponent):
         _claimed: "tuple[int, bool, str] | None" = None,
         _window_hint: "bool | None" = None,
         _child_registration: bool = True,
-        _crew_log_asked: "tuple[str, int] | None" = None,
+        _crew_log_asked: "tuple[str, int, int] | None" = None,
         _memory_mode: str | None = None,
         *,
         crew: str = "",
         target_member: str | None = None,
         delegation: dict[str, str] | None = None,
+        memory_shadow: bool = False,
         backend: str | None = None,
+        failover_from: str | None = None,
         label: str = "",
+        isolate: str = "",
+        require: "tuple[str, ...] | list[str]" = (),
+        task_kind: str = "",
         _execution_context: dict | None = None,
         _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
+        _parent_project_dirs: "list[str] | None" = None,
+        _parent_held_spawn: "tuple[str, ...] | None" = None,
+        _parent_live_agent: str = "",
         _agent_check: "AgentCheck | None" = None,
         _recovering_row: bool = False,
         _stop_before_memory_read: bool = False,
         _memory_reading: "tuple[float, str] | None" = None,
+        _depth: int | None = None,
+        _root_session_key: str | None = None,
+        _card_turn: bool = False,
+        _first_run_key: str | None = None,
+        _guard_consent: "tuple | None" = None,
     ) -> "SubagentInfo | PreparedSpawn | ClaimPoint | MemoryReadPoint | None":
         """Spawn a subagent for *task*.
 
@@ -135,6 +154,9 @@ class _GateMixin(ManagerComponent):
            case the spawn is refused immediately (see
            ``_spawn_with_approval_impl``)
         6. Otherwise → rejected
+
+        Under a moved Bot's held ``subagent`` limit (``mate_held_rules``) the
+        parent's spawn skips rungs 1-4: it asks on rung 5 or is rejected on 6.
 
         When ``approval_mode="auto"`` is set, it has two effects:
         - Skips the spawn approval gate (this method)
@@ -162,6 +184,9 @@ class _GateMixin(ManagerComponent):
                 rejected spawns return a done ``SubagentInfo`` with ``error``
                 set. Enables cwd-relative resource globs (``AGENTS.md``,
                 ``.kiro/steering``, ``CLAUDE.md``) to resolve correctly.
+            isolate (str): ``"worktree"`` gives the run a git worktree of the
+                repository *cwd* is in, made at run start; needs a *cwd*.
+                Any other non-empty value is refused here, without git.
             approval_mode (str | None): "auto" to skip spawn gate and
                 set session-level auto-approve.  Only honored from
                 authenticated internal callers (X-Internal-Secret).
@@ -180,6 +205,54 @@ class _GateMixin(ManagerComponent):
         # concurrency gate keeps its identity across the round-trip instead of
         # being announced under one id and starting under another.
         agent_id: str = _preassigned_id or self._manager._mint_agent_id()
+        # A Dashboard card's turn starts no sub-agent. Its words are a page's, and a child
+        # would take the approval path of its own (the gateway's sub-agent approver reads
+        # the parent thread's trust), a queued start could read a later turn's policy, and
+        # its completion would run as a new turn nobody marked as a card's. Refusing here
+        # closes all three, and the refusal costs the card reply one delegation.
+        #
+        # Decided BEFORE the batch accounting, and answered as a NON-batch rejection (no
+        # ``batch_id``): a batch member's rejection is announced to the gateway, whose wave
+        # digest starts a turn on the parent that nobody marked as a card's. The caller
+        # still gets the error synchronously in the returned info, one per task.
+        #
+        # Only on the FIRST entry: a row a typed turn queued earlier and the pump drains
+        # later (``_from_queue``), or one ``spawn_async`` already accepted, was admitted
+        # before the card turn and is not failed by it.
+        from kiro_crew.dashboard import card_send
+
+        if (
+            parent_session_key
+            and not _from_queue
+            and _claimed is None
+            and not _store_accepted
+            and _memory_reading is None
+            # ``_card_turn``: the caller saw a card turn when its request arrived
+            # (card_send.card_turn_seen), so a Stop during the handler's awaits does
+            # not let the request through unmarked.
+            and (_card_turn or card_send.card_turn_running(parent_session_key))
+        ):
+            try:
+                sel().log_tool_invocation(
+                    session_key=parent_session_key,
+                    source="subagent",
+                    tool_name="spawn_run",
+                    outcome="rejected_card_origin_turn",
+                    metadata={"agent": agent},
+                )
+            except Exception:
+                logger.debug("SEL audit failed for card-turn spawn rejection", exc_info=True)
+            return self._manager._announce_rejection(
+                SubagentInfo(
+                    id=agent_id,
+                    task=redact_credentials(redact_exfiltration_urls(task or "")[0])[0],
+                    agent=agent,
+                    parent_session_key=parent_session_key,
+                    done=True,
+                    error="spawn refused: a turn started by a Dashboard card cannot start a sub-agent",
+                )
+            )
+
         # Submission accounting: count this member as
         # submitted BEFORE any rejection or queue/registration branching. A
         # member refused below (empty task, low memory, bad cwd, governance)
@@ -195,9 +268,41 @@ class _GateMixin(ManagerComponent):
         # second half of a memory read (``_memory_reading``) is a re-entry too.
         _memory_reentry = _memory_reading is not None
         if batch_id and not _from_queue and not _store_accepted and not _memory_reentry:
+            _owner = (app, parent_session_key)
+            _recorded_owner = self._manager._batch_owner.get(batch_id, _owner)
+            # Check and claim without yielding: the route's early check can
+            # precede another caller's first submission. Owner-only waves may
+            # still span parents; an app's wave never crosses this boundary.
+            if _recorded_owner != _owner and (
+                app or (_recorded_owner is not None and _recorded_owner[0])
+            ):
+                try:
+                    sel().log_tool_invocation(
+                        session_key=parent_session_key,
+                        source="subagent",
+                        tool_name="spawn_run",
+                        outcome="rejected_batch_owner",
+                        metadata={"agent": agent},
+                    )
+                except Exception:
+                    logger.debug("SEL audit failed for batch-owner rejection", exc_info=True)
+                # Not this wave's member: no count, expected-total change or
+                # completion announcement into the existing wave's parent.
+                return self._manager._announce_rejection(
+                    SubagentInfo(
+                        id=agent_id,
+                        task=redact_credentials(redact_exfiltration_urls(task or "")[0])[0],
+                        agent=agent,
+                        parent_session_key=parent_session_key,
+                        done=True,
+                        error="spawn refused: batch belongs to another app or session",
+                    )
+                )
             _bs = self._manager._batch_submitted.setdefault(batch_id, [0, max(0, int(batch_total))])
             _bs[0] += 1
             self._manager._batch_progress_ts[batch_id] = time.monotonic()
+            if self._manager._batch_owner.setdefault(batch_id, _owner) != _owner:
+                self._manager._batch_owner[batch_id] = None
         # --- Task guard: refuse empty/whitespace-only tasks (defense in depth).
         # The HTTP handler (api_spawn) and MCP tool schemas validate too, but
         # direct Python callers reach this choke point unvalidated. An empty
@@ -259,7 +364,9 @@ class _GateMixin(ManagerComponent):
                 # admission closed during one of them. The caller is told it
                 # was refused, so the store is told the same: a row left
                 # queued would run once admission reopens.
-                self._manager._admission.taskq_fail(agent_id, closed.error)
+                self._manager._admission.taskq_fail(
+                    agent_id, closed.error, memory_mode=_memory_mode or ""
+                )
             return self._manager._announce_rejection(closed)
 
         def _refuse_row(info: SubagentInfo) -> SubagentInfo:
@@ -273,12 +380,16 @@ class _GateMixin(ManagerComponent):
             A drained run is registered as a terminal record too: its caller
             was told it was accepted, and its next ``GET /api/spawn/{id}``
             must read this failure, not a 404 for an id that is neither
-            queued nor started any more. ``spawn_async``'s caller has not been
-            answered yet, and receives this refusal as its answer."""
+            queued nor started any more -- registered once the row's settle
+            has landed (``register_refused``), since that record is the
+            refusal PUBLISHED to a status poll. ``spawn_async``'s caller has
+            not been answered yet, and receives this refusal as its answer."""
             if info.error and (_from_queue or (_store_accepted and _claimed is None)):
-                self._manager._admission.taskq_fail(agent_id, info.error)
+                self._manager._admission.taskq_fail(
+                    agent_id, info.error, memory_mode=info.memory_mode
+                )
                 if _from_queue:
-                    self._manager._agents.setdefault(info.id, info)
+                    self._manager._admission.register_refused(info)
             return self._manager._announce_rejection(info)
 
         # The mutable policy gates (cwd allowlist, governance, the parent
@@ -306,7 +417,98 @@ class _GateMixin(ManagerComponent):
         # A nested spawn (its parent is a subagent): the child reserve below lets
         # it take the reserved slots, and the kernel memory-pressure hold never
         # applies to it.
-        _is_child = bool(self._manager._admission.taskq_parent_id_for(parent_session_key))
+        _parent_run_id = self._manager._admission.taskq_parent_id_for(parent_session_key)
+        _is_child = bool(_parent_run_id)
+        # Lineage depth: the deeper of the depth carried in (the queued params
+        # of a drained row, a retry's or a continuation's recorded depth) and
+        # the depth the spawning parent proves now (its live record's depth + 1,
+        # or the one sub-agent level its key proves when the record is gone).
+        # Carrying it keeps a drain, retry or continuation at its real depth
+        # after the parent's record was dismissed, cancelled or lost to a
+        # restart; taking the deeper means a carried value can only raise it.
+        # The parent is the run the key names plus every running continuation
+        # of it, which has its own id but runs on the original run's
+        # ``conversation_key``; after a restart the continuation is the only
+        # one live. A finished continuation is left out: its record lingers
+        # until eviction and would charge a later, shallower turn its depth.
+        _parent_depths = [
+            int(getattr(a, "depth", 1) or 1)
+            for a in (self._manager._agents.values() if _parent_run_id else ())
+            if a.id == _parent_run_id
+            or (
+                not a.done
+                and (getattr(a, "conversation_key", "") or f"subagent:{a.id}") == parent_session_key
+            )
+        ]
+        if _parent_depths:
+            _proven_depth = max(_parent_depths) + 1
+        elif _is_child:
+            _proven_depth = 2
+        else:
+            _proven_depth = 1
+        _carried_depth = _depth if type(_depth) is int else 0
+        _depth = max(_carried_depth, _proven_depth)
+        # The root carried by a retry, continuation or drained row, else the parent's root or key.
+        if not (isinstance(_root_session_key, str) and _root_session_key):
+            _parent_record = (
+                next(
+                    (
+                        a
+                        for a in self._manager._agents.values()
+                        if not a.done
+                        and (getattr(a, "conversation_key", "") or f"subagent:{a.id}")
+                        == parent_session_key
+                    ),
+                    self._manager._agents.get(_parent_run_id),
+                )
+                if _parent_run_id
+                else None
+            )
+            _root_session_key = parent_session_key
+            if _parent_record is not None:
+                _root_session_key = (
+                    getattr(_parent_record, "root_session_key", "")
+                    or _parent_record.parent_session_key
+                )
+        # The second half of a claimed dispatch is never refused for depth: its
+        # first half already was checked, and a refusal here would return the
+        # claimed row to the store as claimable work the caller was told was
+        # refused.
+        if _depth > _MAX_SPAWN_DEPTH and not _dispatch_now:
+            logger.warning(
+                "Subagent spawn refused: depth %d exceeds the cap of %d (parent=%s)",
+                _depth,
+                _MAX_SPAWN_DEPTH,
+                parent_session_key,
+            )
+            try:
+                sel().log_tool_invocation(
+                    session_key=parent_session_key or "",
+                    source="subagent",
+                    tool_name="spawn_run",
+                    outcome="rejected_depth_cap",
+                    metadata={"agent": agent, "depth": _depth, "cap": _MAX_SPAWN_DEPTH},
+                )
+            except Exception:
+                logger.debug("SEL audit failed for depth-cap rejection", exc_info=True)
+            return _refuse_row(
+                SubagentInfo(
+                    id=agent_id,
+                    task=_redacted_task,
+                    agent=agent,
+                    parent_session_key=parent_session_key,
+                    app=app,
+                    done=True,
+                    error=(
+                        f"spawn refused: a sub-agent at depth {_depth} would exceed the "
+                        f"nesting cap of {_MAX_SPAWN_DEPTH}; do this work in the current "
+                        "run instead of delegating it further"
+                    ),
+                    batch_id=batch_id,
+                    batch_total=max(0, int(batch_total)),
+                    depth=_depth,
+                )
+            )
 
         # Freeze before queueing or awaiting approval; a replacement parent must
         # not change the mode of work already admitted under its predecessor. A
@@ -330,6 +532,7 @@ class _GateMixin(ManagerComponent):
                     id=agent_id,
                     task=_redacted_task,
                     parent_session_key=parent_session_key,
+                    app=app,
                     done=True,
                     error="memory_unavailable: the parent's memory mode could not be established",
                     batch_id=batch_id,
@@ -361,6 +564,7 @@ class _GateMixin(ManagerComponent):
                     memory_mode=_memory_mode,
                     agent=agent,
                     parent_session_key=parent_session_key,
+                    app=app,
                     done=True,
                     error=f"memory_unavailable: {exc}",
                     batch_id=batch_id,
@@ -372,6 +576,38 @@ class _GateMixin(ManagerComponent):
         _task_audit = (
             {"task": _redacted_task[:120]} if _persistent_diagnostics else {"subagent_id": agent_id}
         )
+
+        # --- isolate: the two checks that need no git (the rest run at run start) ---
+        if isolate and _gate:
+            if isolate != "worktree":
+                isolate_err = "isolate must be 'worktree'"
+            elif not cwd:
+                isolate_err = "isolate needs a cwd: the repository the worktree is made from"
+            else:
+                isolate_err = ""
+            if isolate_err:
+                logger.warning("Subagent %s refused: %s", agent_id, isolate_err)
+                sel().log_tool_invocation(
+                    session_key=parent_session_key or "",
+                    source="subagent",
+                    tool_name="spawn_run",
+                    outcome="rejected_invalid_isolate",
+                    metadata={"reason": isolate_err, **_task_audit},
+                )
+                return _refuse_row(
+                    SubagentInfo(
+                        id=agent_id,
+                        task=_redacted_task,
+                        memory_mode=_memory_mode,
+                        agent=agent,
+                        parent_session_key=parent_session_key,
+                        app=app,
+                        done=True,
+                        error=f"spawn refused: {isolate_err}",
+                        batch_id=batch_id,
+                        batch_total=max(0, int(batch_total)),
+                    )
+                )
 
         # --- CWD validation: reject bad paths before consuming a slot ---
         resolved_cwd = cwd if cwd and not _gate else ""
@@ -385,6 +621,13 @@ class _GateMixin(ManagerComponent):
                 # subagent_cwd_allowed_roots=[] to disable it.
                 allowed_roots = []
             resolved_cwd, cwd_err = validate_cwd(cwd, allowed_roots)
+            if cwd_err and conversation_key:
+                # A follow-up is handed back its conversation's run directory, which no
+                # allowlist names. ``_first_run_key``: its key, read off-loop if given.
+                from kiro_crew.session_work_dir import conversation_run_dir
+
+                resolved_cwd = conversation_run_dir(cwd, conversation_key, _first_run_key)
+                cwd_err = "" if resolved_cwd else cwd_err
             if cwd_err:
                 if _persistent_diagnostics:
                     logger.warning("Subagent spawn refused: invalid cwd %r: %s", cwd, cwd_err)
@@ -407,6 +650,7 @@ class _GateMixin(ManagerComponent):
                     memory_mode=_memory_mode,
                     agent=agent,
                     parent_session_key=parent_session_key,
+                    app=app,
                     done=True,
                     error=f"spawn refused: {cwd_err}",
                     batch_id=batch_id,
@@ -419,7 +663,22 @@ class _GateMixin(ManagerComponent):
         # to named agents (capabilities.spawn.scopes.agents).  Resolved against
         # the PARENT surface so a per-app/per-surface profile contains what it
         # can spawn — even if the kiro side would allow it.
-        gov_spawn_err = _vet_spawn_governance(parent_session_key, agent, app=app) if _gate else None
+        # A sub-agent parent started as a named agent is judged by that agent's
+        # own profile, the one its tool calls are judged by. Each spawning run
+        # must be permitted; with none named, the parent's surface decides.
+        gov_spawn_err = None
+        if _gate:
+            for _parent_agent in _spawning_agents(
+                self._manager._agents.values(), parent_session_key or ""
+            ) or ("",):
+                gov_spawn_err = _vet_spawn_governance(
+                    parent_session_key,
+                    agent,
+                    app=app,
+                    **({"parent_agent": _parent_agent} if _parent_agent else {}),
+                )
+                if gov_spawn_err:
+                    break
         if gov_spawn_err:
             if _persistent_diagnostics:
                 logger.warning("Subagent spawn refused by governance: %s", gov_spawn_err)
@@ -442,6 +701,7 @@ class _GateMixin(ManagerComponent):
                     memory_mode=_memory_mode,
                     agent=agent,
                     parent_session_key=parent_session_key,
+                    app=app,
                     done=True,
                     error=f"spawn refused by governance: {gov_spawn_err}",
                     batch_id=batch_id,
@@ -463,8 +723,20 @@ class _GateMixin(ManagerComponent):
         # ``spawn()`` callers and the in-memory queue's synchronous drain, which
         # re-enters WITHOUT a stored copy so the declaration is read fresh at
         # dispatch (``queue_params`` below says why).
+        # ``_parent_project_dirs`` is the parent's project scope at ACCEPT time:
+        # read here on the first entry (the resolver is dict reads, no I/O) and
+        # carried by every re-entry from ``queue_params``, so a drain re-reads
+        # the declaration from the scope the spawn was admitted under even when
+        # the parent session has since ended and its live scope reads empty.
+        if _parent_project_dirs is None:
+            _parent_project_dirs = list(parent_project_dirs(parent_session_key))
+        # The parent's live agent, read at accept time and carried the same way: it
+        # names the Bot of a session that records none (a channel's), which a drain
+        # after that session left the session map would read as no agent.
+        if not _parent_live_agent and parent_session_key:
+            _parent_live_agent = self._manager._sessions.get_agent(parent_session_key)
         if _gate and _parent_spawn_policy is None:
-            _parent_spawn_policy = parent_spawn_policy(parent_session_key)
+            _parent_spawn_policy = parent_spawn_policy(parent_session_key, _parent_project_dirs)
         allowlist_err = (
             _vet_parent_available_agents(_parent_spawn_policy, execution.template_id, app=app)
             if _gate and _parent_spawn_policy is not None
@@ -494,6 +766,7 @@ class _GateMixin(ManagerComponent):
                     memory_mode=_memory_mode,
                     agent=agent,
                     parent_session_key=parent_session_key,
+                    app=app,
                     done=True,
                     error=f"spawn refused: {allowlist_err}",
                     error_code=AGENT_NOT_AVAILABLE_CODE,
@@ -508,6 +781,16 @@ class _GateMixin(ManagerComponent):
         # store, so a refused spawn leaves no row; from here on the row exists
         # and every later exit either starts it, defers it, or marks it failed.
         # A drained spawn (_from_queue) already has its row. ---
+        # The asking unit, turn and attempt, read once on the first pass and carried
+        # on the row below, so a durable replay after a restart pins the unit that
+        # asked rather than the parent's post-restart one.
+        # The trace origin is pinned on the same first pass. Imported here: this body
+        # runs on the facade's globals.
+        from kiro_crew.subagent_manager.admission.gate_reporting import pin_spawn_origins
+
+        _crew_log_asked = pin_spawn_origins(
+            self._manager._sessions, agent_id, parent_session_key, _crew_log_asked, _from_queue
+        )
         queue_params: dict = {
             "task": task,
             "parent_session_key": parent_session_key,
@@ -518,8 +801,17 @@ class _GateMixin(ManagerComponent):
             # The drain re-enters ``spawn`` from this dict alone: a run that hit
             # the concurrency gate would otherwise start on the default backend.
             "backend": backend,
+            # Same reason: a queued row would otherwise lose the hop it reports.
+            "failover_from": failover_from,
+            # Same reason (``subagent_backend_guards``); a durable row drops it.
+            "_guard_consent": _guard_consent,
             # Same reason: a queued row would otherwise start under its task text.
             "label": label,
+            # Same reason: a queued row would otherwise start in the shared checkout.
+            "isolate": isolate,
+            **({"require": list(require)} if require else {}),  # same; absent unrequired
+            # Same reason: a queued row would otherwise lose the owner's per-kind default.
+            "task_kind": task_kind,
             "allowed_tools": allowed_tools,
             "bare": bare,
             "cwd": resolved_cwd,
@@ -531,6 +823,7 @@ class _GateMixin(ManagerComponent):
             "conversation_key": conversation_key,
             "app": app,
             "delegation": delegation,
+            "memory_shadow": memory_shadow,
             "include_memory": include_memory,
             "include_lessons": include_lessons,
             "include_project": include_project,
@@ -542,17 +835,26 @@ class _GateMixin(ManagerComponent):
             # of the crew it was handed to.
             "memory_store": memory_store,
             "_execution_context": execution.to_record(),
-            # Deliberately NOT queued: ``_parent_spawn_policy``. The queued
-            # entry waits on capacity, so the wait is unbounded in time, and
+            # Deliberately NOT queued: ``_parent_spawn_policy``, nor the parent
+            # Bot's held limits (``_parent_held_spawn``, re-read by the durable
+            # pump off-loop and by the in-memory synchronous drain at the start
+            # ladder below, from ``_parent_live_agent``). The queued entry waits
+            # on capacity, so the wait is unbounded in time, and
             # the declaration it was admitted under may have been tightened
             # while it waited. Every drain re-reads it: the durable pump
             # off-loop before its re-check, the in-memory synchronous drain
             # through the gate's inline fallback above -- a memo-pinned
             # directory read (``_PARENT_ALLOWLIST_MEMO``), so a ``scandir``
             # in the ordinary case, and a full parse only when the memo
-            # declines to pin.
+            # declines to pin. What IS queued is where to read it from: the
+            # parent's project directories at accept time, applied on top of
+            # its live ones at every drain.
+            "_parent_project_dirs": _parent_project_dirs,
+            "_parent_live_agent": _parent_live_agent,
             "crew": crew,
             "_memory_mode": _memory_mode,
+            "_depth": _depth,
+            "_root_session_key": _root_session_key,
             # Same rule for the asking turn: `spawn_async` re-enters from this
             # dict (prepare -> write -> re-enter), so a follow-up whose asking
             # ordinal was pinned by its watcher would otherwise be re-read from
@@ -675,6 +977,7 @@ class _GateMixin(ManagerComponent):
                 batch_id=batch_id,
                 batch_total=max(0, int(batch_total)),
                 delegation=dict(delegation or {}),
+                memory_shadow=memory_shadow,
                 include_memory=include_memory,
                 include_lessons=include_lessons,
                 include_project=include_project,
@@ -748,7 +1051,7 @@ class _GateMixin(ManagerComponent):
                 _checked[3] if _checked is not None else _validate_app_agent_ownership(agent, app)
             )
             if owner_err:
-                self._manager._admission.taskq_fail(agent_id, owner_err)
+                self._manager._admission.taskq_fail(agent_id, owner_err, memory_mode=_memory_mode)
                 info = SubagentInfo(
                     id=agent_id,
                     task=_redacted_task,
@@ -782,7 +1085,7 @@ class _GateMixin(ManagerComponent):
             if err:
                 # The row was accepted; an agent name that does not resolve at
                 # dispatch is a terminal failure of THAT row, never a silent drop.
-                self._manager._admission.taskq_fail(agent_id, err)
+                self._manager._admission.taskq_fail(agent_id, err, memory_mode=_memory_mode)
                 info = SubagentInfo(
                     id=agent_id,
                     task=_redacted_task,
@@ -844,12 +1147,39 @@ class _GateMixin(ManagerComponent):
             "model": model or "",
             "reasoning_effort": reasoning_effort or "",
             "backend": backend,
+            "failover_from": failover_from,
+            "guard_consent": _guard_consent,
             "allowed_tools": list(allowed_tools) if allowed_tools else [],
             "bare": bare,
             "keep": keep,
             "execution_context": execution,
             "cwd": resolved_cwd,
+            "isolate": isolate,
+            "require": tuple(require),
+            "task_kind": task_kind or "",
         }
+        # A remote session's child works in that workspace; only its engine runs
+        # here, and it is never put on its parent's runtime (``_run_inner``).
+        remote_child = _parent_runs_remotely(parent_session_key)
+        # Whether this start will put its session on its parent's running runtime,
+        # read once for the price below and for the spawn stagger. The stagger
+        # spaces process launches, so a start that launches none neither waits on
+        # it nor stamps it. Only a real True counts: an unknown answer is a
+        # dedicated start.
+        starts_shared = False
+        if _dispatch_now:
+            # A claim re-entry keeps the answer its first half admitted it on, as
+            # it keeps that half's price: recomputed here, a claim admitted shared
+            # could turn dedicated with the stagger check already behind it.
+            starts_shared = agent_id in self._manager._shared_claims
+        else:
+            try:
+                plan = self._manager._sharing_plan(
+                    SubagentInfo(task="", agent=agent, **run_fields), cfg=loaded_cfg
+                )
+                starts_shared = plan.shared is True and not remote_child
+            except Exception:
+                logger.debug("Subagent spawn: sharing prediction failed", exc_info=True)
         if _dispatch_now:
             # The claim re-entry registers at the price its first half CHECKED;
             # recomputing here would store a price no admission ever tested. A
@@ -862,25 +1192,23 @@ class _GateMixin(ManagerComponent):
                 else claim.get(agent_id, (None, False))
             )
         elif min_mem > 0:
+            # A remote session's child works in that workspace; only its engine runs
+            # here. So it is priced from its ``@remote`` bucket and owes the engine
+            # reserve, not ``spawn_min_memory_gb``; the 0 off-switch and posture gate
+            # still apply, and it is never priced shared (``_run_inner``).
             candidate_price = _dedicated_start_price_gb(
-                start_cost, settled, _cost_bucket(agent, execution)
+                start_cost, settled, _cost_bucket(agent, execution, remote=remote_child)
             )
-            try:
-                plan = self._manager._sharing_plan(
-                    SubagentInfo(task="", agent=agent, **run_fields), cfg=loaded_cfg
-                )
-                if plan.shared is True:
-                    candidate_price = _shared_start_price_gb(candidate_price)
-                    priced_shared = True
-                    nested_shared = _is_child
-            except Exception:
-                logger.debug("Subagent spawn: sharing prediction failed", exc_info=True)
+            if starts_shared:
+                candidate_price = _shared_start_price_gb(candidate_price)
+                priced_shared = True
+                nested_shared = _is_child
             # RSS grows after a process starts. Reserve the unobserved part so
             # a fast drain cannot repeatedly spend the same free memory before
             # the next controller sample: this start at its own price, and each
             # row still warming at the price it was admitted at. Memory used by
             # work a run launches later is not priced here.
-            min_mem += _startup_memory_reserve_gb(
+            min_mem = (0.0 if remote_child else min_mem) + _startup_memory_reserve_gb(
                 agents_snapshot,
                 running_count=self._manager._running_count,
                 cost_gb=start_cost,
@@ -959,6 +1287,7 @@ class _GateMixin(ManagerComponent):
                 price_gb=candidate_price,
                 nested=_is_child,
                 durable=_durable,
+                remote=remote_child,
             )
             if lane_held:
                 # No reading was taken and the bar is not what holds it.
@@ -998,21 +1327,26 @@ class _GateMixin(ManagerComponent):
                 memory_detail = f"{unknown_note}; need {min_mem:.1f} GB"
             else:
                 memory_detail = (
-                    f"low memory: {avail_gb:.1f} GB available, need {min_mem:.1f} GB "
-                    f"({candidate_price or 0.0:.2f} GB for this start)"
+                    f"low memory: {avail_gb:.1f} GB free, needs {min_mem:.1f} GB; "
+                    "close other apps to free some"
                 )
             # A floor wait carries no pressure clock (the hold below is not
             # evaluated for it): one an earlier hold started is dropped, so time
             # spent below the floor never counts toward the hold's bound.
             self._manager._forget_pressure_clock(agent_id)
-            headroom_unknown = memory_cause == MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE
+            headroom_unknown = memory_cause in (
+                MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE,
+                MEMORY_CAUSE_READ_UNANSWERED,
+            )
             memory_wait = {
                 "reason": QUEUED_REASON_LOW_MEMORY,
                 # No figure when nothing was read: -1 is not an amount. An
                 # unreadable cgroup usage file reads as 0, which is not an amount
-                # either: the wait names the cause so the chip says "unknown". A
-                # start the lane share holds names no bar either: the bar is not
-                # what holds it, so the UI says "waiting for memory" figure-less.
+                # either. Both name their cause, so the chip says free memory is
+                # unknown, or that the reading did not answer, instead of naming
+                # a shortage nothing measured. A start the lane share holds
+                # names no bar either: the bar is not what holds it, so the UI
+                # says "waiting for memory" figure-less.
                 **(
                     {"available_gb": round(float(avail_gb), 2)}
                     if avail_gb >= 0 and not headroom_unknown
@@ -1078,6 +1412,7 @@ class _GateMixin(ManagerComponent):
                     memory_mode=_memory_mode,
                     agent=agent,
                     parent_session_key=parent_session_key,
+                    app=app,
                     done=True,
                     error=QUEUED_WAIT_EXPIRED_TEXT,
                     batch_id=batch_id,
@@ -1144,7 +1479,7 @@ class _GateMixin(ManagerComponent):
             )
 
         now = time.monotonic()
-        should_queue, slot_free = self._manager._should_stagger_queue(now)
+        should_queue, slot_free = self._manager._should_stagger_queue(now, shared=starts_shared)
         if _dispatch_now:
             should_queue = False
         if memory_wait is not None:
@@ -1185,21 +1520,25 @@ class _GateMixin(ManagerComponent):
         if verdict == "expired":
             # Never proceeds into the pressure it waited on: ended, never
             # started, its row failed so the depth stops counting it, and
-            # registered as a terminal record so a caller that was told it was
-            # queued reads this outcome by id rather than a 404.
+            # registered as a terminal record -- once that failure has landed
+            # -- so a caller that was told it was queued reads this outcome by
+            # id rather than a 404.
             ended = SubagentInfo(
                 id=agent_id,
                 task=_redacted_task,
                 memory_mode=_memory_mode,
                 agent=agent,
                 parent_session_key=parent_session_key,
+                app=app,
                 done=True,
                 error=MEMORY_PRESSURE_NEVER_STARTED,
                 batch_id=batch_id,
                 batch_total=max(0, int(batch_total)),
             )
-            self._manager._admission.taskq_fail(agent_id, MEMORY_PRESSURE_NEVER_STARTED)
-            self._manager._agents.setdefault(agent_id, ended)
+            self._manager._admission.taskq_fail(
+                agent_id, MEMORY_PRESSURE_NEVER_STARTED, memory_mode=_memory_mode
+            )
+            self._manager._admission.register_refused(ended)
             self._manager._emit_queue_depth(parent_session_key, batch_id)
             return self._manager._announce_rejection(ended)
         if verdict == "held":
@@ -1308,6 +1647,7 @@ class _GateMixin(ManagerComponent):
                 batch_id=batch_id,
                 batch_total=max(0, int(batch_total)),
                 delegation=dict(delegation or {}),
+                memory_shadow=memory_shadow,
                 include_memory=include_memory,
                 include_lessons=include_lessons,
                 include_project=include_project,
@@ -1341,7 +1681,11 @@ class _GateMixin(ManagerComponent):
                 # re-entry skips the admission gate, so it must have been
                 # counted by every admission decided in between.
                 self._manager._startup_reservations += 1
-                self._manager._last_spawn_ts = time.monotonic()
+                if starts_shared:
+                    # Holds its place on the parent's runtime until it registers.
+                    self._manager._shared_claims[agent_id] = parent_session_key or ""
+                else:
+                    self._manager._last_spawn_ts = time.monotonic()
                 if candidate_price is not None:
                     # Charged at its checked price while the claim is pending,
                     # and carried to the re-entry that registers it.
@@ -1386,6 +1730,7 @@ class _GateMixin(ManagerComponent):
                 batch_id=batch_id,
                 batch_total=max(0, int(batch_total)),
                 delegation=dict(delegation or {}),
+                memory_shadow=memory_shadow,
                 include_memory=include_memory,
                 include_lessons=include_lessons,
                 include_project=include_project,
@@ -1425,20 +1770,34 @@ class _GateMixin(ManagerComponent):
             batch_total=max(0, int(batch_total)),
             conversation_key=conversation_key,
             delegation=dict(delegation or {}),
+            memory_shadow=memory_shadow,
             include_memory=include_memory,
             include_lessons=include_lessons,
             include_project=include_project,
             memory_store=memory_store or "",
             crew=crew,
             memory_mode=_memory_mode,
+            depth=_depth,
+            root_session_key=_root_session_key,
             **run_fields,
         )
         info._start_price_gb = candidate_price
         info._start_priced_shared = priced_shared
+        info._admitted_shared = starts_shared
+        # Registered: the row's own flag now holds the place a pending claim held.
+        self._manager._shared_claims.pop(agent_id, None)
         info._raw_task = task  # unredacted prompt for kiro-cli execution
         info._memory_mode_ready = not bool(conversation_key)
-        info._taskq_generation = taskq_generation
+        info._taskq_generation = info._taskq_attempt = taskq_generation
+        info._deny_follows_chat_mode = False if _from_queue else None  # deny_override
         self._manager._agents[agent_id] = info
+        # A member that waited in the queue gets the parent turn attempt its
+        # ``POST /api/spawn`` named (``carry_spawn_attempt``), before the pending
+        # start is forgotten with it.
+        take_attempt = getattr(self._manager, "_take_spawn_attempt", None)
+        carried = take_attempt(agent_id) if callable(take_attempt) else None
+        if carried is not None:
+            info._spawned_under = carried
         self._manager._forget_pending_start(agent_id)
         self._record_crew_log_dispatch(info, from_queue=_from_queue, asked=_crew_log_asked)
         if not _dispatch_now:  # a ClaimPoint re-entry already holds its reservation
@@ -1449,10 +1808,15 @@ class _GateMixin(ManagerComponent):
             self._manager._startup_reservations = max(
                 0, int(self._manager._startup_reservations) - 1
             )
-        self._manager._last_spawn_ts = time.monotonic()  # stagger gate: one start per interval
+        started_at = time.monotonic()
+        if not starts_shared:
+            # Stagger gate: one process launch per interval. A shared start
+            # launches none, so a burst of them leaves the clock where the last
+            # dedicated start put it.
+            self._manager._last_spawn_ts = started_at
         if not _is_child:
             # Progress of the lane the pressure hold may keep rows waiting in.
-            self._manager._pressure_lane_started(parent_session_key, self._manager._last_spawn_ts)
+            self._manager._pressure_lane_started(parent_session_key, started_at)
         # Batch lifecycle: announce the wave ONCE, on its first member to
         # actually start (queued members haven't started yet — the event marks
         # execution begin, and the UI uses it to key batch progress).
@@ -1460,27 +1824,56 @@ class _GateMixin(ManagerComponent):
             self._manager._seen_batches.add(batch_id)
             try:
                 loop = asyncio.get_event_loop()
-                loop.create_task(
-                    self._manager._fire_event(
-                        "spawn_batch_started",
-                        info,
-                        {"batch_id": batch_id, "count": info.batch_total},
+                self.track_store_task(
+                    loop.create_task(
+                        self._manager._fire_event(
+                            "spawn_batch_started",
+                            info,
+                            {"batch_id": batch_id, "count": info.batch_total},
+                        )
                     )
                 )
             except RuntimeError:
                 pass  # no running loop (sync/test context)
 
+        # A spawn's own ``approval_mode="auto"`` is a session Trust: a ``permission_mode``
+        # deny of ``trust`` refuses it, and the spawn takes the approval path below.
+        from kiro_crew.approval_mode_policy import session_mode_permitted
+
+        spawn_auto = approval_mode == "auto" and session_mode_permitted("trust")
         # Check parent session trust (approval_policy="auto") set by dashboard trust toggle.
+        from kiro_crew.subagent_manager.turn_session import approval_policy_of
+
         parent_trusted = (
-            parent_session_key
-            and self._manager._sessions.get_approval_policy(parent_session_key) == "auto"
+            parent_session_key and approval_policy_of(self._manager, parent_session_key) == "auto"
         )
 
-        if self._manager._is_yolo and self._manager._is_yolo():
-            self._manager._tasks[agent_id] = asyncio.create_task(self._manager._run(info))
+        # Shared Crew: each run's runtime starts in its initiator's containment slice.
+        from kiro_crew.shared_crew.containment import start_run_task as _start_run_task
+
+        _yolo = bool(self._manager._is_yolo and self._manager._is_yolo())
+        _hooks = self._manager._ctx_builder.hooks if self._manager._ctx_builder else None
+        # A moved Bot's held ``subagent`` limit, or a planned start on a backend that runs
+        # without its agent's guards (``subagent_backend_guards``): no rung below starts
+        # it alone; rung 5's approver is told it is held, so only a person answers (rung 6
+        # still rejects). Event-loop entries hand in an off-loop read; sync ones read here.
+        from kiro_crew import subagent_backend_guards as guards
+
+        _parent_held_spawn = guards.admission_holds(
+            self._manager, info, starts_shared, _parent_held_spawn, _parent_live_agent, loaded_cfg
+        )
+        held_spawn = bool(_parent_held_spawn)
+        # Counted in startup from here when the run starts now; a start sent to
+        # the approval prompt below is counted only once the pump releases it.
+        info._startup_before_exec = starts_shared
+        if held_spawn:
+            logger.info("Subagent %s asks a person before it starts", agent_id)
+
+        if _yolo and not held_spawn:
+            self._manager._tasks[agent_id] = _start_run_task(self._manager._run(info), info)
             self._manager._log_spawned(info)
-        elif approval_mode == "auto":
-            self._manager._tasks[agent_id] = asyncio.create_task(self._manager._run(info))
+        elif spawn_auto and not held_spawn:
+            self._manager._tasks[agent_id] = _start_run_task(self._manager._run(info), info)
             self._manager._log_spawned(info)
             sel().log_tool_invocation(
                 session_key=info.parent_session_key,
@@ -1489,8 +1882,8 @@ class _GateMixin(ManagerComponent):
                 outcome="auto_approved_spawn",
                 metadata={"subagent_id": agent_id, "reason": "approval_mode_auto"},
             )
-        elif parent_trusted:
-            self._manager._tasks[agent_id] = asyncio.create_task(self._manager._run(info))
+        elif parent_trusted and not held_spawn:
+            self._manager._tasks[agent_id] = _start_run_task(self._manager._run(info), info)
             self._manager._log_spawned(info)
             sel().log_tool_invocation(
                 session_key=info.parent_session_key,
@@ -1499,9 +1892,9 @@ class _GateMixin(ManagerComponent):
                 outcome="auto_approved_spawn",
                 metadata={"subagent_id": agent_id, "reason": "parent_trusted"},
             )
-        elif self._manager._ctx_builder and self._manager._ctx_builder.hooks:
-            if self._manager._ctx_builder.hooks.auto_approve_subagent_spawn is True:
-                self._manager._tasks[agent_id] = asyncio.create_task(self._manager._run(info))
+        elif _hooks:
+            if _hooks.auto_approve_subagent_spawn is True and not held_spawn:
+                self._manager._tasks[agent_id] = _start_run_task(self._manager._run(info), info)
                 self._manager._log_spawned(info)
                 sel().log_tool_invocation(
                     session_key=info.parent_session_key,
@@ -1511,8 +1904,9 @@ class _GateMixin(ManagerComponent):
                     metadata={"subagent_id": agent_id, "reason": "tool_calls_gated"},
                 )
             elif self._manager._on_spawn_approval:
+                info._startup_before_exec = False
                 self._manager._tasks[agent_id] = asyncio.create_task(
-                    self._manager._spawn_with_approval(info)
+                    self._manager._spawn_with_approval(info, _parent_held_spawn or ())
                 )
             else:
                 info.done = True
@@ -1527,7 +1921,7 @@ class _GateMixin(ManagerComponent):
                     source="subagent",
                     tool_name="spawn_run",
                     outcome="rejected_spawn",
-                    metadata={"subagent_id": agent_id, "reason": "no_approval_mechanism"},
+                    metadata=guards.refused(info, _parent_held_spawn, "no_approval_mechanism"),
                 )
                 # Batch members must still reach the gateway's completion
                 # consumer: this is a REGISTERED rejection
@@ -1538,8 +1932,9 @@ class _GateMixin(ManagerComponent):
                 self._manager._admission.taskq_settle(info)
                 return self._manager._announce_rejection(info)
         elif self._manager._on_spawn_approval:
+            info._startup_before_exec = False
             self._manager._tasks[agent_id] = asyncio.create_task(
-                self._manager._spawn_with_approval(info)
+                self._manager._spawn_with_approval(info, _parent_held_spawn or ())
             )
         else:
             info.done = True
@@ -1554,7 +1949,7 @@ class _GateMixin(ManagerComponent):
                 source="subagent",
                 tool_name="spawn_run",
                 outcome="rejected",
-                metadata={"subagent_id": agent_id, "reason": "no approval mechanism"},
+                metadata=guards.refused(info, _parent_held_spawn, "no approval mechanism"),
             )
             logger.warning("Subagent %s rejected: no approval callback", agent_id)
             if self._manager._on_done:

@@ -22,6 +22,7 @@ import logging
 import os
 import shutil
 import tempfile
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,8 @@ from kiro_crew.deploy.handlers_guards import (
     _safe_err,
 )
 from kiro_crew.deploy.scan import Finding, is_credential_finding, summarize
+from kiro_crew.hooks import is_unc_shape
+from kiro_crew.publish_governance import deploy_target_denied_reason
 from kiro_crew.validation import ValidationError, validate_field
 
 try:
@@ -157,8 +160,14 @@ def _safe_site_id(raw: str) -> str:
 # --- testable core (no aiohttp Request) ------------------------------------
 
 
-async def _do_deploy(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    """Resolve artifact/dir → render → scan-gate → confirm-gate → engine.deploy."""
+async def _do_deploy(
+    params: dict[str, Any], *, session_key: str = ""
+) -> tuple[int, dict[str, Any]]:
+    """Resolve artifact/dir → render → scan-gate → confirm-gate → engine.deploy.
+
+    *session_key* is the caller's session, which picks the governance profile the
+    publish lists are asked under. It never comes from *params* (the body).
+    """
     if os.name == "nt":
         return 400, {
             "error": "Artifact Deploy requires a POSIX shell (bash) for deploy scripts. "
@@ -168,6 +177,17 @@ async def _do_deploy(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         profile, region = await _resolve_profile(params)
     except _ProfileResolveError as e:
         return 400, e.payload
+
+    # The policy's publish lists (audience, regions, accounts), asked before any
+    # content is staged or uploaded, on preview and again on confirm. Off the
+    # loop: it reads policy and profiles from disk.
+    denied = await asyncio.to_thread(deploy_target_denied_reason, session_key, region)
+    if denied:
+        _audit("deploy", str(params.get("site_id", "")), "denied", error=denied)
+        return 403, {
+            "error": f"public web deploy is disabled by policy: {denied}",
+            "code": "publish_destination_disabled",
+        }
 
     site_id = _safe_site_id(str(params.get("site_id", "")))
     if not site_id:
@@ -254,10 +274,8 @@ async def _do_deploy(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         else:
             # A webapp root is resolved SERVER-side from the artifact's own
             # metadata and already confined to an allow-listed root, so it skips
-            # _LOCAL_DIR_SPEC's charset: that pattern is there to sanitize
-            # caller-supplied text, and applying it to a resolved project path
-            # would refuse a legitimate directory name containing '+' or
-            # non-ASCII characters. Every filesystem check below — normalization,
+            # _LOCAL_DIR_SPEC's charset, which is there for caller-supplied text.
+            # Every filesystem check below — normalization,
             # absoluteness, containment, the sensitive-path walk, the staging
             # snapshot and the scan — still runs on it unchanged.
             if webapp_root is not None:
@@ -269,6 +287,24 @@ async def _do_deploy(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
                     local_dir = validate_field(local_dir, _LOCAL_DIR_SPEC)
                 except ValidationError as e:
                     return 400, {"error": f"invalid local_dir: {e}"}
+                # local_dir is validated byte-for-byte (``item_no_sanitize``), so a
+                # format character (category ``Cf``: a bidi override, a zero-width
+                # joiner, the BOM) reaches here instead of being stripped. Refuse
+                # it: stripping would silently change which folder the path names,
+                # and a hidden character has no place in a real deploy path. The
+                # charset already refused control characters (category ``Cc``) and
+                # Unicode surrogates (category ``Cs``).
+                hidden = next((c for c in local_dir if unicodedata.category(c) == "Cf"), None)
+                if hidden is not None:
+                    return 400, {
+                        "error": f"invalid local_dir: hidden format character U+{ord(hidden):04X}"
+                    }
+                # A UNC-shaped path (``\\host\share``, ``//host/share``) is
+                # refused on the string before any Path, since resolving it would
+                # reach a remote host (SMB) before the containment check. A local
+                # drive path (``C:\...``) is not UNC and still passes.
+                if is_unc_shape(local_dir):
+                    return 400, {"error": "invalid local_dir: network paths are not deployable"}
             # CodeQL path expression: string-level normalization barrier
             # BEFORE any Path construction — reject relative paths explicitly.
             local_dir_norm = os.path.normpath(os.path.expanduser(local_dir))
@@ -444,7 +480,6 @@ async def _do_deploy(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
                 findings, byte_size = await asyncio.to_thread(_scan_tree, staged_src)
                 src_dir = str(staged_src)
             except Exception:
-                # Cleanup staging on error
                 await asyncio.to_thread(shutil.rmtree, str(staged_path), True)
                 raise
 
@@ -656,10 +691,16 @@ async def _do_deploy(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             expires_iso = ""
         else:
             expires_iso = (now_utc + timedelta(hours=ttl_hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # Imported here: a module-level name in a facade owner changes what
+        # kiro_crew.deploy.handlers serves (code-style.md).
+        from kiro_crew.snapshot import _caller_name
+
+        # Off the loop: with no account variable set, the name comes from a passwd lookup.
+        owner = await asyncio.to_thread(_caller_name, "")
         manifest_data = json.dumps(
             {
                 "slug": site_id,
-                "owner": os.environ.get("USER", ""),
+                "owner": owner,
                 "created_at": now_iso,
                 "expires_at": expires_iso,
                 "persistent": ttl_hours == 0,
@@ -915,9 +956,8 @@ async def _do_list() -> tuple[int, dict[str, Any]]:
 
     Bounded concurrency (semaphore=5) replaces serial iteration.
     """
-    # engine.list_sites spawns via subprocess preexec_fn — unsupported
-    # on native Windows (deploy features are POSIX-only). Return a structured
-    # unsupported result instead of an uncaught exception.
+    # Deploy features are POSIX-only, so native Windows gets a structured
+    # unsupported result before engine.list_sites runs any AWS call.
     if os.name == "nt":
         return 200, {
             "sites": [],
@@ -962,5 +1002,12 @@ async def _do_list() -> tuple[int, dict[str, Any]]:
             merged.append(s)
     payload: dict[str, Any] = {"sites": merged, "configured": True}
     if errors:
-        payload["profile_errors"] = errors[:10]
+        # The listing names at most ten failing profiles; past that it says
+        # how many more it left out, so a dropped profile is never silent.
+        named = errors[:10]
+        more = len(errors) - len(named)
+        if more > 0:
+            noun = "profile is" if more == 1 else "profiles are"
+            named.append(f"{more} more failing {noun} not listed")
+        payload["profile_errors"] = named
     return 200, payload

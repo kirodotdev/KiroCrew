@@ -25,6 +25,7 @@ from kiro_crew.instances.registry import (
     InstancesRegistry,
     ancestor_ids,
 )
+from kiro_crew.instances.ssh_tunnel_manager import TunnelState
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.sel import sel
 
@@ -56,8 +57,16 @@ _PEER_FIELD_MAX_CHARS = 2048
 _CHAIN_MUTATION_LOCK = LoopBoundLock()
 
 
-def _audit(operation: str, outcome: str, *, request_id: str = "", error: str = "") -> None:
-    """Emit a SEL audit event for an instances control-plane action."""
+def _audit(
+    operation: str, outcome: str, *, request_id: str = "", error: str = "", caller: str = ""
+) -> None:
+    """Emit a SEL audit event for an instances control-plane action.
+
+    ``caller`` records the originating MCP session key (the internal-secret
+    request's ``X-Session-Key``) for the crew-scoped reads, so an audit reviewer
+    can see WHICH agent session read a remote crew's history — the exact
+    cross-crew disclosure this surface enables. Omitted for browser/owner routes.
+    """
     try:
         sel().log_tool_invocation(
             session_key="dashboard:instances",
@@ -66,6 +75,7 @@ def _audit(operation: str, outcome: str, *, request_id: str = "", error: str = "
             request_id=request_id,
             source="dashboard",
             error=error,
+            metadata={"caller": caller} if caller else None,
         )
     except Exception:  # audit must never break the request path
         logger.debug("SEL audit failed for instances_%s", operation, exc_info=True)
@@ -104,7 +114,7 @@ def _is_slack_origin(request: web.Request) -> bool:
     return sk.startswith("slack:")
 
 
-def _guard(request: web.Request, operation: str) -> web.Response | None:
+async def _guard(request: web.Request, operation: str) -> web.Response | None:
     """Shared gate: enabled-check + owner-only (non-Slack). Returns a denial
     Response to short-circuit, or None to proceed. Audits every denial."""
     if _is_slack_origin(request):
@@ -130,7 +140,9 @@ def _guard(request: web.Request, operation: str) -> web.Response | None:
     if not is_owner_dashboard_request(request):
         _audit(operation, "denied", error="non-owner identity rejected")
         return _owner_denial_response(request)
-    cfg = KiroCrewConfig.load()
+    # In a thread: loading stats the config files, and on a disk whose scanner holds a
+    # just-written file that stat can take tens of seconds on the event loop.
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if not cfg.instances.enabled:
         _audit(operation, "denied", error="feature disabled")
         # Carries a ``code`` because this is the ONE denial on this route the
@@ -182,15 +194,66 @@ def _apply_update(reg, instance_id: str, changes: dict) -> object:
     """Write *changes* to *instance_id*. Blocking — callers offload it.
 
     Module level on purpose: the registry write must never run on the event loop,
-    and a closure defined inside the async handler reads (to a human and to the
-    AST ratchet in ``test_apps_instances_loop_offload``) as a call on the loop
-    even when every caller hands it to a thread.
+    and a closure defined inside the async handler reads to a human as a call on
+    the loop even when every caller hands it to a thread. The AST ratchet in
+    ``test_apps_instances_loop_offload`` skips nested bodies, so it cannot check one.
     """
     return reg.update(instance_id, **changes)
 
 
+# A tunnel is opened from these fields, so editing one of them makes a live
+# tunnel wrong rather than merely out of date: it keeps forwarding the old
+# port to the old host under the new label. Tear it down as part of the save
+# so the next connect builds from what the user just entered.
+_TRANSPORT_FIELDS = frozenset(
+    {
+        "ssh_host",
+        "remote_port",
+        "connection_method",
+        "ssm_target",
+        "ssm_run_as",
+        "aws_profile",
+        "aws_region",
+        "remote_bin",
+        # The far end of a chained forward. A live tunnel holding the parent's
+        # OLD port forwards to a port nothing listens on any more, which is the
+        # same wrongness as an edited host.
+        "via_remote_port",
+    }
+)
+
+
+def _moves_the_tunnel(reg, instance_id: str, changes: dict) -> bool:
+    """Whether *changes* sets a transport field to a value the record does not hold.
+
+    Blocking, like ``_apply_update``: the manager runs it under its lock, so the
+    record it reads is the one the write lands on. A record already gone answers
+    True, and the write then refuses it as not found.
+    """
+    inst = reg.get(instance_id)
+    return inst is None or any(
+        k in _TRANSPORT_FIELDS and v != getattr(inst, k) for k, v in changes.items()
+    )
+
+
 def _status_for(state: "DashboardState", instance_id: str) -> dict:
     """Live tunnel status dict for an instance, or a disconnected default.
+
+    ``connected`` here is a promise that the crew can answer a request over its
+    forward, which the proxy refuses until the crew's token is stored
+    (``proxy_no_credential``). ``connect`` opens the forward first and mints over
+    it afterwards, so the tunnel is CONNECTED for the whole mint with no token
+    behind it; a crew in that state is reported ``connecting``, because the
+    sidebar polls a connected crew's sessions and a poll landing then would be
+    journaled as an error on a crew that is coming up fine. Derived from the
+    token store on each read rather than recorded, so nothing goes stale: a
+    connect cancelled mid-mint reads ``connecting`` until the connect handler's
+    token probe re-mints, and a self-heal rebuild that moved the forward and
+    dropped the old token reads ``connecting`` until its own mint is stored. A
+    headless or Fargate crew's forward reaches a turn API and needs no token (its
+    status carries the turn URL), so it reads ``connected`` as soon as it is up.
+    The manager's own ``status()`` is untouched: the peer requests and the
+    remote verbs ask it about the forward, and keep their own refusals.
 
     When there is no live tunnel but the manager retained a failure reason from
     a failed connect/reconnect (e.g. a startup auto-revive that couldn't reach
@@ -202,6 +265,12 @@ def _status_for(state: "DashboardState", instance_id: str) -> dict:
         st = mgr.status(instance_id)
         if st is not None:
             d = st.to_dict()
+            if (
+                d.get("state") == TunnelState.CONNECTED.value
+                and not d.get("turn_url")
+                and not mgr.get_token(instance_id)
+            ):
+                d["state"] = TunnelState.CONNECTING.value
             # Surface token TTL remaining (lives on the manager, not the status).
             ttl = mgr.token_ttl_remaining(instance_id)
             if ttl is not None:
@@ -216,7 +285,11 @@ def _status_for(state: "DashboardState", instance_id: str) -> dict:
             return d
         last_err = mgr.last_error(instance_id)
         if last_err:
-            return {"instance_id": instance_id, "state": "error", "error": last_err}
+            d = {"instance_id": instance_id, "state": "error", "error": last_err}
+            code = mgr.last_error_code(instance_id)
+            if code:
+                d["error_code"] = code
+            return d
     return {"instance_id": instance_id, "state": "disconnected"}
 
 

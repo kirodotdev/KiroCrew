@@ -1,10 +1,11 @@
 {
   "name": "aws-control",
-  "version": "0.1.0",
+  "version": "0.1.10",
   "displayName": "AWS Control",
   "description": "Your cloud accounts, in plain language. See every AWS account Kiro Crew can use with a health light per account and matched reconnect guidance, plus an S3-backed cloud drive — files, a cloud artifact library, and backups — with time-boxed share links. Nothing is public unless you say so, and every paid service asks for your confirmation before it can bill you.",
   "author": "kirocrew",
   "license": "MIT",
+  "minKiroCrewVersion": "0.15.0",
   "defaultEnabled": false,
   "platform": {
     "os": [
@@ -39,11 +40,41 @@
   "permissions": {
     "api": [
       "/api/apps/aws-control",
-      "/api/apps/aws-control/*"
+      "/api/apps/aws-control/*",
+      "=/api/aws/consent"
     ],
     "storage": true,
     "network": true,
-    "jobs": true
+    "jobs": true,
+    "awsCli": [
+      "ce get-cost-and-usage",
+      "resourcegroupstaggingapi get-resources",
+      "s3 presign",
+      "s3api copy-object",
+      "s3api create-bucket",
+      "s3api delete-object",
+      "s3api delete-objects",
+      "s3api get-bucket-policy",
+      "s3api get-object",
+      "s3api head-bucket",
+      "s3api head-object",
+      "s3api list-object-versions",
+      "s3api list-objects-v2",
+      "s3api put-bucket-policy",
+      "s3api put-bucket-versioning",
+      "s3api put-object",
+      "sts get-caller-identity",
+      "configure get",
+      "--version"
+    ],
+    "hostData": [
+      "awsProfiles.read",
+      "awsProfiles.edit",
+      "artifacts.read",
+      "export.snapshot",
+      "export.sessions",
+      "export.conversations"
+    ]
   },
   "tags": [
     "aws",

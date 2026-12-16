@@ -1,27 +1,22 @@
 """Tests for the gateway's local IPC transport layer.
 
-Three jobs:
-
-1. Exercise the POSIX branch against real sockets -- this is the code every
-   existing gateway test now runs through, so a break here is a break
-   everywhere.
-2. Cover the platform dispatch that cannot be reached from Linux, using the
-   ``monkeypatch(IS_WINDOWS)`` pattern established by ``test_platform_compat``.
-3. Pin the two private ``asyncio`` attributes the Windows server pipe factory
-   depends on. Those assertions run only on Windows, where they are meaningful,
-   so a future CPython that renames either one fails in CI rather than on a
-   user's machine.
+Exercises the POSIX branch on real sockets, covers the Windows dispatch via
+``monkeypatch(IS_WINDOWS)``, and pins (on Windows only) the two private ``asyncio``
+attributes the server pipe factory depends on, so a CPython rename fails in CI.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import os
 import shutil
 import socket
 import stat
+import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -31,23 +26,17 @@ from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 from kiro_crew import code_fingerprint as cf
 from kiro_crew import platform_compat as pc
 from kiro_crew.mcp_gateway import transport
+from kiro_crew.testing.wait import await_until, finished
 
 
 @pytest.fixture(autouse=True)
 def _no_git_fingerprint(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """``code_fingerprint()`` without a git spawn, per test, cache isolated.
 
-    ``GatewayManager._start_locked`` and ``run_gatewayd`` both warm
-    ``code_fingerprint()`` before ``prepare_dir``, and the cached fingerprint is
-    of ``_PACKAGE_ROOT`` -- THIS checkout -- so a cold read runs
-    ``git -C <checkout> rev-parse HEAD`` and ``git diff HEAD`` on the developer's
-    own repository from a pool thread with the worker's cwd inherited; which test
-    pays depends on run order (whoever reads first after a ``cache_clear``).
-    Nothing in this module reads the value, so the trusted-git resolver is pinned
-    to "absent" -- the product's own no-spawn arm, the mtime rule -- exactly as
-    ``test_mcp_gateway_daemon_lifecycle.py`` does. The cache is cleared on both
-    sides so the pinned value neither reuses a real one nor leaks to a module
-    that must match a child daemon's real fingerprint.
+    A cold read runs git on this checkout, and which test pays depends on run order.
+    The git resolver is pinned to absent (the mtime rule), as in
+    ``test_mcp_gateway_daemon_lifecycle.py``; the cache is cleared on both sides so
+    the pinned value never leaks to a module that needs a real fingerprint.
     """
     monkeypatch.setattr(cf, "trusted_git_bin", lambda: None)
     cf.code_fingerprint.cache_clear()
@@ -55,7 +44,7 @@ def _no_git_fingerprint(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     cf.code_fingerprint.cache_clear()
 
 
-# --- Address resolution ------------------------------------------------------
+# Address resolution
 
 
 #: Conservative ``sun_path`` capacity. The real limit is 108 bytes on Linux and
@@ -68,15 +57,8 @@ _SUN_PATH_BUDGET = 100
 def test_sock_dir_stays_within_the_af_unix_limit(sock_dir: Path) -> None:
     """Guard the ``sock_dir`` fixture, on a platform where it can be checked.
 
-    ``sock_dir`` exists because a long endpoint path fails ``bind`` with
-    ``OSError: AF_UNIX path too long`` -- six binds in this module failed that way
-    the first time the suite ran on macOS. But nothing asserts the property the
-    fixture is supposed to deliver, and a regression would NOT fail on Linux:
-    pytest's temp root there already fits inside ``sun_path``, which is exactly why
-    the original defect stayed invisible until a macOS runner existed.
-
-    Asserting the length rather than the platform means a regression is caught on
-    the matrix that runs every PR, instead of waiting for the macOS job.
+    A long path fails ``bind`` with ``AF_UNIX path too long`` on macOS but fits on
+    Linux, so the length is asserted to catch a regression on every runner.
     """
     sock = sock_dir / "gateway.sock"
     assert len(str(sock).encode()) < _SUN_PATH_BUDGET, (
@@ -92,12 +74,21 @@ def test_posix_address_is_the_socket_path(tmp_path: Path) -> None:
     assert transport.resolve_address(sock) == str(sock)
 
 
+_FIXED_SALT = "0123456789abcdef0123456789abcdef"
+
+
+def _fixed_salt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the salt read so a path-only property can be checked on made-up paths."""
+    monkeypatch.setattr(transport, "_read_pipe_salt", lambda _path: _FIXED_SALT)
+
+
 def test_windows_address_is_a_pipe_name(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    _fixed_salt(monkeypatch)
     addr = transport.resolve_address("/some/home/mcp-gateway/gateway.sock")
     assert addr.startswith(r"\\.\pipe\kirocrew-mcp-")
     # No path separators survive into the name: a pipe name is a flat namespace.
-    assert "/" not in addr[len(r"\\.\pipe\\"):]
+    assert "/" not in addr[len(r"\\.\pipe\\") :]
 
 
 def test_windows_address_is_deterministic_and_path_scoped(
@@ -110,6 +101,7 @@ def test_windows_address_is_deterministic_and_path_scoped(
     machine-global pipe namespace.
     """
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    _fixed_salt(monkeypatch)
     a1 = transport.resolve_address("/home/alice/.kiro/crew/mcp-gateway/gateway.sock")
     a2 = transport.resolve_address("/home/alice/.kiro/crew/mcp-gateway/gateway.sock")
     b = transport.resolve_address("/home/bob/.kiro/crew/mcp-gateway/gateway.sock")
@@ -122,20 +114,15 @@ def test_windows_address_folds_case_and_separators(
 ) -> None:
     """Equivalent spellings of one Windows path must yield ONE pipe name.
 
-    The filesystem is case-insensitive but a hash is not, so without folding a
-    daemon started as ``C:\\Users\\Foo\\...`` and a stub handed
-    ``c:\\users\\foo\\...`` would bind and connect to two different pipes and
-    never meet -- with no error, just a gateway nothing can reach.
-
-    ``ntpath.normcase`` is substituted for ``os.path.normcase`` because the
-    latter is the identity function on this POSIX runner: it IS ntpath's
-    implementation on Windows, so this exercises the real folding rather than a
-    no-op. The Windows-only test below asserts the same property natively.
+    The filesystem is case-insensitive but a hash is not, so unfolded spellings
+    would bind two pipes that never meet. ``ntpath.normcase`` stands in because
+    ``os.path.normcase`` is the identity on POSIX; a Windows-only test checks natively.
     """
     import ntpath
 
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
     monkeypatch.setattr(transport.os.path, "normcase", ntpath.normcase)
+    _fixed_salt(monkeypatch)
 
     upper = transport.resolve_address(r"C:\Users\Foo\.kiro\crew\gateway.sock")
     lower = transport.resolve_address(r"c:\users\foo\.kiro\crew\gateway.sock")
@@ -147,13 +134,55 @@ def test_windows_address_folds_case_and_separators(
 
 
 @pytest.mark.skipif(not pc.IS_WINDOWS, reason="native path semantics")
-def test_windows_address_folds_case_natively() -> None:
+def test_windows_address_folds_case_natively(monkeypatch: pytest.MonkeyPatch) -> None:
     """The same property without substituting normcase -- on Windows the real
     ``os.path.normcase`` does the folding."""
+    _fixed_salt(monkeypatch)
     upper = transport.resolve_address(r"C:\Users\Foo\.kiro\crew\gateway.sock")
     lower = transport.resolve_address(r"c:\users\foo\.kiro\crew\gateway.sock")
     slashes = transport.resolve_address("C:/Users/Foo/.kiro/crew/gateway.sock")
     assert upper == lower == slashes
+
+
+def test_windows_pipe_name_needs_the_owner_only_salt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another account that knows the path (and the owner's SID) cannot derive the name.
+
+    The name hashes a random salt the daemon writes owner-only beside the socket,
+    so a fresh salt moves the name and nothing derived from the path alone
+    matches it.
+    """
+    import hashlib
+
+    monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    sock = tmp_path / "gateway.sock"
+
+    transport.write_pipe_salt(sock)
+    salt_file = transport.pipe_salt_path_for(sock)
+    if not pc.IS_WINDOWS:
+        assert stat.S_IMODE(salt_file.stat().st_mode) == 0o600
+    first = transport.resolve_address(sock)
+    assert transport.resolve_address(sock) == first, "stub and daemon must agree"
+
+    path_only = hashlib.sha256(os.path.normcase(str(sock)).encode("utf-8")).hexdigest()
+    assert first != transport._PIPE_NAME_PREFIX + path_only[:32]
+
+    transport.write_pipe_salt(sock)
+    assert transport.resolve_address(sock) != first, "each bind draws a fresh salt"
+
+
+@pytest.mark.parametrize("content", [None, "", "not-hex-" * 4, "ABCDEF" * 6])
+def test_windows_missing_or_malformed_salt_means_no_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str | None
+) -> None:
+    monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    sock = tmp_path / "gateway.sock"
+    if content is not None:
+        transport.pipe_salt_path_for(sock).write_text(content, encoding="ascii")
+    with pytest.raises(FileNotFoundError):
+        transport.resolve_address(sock)
+    assert transport.probe_live(sock) is False
 
 
 def test_lock_path_sits_beside_the_endpoint(tmp_path: Path) -> None:
@@ -208,12 +237,46 @@ def test_singleton_lock_file_is_created_beside_the_endpoint(tmp_path: Path) -> N
         os.close(fd)
 
 
-# --- POSIX serve / connect ---------------------------------------------------
+# Independent of the code under test: an open Windows file cannot be unlinked,
+# so the delete-then-acquire sequence does not exist there.
+_POSIX_UNLINK_WHILE_OPEN = sys.platform != "win32"
 
 
-def _close_immediately(
-    reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-) -> None:
+@pytest.mark.skipif(not _POSIX_UNLINK_WHILE_OPEN, reason="Windows cannot unlink an open file")
+def test_deleting_the_lock_file_does_not_admit_a_second_daemon(tmp_path: Path) -> None:
+    """The incumbent keeps its flock on the unlinked inode; the next
+    daemon must still lose, because the anchor directory is still held."""
+    sock = tmp_path / "gateway.sock"
+    transport.prepare_dir(sock)
+    first = transport.acquire_singleton_lock(sock)
+    assert first is not None
+    try:
+        transport.lock_path_for(sock).unlink()
+        assert transport.acquire_singleton_lock(sock) is None
+        assert transport.singleton_lock_free(sock) is False
+        # The anchor holds an entry, so a plain rmdir cannot retire it either.
+        with pytest.raises(OSError):
+            os.rmdir(transport.anchor_path_for(sock))
+    finally:
+        # Plain os.close, as existing callers do: the next acquire finds the
+        # anchor stale and frees it.
+        os.close(first)
+    second = transport.acquire_singleton_lock(sock)
+    assert second is not None
+    os.close(second)
+
+
+def test_singleton_refusal_says_what_to_do_instead_of_deleting(tmp_path: Path) -> None:
+    sock = tmp_path / "gateway.sock"
+    msg = transport.singleton_refusal_message(sock)
+    assert "kirocrew restart" in msg
+    assert f"Do not delete {transport.lock_path_for(sock)}" in msg
+
+
+# POSIX serve / connect
+
+
+def _close_immediately(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     """Accept-and-drop callback for tests that only need a bound endpoint.
 
     Not a no-op: ``probe_live`` really connects, and since Python 3.12
@@ -227,26 +290,9 @@ def _close_immediately(
 def sock_dir(tmp_path: Path) -> Iterator[Path]:
     """A directory short enough to hold a bindable ``AF_UNIX`` endpoint.
 
-    ``sockaddr_un.sun_path`` is a FIXED-SIZE char array — 104 bytes on macOS/BSD,
-    108 on Linux — and the kernel rejects a longer path with ``OSError: AF_UNIX
-    path too long`` at ``bind`` time. It is a limit on the path, not on any
-    configurable buffer, so there is nothing to raise.
-
-    ``tmp_path`` cannot be used by the tests that BIND: pytest derives it from
-    ``TMPDIR`` and appends the test's own name, and on macOS ``TMPDIR`` is already
-    a ~50-byte per-user path under ``/var/folders/...``. A test whose name is long
-    enough — ``test_harden_endpoint_makes_the_socket_owner_only`` — pushed the
-    total to 132 bytes and failed on every macOS checkout while passing on Linux,
-    where the shorter ``/tmp`` and the 108-byte cap both help.
-
-    The short base comes from ``tmpdir_helpers.short_tmp_base()`` -- the ONE seam
-    the suite has for "a temp dir short enough for ``sun_path``" -- rather than a
-    literal ``/tmp`` spelled here: a second spelling of the same platform rule is
-    what let the two drift, and whatever root that helper hands out (today the
-    system temp root; a run-owned short root once the floor grows one) applies to
-    this module's binds without a per-site edit. Only the tests that actually
-    bind a socket need this; the ones asserting path arithmetic
-    (``lock_path_for``, ``resolve_address``) are unaffected and keep ``tmp_path``.
+    ``sun_path`` is fixed at 104 bytes on macOS/BSD and 108 on Linux. ``tmp_path``
+    appends the test name to a ~50-byte macOS ``TMPDIR``, which overflows it. Only
+    tests that bind need it; path-arithmetic tests keep ``tmp_path``.
     """
     base = Path(tempfile.mkdtemp(prefix=SHORT_TMP_PREFIX + "gwsock-", dir=short_tmp_base()))
     try:
@@ -291,12 +337,12 @@ async def test_serve_and_connect_round_trip_preserves_newline_framing(
         try:
             writer.write(b'{"id":1}\n{"id":2}\n')
             await writer.drain()
-            assert await asyncio.wait_for(reader.readuntil(b"\n"), timeout=5) == (
+            assert await finished(reader.readuntil(b"\n"), "reader.readuntil", timeout=5) == (
                 b'{"type":"pong"}\n'
             )
         finally:
             writer.close()
-        await asyncio.wait_for(done.wait(), timeout=5)
+        await await_until(done, timeout=5)
     finally:
         server.close()
         await server.wait_closed()
@@ -326,7 +372,7 @@ def test_connect_to_a_missing_endpoint_raises_oserror(tmp_path: Path) -> None:
         asyncio.run(go())
 
 
-# --- Liveness / staleness ----------------------------------------------------
+# Liveness / staleness
 
 
 @pytest.mark.skipif(pc.IS_WINDOWS, reason="AF_UNIX connect probe")
@@ -398,6 +444,73 @@ async def test_remove_stale_is_a_noop_on_windows(
     assert sock.exists()
 
 
+def _record_fs_threads(monkeypatch: pytest.MonkeyPatch, sock: Path) -> dict[str, list[int]]:
+    """Record the thread of each ``os.stat`` / ``Path.unlink`` call on ``sock``.
+
+    Both wrappers delegate to the real call, so the test runs against the real
+    filesystem; only calls on the endpoint path are recorded, which keeps the
+    executor's and pytest's own stats out of the record.
+    """
+    seen: dict[str, list[int]] = {"stat": [], "unlink": []}
+    real_stat = os.stat
+    real_unlink = Path.unlink
+
+    def _stat(p: Any, *a: Any, **kw: Any) -> os.stat_result:
+        if os.fspath(p) == os.fspath(sock):
+            seen["stat"].append(threading.get_ident())
+        return real_stat(p, *a, **kw)
+
+    def _unlink(self: Path, *a: Any, **kw: Any) -> None:
+        if os.fspath(self) == os.fspath(sock):
+            seen["unlink"].append(threading.get_ident())
+        real_unlink(self, *a, **kw)
+
+    monkeypatch.setattr(transport.os, "stat", _stat)
+    monkeypatch.setattr(Path, "unlink", _unlink)
+    return seen
+
+
+@pytest.mark.skipif(pc.IS_WINDOWS, reason="POSIX socket files")
+@pytest.mark.asyncio
+async def test_remove_stale_touches_the_filesystem_off_the_event_loop(
+    sock_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The manager's respawn awaits this on the gateway loop: a stat or unlink
+    against a slow state directory there would stall every session."""
+    sock = sock_dir / "gateway.sock"
+    transport.prepare_dir(sock)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(str(sock))
+    s.close()
+    seen = _record_fs_threads(monkeypatch, sock)
+    loop_thread = threading.get_ident()
+
+    await transport.remove_stale(sock)
+    calls = {k: list(v) for k, v in seen.items()}  # before exists() stats again
+
+    assert not sock.exists()
+    assert len(calls["stat"]) == 1 and len(calls["unlink"]) == 1, calls
+    assert loop_thread not in calls["stat"] + calls["unlink"]
+
+
+@pytest.mark.skipif(pc.IS_WINDOWS, reason="POSIX socket files")
+@pytest.mark.asyncio
+async def test_remove_stale_stats_a_missing_endpoint_off_the_event_loop(
+    sock_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing endpoint still returns quietly, and the stat that finds it
+    missing runs on a worker thread too."""
+    sock = sock_dir / "gateway.sock"
+    seen = _record_fs_threads(monkeypatch, sock)
+    loop_thread = threading.get_ident()
+
+    await transport.remove_stale(sock)
+
+    assert len(seen["stat"]) == 1, seen
+    assert seen["stat"][0] != loop_thread
+    assert seen["unlink"] == []
+
+
 @pytest.mark.skipif(pc.IS_WINDOWS, reason="POSIX socket files")
 def test_teardown_unlinks_on_posix_and_not_on_windows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -412,11 +525,15 @@ def test_teardown_unlinks_on_posix_and_not_on_windows(
     assert not sock.exists()
 
 
-def test_teardown_tolerates_a_missing_endpoint(tmp_path: Path) -> None:
-    transport.teardown(tmp_path / "never-existed.sock")
+def test_teardown_tolerates_a_missing_endpoint(tmp_path: Path, caplog) -> None:
+    with caplog.at_level("WARNING"):
+        transport.teardown(tmp_path / "never-existed.sock")
+    # A missing file is the clean case, not the "could not unlink" warning.
+    assert "could not unlink" not in caplog.text
+    assert list(tmp_path.iterdir()) == []
 
 
-# --- TransportServer wrapper -------------------------------------------------
+# TransportServer wrapper
 
 
 class _FakePipeServer:
@@ -460,7 +577,7 @@ def test_pipe_server_close_survives_a_raising_instance() -> None:
     assert good.closed() is True
 
 
-# --- Windows security descriptor ---------------------------------------------
+# Windows security descriptor
 
 
 def test_owner_only_sddl_names_the_current_user(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -482,7 +599,7 @@ def test_owner_only_sddl_refuses_without_a_sid(monkeypatch: pytest.MonkeyPatch) 
         transport._owner_only_sddl()
 
 
-# --- Private-API contract pins (Windows only) --------------------------------
+# Private-API contract pins (Windows only)
 
 
 @pytest.mark.skipif(not pc.IS_WINDOWS, reason="pins Windows asyncio internals")
@@ -501,9 +618,7 @@ def test_asyncio_pipe_server_still_exposes_the_seams_we_wrap() -> None:
     # _server_pipe_handle(True) immediately, so an address without the
     # \\.\pipe\ prefix makes CreateNamedPipe fail and the constructor raise
     # before the attribute can be inspected.
-    server = windows_events.PipeServer(
-        transport._PIPE_NAME_PREFIX + f"seamprobe-{os.getpid()}"
-    )
+    server = windows_events.PipeServer(transport._PIPE_NAME_PREFIX + f"seamprobe-{os.getpid()}")
     try:
         assert hasattr(server, "_free_instances")
     finally:
@@ -539,6 +654,7 @@ def test_create_server_pipe_closes_the_handle_when_the_read_mode_flip_fails(
     real_close = _winapi.CloseHandle
     closed: list[int] = []
     failed_handle: int | None = None
+    transport.write_pipe_salt(tmp_path / "gateway.sock")
     address = transport.resolve_address(tmp_path / "gateway.sock")
 
     def _boom(handle: int, *_args: object) -> None:
@@ -573,6 +689,8 @@ def test_windows_address_is_separator_insensitive(tmp_path: Path) -> None:
     """The stub and gatewayd receive --socket as text and may disagree on the
     separator; they must still derive the same pipe name."""
     native = tmp_path / "sub" / "gateway.sock"
+    native.parent.mkdir()
+    transport.write_pipe_salt(native)
     assert transport.resolve_address(native) == transport.resolve_address(
         str(native).replace("\\", "/")
     )
@@ -665,6 +783,7 @@ async def test_windows_pipe_dacl_excludes_everyone(tmp_path: Path) -> None:
 
     sock = tmp_path / "gateway.sock"
     transport.prepare_dir(sock)
+    transport.write_pipe_salt(sock)
     address = transport.resolve_address(sock)
     handle = transport._create_server_pipe(address, first=True)
     try:
@@ -758,15 +877,9 @@ async def test_wait_closed_returns_once_connections_are_cancelled(
 ) -> None:
     """Pins the shutdown ordering gatewayd depends on.
 
-    Since Python 3.12 ``asyncio.Server.wait_closed()`` waits for every accepted
-    connection to complete, so ``close()`` -> ``wait_closed()`` -> drain hangs for
-    as long as one stub stays connected. The daemon therefore closes, then
-    drains and cancels, and only then awaits. This test fails if that order is
-    ever reversed back.
-
-    The "it would have blocked" half only holds on 3.12+; on 3.10
-    ``wait_closed()`` returns immediately regardless, so the reordering is a
-    no-op there and only the positive assertion is checked.
+    From 3.12 ``wait_closed()`` waits for every connection, so the daemon closes,
+    drains and cancels, then awaits. On 3.10 it returns at once, so only the
+    positive assertion is checked there.
     """
     sock = sock_dir / "gateway.sock"
     transport.prepare_dir(sock)
@@ -785,7 +898,7 @@ async def test_wait_closed_returns_once_connections_are_cancelled(
 
     server = await transport.serve(sock, on_connect, limit=1 << 16)
     reader, writer = await transport.connect(sock)
-    await asyncio.wait_for(started.wait(), timeout=5)
+    await await_until(started, timeout=5)
 
     server.close()
     # Awaiting here first is the bug: prove it would block. CPython 3.12.0 made
@@ -800,18 +913,14 @@ async def test_wait_closed_returns_once_connections_are_cancelled(
     writer.close()
     # With the connections gone it returns promptly, which is why the daemon
     # drains and cancels before awaiting.
-    await asyncio.wait_for(server.wait_closed(), timeout=5)
+    await finished(server.wait_closed(), "server.wait_closed", timeout=5)
 
 
 def test_invalid_handle_constant_is_the_unsigned_pointer_form() -> None:
     """Guards a 64-bit comparison bug that a literal -1 would reintroduce.
 
-    ``CreateNamedPipeW``'s restype is ``wintypes.HANDLE``, i.e. ``c_void_p``, so
-    ctypes hands back the UNSIGNED pointer value. ``INVALID_HANDLE_VALUE`` is
-    ``(HANDLE)-1``, which arrives as 18446744073709551615 on 64-bit -- a literal
-    ``-1`` never compares equal, so a failed pipe creation would be accepted as a
-    valid handle. Architecture-derived rather than OS-derived, so this is
-    checkable off Windows.
+    ctypes returns the unsigned ``c_void_p`` value, so ``(HANDLE)-1`` arrives as
+    18446744073709551615 on 64-bit and never equals ``-1``. Checkable off Windows.
     """
     import ctypes
 
@@ -828,7 +937,7 @@ def test_null_handle_returns_as_none_from_a_pointer_restype() -> None:
     assert ctypes.c_void_p(0).value is None
 
 
-# --- Windows dispatch reachable from Linux -----------------------------------
+# Windows dispatch reachable from Linux
 
 
 def test_probe_live_treats_a_busy_pipe_as_alive(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -838,6 +947,7 @@ def test_probe_live_treats_a_busy_pipe_as_alive(monkeypatch: pytest.MonkeyPatch)
     endpoint is dead and bind over a live one.
     """
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    _fixed_salt(monkeypatch)
 
     for winerror in (transport._ERROR_SEM_TIMEOUT, transport._ERROR_PIPE_BUSY):
 
@@ -856,6 +966,7 @@ def test_probe_live_reports_an_unknown_error_as_dead(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    _fixed_salt(monkeypatch)
 
     def _other(_address: str, _timeout: int) -> None:
         exc = OSError("nope")
@@ -868,7 +979,47 @@ def test_probe_live_reports_an_unknown_error_as_dead(
     assert transport.probe_live("C:/state/gateway.sock") is False
 
 
-# --- POSIX probe reachable from Windows --------------------------------------
+def test_every_server_pipe_instance_is_created_for_local_clients_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first and every later instance refuse remote clients.
+
+    The gateway's only client opens the local pipe name, and the peer PID the server
+    reads is a kernel-attested local one only for a local client. The pipe mode is
+    recorded at CreateNamedPipeW, so this holds on every OS.
+    """
+    modes: list[int] = []
+
+    def _create(_name: str, _open_mode: Any, pipe_mode: Any, *_rest: Any) -> int:
+        modes.append(pipe_mode.value)
+        return 1234
+
+    kernel32 = type("K", (), {"CreateNamedPipeW": staticmethod(_create)})()
+    monkeypatch.setattr(
+        transport,
+        "_ct",
+        type("C", (), {"WinDLL": staticmethod(lambda *_a, **_k: kernel32)}),
+    )
+    monkeypatch.setattr(
+        transport,
+        "_owner_only_security_attributes",
+        lambda: contextlib.nullcontext(transport._SecurityAttributes()),
+    )
+    monkeypatch.setattr(transport, "_windows_utils", type("U", (), {"BUFSIZE": 8192}))
+    monkeypatch.setattr(
+        transport,
+        "_winapi",
+        type("W", (), {"SetNamedPipeHandleState": staticmethod(lambda *_a: None)}),
+    )
+
+    for first in (True, False):
+        assert transport._create_server_pipe("pipe-name", first=first) == 1234
+
+    # PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS
+    assert modes == [0x4 | 0x2 | 0x0 | 0x8] * 2
+
+
+# POSIX probe reachable from Windows
 
 
 class _ScriptedConnectSocket:
@@ -927,11 +1078,8 @@ def test_probe_live_treats_a_full_backlog_eagain_as_live(
 ) -> None:
     """The real Linux full-backlog case: a non-blocking connect fails EAGAIN.
 
-    ``settimeout`` makes the socket non-blocking, so on Linux a ``connect()``
-    against a full accept backlog fails at once with ``EAGAIN``
-    (``BlockingIOError``) rather than raising ``socket.timeout``. That is the
-    exact condition the fix protects -- a healthy but overloaded daemon -- so
-    it must report live, not dead.
+    ``settimeout`` makes the socket non-blocking, so a full accept backlog raises
+    ``BlockingIOError``, not ``socket.timeout``. An overloaded daemon is still live.
     """
     _force_posix_probe_branch(monkeypatch, BlockingIOError(errno.EAGAIN, "try again"))
     assert transport.probe_live("/state/gateway.sock") is True
@@ -960,11 +1108,8 @@ async def test_serve_rejects_a_loop_without_pipe_support(
     """Running under SelectorEventLoop must say so, not fail as an
     AttributeError deep inside the bind.
 
-    The absent ``start_serving_pipe`` is simulated rather than obtained by
-    running under a real SelectorEventLoop: on Windows the loop under test IS a
-    proactor loop, so asserting on the ambient loop passed on Linux (no such
-    attribute) and vacuously failed to raise on Windows -- the one platform the
-    guard exists for.
+    The absent ``start_serving_pipe`` is simulated: on Windows the ambient loop is
+    a proactor loop, so relying on it would never raise there.
     """
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
 
@@ -998,18 +1143,9 @@ def test_installing_the_pipe_factory_twice_is_a_noop(
 
 # --- prepare_dir must not run on the event loop -------------------------------
 
-# ``prepare_dir`` -> ``platform_compat.make_owner_only_dir`` is blocking file
-# IO whose Windows DACL write can block on a network volume round-trip. Both
-# call sites are
-# coroutines, so an inline call stalls the loop it runs on -- for the manager
-# that is the live gateway's loop (a dashboard toggle freezes chat turns and the
-# liveness heartbeat), and for the daemon it is the loop already serving its
-# signal handlers.
-#
-# These assert the observable property (did it run on a thread with no running
-# loop) rather than "was asyncio.to_thread called", so they stay honest if the
-# offload mechanism changes. They are platform-independent: the offload is
-# unconditional, and only the work inside it is Windows-specific.
+# ``platform_compat.make_owner_only_dir`` is blocking IO (a Windows DACL write can
+# wait on a network volume), and both callers are coroutines on a live loop.
+# These assert it ran on a thread with no running loop, not how it was offloaded.
 
 
 class _LoopProbe:
@@ -1050,9 +1186,7 @@ async def test_manager_offloads_prepare_dir_from_the_event_loop(
     # False return.
     monkeypatch.setattr(manager, "_ping_once", AsyncMock(return_value=False))
     monkeypatch.setattr(manager, "_clear_stale_socket", AsyncMock(return_value=None))
-    monkeypatch.setattr(
-        manager, "_spawn_once", AsyncMock(side_effect=RuntimeError("stop here"))
-    )
+    monkeypatch.setattr(manager, "_spawn_once", AsyncMock(side_effect=RuntimeError("stop here")))
 
     assert await manager._start_locked() is False
     assert probe.calls == 1
@@ -1077,7 +1211,8 @@ async def test_gatewayd_offloads_prepare_dir_from_the_event_loop(
     monkeypatch.setattr(gw, "warm_code_fingerprint", AsyncMock(return_value="fp-test"))
     # Lose the singleton election immediately after prepare_dir so the daemon
     # returns without binding anything.
-    monkeypatch.setattr(gw.transport, "acquire_singleton_lock", lambda _p: None)
+    lock_probe = _LoopProbe()
+    monkeypatch.setattr(gw.transport, "acquire_singleton_lock", lock_probe)
 
     await gw.run_gatewayd(
         socket_path=tmp_path / "gateway.sock",
@@ -1088,6 +1223,8 @@ async def test_gatewayd_offloads_prepare_dir_from_the_event_loop(
 
     assert probe.calls == 1
     assert probe.on_event_loop is False, "prepare_dir ran inline on the daemon loop"
+    assert lock_probe.calls == 1
+    assert lock_probe.on_event_loop is False, "singleton lock ran inline on the daemon loop"
 
 
 # --- connect() honours the server principal verdict ---------------------------
@@ -1127,16 +1264,13 @@ def _install_fake_windows_connect(monkeypatch: pytest.MonkeyPatch) -> _FakeTrans
     """
     transport_obj = _FakeTransport()
 
-    async def _fake_create_pipe_connection(
-        protocol_factory: Any, _address: str
-    ) -> tuple[Any, Any]:
+    async def _fake_create_pipe_connection(protocol_factory: Any, _address: str) -> tuple[Any, Any]:
         return transport_obj, protocol_factory()
 
     loop = asyncio.get_running_loop()
-    monkeypatch.setattr(
-        loop, "create_pipe_connection", _fake_create_pipe_connection, raising=False
-    )
+    monkeypatch.setattr(loop, "create_pipe_connection", _fake_create_pipe_connection, raising=False)
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    _fixed_salt(monkeypatch)
     # The Windows-only import block binds these to None off Windows. Restore the
     # real ones -- asyncio.streams is cross-platform, and SetNamedPipeHandleState
     # is a genuine Win32 call that has to be neutralised here.

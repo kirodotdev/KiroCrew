@@ -12,23 +12,15 @@ Injection requires:
 
 from __future__ import annotations
 
-import sys
-import types
 from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-if "kiro_crew.slack.handler" not in sys.modules:
-    _stub = types.ModuleType("kiro_crew.slack.handler")
-    _stub.is_allowed_user = lambda uid: False  # type: ignore[attr-defined]
-    _stub.is_tracked_channel = lambda cid: False  # type: ignore[attr-defined]
-    sys.modules["kiro_crew.slack.handler"] = _stub
-
-from kiro_crew.cron import CronJob  # noqa: E402
-from kiro_crew.cron_script import ScriptContext  # noqa: E402
-from kiro_crew.dashboard.handlers import api_send_message  # noqa: E402
+from kiro_crew.cron import CronJob
+from kiro_crew.cron_script import ScriptContext
+from kiro_crew.dashboard.handlers import api_send_message
 
 JOB_ID = "job12345"
 
@@ -140,3 +132,32 @@ def test_notify_caller_session_cannot_be_overridden():
     ctx.notify("hello", session="origin", caller_session="cron:evil")
     _path, payload = ctx._post.call_args.args
     assert payload["caller_session"] == f"cron:{JOB_ID}"
+
+
+# ── the session-side entry point ──
+
+
+@pytest.mark.asyncio
+async def test_a_cron_send_message_is_delivered_as_cron_with_eviction(mock_sel):
+    """The handler names its `cron` origin and leaves idle vs running to the
+    session, asking a full live queue to drop its oldest entry."""
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.dashboard import session_deliver
+
+    slot = _live_running_slot()
+    state = _state_with_job(slot=slot)
+    deliver = AsyncMock(return_value=session_deliver.DELIVERED_QUEUED)
+    with patch.object(session_deliver, "deliver", deliver):
+        async with TestClient(TestServer(_make_app(state))) as c:
+            resp = await c.post(
+                "/api/send-message",
+                json={"text": "comments!", "session": "origin", "caller_session": f"cron:{JOB_ID}"},
+            )
+            data = await resp.json()
+    assert data["session"] is True
+    origin = deliver.await_args.args[3]
+    assert origin.kind == session_deliver.ORIGIN_CRON
+    assert origin.label == "autosde-Z"
+    assert deliver.await_args.args[1] is slot
+    assert deliver.await_args.kwargs["evict_oldest"] is True

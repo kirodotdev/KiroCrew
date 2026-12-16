@@ -27,9 +27,35 @@ import kiro_crew.apps.routes as routes_mod
 from conftest import requires_symlinks
 from kiro_crew.apps.routes import _is_safe_repo_identifier
 
-# ---------------------------------------------------------------------------
+
+def _transfer_env_for(sentinel: str, url: str, **extra: str) -> dict[str, str]:
+    """The whole blob-proxy transfer env: the builder's sentinel plus the network isolation.
+
+    Re-derived from ``_git_network_env`` so a key added to or dropped from the
+    anonymous or minimal spawn env fails the exact comparison below. The owner
+    config read is stubbed empty by :func:`_pin_transfer_git`; the temp HOME an
+    index-originated transfer gets is popped by :func:`_without_temp_home`.
+    """
+    from kiro_crew.apps.registry_pipeline.checkout import _GIT_CLONE_LOCALE
+    from kiro_crew.apps.registry_pipeline.subprocess_env import _git_network_env
+
+    return {**_git_network_env({"_env": sentinel}, url), "LC_ALL": _GIT_CLONE_LOCALE, **extra}
+
+
+def _without_temp_home(env: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in env.items() if k not in ("HOME", "XDG_CONFIG_HOME")}
+
+
+def _pin_transfer_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read no host git config and name one git, so the env compared is the code's own."""
+    import kiro_crew.apps.registry_pipeline.checkout as checkout_mod
+
+    monkeypatch.setattr(checkout_mod, "_read_owner_transfer_config", lambda *_a, **_kw: [])
+    monkeypatch.setattr(checkout_mod, "_trusted_git", lambda: "/usr/bin/git")
+    monkeypatch.setattr(routes_mod, "_trusted_git", lambda: "/usr/bin/git", raising=False)
+
+
 # No-bundled-entry blob clone-URL resolution (inline URL-form check)
-# ---------------------------------------------------------------------------
 
 
 class TestNoEntryBlobCloneUrlResolution:
@@ -144,13 +170,12 @@ class TestNoEntryBlobCloneUrlResolution:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # Invariant (registry cache re-read
-        # blocks the event loop).  Before the subtraction the no-entry branch ran
-        # ``clone_url = _registry_git_url(repo)``, which re-consulted
-        # ``get_registry_app_by_repo`` — an unbounded SYNCHRONOUS registry
-        # JSON read — a SECOND time on the async request path, stalling the
-        # gateway loop and heartbeat under a concurrent registry refresh.  The
-        # subtraction deletes that resolver and resolves the clone URL by a pure
-        # in-memory URL-form check, so the registry entry lookup happens exactly
+        # blocks the event loop).  Re-resolving the clone URL from ``repo`` in
+        # the no-entry branch would consult ``get_registry_app_by_repo`` — an
+        # unbounded SYNCHRONOUS registry JSON read — a SECOND time on the async
+        # request path, stalling the gateway loop and heartbeat under a
+        # concurrent registry refresh.  The handler resolves the clone URL by a
+        # pure in-memory URL-form check, so the registry entry lookup happens exactly
         # ONCE per request (the pre-read at the top of the handler) and never on
         # the no-entry branch.  ``_clone_url_for`` asserts the lookup call count
         # is exactly 1; a reintroduced second read would make it 2 and fail here.
@@ -161,9 +186,7 @@ class TestNoEntryBlobCloneUrlResolution:
         assert git_url == "https://github.com/org/external-app.git"
 
 
-# ---------------------------------------------------------------------------
 # GET /api/apps/blob — SSRF gate + cache
-# ---------------------------------------------------------------------------
 
 
 class TestBlobProxy:
@@ -237,8 +260,7 @@ class TestBlobProxy:
         # ``..`` segment or leading ``/`` in ``ref`` (mirroring the ``file_path``
         # guard) so a ``ref`` can only name a flat branch subtree under its own
         # ``repo_key``.  A traversal ``ref`` must 400 and never reach a fetch or a
-        # sibling repo-key cache read.  Fails at 803dddcb (regex + containment let
-        # it through); passes after.
+        # sibling repo-key cache read.
         _setup_env(tmp_path, monkeypatch)
         monkeypatch.setattr(routes_mod, "known_registry_repos", lambda: {"acme"})
 
@@ -293,6 +315,43 @@ class TestBlobProxy:
             assert resp.headers["Content-Type"] == "image/png"
             assert resp.headers["Cache-Control"] == "public, max-age=86400"
             assert await resp.read() == b"\x89PNG\r\n"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["logo.svg", "logo.png", "logo.jpg", "logo.webp", "logo.ico"])
+    async def test_a_served_blob_carries_a_sandbox_csp(
+        self, name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A registry author's art opened top-level must not run as a document on
+        the dashboard origin, so every served type gets the no-script sandbox."""
+        _setup_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(routes_mod, "known_registry_repos", lambda: {"acme"})
+        clone_url = "ssh://forge.example/org/acme.git"
+        monkeypatch.setattr(
+            routes_mod,
+            "get_registry_app_by_repo",
+            lambda repo: {"repo": repo, "gitUrl": clone_url, "branch": "main"},
+        )
+
+        async def _must_not_fetch(*args: Any, **kwargs: Any) -> bool:
+            raise AssertionError("cache hit must not trigger a clone")
+
+        monkeypatch.setattr(routes_mod, "_fetch_git_blob", _must_not_fetch)
+        cache = (
+            routes_mod._blob_cache_dir() / routes_mod._blob_cache_key("acme", clone_url) / "main"
+        )
+        cache.mkdir(parents=True)
+        (cache / name).write_bytes(
+            b'<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>'
+        )
+
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get(
+                "/api/apps/blob", params={"repo": "acme", "path": name, "ref": "main"}
+            )
+            assert resp.status == 200
+            csp = resp.headers["Content-Security-Policy"]
+            assert "sandbox" in csp.split("; ")
+            assert "default-src 'none'" in csp
 
     @pytest.mark.asyncio
     async def test_serving_a_cached_blob_refreshes_its_mtime(
@@ -448,8 +507,7 @@ class TestBlobProxy:
         # on A's URL; the resolver now returns B's entry (a DIFFERENT clone URL) for
         # the same key.  The request must NOT serve A's cached bytes — the
         # provenance-bound key differs, so it is a cache miss and the (faked) fetch
-        # runs instead.  Fails at 803dddcb (repo-string key → A's bytes served);
-        # passes after.
+        # runs instead.  A repo-string cache key would serve A's bytes.
         _setup_env(tmp_path, monkeypatch)
         monkeypatch.setattr(routes_mod, "known_registry_repos", lambda: {"acme"})
 
@@ -610,12 +668,10 @@ class TestBlobProxy:
         assert not _is_safe_repo_identifier("org/app")
 
 
-# ---------------------------------------------------------------------------
 # Blob-fetch credential posture (same-repo carve-out at the
 # third clone chokepoint).  These pin the env + sandbox-mode PAIR the blob
 # clone uses per origin, without asserting raw git argv (wrap_argv is patched
 # to capture only the mode it was handed).
-# ---------------------------------------------------------------------------
 
 
 class _FakeProc:
@@ -752,11 +808,15 @@ class TestFetchGitBlobCredentialPosture:
         monkeypatch.setattr(routes_mod, "minimal_env", lambda **extra: {"_env": "minimal"})
         monkeypatch.setattr(routes_mod, "anonymous_git_env", lambda **extra: {"_env": "anonymous"})
         monkeypatch.setattr(routes_mod, "_context_clone_sandbox_mode", lambda url: "context-mode")
+        _pin_transfer_git(monkeypatch)
 
         def _fake_wrap(cmd: list[str], *, mode: str, **kwargs: Any) -> tuple[list[str], None]:
             captured["mode"] = mode
             # ``wrap_argv_async`` hands the socket request on only when it is set.
             captured["forward"] = kwargs.get("forward_ssh_auth_sock", False)
+            # Asked which forward it applied, the wrap reports the request, or a refusal.
+            applied = captured["forward"] and not captured.get("wrap_refuses_agent")
+            kwargs.get("forward_ssh_auth_sock_out", []).append(applied)
             # The clone argv is ``git clone ... <git_url> <tmp_root>`` — the URL
             # the process will actually clone is the second-to-last element.  We
             # DON'T assert the full argv (wrap_argv/cgroup lesson); we read back
@@ -807,9 +867,10 @@ class TestFetchGitBlobCredentialPosture:
         )
 
         assert ok is False  # the fake clone fails → graceful fallback
-        # Same-repo carve-out flips BOTH knobs together.
+        # Same-repo carve-out flips BOTH knobs together. The transfer env is built
+        # on minimal_env (the sentinel) and carries the network isolation on top.
         assert cap["mode"] == "context-mode"
-        assert cap["env"] == {"_env": "minimal"}
+        assert cap["env"] == _transfer_env_for("minimal", url)
         # The privilege escalation left an SEL audit record for the URL cloned.
         assert cap["grants"] == [("app_blob_proxy", url)]
         # The threaded URL is the one actually cloned — decision and clone agree.
@@ -835,7 +896,9 @@ class TestFetchGitBlobCredentialPosture:
 
         assert ok is False
         assert cap["mode"] == "strict"
-        assert cap["env"] == {"_env": "anonymous"}
+        assert _without_temp_home(cap["env"]) == _transfer_env_for(
+            "anonymous", "ssh://forge.example/org/sibling.git"
+        )
         # The default (anonymous) path grants no credentials → no audit record.
         assert cap["grants"] == []
         assert cap["cloned_url"] == "ssh://forge.example/org/sibling.git"
@@ -861,6 +924,43 @@ class TestFetchGitBlobCredentialPosture:
 
         assert ok is False  # the fake clone fails → graceful fallback
         assert cap["forward"] is owner_designated
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("posture", ["default", "owner", "owner-wrap-refuses-agent"])
+    async def test_blob_clone_is_handed_a_live_agent_socket_only_for_the_owners_url(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, posture: str
+    ) -> None:
+        """Only the owner's clone, and only when its wrap keeps the agent, is found a socket."""
+        from kiro_crew.apps.registry_pipeline import subprocess_env
+
+        _setup_env(tmp_path, monkeypatch)
+        url = "ssh://forge.example/org/registry.git"
+        cap = self._capture(monkeypatch, url)
+        cap["wrap_refuses_agent"] = posture == "owner-wrap-refuses-agent"
+        live = "/tmp/ssh-live/agent.2"
+        # raising=False: on a tree without the repair this fails on its assertion below.
+        monkeypatch.setattr(
+            subprocess_env,
+            "resolve_ssh_auth_sock",
+            lambda env: env.update(SSH_AUTH_SOCK=live),
+            raising=False,
+        )
+
+        ok = await routes_mod._fetch_git_blob(
+            url,
+            "main",
+            "assets/logo.png",
+            tmp_path / "out.png",
+            git_url=url,
+            owner_designated=posture != "default",
+        )
+
+        assert ok is False  # the fake clone fails → graceful fallback
+        # Only the owner's clone whose wrap keeps the agent is handed the live socket;
+        # a default (anonymous) or refused clone starts with no socket.
+        agent = {"SSH_AUTH_SOCK": live} if posture == "owner" else {}
+        sentinel = "anonymous" if posture == "default" else "minimal"
+        assert _without_temp_home(cap["env"]) == _transfer_env_for(sentinel, url, **agent)
 
     @pytest.mark.asyncio
     async def test_injected_cloneurl_never_becomes_the_credentialed_clone_target(
@@ -905,7 +1005,7 @@ class TestFetchGitBlobCredentialPosture:
         )
         assert ok is False
         assert cap["mode"] == "context-mode"
-        assert cap["env"] == {"_env": "minimal"}
+        assert cap["env"] == _transfer_env_for("minimal", url_a)
         assert cap["grants"] == [("app_blob_proxy", url_a)]
         assert cap["cloned_url"] == url_a
         assert all(url_b not in grant for _op, grant in cap["grants"])
@@ -1100,8 +1200,7 @@ class TestBlobProxyOwnerDesignatedWiring:
         # configured branch; a differing ``ref`` never attaches credentials
         # (``owner_designated`` False → anonymous+strict, still serving a public
         # branch).  The paired control above pins that ``ref=main`` (the configured
-        # branch) on the SAME entry IS credentialed.  Fails at 803dddcb (grant
-        # ignores ref); passes after.
+        # branch) on the SAME entry IS credentialed.
         import kiro_crew.apps.registry as reg_mod
 
         url = "ssh://forge.example/org/registry.git"
@@ -1202,11 +1301,9 @@ class TestBlobProxyOwnerDesignatedWiring:
         # urlA would clone urlB (a different private repo) WITH those credentials.
         #
         # Simulate the concurrent refresh: the entry lookup returns the
-        # owner-designated urlA entry (the decision + the threaded URL).  The
-        # standalone clone-URL resolver that a callee-side re-resolution would
-        # have gone through has been DELETED, so there is structurally no second
-        # read to race: the clone uses the THREADED urlA.  At c6fa20c7 the callee
-        # re-resolved from ``repo`` and would clone urlB with credentials.  We
+        # owner-designated urlA entry (the decision + the threaded URL).  There is
+        # no standalone clone-URL resolver for the callee to re-run, so there is
+        # structurally no second read to race: the clone uses the THREADED urlA.  We
         # drive the real ``handle_blob_proxy`` + ``_fetch_git_blob`` with only the
         # subprocess/env/sandbox faked, so the threading is exercised end to end
         # (never the raw git argv — we read back only the cloned URL and the
@@ -1238,6 +1335,7 @@ class TestBlobProxyOwnerDesignatedWiring:
         monkeypatch.setattr(routes_mod, "minimal_env", lambda **extra: {"_env": "minimal"})
         monkeypatch.setattr(routes_mod, "anonymous_git_env", lambda **extra: {"_env": "anonymous"})
         monkeypatch.setattr(routes_mod, "_context_clone_sandbox_mode", lambda url: "context-mode")
+        _pin_transfer_git(monkeypatch)
 
         def _fake_wrap(cmd: list[str], *, mode: str, **_kwargs: Any) -> tuple[list[str], None]:
             captured["mode"] = mode
@@ -1274,7 +1372,7 @@ class TestBlobProxyOwnerDesignatedWiring:
         assert url_b not in captured["cloned_url"]
         # Owner credentials were granted for urlA — and the SEL grant names urlA,
         # so credentials never reached urlB.
-        assert captured["env"] == {"_env": "minimal"}
+        assert captured["env"] == _transfer_env_for("minimal", url_a)
         assert captured["mode"] == "context-mode"
         assert grants == [("app_blob_proxy", url_a)]
         assert all(url_b not in g for _op, g in grants)
@@ -1289,8 +1387,8 @@ class TestBlobProxyOwnerDesignatedWiring:
         # two configured registries — A (owner-designated for repo key X) and B (a
         # separately-configured registry that also lists an app keyed X) — both
         # claim X, a request reachable only through B resolves to A's
-        # owner-designated entry.  Before the provenance gate the handler then
-        # granted A's owner credentials and cloned A's private repo, serving A's
+        # owner-designated entry.  Without the provenance gate the handler would
+        # grant A's owner credentials and clone A's private repo, serving A's
         # private image bytes to a B-reachable caller.
         #
         # The gate: the credentialed carve-out is reachable ONLY when exactly ONE
@@ -1301,8 +1399,7 @@ class TestBlobProxyOwnerDesignatedWiring:
         # bytes are never cloned with a grant on a B-reachable request.  We drive
         # the real ``handle_blob_proxy`` + ``_fetch_git_blob`` with only the
         # subprocess/env/sandbox faked, reading back the env/mode PAIR and the SEL
-        # grants (never the raw git argv).  Fails at 64df951a (repo-keyed lookup
-        # grants A's credentials); passes after.
+        # grants (never the raw git argv).
         import kiro_crew.apps.registry as reg_mod
 
         _setup_env(tmp_path, monkeypatch)
@@ -1327,6 +1424,7 @@ class TestBlobProxyOwnerDesignatedWiring:
         monkeypatch.setattr(routes_mod, "minimal_env", lambda **extra: {"_env": "minimal"})
         monkeypatch.setattr(routes_mod, "anonymous_git_env", lambda **extra: {"_env": "anonymous"})
         monkeypatch.setattr(routes_mod, "_context_clone_sandbox_mode", lambda url: "context-mode")
+        _pin_transfer_git(monkeypatch)
 
         def _fake_wrap(cmd: list[str], *, mode: str, **_kwargs: Any) -> tuple[list[str], None]:
             captured["mode"] = mode
@@ -1359,7 +1457,7 @@ class TestBlobProxyOwnerDesignatedWiring:
         # Ambiguous provenance → anonymous + strict.  The load-bearing assertion:
         # owner credentials (minimal_env + context sandbox mode) are NEVER used,
         # so A's private repo is not cloned with a grant on a B-reachable request.
-        assert captured["env"] == {"_env": "anonymous"}
+        assert _without_temp_home(captured["env"]) == _transfer_env_for("anonymous", url_a)
         assert captured["mode"] == "strict"
         # No credential grant was made, so nothing is SEL-audited as an escalation.
         assert grants == []
@@ -1381,9 +1479,8 @@ class TestBlobProxyOwnerDesignatedWiring:
         # ``asyncio.to_thread``; this one must be too.
         #
         # Assert via thread-identity: the resolver must observe a threadpool-worker
-        # thread, NOT the event-loop thread.  At 64df951a the call is synchronous
-        # inline, so it runs on the loop thread and this fails; after the offload
-        # it runs on a worker and passes.  (Indexing ``ran_on[0]`` is deliberate: a
+        # thread, NOT the event-loop thread.  An inline synchronous call runs on
+        # the loop thread and fails this.  (Indexing ``ran_on[0]`` is deliberate: a
         # resolver that never ran raises rather than passing vacuously.)
         import kiro_crew.apps.registry as reg_mod
 
@@ -1420,4 +1517,112 @@ class TestBlobProxyOwnerDesignatedWiring:
 
         assert ok is False  # the fake clone fails → graceful fallback
         # The resolver ran off the event-loop thread (on a threadpool worker).
+        assert ran_on[0] != loop_thread
+
+
+# Blob cache directory creation runs off the event loop
+
+
+def _record_mkdir_threads(monkeypatch: pytest.MonkeyPatch, target: Path) -> list[str]:
+    """Wrap ``Path.mkdir`` and record the thread each ``target.mkdir`` call ran on.
+
+    Every other ``mkdir`` passes straight through, so the test harness's own
+    directories are unaffected.
+    """
+    real_mkdir = Path.mkdir
+    ran_on: list[str] = []
+
+    def _mkdir(self: Path, *args: Any, **kwargs: Any) -> None:
+        if self == target:
+            ran_on.append(threading.current_thread().name)
+        real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", _mkdir)
+    return ran_on
+
+
+class TestBlobCacheMkdirOffLoop:
+    """Both blob-cache ``mkdir`` calls run on a worker thread, not the event loop.
+
+    ``handle_blob_proxy`` creates the cache directory after the containment check
+    and before the cache lookup; ``_fetch_git_blob`` creates it again before it
+    writes the fetched bytes. On a slow or hung data-home mount an inline
+    ``mkdir`` would stall every session on the gateway loop.
+    """
+
+    @pytest.mark.asyncio
+    async def test_handler_creates_cache_dir_off_the_loop(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _setup_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(routes_mod, "known_registry_repos", lambda: {"acme"})
+        clone_url = "ssh://forge.example/org/acme.git"
+        monkeypatch.setattr(
+            routes_mod,
+            "get_registry_app_by_repo",
+            lambda repo: {"repo": repo, "gitUrl": clone_url, "branch": "main"},
+        )
+        cache_dir = (
+            routes_mod._blob_cache_dir()
+            / routes_mod._blob_cache_key("acme", clone_url)
+            / "main"
+            / "assets"
+        )
+        loop_thread = threading.current_thread().name
+        ran_on = _record_mkdir_threads(monkeypatch, cache_dir)
+
+        async def _fail(*args: Any, **kwargs: Any) -> bool:
+            return False
+
+        monkeypatch.setattr(routes_mod, "_fetch_git_blob", _fail)
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get(
+                "/api/apps/blob",
+                params={"repo": "acme", "path": "assets/logo.png", "ref": "main"},
+            )
+            assert resp.status == 502
+
+        # The handler created the directory (indexing ``ran_on[0]`` fails rather
+        # than passing vacuously if it never did), and not on the loop thread.
+        assert cache_dir.is_dir()
+        assert ran_on[0] != loop_thread
+
+    @pytest.mark.asyncio
+    async def test_fetch_creates_cache_dir_off_the_loop(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import kiro_crew.apps.registry as reg_mod
+
+        monkeypatch.setattr(reg_mod, "is_clone_host_trusted", lambda url: True)
+        monkeypatch.setattr(routes_mod, "minimal_env", lambda **extra: {"BASE": "1"})
+        monkeypatch.setattr(routes_mod, "_context_clone_sandbox_mode", lambda url: "context-mode")
+        monkeypatch.setattr(routes_mod, "_sel_credential_grant", lambda *args: None)
+
+        async def _split_fetch(
+            git_url: str,
+            branch: str,
+            dest: Path,
+            log_lines: list[str],
+            **kwargs: Any,
+        ) -> None:
+            (dest / "assets").mkdir(parents=True)
+            (dest / "assets" / "logo.png").write_bytes(b"png")
+            return None
+
+        monkeypatch.setattr(routes_mod, "_git_fetch_branch", _split_fetch)
+
+        cache_path = tmp_path / "cache" / "acme" / "main" / "logo.png"
+        loop_thread = threading.current_thread().name
+        ran_on = _record_mkdir_threads(monkeypatch, cache_path.parent)
+
+        assert await routes_mod._fetch_git_blob(
+            "acme",
+            "main",
+            "assets/logo.png",
+            cache_path,
+            git_url="https://user:secret@example.invalid/owner/registry.git",
+            owner_designated=True,
+        )
+
+        assert cache_path.read_bytes() == b"png"
         assert ran_on[0] != loop_thread

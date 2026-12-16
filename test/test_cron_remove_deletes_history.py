@@ -20,11 +20,18 @@ from unittest.mock import MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from dashboard_owner_helpers import as_owner
 
 import kiro_crew.cron as cron_mod
 import kiro_crew.mcp_cron as mcp_cron
 from kiro_crew.cron import CronService
 from kiro_crew.cron_history import CronRunRecord
+
+# ``add_job`` imports this module on first use, and it binds ``sel`` by name at import.
+# Imported here, before the fixture below replaces ``kiro_crew.sel.sel``, so that binding
+# is the real accessor and not a stand-in that outlives the test (see the same import in
+# ``test_cron_auto_pause_limit.py``).
+from kiro_crew.dashboard import chat_folders_paths  # noqa: F401
 from kiro_crew.dashboard.handlers.cron import api_cron_delete
 
 
@@ -202,7 +209,8 @@ def test_control_the_dashboard_route_deletes_the_history_once(service, tmp_path,
     monkeypatch.setattr(history, "_delete_job_history_sync", _counting_delete)
     state = MagicMock()
     state.crons = service
-    app = web.Application()
+    state.owner_id = ""
+    app = as_owner(web.Application())
     app["state"] = state
     app.router.add_delete("/api/crons/{job_id}", api_cron_delete)
 

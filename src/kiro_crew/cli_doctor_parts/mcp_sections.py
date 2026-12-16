@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         sel,
         user_json,
         warm_backend,
+        withheld_by_auto_deny_tools,
         withheld_by_confirm_tools,
         without_mcp_refs,
     )
@@ -238,12 +239,18 @@ def _doctor_mcp_tools(
         # both whether doctor may mint a grant and whether an existing one stands.
         # A grant is the bare ref or any per-tool ``@server/tool`` spelling of it.
         granted = any(mcp_ref_owned_by(t, (name,)) for t in allowed)
-        # The operator's own ``hooks.confirm_tools`` withholds through the same
-        # chokepoint; name it, so it does not read as an enterprise ceiling.
-        by_confirm = withheld_by_confirm_tools(ref)
+        # The operator's own ``hooks.confirm_tools`` and ``hooks.auto_deny_tools``
+        # withhold through the same chokepoint; name them, so they do not read as
+        # an enterprise ceiling.
+        if withheld_by_confirm_tools(ref):
+            operator_key: str | None = "hooks.confirm_tools"
+        elif withheld_by_auto_deny_tools(ref):
+            operator_key = "hooks.auto_deny_tools"
+        else:
+            operator_key = None
         if not may_skip_gate_now(ref) and granted and declined:
             config_changed = True
-            cause = "withheld by hooks.confirm_tools" if by_confirm else "forbidden by ceiling"
+            cause = f"withheld by {operator_key}" if operator_key else "forbidden by ceiling"
             issues.append(f"{ref} auto-approve {cause} (repair from the owning install)")
         elif not may_skip_gate_now(ref):
             # REVOKE, not merely "do not add". A grant can predate the ceiling —
@@ -272,7 +279,7 @@ def _doctor_mcp_tools(
                         source="cli_doctor",
                         resources=(
                             f"{ref} auto-approve revoked "
-                            f"({'hooks.confirm_tools' if by_confirm else 'governance ceiling'}); "
+                            f"({operator_key or 'governance ceiling'}); "
                             "calls go through the approval gate"
                         ),
                     )
@@ -281,7 +288,7 @@ def _doctor_mcp_tools(
             # Governed hosts otherwise give no reason why a server the user
             # enabled still prompts on every call — say it once, here, so
             # `kirocrew doctor` explains it.
-            source = "hooks.confirm_tools" if by_confirm else "security policy"
+            source = operator_key or "security policy"
             print(f"  {ref}: 🔒 auto-approve withheld by {source} — calls will prompt")
         elif ref not in allowed and name not in _NO_BLANKET_ALLOW_MCPS and not gate_closed:
             # Computer use is never blanket-allowed here: see _NO_BLANKET_ALLOW_MCPS.
@@ -400,7 +407,15 @@ def _doctor_mcp_tools(
         if server.status == "ok":
             count = len(server.tools)
             noun = "tool" if count == 1 else "tools"
-            print(f"  {ref}: ✅ {count} {noun}")
+            if server.probe_mode == "declared":
+                # No handshake ran: the list is the package's own declaration
+                # (mcp_discovery_probe), so the server is not shown as proven.
+                print(
+                    f"  {ref}: ⚠️  {count} {noun} "
+                    "(declared list; the server was not started to check it)"
+                )
+            else:
+                print(f"  {ref}: ✅ {count} {noun}")
             continue
         head, _, detail = (server.error or "unknown error").partition("\n")
         print(f"  {ref}: ❌ {head or 'unknown error'}")
@@ -408,6 +423,27 @@ def _doctor_mcp_tools(
             for line in detail.splitlines():
                 print(f"      {line}")
         issues.append(f"{ref} probe")
+
+
+def _doctor_unused_own_entries() -> None:
+    """One MCP Tools row per own server entry the default agent does not run.
+
+    The latest rebuild's record (``mcp_dropped_servers.load_unused_own``): an entry
+    in the user's MCP file under the name of a server the edition ships, naming
+    another program or a URL. The edition's server runs under that name, so the
+    probe above reports that one healthy while the user's own is never started.
+    Advisory, not an issue: the precedence is by design and which server to keep is
+    the user's call. The record already holds a URL cut to its scheme and host
+    (``mcp_dropped_servers._shown_command``), so it is printed as stored.
+    """
+    from kiro_crew.mcp_dropped_servers import load_unused_own
+
+    for name, rec in load_unused_own().items():
+        print(
+            f"  @{name}: ⚠️  your own entry in {rec['file']} ({rec['command']}) is not used: "
+            "Kiro Crew comes with a server of the same name and runs that one. "
+            "Give yours a different name in that file to run it too."
+        )
 
 
 def _doctor_whoami_governance() -> bool | None:
@@ -418,28 +454,12 @@ def _doctor_whoami_governance() -> bool | None:
     Center user in without writing them: the sign-in then lives only in
     ``auth_kv``, under the same ``kirocli:odic:`` key names a Builder ID sign-in
     uses, so no key-name check can tell the two apart. ``kiro-cli whoami``
-    names the account type directly and no store value is read here.
-
-    ``True`` for Identity Center or an API key, ``False`` for Builder ID, a
-    social sign-in or no sign-in at all, and ``None`` when nothing is known
-    (whoami would not run or answer, or named a type this code does not know).
+    names the account type directly and no store value is read here. The
+    answers are :func:`~kiro_crew.cloud.login_target.whoami_governance`'s.
     """
-    from kiro_crew.cloud.login_target import (
-        ACCOUNT_TYPE_API_KEY,
-        ACCOUNT_TYPE_IDENTITY_CENTER,
-        discover_local_identity,
-        is_personal_account_type,
-    )
+    from kiro_crew.cloud.login_target import whoami_governance
 
-    identity = discover_local_identity()
-    if identity is None:
-        return None
-    account_type = str(identity.get("account_type") or "")
-    if account_type in (ACCOUNT_TYPE_IDENTITY_CENTER, ACCOUNT_TYPE_API_KEY):
-        return True
-    if not account_type or is_personal_account_type(account_type):
-        return False
-    return None
+    return whoami_governance()
 
 
 def _doctor_mcp_governance(
@@ -460,11 +480,26 @@ def _doctor_mcp_governance(
     therefore still reports it healthy, so an affected host reads green here
     while `spawn_run`, `cron_add` and `learn_add` are absent from every session.
     """
+    from kiro_crew.kas_registry_loopback import REGISTRY_GOVERNED_ANSWER
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
     try:
         declared = KiroCrewConfig.load().agent.mcp_registry_mode
     except Exception:
         logger.debug("config load failed in governance check", exc_info=True)
         declared = False
+    # The admin's security policy can declare it for the whole fleet, and then a
+    # local write cannot turn it off.
+    by_policy = registry_mode_set_by_policy()
+    declared = declared is True or by_policy
+    off_fix = (
+        "ask your administrator to change mcp_registry_mode in the security policy"
+        if by_policy
+        else "kirocrew config set agent.mcp_registry_mode false"
+    )
+    # The KAS start check is the host's answer, which a local identity read can
+    # miss; under a policy-set mode nobody here can start a chat with the mode off.
+    governed_answer = "" if by_policy else f"      {REGISTRY_GOVERNED_ANSWER}"
 
     # Same hardened reader as the Model section's spec reads: the agents dir is
     # user-writable, so an oversized or sensitively-symlinked spec is refused
@@ -530,8 +565,10 @@ def _doctor_mcp_governance(
                 print("  ⚠️  registry markers are present on the spec without the declaration")
             print(
                 "      run `kiro-cli whoami`. On a Builder ID or social sign-in kiro-cli "
-                "drops these servers; fix:  kirocrew config set agent.mcp_registry_mode false"
+                f"drops these servers; fix:  {off_fix}"
             )
+            if governed_answer:
+                print(governed_answer)
             print(f"      affected: {', '.join(marked) if marked else names}")
             issues.append("MCP governance identity unknown")
             return
@@ -555,7 +592,9 @@ def _doctor_mcp_governance(
         else:
             print("  ❌ registry markers are present on the spec without the declaration")
         print(f"      affected: {', '.join(marked) if marked else names}")
-        print("      fix:  kirocrew config set agent.mcp_registry_mode false")
+        print(f"      fix:  {off_fix}")
+        if governed_answer:
+            print(governed_answer)
         issues.append("MCP registry mode on non-IDC account")
         return
 
@@ -572,9 +611,15 @@ def _doctor_mcp_governance(
         print("  cannot verify the registry itself — that lives with your administrator")
         print(f"      these names must be allow-listed, exactly: {names}")
         print(
-            "      if tools are still missing in sessions, the account may no longer be "
-            "registry-governed — try `kirocrew config set agent.mcp_registry_mode false`"
+            "      if tools are still missing in sessions, the registry's catalog may not "
+            "list them (the enterprise MCP governance guide has the entries)"
         )
+        print(
+            "      turn registry mode off only on a profile that is no longer "
+            "registry-governed: " + (off_fix if by_policy else f"`{off_fix}`")
+        )
+        if governed_answer:
+            print(governed_answer)
         return
 
     print("  registry mode: off")

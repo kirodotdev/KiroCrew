@@ -3,7 +3,7 @@
  * /api/terminal/sessions config.
  *
  * The "Run in Terminal" button on shell code blocks is gated in
- * EditableCodeBlock behind `useTerminalEnabled()`, which reads a module-level
+ * RunnableCodeBlock behind `useTerminalEnabled()`, which reads a module-level
  * flag in terminalRegistry (`_enabled`, initialised to false). App is the ONE
  * place that flips that flag on, via:
  *
@@ -11,7 +11,7 @@
  *   useEffect(() => { setTerminalEnabledFlag(terminalEnabled) }, [terminalEnabled])
  *
  * This wiring is easy to drop silently in an App.tsx rewrite: existing
- * EditableCodeBlock / terminalRegistry tests exercise the gate GIVEN the flag --
+ * RunnableCodeBlock / terminalRegistry tests exercise the gate GIVEN the flag --
  * none assert that App actually sets it, so such a regression slips through
  * green tests. These tests pin the App-to-registry contract directly so a
  * future App.tsx refactor can't silently drop it:
@@ -21,8 +21,8 @@
  *   3. the probe FAILS (non-OK / error) -> App keeps the flag ON (default-on):
  *      a transient failure must not hide an enabled terminal
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { waitFor } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
+import { act, waitFor } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { server } from '../../integration/mocks/server'
 import { renderWithProviders } from './helpers'
@@ -118,8 +118,11 @@ describe('App terminal-enabled registry flag sync', () => {
     )
     renderWithProviders(<App />, { route: '/chat' })
     await waitFor(() => expect(isTerminalEnabled()).toBe(false))
-    // A second settle window guards against a late async re-flip.
-    await new Promise(r => setTimeout(r, 20))
+    // A second settle window guards against a late async re-flip. Fake timers go on only now that the
+    // render has settled; the 20ms window is advanced inside act so late App updates land in it.
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(20) })
     expect(isTerminalEnabled()).toBe(false)
   })
 })

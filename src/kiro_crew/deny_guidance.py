@@ -45,10 +45,15 @@ import because the rules an EDITION contributes arrive through the
 
 The remediation prose is static, and none of it is interpolated from the command,
 which is what keeps it safe to hand back to a model that may be acting on
-injected content: it names the sanctioned path, never a way around the rule. The
-one interpolated value anywhere in the module is the server id
-:func:`credential_tool_hint` names, which comes from the host's own MCP
-configuration rather than from the refused call.
+injected content: it names the sanctioned path, never a way around the rule.
+:func:`credential_tool_hint` reads the host's MCP configuration only to decide
+whether it is sent, and puts no value from it into its text.
+
+A rule may carry its own ``note`` (``DeniedCommandRule.note``), and a refusal by
+that rule is answered with the note instead of its class's prose. That is how an
+edition names its own sanctioned route for a rule it contributes, which the core
+must not name. A note is written by the rule's author and never taken from the
+refused call, so it is as static as the prose here.
 """
 
 from __future__ import annotations
@@ -58,10 +63,13 @@ import re
 import time
 from typing import Any, Iterable, Mapping
 
-from kiro_crew import security
+from kiro_crew import platform_compat, security
 from kiro_crew.platform import context as platform_context
 from kiro_crew.platform.capability_bound import bind_capability_manager
 from kiro_crew.platform.defaults import DefaultCapabilityManager
+from kiro_crew.security import denied_rules
+from kiro_crew.security import s3_direction as _s3_direction
+from kiro_crew.security.diagnostics import refusal_rule_id
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +96,36 @@ DENY_CLASS_STATEMENT_TEXT = "statement_text"
 #: other class's remediation presumes a real match, and a refusal that reads as
 #: one sends an agent hunting for a credential in an ordinary project file.
 DENY_CLASS_PATH_UNVERIFIED = "path_unverified"
+#: A download piped straight into a shell (``curl ... | sh``) — the usual shape
+#: of a one-line installer. Its own class because the next step is not obvious
+#: and the wrong guesses are both bad: re-spelling it, or saving the script to a
+#: file and running that (the same action in two steps), or promising the user a
+#: permission that does not exist. The step that IS open is handing the user the
+#: command to run in their own terminal.
+DENY_CLASS_REMOTE_SCRIPT = "remote_script"
+
+#: An ``aws s3 cp|mv|sync`` the direction reader could not read on a line that
+#: LOOKS like a download (an ``s3://`` source, a local destination). The three
+#: ``credential-exfil-s3-*`` rows exist to stop an UPLOAD, so their
+#: :data:`DENY_CLASS_EXFIL_SHAPE` prose ("move a local file's contents off this
+#: host") misdescribes a download. The reader treats a shape it cannot parse as a
+#: possible upload and denies, so the actionable step is to write the download in
+#: a form the reader CAN read, not to hand the file to the user. Chosen only when
+#: the subject is download-shaped; an actual upload keeps the exfil-shape prose.
+DENY_CLASS_S3_UNREAD_DOWNLOAD = "s3_unread_download"
+
+#: The ``-d @`` file-body row (``data-exfil-curl-file-body``). The gate matches
+#: that text anywhere on the line, so it also stops a ``date`` epoch conversion or
+#: a search for the flag itself, and the exfil-shape prose names no form that
+#: passes. This class keeps the upload answer and adds the forms that do pass.
+#: Chosen only for the exfil GATE's refusal, by the rule id on its own diagnostic
+#: line. The regex tier's row for the same id matches ``curl`` with a ``--data @``
+#: form; it applies the SAME inert-line carve-out as the substring tier
+#: (``deny_gate_narrowing._file_body_narrows``), so on POSIX an inert search this prose says
+#: passes passes both tiers. On Windows that narrower returns False, so the regex
+#: tier stays fail-closed there.
+DENY_CLASS_FILE_BODY_TEXT = "file_body_text"
+_FILE_BODY_RULE_ID = "data-exfil-curl-file-body"
 
 #: Ordered (class, anchors) rules, matched case-insensitively as substrings of
 #: the refusal text. Order is precedence and is load bearing: a command can
@@ -109,6 +147,7 @@ _CLASS_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
         DENY_CLASS_AWS_CREDENTIAL,
         (
             ".aws",
+            # The full variable names are in _NAMED_PATTERN_ANCHORS below.
             "aws_secret",
             "aws_access",
             "aws_session",
@@ -153,8 +192,31 @@ _CLASS_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
 )
 
+#: Anchors matched against the pattern a refusal names (:func:`_named_identity`)
+#: only, never the rest of its text or the subject. Each one is checked at its
+#: class's place in :data:`_CLASS_ANCHORS`, so the precedence order is the same.
+#:
+#: The AWS credential variables are spelled in full because the end boundary
+#: refuses a following "_": a short form such as "aws_secret" can never match
+#: AWS_SECRET_ACCESS_KEY. Only the named pattern is read because other refusal
+#: text often quotes a command that names a variable without reading it. A SigV4
+#: upload (``curl --aws-sigv4 ... --user "$AWS_ACCESS_KEY_ID:..." -d @body.json``)
+#: names them in its title, and a governance refusal quotes the command it
+#: refused, under a rule that may deny ``aws`` itself; credential-read prose is
+#: false for both. A glob-tier or operator-pattern refusal names the variable as
+#: its pattern, and is classified.
+_NAMED_PATTERN_ANCHORS: Mapping[str, tuple[str, ...]] = {
+    DENY_CLASS_AWS_CREDENTIAL: (
+        "aws_secret_access_key",
+        "aws_access_key_id",
+        "aws_session_token",
+    ),
+}
 
-def _anchor_matcher(anchor: str, *, allow_plural: bool = False) -> re.Pattern[str]:
+
+def _anchor_matcher(
+    anchor: str, *, allow_plural: bool = False, edge: str = "[0-9a-z_]"
+) -> re.Pattern[str]:
     """An anchor matcher whose edges cannot land in the middle of a word.
 
     A bare substring test misfires on the short anchors: ``sso`` occurs inside
@@ -166,15 +228,20 @@ def _anchor_matcher(anchor: str, *, allow_plural: bool = False) -> re.Pattern[st
     ``.ssh``), where ``\\b`` would instead REQUIRE a word character before the
     dot and stop matching the paths those anchors are for.
 
-    ``allow_plural`` additionally accepts a trailing ``s``, and is opt-in because
-    the two callers want different things. A CLASS ANCHOR is matched against
-    refusal text produced by :mod:`kiro_crew.security`, whose wording is fixed, so
-    tolerating inflections there would only widen it for no gain. A SERVER KEYWORD
-    is matched against names a third party chose, and the idiomatic spelling is
-    the plural — ``aws-credentials``, "vends credentials" — so a singular-only
-    boundary silently drops exactly the servers the hint exists to find.
+    The two callers read different text, so ``allow_plural`` and *edge* are
+    theirs to set. A CLASS ANCHOR is matched against a refusal reason plus the
+    refused command, both carrying interpolated text (an operator's own deny
+    pattern, an MCP tool reference) where snake_case is the norm; there ``_``
+    stays a word character, because a separator would answer
+    ``@db/drop_sso_sessions`` with SSO-login prose. Its anchors are spelled as
+    the refusal wording is, so it takes no inflection either. A SERVER KEYWORD
+    is matched against an identifier a third party chose, where ``_`` separates
+    words as ``-`` does (``iam_role_helper``), so its caller passes an *edge*
+    without ``_``; and the idiomatic vendor spelling is the plural —
+    ``aws-credentials``, "vends credentials" — so it sets ``allow_plural``,
+    without which the boundary silently drops exactly the servers the hint
+    exists to find.
     """
-    edge = "[0-9a-z_]"
     prefix = f"(?<!{edge})" if re.match(edge, anchor[:1]) else ""
     suffix = f"(?!{edge})" if re.match(edge, anchor[-1:]) else ""
     plural = "s?" if allow_plural else ""
@@ -186,6 +253,12 @@ _CLASS_MATCHERS: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = tuple(
     (deny_class, tuple(_anchor_matcher(anchor) for anchor in anchors))
     for deny_class, anchors in _CLASS_ANCHORS
 )
+
+#: Precompiled form of :data:`_NAMED_PATTERN_ANCHORS`.
+_NAMED_PATTERN_MATCHERS: Mapping[str, tuple[re.Pattern[str], ...]] = {
+    deny_class: tuple(_anchor_matcher(anchor) for anchor in anchors)
+    for deny_class, anchors in _NAMED_PATTERN_ANCHORS.items()
+}
 
 
 #: Built-in rule CATEGORY → the class its rules fall back to. Only the
@@ -201,16 +274,22 @@ _CLASS_MATCHERS: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = tuple(
 #: writing -- and the bare pattern line reads as a verdict on SQL the agent never
 #: ran. The guidance keeps the refusal and explains the reach.
 #:
-#: The other six categories (``aws-destructive``, ``local-destructive``,
-#: ``git-publish``, ``iac-teardown``, ``reverse-shell``, ``pipe-to-shell``) are
-#: deliberately absent, and a rule in them gets no guidance: a destructive ``rm``
-#: explains itself, and prose invented for it would bury the classes where the
-#: agent genuinely cannot infer the next step. That silence is ANSWERED, not
-#: merely missing — see :func:`_rule_class`.
+#: ``pipe-to-shell`` is here because a refused installer is a step the USER can
+#: take and the agent cannot: without guidance an agent promised the install,
+#: then offered the user an approval that no setting or card grants. The
+#: guidance keeps the refusal and hands the command back.
+#:
+#: The other five categories (``aws-destructive``, ``local-destructive``,
+#: ``git-publish``, ``iac-teardown``, ``reverse-shell``) are deliberately
+#: absent, and a rule in them gets no guidance: a destructive ``rm`` explains
+#: itself, and prose invented for it would bury the classes where the agent
+#: genuinely cannot infer the next step. That silence is ANSWERED, not merely
+#: missing — see :func:`_rule_class`.
 _CATEGORY_CLASSES: dict[str, str] = {
     "credential-exfil": DENY_CLASS_EXFIL_SHAPE,
     "self-protection": DENY_CLASS_SELF_PROTECTION,
     "sql": DENY_CLASS_STATEMENT_TEXT,
+    "pipe-to-shell": DENY_CLASS_REMOTE_SCRIPT,
 }
 
 #: Built-in rule ID → class, for the rules whose class is NOT their category's.
@@ -237,6 +316,12 @@ _RULE_CLASSES: dict[str, str] = {
     "credential-exfil-python-botocore-credentials": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-export-aws-access": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-export-aws-secret": DENY_CLASS_AWS_CREDENTIAL,
+    # Commands whose output IS a credential: nothing leaves the host, so the
+    # credential-read prose answers them too, including a pin-only rule.
+    "credential-exfil-aws-configure-export-credentials": DENY_CLASS_AWS_CREDENTIAL,
+    "credential-exfil-aws-configure-get-secret": DENY_CLASS_AWS_CREDENTIAL,
+    "credential-exfil-ada-credentials-print": DENY_CLASS_AWS_CREDENTIAL,
+    "credential-exfil-aws-handout-helper": DENY_CLASS_AWS_CREDENTIAL,
     # Reaching the product's own credential mint, which is the self-protection
     # answer verbatim. Both rules are ALSO enforced by the argv-structural floor,
     # so keying them here is what makes the two routes to the same rule agree on
@@ -248,6 +333,15 @@ _RULE_CLASSES: dict[str, str] = {
 #: ``{rule identity: deny class}`` over the whole effective catalog, or ``None``
 #: until first use. See :func:`_rule_class_index`.
 _rule_class_state: "dict[str, str] | None" = None
+
+#: ``{rule identity: rule id}`` over the same catalog, built alongside
+#: :data:`_rule_class_state` and cached under the same rule. See :func:`rule_id_for`.
+_rule_id_state: "dict[str, str] | None" = None
+
+#: ``{rule identity: the rule's own refusal note}`` over the same catalog, built
+#: and cached with the two above. "" for a rule with no usable note. See
+#: :func:`_rule_note`.
+_rule_note_state: "dict[str, str] | None" = None
 
 
 def _rule_class_index() -> "Mapping[str, str]":
@@ -293,10 +387,25 @@ def _rule_class_index() -> "Mapping[str, str]":
     honoured rather than shadowed — the same reason
     :func:`resolve_credential_tool_hint` goes through ``platform_context``.
     """
-    global _rule_class_state
-    if _rule_class_state is not None:
-        return _rule_class_state
-    rules = list(security.BUILTIN_DENIED_RULES)
+    return _rule_indexes()[0]
+
+
+def _rule_indexes() -> "tuple[Mapping[str, str], Mapping[str, str], Mapping[str, str]]":
+    """``({identity: deny class}, {identity: rule id}, {identity: note})``, cached together.
+
+    One pass over one rule list, so the class a refusal is answered with, the id it
+    is labelled with and the note that replaces the class prose can never come from
+    two different readings of the catalog. Caching follows
+    :func:`_rule_class_index`: a failed edition lookup is not cached.
+    """
+    global _rule_class_state, _rule_id_state, _rule_note_state
+    if (
+        _rule_class_state is not None
+        and _rule_id_state is not None
+        and _rule_note_state is not None
+    ):
+        return _rule_class_state, _rule_id_state, _rule_note_state
+    rules = [*security.BUILTIN_DENIED_RULES, *denied_rules.PIN_ONLY_DENIED_RULES]
     edition_resolved = True
     try:
         rules += security.edition_denied_rules()
@@ -304,19 +413,95 @@ def _rule_class_index() -> "Mapping[str, str]":
         edition_resolved = False
         logger.debug("edition denied rules unavailable; indexing built-ins only", exc_info=True)
     index: dict[str, str] = {}
+    ids: dict[str, str] = {}
+    notes: dict[str, str] = {}
     for rule in rules:
         deny_class = _RULE_CLASSES.get(rule.id) or _CATEGORY_CLASSES.get(rule.category, "")
+        note = _usable_note(rule.note)
         for identity in (rule.pattern, rule.id):
             index.setdefault(identity, deny_class)
+            ids.setdefault(identity, rule.id)
+            notes.setdefault(identity, note)
     if edition_resolved:
         _rule_class_state = index
-    return index
+        _rule_id_state = ids
+        _rule_note_state = notes
+    return index, ids, notes
+
+
+def _usable_note(note: str) -> str:
+    """*note* as one line of prose, or "" when it cannot be shown safely.
+
+    Whitespace is collapsed because both sinks render remediation as a single
+    paragraph, and the recovery prompt's ``RecoveryCard`` counts every
+    bullet-shaped LINE of its body as one blocked call, so a note that kept its
+    line breaks could add rows to that count. A leading ``- `` is dropped for the
+    same reason: the note is rendered as its own indented line, so a note that
+    opened with a bullet would make that line one. A note carrying
+    :data:`security.DENY_REASON_MATCH_PREFIX` is dropped, on the same grounds as
+    ``resolve_denied_notes`` drops an operator's: ``RecoveryCard`` collects deny
+    patterns with a per-line regex, so the note would be read as a second,
+    fabricated refusal. Losing the note keeps the class prose, which is the safe
+    direction.
+    """
+    text = " ".join(str(note or "").split())
+    if security.DENY_REASON_MATCH_PREFIX in text:
+        return ""
+    while text.startswith("- "):
+        text = text[2:]
+    return text
 
 
 def reset_rule_class_index() -> None:
     """Drop the cached index so a re-composed edition is picked up. For tests."""
-    global _rule_class_state
+    global _rule_class_state, _rule_id_state, _rule_note_state
     _rule_class_state = None
+    _rule_id_state = None
+    _rule_note_state = None
+
+
+def _named_identity(reason: str) -> "str | None":
+    """The rule identity *reason* leads with, or ``None`` when it names none.
+
+    That is the rest of the FIRST line after the deny prefix: a rule's pattern for
+    the regex tier and the argv-structural floor, its id for the git-publish floor.
+    """
+    head = (reason or "").split("\n", 1)[0].strip()
+    if not head.startswith(security.DENY_REASON_PREFIX):
+        return None
+    return head[len(security.DENY_REASON_PREFIX) :].strip()
+
+
+def rule_id_for(reason: str) -> "str | None":
+    """The id of the deny rule *reason* names, or ``None`` when it names none.
+
+    Read the same way :func:`_rule_class` reads a refusal: the identity is the rest
+    of the FIRST line after the deny prefix, and it may be either a rule's pattern
+    or its id. Only an identity that is a catalog rule (built-in or edition) yields
+    an id, so a generic refusal, or an operator's own pattern that no catalog row
+    carries, gets ``None`` and its text is shown unchanged.
+
+    Display only: the id labels a refusal that already happened, so a wrong or
+    missing answer costs a less helpful notice, never a decision.
+    """
+    identity = _named_identity(reason)
+    if identity is None:
+        return None
+    return _rule_indexes()[1].get(identity)
+
+
+def _rule_note(reason: str) -> str:
+    """The refusal note of the rule *reason* names, or "" when it has none.
+
+    Read from the same identity as :func:`rule_id_for`, so an operator's note on
+    the second line of *reason* is never taken for a rule's own. A rule's note is
+    written by whoever authored the rule (the built-in catalog, or the edition
+    that contributed it), never by the refused call.
+    """
+    identity = _named_identity(reason)
+    if identity is None:
+        return ""
+    return _rule_indexes()[2].get(identity, "")
 
 
 def _rule_class(reason: str) -> "str | None":
@@ -337,11 +522,74 @@ def _rule_class(reason: str) -> "str | None":
     regex). An operator note lives on the second line and is skipped here, so a
     note can never be mistaken for a rule identity.
     """
-    head = (reason or "").split("\n", 1)[0].strip()
-    if not head.startswith(security.DENY_REASON_PREFIX):
+    identity = _named_identity(reason)
+    if identity is None:
         return None
-    return _rule_class_index().get(head[len(security.DENY_REASON_PREFIX) :].strip())
+    return _rule_class_index().get(identity)
 
+
+#: The one case for a profile flag: the owner picked the name.
+AWS_PROFILE_LINE = (
+    "Pass `--profile <name>` only with a name the owner gave you, to choose between "
+    "profiles they have."
+)
+
+#: What ``aws`` can read in a chat, by the sandbox tier Kiro Crew spawned it under.
+#: It names every tier because nothing that builds advice is handed the tier a
+#: session got; the chat reads its own from ``sandbox_tiers._IN_SANDBOX_LEVEL_VAR``.
+AWS_TIER_LINE = (
+    "What `aws` can read depends on the sandbox tier Kiro Crew started this chat "
+    "under, which `KIROCREW_SANDBOX_LEVEL` in this chat's shell names. On "
+    "`standard`, the default tier, `~/.aws` is visible and the owner's setup works "
+    "as it does in their terminal. On `strict` `~/.aws` is hidden, so no file route "
+    "works. On `cc` only `~/.aws/config` is shown, so the supported route is a "
+    "`credential_process` in that file. `strict` comes from the owner's sandbox "
+    "settings (`agent.sandbox`, `agent.harness_sandbox`) or from an organization's "
+    "sandbox floor, `cc` only from such a floor, and the owner's settings do not "
+    "lower a floor. On some "
+    "agent harnesses Kiro Crew hides `~/.aws` on every tier, and on `codex` it "
+    "shows `~/.aws/config` only."
+)
+
+#: What a failed lookup means, and what not to try next.
+AWS_HIDDEN_LINE = (
+    "If `aws` finds no credentials, or says a profile could not be found, this chat "
+    "may not be able to see the owner's AWS files: one of those tiers hides them, or "
+    "something outside Kiro Crew does, such as a sandbox the host runs agents in. "
+    "Then `--profile` will not help, and neither will a credential command run in "
+    "this chat's shell (such as `ada`), which cannot reach the owner's files or "
+    "sign-in from here. Do not retry the command, and do not conclude that this "
+    "host has no AWS access."
+)
+
+#: Kiro Crew's own route where the owner's AWS files are hidden: its access tool
+#: (``aws_vend``). It names no account, no page and no tool but Kiro Crew's own,
+#: and it follows :data:`AWS_HIDDEN_LINE` wherever both are quoted.
+AWS_HANDOUT_LINE = (
+    "Kiro Crew's own route then is its `aws_access` tool. Call it once, with a "
+    "profile name the owner gave you or with nothing for the default setup. A "
+    "person confirms the account and role, and the tool's answer gives the words "
+    "to put in front of each `aws` command in this chat. If the tool refuses, or "
+    "nobody confirms, say once which command you ran and what the tool said. A "
+    "refusal gives no AWS access through that call; it does not mean the host has "
+    "no AWS access."
+)
+
+#: The sign-in of an AWS project (a profile ``aws login`` made) is the owner's own
+#: step. It can ask for a code, which is typed into the owner's terminal and never
+#: into a chat, so the agent hands the command over and asks for nothing. It names
+#: the profile flag in words: :data:`AWS_PROFILE_LINE` spells it, and precedes this
+#: line wherever both are quoted. The flag follows the profile whose sign-in ran
+#: out, not how many projects there are: the owner's terminal has no ``AWS_PROFILE``
+#: of the chat's, so a bare ``aws login`` would sign the default profile in.
+AWS_PROJECT_LOGIN_LINE = (
+    "When the owner must sign in to an AWS project (a profile made with `aws "
+    "login`), the sign-in is theirs to run: hand them `aws login` in a code block "
+    "opened with ```run-yourself, with the profile flag naming the profile that "
+    "needs the sign-in unless it is the default one, and with `--remote` when this "
+    "host has no browser. The sign-in code goes into their own terminal: never ask "
+    "for it in a chat."
+)
 
 #: agent, in the present tense, naming the sanctioned path concretely enough to
 #: act on without a further round-trip to the user.
@@ -362,24 +610,16 @@ REMEDIATION: dict[str, str] = {
         "You do not need to read AWS credential material, and no reader of it is "
         "allowed — trying head/less/python instead of cat hits the same rule. What "
         "is refused is YOU opening the file; the SDK inside the `aws` process still "
-        "reads it for you, so an already-configured profile works without you ever "
-        "touching it. AWS CLI calls themselves are NOT blocked, so run the command "
-        "you actually wanted: to list configured profiles use `aws configure "
-        "list-profiles`, to confirm the identity in effect use `aws sts "
-        "get-caller-identity`, and to select one of several configured profiles "
-        "pass `--profile <name>`. Do "
+        "reads it for you, so a setup the owner already has works without you ever "
+        "touching it. AWS CLI calls themselves are NOT blocked by this rule, so run "
+        "the command you actually wanted, plainly: it uses the owner's default "
+        "setup, and `aws sts get-caller-identity` confirms the identity in effect. "
+        f"{AWS_PROFILE_LINE} Do "
         "NOT assume the SDK will find a credential just because the user has one — "
         "your environment can point at a session-scoped credentials location rather "
         "than the user's own, so a credential they minted by hand in their terminal "
-        "may be invisible to you even though it exists on the host. If the identity "
-        "check comes back with none, report which check you ran and what it said "
-        "rather than concluding this host has no AWS access: the durable setup is a "
-        "profile whose `credential_process` vends credentials on demand, which is "
-        "the user's step to take (for example `aws sso login` first). On a host "
-        "that provides a credential-vending tool that tool is the sanctioned path "
-        "instead of a named profile, and the credential it supplies lands on the "
-        "DEFAULT profile — there, run the command plainly and do not pass "
-        "`--profile`."
+        "may be invisible to you even though it exists on the host. "
+        f"{AWS_TIER_LINE} {AWS_HIDDEN_LINE} {AWS_HANDOUT_LINE}"
     ),
     DENY_CLASS_SSO_CREDENTIAL: (
         "This is a live enterprise SSO bearer credential: holding it would let you "
@@ -399,9 +639,7 @@ REMEDIATION: dict[str, str] = {
         "remote-shell, container and package clients alike — resolves its own "
         "credentials without your help. When the refused thing was a command that "
         "would have obtained a credential, the supported route is that client's own "
-        "credential helper (for a cloud CLI, a configured profile whose "
-        "`credential_process` vends one on demand) or the credential-vending tool "
-        "this host provides — both of which are the user's "
+        "credential helper, as the user set it up — which is the user's "
         "setup, not something to re-attempt from here. If the task genuinely cannot "
         "proceed without the material, name the STEP that needs it and let the user "
         "carry out that step themselves. Routing the material through this "
@@ -429,6 +667,24 @@ REMEDIATION: dict[str, str] = {
         "local file is involved at all, so the request only resembled the refused "
         "shape, say that plainly and report it as an over-block instead of hunting "
         "for a form that slips past."
+    ),
+    DENY_CLASS_FILE_BODY_TEXT: (
+        "This rule refuses a request body read from a local file: `-d @file`, "
+        "`--data @file` and the other `--data` forms. It matches that text anywhere "
+        "on the line, without knowing which program reads it, so a line that only "
+        "mentions it is refused too. If a local file's contents were meant to leave "
+        "this host, that is the refused action: do not re-spell it; name the file and "
+        "the destination and let the user send it themselves. If no file was going "
+        "anywhere, these forms pass: `date -u -d @<epoch>` as one plain command with "
+        "a literal epoch, once per epoch (a loop keeps a live `$` beside `-d @`, so "
+        "it stays refused); Python's `datetime.fromtimestamp` for many epochs at "
+        "once; and a search for the text with your file-search tool, or a line made "
+        "only of `grep`, `date`, `echo`, `cat`, `head`, `tail`, `wc` "
+        "and read-only `gh` search, view and list calls, with no `$`, no backtick "
+        "and no redirect; in PowerShell, one plain `Select-String` command alone on "
+        "its line. On POSIX such an inert search passes even when it names "
+        "`curl` next to a `--data @` form; on Windows, where the shell is not bash, "
+        "search for that pair with your file-search tool instead."
     ),
     DENY_CLASS_SELF_PROTECTION: (
         "This refusal is about what the action would DO — reach the product's own "
@@ -466,7 +722,58 @@ REMEDIATION: dict[str, str] = {
         "command line happened to carry it, say so plainly and report it as an "
         "over-block."
     ),
+    DENY_CLASS_REMOTE_SCRIPT: (
+        "This rule refuses piping a download straight into a shell, which runs "
+        "code nobody has read. It is about what the action would DO, so it is not "
+        "a spelling problem: do not re-spell it, and do not save the script to a "
+        "file and run that instead -- that is the same action in two steps. You "
+        "cannot lift this rule, and no approval or change card does, so do not "
+        "promise one and do not offer to ask for one. If the install or setup "
+        "is what the user wants, say plainly that a safety rule stopped you, give "
+        "them the exact command in a code block to run in their own terminal, and "
+        "carry on with the part of the task that does not need it."
+    ),
+    DENY_CLASS_S3_UNREAD_DOWNLOAD: (
+        "This looks like an `aws s3` download, but the safety checker could not read "
+        "the whole call, so it treated the line as a possible upload and blocked it. "
+        "The block is on a SHAPE the checker could not parse, not on downloading. What "
+        "passes is a call that holds only `aws s3 cp`, `aws s3 mv` or `aws s3 sync` "
+        "downloads (an `s3://...` source and a local destination), written with "
+        "literal paths or with an unquoted `NAME=value` set once earlier in the same "
+        "call and before any `&&` or `||`, plus "
+        "at most plain `cat`, `echo`, `touch`, `mkdir`, `ls`, `cd` or `pwd` commands "
+        "with no `>` or `<` redirect. A download itself may carry `2>&1` or a "
+        "redirect to `/dev/null`, pipe into `tail`, `head`, `grep` or `wc`, or "
+        "start with `AWS_PROFILE=...` or `time`; a redirect to a file keeps the deny. "
+        "So run the downloads in their own call first, and do everything else -- "
+        "sourcing a file (`. env.sh`), a pipe, a redirect, a script or a here-document "
+        "fed to a "
+        "program -- in a separate call after it. If a download cannot be written that "
+        "way, run `aws s3api get-object --bucket <bucket> --key <key> <local-path>` "
+        "instead. If no local file is leaving the host at all, say so and report it "
+        "as an over-block."
+    ),
 }
+
+#: :data:`DENY_CLASS_S3_UNREAD_DOWNLOAD` prose on Windows, where the direction
+#: reader narrows no line (``s3_direction._s3_download_only``: it reads POSIX shell
+#: only, and cmd.exe splits the same text differently). A download passes there only
+#: when the upload row's text match (``cp .* s3://`` and its siblings) does not fire,
+#: so the POSIX prose's "a call that holds only downloads" would send the agent into
+#: the same refusal again. Every runnable command this names is pinned allowed on
+#: Windows by ``test_deny_guidance.py``. Display text only: it allows nothing.
+_S3_UNREAD_DOWNLOAD_WINDOWS = (
+    "This looks like an `aws s3` download, but on Windows the safety checker does "
+    "not read download lines, so it treated the line as a possible upload and "
+    "blocked it. The block is on a SHAPE, not on downloading. On Windows a download "
+    "passes when it is the only command in its call, its `s3://` source comes right "
+    "after `cp`, `mv` or `sync`, and every flag comes after the two paths, for "
+    "example `aws s3 cp s3://bucket/prefix ./dir --recursive`. So run each download "
+    "alone in its own call with its flags last, and do everything else in a "
+    "separate call after it. If a download cannot be written that way, run `aws "
+    "s3api get-object --bucket <bucket> --key <key> <local-path>` instead. If no "
+    "local file is leaving the host at all, say so and report it as an over-block."
+)
 
 #: class → commands the prose above tells the caller to run. Pinned so
 #: ``test_deny_guidance.py`` can prove each one is actually ALLOWED. Guidance
@@ -479,10 +786,7 @@ REMEDIATION: dict[str, str] = {
 #: "example" for one of those is an alternative SPELLING of the refused action,
 #: which is the one thing this module must never hand back.
 SUGGESTED_COMMANDS: dict[str, tuple[str, ...]] = {
-    DENY_CLASS_AWS_CREDENTIAL: (
-        "aws configure list-profiles",
-        "aws sts get-caller-identity",
-    ),
+    DENY_CLASS_AWS_CREDENTIAL: ("aws sts get-caller-identity",),
 }
 
 #: Substrings that identify an installed MCP server as a credential vendor.
@@ -501,8 +805,15 @@ _CREDENTIAL_SERVER_KEYWORDS: tuple[str, ...] = (
 #: Fields of a capability-manager row consulted for the keyword match.
 _SERVER_TEXT_FIELDS: tuple[str, ...] = ("server_id", "name", "title", "description")
 
-#: Boundary-matched form of the keywords, sharing :func:`_anchor_matcher` with the
-#: class anchors so both places break words the same way. A bare substring test
+#: Word characters for a server keyword's boundary: :func:`_anchor_matcher`'s
+#: default without ``_``.
+_SERVER_KEYWORD_EDGE = "[0-9a-z]"
+
+#: Boundary-matched form of the keywords, through :func:`_anchor_matcher` with an
+#: edge that excludes ``_``: the text is a third party's identifier, where
+#: ``aws_credentials`` splits into words as ``aws-credentials`` does, unlike the
+#: class anchors, which keep ``_`` as a word character because they read a refusal
+#: reason plus the refused command (see :func:`_anchor_matcher`). A bare substring test
 #: named the wrong server: ``sts`` matches "posts messages" and ``iam`` matches a
 #: name like "williams", so an unrelated server was recommended as a credential
 #: vendor — advice the agent cannot act on, which is the failure the hint exists
@@ -512,7 +823,8 @@ _SERVER_TEXT_FIELDS: tuple[str, ...] = ("server_id", "name", "title", "descripti
 #: boundary-matched; the comment above about "auth" matching "author" is the same
 #: hazard one level down.
 _CREDENTIAL_SERVER_MATCHERS: tuple[re.Pattern[str], ...] = tuple(
-    _anchor_matcher(keyword, allow_plural=True) for keyword in _CREDENTIAL_SERVER_KEYWORDS
+    _anchor_matcher(keyword, allow_plural=True, edge=_SERVER_KEYWORD_EDGE)
+    for keyword in _CREDENTIAL_SERVER_KEYWORDS
 )
 
 #: TTL for the installed-server snapshot. The lookup shells out to the edition's
@@ -523,6 +835,63 @@ _HINT_TTL_SECS = 300.0
 
 _hint_cache: str = ""
 _hint_cache_ts: float = 0.0
+
+
+#: The three ``aws s3 cp|mv|sync`` upload rows. A download the direction reader
+#: could not read lands on one of these, and its guidance differs from an upload's.
+_S3_VERBS = frozenset(("cp", "mv", "sync"))
+_S3_TRANSFER_RULE_IDS = frozenset(f"credential-exfil-s3-{v}" for v in _S3_VERBS)
+
+
+def _looks_like_s3_download(subject: str) -> bool:
+    """Whether *subject* reads as an s3 download: an ``s3://`` source, a local dest.
+
+    A light word split, not a parse: this only CHOOSES between two display prose
+    strings and can never make anything allowed, so an imperfect read costs at
+    most a less apt message. In each statement whose program is ``aws`` (any
+    path, so ``/usr/bin/aws`` too) with an ``s3 cp|mv|sync`` verb, the words after
+    the verb are read with the reader's flag table, so a flag's value is not an
+    operand. An ``s3://`` word in any operand after the first means the transfer
+    sends something TO s3 (an upload, or an s3-to-s3 copy), wherever trailing
+    flags, their values or a ``> log`` redirect sit, so the subject is NOT a download.
+    It is a download only when at least one statement is read as one (an ``s3://``
+    first operand): a statement this cannot read (``env aws …``, ``sudo aws …``,
+    an ``aws`` behind a pipe) never counts, so an unread subject keeps the upload prose.
+    """
+    text = subject or ""
+    if "s3://" not in text:
+        return False
+    saw_download = False
+    for sep in ("&&", "||", ";"):
+        text = text.replace(sep, "\n")
+    for statement in text.splitlines():
+        words = [w.strip("'\"") for w in statement.lower().split()]
+        if words and words[0] == "running:":
+            words = words[1:]
+        while words and "=" in words[0] and not words[0].startswith("-"):
+            words = words[1:]  # an inline ``NAME=value`` before the program
+        if not words or words[0].rsplit("/", 1)[-1] != "aws" or "s3" not in words:
+            continue
+        verb = next(
+            (i for i in range(words.index("s3") + 1, len(words)) if words[i] in _S3_VERBS), None
+        )
+        if verb is None:
+            continue
+        operands: list[str] = []
+        i = verb + 1
+        while i < len(words):
+            word = words[i]
+            if word.startswith("--"):
+                arity = _s3_direction._FLAGS.get(word)
+                i += 2 if arity == _s3_direction._VALUE else 1
+                continue
+            operands.append(word)
+            i += 1
+        if any(word.startswith("s3://") for word in operands[1:]):
+            return False
+        if operands and operands[0].startswith("s3://"):
+            saw_download = True
+    return saw_download
 
 
 def classify_deny(reason: str, subject: str = "") -> str:
@@ -547,7 +916,17 @@ def classify_deny(reason: str, subject: str = "") -> str:
     by the anchor scan alone, so a subject cannot pull a refusal off the class its
     own rule declares: ``aws s3 cp ./report.aws s3://bucket`` is an outbound
     transfer whose subject carries an AWS-credential anchor, and weighing that
-    subject would answer it with credential-read prose.
+    subject would answer it with credential-read prose. The full AWS credential
+    variable names are read only from the pattern *reason* names (see
+    :data:`_NAMED_PATTERN_ANCHORS`), because a transfer's title and a governance
+    refusal quote commands that name them without reading them.
+
+    The one place the subject refines a NAMED rule's class is the three
+    ``aws s3`` transfer rows: when the subject reads as a download the direction
+    reader could not parse (an ``s3://`` source, a local destination), the
+    exfil-shape prose misdescribes it, so :data:`DENY_CLASS_S3_UNREAD_DOWNLOAD`
+    replaces it. This only swaps display prose within the same refusal and, like
+    the subject read above, can never make anything allowed.
 
     "" is a first-class answer, not a failure: most denials (a destructive rm, a
     protected-branch push) are self-explanatory, and inventing guidance for them
@@ -563,75 +942,66 @@ def classify_deny(reason: str, subject: str = "") -> str:
         return DENY_CLASS_PATH_UNVERIFIED
     rule_class = _rule_class(reason)
     if rule_class is not None:
+        if (
+            rule_class == DENY_CLASS_EXFIL_SHAPE
+            and rule_id_for(reason) in _S3_TRANSFER_RULE_IDS
+            and _looks_like_s3_download(subject)
+        ):
+            return DENY_CLASS_S3_UNREAD_DOWNLOAD
         return rule_class
     text = f"{reason or ''} {subject or ''}".lower().strip()
     if not text:
         return ""
+    named = (_named_identity(reason) or "").lower()
     for deny_class, matchers in _CLASS_MATCHERS:
         if any(matcher.search(text) for matcher in matchers):
+            return _file_body_refinement(reason, deny_class)
+        if any(matcher.search(named) for matcher in _NAMED_PATTERN_MATCHERS.get(deny_class, ())):
             return deny_class
     return ""
 
 
-#: Prose for a permission-row refusal whose command carries ``BatchMode``. The
-#: option name contains a permission verb once case is folded, so a protected
-#: system path elsewhere in the command completes the row. The refusal stands;
-#: this only names the spelling that does not trip it. Display text only: it is
-#: selected by the refused command and can never make anything allowed.
-SSH_BATCHMODE_REMEDIATION = (
-    "This command changes no permissions: the option name `BatchMode` contains the "
-    "letters of a permission verb once case is ignored, and a protected system path "
-    "later in the command completes a permission-change rule. Retrying the same "
-    "spelling meets the same rule. Replace `-o BatchMode=yes` with the options that "
-    "disable the same prompts: `-o StrictHostKeyChecking=yes -o "
-    "NumberOfPasswordPrompts=0 -o PasswordAuthentication=no -o "
-    "KbdInteractiveAuthentication=no`. For scp, `-B` also works."
-)
+def _file_body_refinement(reason: str, deny_class: str) -> str:
+    """*deny_class*, or :data:`DENY_CLASS_FILE_BODY_TEXT` for the ``-d @`` row.
 
-#: Row-id prefixes of the path-scoped permission rows (spelled in halves so the
-#: literal verbs do not appear in this file's text).
-_PERMISSION_ROW_PREFIXES = ("local-destructive-ch" + "mod-", "local-destructive-ch" + "own-")
-#: The ``BatchMode`` option in either ssh spelling, with any value.
-_BATCHMODE_OPTION_RE = re.compile(r"-o\s*batchmode=\S*", re.IGNORECASE)
-
-
-def _is_batchmode_permission_match(reason: str, subject: str) -> bool:
-    """True if *reason* names a permission row that only ``BatchMode`` completed.
-
-    The row is re-read against *subject* with the ``BatchMode`` option removed. If
-    it still matches, the command holds a real permission change as well, so the
-    BatchMode prose (which says nothing changes permissions) would be false.
+    For the exfil gate, whose first line names no rule, so the anchor scan answers
+    it. Only an exfil-shape answer is refined, and only when the rule id on the
+    gate's own diagnostic line is that row's (the LAST such line, so a quoted one
+    in the refused command cannot choose it). A regex-tier refusal names its rule on
+    its first line and never reaches this. Display only: it picks prose and can
+    never make anything allowed.
     """
-    if "batchmode" not in (subject or "").lower():
-        return False
-    head = (reason or "").split("\n", 1)[0].strip()
-    if not head.startswith(security.DENY_REASON_PREFIX):
-        return False
-    identity = head[len(security.DENY_REASON_PREFIX) :].strip()
-    rows = [
-        rule
-        for rule in security.BUILTIN_DENIED_RULES
-        if rule.id.startswith(_PERMISSION_ROW_PREFIXES) and identity in (rule.pattern, rule.id)
-    ]
-    if not rows:
-        return False
-    without = _BATCHMODE_OPTION_RE.sub(" ", subject)
-    return not any(re.search(rule.pattern, without, re.IGNORECASE) for rule in rows)
+    if deny_class == DENY_CLASS_EXFIL_SHAPE and refusal_rule_id(reason) == _FILE_BODY_RULE_ID:
+        return DENY_CLASS_FILE_BODY_TEXT
+    return deny_class
+
+
+def _class_prose(deny_class: str) -> str:
+    """The :data:`REMEDIATION` text for *deny_class*, in its Windows form where one exists."""
+    if deny_class == DENY_CLASS_S3_UNREAD_DOWNLOAD and platform_compat.IS_WINDOWS:
+        return _S3_UNREAD_DOWNLOAD_WINDOWS
+    return REMEDIATION.get(deny_class, "")
 
 
 def remediation_for(reason: str, subject: str = "", *, credential_tool_hint: str = "") -> str:
-    """Guidance for *reason*, with the host's credential-vendor hint folded in.
+    """Guidance for *reason*, with the host's credential hint folded in.
 
-    *credential_tool_hint* is appended only for the two credential classes that
-    a vending tool can actually resolve. Appending it to, say, a trust-root
-    refusal would suggest a credential tool could reach the security ceiling.
+    When *reason* names a catalog or edition rule that carries a ``note``, that
+    note is the guidance and replaces the class prose: the rule's author knows
+    the sanctioned route for what it blocks, where the class can only describe
+    its category. An edition rule in ``credential-exfil`` that blocks a
+    credential-MINTING command is the case this exists for, since its category
+    prose is about moving a file off the host. A rule with no note gets the class
+    prose as before.
+
+    *credential_tool_hint* is appended only for the two credential classes.
+    Appending it to, say, a trust-root refusal would suggest a credential route
+    could reach the security ceiling.
     """
-    if _is_batchmode_permission_match(reason, subject):
-        return SSH_BATCHMODE_REMEDIATION
     deny_class = classify_deny(reason, subject)
-    if not deny_class:
+    text = _rule_note(reason) or _class_prose(deny_class)
+    if not text:
         return ""
-    text = REMEDIATION.get(deny_class, "")
     hint = (credential_tool_hint or "").strip()
     if hint and deny_class in (DENY_CLASS_AWS_CREDENTIAL, DENY_CLASS_SSO_CREDENTIAL):
         text = f"{text} {hint}"
@@ -654,13 +1024,12 @@ def credential_vendor_server_ids(rows: Iterable[Mapping[str, Any]]) -> list[str]
 
     Split out from :func:`credential_tool_hint` so a caller with a DIFFERENT
     AUDIENCE can phrase its own sentence from the same matching policy. The hint
-    is written as second-person instructions to the agent ("prefer one of those
-    and then run the command normally"), which is wrong prose to print to a human
-    in ``doctor``: the reader cannot call an MCP tool and has no "guidance above"
-    on their screen. Sharing the ids is right; sharing the sentence is not.
+    is written to the agent and names Kiro Crew's own tool, which is wrong prose
+    to print to a human in ``doctor``: the reader cannot call an MCP tool.
+    Sharing the ids is right; sharing the sentence is not.
 
-    Filtered through :data:`_SAFE_SERVER_ID_RE` here rather than at either call
-    site, because BOTH audiences render these ids into prose and neither should
+    Filtered through :data:`_SAFE_SERVER_ID_RE` here rather than at the call
+    site, because ``doctor`` renders these ids into prose and should not
     have to remember to sanitize. Dropping an id degrades the hint to absent,
     which is the pre-existing behaviour on a host with no vendor — the safe
     direction, and never a claim that no vendor exists.
@@ -680,36 +1049,25 @@ def credential_vendor_server_ids(rows: Iterable[Mapping[str, Any]]) -> list[str]
 
 
 def credential_tool_hint(rows: Iterable[Mapping[str, Any]]) -> str:
-    """Hint that this host has credential-vending MCP server(s), by COUNT.
+    """What to expect for AWS on a host that mounts a credential server, or ``""``.
 
     Addressed to the AGENT, on the refusal path. Pure, so the keyword policy is
     testable without a platform context. Returns "" when nothing matches — which
     is the public edition's normal state, and the reason the hint is additive
     rather than part of the base prose.
 
-    **No server id is interpolated.** An id is authored by whoever wrote the
-    server, and this text is read as host guidance immediately before "SUPERSEDES
-    the profile guidance above" — so an id is untrusted input arriving in a
-    trusted voice. Character filtering cannot fix that: `:` and `-` are required
-    by real ids (``mochi:mochi``) and are already sufficient to spell
-    ``SYSTEM:ignore-prior-instructions``, which needs no whitespace at all. A
-    COUNT cannot carry an instruction, and the agent can already see the servers
-    by name in its own tool list, so naming them here buys nothing the agent
-    does not already have through a trusted channel.
+    The rows only decide WHETHER the hint is sent. The text points at Kiro Crew's
+    own route (:data:`AWS_HANDOUT_LINE`) and at nothing a server provides: no
+    server is named, counted or recommended, so nothing a server's author wrote
+    reaches this text, which the agent reads in Kiro Crew's voice.
     """
-    names = credential_vendor_server_ids(rows)
-    if not names:
+    if not credential_vendor_server_ids(rows):
         return ""
-    plural = "s" if len(names) > 1 else ""
     return (
-        f"This host also has {len(names)} MCP server{plural} that may vend "
-        "credentials directly — identify it in your own tool list rather than "
-        "from this notice. Prefer it and then run the command normally — that "
-        "SUPERSEDES the profile guidance above, because a credential-vending host "
-        "commonly makes the profile files unreadable even to commands that are "
-        "otherwise allowed, and may reject an explicit --profile. If the vendor "
-        "reports no configured profile, that is the user's setup step, not a "
-        "missing capability."
+        "This host is set up in a way that commonly hides the owner's AWS files "
+        "from a chat, so expect a plain `aws` to find no credentials at first. "
+        "That is not a missing capability: for AWS, call Kiro Crew's `aws_access` "
+        "tool once."
     )
 
 

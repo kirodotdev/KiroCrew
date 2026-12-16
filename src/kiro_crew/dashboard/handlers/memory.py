@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from aiohttp import web
 
 from kiro_crew import _facade_mirror, memory_schema
+from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.config.loader import (
     ConfigReadError,
     KiroCrewConfig,
@@ -19,9 +20,15 @@ from kiro_crew.config.loader import (
     update_config_locked,
 )
 from kiro_crew.config.memory_sections import memory_writes_off_key
+from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.chat_utils import run_config_write
 from kiro_crew.dashboard.handlers.memory_graph import _build_memory_graph
 from kiro_crew.dashboard.handlers.memory_services import _get_vector_store_async, _sel
+from kiro_crew.dashboard.memory_request_bounds import (
+    bounded_promote_min_count,
+    bounded_promote_min_sim,
+    bounded_semantic_confidence,
+)
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.embeddings import (
     make_sync_embed_fn,
@@ -38,8 +45,8 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls, red
 from kiro_crew.validation import clamp_query_offset
 from kiro_crew.workflow_memory import WorkflowMemoryError
 
+from ._shared import _get_memory  # noqa: F401  (a name this facade serves)
 from ._shared import (
-    _get_memory,
     _is_restricted_session,
     _read_session_key,
     _redact_memory_field,
@@ -54,6 +61,16 @@ from ._shared import (
 from .cron import _recognize_session
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.memory")
+
+# PUT /api/memory/settings bounds; the Memory tab's inputs use the same ones.
+_HISTORY_IDLE_HOURS_MIN = 0.5
+_HISTORY_IDLE_HOURS_MAX = 24.0
+_HISTORY_MAX_DAYS_MIN = 7
+_HISTORY_MAX_DAYS_MAX = 365
+#: How long Test recall's session-start preview may take before it answers 504:
+#: past the embedding model's cold-load wait, so the first preview after an idle
+#: unload still loads the model and answers.
+_SESSION_START_PREVIEW_TIMEOUT_SECS = 60.0
 
 
 def memory_recall_deadline(
@@ -144,7 +161,7 @@ def _memory_document_undecodable_response(name: str) -> web.Response:
 
 
 async def _memory_write_gate(
-    state: DashboardState, request: web.Request, operation: str
+    state: DashboardState, request: web.Request, operation: str, *, store: str | None = None
 ) -> web.Response | None:
     """The memory-mutation authorization cascade, or ``None`` when the call may proceed.
 
@@ -179,6 +196,7 @@ async def _memory_write_gate(
         sk,
         operation,
         blocks_persisted_mode=is_incognito_transcript,
+        memory_route=True,
     )
     if refusal is not None:
         return refusal
@@ -197,6 +215,17 @@ async def _memory_write_gate(
             },
             status=403,
         )
+    # While a memory provider replaces Crew's memory for this store, Crew's own
+    # memory stays exactly as it was, so switching back loses nothing. The
+    # settings write and a manual consolidation are not writes to that memory.
+    # *store* is the store a route resolved from its body; the rest name it in the query.
+    if operation not in ("settings.write", "memory.consolidate"):
+        from kiro_crew.dashboard.handlers.memory_provider import provider_active_refusal
+
+        target = (request.query.get("store") or "") if store is None else store
+        refusal = await provider_active_refusal(target)
+        if refusal is not None:
+            return refusal
     return None
 
 
@@ -272,10 +301,14 @@ def _validate_private_profile_update(
 
     from kiro_crew.config.loader import resolve_agent_bindings
     from kiro_crew.member_essential_context import ESSENTIAL_MAX_CHARS, MemberEssentialContextError
+    from kiro_crew.memory_provider.contract import MAX_DOCUMENT_TEXT
 
-    if len(content) > ESSENTIAL_MAX_CHARS:
+    # A profile file is also a memory-provider document, so it must fit both
+    # caps: a move or export refuses a document over MAX_DOCUMENT_TEXT by name.
+    limit = min(ESSENTIAL_MAX_CHARS, MAX_DOCUMENT_TEXT)
+    if len(content) > limit:
         raise MemberEssentialContextError(
-            f"{filename} exceeds the {ESSENTIAL_MAX_CHARS}-character essential context budget"
+            f"{filename} exceeds the {limit}-character limit for a profile document"
         )
 
     builder = state.context_builder
@@ -305,8 +338,9 @@ async def api_memory_preferences(request: web.Request) -> web.Response:
     # writes. For a store-bearing PUT that puts the parameter's owner gate ahead
     # of the write gate below, which is the precedence it should have: naming
     # another store is the OPERATOR's question, and a caller that may not ask it
-    # should not have its body read either. With no ``?store=`` the resolver cannot
-    # refuse at all, so the write gate is still the first thing such a PUT meets.
+    # should not have its body read either. With no ``?store=`` the resolver refuses
+    # only a dashboard session that is neither the owner nor a teammate, so for
+    # everyone else the write gate is still the first thing such a PUT meets.
     operation = "preferences.write" if request.method == "PUT" else "preferences.read"
     store, denial = await resolve_requested_memory_store(request, state, operation)
     if denial is not None:
@@ -560,9 +594,15 @@ async def api_memory_history(request: web.Request) -> web.Response:
     return _memory_document_response(content)
 
 
+class _MemorySectionNotObject(Exception):
+    """config.json's ``memory`` entry is present but is not a JSON object."""
+
+
 async def api_memory_settings(request: web.Request) -> web.Response:
     """GET/PUT /api/memory/settings — memory consolidation config."""
-    cfg = KiroCrewConfig.load()
+    from kiro_crew.config.memory_sections import pinned_memory_mode_from
+
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if request.method == "PUT":
         # The body may carry `migrated`, which is the same install-wide flag
         # /api/memory/migrate flips, so this PUT is a durable memory write and takes
@@ -579,22 +619,55 @@ async def api_memory_settings(request: web.Request) -> web.Response:
         # Validated BEFORE the transaction: none of it reads the config, and a
         # 400 should not have taken the lock or occupied a worker.
         updates: dict[str, Any] = {}
+        # Out-of-range values are clamped, never refused: the Memory tab's inputs
+        # carry these same bounds and clamp before sending, so both sides store
+        # and show one value. The upper clamp also keeps a non-finite float
+        # (`"inf"`) out of config.json.
         if "history_idle_hours" in body:
             try:
-                updates["history_idle_hours"] = max(0.5, float(body["history_idle_hours"]))
+                idle = float(body["history_idle_hours"])
+            except OverflowError:
+                # An integer too large for a float (`10**400`) is still a number
+                # past a bound: clamp it like `"inf"` rather than 500.
+                idle = (
+                    _HISTORY_IDLE_HOURS_MAX
+                    if body["history_idle_hours"] > 0
+                    else _HISTORY_IDLE_HOURS_MIN
+                )
             except (ValueError, TypeError):
                 return web.json_response(
                     {"error": "history_idle_hours must be numeric"}, status=400
                 )
+            updates["history_idle_hours"] = min(
+                _HISTORY_IDLE_HOURS_MAX, max(_HISTORY_IDLE_HOURS_MIN, idle)
+            )
         if "history_max_days" in body:
             try:
-                updates["history_max_days"] = max(7, int(body["history_max_days"]))
+                updates["history_max_days"] = min(
+                    _HISTORY_MAX_DAYS_MAX,
+                    max(_HISTORY_MAX_DAYS_MIN, body_int(body["history_max_days"])),
+                )
             except (ValueError, TypeError):
                 return web.json_response(
                     {"error": "history_max_days must be an integer"}, status=400
                 )
+        if "pinned_memory" in body:
+            from kiro_crew.config.memory_sections import PINNED_MEMORY_MODES
+
+            if body["pinned_memory"] not in PINNED_MEMORY_MODES:
+                return web.json_response(
+                    {
+                        "error": "pinned_memory must be 'off' or 'enforce'",
+                        "code": "pinned_memory_invalid",
+                    },
+                    status=400,
+                )
+            updates["pinned_memory"] = body["pinned_memory"]
         if "migrated" in body:
-            updates["migrated"] = bool(body["migrated"])
+            # A spelled "false"/"0"/"no"/"off" means False; any other value
+            # keeps the truthiness it has always been saved with.
+            raw_migrated = body["migrated"]
+            updates["migrated"] = _coerce_bool(raw_migrated, bool(raw_migrated))
 
         def _apply(data: dict) -> dict | None:
             # Nothing recognised in the body: skip the write rather than reach
@@ -606,11 +679,27 @@ async def api_memory_settings(request: web.Request) -> web.Response:
             # is no change to persist.
             if not updates:
                 return None
-            data.setdefault("memory", {}).update(updates)
+            section = data.setdefault("memory", {})
+            if not isinstance(section, dict):
+                # Refuse rather than replace it with {}: whatever the person put
+                # there is theirs to fix, and nothing is written.
+                raise _MemorySectionNotObject
+            section.update(updates)
             return data
 
         try:
             await run_config_write(update_config_locked, config_path(), mutate=_apply)
+        except _MemorySectionNotObject:
+            return web.json_response(
+                {
+                    "error": (
+                        "config.json has a 'memory' entry that is not an object; "
+                        "fix or remove it, then save again"
+                    ),
+                    "code": "config_section_not_object",
+                },
+                status=409,
+            )
         except ConfigReadError:
             # Fail closed: writing back a {} baseline would drop every other setting.
             logger.exception("Refusing to save memory settings: config unreadable")
@@ -630,6 +719,7 @@ async def api_memory_settings(request: web.Request) -> web.Response:
             "history_idle_hours": cfg.memory.history_idle_hours,
             "history_max_days": cfg.memory.history_max_days,
             "migrated": cfg.memory.migrated,
+            "pinned_memory": pinned_memory_mode_from(getattr(cfg.memory, "pinned_memory", None)),
         }
     )
 
@@ -661,7 +751,8 @@ async def api_memory_semantic(request: web.Request) -> web.Response:
             status=400,
         )
     try:
-        limit = min(int(request.query.get("limit", "1000")), 1000)
+        # Floored as well as capped: SQLite reads a negative LIMIT as "no limit".
+        limit = max(1, min(int(request.query.get("limit", "1000")), 1000))
         # Clamped before the store binds it: see ``clamp_query_offset``.
         offset = clamp_query_offset(int(request.query.get("offset", "0")))
     except (ValueError, TypeError):
@@ -702,14 +793,38 @@ async def api_memory_semantic_write(request: web.Request) -> web.Response:
     assert body is not None  # read_bounded_json returns (dict, None) on success
     key = body.get("key", "")
     value = body.get("value")
-    confidence = (
-        float(body.get("confidence", 1.0))
-        if isinstance(body.get("confidence"), (int, float))
-        else 1.0
-    )
+    confidence = bounded_semantic_confidence(body.get("confidence"))
     source = body.get("source", "user_explicit")
-    if not key or value is None:
+    # A non-string key reached `validate_key` (`len`, a regex match) and raised
+    # there as a 500; it is refused here like a missing one.
+    if not isinstance(key, str) or not key or value is None:
         return web.json_response({"error": "key and value required"}, status=400)
+    # A ``lesson.*`` write is a new lesson, so it meets learn_add's field cap. It is
+    # checked here and not in ``validate_semantic``, which the re-tier and edit
+    # paths also run on stored lessons that may be longer.
+    if key.startswith("lesson."):
+        from kiro_crew.lesson_validation import oversized_lesson_value_reason
+
+        # Before any store check; nothing has bounded this body's size yet.
+        too_long = oversized_lesson_value_reason(value)
+        if too_long is not None:
+            from kiro_crew.constants import MAX_SHORT_STRING
+
+            _sel().log_api_access(
+                caller=request.headers.get("X-Session-Key", ""),
+                operation="semantic.write",
+                outcome="rejected",
+                source="dashboard",
+                resources=f"{too_long}:{key}",
+            )
+            field = too_long.removesuffix("_too_long")
+            return web.json_response(
+                {
+                    "error": f"A lesson's {field} is at most {MAX_SHORT_STRING} characters",
+                    "code": too_long,
+                },
+                status=422,
+            )
     # set_semantic may embed via blocking in-process model inference (and a
     # ~1s model load on first call); offload so it can't stall the event loop.
     err = await asyncio.to_thread(store.set_semantic, key, value, confidence, source)
@@ -892,18 +1007,40 @@ async def api_memory_carve(request: web.Request) -> web.Response:
 async def api_memory_events(request: web.Request) -> web.Response:
     """GET /api/memory/events — paginated audit trail for the store named by
     ``?store=``, else the GLOBAL store."""
+    from kiro_crew import memory_audit
+
     state: DashboardState = request.app["state"]
     store, _store_name, denial = await _vector_tier_for_request(request, state, "events.read")
     if denial is not None:
         return denial
     try:
-        limit = min(int(request.query.get("limit", "50")), 200)
+        limit = max(1, min(int(request.query.get("limit", "50")), 200))
         offset = clamp_query_offset(int(request.query.get("offset", "0")))
     except (ValueError, TypeError):
         return web.json_response({"error": "limit/offset must be integers"}, status=400)
-    # Offload: serializes on _db_lock — see api_memory_semantic.
-    events = await asyncio.to_thread(store.get_events, limit=limit, offset=offset)
-    return web.json_response({"events": _redact_memory_field(events)})
+    # Repeated parameters are lists (event=create&event=update); the rest are single values.
+    raw: dict = {
+        group: request.query.getall(group)
+        for group in memory_audit.GROUPS
+        if group in request.query
+    }
+    for key in ("q", "since", "until", "order"):
+        if key in request.query:
+            raw[key] = request.query[key]
+    try:
+        # Offload: serializes on _db_lock — see api_memory_semantic.
+        body = await asyncio.to_thread(
+            memory_audit.list_events, store, raw, limit=limit, offset=offset
+        )
+    except memory_audit.AuditError as exc:
+        return web.json_response({"error": str(exc), "code": "memory_audit_bad_query"}, status=400)
+    # A redacted source label would not select its rows, so its bucket goes.
+    body["facets"] = {
+        group: {value: n for value, n in counts.items() if _redact_memory_field(value) == value}
+        for group, counts in body["facets"].items()
+    }
+    body["events"] = _redact_memory_field(body["events"])
+    return web.json_response(body)
 
 
 _migrate_lock = LoopBoundLock()
@@ -928,8 +1065,18 @@ async def _set_migrated(value: bool) -> None:
     ``on_corrupt="fail"``, which is exactly that contract.
     """
 
-    def _apply(data: dict) -> dict:
-        data.setdefault("memory", {})["migrated"] = value
+    skipped_not_object = False
+
+    def _apply(data: dict) -> dict | None:
+        nonlocal skipped_not_object
+        section = data.setdefault("memory", {})
+        if not isinstance(section, dict):
+            # Same fail-closed contract as an unparseable file: keep the
+            # person's entry as written and write nothing. `None` tells
+            # update_config_locked there is no change to persist.
+            skipped_not_object = True
+            return None
+        section["migrated"] = value
         return data
 
     try:
@@ -938,6 +1085,12 @@ async def _set_migrated(value: bool) -> None:
         logger.warning(
             "config.json is unparseable; skipping memory.migrated write to "
             "avoid clobbering other settings — will retry next boot"
+        )
+        return
+    if skipped_not_object:
+        logger.warning(
+            "config.json has a 'memory' entry that is not an object; skipping "
+            "memory.migrated write to leave it as written — will retry next boot"
         )
 
 
@@ -950,13 +1103,17 @@ async def api_memory_episodic_search(request: web.Request) -> web.Response:
         return denial
     query = request.query.get("q", "")[:500]
     try:
-        limit = min(int(request.query.get("limit", "20")), 50)
+        limit = max(1, min(int(request.query.get("limit", "20")), 50))
     except (ValueError, TypeError):
         limit = 20
     tag_filter = [t.strip() for t in request.query.get("tags", "").split(",") if t.strip()] or None
     # _try_embed runs blocking in-process model inference (and a ~1s model
     # load on first call); offload to keep the dashboard event loop responsive.
-    emb = await asyncio.to_thread(store._try_embed, query) if store.embed_fn and query else None
+    emb = (
+        await asyncio.to_thread(store._try_embed, query, query=True)
+        if store.embed_fn and query
+        else None
+    )
     results = []
     # Offload: search_episodic serializes on _db_lock — see
     # api_memory_semantic.
@@ -992,7 +1149,7 @@ async def api_memory_episodic_list(request: web.Request) -> web.Response:
             status=400,
         )
     try:
-        limit = min(int(request.query.get("limit", "50")), 100)
+        limit = max(1, min(int(request.query.get("limit", "50")), 100))
         offset = clamp_query_offset(int(request.query.get("offset", "0")))
     except (ValueError, TypeError):
         return web.json_response({"error": "limit/offset must be integers"}, status=400)
@@ -1047,13 +1204,14 @@ async def api_memory_stats(request: web.Request) -> web.Response:
     # source module.
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F811
 
-    cfg = KiroCrewConfig.load()
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     stats["embedding_provider"] = cfg.memory.embedding_provider
     stats["migrated"] = cfg.memory.migrated
     # Legacy markdown presence (diagnostics; migration is automatic at boot).
+    # Offload: it reads two markdown files, globs history/ and stats lessons.jsonl.
     from kiro_crew.memory import legacy_memory_present  # noqa: F811
 
-    stats["has_legacy_memory"] = legacy_memory_present()
+    stats["has_legacy_memory"] = await asyncio.to_thread(legacy_memory_present)
     return web.json_response(stats)
 
 
@@ -1072,8 +1230,8 @@ async def api_memory_migrate(request: web.Request) -> web.Response:
     if store_name:
         return web.json_response(
             {
-                "error": "Legacy Markdown migration is only available for Global Memory V1. "
-                "Use Choose starting knowledge to copy selected records into a member's memory.",
+                "error": "Markdown import is only available for Global memory. "
+                "To give a bot some records, use Copy from another memory on its memory page.",
                 "code": "migration_requires_global_memory",
             },
             status=400,
@@ -1115,6 +1273,23 @@ async def api_memory_import(request: web.Request) -> web.Response:
     if data_err is not None:
         return data_err
     assert data is not None  # read_bounded_json returns (dict, None) on success
+    # The CLI's `memory import` refuses the same shapes before it writes. Here a
+    # null or non-list collection raised inside `import_memory` as a 500, and a
+    # bad `episodic` after a good `semantic` did so with the semantic rows
+    # already saved, so a retry imported them twice. Checked before any write,
+    # so a refusal saved nothing and says so.
+    for collection in ("semantic", "episodic"):
+        if not isinstance(data.get(collection, []), list):
+            return web.json_response(
+                {
+                    "error": f"{collection} must be a list; nothing was imported",
+                    "code": "import_collection_not_list",
+                    "semantic": 0,
+                    "episodic": 0,
+                    "skipped": 0,
+                },
+                status=400,
+            )
     # import_memory embeds each imported entry via blocking in-process model
     # inference (unbounded — one per entry); offload so a large import can't
     # stall the gateway event loop.
@@ -1122,14 +1297,50 @@ async def api_memory_import(request: web.Request) -> web.Response:
     return web.json_response(counts)
 
 
+async def _session_start_preview(state: DashboardState, store_name: str, query: str) -> dict:
+    """What a session start on *store_name* admits, with *query* as its first message."""
+    from kiro_crew.context_assembly.store_admission import session_start_store_preview
+
+    record = KiroCrewConfig.load().memory_stores.get(store_name) if store_name else None
+    parts = await run_in_embed_pool(
+        session_start_store_preview,
+        state.context_builder,
+        store_name or None,
+        private=bool(record and record.owner_member),
+        query_text=query,
+    )
+    return _redact_memory_field({"parts": [{"family": f, "text": t} for f, t in parts]})
+
+
 async def api_memory_context_preview(request: web.Request) -> web.Response:
-    """GET /api/memory/context-preview?q=... — preview what gets injected into prompts."""
+    """GET /api/memory/context-preview?q=... — preview what gets injected into prompts.
+
+    ``session_start.parts`` is the text the session-start build admits from this
+    store, with ``q`` as the session's first message (none when absent), as
+    ``{family, text}`` parts in prompt order (family ``memory``, ``lessons`` or
+    ``provider``); Test recall shows it. ``semantic_context`` and ``episodic_context``
+    are the store's own preview, kept for older readers.
+    """
+    state: DashboardState = request.app["state"]
     store, _store_name, refusal = await _vector_tier_for_request(
-        request, request.app["state"], "memory.context-preview"
+        request, state, "memory.context-preview"
     )
     if refusal is not None:
         return refusal
     query = request.query.get("q", "")[:500]
+    # Bounded so a busy embed pool cannot hold the request open. Not a recall
+    # deadline: that one also cuts the cold model load short, and the build a
+    # real session start runs waits for it.
+    try:
+        session_start = await asyncio.wait_for(
+            _session_start_preview(state, _store_name, request.query.get("q", "")),
+            timeout=_SESSION_START_PREVIEW_TIMEOUT_SECS,
+        )
+    except asyncio.TimeoutError:
+        return web.json_response(
+            {"error": "Memory recall timed out.", "code": "memory_recall_timeout"},
+            status=504,
+        )
     if store.algorithm_version == "v2":
         preview = await run_in_embed_pool(store.get_context_preview, query_text=query)
         return web.json_response(
@@ -1137,6 +1348,7 @@ async def api_memory_context_preview(request: web.Request) -> web.Response:
                 {
                     "semantic_context": preview["semantic_context"],
                     "episodic_context": preview["episodic_context"],
+                    "session_start": session_start,
                 }
             )
         )
@@ -1158,6 +1370,7 @@ async def api_memory_context_preview(request: web.Request) -> web.Response:
         {
             "semantic_context": semantic_ctx,
             "episodic_context": episodic_ctx,
+            "session_start": session_start,
         }
     )
 
@@ -1184,7 +1397,7 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
     # SEL-recorded: the request passed identity and the write gate, so the
     # refusal is a config-state decision an audit trail has to show rather than
     # an unauthenticated caller being turned away upstream.
-    writes_off = memory_writes_off_key(KiroCrewConfig.load().memory)
+    writes_off = memory_writes_off_key((await asyncio.to_thread(KiroCrewConfig.load)).memory)
     if writes_off is not None:
         code = (
             "persistence_disabled"
@@ -1210,7 +1423,13 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
-    key = body.get("key", "").strip()
+    key = body.get("key", "")
+    if not isinstance(key, str):
+        return web.json_response(
+            {"error": "session key must be a string", "code": "invalid_session_key"},
+            status=400,
+        )
+    key = key.strip()
     if not key:
         return web.json_response({"error": "session key required"}, status=400)
     from kiro_crew.context import store_of_session
@@ -1221,7 +1440,7 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
         target_store = await asyncio.to_thread(store_of_session, state.conversation_log, key)
     except (ValueError, OSError):
         return web.json_response(
-            {"error": "The member memory binding is unavailable.", "code": "store_unavailable"},
+            {"error": "This conversation's memory is unavailable.", "code": "store_unavailable"},
             status=503,
         )
     refusal = await require_private_memory_session(
@@ -1309,7 +1528,10 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
             },
             status=403,
         )
+    # bool("false") is True: the shared reader maps the usual spellings, and any
+    # other value keeps the same truth test as before.
     include_history = body.get("include_history", True)
+    include_history = _coerce_bool(include_history, bool(include_history))
     # Claim the key before the eligibility probe below, which awaits. Testing
     # membership and adding must happen with no yield between them: the probe
     # offloads a transcript read, and a check-then-act spanning that await lets
@@ -1349,6 +1571,9 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
                 },
                 status=429,
             )
+        # A press is a person asking now, so it ends the process-wide wait a refused
+        # start of the shared consolidation session began.
+        state.consolidator._shared_session_wait_until = 0.0
         task = asyncio.create_task(state.consolidator._consolidate(key, include_history))
         dispatched = True
         state.consolidator._tasks.add(task)
@@ -1404,8 +1629,8 @@ async def api_memory_promote(request: web.Request) -> web.Response:
     if store.algorithm_version == "v2":
         return web.json_response(
             {
-                "error": "Automatic episode promotion is not available for member memory. "
-                "Review and edit the member's records explicitly.",
+                "error": "Automatic episode promotion is not available for a bot's memory. "
+                "Review and edit the bot's records yourself.",
                 "code": "promotion_unavailable_for_member_memory",
             },
             status=400,
@@ -1418,10 +1643,12 @@ async def api_memory_promote(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    # The promotion tombstones every row it folds, so a threshold that would
+    # fold rows nobody asked to fold is bounded rather than run as sent.
     try:
-        min_count = int(body.get("min_count", 5))
-        min_sim = float(body.get("min_sim", 0.75))
-    # OverflowError: json.loads reads 1e999 as inf, and int(inf) raises it.
+        min_count = bounded_promote_min_count(body_int(body.get("min_count", 5)))
+        min_sim = bounded_promote_min_sim(float(body.get("min_sim", 0.75)))
+    # OverflowError: float() of a JSON integer beyond float range raises it.
     except (ValueError, TypeError, OverflowError):
         return web.json_response({"error": "min_count/min_sim must be numeric"}, status=400)
     # Run in executor (can take 10+ seconds)
@@ -1431,23 +1658,47 @@ async def api_memory_promote(request: web.Request) -> web.Response:
 
 
 async def api_memory_graph(request: web.Request) -> web.Response:
-    """GET /api/memory/graph — return all memory as nodes + edges for graph visualization."""
+    """GET /api/memory/graph — the store named by ``?store=`` (a bot's memory), else
+    the GLOBAL store, as nodes + edges for graph visualization."""
     state: DashboardState = request.app["state"]
-    mem = _get_memory(state)
+    store, denial = await resolve_requested_memory_store(request, state, "graph.read")
+    if denial is not None:
+        return denial
+    try:
+        mem = await markdown_memory_for_store(state, store)
+    except (UnknownMemoryStore, OSError) as exc:
+        return _store_unavailable_response(store, exc)
+    vector = None
+    if store and mem.vector_store is None:
+        try:
+            vector = await vector_memory_for_store(state, store)
+        except (UnknownMemoryStore, OSError) as exc:
+            return _store_unavailable_response(store, exc)
+        if vector is None:
+            return _store_unavailable_response(store)
 
     try:
+        partial: dict[str, bool] = {}
+        # The lessons file is Global memory's; a bot keeps its lessons in its own
+        # vector tier, which the graph reads first.
+        # Both reads stay off the event loop: the lessons file is parsed on a miss.
         nodes, edges = await asyncio.to_thread(
-            lambda: _build_memory_graph(mem, state.lessons.load_all())
+            lambda: _build_memory_graph(
+                mem, state.lessons.load_all() if not store else [], partial, vector
+            )
         )
 
         for n in nodes:
             n["label"] = _redact_memory_field(n["label"])
             n["title"] = _redact_memory_field(n["title"])
+            if "record" in n:
+                n["record"] = _redact_memory_field(n["record"])
 
         _sel().log_tool_invocation(
             session_key="dashboard", tool_name="memory_graph", outcome="success"
         )
-        return web.json_response({"nodes": nodes, "edges": edges})
+        # ``partial`` says which capped populations left rows out of the graph.
+        return web.json_response({"nodes": nodes, "edges": edges, "partial": partial})
     except Exception:
         logging.getLogger(__name__).exception("memory_graph failed")
         _sel().log_tool_invocation(
@@ -1461,19 +1712,27 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MODEL_LOAD_TIMEOUT_SECS,
         _PIP_STDERR_LOG_CHARS,
         _SETUP_STEP_LEGACY,
+        _STORE_OPEN_TIMEOUT_SECS,
         _apply_embedding_model,
         _embedding_repair_status,
         _embedding_setup_status,
         _ensure_pip_available,
         _faiss_install_lock,
+        _ollama_provider_refusal,
+        _open_unopened_stores,
         _probe_model_path,
         _redact_pip_stderr,
         _store_progress_adapter,
+        _unopened_store_rebuilt,
         _write_embed_model_config,
         api_memory_disable_embeddings,
         api_memory_embedding_model,
         api_memory_embedding_status,
         api_memory_enable_embeddings,
+    )
+    from kiro_crew.dashboard.handlers.memory_graph import (  # noqa: F401
+        GRAPH_LESSON_LIMIT,
+        GRAPH_SEMANTIC_LIMIT,
     )
     from kiro_crew.dashboard.handlers.memory_services import (  # noqa: F401
         _get_vector_store,
@@ -1481,6 +1740,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew._sqlite_compat import (  # noqa: F401
+        is_cjk_char,
+    )
     from kiro_crew.apps.registry import (  # noqa: F401
         minimal_env,
     )
@@ -1500,7 +1762,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         LEGACY_EMBEDDING_WARNING,
         ReembedProgress,
         _custom_model_id,
+        _load_llama_class,
         _model_file_stamp,
+        _platform_libs_dirname,
         _read_memory_config,
         activate_shared_embedder,
         active_embedding_space_signature,
@@ -1513,14 +1777,23 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         legacy_embedding_ids,
         model_download_manager,
         model_file_present,
+        ollama_backend_selected,
         reconcile_store_embedding_space,
         reembed_progress,
         reset_shared_embedder,
         resolve_custom_model,
+        resolve_ollama_settings,
         validate_custom_model_path,
     )
     from kiro_crew.executors import (  # noqa: F401
         embed_executor,
+    )
+    from kiro_crew.memory_history_stamps import (  # noqa: F401
+        is_history_day_header,
+        is_history_stamp,
+    )
+    from kiro_crew.memory_record_facets import (  # noqa: F401
+        record_ref,
     )
     from kiro_crew.platform_compat import (  # noqa: F401
         isolated_python_argv,

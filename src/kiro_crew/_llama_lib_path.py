@@ -56,19 +56,20 @@ _BUNDLED_LIBS_PATH_TAIL = ("kiro_crew", "_vendor", _LIBS_DIR_NAME)
 # BLAS backend in its Linux CPU wheels (macOS gets `libggml-blas` only because
 # it links the system Accelerate framework). The Linux `libggml-cpu` carries the
 # optimized GEMM/repack kernels instead, so the CPU path is complete without it.
+# The Linux and Windows ggml names are private ones (`_vendor/README.md`).
 _REQUIRED_VENDORED_LIBS: dict[str, tuple[str, ...]] = {
     "linux_x86_64": (
         "libllama.so",
-        "libggml.so.0",
-        "libggml-base.so.0",
-        "libggml-cpu.so.0",
+        "libggml-f8c1924a.so.0",
+        "libggml-base-5cdc9aad.so.0",
+        "libggml-cpu-c29a841c.so.0",
         "libgomp-a34b3233.so.1.0.0",
     ),
     "linux_aarch64": (
         "libllama.so",
-        "libggml.so.0",
-        "libggml-base.so.0",
-        "libggml-cpu.so.0",
+        "libggml-de95cd8d.so.0",
+        "libggml-base-6da567d1.so.0",
+        "libggml-cpu-47ecf749.so.0",
         "libgomp-d22c30c5.so.1.0.0",
     ),
     "macos_arm64": (
@@ -87,11 +88,21 @@ _REQUIRED_VENDORED_LIBS: dict[str, tuple[str, ...]] = {
         "libggml-cpu.0.dylib",
         "libggml-metal.0.dylib",
     ),
+    # The same llama.cpp, rebuilt with -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod
+    # (recipe and sha256s in _vendor/README.md). Loaded instead of
+    # linux_aarch64 only on a host whose every core reports `asimddp`.
+    "linux_aarch64_dotprod": (
+        "libllama.so",
+        "libggml-7f42cd95.so.0",
+        "libggml-base-e198f951.so.0",
+        "libggml-cpu-a45ca40c.so.0",
+        "libgomp-d22c30c5.so.1.0.0",
+    ),
     "win_amd64": (
         "llama.dll",
-        "ggml.dll",
-        "ggml-base.dll",
-        "ggml-cpu.dll",
+        "ggml-fd531597.dll",
+        "ggml-base-ff7c2215.dll",
+        "ggml-cpu-e54cfb14.dll",
     ),
 }
 

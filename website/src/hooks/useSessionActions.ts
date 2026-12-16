@@ -1,21 +1,27 @@
 import { useCallback, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api/client'
-import { apiErrorCode, isSlotCapError } from '../api/apiError'
-import { store, useAppDispatch } from '../store'
+import { apiErrorCode, isSlotCapError, slotAttachedDetail } from '../api/apiError'
+import { store, useAppDispatch, type AppDispatch } from '../store'
 import type { MuteFlag } from '../store/dashboardSlice'
-import { deleteSlot, switchSlot } from '../store/chatSlice'
-import { updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, markSlotRead, markSlotUnread, slotWriteStampOf } from '../store/dashboardSlice'
+import { captureForkOrigin, forkMayOpen, forkOpenSettled, forkOpenStarted, listForkedSlot, requestSlotFolderOpen, switchSlot } from '../store/chatSlice'
+import { updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, markSlotRead, confirmOrphanUnread, markSlotUnread, slotWriteStampOf } from '../store/dashboardSlice'
+import { slotLastTsOf } from '../store/slotLastTs'
 import { emitSlotRead } from '../lib/slotReadRelay'
 import { copySessionLink } from '../utils/shareUrl'
 import { useMoveSlotToFolder } from './useMoveSlotToFolder'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
-import { closeConfirmPrompt } from '../lib/closeConfirmPrompt'
+import { decideClosePrompt } from '../lib/closeConfirmPrompt'
+import { cachedViewerIds } from './sharedCrew/cachedViewer'
+import { askAppConfirm } from '../lib/appConfirm'
+import { closeSessionForUndo } from '../lib/closedSessionUndo'
 import { i18nT } from '../i18n/t'
 import { forkFailureNoticeOffsite } from '../utils/forkFailure'
 import type { ForkFailureNotice } from '../utils/forkFailure'
 import { errMessage } from '../utils/thunkError'
+import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
 import type { ChatSlot } from '../types'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 interface PinMutationEntry {
   key: string
@@ -57,6 +63,22 @@ const pinMutationTails = new Map<string, Promise<unknown>>()
 // slot, so an older failed mutation never overwrites a newer selection.
 const muteMutationTails = new Map<string, Promise<unknown>>()
 const muteMutationSeq = new Map<string, number>()
+
+/** Test seam: no pin batch and no write chain in flight, as at load. The request id
+ *  and the mute stamps keep rising: a write an earlier test left still compares them. */
+function __resetSessionMutationsForTests(): void {
+  activePinMutationBatch = null
+  pinMutationTails.clear()
+  muteMutationTails.clear()
+}
+registerModuleStateReset(__resetSessionMutationsForTests)
+
+// The PATCH that writes each flag. Looked up on `api` at call time, so a test spy on it applies.
+const MUTE_FLAG_WRITES: Record<MuteFlag, (key: string, value: boolean) => Promise<unknown>> = {
+  muted: (key, value) => api.setSlotMuted(key, value),
+  mutes_opened: (key, value) => api.setSlotMutesOpened(key, value),
+  source_links_off: (key, value) => api.setSlotSourceLinksOff(key, value),
+}
 
 /** Resolves once every pin write already sent has settled, whatever its outcome.
  *  The pinned-order queue waits on it, so a reorder never reaches the gateway
@@ -105,18 +127,35 @@ export interface SessionActions {
   toggleRead: (slotKey: string) => void
   /** Toggle pinned. */
   togglePin: (slotKey: string) => void
+  /** Pin a session. Settles once the gateway has answered the pin: a caller
+   *  that writes the pinned order after it waits on this, because the gateway
+   *  refuses an order naming a session it has not pinned. */
+  pin: (slotKey: string) => Promise<unknown>
   /** Toggle the "mute sessions it opens" rule on a creating session. */
   toggleMutesOpened: (slotKey: string) => void
   /** Toggle the per-row mute of this session. */
   toggleMuted: (slotKey: string) => void
-  /** Copy the session's share link. */
-  copyLink: (slotKey: string) => void
+  /** Turn this session's PR and Issue chips off, or back on. */
+  toggleSourceLinksOff: (slotKey: string) => void
+  /** Copy the session's share link. Resolves whether the link reached the
+   *  clipboard, so the menu can confirm it or say that it did not. */
+  copyLink: (slotKey: string) => Promise<boolean>
   /** Move to a folder (or root for null) — shared optimistic move + rollback. */
   move: (slotKey: string, folderId: string | null) => void
   /** Relaunch the slot's agent process in place (fresh MCP servers/env, conversation preserved). */
   reload: (slotKey: string) => void
   /** Close (delete) a session, honouring the confirm-close preference. */
   close: (slotKey: string) => void
+}
+
+/** Mark as read, the deliberate gesture: clears this window's badge (a manual
+ *  reminder and its marked reply included) and relays the read to other
+ *  windows (a deliberate "I've seen this"), watermarked at the slot's newest
+ *  known message ts. Shared by the session menu's Mark as read and a reply's. */
+export function markSlotReadHere(dispatch: AppDispatch, slotKey: string): void {
+  dispatch(markSlotRead(slotKey))
+  void dispatch(confirmOrphanUnread(slotKey))
+  emitSlotRead(slotKey, slotLastTsOf(store.getState().dashboard, slotKey))
 }
 
 export function useSessionActions(mode?: string, opts?: {
@@ -237,15 +276,32 @@ export function useSessionActions(mode?: string, opts?: {
   const [forkError, setForkError] = useState<(ForkFailureNotice & { slotKey: string }) | null>(
     null,
   )
+  // Sources with a fork in flight (see `duplicate`).
+  const forkingSlotsRef = useRef(new Set<string>())
   const forkMutation = useMutation({
     mutationFn: (slot: string) => api.forkChatSlot(slot),
-    onSuccess: (data) => {
+    // The fork is pending until onSettled, which runs after onSuccess has
+    // switched to the child, so the chat page does not open another session
+    // if its own leaves the list meanwhile.
+    onMutate: () => { dispatch(forkOpenStarted()); return { origin: captureForkOrigin(store.getState()) } },
+    onSuccess: (data, _slot, started) => {
       if (data?.ok && data.key) {
         // A refusal describes a condition that no longer holds: leaving it under the row
         // contradicts the tab this success just opened.
         setForkError(null)
         queryClient.invalidateQueries({ queryKey: ['slots'] })
-        dispatch(switchSlot(data.key))
+        // List the fork before activating it. The chat page clears an active
+        // session its slot list lacks and then auto-opens the remembered chat,
+        // so switching first lands the user in an unrelated chat.
+        dispatch(listForkedSlot(data))
+        // The user opened another session while the fork ran: the fork stays
+        // listed, and the view and its chrome (Split View) stay as they are.
+        if (!forkMayOpen(store.getState(), started.origin)) return
+        dispatch(switchSlot({ key: data.key, requestSeq: started.origin.seq }))
+        // The child inherits the source's folder, which can be collapsed (the
+        // source row sits in the pinned group or a board lane, or another tab
+        // collapsed the folder meanwhile): open that path so the active row shows.
+        dispatch(requestSlotFolderOpen({ key: data.key, folder_id: data.folder_id }))
         // switchSlot.pending has already made the fork the active slot.
         onOpenedRef.current?.(data.key)
       }
@@ -260,8 +316,9 @@ export function useSessionActions(mode?: string, opts?: {
     // are shared guidance that is already a cause plus a next step: a gateway
     // sign-in denial carries the shared sign-in text (the stale-owner wording
     // for a stale-owner denial, the no-longer-valid sign-in wording otherwise), the
-    // slot-cap 429 carries the shared slot-cap guidance, and an access-proxy
-    // challenge names the proxy and its own remedy. Each follows the subject
+    // slot-cap refusal (409, or 429 from an older gateway) carries the shared
+    // slot-cap guidance, and an access-proxy challenge names the proxy and its
+    // own remedy. Each follows the subject
     // unchanged, so the alert reads the same remedy every other surface shows
     // for that denial, and no retry sentence is added that cannot succeed
     // before the user acts. The slot_not_found 404 is matched on the
@@ -282,7 +339,12 @@ export function useSessionActions(mode?: string, opts?: {
           // Compact and named: the panel is the narrowest surface, and the notice renders at
           // its root rather than beside the pressed row, so the copy must say which session.
           true,
-          store.getState().dashboard.slots.find(s => s.key === slotKey)?.title || slotKey,
+          // A session missing from the slot list has an unknown title, not
+          // none: it keeps its key rather than reading "Untitled session".
+          (() => {
+            const forkSlot = store.getState().dashboard.slots.find(s => s.key === slotKey)
+            return forkSlot ? sessionDisplayTitle(forkSlot) : slotKey
+          })(),
         )
         setForkError({ ...notice, slotKey })
         return
@@ -298,9 +360,18 @@ export function useSessionActions(mode?: string, opts?: {
         alert(i18nT('hooks.useSessionActions.duplicate_failed_reason', { reason }))
       }
     },
+    // Mutation-level, not a per-call `mutate` option: TanStack fires per-call
+    // callbacks only for the latest call, so a fork of A followed by a fork of B
+    // would leave A marked in flight for good. It also ends the fork's pending
+    // open (see onMutate). One callback: a second onSettled key would replace
+    // this one.
+    onSettled: (_data, _err, slotKey) => {
+      forkingSlotsRef.current.delete(slotKey)
+      dispatch(forkOpenSettled())
+    },
   })
 
-  // One optimistic toggle for both user-owned mute flags, serialized per flag
+  // One optimistic toggle for every user-owned per-session flag, serialized per flag
   // and slot. The authoritative value arrives as a `slot_patch` frame (or a
   // full list on an older gateway), so a success schedules no re-read. PATCHes
   // for one flag on one slot are chained in invocation order so a delayed older
@@ -312,7 +383,7 @@ export function useSessionActions(mode?: string, opts?: {
       const prior = muteMutationTails.get(chain) ?? Promise.resolve()
       const next = prior
         .catch(() => undefined)
-        .then(() => (flag === 'muted' ? api.setSlotMuted(key, value) : api.setSlotMutesOpened(key, value)))
+        .then(() => MUTE_FLAG_WRITES[flag](key, value))
       muteMutationTails.set(chain, next)
       // Drop the tail once it settles if it is still the latest (bounded map).
       void next.catch(() => undefined).finally(() => {
@@ -393,43 +464,50 @@ export function useSessionActions(mode?: string, opts?: {
   // feature exists to fix. alert() is the always-available surface (the
   // dashboard has no global toast); the copy branches on the backend's
   // machine-readable code, because "try again when the session is idle" is a
-  // dead end for a slot that LOOKS idle but has sub-agents still working.
+  // dead end for a slot that LOOKS idle but has sub-agents still working, and the
+  // sub-agent copy names the runs and queued spawns keeping it attached.
   const reloadMutation = useMutation({
     mutationFn: (slot: string) => api.chatSlotReload(slot),
     onError: (err) => {
       const body = err instanceof ApiError ? err.body : ''
-      alert(i18nT(body.includes('slot_subagents_running')
-        ? 'hooks.useSessionActions.reload_failed_subagents'
-        : 'hooks.useSessionActions.reload_failed'))
+      alert(body.includes('slot_subagents_running')
+        ? [i18nT('hooks.useSessionActions.reload_failed_subagents'), slotAttachedDetail(body)].filter(Boolean).join('\n')
+        : i18nT('hooks.useSessionActions.reload_failed'))
     },
   })
 
   // Destructure the stable `mutate` fns so the action callbacks below aren't
   // recreated on every render (the mutation result objects are new each render).
   const { mutate: forkMutate } = forkMutation
-  const { mutate: pinMutate } = pinMutation
+  const { mutate: pinMutate, mutateAsync: pinMutateAsync } = pinMutation
   const { mutate: muteFlagMutate } = muteFlagMutation
   const { mutate: reloadMutate } = reloadMutation
 
-  const duplicate = useCallback((slotKey: string) => { forkMutate(slotKey) }, [forkMutate])
+  // A second Fork of the same session while its first fork is in flight is
+  // dropped, so a double click makes one fork. The same rule as the header New
+  // button (`disabled={creatingSlot}`) and the Split View Fork, which disables
+  // itself while its fork is pending. A ref rather than `isPending`, because both
+  // clicks of a double click arrive before React re-renders with the new status.
+  // Keyed by source, so forking another session meanwhile still goes through.
+  const duplicate = useCallback((slotKey: string) => {
+    if (forkingSlotsRef.current.has(slotKey)) return
+    forkingSlotsRef.current.add(slotKey)
+    forkMutate(slotKey)
+  }, [forkMutate])
 
   const toggleRead = useCallback((slotKey: string) => {
-    const isUnread = store.getState().dashboard.unreadSlots.includes(slotKey)
-    dispatch(isUnread ? markSlotRead(slotKey) : markSlotUnread(slotKey))
-    // Read direction relays to other windows (a deliberate "I've seen this"),
-    // watermarked at the slot's newest known message ts. The unread direction
-    // stays window-local — markSlotUnread's string form records the manual
-    // sentinel, so no other window's relayed read can clear the reminder.
-    if (isUnread) {
-      const slotTs = store.getState().dashboard.slots.find(s => s.key === slotKey)?.last_ts
-      emitSlotRead(slotKey, slotTs)
-    }
+    // The unread direction stays window-local — markSlotUnread's string form
+    // records the manual sentinel, so no other window's relayed read can clear
+    // the reminder.
+    if (store.getState().dashboard.unreadSlots.includes(slotKey)) markSlotReadHere(dispatch, slotKey)
+    else dispatch(markSlotUnread(slotKey))
   }, [dispatch])
 
   const togglePin = useCallback((slotKey: string) => {
     const isPinned = store.getState().dashboard.slots.find(s => s.key === slotKey)?.pinned ?? false
     pinMutate({ key: slotKey, pinned: !isPinned })
   }, [pinMutate])
+  const pin = useCallback((slotKey: string) => pinMutateAsync({ key: slotKey, pinned: true }), [pinMutateAsync])
 
   const toggleMuteFlag = useCallback((slotKey: string, flag: MuteFlag) => {
     const current = store.getState().dashboard.slots.find(s => s.key === slotKey)?.[flag] ?? false
@@ -437,10 +515,11 @@ export function useSessionActions(mode?: string, opts?: {
   }, [muteFlagMutate])
   const toggleMutesOpened = useCallback((slotKey: string) => toggleMuteFlag(slotKey, 'mutes_opened'), [toggleMuteFlag])
   const toggleMuted = useCallback((slotKey: string) => toggleMuteFlag(slotKey, 'muted'), [toggleMuteFlag])
+  const toggleSourceLinksOff = useCallback((slotKey: string) => toggleMuteFlag(slotKey, 'source_links_off'), [toggleMuteFlag])
 
   const copyLink = useCallback((slotKey: string) => {
     const slot = store.getState().dashboard.slots.find(s => s.key === slotKey)
-    copySessionLink(slotKey, slot?.title, undefined, mode)
+    return copySessionLink(slotKey, slot?.title, undefined, mode)
   }, [mode])
 
   const move = useCallback((slotKey: string, folderId: string | null) => {
@@ -449,14 +528,26 @@ export function useSessionActions(mode?: string, opts?: {
 
   const reload = useCallback((slotKey: string) => { reloadMutate(slotKey) }, [reloadMutate])
 
-  // The sidebar row ✕ and every session menu close land here. A busy session
-  // always asks, on the same rule as Cmd+W (`closeBusyReasons`); an idle one
-  // keeps the user's `confirmCloseSession` setting. The prompt names which of
-  // the two made it ask (`closeConfirmPrompt`).
-  const close = useCallback((slotKey: string) => {
-    const prompt = closeConfirmPrompt(store.getState(), slotKey, { settingOn: loadChatConfig().confirmCloseSession })
-    if (prompt === null || confirm(prompt)) dispatch(deleteSlot(slotKey))
-  }, [dispatch])
+  const close = useCallback((slotKey: string) => closeSessionAsking(dispatch, slotKey), [dispatch])
 
-  return { duplicate, forkError, clearForkError, toggleRead, togglePin, toggleMutesOpened, toggleMuted, copyLink, move, reload, close }
+  return { duplicate, forkError, clearForkError, toggleRead, togglePin, pin, toggleMutesOpened, toggleMuted, toggleSourceLinksOff, copyLink, move, reload, close }
+}
+
+/**
+ * Close (delete) a session, asking first where the rules say so. The sidebar row ✕
+ * and every session menu close land here. A busy session
+ * always asks, on the same rule as Cmd+W (`closeBusyReasons`); an idle one keeps the
+ * user's `confirmCloseSession` setting, and a chat another person in a shared Crew
+ * started always asks, as does a conductor whose close takes open workers
+ * (`decideClosePrompt`). The prompt names what made it ask (`closeConfirmPrompt`). The
+ * question is the in-app dialog, never the browser's native confirm(): in the desktop
+ * app that one can leave the window unable to take input once it closes.
+ */
+export function closeSessionAsking(dispatch: AppDispatch, slotKey: string): void {
+  const closeSlot = () => closeSessionForUndo(dispatch, store.getState, slotKey)
+  // A conductor with workers asks the server how many its close takes first.
+  decideClosePrompt(store.getState, slotKey, { settingOn: loadChatConfig().confirmCloseSession, viewerIds: cachedViewerIds() }, ask => {
+    if (ask === null) { closeSlot(); return }
+    void askAppConfirm(ask).then(ok => { if (ok) closeSlot() })
+  })
 }

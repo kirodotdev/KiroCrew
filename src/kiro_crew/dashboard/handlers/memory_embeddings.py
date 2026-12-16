@@ -16,12 +16,14 @@ import asyncio
 import importlib
 import logging
 import os
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
 from kiro_crew.apps.registry import minimal_env
+from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.config.loader import (
     ConfigReadError,
     KiroCrewConfig,
@@ -48,7 +50,9 @@ from kiro_crew.embeddings import (
     LEGACY_EMBEDDING_WARNING,
     ReembedProgress,
     _custom_model_id,
+    _load_llama_class,
     _model_file_stamp,
+    _platform_libs_dirname,
     _read_memory_config,
     activate_shared_embedder,
     active_embedding_space_signature,
@@ -62,10 +66,12 @@ from kiro_crew.embeddings import (
     make_sync_embed_fn,
     model_download_manager,
     model_file_present,
+    ollama_backend_selected,
     reconcile_store_embedding_space,
     reembed_progress,
     reset_shared_embedder,
     resolve_custom_model,
+    resolve_ollama_settings,
     validate_custom_model_path,
 )
 from kiro_crew.executors import embed_executor
@@ -88,6 +94,10 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.memory")
 # would 409. Safe to bound ONLY because the candidate is gated — an abandoned
 # loader publishes into an embedder we close, and close() is terminal.
 _MODEL_LOAD_TIMEOUT_SECS = 600.0
+
+# Per-store bound on the apply opening a store nothing in this process has
+# opened yet. A store that misses it is left out of this run.
+_STORE_OPEN_TIMEOUT_SECS = 120.0
 
 
 # Log-line budget for pip/ensurepip stderr in the warnings below.
@@ -161,6 +171,12 @@ async def _write_embed_model_config(
 
     def _apply(data: dict) -> dict:
         memory = data.setdefault("memory", {})
+        if not isinstance(memory, dict):
+            # Refuse rather than replace it with {}: whatever the person put
+            # there is theirs to fix, and nothing is written.
+            raise ValueError(
+                "config section 'memory' is not an object; fix it before changing the model"
+            )
         previous.update({key: memory[key] for key in keys if key in memory})
         memory.pop("embed_model_legacy_ids", None)
         memory["embed_rebuild_generation"] = rebuild_generation
@@ -236,33 +252,61 @@ def _store_progress_adapter(
     return report
 
 
+def _open_unopened_stores(loop: "asyncio.AbstractEventLoop") -> None:
+    """Open every active named store this process has no handle for yet.
+
+    The apply reconciles and re-embeds open handles only, and nothing else
+    rebuilds a store this process never opened, so this step brings such a
+    store into the run. A store that cannot be opened is logged and left
+    deferred.
+    """
+    from kiro_crew.context import ContextBuilder, cached_vector_store_entries
+    from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, active_store_names
+
+    opened = {name for name, _store in cached_vector_store_entries()}
+    for name in active_store_names():
+        if name == DEFAULT_MEMORY_STORE or name in opened:
+            continue
+        fut = asyncio.run_coroutine_threadsafe(ContextBuilder.ensure_store(name), loop)
+        try:
+            fut.result(timeout=_STORE_OPEN_TIMEOUT_SECS)
+        except Exception:
+            fut.cancel()
+            logger.warning(
+                "Embedding model apply: memory store %r could not be opened; it stays deferred",
+                name,
+                exc_info=True,
+            )
+
+
 def _apply_embedding_model(store: object, raw: str, loop: "asyncio.AbstractEventLoop") -> None:
     """Blocking apply of a model change. Runs on a worker thread, never the loop.
 
     The candidate is loaded EXACTLY ONCE and is GATED for its whole lifetime as a
     candidate. That combination is what makes a live swap safe:
 
-    1. Install the gated candidate, closing the outgoing model in the same step.
+    1. Open every active store this process has no handle for yet, while the
+       outgoing model still serves, so the run reconciles and re-embeds it too.
+    2. Install the gated candidate, closing the outgoing model in the same step.
        Peak residency stays one model, and because the slot is never empty a
        concurrent status poll cannot rebuild the outgoing one behind us.
-    2. Wait for the load, bounded. A timeout is safe here only BECAUSE of the
+    3. Wait for the load, bounded. A timeout is safe here only BECAUSE of the
        gate: the abandoned loader publishes into an embedder we then close, and
        ``close()`` is terminal, so it can never start serving.
-    3. Persist the verified path, digest and measured width before clearing any
+    4. Persist the verified path, digest and measured width before clearing any
        vectors. A failed write leaves the stores intact.
-    4. Retarget and reconcile every store. On failure, conditionally restore the
+    5. Retarget and reconcile every store. On failure, conditionally restore the
        prior model settings before resetting the candidate; refuse rollback if
        an owner changed those settings meanwhile.
-    5. ACTIVATE only after every store accepts the configured space.
-    6. Backfill with progress, which is what the dashboard indicator renders.
+    6. ACTIVATE only after every store accepts the configured space.
+    7. Backfill with progress, which is what the dashboard indicator renders.
     """
     prog = reembed_progress()
     candidate_installed = False
     restore_config: Callable[[], Awaitable[None]] | None = None
     # Hoisted above the try: the catch-all handler below calls _restore_dim(), so
     # it must be defined even when the failure lands before the retarget.
-    stores = tuple(dict.fromkeys((store, *validated_cached_vector_stores())))
-    previous_dims = {target: target._embedding_dim for target in stores}  # type: ignore[attr-defined]
+    previous_dims: dict[object, int] = {}
     retargeted: set[object] = set()
 
     def _restore_dim() -> None:
@@ -278,6 +322,18 @@ def _apply_embedding_model(store: object, raw: str, loop: "asyncio.AbstractEvent
             target.set_embedding_dim(previous_dims[target])  # type: ignore[attr-defined]
 
     try:
+        # Revalidating the cached stores can raise, so this runs inside the try.
+        # A store that fails revalidation then ends the run as failed, before
+        # the unopened stores are opened.
+        stores = tuple(dict.fromkeys((store, *validated_cached_vector_stores())))
+        for target in stores:
+            previous_dims.setdefault(target, target._embedding_dim)  # type: ignore[attr-defined]
+        # Before the candidate is installed, while the outgoing model still
+        # serves: the stores opened here record their prior width for a rollback.
+        _open_unopened_stores(loop)
+        stores = tuple(dict.fromkeys((*stores, *validated_cached_vector_stores())))
+        for target in stores:
+            previous_dims.setdefault(target, target._embedding_dim)  # type: ignore[attr-defined]
         if raw:
             # Re-validate HERE rather than trusting the request-boundary check:
             # the worker is a thread hop away, so re-deriving the path without
@@ -389,7 +445,7 @@ def _apply_embedding_model(store: object, raw: str, loop: "asyncio.AbstractEvent
                 progress=_store_progress_adapter(prog, completed, total), pace=False
             )
             after = target.embedding_repair_state(generation)[1]  # type: ignore[attr-defined]
-            # Reconcile against the store's own NULL count, exactly as before: the
+            # Reconcile against the store's own NULL count: the
             # adapter cannot see semantic-KV rows (that phase reports no progress)
             # and must not count rows a concurrent writer resolved.
             completed += max(0, before - after)
@@ -426,6 +482,26 @@ def _probe_model_path(raw: str) -> tuple[str, str, int]:
         return "", "", 0
 
 
+async def _ollama_provider_refusal() -> web.Response | None:
+    """409 when ``memory.embedding_provider`` selects the Ollama server backend.
+
+    The in-process model setup routes (model apply, enable) would write
+    llama.cpp settings the Ollama provider overrides, so they refuse instead.
+    """
+    if not await asyncio.to_thread(ollama_backend_selected):
+        return None
+    return web.json_response(
+        {
+            "ok": False,
+            "error": 'memory.embedding_provider is "ollama_http", so the Ollama '
+            'server makes the vectors — set it back to "llama_cpp" to change the '
+            "model from here",
+            "code": "ollama_provider_active",
+        },
+        status=409,
+    )
+
+
 async def api_memory_embedding_model(request: web.Request) -> web.Response:
     """POST /api/memory/embedding-model — validate and apply a custom model.
 
@@ -438,6 +514,8 @@ async def api_memory_embedding_model(request: web.Request) -> web.Response:
     Owner-gated first: an apply rewrites the owner's config and re-embeds the
     owner's whole vector store.
     """
+    from kiro_crew import embedding_source_governance as _source_gov
+
     owner_denied = await require_owner_dashboard_request(request, "memory.embedding_model")
     if owner_denied is not None:
         return owner_denied
@@ -461,7 +539,23 @@ async def api_memory_embedding_model(request: web.Request) -> web.Response:
     assert body is not None  # read_bounded_json returns (dict, None) on success
 
     raw = str(body.get("path", "") or "").strip()
-    validate_only = bool(body.get("validate_only"))
+    # A spelled "false"/"0"/"no"/"off" means False; any other value keeps the
+    # truthiness it has always been read with.
+    raw_validate_only = body.get("validate_only")
+    validate_only = _coerce_bool(raw_validate_only, bool(raw_validate_only))
+
+    # An LTS policy decides which source may be loaded at all; refuse before the
+    # file is probed, so a refused model is never opened. Always permitted on oss.
+    source = _source_gov.CUSTOM if raw else _source_gov.BUNDLED
+    if not _source_gov.source_permitted(source, audit=True):
+        return web.json_response(
+            {
+                "ok": False,
+                "error": _source_gov.refused_reason(source),
+                "code": _source_gov.LOCKED_CODE,
+            },
+            status=409,
+        )
 
     # Validate BEFORE writing, so a typo never lands in config.
     size_bytes = 0
@@ -478,6 +572,15 @@ async def api_memory_embedding_model(request: web.Request) -> web.Response:
     startup_refusal = memory_startup_refusal()
     if startup_refusal is not None:
         return startup_refusal
+
+    # The Ollama provider wins over memory.embed_model_path and over
+    # KIROCREW_EMBED_MODEL_PATH, so a model applied here would never serve, and
+    # its reconcile would compare it against the server's space and fail. It is
+    # checked before the env override, because unsetting the variable alone
+    # would leave this apply refused.
+    ollama_refusal = await _ollama_provider_refusal()
+    if ollama_refusal is not None:
+        return ollama_refusal
 
     # KIROCREW_EMBED_MODEL_PATH wins over memory.embed_model_path for the PATH,
     # but resolve_custom_model() always reads memory.embedding_dim from CONFIG.
@@ -559,8 +662,53 @@ async def api_memory_embedding_model(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "size_bytes": size_bytes, "status": "applying"})
 
 
+def _unopened_store_rebuilt(name: str, generation: str, cfg: object) -> bool:
+    """True when *name*'s own file shows it rebuilt for *generation*.
+
+    The file is read only, never opened as a store or created. It must record
+    this request and the active vector space and hold no live row without a
+    vector; anything else, or any error, leaves the store deferred.
+    """
+    from kiro_crew._sqlite_compat import sqlite3
+    from kiro_crew.embeddings import default_embedding_space_signature
+    from kiro_crew.memory_startup import require_memory_ready
+    from kiro_crew.memory_stores import owned_store_path, require_memory_store
+    from kiro_crew.sqlite_uri import read_only_uri
+    from kiro_crew.vector_memory_runtime.embedding_repair import _EMBED_SIG_KEY
+
+    try:
+        require_memory_ready(name)
+        require_memory_store(name, config=cfg)
+        path = owned_store_path(name)
+        if path is None or not path.is_file():
+            return False
+        with closing(sqlite3.connect(read_only_uri(path), uri=True)) as db:
+            meta = dict(
+                db.execute(
+                    "SELECT key, value FROM memory_meta WHERE key IN (?, ?)",
+                    ("embedding_rebuild_generation", _EMBED_SIG_KEY),
+                ).fetchall()
+            )
+            space = meta.get(_EMBED_SIG_KEY) or default_embedding_space_signature()
+            if (
+                meta.get("embedding_rebuild_generation") != generation
+                or space != active_embedding_space_signature()
+            ):
+                return False
+            row = db.execute(
+                "SELECT EXISTS (SELECT 1 FROM semantic_memory"
+                " WHERE is_deleted = 0 AND embedding IS NULL)"
+                " OR EXISTS (SELECT 1 FROM episodic_memories"
+                " WHERE is_deleted = 0 AND embedding IS NULL)"
+            ).fetchone()
+    except Exception:
+        logger.debug("memory store %r: rebuild state unreadable; deferred", name, exc_info=True)
+        return False
+    return not row[0]
+
+
 def _embedding_repair_status(state: object, generation: str) -> dict[str, object]:
-    """Inspect open handles only; closed or unreadable stores remain deferred."""
+    """Inspect open handles; an unopened store counts only from its own file."""
     from kiro_crew.context import cached_vector_store_entries
     from kiro_crew.memory_stores import active_store_names, require_memory_store
 
@@ -589,7 +737,7 @@ def _embedding_repair_status(state: object, generation: str) -> dict[str, object
         for name in names:
             store = handles.get(name)
             if store is None:
-                deferred += 1
+                deferred += int(not _unopened_store_rebuilt(name, generation, cfg))
                 continue
             try:
                 require_memory_store(name, config=cfg)
@@ -609,16 +757,46 @@ def _embedding_repair_status(state: object, generation: str) -> dict[str, object
 
 async def api_memory_embedding_status(request: web.Request) -> web.Response:
     """GET /api/memory/embedding-status — embedding system status + setup progress."""
+    from kiro_crew import embedding_source_governance as _source_gov
+
     embedder = get_shared_embedder()
     mgr = model_download_manager()
     step = str(mgr.status["step"])
-    model_present = model_file_present()
-    custom = resolve_custom_model()
+    memory_config = await asyncio.to_thread(_read_memory_config)
+    # An Ollama server makes the vectors: the vendored runtime, the GGUF file
+    # and the bundled download below are not in use, so their faults are not
+    # this backend's. Its health is the server probe ``is_ready`` reads.
+    ollama = ollama_backend_selected(memory_config)
+    model_present = embedder.is_ready() if ollama else model_file_present()
+    custom = None if ollama else resolve_custom_model()
+
+    # The vendored llama.cpp runtime load result, read the way ``kirocrew
+    # doctor`` reads it: the import failed AND vendored libs ship for this
+    # platform. A failed import does NOT recover in-process
+    # (``_load_llama_class`` is lru_cached on None), so once it has failed the
+    # model cannot produce a vector for the life of the gateway, no matter that
+    # the model file is present. Without this the payload below could not tell
+    # that fault apart from a healthy gateway whose model is merely idle. The
+    # ``_platform_libs_dirname() is not None`` conjunct excludes the designed
+    # unsupported-platform degradation, where no libs ship and keyword search is
+    # expected rather than a fault. Offloaded because the first call per process
+    # runs the one bounded import attempt (every later call is the cached read);
+    # the status handler must not block the event loop on it.
+    def _runtime_load_failed() -> bool:
+        return _load_llama_class() is None and _platform_libs_dirname() is not None
+
+    runtime_failed = not ollama and await asyncio.to_thread(_runtime_load_failed)
 
     setup_step = _SETUP_STEP_LEGACY.get(step, step)
     setup_error = str(mgr.status["error"])
     can_retry = step == "failed" and bool(setup_error)
-    if custom is not None:
+    if ollama:
+        # Nothing to download: no bundled-model step or error applies. An
+        # unusable Ollama config is this backend's own fault, so report it.
+        can_retry = False
+        setup_error = resolve_ollama_settings(memory_config).error
+        setup_step = "error" if setup_error else "done"
+    elif custom is not None:
         # No download is pending or possible in custom mode, so the download
         # manager's step ("idle" — it never ran) would leave the frontend
         # polling forever. Report a TERMINAL state derived from whether the
@@ -632,7 +810,6 @@ async def api_memory_embedding_status(request: web.Request) -> web.Response:
             setup_step = "done"
             setup_error = ""
 
-    memory_config = await asyncio.to_thread(_read_memory_config)
     generation = embedding_rebuild_generation(memory_config)
     repair = await asyncio.to_thread(
         _embedding_repair_status, getattr(request, "app", {}).get("state"), generation
@@ -640,10 +817,47 @@ async def api_memory_embedding_status(request: web.Request) -> web.Response:
     inherited = bool(
         custom is not None and legacy_embedding_ids(memory_config.get("embed_model_legacy_ids"))
     )
-    if custom is not None and setup_error:
+    # The bundled model's file may be present while the policy refuses it; custom
+    # and Ollama refusals already arrive as their own setup error.
+    bundled_refused = (
+        not ollama and custom is None and not _source_gov.source_permitted(_source_gov.BUNDLED)
+    )
+    if bundled_refused:
+        can_retry = False
+        error_code = _source_gov.LOCKED_CODE
+        setup_error = _source_gov.refused_reason(_source_gov.BUNDLED)
+    elif ollama and setup_error in (
+        _source_gov.refused_reason(_source_gov.OLLAMA),
+        _source_gov.EGRESS_REASON,
+    ):
+        error_code = _source_gov.LOCKED_CODE
+    elif ollama and setup_error:
+        error_code = "ollama_config_invalid"
+    elif custom is not None and setup_error:
         error_code = custom.error_code or "model_path_unreadable"
     elif setup_error:
         error_code = "model_download_failed"
+    elif runtime_failed:
+        # The model file is present (or none is needed) and no download or
+        # custom-path fault owns the error slot, yet the runtime cannot load, so
+        # memory is keyword-only for the life of the process. Report it the way a
+        # model-file fault is reported — a code plus plain text naming the cost —
+        # following the ``model_error_*`` pattern. ``kirocrew doctor`` has the
+        # per-platform remedy (missing native libs, the Windows MSVC runtime, an
+        # unusable LLAMA_CPP_LIB_PATH override); the Memory tab's job is to stop
+        # the fault reading as a healthy idle model.
+        #
+        # ``setup_step`` is deliberately LEFT as the download manager reports it
+        # (``idle`` here) rather than forced to ``error``: ``error`` is a
+        # download-flow state the enabling card renders with a "check network"
+        # hint, which is the wrong remedy for a runtime load failure. The fault
+        # surfaces through ``server_healthy``/``setup_error_code``/``setup_error``
+        # instead, which the card renders without the download copy.
+        error_code = "model_error_runtime_load"
+        setup_error = (
+            "The in-process embedding runtime failed to load, so memory uses "
+            "keyword search meanwhile. Run 'kirocrew doctor' for the cause."
+        )
     else:
         error_code = ""
     progress = reembed_progress().snapshot()
@@ -685,9 +899,16 @@ async def api_memory_embedding_status(request: web.Request) -> web.Response:
             "model_path": str(custom.path) if custom is not None else "",
             # "healthy" = embeddings usable now or ready to lazily activate:
             # the model file being present is what matters — the in-memory
-            # load happens automatically on first embed.
+            # load happens automatically on first embed. EXCEPT when the runtime
+            # import has failed: that load will never happen this process (the
+            # loader's result is cached on None), so a present model file no
+            # longer makes embeddings "ready to lazily activate" — report
+            # unhealthy, matching the doctor row.
             "server_healthy": bool(
-                (model_present or embedder.is_ready()) and not (custom is not None and custom.error)
+                (model_present or embedder.is_ready())
+                and not (custom is not None and custom.error)
+                and not runtime_failed
+                and not bundled_refused
             ),
             "needs_docker": False,
             "docker_available": True,
@@ -765,6 +986,9 @@ async def _ensure_pip_available() -> tuple[bool, str]:
             await kill_and_reap(proc)
             logger.warning("ensurepip bootstrap timed out")
             return False, "pip bootstrap (ensurepip) timed out"
+        except asyncio.CancelledError:
+            await kill_and_reap(proc)
+            raise
         if proc.returncode != 0:
             logger.warning("ensurepip bootstrap failed: %s", _redact_pip_stderr(stderr))
             return False, "pip bootstrap (ensurepip) failed"
@@ -790,6 +1014,33 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
     owner_denied = await require_owner_dashboard_request(request, "memory.enable_embeddings")
     if owner_denied is not None:
         return owner_denied
+    # Setup below writes embedding_provider = "llama_cpp" and the bundled width,
+    # which would quietly undo the Ollama provider at the next restart.
+    ollama_refusal = await _ollama_provider_refusal()
+    if ollama_refusal is not None:
+        return ollama_refusal
+    # Setup downloads the bundled model when no model file is present, whatever a
+    # custom path says, and an LTS policy may refuse that source.
+    from kiro_crew import edition_locks
+    from kiro_crew import embedding_source_governance as _source_gov
+
+    if not _source_gov.source_permitted(_source_gov.BUNDLED) and not (
+        await asyncio.to_thread(model_file_present)
+    ):
+        edition_locks.audit_refusal(
+            "embedding_source:bundled",
+            _source_gov.SCOPE,
+            _source_gov.BUNDLED,
+            _source_gov.refused_reason(_source_gov.BUNDLED),
+        )
+        return web.json_response(
+            {
+                "ok": False,
+                "error": _source_gov.refused_reason(_source_gov.BUNDLED),
+                "code": _source_gov.LOCKED_CODE,
+            },
+            status=409,
+        )
 
     # Allow retry — reset any previous error state
     if _embedding_setup_status["step"] == "error":
@@ -804,6 +1055,16 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
 
     _embedding_setup_status = {"step": "downloading", "error": ""}
     mgr = model_download_manager()
+
+    def bind_stores_opened_without_the_model(*also: Any) -> None:
+        """Bind *also* and the cached named stores that wired only their factory."""
+        from kiro_crew.context import cached_vector_store_entries
+        from kiro_crew.vector_memory_runtime.embedding import bind_embed_fn_where_unset
+
+        named = [named_store for _name, named_store in cached_vector_store_entries()]
+        bound = bind_embed_fn_where_unset([*also, *named], make_sync_embed_fn())
+        if bound:
+            logger.info("Embeddings bound on %d memory store(s) opened before the model", bound)
 
     try:
         # If the model isn't present, kick/adopt the background download and
@@ -844,6 +1105,13 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                     }
                 else:
                     _embedding_setup_status = {"step": "idle", "error": ""}
+                    # The page only polls from here; no second request reaches the
+                    # wiring below. Bind as the boot download's callback does.
+                    memory = getattr(getattr(state, "context_builder", None), "memory", None)
+                    global_store = getattr(memory, "vector_store", None)
+                    bind_stores_opened_without_the_model(
+                        *([global_store] if global_store is not None else [])
+                    )
 
             task.add_done_callback(_on_download_done)
             task.add_done_callback(retained.discard)
@@ -875,6 +1143,9 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                 return web.json_response(
                     {"error": f"{pip_err}. Click Enable to retry."}, status=500
                 )
+            # Local import: the hash lock is read only when faiss-cpu is installed.
+            from kiro_crew.extras import accelerator_pip_args
+
             try:
                 sandboxed_argv, cleanup = await wrap_argv_async(
                     isolated_python_argv(
@@ -882,8 +1153,7 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                         "pip",
                         "install",
                         "-q",
-                        "faiss-cpu",
-                        "--only-binary=:all:",
+                        *accelerator_pip_args("faiss-cpu"),
                     ),
                     mode="standard",
                     _prepare=wrap_argv,
@@ -939,6 +1209,9 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                             {"error": "faiss-cpu install timed out."},
                             status=500,
                         )
+                    except asyncio.CancelledError:
+                        await kill_and_reap(proc)
+                        raise
                     if proc.returncode != 0:
                         # Same fall-through as the no-sandbox branch; the reason
                         # reaches the card via embedding-status's setup_warning.
@@ -959,6 +1232,8 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
     # Wire embed_fn now that the model file is confirmed present.
     store = await _get_vector_store_async(request.app["state"])
     store.embed_fn = make_sync_embed_fn()
+    # A named store opened while the file was missing wired only its factory.
+    bind_stores_opened_without_the_model()
 
     # Build FAISS index for any existing episodic memories with embeddings.
     # Blocking disk read (can be large) — offload off the event loop.
@@ -1009,8 +1284,15 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
             status=500,
         )
 
+    class _EnableMemorySectionNotObject(Exception):
+        """config.json's ``memory`` entry is present but is not a JSON object."""
+
     def _apply(data: dict) -> dict:
         memory = data.setdefault("memory", {})
+        if not isinstance(memory, dict):
+            # Refuse rather than replace it with {}: whatever the person put
+            # there is theirs to fix, and nothing is written.
+            raise _EnableMemorySectionNotObject
         memory["embedding_provider"] = "llama_cpp"
         memory["embedding_dim"] = active_dim
         memory["migrated"] = True
@@ -1018,6 +1300,20 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
 
     try:
         await run_config_write(update_config_locked, config_path(), mutate=_apply)
+    except _EnableMemorySectionNotObject:
+        # Leave the setup state at "error", not mid-step: a step left at
+        # "installing_faiss" would refuse every later Enable as already running.
+        _embedding_setup_status = {"step": "error", "error": "config memory entry not an object"}
+        return web.json_response(
+            {
+                "error": (
+                    "config.json has a 'memory' entry that is not an object; "
+                    "fix or remove it, then click Enable again"
+                ),
+                "code": "config_section_not_object",
+            },
+            status=409,
+        )
     except ConfigReadError:
         # Fail closed: writing back a {} baseline would drop every other setting.
         logger.exception("Refusing to persist embedding config: config unreadable")

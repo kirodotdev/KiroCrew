@@ -59,3 +59,83 @@ class TestCheckMinVersion:
 
     def test_empty_min_version_passes(self) -> None:
         assert check_min_version("") is None
+
+    @pytest.mark.parametrize("raw", [["1.0.0"], {"min": "1.0.0"}, True])
+    def test_a_non_string_min_version_passes_instead_of_raising(self, raw) -> None:
+        assert check_min_version(raw) is None  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(("raw", "refused"), [(999, True), (1.5, False), (0, False)])
+    def test_a_bare_number_is_read_as_its_string(
+        self, monkeypatch: pytest.MonkeyPatch, raw, refused
+    ) -> None:
+        # The install itself reads the manifest value through str(), so the
+        # preflight must refuse the same apps instead of raising or passing them.
+        monkeypatch.setattr("kiro_crew.__version__", "1.6.0")
+        assert (check_min_version(raw) is not None) is refused  # type: ignore[arg-type]
+
+
+class TestSameRelease:
+    """One release, two spellings: the desktop's ``X.Y.Z-<label>.N`` and the CLI
+    wheel's ``X.Y.ZrcN``, as the release workflow's ``version`` job stamps them."""
+
+    # Each test imports same_release itself: prove.py runs this file against the
+    # base's module too, which has no such name.
+
+    @pytest.mark.parametrize(
+        ("local", "peer"),
+        [
+            ("0.16.0", "0.16.0"),  # equal strings, any shape
+            ("0.16.0rc1", "0.16.0rc1"),
+            ("0.16.0-rc.1", "0.16.0-rc.1"),
+            ("0.13.0.11", "0.13.0.11"),  # an edition build only matches itself
+            ("0.16.0-rc.1", "0.16.0rc1"),  # desktop hub, wheel peer
+            ("0.16.0rc1", "0.16.0-rc.1"),  # wheel hub, desktop peer
+            ("0.4.0-insider.4", "0.4.0rc4"),  # any label maps to rcN
+            ("0.4.0rc12", "0.4.0-insider.12"),
+            ("0.16.0-rc.0", "0.16.0rc0"),  # 0 is a number like any other
+            ("0.16.0-rc.1.2", "0.16.0rc2"),  # the number after the label's LAST dot
+        ],
+    )
+    def test_the_same_release_in_either_spelling(self, local: str, peer: str) -> None:
+        from kiro_crew.apps.version import same_release
+
+        assert same_release(local, peer) is True
+
+    @pytest.mark.parametrize(
+        ("local", "peer"),
+        [
+            ("0.16.0-rc.1", "0.16.0rc2"),  # another prerelease number
+            ("0.16.0rc2", "0.16.0-rc.1"),
+            ("0.16.0-rc.1", "0.16.1rc1"),  # another patch
+            ("0.16.0-rc.1", "0.17.0rc1"),  # another base
+            ("0.16.0-rc.1", "0.16.0"),  # a prerelease against its stable
+            ("0.16.0", "0.16.0rc1"),
+            ("0.16.0-rc.1", "0.16.0-insider.1"),  # two desktop spellings must be equal
+            # Only a numbered label maps. The workflow would stamp these rc0, a
+            # wheel no release has, so each matches nothing but itself.
+            ("0.16.0-beta", "0.16.0rc0"),
+            ("0.16.0-rc.x", "0.16.0rc0"),
+            ("0.16.0-", "0.16.0rc0"),
+            ("0.2.0-nightly.20260708t061155", "0.2.0rc0"),  # a nightly desktop stamp
+            ("0.16.0-rc.1", "0.16.0a1"),  # not the spelling the workflow stamps
+            ("0.16.0-rc.1", "v0.16.0rc1"),
+            ("0.16.0-rc.1", "0.16.0rc1 "),
+            ("0.16-rc.1", "0.16rc1"),  # the base is not x.y.z
+            ("0.16.0.1-rc.1", "0.16.0.1rc1"),
+            ("v0.16.0-rc.1", "v0.16.0rc1"),
+            ("0.16.0-rc.\u0661", "0.16.0rc\u0661"),  # digits, but not ASCII ones
+            ("0.13.0.11", "0.13.0"),  # an edition build against its base
+            ("0.16.0-rc.1", ""),
+            ("", "0.16.0rc1"),
+            ("", ""),  # no version names no release
+            ("0.16.0rc1", None),
+            (None, "0.16.0rc1"),
+            (None, None),
+            ("0.16.0rc1", 1),
+            (b"0.16.0rc1", "0.16.0rc1"),
+        ],
+    )
+    def test_anything_else_is_another_release(self, local: object, peer: object) -> None:
+        from kiro_crew.apps.version import same_release
+
+        assert same_release(local, peer) is False

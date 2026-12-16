@@ -1,3 +1,4 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 /**
  * Drift guards for the Electron shell.
  *
@@ -34,12 +35,12 @@ const SUPERVISOR_FILES = [
   "gateway-supervisor.js",
 ];
 
-const WINDOW_SOURCE = fs.readFileSync(path.join(ROOT, "window-lifecycle.js"), "utf-8");
+const WINDOW_SOURCE = readSource(path.join(ROOT, "window-lifecycle.js"), "utf-8");
 const GATEWAY_SOURCE = SUPERVISOR_FILES
-  .map((file) => fs.readFileSync(path.join(ROOT, file), "utf-8"))
+  .map((file) => readSource(path.join(ROOT, file), "utf-8"))
   .join("\n");
-const PRELOAD_SOURCE = fs.readFileSync(path.join(ROOT, "preload.js"), "utf-8");
-const IPC_REGISTRAR_SOURCE = fs.readFileSync(path.join(ROOT, "ipc-registrar.js"), "utf-8");
+const PRELOAD_SOURCE = readSource(path.join(ROOT, "preload.js"), "utf-8");
+const IPC_REGISTRAR_SOURCE = readSource(path.join(ROOT, "ipc-registrar.js"), "utf-8");
 
 /** Every shipped .js under electron/ (tests and deps excluded). */
 function sourceFiles() {
@@ -65,7 +66,7 @@ test("packaging allowlist covers every relatively-required module", () => {
   const required = new Set();
 
   for (const file of sourceFiles()) {
-    const src = fs.readFileSync(file, "utf-8");
+    const src = readSource(file, "utf-8");
     for (const m of src.matchAll(/require\(\s*"(\.[^"]+)"\s*\)/g)) {
       let target = path.resolve(path.dirname(file), m[1]);
       if (!target.endsWith(".js")) target += ".js";
@@ -105,6 +106,14 @@ test("macOS New Window opens the blank-session route on the existing gateway", (
   );
 });
 
+test("connection-window 403 retry resolves its path through dashboardUrlFor", () => {
+  assert.match(
+    WINDOW_SOURCE,
+    /const target = dashboardUrlFor\(connectionBackendUrl, retryTarget\);\s*await loadDashboardWithToken\(connWin\.webContents, target, tokenValue\);/,
+  );
+  assert.doesNotMatch(WINDOW_SOURCE, /new URL\(retryTarget/);
+});
+
 test("only the primary local window owns the gateway liveness monitor", () => {
   const guardedStarts = GATEWAY_SOURCE.match(
     /if \(targetBackendUrl === BACKEND_URL && window === mainWindow\(\)\) \{\s*startLivenessMonitor\(window\);\s*\}/g,
@@ -125,7 +134,7 @@ const PRELOADS = ["preload.js", "mochi/preload.js", "mochi/pet-preload.js"].filt
 );
 
 function readAll(files) {
-  return files.map((f) => fs.readFileSync(path.join(ROOT, f), "utf-8")).join("\n");
+  return files.map((f) => readSource(path.join(ROOT, f), "utf-8")).join("\n");
 }
 
 /** Only Mochi's namespace is asserted; the host's channels predate this guard. */
@@ -152,10 +161,10 @@ test("the WSL preload invoke is registered by the IPC owner", () => {
   );
 });
 
-// The folder-pick bridge passes NOTHING from the page to the main process: the
-// dialog's options are fixed there, so the renderer cannot choose a default
-// path, properties or filters.
-test("the folder-pick preload invokes take no renderer arguments", () => {
+// The folder-pick bridge passes at most one string from the page to the main
+// process: the folder the dialog starts in. The dialog's properties and filters
+// are fixed there, and folder-pick.js checks the start folder.
+test("the folder-pick preload invokes pass no more than a start folder", () => {
   assert.match(
     PRELOAD_SOURCE,
     /available:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("dashboard:can-pick-folder"\)/,
@@ -163,19 +172,67 @@ test("the folder-pick preload invokes take no renderer arguments", () => {
   );
   assert.match(
     PRELOAD_SOURCE,
-    /pick:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("dashboard:pick-folder"\)/,
-    "window.folderPickAPI.pick must invoke the pick with no arguments",
+    /pick:\s*\(startFolder\)\s*=>\s*ipcRenderer\.invoke\(\s*"dashboard:pick-folder",\s*typeof startFolder === "string" \? startFolder : undefined,\s*\)/,
+    "window.folderPickAPI.pick must pass only a string start folder",
   );
   assert.match(
     IPC_REGISTRAR_SOURCE,
-    /ipcMain\.handle\("dashboard:pick-folder",\s*async\s*\(event\)\s*=>/,
-    "the pick handler must read nothing but the event",
+    /ipcMain\.handle\("dashboard:pick-folder",\s*async\s*\(event,\s*startFolder\)\s*=>/,
+    "the pick handler must read the event and one start folder",
   );
   assert.match(
     IPC_REGISTRAR_SOURCE,
     /ipcMain\.handle\("dashboard:can-pick-folder",\s*async\s*\(event\)\s*=>/,
     "the probe handler must read nothing but the event",
   );
+});
+
+test("the WakaTime connect preload invoke takes no renderer argument and is withheld from remote windows", () => {
+  assert.match(
+    PRELOAD_SOURCE,
+    /if \(!REMOTE_GATEWAY\) contextBridge\.exposeInMainWorld\("wakatimeConnectAPI", \{\s*openInBrowser:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("wakatime:open-in-browser"\),\s*\}\);/,
+    "window.wakatimeConnectAPI.openInBrowser must invoke the channel with no arguments, only in local-gateway windows",
+  );
+  assert.match(
+    IPC_REGISTRAR_SOURCE,
+    /ipcMain\.handle\("wakatime:open-in-browser",\s*async\s*\(event\)\s*=>/,
+    "the handler must read nothing but the event",
+  );
+});
+
+test("the first-run remote-crew preload invokes take no renderer arguments", () => {
+  assert.match(
+    PRELOAD_SOURCE,
+    /available:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("first-run:can-use-remote-crew"\)/,
+    "window.remoteCrewSetupAPI.available must invoke the probe with no arguments",
+  );
+  assert.match(
+    PRELOAD_SOURCE,
+    /start:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("first-run:use-remote-crew"\)/,
+    "window.remoteCrewSetupAPI.start must invoke the switch with no arguments",
+  );
+  for (const channel of ["first-run:can-use-remote-crew", "first-run:use-remote-crew"]) {
+    assert.match(
+      IPC_REGISTRAR_SOURCE,
+      new RegExp(`ipcMain\\.handle\\("${channel}",\\s*async\\s*\\(event\\)\\s*=>`),
+      `the ${channel} handler must read nothing but the event`,
+    );
+  }
+});
+
+test("the gateway restart preload invokes take no renderer arguments and are withheld from remote windows", () => {
+  assert.match(
+    PRELOAD_SOURCE,
+    /if \(!REMOTE_GATEWAY\) contextBridge\.exposeInMainWorld\("gatewayRestartAPI", \{\s*available:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("gateway:can-restart"\),\s*restart:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("gateway:restart"\),\s*\}\);/,
+    "window.gatewayRestartAPI must invoke both channels with no arguments, only in local-gateway windows",
+  );
+  for (const channel of ["gateway:can-restart", "gateway:restart"]) {
+    assert.match(
+      IPC_REGISTRAR_SOURCE,
+      new RegExp(`ipcMain\\.handle\\("${channel}",\\s*async\\s*\\(event\\)\\s*=>`),
+      `the ${channel} handler must read nothing but the event`,
+    );
+  }
 });
 
 // The three-gate local-dashboard check guards `wsl:detect`, both
@@ -198,6 +255,14 @@ test("the local-dashboard gate has exactly one spelling", () => {
     "pane:clear-http-cache",
     "dashboard:pick-folder",
     "dashboard:can-pick-folder",
+    "first-run:use-remote-crew",
+    "first-run:can-use-remote-crew",
+    "gateway:can-restart",
+    "gateway:restart",
+    "relay-crew:open",
+    "relay-crew:close-all",
+    "relay-crew:open-pane",
+    "wakatime:open-in-browser",
   ]) {
     assert.match(
       IPC_REGISTRAR_SOURCE,
@@ -376,7 +441,7 @@ test("the band's no-drag list still exempts the transcript scroller", () => {
       + "re-point this guard at its current home instead of dropping it",
   );
   assert.match(
-    fs.readFileSync(TRANSCRIPT_SHELL, "utf-8"),
+    readSource(TRANSCRIPT_SHELL, "utf-8"),
     /tabIndex=\{-1\}/,
     "the transcript scroller must keep tabIndex={-1}: it is what matches the band's "
       + "[tabindex] exemption, which is what leaves conversation text selectable "

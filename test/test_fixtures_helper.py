@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import seed as seed_mod
+from kiro_crew.apps import manager
 from kiro_crew.testing.fixtures import seeded_home
 
 # Register ``seeded_home_fixture`` as a pytest plugin rather than importing
@@ -307,6 +308,27 @@ def test_seeded_home_rich_has_multi_session_coverage() -> None:
         )
 
 
+def test_seeded_home_rich_enables_the_default_off_builtin_apps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """rich ships aws-control already enabled.
+
+    The builtin declares ``defaultEnabled: false``, so a first registration
+    leaves it off and its page answers ``app_not_enabled``.
+    ``register_builtin_apps()`` keeps an existing record's enabled state, so
+    the seeded ``apps/<name>/installed.json`` record is what turns it on.
+    """
+    # register_builtin_apps() and list_apps() refresh this process-global
+    # cache; scope it so a later test on this worker does not read the set
+    # this home produced.
+    monkeypatch.setattr(manager, "_orphaned_builtins_cache", None)
+    with seeded_home("rich"):
+        manager.register_builtin_apps()
+        installed = {app["name"]: app for app in manager.list_apps()}
+
+    assert installed["aws-control"]["enabled"] is True
+
+
 # ── pytest-optional contract ────────────────────────────────────────
 
 
@@ -328,23 +350,23 @@ def test_seeded_home_importable_without_pytest(
     ``seeded_home_fixture`` symbol from the original (pytest-available)
     load lingers on the module object.
     """
-    import importlib
     import sys
+
+    from kiro_crew.testing.module_table import load_private_copy
 
     # Hide pytest: make ``import pytest`` raise ImportError in a fresh
     # module body. Setting sys.modules["pytest"] = None is the canonical
     # incantation for this.
     monkeypatch.setitem(sys.modules, "pytest", None)  # type: ignore[arg-type]
-    # Force a fresh load by removing any cached copy of the target module.
-    monkeypatch.delitem(sys.modules, "kiro_crew.testing.fixtures", raising=False)
-    monkeypatch.delitem(sys.modules, "kiro_crew.testing", raising=False)
-    # The fresh import_module below would otherwise byte-compile a real
+    # The fresh load below would otherwise byte-compile a real
     # __pycache__/*.pyc into the checkout's src/kiro_crew/testing/ tree —
     # this test only cares about the module's runtime attributes, not about
     # leaving compiled bytecode behind.
     monkeypatch.setattr(sys, "dont_write_bytecode", True)
-
-    fresh = importlib.import_module("kiro_crew.testing.fixtures")
+    # A private copy under a name no other test reads: evicting the shared
+    # module and importing it again would leave its package bound to the copy
+    # built here, with pytest hidden (D11).
+    fresh = load_private_copy("kiro_crew.testing.fixtures", "_fixtures_without_pytest", monkeypatch)
 
     # Context-manager entry point still exposed.
     assert hasattr(fresh, "seeded_home")

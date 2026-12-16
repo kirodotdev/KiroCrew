@@ -8,10 +8,13 @@
  * The interceptor also has four bail-outs that must leave the browser's own
  * copy alone. Plus the pin affordance, which is pure prop plumbing.
  */
+import type { ReactNode } from 'react'
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import UserMessage from '../pages/chat/UserMessage'
-import type { PasteBlock } from '../utils/pasteTokens'
+import { expandAll, type PasteBlock } from '../utils/pasteTokens'
+import { renderUserContent } from '../pages/chat/ChatPageMessageContent'
+import { FENCED_PYTHON } from './codePasteSamples'
 import { i18nT } from '../i18n/t'
 
 vi.mock('../utils/clipboard', () => ({ copyToClipboard: vi.fn().mockResolvedValue(undefined) }))
@@ -57,9 +60,11 @@ function copyFrom(bubble: HTMLElement, opts: { collapse?: boolean; outside?: HTM
 const bubbleOf = (container: HTMLElement) => container.querySelector('.msg-content') as HTMLElement
 
 describe('UserMessage paste chips', () => {
-  it('copies the EXPANDED text, not the chip label', () => {
+  it('copies the EXPANDED text, not the chip label', async () => {
     render(<UserMessage content={`before ${TOKEN} after`} meta={{ pastes: [BLOCK] }} renderContent={renderWithChip} />)
-    fireEvent.click(screen.getByTitle(i18nT('pages.chat.userMessage.copy')))
+    // The copy resolves a promise before it flashes the outcome state. Run the
+    // click inside an async act so that update lands in the act scope.
+    await act(async () => { fireEvent.click(screen.getByTitle(i18nT('pages.chat.userMessage.copy'))) })
     expect(copyToClipboard).toHaveBeenCalledWith(`before ${BLOCK.content} after`)
   })
 
@@ -210,6 +215,34 @@ describe('UserMessage paste chips', () => {
     )
     const { setData } = copyFrom(bubbleOf(container))
     expect(setData).not.toHaveBeenCalled()
+  })
+})
+
+describe('UserMessage copy, fenced paste chips', () => {
+  const FENCED: PasteBlock = { id: 'f1', seq: 1, lines: 14, content: FENCED_PYTHON }
+  const PROSE: PasteBlock = { ...BLOCK }
+  const copied = (content: string, pastes: PasteBlock[], renderContent: (c: string, m?: Record<string, unknown>) => ReactNode) => {
+    const { container } = render(<UserMessage content={content} meta={{ pastes }} renderContent={renderContent} />)
+    return copyFrom(bubbleOf(container)).setData.mock.calls.at(-1)?.[1] as string
+  }
+  const realRenderer = (c: string, m?: Record<string, unknown>) => renderUserContent({ content: c, meta: m })
+
+  it.each([
+    ['after text', `Why?${TOKEN}`],
+    ['between text', `see ${TOKEN} please`],
+  ])('copies a bubble with a fenced chip %s as the wire text', (_case, content) => {
+    const text = copied(content, [FENCED], renderWithChip)
+    expect(text).toBe(expandAll(content, [FENCED]))
+    expect(text).toContain(`\n${FENCED_PYTHON}`)
+  })
+
+  it('copies a history row with a fenced chip as the text it was sent as', () => {
+    const wire = expandAll(`see ${TOKEN} please`, [FENCED])
+    expect(copied(wire, [FENCED], realRenderer)).toBe(wire)
+  })
+
+  it('copies a prose chip between text unchanged', () => {
+    expect(copied(`see ${TOKEN} please`, [PROSE], renderWithChip)).toBe(`see ${PROSE.content} please`)
   })
 })
 

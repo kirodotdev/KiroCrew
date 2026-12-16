@@ -4,10 +4,11 @@
 ``finally``, spawns the terminal report, tears the session down and releases the slot.
 ``_teardown_run_session_impl`` releases and resets the run's own session,
 ``_record_reap_ending_impl`` records the ending of a run whose reap got there first,
-``_touch_activity_impl`` and ``_fire_event_impl`` are the activity stamp and the lifecycle
-events a run emits, and ``_effective_turn_limit_impl`` and ``update_completion_keep_impl``
-are the turn cap and the completion keep it applies. New work on a run's start-to-end path
-goes here; the turn itself is ``run_turn``.
+``_leave_for_next_start_impl`` leaves a run the shutdown ended to the next start's orphan
+sweep, ``_touch_activity_impl`` and ``_fire_event_impl`` are the activity stamp and the
+lifecycle events a run emits, and ``_effective_turn_limit_impl`` and
+``update_completion_keep_impl`` are the turn cap and the completion keep it applies. New
+work on a run's start-to-end path goes here; the turn itself is ``run_turn``.
 
 A function here whose first parameter is ``self`` is a ``RunEventCoordinator`` member: the
 class binds it under the same name in ``subagent_manager/run.py``. The ``*_impl`` ones are
@@ -16,14 +17,15 @@ they read unqualified are that module's, imported here for typing only; this mod
 no other.
 
 The manager fields this module uses. Writes: ``_completion_keep``,
-``_completion_keep_chars``, ``_process_handles``, ``_published_depths``, ``_running_count``,
-``_tasks``, ``_teardown_gates``. Reads: ``_admission``, ``_await_report``,
-``_claim_finalize``, ``_default_timeout``, ``_default_turn_limit``, ``_drain_queue``,
-``_effective_turn_limit``, ``_fire_event``, ``_on_event``, ``_record_cost``,
+``_completion_keep_chars``, ``_process_handles``, ``_published_depths``, ``_report_tasks``,
+``_running_count``, ``_run_task_owners``, ``_tasks``, ``_teardown_gates``. Reads: ``_admission``,
+``_await_report``, ``_claim_finalize``, ``_default_timeout``, ``_default_turn_limit``,
+``_drain_queue``, ``_effective_turn_limit``, ``_fire_event``, ``_on_event``, ``_record_cost``,
 ``_release_slot``, ``_retain_process_handles``, ``_run_inner``,
 ``_schedule_cancel_recovery``, ``_sessions``, ``_sessions_under``, ``_shutting_down``,
 ``_sigkill_sessions``, ``_spawn_terminal_report``, ``_taskq_dependency_coordinator``,
-``_teardown_run_session``, ``_write_tombstone``, ``arm_report_in_flight``.
+``_teardown_run_session``, ``_tombstone_landed``, ``_write_tombstone``,
+``_write_tombstone_off_loop``, ``arm_report_in_flight``.
 """
 
 from __future__ import annotations
@@ -33,10 +35,12 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import asyncio
     import time
+    from typing import Any
 
     from ..subagent import (
         _ON_DONE_TIMEOUT,
         _RESET_TIMEOUT,
+        _TEARDOWN_KILL_TIMEOUT,
         _TURN_LIMIT,
         MAX_ERROR_DETAIL_LEN,
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
@@ -48,13 +52,16 @@ if TYPE_CHECKING:
         _timeout_context,
         acp_error_is_session_not_found,
         append_fallback_story,
+        clear_leaked_process,
         failure_name,
+        has_dashboard_surface,
         is_runtime_death,
         join_failures,
         kill_set,
         logger,
         process_survived_async,
         read_tombstone,
+        read_worktree_note,
         refresh_live_process_tree,
         sel,
         teardown_capture,
@@ -133,14 +140,40 @@ async def _teardown_run_session_impl(
             # Skip when the reaper already tore it down (info.reaped).
             # Retain-by-default: keep the transcript files — they are
             # spawn_continue's resume material. The tombstone pruner
-            # deletes them with the run folder (~1h after delivery)
+            # deletes them with the run folder (~1h after delivery; on KAS, the last holder's)
             # unless the conversation is promoted (continued / keep).
             if info._shared_provider and not info.reaped:
                 try:
                     info._shared_provider.set_keep_transcript(True)
                 except Exception:
                     logger.debug("set_keep_transcript failed", exc_info=True)
-                await info._shared_provider.shutdown()
+                # Bounded, because the caller frees the run's slot only after this
+                # returns. ``asyncio.wait`` rather than ``wait_for``: on its timeout
+                # ``wait_for`` cancels the shutdown and then waits for it to end,
+                # and the shutdown's own cleanup (its destroy, its claim release)
+                # can be the await that hangs. Past the bound, or on a
+                # cancellation, the shutdown is cancelled where it waits and runs
+                # on, held by ``_report_tasks``, which ``cancel_all`` drains within
+                # its bound.
+                shared_shutdown = asyncio.ensure_future(info._shared_provider.shutdown())
+                self._manager._report_tasks.add(shared_shutdown)
+                shared_shutdown.add_done_callback(self._manager._report_tasks.discard)
+                try:
+                    finished, _ = await asyncio.wait({shared_shutdown}, timeout=_RESET_TIMEOUT)
+                except asyncio.CancelledError:
+                    shared_shutdown.cancel()
+                    raise
+                if finished:
+                    shared_shutdown.result()
+                else:
+                    shared_shutdown.cancel()
+                    unfinished = (
+                        f"the shared session's shutdown had not finished "
+                        f"{_RESET_TIMEOUT:.0f}s after the run ended; not confirmed"
+                    )
+                    logger.warning("Subagent %s: %s", info.id, unfinished)
+                    if info.outcome != "completed":
+                        info.error = with_kill_failure(info.error or "", unfinished)
         else:
             # Retain-by-default: never delete session files at teardown.
             # The reset() below still expires the process, so an idle
@@ -169,6 +202,7 @@ async def _teardown_run_session_impl(
             # a popped session with no pid the snapshot never saw is a kill
             # failure, one it saw names no process (see ``_force_reap``).
             reset_kwargs, popped = teardown_capture(self._manager._sessions, session_key)
+            reset_failed = False
             try:
                 await asyncio.wait_for(
                     self._manager._sessions.reset(session_key, **reset_kwargs),
@@ -176,60 +210,132 @@ async def _teardown_run_session_impl(
                 )
             except asyncio.TimeoutError:
                 logger.warning("Subagent %s: reset timed out, force-killing", info.id)
-                fallback_ran = True
-                targets, missing = kill_set(handles, popped, seen=seen)
-                kill_failed = join_failures(
-                    await self._manager._sigkill_sessions(session_key, targets, popped=popped),
-                    missing,
-                )
+                reset_failed = True
             except Exception:
                 logger.exception("Subagent %s: reset failed, force-killing", info.id)
-                fallback_ran = True
+                reset_failed = True
+
+            async def _decide_kill() -> tuple[str | None, bool]:
+                """The kill half: its reported failure or None, and whether the fallback ran."""
                 targets, missing = kill_set(handles, popped, seen=seen)
-                kill_failed = join_failures(
-                    await self._manager._sigkill_sessions(session_key, targets, popped=popped),
-                    missing,
-                )
-            else:
+                if reset_failed:
+                    return (
+                        join_failures(
+                            await self._manager._sigkill_sessions(
+                                session_key, targets, popped=popped
+                            ),
+                            missing,
+                        ),
+                        True,
+                    )
                 # A completed reset (True, or False for a key the reaper had
                 # already popped) is not proof the process is gone; each
                 # handle is asked, and a process still standing gets the
                 # fallback (see ``_force_reap``).
-                targets, missing = kill_set(handles, popped, seen=seen)
                 survivors = [handle for handle in targets if await process_survived_async(handle)]
+                failed: str | None = None
                 if survivors:
                     logger.warning(
                         "Subagent %s: process survived the reset, force-killing", info.id
                     )
-                    fallback_ran = True
-                    kill_failed = await self._manager._sigkill_sessions(
+                    failed = await self._manager._sigkill_sessions(
                         session_key, survivors, popped=popped
                     )
-                if missing:
-                    fallback_ran = True
-                    kill_failed = join_failures(kill_failed, missing)
+                return join_failures(failed, missing), bool(survivors or missing)
+
+            # The WAIT is bounded on its own, so the report's grace covers the
+            # whole teardown; the kill is not. It runs on as a task the manager
+            # holds (``cancel_all()`` drains it), so a handle it has not reached
+            # yet is still signalled. A kill that has not decided by then is a
+            # kill that was not confirmed: recorded below like any failed kill,
+            # which keeps the survivor in orphan reconciliation and hands it to
+            # the next start.
+            kill = asyncio.ensure_future(_decide_kill())
+            self._manager._report_tasks.add(kill)
+            kill.add_done_callback(self._manager._report_tasks.discard)
+
+            def _record_late_kill(finished: asyncio.Future[tuple[str | None, bool]]) -> None:
+                """Record how a kill that outlived its bound ended.
+
+                The bound recorded the kill as not confirmed, on the audit and as a
+                leaked process. A second audit row carries the real outcome, and a
+                kill that ended every process drops the leak flag: in memory for a
+                report that has not written its tombstone yet, and on the tombstone
+                off the loop, so the folder is pruned on its TTL rather than kept
+                until the next start. A failed kill keeps the flag for the next start.
+                """
+                if finished.cancelled():
+                    return
+                exc = finished.exception()
+                late_failed = failure_name(exc) if exc is not None else finished.result()[0]
+                try:
+                    sel().log_tool_invocation(
+                        session_key=session_key,
+                        source="subagent",
+                        tool_name="run_finally_force_kill",
+                        outcome="sigkill" if late_failed is None else "failed",
+                        error=late_failed or "",
+                        metadata={"subagent_id": info.id, "late": True},
+                    )
+                except Exception:
+                    logger.exception("Subagent %s: SEL audit failed", info.id)
+                if late_failed is not None:
+                    return
+                logger.info("Subagent %s: the kill ended its process after its bound", info.id)
+                info._leaked_process = False
+                # shortcut: a delivery tombstone whose write is already running in a
+                # worker thread can land after this clear and keep the flag; the next
+                # start then finds the process gone and drops it. Upgrade to a
+                # per-run tombstone lock if that window shows up in practice.
+                clear = asyncio.ensure_future(asyncio.to_thread(clear_leaked_process, info.id))
+                self._manager._report_tasks.add(clear)
+                clear.add_done_callback(self._manager._report_tasks.discard)
+
+            try:
+                kill_failed, fallback_ran = await asyncio.wait_for(
+                    asyncio.shield(kill), timeout=_TEARDOWN_KILL_TIMEOUT
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Subagent %s: the kill had not decided %.0fs after the reset",
+                    info.id,
+                    _TEARDOWN_KILL_TIMEOUT,
+                )
+                kill.add_done_callback(_record_late_kill)
+                fallback_ran = True
+                kill_failed = (
+                    f"the kill had not decided {_TEARDOWN_KILL_TIMEOUT:.0f}s after the reset; "
+                    "not confirmed"
+                )
+                info._late_kill = kill
             if kill_failed is not None:
-                # The record names the survivor BEFORE the report publishes:
-                # the terminal report spawned ahead of this teardown waits
-                # on ``teardown_done`` (set by the caller's ``finally`` once
-                # this returns) before it builds its payload, so the
-                # completion the parent receives, the ``subagent_done``
-                # event and the tombstone all carry the same failure -- and
-                # the survivor is recorded as a LEAKED PROCESS, separate
-                # from the delivery. Published first, the parent received a
-                # clean completion whose ``delivered`` tombstone hid the
-                # process from reconciliation for good (the cron reaper's
-                # ``last_error`` takes the same suffix, the one spelling).
-                # A completed run has no tombstone yet and gets none here:
-                # until the parent acknowledges the completion its folder
-                # must stay in orphan reconciliation, which re-delivers a
-                # completion a restart dropped from the parent's queue.
-                # ``_leaked_process`` is read by the report instead: an
-                # acknowledged delivery writes the ``delivered`` tombstone
-                # with ``leaked_process``, so the next start ends the
-                # process without announcing the run a second time
-                # (``_end_leaked_processes_impl``).
-                info.error = with_kill_failure(info.error or "", kill_failed)
+                info._kill_unconfirmed = True
+                # Record the LEAKED PROCESS, apart from the run's outcome, BEFORE
+                # the report publishes: the report waits on ``teardown_done``
+                # (set by the caller's ``finally``). A completed run gets no
+                # tombstone here, so orphan reconciliation can still re-deliver
+                # a completion a restart dropped; the acknowledged delivery
+                # writes ``delivered`` with ``leaked_process``, and the next
+                # start ends the process (``_end_leaked_processes_impl``).
+                #
+                # A COMPLETED run keeps its clean record: any ``error`` makes
+                # ``outcome`` read ``failed`` and would replace a finished
+                # answer. The leak is the gateway's to clean up; it stays on
+                # the ``run_finally_force_kill`` audit row and the log, as in
+                # ``_reap_once_impl``. Other outcomes gain the error suffix.
+                if info.outcome != "completed":
+                    info.error = with_kill_failure(info.error or "", kill_failed)
+                else:
+                    logger.warning(
+                        "Subagent %s: completed, but its teardown could not end its "
+                        "process; kept on the audit and flagged for the next start, "
+                        "not on the delivered record: %s",
+                        info.id,
+                        kill_failed,
+                    )
+                # The run's own arm waited for its tombstone; one that outlasted
+                # that bounded wait is still in flight, and this read follows it.
+                await self._manager._tombstone_landed(info, info._record_writer)
                 tombstone = read_tombstone(info.id)
                 if tombstone is None:
                     info._leaked_process = True
@@ -237,7 +343,7 @@ async def _teardown_run_session_impl(
                     # The run's own arm wrote it already (an error, a
                     # timeout, a cancel): re-written under the same cause so
                     # the record on disk names the failure too.
-                    self._manager._write_tombstone(
+                    await self._manager._write_tombstone_off_loop(
                         info, str(tombstone.get("cause") or "error"), leaked_process=True
                     )
             if fallback_ran:
@@ -247,8 +353,9 @@ async def _teardown_run_session_impl(
                         source="subagent",
                         tool_name="run_finally_force_kill",
                         # Never ``sigkill`` for a process the kill left
-                        # alive; the failure it reported is the record's
-                        # error text and this row's.
+                        # alive; the failure it reported is this row's, and
+                        # the record's error text too unless the run
+                        # completed (then this row is where it lives).
                         outcome="sigkill" if kill_failed is None else "failed",
                         error=kill_failed or "",
                         metadata={"subagent_id": info.id},
@@ -256,21 +363,14 @@ async def _teardown_run_session_impl(
                 except Exception:
                     logger.exception("Subagent %s: SEL audit failed", info.id)
         except asyncio.CancelledError as exc:
-            # The kill never decided: the cancellation landed inside the
-            # reset, the survivor probe or the signal (a gateway shutdown
-            # cancelling the run task). The report this teardown gates is
-            # released by the caller's ``finally`` either way, so the record
-            # names the undecided kill BEFORE that release -- the cron
-            # reaper's rule for its own cancelled kill awaits -- and the
-            # completion the parent receives, the ``subagent_done`` event and
-            # the delivered-or-not decision all see it: a clean record here
-            # published a success and wrote the ``delivered`` tombstone that
-            # hid a process nothing had stopped from orphan reconciliation.
-            # Not when a reap cancelled this task: the reap consumed the
-            # retained handle before cancelling and its own arm writes the
-            # kill's outcome, so a second record here would name the kill
-            # twice.
+            # The kill never decided (e.g. a shutdown cancelled the run task).
+            # The caller's ``finally`` releases the gated report anyway, so name
+            # the undecided kill BEFORE that: a clean record would publish a
+            # success and write a ``delivered`` tombstone that hides a live
+            # process from orphan reconciliation. Not when a reap cancelled this
+            # task: the reap's own arm records the kill's outcome.
             if not info._reap_started:
+                info._kill_unconfirmed = True
                 info.error = with_kill_failure(
                     info.error or "",
                     f"{failure_name(exc)}: the teardown was cancelled before its kill decided",
@@ -284,8 +384,11 @@ async def _teardown_run_session_impl(
 
 def _record_reap_ending_impl(
     self: RunEventCoordinator, info: SubagentInfo, unfinished: str
-) -> None:
+) -> "asyncio.Future[Any] | None":
     """Record the ending of a run whose reap got there first.
+
+    Answers the tombstone write ``_write_tombstone`` queued, for the caller to
+    wait on (``_tombstone_landed``); None when nothing was queued.
 
     Setting ``done`` here wins the first-arrival record over the reaper's
     own synthesis (guard 1 in ``_force_reap``), so the whole record --
@@ -300,8 +403,10 @@ def _record_reap_ending_impl(
         info.user_stopped = False
         if not info.error:
             info.error = f"{info._stop_origin or 'the reaper'} — {unfinished}"
-    if not info.result and info.streaming_text:
-        info.result = info.streaming_text
+            info._deadline_ending = True
+    from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+    keep_streamed_partial(info, self._manager)
     info.done = True
     # Terminal done flip on the reap-ending path: arm with it. The reap's
     # report is spawned separately and reaches the consumer only after its
@@ -310,37 +415,138 @@ def _record_reap_ending_impl(
     self._manager.arm_report_in_flight(info)
     if not neutral:
         Stats().inc_subagent_failed()
-    self._manager._write_tombstone(info, info._reap_reason or "reaped")
+    return self._manager._write_tombstone(info, info._reap_reason or "reaped")
+
+
+def _leave_for_next_start_impl(
+    self: RunEventCoordinator, info: SubagentInfo, *, stop_reason: str | None = None
+) -> bool:
+    """Leave a run the shutdown ended to the next start's orphan sweep; False when it is not one.
+
+    True when the shutdown stopped it and its parent has a dashboard tab: a
+    dashboard chat, or a channel conversation open in one. The report this run
+    makes now would be queued in that slot's memory or start a turn the shutdown
+    refuses, and a tombstone would keep the next start's orphan sweep from
+    announcing it. So the caller writes none, the report skips the parent, and the
+    sweep announces the run in the tab as cut off by the restart, with a resume
+    hint while its conversation survives; its notices wait for that start's
+    channel tabs. Only a run whose folder was written is left to the sweep, which
+    finds runs by that folder. Any other kind of parent (cron, subagent, task
+    review) keeps the tombstone and the report.
+
+    The shutdown ends a run in more ways than cancelling its task: while
+    ``cancel_all`` still waits, ``close_all`` can cancel the run's turn, kill its
+    process or refuse its session start, and each of those ends the run in a
+    different arm. The report goes to the same closing tab whichever arm it is,
+    so each arm the shutdown can end a run through asks here before it writes its
+    tombstone. An outcome the run reached itself (a result, a failed or stalled
+    stop, its deadline, a limit) is not the shutdown's: it is reported now, with
+    the tombstone its arm writes.
+
+    The in-app restart (``_restart_gateway``) closes the sessions and re-execs
+    without calling ``cancel_all``, so ``_shutting_down`` stays False there and
+    the session manager's ``final_drain_started`` is what says its ``close_all``
+    began; an update pause also closes that manager, but it resumes, and is not a
+    final drain. The tail passes the stop its turn ended on, which is the
+    shutdown's only when it is the drain's cancel: acked (``cancelled``), or
+    unanswered while the runtime outlived it (``error: cancel unacked``). A reap
+    in flight (``_reap_started``) owns the ending: the run keeps its arm's
+    tombstone and its report, as the cancel arm's ``reaped`` guard already decides
+    for a run the reap has cancelled.
+    """
+    from kiro_crew.agent_sdk.drivers.acp_vocab import (
+        STOP_REASON_CANCEL_UNACKED,
+        STOP_REASON_CANCELLED,
+    )
+    from kiro_crew.messaging.link import is_channel_session_key
+
+    parent_key = info.parent_session_key
+    if not (
+        (
+            self._manager._shutting_down
+            or getattr(self._manager._sessions, "final_drain_started", False) is True
+        )
+        and stop_reason in (None, STOP_REASON_CANCELLED, STOP_REASON_CANCEL_UNACKED)
+        and not info._reap_started
+        and not info.user_stopped
+        and info.memory_mode == "persistent"
+        and info._folder_seeded
+        and (
+            parent_key.startswith(("dashboard:", "dashboard_"))
+            or is_channel_session_key(parent_key)
+        )
+        and has_dashboard_surface(parent_key)
+    ):
+        return False
+    info._left_for_next_start = True
+    logger.info("Subagent %s left for the next start's orphan sweep", info.id)
+    return True
 
 
 async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
     """Execute a subagent task in its own session."""
+    # The approval wrapper reaches here only once the start is admitted. Hold
+    # the actual task through every await, even after its record is evicted or
+    # teardown removes the run-id index. A completion callback covers all exits.
+    task = asyncio.current_task()
+    if task is not None:
+        owners = self._manager._run_task_owners
+        owners[task] = (info.id, info.parent_session_key)
+
+        def forget_owner(completed: asyncio.Task[None]) -> None:
+            owners.pop(completed, None)
+
+        task.add_done_callback(forget_owner)
     session_key = info.conversation_key or f"subagent:{info.id}"
+    # Read when this run's KAS session starts: it is held to its parent agent's denies,
+    # anchored where a parent that is itself a run has its session bound.
+    # Imported here because this body runs on the facade's globals.
+    from kiro_crew.agent_sdk.kas_subagent_runs import note_parent
+    from kiro_crew.subagent_manager.turn_session import _run_on
+
+    parent_key = info.parent_session_key or ""
     # Set by the reap-echo arm below: the run ended because a reap in
     # flight tore its runtime down, and that reap publishes the terminal
     # report once its kill has decided (see the ``finally``).
     reap_owns_report = False
     try:
+        # Inside the ``try``, so a failed read ends this run as any start error does.
+        # A parent past the key's cap is not recorded; a KAS session refuses it.
+        above = _run_on(self._manager, parent_key) if parent_key.startswith("subagent:") else None
+        bound = getattr(above, "_session_cwd", "")
+        note_parent(session_key, parent_key, bound if isinstance(bound, str) else "")
         # Capture the deadline once, when execution starts. A record that
         # unexpected-cancel recovery respawns keeps its nonzero value, so a
         # config reload between the two attempts cannot move it.
         if info.timeout_secs == 0:
             info.timeout_secs = self._manager._default_timeout
-        await asyncio.wait_for(
-            self._manager._run_inner(info, session_key), timeout=info.timeout_secs
-        )
+        # This run's turns sit under the spawn that admitted it, in the parent's
+        # trace (tracing/subagents.py). ``asyncio.timeout`` runs the body in this task.
+        from kiro_crew.tracing import subagents as trace_subagents
+        from kiro_crew.tracing import turns as trace_turns
+
+        _trace_root = trace_subagents.bind_child(info)
+        try:
+            async with asyncio.timeout(info.timeout_secs) as info._exec_timeout:
+                await self._manager._run_inner(info, session_key)
+        finally:
+            info._exec_timeout = None
+            trace_turns.release_turn_root(_trace_root)
         if info._reap_started and not info.done:
             # Returned with no ending while a reap is in flight -- the tail
             # records nothing for a whole answer a reap got to first: the
             # reap's ending, recorded and reported as for the runtime
             # death below. Only a complete event finished the answer.
             reap_owns_report = True
-            self._record_reap_ending_impl(
+            await self._manager._tombstone_landed(
                 info,
-                (
-                    "the run was stopped as it finished its answer"
-                    if info._answer_finished
-                    else "the runtime was torn down before the run finished"
+                self._record_reap_ending_impl(
+                    info,
+                    (
+                        "the run was stopped as it finished its answer"
+                        if info._answer_finished
+                        else "the runtime was torn down before the run finished"
+                    ),
                 ),
             )
     except asyncio.TimeoutError:
@@ -351,6 +557,10 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         # says the run completed rather than naming what cut its tail short.
         if not info.reaped and not info.done:
             info.error = f"Timed out after {info.timeout_secs // 60} minutes [{_timeout_context(info, turn_limit=self._manager._effective_turn_limit(info))}]"
+            info._deadline_ending = True
+            from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+            keep_streamed_partial(info, self._manager)
             info.done = True
             # Armed HERE, synchronously with the flip -- not left to the
             # report task spawned later. Between this flip and that task's
@@ -362,7 +572,7 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             # as an idempotent no-op.
             self._manager.arm_report_in_flight(info)
             Stats().inc_subagent_failed()
-            self._manager._write_tombstone(info, "timeout")
+            await self._manager._write_tombstone_off_loop(info, "timeout")
         if info._ending_claimed:
             logger.info("Subagent %s completed before its deadline ended the run", info.id)
         else:
@@ -383,19 +593,13 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 and info.tool_count == 0
             ):
                 # UNEXPECTED cancellation (not user Stop, not shutdown):
-                # one-shot auto-continue, mirroring the main path's
-                # unexpected-cancel recovery. Skip terminal
-                # finalization (via _recovering) and respawn on a fresh
-                # task — this task is being cancelled and cannot continue.
+                # one-shot auto-continue on a fresh task, skipping terminal
+                # finalization via _recovering.
                 #
-                # SIDE-EFFECT GATE (tool_count == 0): the respawn runs on a
-                # FRESH session with no ledger of prior tool calls, so the
-                # model cannot verify which side effects (files written,
-                # messages sent, commands run) already happened — a
-                # preamble alone cannot make re-running safe. Once any tool
-                # has executed, we finalize with the partial preserved
-                # instead of respawning. Text-only activity is safe to
-                # resume (the partial is preserved and re-presented).
+                # SIDE-EFFECT GATE (tool_count == 0): the respawn's FRESH
+                # session has no ledger of prior tool calls, so once any tool
+                # ran, re-running could repeat a side effect; finalize with
+                # the partial instead. Text-only activity is safe to resume.
                 info._cancel_retry_used = True
                 info._recovering = True
                 logger.warning(
@@ -437,41 +641,33 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                     info.error = "cancelled"
                 # Preserve whatever streamed before the cancel as a partial
                 # result (delivered with the failure).
-                if not info.result and info.streaming_text:
-                    info.result = info.streaming_text
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 Stats().inc_subagent_failed()
-                self._manager._write_tombstone(info, "cancelled")
+                if not self._leave_for_next_start_impl(info):
+                    await self._manager._write_tombstone_off_loop(info, "cancelled")
         if info._ending_claimed:
             logger.info("Subagent %s completed before a cancel ended the run", info.id)
         else:
             logger.info("Subagent %s cancelled", info.id)
         if handed_to_recovery:
-            # The run continues on the ``<id>:recovery`` task, not this one,
-            # so this task must end CANCELLED rather than return: a waiter
-            # holding it (``await task``, ``asyncio.wait_for``,
-            # ``asyncio.timeout``) would otherwise read a clean completion
-            # while the run has neither finished nor claimed its session,
-            # and a ``wait_for`` that timed out would return instead of
-            # raising ``TimeoutError``. ``_resume``'s handshake
-            # waits with ``asyncio.wait``, which does not care how the task
-            # ended; the finally below runs either way and, while
-            # ``_recovering`` is set, reports nothing.
+            # The run continues on the ``<id>:recovery`` task, so this one
+            # must end CANCELLED: a waiter (``await task``, ``wait_for``,
+            # ``asyncio.timeout``) would otherwise read a clean completion,
+            # and a timed-out ``wait_for`` would not raise ``TimeoutError``.
+            # The finally below reports nothing while ``_recovering`` is set.
             raise
     except Exception as exc:
+        from kiro_crew.acp_failover_chain import RUNTIME_FAILOVER_REASON, runtime_hop_verdict
+
         if getattr(exc, "context_overflow", False):
-            # The native session that raised this cannot shrink the envelope
-            # it was already rejected on, so replaying there reproduces the
-            # rejection. A zero-activity first turn on a SHARED runtime is
-            # safe to retry once on a FRESH dedicated runtime, which
-            # rebuilds session and projection state from scratch; that
-            # rebuild is best-effort, not a diagnosis of why the first
-            # envelope was too large. A first attempt that already ran
-            # dedicated is terminal: no transition is evidenced that would
-            # be expected to make a replacement's envelope small enough or
-            # different enough to fit, so another teardown, capacity and
-            # spawn cycle is not justified. Any observed text or tool call
-            # forbids replay, and the one-shot makes a second overflow
-            # terminal.
+            # Replaying on the same native session reproduces the rejection.
+            # A zero-activity first turn on a SHARED runtime retries once on a
+            # FRESH dedicated runtime (a best-effort rebuild). An attempt that
+            # already ran dedicated is terminal: nothing suggests a replacement
+            # would fit. Any text or tool call forbids replay, and the one-shot
+            # makes a second overflow terminal.
             can_rebuild = (
                 not info._context_overflow_retry_used
                 and info._session_sharing
@@ -496,8 +692,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 )
                 self._manager._schedule_cancel_recovery(info, reason="context_overflow")
             else:
-                if not info.result and info.streaming_text:
-                    info.result = info.streaming_text
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 detail = _redact(str(exc))[:MAX_ERROR_DETAIL_LEN]
                 if info._context_overflow_retry_used:
                     info.error = f"Dedicated-session recovery also overflowed: {detail}"
@@ -511,12 +708,8 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                         f"{detail}"
                     )
                 elif info.streaming_text or info.result or info.turns:
-                    # Text, a result or a completed turn without any tool
-                    # call is side-effect-free, exactly as the
-                    # unexpected-cancel arm treats it. Replay is still
-                    # withheld, but only because the work already produced
-                    # is preserved and running the prompt again would
-                    # duplicate it -- not because state changed.
+                    # Side-effect-free, but the produced work is preserved
+                    # and a replay would duplicate it.
                     info.error = (
                         "Agent context overflowed after it had already produced "
                         "work; that work was preserved and it was not replayed "
@@ -530,7 +723,7 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 # (the failure-path window).
                 self._manager.arm_report_in_flight(info)
                 Stats().inc_subagent_failed()
-                self._manager._write_tombstone(info, "error")
+                await self._manager._write_tombstone_off_loop(info, "error")
                 logger.warning("Subagent %s context overflow: %s", info.id, exc)
         elif acp_error_is_session_not_found(exc) and not info._reap_started:
             # A live backend holds no session under this run's id. The
@@ -556,8 +749,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 )
                 self._manager._schedule_cancel_recovery(info, reason="session_not_found")
             else:
-                if not info.result and info.streaming_text:
-                    info.result = info.streaming_text
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 detail = _redact(str(exc))[:MAX_ERROR_DETAIL_LEN]
                 if info._session_not_found_retry_used:
                     info.error = f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {detail}"
@@ -570,42 +764,49 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 # (the failure-path window).
                 self._manager.arm_report_in_flight(info)
                 Stats().inc_subagent_failed()
-                self._manager._write_tombstone(info, "error")
+                await self._manager._write_tombstone_off_loop(info, "error")
                 logger.warning("Subagent %s lost its session: %s", info.id, exc)
+        elif (
+            hop_verdict := runtime_hop_verdict(
+                info, exc, shutting_down=self._manager._shutting_down
+            )
+        ) is not None:
+            # A spent allowance or a rejected login on the first request, before
+            # any output: the operator's agent.acp_failover chain names a later
+            # backend, so the run is torn down and respawned there (the respawn
+            # picks the member and records the hop). The gate is in
+            # ``runtime_hop_verdict``; without an enabled block nothing changes.
+            info._failover_verdict = hop_verdict
+            info._failover_detail = _redact(str(exc))[:MAX_ERROR_DETAIL_LEN]
+            info._force_dedicated = True
+            info._recovering = True
+            logger.warning(
+                "Subagent %s: %s on its first request; trying the next agent.acp_failover member",
+                info.id,
+                hop_verdict,
+            )
+            self._manager._schedule_cancel_recovery(info, reason=RUNTIME_FAILOVER_REASON)
         elif info._reap_started and is_runtime_death(exc):
-            # The ECHO of our own teardown, not a fault of the run.
-            # ``_force_reap`` resets the run's session (or shuts its shared
-            # handle) BEFORE it cancels this task, so the in-flight stream
-            # observes the runtime it lives on being killed and raises
-            # ``AcpProcessDied`` -- "killed (provider shutdown)" -- first.
-            # Recording that text as the run's error made every user stop,
-            # every parent end and every deadline reap read as a runtime
-            # death in the tombstone and an ERROR in the gateway log; four
-            # field reports chased it to the provider and the OOM killer.
-            # Only the runtime death is the echo: any OTHER exception under
-            # a reap is a fault of the run that the teardown merely
-            # interrupted, and keeps the traceback below.
-            # The record instead names the stop: a user/parent stop stays
-            # neutral (``error`` unset, ``outcome == "stopped"``), a
-            # deadline reap is a failure that names the deadline, and the
-            # tombstone carries the reap's own cause. Setting ``done`` here
-            # is what wins the first-arrival record over the reaper's own
-            # synthesis (guard 1 in ``_force_reap``), so the whole record --
-            # error, stat, tombstone -- is written HERE, as it was before.
-            # The REPORT is not: this arm runs while the reap still awaits
-            # its reset or the fallback kill that follows it, so a report
-            # published from this task's ``finally`` would tell the parent
-            # the run was reaped before the kill has decided, and a failure
-            # the fallback then reports would reach only the in-memory
-            # error text. The reap claims the report after its kill has
-            # decided (``supersede_recovery=True``), with the failure
-            # appended and the tombstone re-written -- so it is left to
-            # the reap.
+            # The ECHO of our own teardown, not a fault of the run:
+            # ``_force_reap`` resets the session BEFORE cancelling this task,
+            # so the stream raises ``AcpProcessDied`` first. Recording that
+            # would make every stop read as a runtime death. Only the runtime
+            # death is the echo; any OTHER exception keeps the traceback below.
+            # The record names the stop instead: a user/parent stop stays
+            # neutral, a deadline reap is a failure naming the deadline.
+            # Setting ``done`` here wins the first-arrival record (guard 1 in
+            # ``_force_reap``). The REPORT is left to the reap, which claims
+            # it after its kill has decided (``supersede_recovery=True``); a
+            # report from this ``finally`` would publish before the kill
+            # decided and lose a fallback failure.
             reap_owns_report = True
             origin = info._stop_origin or "the reaper"
             if not info.done:
-                self._record_reap_ending_impl(
-                    info, "the runtime was torn down before the run finished"
+                await self._manager._tombstone_landed(
+                    info,
+                    self._record_reap_ending_impl(
+                        info, "the runtime was torn down before the run finished"
+                    ),
                 )
             # One attributable line, at the level the action deserves: a
             # user's own stop is routine; a parent end or a deadline reap
@@ -619,11 +820,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             )
         else:
             if not info.done:
-                # Story appended INSIDE the cap: info.error reaches a WS
-                # frame and the Subagents panel, so the rendered total stays
-                # bounded by MAX_ERROR_DETAIL_LEN exactly as before — and the
-                # budget trims the ERROR text, never the story, so a verbose
-                # chain cannot push the walk out of the terminal error.
+                # Story appended INSIDE the MAX_ERROR_DETAIL_LEN cap (the text
+                # reaches a WS frame and the Subagents panel); the budget trims
+                # the error text, never the story.
                 info.error = append_fallback_story(
                     _describe_exception(exc), exc, budget=MAX_ERROR_DETAIL_LEN
                 )
@@ -632,7 +831,8 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 # (the failure-path window).
                 self._manager.arm_report_in_flight(info)
                 Stats().inc_subagent_failed()
-                self._manager._write_tombstone(info, "error")
+                if not self._leave_for_next_start_impl(info):
+                    await self._manager._write_tombstone_off_loop(info, "error")
             if info._ending_claimed:
                 logger.error("Subagent %s completed, then its run raised", info.id, exc_info=exc)
             else:
@@ -642,6 +842,12 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         # report exists, so the parent reads a bounded file. Bounded, and it
         # never raises, so it cannot keep the report below from spawning.
         await self._cap_unclaimed_result_impl(info)
+        # The completion event names an isolated run's worktree and its commits.
+        # A cancellation here is swallowed, so the report below is still spawned.
+        try:
+            await read_worktree_note(info)
+        except asyncio.CancelledError:
+            pass
         # Guard 3 of 3 — the terminal REPORT, owned by the finalize claim.
         # Taken (and the report task SPAWNED) before the teardown awaits
         # below, so a cancellation landing anywhere in teardown cannot
@@ -661,17 +867,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         # is being killed.
         self._manager._teardown_gates[info.id] = teardown_done
         if reap_owns_report:
-            # The reap-echo arm ran: the reap that tore the runtime down
-            # publishes the report once its kill has decided (its claim
-            # supersedes). The run still owns its cost sample, which the
-            # claim branch below would otherwise have recorded; the reap's
-            # own record guard is skipped for a record this arm wrote.
-            #
-            # An abnormal arm that already wrote the tombstone finalized
-            # ``info.elapsed`` there; read that single value so the record
-            # on disk and the terminal event agree. Only sample here when no
-            # writer set it (a run that ended before its folder was seeded
-            # writes no tombstone, so nothing finalized elapsed).
+            # The reap publishes the report once its kill has decided; the run
+            # still records its own cost. Keep an ``info.elapsed`` a tombstone
+            # write already set, so disk and the terminal event agree.
             if info.elapsed <= 0:
                 info.elapsed = time.time() - info.started
             self._manager._record_cost(info)
@@ -698,7 +896,7 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             # Guard 2 of 3 — SLOT accounting on its own one-shot token, so
             # the count is released exactly once whichever terminal path
             # arrives first (and is NOT skipped just because the reaper set
-            # `reaped`, which is how an earlier revision leaked slots).
+            # `reaped`, which would leak slots).
             if self._manager._release_slot(info):
                 self._manager._running_count -= 1
                 self._manager._drain_queue()
@@ -728,18 +926,17 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             # no entry, which now means exactly "nothing left to wait for".
             self._manager._teardown_gates.pop(info.id, None)
             self._forget_finished_live_state(info)
+            if info._remote_workspace:
+                # Last, since it awaits, so a cancellation cannot skip the
+                # bookkeeping; a continuation re-inherits before it starts.
+                from kiro_crew.coder.session_launch import forget_subagent_environment
 
-    # The report itself already ran (or is running) on the shielded task
-    # spawned in the finally above; block until it completes so sequencing is
-    # unchanged for callers.
-    #
-    # NOT during shutdown. `_run`'s terminal CancelledError arm deliberately
-    # does not re-raise (only the hand-off to cancel recovery does, and it
-    # spawns no report), so by the time we reach this await the cancellation has been
-    # consumed and `shield` would simply wait out the full _ON_DONE_TIMEOUT
-    # injection cap — holding `cancel_all()`'s gather for up to 20 minutes.
-    # The report is registered in `self._report_tasks`, so `cancel_all()`'s
-    # bounded drain owns it from here.
+                await forget_subagent_environment(session_key)
+
+    # Wait for the shielded report task spawned above, except during shutdown:
+    # the cancellation is consumed by now, so `shield` would wait out the full
+    # _ON_DONE_TIMEOUT (up to 20 minutes) inside `cancel_all()`'s gather. The
+    # task is in `self._report_tasks`, so `cancel_all()`'s bounded drain owns it.
     if report_task is not None and not self._manager._shutting_down:
         await self._manager._await_report(report_task)
 
@@ -772,7 +969,16 @@ async def _fire_event_impl(
     # Recorded before the frame goes out, so a slots push serialized after
     # this frame can never carry an older depth than the frame did.
     if etype == "subagent_queued":
-        self._manager._published_depths.record(info.parent_session_key, (extra or {}).get("queued"))
+        frame = extra or {}
+        label = {k: v for k, v in frame.items() if k != "queued"} if "reason" in frame else None
+        self._manager._published_depths.record(info.parent_session_key, frame.get("queued"), label)
+    # A retry or recovery is the newer health state, so it ends a stall here
+    # as it does on the card: a reconnect snapshot replays `info.stalled` and
+    # must not bring the older stall back over the retry. The suspicion also
+    # restarts, so the reaper needs two fresh sweeps to flag it again.
+    if etype in ("subagent_retrying", "subagent_recovering"):
+        info.stalled = False
+        info._stall_suspect_at = 0.0
     if self._manager._on_event:
         try:
             await self._manager._on_event(etype, info, extra or {})

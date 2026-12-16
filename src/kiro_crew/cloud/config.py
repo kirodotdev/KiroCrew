@@ -14,6 +14,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Optional
 
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.cloud.fargate.identity import SecretRef, sole_binding
 from kiro_crew.cloud.fargate.taskdef import (
     CPU_ARCHITECTURES,
@@ -53,12 +54,6 @@ def tag_is_wellformed(tag: str) -> bool:
     looser copy is the one a malformed value reaches ``validate_tag`` through.
     """
     return bool(tag) and bool(_TAG_RE.match(tag))
-
-
-#: A digest-pinned image reference, the only form ``cloud/fargate/taskdef.py``
-#: accepts. Checked here so a hand-edited ``cloud.json`` naming a movable tag is
-#: treated as no Fargate configuration at all, rather than becoming a refusal at
-#: the first launch -- which is where the operator has least context for it.
 
 
 #: Upper bounds on how much this reader will retain from one ``fargate`` block. The
@@ -153,7 +148,7 @@ class FargateConfig:
     #:
     #: Deliberately NOT part of :meth:`is_complete`. A lane that does not claim it is
     #: a complete, usable lane -- it simply cannot run on a host with no user
-    #: namespace, which is the behaviour every lane had before this key existed.
+    #: namespace.
     internal_only: bool = False
     #: How long one of this lane's tasks may run before the launcher stops it, in
     #: seconds, or ``None`` when the operator did not say.
@@ -228,8 +223,8 @@ class FargateConfig:
         takes ``TaskBounds``'s own default rather than a copy kept here. That is why
         neither default's VALUE appears anywhere in this module: the engine stays the
         single answer to "how long, and how many", and
-        ``test_the_spec_and_this_module_track_the_engine_numbers`` pins that as a check
-        rather than leaving it a promise.
+        ``test_the_spec_and_this_module_track_the_engine_numbers`` checks that for the
+        TTL value.
 
         Only the LIFETIME is operator-reachable. ``TaskBounds.max_running`` keeps the
         engine's fixed cap and has no ``cloud.json`` key, because ``fargate_engine``
@@ -479,15 +474,14 @@ _INT_FIELD_NAMES = _int_field_names()
 def _names_model_credential(secrets: tuple[tuple[str, str], ...]) -> bool:
     """True when a secret IS the crew's model credential, per the ENGINE's own check.
 
-    Calls ``identity.secret_env_name`` instead of re-deriving what it accepts. Three
-    rounds of review found the same defect while this was a local approximation: a
-    tail-only test admitted a bare ``KIRO_API_KEY`` and a wrong-prefix
-    ``junk/KIRO_API_KEY``, then a truthiness test on the crew segment admitted seven
-    more spellings. Each one registered the lane so every launch through it refused --
-    the offered-and-refusing state this module exists to prevent, reached from inside
-    the check written to prevent it. Delegating makes the two agree by CONSTRUCTION, so
-    no spelling can pass here and fail there, and no drift pin is needed because there
-    is no second copy to drift.
+    Calls the engine's own ``taskdef.secret_destinations_for`` (which names each
+    destination through ``identity.secret_env_name``) and ``identity.sole_binding``
+    instead of re-deriving what they accept. A local approximation admits spellings the
+    engine refuses -- a tail-only test admits a bare ``KIRO_API_KEY`` and a wrong-prefix
+    ``junk/KIRO_API_KEY`` -- and each one registers the lane so every launch through it
+    refuses, the offered-and-refusing state this module exists to prevent. Delegating
+    makes the two agree by CONSTRUCTION, so no spelling can pass here and fail there,
+    and no drift pin is needed because there is no second copy to drift.
 
     Imported at module scope and effectively free: ``identity`` imports only the standard
     library, and importing this module runs ``cloud/__init__.py`` -- which loads the AWS
@@ -547,7 +541,7 @@ class CloudConfig:
 
     This module has no writer. ``profile``, ``region`` and ``last_tag`` are still READ from
     here, because an install that launched before the launch record existed has its pointer
-    in this file and ``cloud resume`` must keep working; ``cloud.launch_state`` is where
+    in this file and ``cloud launch`` must keep working; ``cloud.launch_state`` is where
     those three are written now. The ``fargate`` block is the operator's own, and nothing
     in the product rewrites the file it lives in.
     """
@@ -621,7 +615,7 @@ class CloudConfig:
             # smallest read that can tell "at the limit" from "over it" without a second
             # look at the file, and it replaces the `stat()` for the same reason.
             with open(p, "rb") as fh:
-                raw = fh.read(_MAX_FILE_BYTES + 1)
+                raw = bounded_read(fh, _MAX_FILE_BYTES + 1)
         except FileNotFoundError:
             # Absence, not failure: the first run has no file and must be able to write one.
             return None, None

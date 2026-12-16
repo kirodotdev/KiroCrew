@@ -25,7 +25,7 @@
 # build starts; KIROCREW_ALLOW_SOURCE_BUILDS=1 opts back into compiling.
 #
 # Options / env:
-#   --channel <nightly|insider|stable>   (default: stable; env KIROCREW_CHANNEL)
+#   --channel <nightly|insider|stable|lts>   (default: stable; env KIROCREW_CHANNEL)
 #   --version <X.Y.Z>                    pin an exact version, verified against
 #                                        its immutable signed CLI manifest
 #   --cdn <base-url>                     (default CloudFront; env KIROCREW_CDN_BASE)
@@ -36,6 +36,19 @@
 #                                        of the managed default (sticky: later
 #                                        runs and updates keep the choice)
 #                                        (env KIROCREW_MANAGED_PYTHON=0)
+#   --no-kas                             use Kiro CLI only: saves agent.kas_bundle
+#                                        off and skips downloading the KAS engine
+#                                        this release pins now; the gateway installs
+#                                        it when it starts
+#                                        (env KIROCREW_INSTALL_KAS=0)
+#
+# KAS engine: after the wheel is installed, the installer runs the new
+# `kirocrew kas install`, which fetches the engine this release pins into the
+# data home (`engines/kas/`) and verifies it against the pin. A failed download
+# only warns and prints the command to retry; the install still succeeds. A
+# first install on a host that cannot run the engine at all keeps the install
+# and exits 3. The switch (agent.kas_bundle) is never turned on here; --no-kas
+# saves it off.
 # ──────────────────────────────────────────────────────────────────────
 set -eu
 
@@ -45,6 +58,10 @@ set -eu
 # as already satisfied and silently skips installing our dependencies into the
 # venv -- producing a broken install (ImportError: No module named 'aiohttp').
 unset PYTHONPATH PYTHONHOME
+
+# The app expands a leading ~ in KIROCREW_HOME, and a quoted value reaches this
+# script unexpanded, so expand it once here for every read and child below.
+case "${KIROCREW_HOME:-}" in "~" | "~/"*) KIROCREW_HOME="$HOME${KIROCREW_HOME#?}" ;; esac
 
 # The URL contract splits by class: FEED_BASE serves the mutable pointers
 # (latest-cli.json), ARTIFACT_BASE serves the bytes (wheels, cli-manifest.json).
@@ -59,6 +76,9 @@ PIN_VERSION=""
 # value or flag always outranks the marker, so an operator can override a
 # sticky choice.
 MANAGED_PYTHON="${KIROCREW_MANAGED_PYTHON:-}"
+# 1 = run `kirocrew kas install` after the wheel is installed (the default);
+# 0 = skip it (--no-kas).
+INSTALL_KAS="${KIROCREW_INSTALL_KAS:-1}"
 
 # Pinned uv release used to provision a managed Python interpreter when the
 # system has none (or when --managed-python asks for one). uv is only ever
@@ -97,6 +117,8 @@ while [ $# -gt 0 ]; do
     --cdn=*) FEED_BASE="${1#*=}"; ARTIFACT_BASE="${1#*=}"; shift ;;
     --managed-python) MANAGED_PYTHON=1; shift ;;
     --system-python) MANAGED_PYTHON=0; shift ;;
+    --no-kas) INSTALL_KAS=0; shift ;;
+    --kas) INSTALL_KAS=1; shift ;;
     -h|--help)
       cat <<'EOF'
 KiroCrew CLI installer (channel / wheel based).
@@ -112,7 +134,7 @@ then installs it (pipx if available, else a managed venv BESIDE the data home �
 Records the channel in the data home. There is no unsigned fallback.
 
 Options / env:
-  --channel <nightly|insider|stable>   (default: stable; env KIROCREW_CHANNEL)
+  --channel <nightly|insider|stable|lts>   (default: stable; env KIROCREW_CHANNEL)
   --version <X.Y.Z>                    pin an exact version, verified against
                                        its immutable signed CLI manifest
   --cdn <base-url>                     (default CloudFront; env KIROCREW_CDN_BASE)
@@ -123,6 +145,13 @@ Options / env:
                                        instead of the managed default (sticky:
                                        later runs and updates keep the choice)
                                        (env KIROCREW_MANAGED_PYTHON=0)
+  --no-kas                             use Kiro CLI only: saves agent.kas_bundle
+                                       off and skips downloading the KAS engine
+                                       this release pins now; by default the
+                                       installer runs `kirocrew kas install`
+                                       once the wheel is in, and with this flag
+                                       the gateway installs it when it starts
+                                       (env KIROCREW_INSTALL_KAS=0)
   KIROCREW_VENV                        override the managed venv location
   KIROCREW_PYTHON_DIR                  override where uv-provisioned interpreters
                                        are stored (default: beside the data home,
@@ -145,8 +174,34 @@ EOF
 done
 FEED_BASE="${FEED_BASE%/}"
 ARTIFACT_BASE="${ARTIFACT_BASE%/}"
+# Relative locations are joined to the physical directory the installer runs in
+# (pwd -P, not $PWD: the ${VENV}-current writer's os.path.abspath drops `..` as
+# text), and a KIROCREW_HOME of ~ or ~/... is taken from $HOME as kirocrew
+# expands it, so the ~/.local/bin/kirocrew symlink made from them never resolves
+# against ~/.local/bin.
+case "${KIROCREW_HOME:-/}" in
+  /*) ;;
+  '~'|'~/'*) KIROCREW_HOME="$HOME${KIROCREW_HOME#?}" ;;
+  *) _KC_CWD="$(pwd -P)"; KIROCREW_HOME="${_KC_CWD%/}/$KIROCREW_HOME" ;;
+esac
+case "${KIROCREW_VENV:-/}" in
+  /*) ;;
+  *) _KC_CWD="$(pwd -P)"; KIROCREW_VENV="${_KC_CWD%/}/$KIROCREW_VENV" ;;
+esac
 
 err() { echo "kirocrew-install: $*" >&2; exit 1; }
+
+# Git Bash, MSYS2 and Cygwin are where a Windows user pastes this one-liner,
+# and none of them can run what it installs: there is no managed Python for
+# them and the gateway is not supported there. Say so before any network I/O,
+# instead of failing later with advice to install Python and re-run.
+case "$(uname -s 2>/dev/null || true)" in
+  MINGW*|MSYS*|CYGWIN*)
+    err "this installer does not support Git Bash, MSYS2 or Cygwin ($(uname -s)).
+On Windows, install the desktop app: https://download.crew.kiro.dev/desktop/stable/latest/KiroCrew-Setup.exe
+Windows guide: https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md
+Or run this command inside WSL." ;;
+esac
 
 # ── Progress output ──────────────────────────────────────────────────────────
 # The slow steps (the wheel download, pip resolving and fetching every
@@ -205,6 +260,25 @@ _rs_interrupt() {
   kill -s TERM -- "-$_rs_pid" 2>/dev/null || kill -s TERM "$_rs_pid" 2>/dev/null || true
 }
 
+# Runs an external command for _run_step's loop while the step owns INT:
+# started in the background and collected with the `wait` builtin, never in
+# the foreground. bash 3.2 (macOS /bin/sh) decides whether a SIGINT owes the
+# trap a run at the moment it reaps a foreground child; one that lands after
+# that, before the shell's own handler is back, is recorded and then cleared
+# by the next foreground wait, so the trap never runs. `wait` hands a trapped
+# SIGINT to the trap at any point. An interrupted wait is waited again, so
+# the command's output and status are those of a finished command.
+_rs_bg() {
+  "$@" &
+  wait "$!" || wait "$!"
+}
+
+# The last line the step's command wrote, cut to $1 columns; a function so
+# the pipeline runs through _rs_bg as one background job.
+_rs_last_line() {
+  tail -n 1 "$_rs_log" 2>/dev/null | tr -d '\r' | sed 's/^[[:space:]]*//' | cut -c1-"$1"
+}
+
 # The venv rebuild's rollback, run from the EXIT trap it arms for its whole
 # span: an exit for ANY reason after the move-aside -- a signal (the INT,
 # TERM and HUP traps in that span just exit), `set -e`, or a fatal shell
@@ -224,6 +298,8 @@ _venv_rollback_on_exit() {
       echo "interrupted, and the previous install could not be restored from $_VENV_BACKUP." >&2
     fi
   fi
+  # A first install that stopped short leaves no half-built venv behind.
+  if [ "${_VENV_FRESH:-0}" = 1 ]; then rm -rf "$VENV" 2>/dev/null || true; fi
   rm -rf "$TMP"
 }
 
@@ -274,6 +350,14 @@ _run_step() {
     # bash outside POSIX mode prints SIGINT, every other shell INT.
     grep -Eq " (SIG)?$_rs_s\$" "$_rs_traps" 2>/dev/null || echo "trap - $_rs_s" >> "$_rs_traps"
   done
+  # Start time and terminal width are read before the takeover, while a
+  # foreground command still cannot swallow the step's interrupt.
+  _rs_out="$TMP/.rs_out.$$"
+  date +%s > "$_rs_out" 2>/dev/null || :
+  IFS= read -r _rs_start < "$_rs_out" || :
+  { tput cols 2>/dev/null || echo "${COLUMNS:-80}"; } > "$_rs_out"
+  IFS= read -r _rs_cols < "$_rs_out" || :
+  case $_rs_cols in ''|*[!0-9]*) _rs_cols=80 ;; esac
   trap '_rs_interrupt INT' INT
   trap '_rs_interrupt TERM' TERM
   trap '_rs_interrupt HUP' HUP
@@ -288,13 +372,16 @@ _run_step() {
   # A signal that landed between the takeover and the fork found no child to
   # stop; stop the one that now exists.
   if [ -n "$_rs_sig" ]; then _rs_interrupt "$_rs_sig"; fi
-  _rs_start="$(date +%s)"
-  _rs_cols="$(tput cols 2>/dev/null || echo "${COLUMNS:-80}")"
-  case $_rs_cols in ''|*[!0-9]*) _rs_cols=80 ;; esac
+  # No command substitution while the step owns INT: bash drops a trapped
+  # SIGINT that lands while it waits on a `$(...)`, so a Ctrl-C there would
+  # stop nothing. Each value goes through a scratch file and `read` instead,
+  # and every external command goes through _rs_bg.
   _rs_i=0
   _rs_beat=0
   while kill -0 "$_rs_pid" 2>/dev/null; do
-    _rs_el=$(( $(date +%s) - _rs_start ))
+    _rs_bg date +%s > "$_rs_out" 2>/dev/null || :
+    IFS= read -r _rs_now < "$_rs_out" || :
+    _rs_el=$(( _rs_now - _rs_start ))
     if [ "$_tty" = 1 ]; then
       case $((_rs_i % 4)) in
         0) _rs_f='|' ;; 1) _rs_f='/' ;; 2) _rs_f='-' ;; *) _rs_f='\' ;;
@@ -304,29 +391,30 @@ _run_step() {
       # per redraw. Width comes from tput, then $COLUMNS, then 80. The
       # prefix is cut to fit first (a very narrow terminal), and the tail
       # gets whatever room the prefix leaves.
-      _rs_head="$(printf "%.$((_rs_cols - 1))s" "$_rs_f $_rs_msg (${_rs_el}s)")"
+      printf "%.$((_rs_cols - 1))s\n" "$_rs_f $_rs_msg (${_rs_el}s)" > "$_rs_out"
+      IFS= read -r _rs_head < "$_rs_out" || :
       _rs_room=$(( _rs_cols - 1 - ${#_rs_head} - 2 ))
       _rs_last=""
       if [ "$_rs_room" -ge 8 ]; then
-        _rs_last="$(tail -n 1 "$_rs_log" 2>/dev/null | tr -d '\r' \
-          | sed 's/^[[:space:]]*//' | cut -c1-"$_rs_room")"
+        _rs_bg _rs_last_line "$_rs_room" > "$_rs_out" || :
+        IFS= read -r _rs_last < "$_rs_out" || :
       fi
       printf '\r\033[K%s%s' "$_rs_head" "${_rs_last:+  $_rs_last}"
       _rs_i=$((_rs_i + 1))
       # Fractional sleep is not POSIX; sleep 1 when this sleep lacks it.
-      sleep 0.25 2>/dev/null || sleep 1
+      _rs_bg sleep 0.25 2>/dev/null || _rs_bg sleep 1
     else
       if [ $((_rs_el - _rs_beat)) -ge 30 ]; then
         _rs_beat=$_rs_el
         echo "$_rs_msg ... still running (${_rs_el}s)"
       fi
-      sleep 1
+      _rs_bg sleep 1
     fi
   done
   _rs_rc=0
   wait "$_rs_pid" || _rs_rc=$?
   . "$_rs_traps"
-  rm -f "$_rs_traps"
+  rm -f "$_rs_traps" "$_rs_out"
   _rs_el=$(( $(date +%s) - _rs_start ))
   if [ "$_tty" = 1 ]; then printf '\r\033[K'; fi
   if [ -n "$_rs_sig" ]; then
@@ -375,6 +463,14 @@ _platform_description() {
   printf '%s' "$_plat"
 }
 
+# A failed step whose log ($1) shows the disk filled up says so in plain words,
+# after the step's own output, and names where to free space (_SPACE_DIR is set
+# by the free-space check before the first download).
+_report_disk_full() {
+  grep -q 'No space left on device' "$1" 2>/dev/null || return 0
+  echo "kirocrew-install: the disk filled up during the install (No space left on device). Free some space where Kiro Crew installs ($_SPACE_DIR) and in the temp directory (${TMP%/*}), then re-run this installer." >&2
+}
+
 # Report a failed pip/pipx install from its captured log ($1). The log tail
 # always goes first so pip's own words stay visible. Under binary-only
 # resolution, pip's "No matching distribution found" means no release it may
@@ -394,6 +490,7 @@ _report_pip_failure() {
     tail -n 30 "$1" >&2
     echo "-----------------------------" >&2
   fi
+  _report_disk_full "$1"
   [ -n "$PIP_BINARY_ONLY" ] || return 0
   grep -q 'No matching distribution found for' "$1" 2>/dev/null || return 0
   _missing="$(grep 'No matching distribution found for' "$1" \
@@ -477,9 +574,11 @@ _restore_tree() {
 # segment (docs/build/release.md -> "Deliberately not built"). So there is
 # no name-to-prefix mapping. Reject anything outside the known set here: a
 # typo'd channel otherwise reaches the CDN and surfaces as an opaque 403.
+# lts is the LTS edition's own channel (release-lts.yml); it installs that
+# edition's distribution, kirocrew-lts, built for it alone.
 case "$CHANNEL" in
-  nightly|insider|stable) ;;
-  *) err "unknown channel '$CHANNEL' (expected one of: nightly, insider, stable)" ;;
+  nightly|insider|stable|lts) ;;
+  *) err "unknown channel '$CHANNEL' (expected one of: nightly, insider, stable, lts)" ;;
 esac
 CHANNEL_PATH="$CHANNEL"
 
@@ -487,8 +586,9 @@ CHANNEL_PATH="$CHANNEL"
 # or empty output when it cannot be resolved. Used to compare two directory
 # paths for identity rather than string equality. Kept POSIX (`cd` + `pwd -P`)
 # because `realpath`/`readlink -f` are not portable to macOS's base install.
+# CDPATH is cleared because a hit through it makes `cd` echo the directory too.
 _canon_dir() {
-  ( cd "$1" 2>/dev/null && pwd -P ) 2>/dev/null || printf ''
+  ( CDPATH=''; cd "$1" 2>/dev/null && pwd -P ) 2>/dev/null || printf ''
 }
 
 # True when canonical path $1 IS $2 or is nested beneath it. Used to reject any
@@ -507,14 +607,49 @@ _is_within() {
   && [ "$CLI_MANIFEST_PUBLIC_KEY_B64" != "UNCONFIGURED" ] \
   || err "manifest signing trust root is not configured; refusing unsigned installation"
 
-command -v curl    >/dev/null 2>&1 || err "curl is required"
-command -v openssl >/dev/null 2>&1 || err "openssl is required to verify the signed manifest"
+# A minimal image can lack any of these tools (Amazon Linux 2023 ships no
+# openssl binary), so each refusal names the package that provides it.
+_err_missing() {
+  err "$1. Install the $2 package (Debian/Ubuntu: 'sudo apt-get install -y $2'; Fedora/RHEL/Amazon Linux: 'sudo dnf install -y $2'), then re-run this installer."
+}
+command -v curl    >/dev/null 2>&1 || _err_missing "curl is required" curl
+command -v openssl >/dev/null 2>&1 || _err_missing "openssl is required to verify the signed manifest" openssl
 if command -v sha256sum >/dev/null 2>&1; then SHA_CMD="sha256sum"
 elif command -v shasum  >/dev/null 2>&1; then SHA_CMD="shasum -a 256"
-else err "need sha256sum or shasum to verify the download"; fi
+else _err_missing "need sha256sum or shasum to verify the download" coreutils; fi
 
-TMP="$(mktemp -d)"
+# A bare `mktemp -d` on macOS creates under the per-user temp directory and
+# does not read TMPDIR, so a TMPDIR that is set is named in the template: the
+# free-space message below tells the user to point TMPDIR at another disk.
+if [ -n "${TMPDIR:-}" ]; then
+  TMP="$(mktemp -d "${TMPDIR%/}/kirocrew-install.XXXXXX")" \
+    || err "could not create a scratch directory in $TMPDIR, the directory TMPDIR names. Create it, point TMPDIR at a directory you can write to, or unset TMPDIR, then re-run this installer. Nothing was changed."
+else
+  TMP="$(mktemp -d)"
+fi
 trap 'rm -rf "$TMP"' EXIT INT TERM
+
+# ── Free space ───────────────────────────────────────────────────────────────
+# Stop before the first download when a disk cannot hold the least an install
+# writes: the venv (~350 MiB) and the managed Python (~110 MiB) beside the data
+# home, uv and the wheel in the temp directory. A directory df cannot report on
+# is not checked. _free_mb DIR prints the free MiB on DIR's filesystem, or
+# nothing; _require_free_mb DIR MB HINT stops when that is under MB.
+_free_mb() {
+  df -Pk "$1" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { print int($4 / 1024) }'
+}
+_require_free_mb() {
+  _rf_free="$(_free_mb "$1")"
+  [ -z "$_rf_free" ] || [ "$_rf_free" -ge "$2" ] \
+    || err "Kiro Crew needs about $2 MB free in $1, and that disk has $_rf_free MB. Free some space there$3, then re-run this installer. Nothing was changed."
+}
+# The venv goes beside the data home, which a first install has not created
+# yet, so the nearest directory that exists is measured.
+_SPACE_DIR="${KIROCREW_HOME:-$HOME/.kiro/crew}"
+_SPACE_DIR="${KIROCREW_VENV:-${_SPACE_DIR%/}-venv}"
+until [ -d "$_SPACE_DIR" ]; do _SPACE_DIR="$(dirname -- "$_SPACE_DIR")"; done
+_require_free_mb "$_SPACE_DIR" 500 ""
+_require_free_mb "${TMP%/*}" 100 " (or point TMPDIR at a disk with room)"
 
 # Kiro Crew needs Python >=3.12 at runtime -- that is what every release
 # artifact bundles and the only version CI tests, and older published wheels'
@@ -643,9 +778,19 @@ _provision_python_via_uv() {
   _uv_py_dir="${KIROCREW_PYTHON_DIR:-${_uv_data_home%/}-python}"
   # uv draws its own download progress on a terminal and reuses an already
   # installed interpreter without a download, so it is not wrapped in _run_step.
+  # --no-bin: the interpreter is found below with `python find`, so uv must not
+  # also link a python3.12 into ~/.local/bin and warn that it is off PATH.
   echo "Installing Python ($UV_PYTHON_SERIES) into $_uv_py_dir via uv ..."
-  UV_PYTHON_INSTALL_DIR="$_uv_py_dir" "$_uv_bin" python install "$UV_PYTHON_SERIES" \
-    || return 1
+  if ! UV_PYTHON_INSTALL_DIR="$_uv_py_dir" "$_uv_bin" python install --no-bin "$UV_PYTHON_SERIES"; then
+    # uv trusts its own bundled CA roots, not the system store curl uses, so
+    # behind a TLS-intercepting proxy it fails (UnknownIssuer) where curl got
+    # through. Retry once on the system store unless the user set UV_NATIVE_TLS
+    # (the pinned uv's name); uv pins the archive's SHA-256 either way.
+    [ -z "${UV_NATIVE_TLS:-}" ] || return 1
+    echo "Retrying the Python download with the system certificate store (UV_NATIVE_TLS=1) ..."
+    UV_NATIVE_TLS=1 UV_PYTHON_INSTALL_DIR="$_uv_py_dir" "$_uv_bin" python install --no-bin "$UV_PYTHON_SERIES" \
+      || return 1
+  fi
   # only-managed: resolve the interpreter just installed, never a system one
   # that happens to satisfy the series (matters under --managed-python, where
   # a usable system 3.12 may exist but was explicitly opted out of).
@@ -676,6 +821,27 @@ fi
 PINNED_KEY_SHA="$($SHA_CMD "$TMP/cli-manifest-public.der" | awk '{print $1}')"
 [ "$CLI_MANIFEST_KEY_ID" = "sha256:$PINNED_KEY_SHA" ] \
   || err "embedded CLI manifest public key fingerprint mismatch"
+
+# Install under a umask that masks group/other WRITE, so bin/kirocrew and
+# every dir above it that this run creates are born non-group-writable --
+# whether pipx or the managed venv builds the tree. `kirocrew service install`
+# refuses to attach its AppArmor unprivileged-userns profile to a launcher
+# whose file -- or any ancestor dir -- is group- or world-writable, since
+# another local user could plant an executable at that path and inherit the
+# grant. venv/pip/pipx and uv honour the process umask, so a permissive umask
+# (002, the stock Ubuntu default for a user with a same-name primary group)
+# would otherwise yield 0775 dirs and the profile install would refuse,
+# recurring on every re-install. The tightening starts HERE, before the
+# interpreter block, because on a fresh account the managed-Python step is
+# what creates ~/.kiro (the parent of crew-python and crew-venv). Tightening
+# at BIRTH (not with a post-build chmod) leaves no window in which a
+# same-group user could modify the tree before it is hardened and blessed,
+# and never touches a directory the user already had. We OR the caller's
+# umask with 022 so we only ever ADD the write-mask bits -- a stricter umask
+# (e.g. 077) is preserved, never loosened. The install branches below restore
+# it once their tree is built.
+_KC_PREV_UMASK="$(umask)"
+umask "$(printf '%03o' "$(( $(umask) | 022 ))")"
 
 PY=""
 # The interpreter choice is STICKY: a completed install records its mode in
@@ -759,6 +925,35 @@ else
   MANIFEST_URL="$FEED_BASE/feed/$CHANNEL_PATH/latest-cli.json"
   echo "Resolving KiroCrew ($CHANNEL channel) ..."
 fi
+# The platform wheel this host takes: the pure wheel plus the pinned KAS engine
+# (wheel_engine_platform.host_wheel_tag; glibc 2.28 is the bundled Node's floor).
+# Empty for every other host, and for a pinned version, which installs the pure
+# wheel. Its signed manifest is latest-cli-<tag>.json; when that is absent, the
+# install falls back to latest-cli.json and downloads the engine after pip.
+WHEEL_TAG=""
+if [ -z "$PIN_VERSION" ]; then
+  WHEEL_TAG="$("$PY" -I -c '
+import platform
+s, m = platform.system(), platform.machine().lower()
+tags = {("Linux", "x86_64"): "manylinux_2_28_x86_64", ("Linux", "aarch64"): "manylinux_2_28_aarch64",
+        ("Linux", "arm64"): "manylinux_2_28_aarch64", ("Darwin", "arm64"): "macosx_11_0_arm64",
+        ("Darwin", "x86_64"): "macosx_11_0_x86_64"}
+tag = tags.get((s, m), "")
+if s == "Darwin" and tag:
+    try:
+        tag = tag if int(platform.mac_ver()[0].split(".")[0]) >= 11 else ""
+    except ValueError:
+        tag = ""
+if s == "Linux" and tag:
+    lib, ver = platform.libc_ver()
+    try:
+        ok = lib == "glibc" and tuple(int(x) for x in ver.split(".")[:2]) >= (2, 28)
+    except ValueError:
+        ok = False
+    tag = tag if ok else ""
+print(tag)
+' 2>/dev/null || true)"
+fi
 # A pinned miss is policy far more often than it is a broken CDN: releases
 # published before manifest signing was enabled carry no signed manifest and are
 # permanently unpinnable. The URL alone reads as infrastructure failure, which
@@ -787,6 +982,22 @@ manifest_miss() {
 curl -fsS --proto '=https' --max-filesize 65536 "$MANIFEST_URL" \
   -o "$TMP/cli-manifest.json" \
   || manifest_miss $?
+# The platform manifest replaces it only when it names the same version: a
+# promoted stable or a mirrored insider publishes no platform wheels, so there it
+# still names the previous release. Either file is then verified in full below;
+# comparing the versions before that check trusts nothing a replayed, still
+# validly signed manifest could not already claim.
+if [ -n "$WHEEL_TAG" ]; then
+  if curl -fsS --proto '=https' --max-filesize 65536 "$FEED_BASE/feed/$CHANNEL_PATH/latest-cli-$WHEEL_TAG.json" \
+      -o "$TMP/cli-manifest-platform.json" 2>/dev/null \
+    && "$PY" -I -c 'import json,sys; a,b=(json.load(open(p)).get("version") for p in sys.argv[1:]); sys.exit(0 if isinstance(a,str) and a==b else 1)' \
+      "$TMP/cli-manifest.json" "$TMP/cli-manifest-platform.json" 2>/dev/null; then
+    mv -f "$TMP/cli-manifest-platform.json" "$TMP/cli-manifest.json"
+  else
+    WHEEL_TAG=""
+    rm -f "$TMP/cli-manifest-platform.json"
+  fi
+fi
 
 # The signature covers canonical JSON containing every field except the
 # signature itself. Reject duplicate/extra/missing keys, decode into bounded
@@ -863,12 +1074,12 @@ echo "Verified signed manifest."
 # channel, and signed version; a valid signer cannot redirect this installer to
 # an unrelated origin by accident.
 if ! "$PY" - "$TMP/signed-payload.json" "$CHANNEL" "$PIN_VERSION" \
-    "$ARTIFACT_BASE" <<'PY'
+    "$ARTIFACT_BASE" "${WHEEL_TAG:-any}" <<'PY'
 import json
 import re
 import sys
 
-path, expected_channel, pinned_version, artifact_base = sys.argv[1:]
+path, expected_channel, pinned_version, artifact_base, wheel_tag = sys.argv[1:]
 payload = json.load(open(path, encoding="ascii"))
 expected_fields = {
     "algorithm", "channel", "key_id", "pub_date", "python_requires",
@@ -899,7 +1110,8 @@ try:
         ord(char) < 0x20 or ord(char) > 0x7E for char in payload["python_requires"]
     ):
         raise ValueError
-    wheel_name = f"kirocrew-{version}-py3-none-any.whl"
+    stem = "kirocrew_lts" if expected_channel == "lts" else "kirocrew"
+    wheel_name = f"{stem}-{version}-py3-none-{wheel_tag}.whl"
     expected_url = f"{artifact_base}/cli/{expected_channel}/{version}/{wheel_name}"
     if payload["wheel_url"] != expected_url:
         raise ValueError
@@ -917,7 +1129,8 @@ read_field() {
 WHEEL_URL="$(read_field wheel_url)"
 SHA="$(read_field sha256)"
 VER="$(read_field version)"
-WHEEL_NAME="kirocrew-${VER}-py3-none-any.whl"
+if [ "$CHANNEL" = lts ]; then _WHEEL_STEM=kirocrew_lts; else _WHEEL_STEM=kirocrew; fi
+WHEEL_NAME="${_WHEEL_STEM}-${VER}-py3-none-${WHEEL_TAG:-any}.whl"
 WHL="$TMP/$WHEEL_NAME"
 
 echo "Downloading kirocrew $VER ..."
@@ -931,21 +1144,30 @@ GOT="$($SHA_CMD "$WHL" | awk '{print $1}')"
 [ "$GOT" = "$SHA" ] || err "SHA-256 mismatch (expected $SHA, got $GOT) — refusing to install"
 echo "Verified SHA-256."
 
-# Build under a umask that masks group/other WRITE, so bin/kirocrew and its
-# dirs are born non-group-writable -- whether pipx or the managed venv builds
-# them. `kirocrew service install` refuses to attach its AppArmor
-# unprivileged-userns profile to a launcher whose file -- or any ancestor dir
-# -- is group- or world-writable, since another local user could plant an
-# executable at that path and inherit the grant. venv/pip/pipx honour the
-# process umask, so a permissive umask (002, common on shared dev hosts) would
-# otherwise yield a 0775 tree and the profile install would refuse, recurring
-# on every re-install. Tightening at BIRTH (not with a post-build chmod) leaves
-# no window in which a same-group user could modify the tree before it is
-# hardened and blessed. We OR the caller's umask with 022 so we only ever ADD
-# the write-mask bits -- a stricter umask (e.g. 077) is preserved, never
-# loosened. Each branch restores it once its tree is built.
-_KC_PREV_UMASK="$(umask)"
-umask "$(printf '%03o' "$(( $(umask) | 022 ))")"
+# The umask was tightened before the interpreter block (see there); each
+# branch below restores it once its tree is built.
+#
+# _KC_REPLACED_INSTALL turns 1 when this run writes over an existing install
+# (both branches install into the same tree a running gateway was loaded
+# from); the closing restart hint is printed only then, and only a run without
+# it ends with exit 3 on a host that cannot run the KAS engine.
+# _KC_VENV_PER_HOME turns 1 when that tree is the data home's own managed venv,
+# so the hint asks which home a running unit serves (see _rg_unit_up).
+_KC_REPLACED_INSTALL=0
+_KC_VENV_PER_HOME=0
+# The memory index (memory.index.mode) needs the memory-index extra, whose
+# usearch wheels need glibc 2.28+ on Linux, so it is never a core dependency.
+# Each branch calls this once its install is committed, with the pip command
+# that reaches the new tree: it adds the extra from wheels only, and with none
+# for this host the install goes on and recall keeps reading every memory.
+_add_memory_index_extra() {
+  # shellcheck disable=SC2086
+  if "$@" install --quiet --progress-bar off $PIP_BINARY_ONLY "$WHL[memory-index]" >/dev/null 2>&1; then
+    echo "Installed the memory index (memory-index extra)."
+  else
+    echo "Note: no memory-index wheel for this host; recall keeps reading every memory." >&2
+  fi
+}
 if command -v pipx >/dev/null 2>&1; then
   echo "Installing with pipx ..."
   # `pipx install --force` over an EXISTING kirocrew venv is not transactional
@@ -973,7 +1195,9 @@ if command -v pipx >/dev/null 2>&1; then
   # lock a file nobody else opens.
   _PIPX_VENV_BACKUP=""
   _PIPX_VENV="$(pipx environment --value PIPX_LOCAL_VENVS 2>/dev/null || true)"
-  _PIPX_VENV="${_PIPX_VENV:+${_PIPX_VENV%/}/kirocrew}"
+  # pipx names the venv after the distribution: kirocrew-lts on the lts channel.
+  if [ "$CHANNEL" = lts ]; then _PIPX_PKG=kirocrew-lts; else _PIPX_PKG=kirocrew; fi
+  _PIPX_VENV="${_PIPX_VENV:+${_PIPX_VENV%/}/${_PIPX_PKG}}"
   if [ -n "$_PIPX_VENV" ]; then
     _PIPX_LOCK="$_PIPX_VENV.install.lock"
     mkdir -p "${_PIPX_VENV%/*}" 2>/dev/null || true
@@ -987,6 +1211,9 @@ if command -v pipx >/dev/null 2>&1; then
         && err "another kirocrew installer run has been working on $_PIPX_VENV for 15 minutes (lock $_PIPX_LOCK). Nothing was changed. Wait for it to finish, or stop it, then re-run this installer." \
         || err "could not take the install lock $_PIPX_LOCK. Nothing was changed."
     fi
+  fi
+  if [ -n "$_PIPX_VENV" ] && [ -f "$_PIPX_VENV/pyvenv.cfg" ]; then
+    _KC_REPLACED_INSTALL=1
   fi
   if [ -n "$_PIPX_VENV" ] && [ -f "$_PIPX_VENV/pyvenv.cfg" ] && [ ! -L "$_PIPX_VENV" ]; then
     _PIPX_VENV_BACKUP="$_PIPX_VENV.pre-rebuild.$$"
@@ -1027,6 +1254,8 @@ if command -v pipx >/dev/null 2>&1; then
   if [ -n "$_PIPX_VENV_BACKUP" ] && [ -d "$_PIPX_VENV_BACKUP" ]; then
     rm -rf "$_PIPX_VENV_BACKUP" 2>/dev/null || true
   fi
+  # `pipx install --force` rebuilt the venv, so the extra is added every run.
+  _add_memory_index_extra pipx runpip "$_PIPX_PKG"
   # The transaction is complete; let a waiting installer run proceed. (On
   # every failure path above, `err` exits and the kernel drops the lock.)
   if [ -n "$_PIPX_VENV" ]; then exec 9>&-; fi
@@ -1042,6 +1271,7 @@ else
   # ever reach the interpreter.
   _DATA_HOME_FOR_VENV="${KIROCREW_HOME:-$HOME/.kiro/crew}"
   VENV="${KIROCREW_VENV:-${_DATA_HOME_FOR_VENV%/}-venv}"
+  if [ -z "${KIROCREW_VENV:-}" ]; then _KC_VENV_PER_HOME=1; fi
   _OLD_VENV="${_DATA_HOME_FOR_VENV%/}/venv"
   echo "Installing into managed venv at $VENV ..."
   # One update lease for this layout. The shadow-venv update engine
@@ -1061,6 +1291,70 @@ else
     [ "$_st" -eq 3 ] \
       && err "another kirocrew update has been working on $VENV for 15 minutes (lock $_VENV_LOCK). Nothing was changed. Wait for it to finish, or stop it, then re-run this installer." \
       || err "could not take the update lock $_VENV_LOCK. Nothing was changed."
+  fi
+  # The rebuild below installs the wheel into a FRESH venv, so it carries the
+  # declared optional extras the install being replaced has (every extra of
+  # that install's kiro_crew.extras.REQUIREMENTS whose distributions are all
+  # installed there, the rule the in-app update uses). Read with that tree's
+  # OWN interpreter, before the move-aside: after an in-app update the live
+  # tree is the versioned sibling ${VENV}-current names, not $VENV. The second
+  # line drops an extra whose packages are all base requirements of this
+  # wheel, which no uninstall stops carrying. Any failure of the read (no
+  # interpreter, a release without kiro_crew.extras) carries nothing.
+  _LIVE_TREE=""
+  _LIVE_IS_VENV=0
+  _CARRIED_EXTRAS=""
+  _CARRIED_NAMED=""
+  if [ -L "${VENV%/}-current" ] && [ -f "${VENV%/}-current/pyvenv.cfg" ] \
+     && [ -x "${VENV%/}-current/bin/python" ]; then
+    _LIVE_TREE="$(_canon_dir "${VENV%/}-current")"
+  elif [ -f "$VENV/pyvenv.cfg" ]; then
+    _LIVE_TREE="$(_canon_dir "$VENV")"
+  fi
+  if [ -n "$_LIVE_TREE" ]; then
+    [ "$_LIVE_TREE" = "$(_canon_dir "$VENV")" ] && _LIVE_IS_VENV=1
+    _carried_read="$("$_LIVE_TREE/bin/python" -I -c '
+import importlib.metadata as metadata
+import sys
+import zipfile
+from kiro_crew import extras
+def name(requirement):
+    out = ""
+    for c in requirement:
+        if not (c.isalnum() or c in "-_."):
+            break
+        out += c
+    return out.lower().replace("_", "-").replace(".", "-")
+base = set()
+try:
+    with zipfile.ZipFile(sys.argv[1]) as wheel:
+        for entry in wheel.namelist():
+            if entry.count("/") == 1 and entry.endswith(".dist-info/METADATA"):
+                for line in wheel.read(entry).decode("utf-8", "replace").splitlines():
+                    if line.startswith("Requires-Dist:"):
+                        requirement = line.split(":", 1)[1].strip()
+                        if "extra" not in requirement.partition(";")[2]:
+                            base.add(name(requirement))
+except (OSError, zipfile.BadZipFile):
+    pass
+carried, named = [], []
+for extra, requirements in sorted(extras.REQUIREMENTS.items()):
+    try:
+        for requirement in requirements:
+            metadata.distribution(name(requirement))
+    except metadata.PackageNotFoundError:
+        continue
+    carried.append(extra)
+    if not {name(r) for r in requirements} <= base:
+        named.append(extra)
+print(",".join(carried))
+print(",".join(named))
+' "$WHL" 2>/dev/null)" || _carried_read=""
+    _CARRIED_EXTRAS="$(printf '%s\n' "$_carried_read" | sed -n 1p)"
+    _CARRIED_NAMED="$(printf '%s\n' "$_carried_read" | sed -n 2p)"
+    case "$_CARRIED_EXTRAS$_CARRIED_NAMED" in
+      *[!a-z0-9,-]*) _CARRIED_EXTRAS=""; _CARRIED_NAMED="" ;;
+    esac
   fi
   # Debian/Ubuntu ship the base `python3` WITHOUT the venv/ensurepip module (it
   # lives in the separate `python3-venv` / `python3.X-venv` package), so
@@ -1096,10 +1390,16 @@ else
   # _run_step owns the signals while a step runs and puts these back.
   _VENV_BACKUP=""
   _VENV_MOVED=0
+  # Nothing at $VENV yet: everything there is this run's, removed on failure.
+  _VENV_FRESH=0
+  if [ ! -e "$VENV" ] && [ ! -L "${VENV%/}" ]; then _VENV_FRESH=1; fi
   trap '_venv_rollback_on_exit' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
+  if [ -f "$VENV/pyvenv.cfg" ]; then
+    _KC_REPLACED_INSTALL=1
+  fi
   if [ -f "$VENV/pyvenv.cfg" ] && [ ! -L "${VENV%/}" ]; then
     _VENV_BACKUP="${VENV%/}.pre-rebuild.$$"
     # A tree already at the backup path (a crashed earlier run whose PID was
@@ -1127,12 +1427,15 @@ else
   # working install orphaned at the backup path.
   if ! _run_step "$TMP/venv-create.log" "Creating virtual environment" "$PY" -m venv "$VENV"; then
     if [ -s "$TMP/venv-create.log" ]; then tail -n 20 "$TMP/venv-create.log" >&2; fi
+    _report_disk_full "$TMP/venv-create.log"
     if [ -n "$_VENV_BACKUP" ] && [ -d "$_VENV_BACKUP" ]; then
       _venv_restore_after_failure \
         "creating the venv at $VENV failed (disk full?). The previous install was restored and keeps working; re-run this installer to retry." \
         "creating the venv at $VENV failed and the previous install could not be restored from $_VENV_BACKUP."
     fi
-    err "creating the venv at $VENV failed."
+    # `python -m venv` swallows ensurepip's own output, so a full disk often
+    # reaches this line with nothing above naming it.
+    err "creating the venv at $VENV failed (disk full?)."
   fi
   _rs_optional=1
   _run_step "$TMP/pip-upgrade.log" "Updating pip" "$VENV/bin/pip" install --quiet --upgrade pip || _tolerate $?
@@ -1141,10 +1444,16 @@ else
   # binary-only flag is unquoted on purpose: it is one word or nothing. Not
   # --quiet: pip's "Collecting"/"Downloading" lines are what _run_step shows
   # on the progress line, and they are the context _report_pip_failure needs.
+  # The carried extras ride on the wheel argument (`<wheel>[e1,e2]`), so they
+  # resolve in the same step and a carried extra that cannot be installed
+  # fails it like any other dependency.
   # shellcheck disable=SC2086
   if ! _run_step "$TMP/pip-install.log" "Installing kirocrew $VER and its dependencies" \
-      "$VENV/bin/pip" install --progress-bar off $PIP_BINARY_ONLY "$WHL"; then
+      "$VENV/bin/pip" install --progress-bar off $PIP_BINARY_ONLY "$WHL${_CARRIED_EXTRAS:+[$_CARRIED_EXTRAS]}"; then
     _report_pip_failure "$TMP/pip-install.log"
+    if [ -n "${_CARRIED_NAMED:-}" ]; then
+      echo "kirocrew-install: this install carries the optional extras $_CARRIED_NAMED because the existing install has them; uninstalling an extra's packages from the existing install (${_LIVE_TREE:-$VENV}) stops the installer carrying it." >&2
+    fi
     if [ -n "$_VENV_BACKUP" ] && [ -d "$_VENV_BACKUP" ]; then
       _venv_restore_after_failure \
         "installing the wheel into $VENV failed (see the pip output above). The previous install was restored and keeps working; re-run this installer to retry." \
@@ -1176,6 +1485,20 @@ else
   _VENV_MOVED=0
   trap 'rm -rf "$TMP"' EXIT INT TERM
   trap - HUP
+  # A carried memory-index extra already rode on the wheel argument above.
+  case ",$_CARRIED_EXTRAS," in
+    *,memory-index,*) ;;
+    *) _add_memory_index_extra "$VENV/bin/pip" ;;
+  esac
+  # Name, once, what the previous tree had that the rebuild did not carry (a
+  # package that is not a declared extra), with the command that adds it
+  # back. A note only: it installs nothing and never fails the install.
+  _PREV_TREE="$_LIVE_TREE"
+  [ "$_LIVE_IS_VENV" = 1 ] && _PREV_TREE="$_VENV_BACKUP"
+  if [ -n "$_PREV_TREE" ] && [ -d "$_PREV_TREE" ]; then
+    "$VENV/bin/python" -I -m kiro_crew.extras --python "$VENV/bin/python" \
+      "$_PREV_TREE" "$VENV" 2>/dev/null || true
+  fi
   if [ -n "$_VENV_BACKUP" ] && [ -d "$_VENV_BACKUP" ]; then
     rm -rf "$_VENV_BACKUP" 2>/dev/null || true
   fi
@@ -1217,6 +1540,8 @@ except OSError:
         pass
 ' "$VENV" "$_VENV_CURRENT" || echo "WARNING: could not update $_VENV_CURRENT; continuing." >&2
   fi
+  # The tree the shared launcher names before this run re-points it (see _rg_unit_up).
+  _KC_PREV_LAUNCHER="$(readlink "$HOME/.local/bin/kirocrew" 2>/dev/null || true)"
   mkdir -p "$HOME/.local/bin"
   ln -sf "$VENV/bin/kirocrew" "$HOME/.local/bin/kirocrew"
   BIN="$HOME/.local/bin"
@@ -1250,6 +1575,9 @@ except OSError:
     elif _is_within "$_NEW_CANON" "$_OLD_CANON" || _is_within "$_OLD_CANON" "$_NEW_CANON"; then
       : # overlapping trees — removing either would damage the new installation
     elif "$VENV/bin/python" -c 'import kiro_crew' >/dev/null 2>&1; then
+      # A gateway still running from the retired venv loses its interpreter
+      # and package tree here, so the closing restart hint applies to it.
+      _KC_REPLACED_INSTALL=1
       echo "Removing the superseded in-data-home venv at $_OLD_VENV ..."
       rm -rf "$_OLD_VENV"
     else
@@ -1296,23 +1624,372 @@ else
   _write_marker python-mode system-pinned
 fi
 
+# When $BIN is off PATH, the line that adds it for the user's own shell
+# ($SHELL), ready to paste; a shell not named here keeps the general advice.
+# zsh reads its .zshrc from $ZDOTDIR when that is set.
+# bash on macOS opens login shells, which read only the first of
+# ~/.bash_profile, ~/.bash_login and ~/.profile that exists, never ~/.bashrc.
+_path_hint() {
+  case ":$PATH:" in
+    *":$BIN:"*) return 0 ;;
+  esac
+  _ph_shell="${SHELL:-}"
+  case "${_ph_shell##*/}" in
+    fish)
+      echo "$BIN is not on your PATH yet. To add it, run:"
+      echo "  fish_add_path \"$BIN\""
+      return 0
+      ;;
+    zsh)
+      _ph_rc="~/.zshrc"
+      if [ -n "${ZDOTDIR:-}" ]; then _ph_rc="$ZDOTDIR/.zshrc"; fi
+      ;;
+    bash)
+      _ph_rc="~/.bashrc"
+      if [ "$(uname -s 2>/dev/null)" = Darwin ]; then
+        _ph_rc="~/.bash_profile"
+        for _ph_f in .bash_profile .bash_login .profile; do
+          if [ -e "$HOME/$_ph_f" ]; then _ph_rc="~/$_ph_f"; break; fi
+        done
+      fi
+      ;;
+    *)
+      echo "Add $BIN to your PATH first (e.g. add it in your shell profile)."
+      return 0
+      ;;
+  esac
+  echo "$BIN is not on your PATH yet. To add it, run:"
+  printf '  %s\n' "printf '\\n%s\\n' 'export PATH=\"$BIN:\$PATH\"' >> $_ph_rc"
+  echo "then open a new terminal, or run this in the current one:"
+  echo "  export PATH=\"$BIN:\$PATH\""
+}
+
 echo ""
 echo "Installed kirocrew $VER (channel: $CHANNEL)."
-case ":$PATH:" in
-  *":$BIN:"*) : ;;
-  *) echo "Add $BIN to your PATH first (e.g. add it in your shell profile)." ;;
-esac
-# Point at the actual next step, not just --help: a user who ran the one-liner
-# wants a running gateway. The persistent-service path (systemd/launchd) is
-# otherwise buried in the docs, which is the #1 remote-crew onboarding
-# complaint. `service install` is the durable path; `gateway` is the foreground
-# one for a quick look.
-echo ""
-echo "Next steps:"
-echo "  kirocrew gateway            # start the dashboard now (http://localhost:5476)"
-echo "  kirocrew service install    # run it 24/7 as a service (survives logout, restarts on crash)"
-echo "  kirocrew --help             # everything else"
-echo ""
-echo "Need a non-default port (e.g. 5476 is already taken)? Set it at install time;"
-echo "it is baked into the service unit:"
-echo "  KIROCREW_PORT=5477 kirocrew service install"
+_path_hint
+
+# The KAS engine this release pins. The just-installed CLI fetches it from the
+# project's CDN and verifies it against the pin the wheel carries, into the
+# data home's read-only `engines/kas/` leaf (never the venv). It is a separate
+# download, not part of the wheel, so a failed download must never fail the
+# install (an interrupt, Ctrl-C included, still ends it via _tolerate): a host
+# that cannot reach the CDN keeps a working Kiro Crew and is told the exact
+# command to retry. A version already on disk is a success with no fetch, so a
+# re-run is cheap. agent.kas_bundle is left alone: turning the route on is the
+# user's own step.
+#
+# Exit 3 is `kas install`'s "this host cannot run the engine" (cli_kas.py
+# HOST_UNSUPPORTED_EXIT): it already printed why, and a retry cannot help.
+# Kiro Crew stays installed, but the next steps would lead to a chat the
+# default agent cannot start here, so the run says that instead. A first
+# install then ends with the same 3, so a provisioning script sees it. A re-run
+# over an existing install keeps 0: every released `kirocrew update` re-runs
+# this live script on a pipx install and reads any non-zero as a failed update.
+# --no-kas skips this download and saves the Kiro CLI choice (below); the
+# gateway then installs the engine when it starts.
+_KAS_RETRY="$BIN/kirocrew kas install"
+_KC_EXIT=0
+_kas_rc=0
+# A platform wheel carries the engine inside the package. That is read through the
+# installed interpreter's own engine reader, not `kirocrew kas install`: an LTS
+# install refuses every `kas` verb but sign-in until someone signs in.
+_kas_packaged=0
+_kc_py="$(head -n 1 "$BIN/kirocrew" 2>/dev/null | sed -n 's/^#![[:space:]]*//p')"
+if [ -n "$_kc_py" ] && [ -x "$_kc_py" ] && "$_kc_py" -I -c '
+from kiro_crew.acp import kas_bundle
+found = kas_bundle.installed_bundle()
+raise SystemExit(0 if found is not None and found.packaged else 1)
+' >/dev/null 2>&1; then
+  _kas_packaged=1
+fi
+if [ "$_kas_packaged" = 1 ]; then
+  echo ""
+  echo "The built-in KAS engine is part of this install (no download needed)."
+elif [ "$INSTALL_KAS" = "1" ]; then
+  echo ""
+  echo "Downloading the built-in KAS engine (kirocrew kas install; skip with --no-kas) ..."
+  if [ -x "$BIN/kirocrew" ]; then
+    "$BIN/kirocrew" kas install || _kas_rc=$?
+  else
+    _kas_rc=1
+  fi
+  _tolerate "$_kas_rc"
+  if [ "$_kas_rc" -ne 0 ] && [ "$_kas_rc" -ne 3 ]; then
+    # Engine guarantee: never "installed" without the engine. A first install
+    # fails; a re-run keeps 0 (see above), and so does LTS, whose `kas install`
+    # waits for a sign-in; the gateway installs the engine when it starts and
+    # reports it missing until then.
+    echo "ERROR: could not install the built-in KAS engine, so Kiro Crew cannot run its default agent yet." >&2
+    echo "The gateway retries when it starts. Retry now when online: $_KAS_RETRY" >&2
+    [ "$_KC_REPLACED_INSTALL" = 1 ] || [ "$CHANNEL" = lts ] || _KC_EXIT=1
+  fi
+fi
+# --no-kas means "Kiro CLI only", never "on with no engine": the choice is saved
+# off (agent.kas_bundle false), so a packaged build's preference for the built-in
+# engine does not apply. A saved value is the user's own, so a re-run without the
+# flag leaves it; Settings > Agent Harness changes it.
+if [ "$INSTALL_KAS" = "0" ] && [ -x "$BIN/kirocrew" ]; then
+  if "$BIN/kirocrew" config set agent.kas_bundle false >/dev/null 2>&1; then
+    echo "KAS will use Kiro CLI (--no-kas). Change it in Settings > Agent Harness."
+  else
+    echo "WARNING: could not save the Kiro CLI choice. Run: $BIN/kirocrew config set agent.kas_bundle false" >&2
+  fi
+fi
+# Ubuntu 23.10+ ships kernel.apparmor_restrict_unprivileged_userns=1, and there
+# the agent sandbox cannot start, so every agent is refused (fail closed), until
+# the kirocrew-userns AppArmor profile is installed. Writing it needs root, which
+# this installer never asks for, so it says so here, before the next steps that
+# would otherwise lead to a chat that cannot run. Both reads are the ones
+# `kirocrew doctor` makes, and neither needs root. The paths are arguments so a
+# test can hand it files of its own.
+_userns_profile_notice() {
+  [ -r "$1" ] || return 0
+  _un_value=""
+  IFS= read -r _un_value < "$1" 2>/dev/null || true
+  [ "$_un_value" = 1 ] || return 0
+  [ -f "$2" ] && return 0
+  echo "" >&2
+  echo "NOTE: this host restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns=1)," >&2
+  echo "so agents cannot run until Kiro Crew's AppArmor profile is installed. Install it with:" >&2
+  echo "  kirocrew service install    # asks for sudo itself; it also runs Kiro Crew as a service" >&2
+}
+_userns_profile_notice /proc/sys/kernel/apparmor_restrict_unprivileged_userns /etc/apparmor.d/kirocrew-userns
+# The Linux Kiro CLI installer refuses a host without unzip. Kiro Crew does not
+# need it, so this only warns, and only where kiro-cli is not installed yet. The
+# OS name is an argument so a test can pass its own.
+_unzip_notice() {
+  [ "$1" = Linux ] || return 0
+  command -v kiro-cli >/dev/null 2>&1 && return 0
+  command -v unzip >/dev/null 2>&1 && return 0
+  echo "" >&2
+  echo "NOTE: unzip is not installed, and the Kiro CLI installer (https://kiro.dev/cli/) needs it." >&2
+  echo "To use Kiro CLI, install the unzip package first (Debian/Ubuntu: 'sudo apt-get install -y unzip'; Fedora/RHEL/Amazon Linux: 'sudo dnf install -y unzip')." >&2
+}
+_unzip_notice "$(uname -s 2>/dev/null || true)"
+# KIROCREW_HOME may be set for this command only, and a shell without it uses
+# ~/.kiro/crew, so both endings name the data home (as an absolute path: a
+# relative one would depend on the directory a later command runs from) and
+# the shell-profile line that keeps it.
+_data_home_note() {
+  [ -n "${KIROCREW_HOME:-}" ] || return 0
+  _dh_abs="$(_canon_dir "$_DATA_HOME")"
+  echo "  This install used the data home $_dh_abs (from KIROCREW_HOME)."
+  echo "  Every kirocrew command needs it set too, or it uses ~/.kiro/crew; add this to your shell profile:"
+  echo "  export KIROCREW_HOME=\"$_dh_abs\""
+}
+if [ "$_kas_rc" -eq 3 ]; then
+  echo "" >&2
+  echo "Kiro Crew is installed, but this host cannot run the built-in KAS engine (the reason is above)." >&2
+  echo "Without a signed-in kiro-cli, the default agent runs on that engine, so a chat cannot start here." >&2
+  echo "An agent that does not use the engine is not affected; pass --no-kas to skip this step next time." >&2
+  _data_home_note >&2
+  [ "$_KC_REPLACED_INSTALL" = 1 ] || _KC_EXIT=3
+else
+  # Point at the actual next step, not just --help: a user who ran the one-liner
+  # wants a running gateway. The persistent-service path (systemd/launchd) is
+  # otherwise buried in the docs, which is the #1 remote-crew onboarding
+  # complaint. `service install` is the durable path; `gateway` is the foreground
+  # one for a quick look. On Linux the service is a system unit, so its line says
+  # up front that it needs sudo.
+  echo ""
+  echo "Next steps:"
+  _data_home_note
+  echo "  kirocrew gateway            # start the dashboard now (http://localhost:5476)"
+  echo "  kirocrew service install    # asks for sudo on Linux; run it 24/7 as a service (survives logout, restarts on crash)"
+  echo "  kirocrew stop               # stop it (a service starts again at the next boot or login; kirocrew service uninstall removes it)"
+  echo "  kirocrew --help             # everything else"
+  echo ""
+  echo "Need a non-default port (e.g. 5476 is already taken)?"
+  echo "  kirocrew gateway --port 5477                  # for a foreground run"
+  echo "  KIROCREW_PORT=5477 kirocrew service install   # for the service (baked into its unit)"
+fi
+
+# A re-run installs into the same tree a running gateway was loaded from, so
+# that gateway keeps its already-imported old modules while every later import
+# reads the new files, until something restarts it. Name the command that
+# restarts it on this host. Detection is read-only (`systemctl show`,
+# `launchctl print`, `ps`) and nothing here starts, stops or restarts
+# anything. The systemd answer follows service/common.py's
+# restart_command_hint: one active scope gets its own command, both active
+# defer to `kirocrew restart`, which reads both managers. A gateway outside a
+# service manager is found through the pid gateway.lock records, accepted only
+# when that pid still runs a Kiro Crew gateway (the stamp is never cleared, so
+# a stale pid may name an unrelated process).
+#
+# A systemd scope counts only when the manager reports the canonical
+# Id=kirocrew.service, the same ownership test service/linux_systemctl.py's
+# _UnitState.ours applies: on an alias, `systemctl show` answers for the unit
+# the alias points at, and a command naming kirocrew would restart that unit.
+# Properties are read as Key=value lines, without --value, which systemd 219
+# does not have.
+#
+# The unit must also have loaded the tree this run replaced. A managed venv
+# belongs to one data home (_KC_VENV_PER_HOME=1), so the unit's home must be
+# this run's: the KIROCREW_HOME its Environment= names (a leading ~ read
+# against its HOME=), else the default home under its HOME=; a unit whose
+# ExecStart program is in $VENV/bin (directly, through the ${VENV}-current
+# link this run points there, or through ~/.local/bin/kirocrew as that link
+# pointed before this run re-pointed it) counts whatever
+# home it names. A pipx venv is the account's, and a KIROCREW_VENV the caller
+# chose may serve any home, so there the unit's HOME= must be $HOME. Homes and
+# program directories are compared canonically. A user unit that names no HOME=
+# has this account's; a quoted HOME=, or none on a system unit, is read as
+# another account's. A running unit (any state but inactive or failed) that
+# loaded another tree sets _rg_other: `kirocrew restart` would restart that
+# unit, so the caller then names no command. Only an active or reloading
+# unit gets its scope's command. A home set only in the override file is not
+# in Environment=, so such a unit is read by its HOME= alone.
+_rg_unit_up() {
+  _rg_show="$(systemctl "$@" show -p Id -p ActiveState -p Environment -p ExecStart \
+    kirocrew.service 2>/dev/null || true)"
+  _rg_show="
+$_rg_show
+"
+  case "$_rg_show" in
+    *"
+Id=kirocrew.service
+"*) ;;
+    *) return 1 ;;
+  esac
+  _rg_state=""
+  _rg_env=""
+  case "$_rg_show" in
+    *"
+ActiveState="*)
+      _rg_state="${_rg_show#*"
+ActiveState="}"
+      _rg_state="${_rg_state%%"
+"*}"
+      ;;
+  esac
+  case "$_rg_state" in
+    ""|inactive|failed) return 1 ;;
+  esac
+  case "$_rg_show" in
+    *"
+Environment="*)
+      _rg_env="${_rg_show#*"
+Environment="}"
+      _rg_env="${_rg_env%%"
+"*}"
+      ;;
+  esac
+  _rg_env=" $_rg_env "
+  case "$_rg_env" in
+    *" HOME="*)
+      _rg_acct="${_rg_env#* HOME=}"
+      _rg_acct="${_rg_acct%% *}"
+      ;;
+    *' "HOME='*) _rg_acct="" ;;
+    *)
+      _rg_acct=""
+      if [ "$*" = --user ]; then _rg_acct="$HOME"; fi
+      ;;
+  esac
+  _rg_home="$_rg_acct"
+  _rg_mine="$HOME"
+  if [ "$_KC_VENV_PER_HOME" = 1 ]; then
+    _rg_mine="$_DATA_HOME"
+    case "$_rg_env" in
+      *" KIROCREW_HOME="*)
+        _rg_home="${_rg_env#* KIROCREW_HOME=}"
+        _rg_home="${_rg_home%% *}"
+        case "$_rg_home" in
+          "~"|"~/"*)
+            if [ -n "$_rg_acct" ]; then _rg_home="$_rg_acct${_rg_home#"~"}"; else _rg_home=""; fi
+            ;;
+        esac
+        ;;
+      *KIROCREW_HOME=*|*" [unprintable] "*) _rg_home="" ;;
+      *) [ -z "$_rg_acct" ] || _rg_home="$_rg_acct/.kiro/crew" ;;
+    esac
+    case "$_rg_show" in
+      *"
+ExecStart={ path="*)
+        _rg_bin="${_rg_show#*"
+ExecStart={ path="}"
+        _rg_bin="${_rg_bin%%" ;"*}"
+        _rg_vbin="$(_canon_dir "$VENV/bin")"
+        _rg_dir="$(_canon_dir "${_rg_bin%/*}")"
+        if [ "${_rg_bin##*/}" = kirocrew ] && [ "$_rg_dir" = "$(_canon_dir "$HOME/.local/bin")" ]; then
+          case "${_KC_PREV_LAUNCHER:-}" in /*) _rg_dir="$(_canon_dir "${_KC_PREV_LAUNCHER%/*}")" ;; *) _rg_dir="" ;; esac
+        fi
+        if [ -n "$_rg_vbin" ] && [ "$_rg_dir" = "$_rg_vbin" ]; then
+          _rg_home="$_DATA_HOME"
+        fi
+        ;;
+    esac
+  fi
+  if [ -n "$_rg_home" ]; then _rg_home="$(_canon_dir "$_rg_home")"; fi
+  if [ -n "$_rg_home" ] && [ "$_rg_home" = "$(_canon_dir "$_rg_mine")" ]; then
+    case "$_rg_state" in
+      active|reloading) return 0 ;;
+    esac
+    return 1
+  fi
+  _rg_other=1
+  return 1
+}
+
+_running_gateway_restart_command() {
+  _rg_uid="$(id -u 2>/dev/null || true)"
+  _rg_other=0
+  if command -v systemctl >/dev/null 2>&1; then
+    _rg_system=0
+    _rg_user=0
+    if _rg_unit_up; then _rg_system=1; fi
+    if _rg_unit_up --user; then _rg_user=1; fi
+    if [ "$_rg_system" = 1 ] && [ "$_rg_user" = 1 ]; then
+      echo "kirocrew restart"
+      return 0
+    fi
+    if [ "$_rg_system" = 1 ]; then
+      if [ "$_rg_uid" = 0 ]; then
+        echo "systemctl restart kirocrew"
+      else
+        echo "sudo systemctl restart kirocrew"
+      fi
+      return 0
+    fi
+    if [ "$_rg_user" = 1 ]; then
+      echo "systemctl --user restart kirocrew"
+      return 0
+    fi
+  fi
+  if [ "$_rg_other" = 1 ]; then
+    return 1
+  fi
+  if [ -n "$_rg_uid" ] && command -v launchctl >/dev/null 2>&1 \
+     && launchctl print "gui/$_rg_uid/dev.kirocrew.gateway" >/dev/null 2>&1; then
+    echo "launchctl kickstart -k gui/$_rg_uid/dev.kirocrew.gateway"
+    return 0
+  fi
+  _rg_lock="$_DATA_HOME/gateway.lock"
+  if [ -f "$_rg_lock" ] && [ ! -L "$_rg_lock" ] && command -v ps >/dev/null 2>&1; then
+    _rg_pid=""
+    IFS= read -r _rg_pid < "$_rg_lock" 2>/dev/null || true
+    case "$_rg_pid" in
+      ''|*[!0-9]*) return 1 ;;
+    esac
+    _rg_args="$(ps -p "$_rg_pid" -o args= 2>/dev/null || true)"
+    case "$_rg_args" in
+      # `gateway` as its own word anywhere after the program, so global
+      # flags in between (`kirocrew -v gateway`) still match.
+      *kirocrew*\ gateway|*kirocrew*\ gateway\ *|*kiro_crew*\ gateway|*kiro_crew*\ gateway\ *)
+        echo "kirocrew restart"
+        return 0
+        ;;
+    esac
+  fi
+  return 1
+}
+
+if [ "$_KC_REPLACED_INSTALL" = 1 ]; then
+  if _KC_RESTART_CMD="$(_running_gateway_restart_command)"; then
+    echo "" >&2
+    echo "WARNING: a Kiro Crew gateway is running and still has the previous version loaded." >&2
+    echo "Until it restarts it runs a mix of old and new code. Restart it now:" >&2
+    echo "  $_KC_RESTART_CMD" >&2
+  fi
+fi
+exit "$_KC_EXIT"

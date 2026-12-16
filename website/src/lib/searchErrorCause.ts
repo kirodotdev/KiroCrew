@@ -55,7 +55,7 @@ export const LISTING_FAILURE_KEYS: Record<SearchErrorCause, string> = {
  * surfaces come to name one failure two things.
  */
 export const TREE_FAILURE_KEYS: Record<SearchErrorCause, string> = {
-  timed_out: 'pages.chat.filesHome.tree_error',
+  timed_out: 'pages.chat.filesHome.tree_timed_out',
   failed: 'pages.chat.filesHome.tree_error',
   denied: 'pages.chat.folderPanel.search_denied',
   root_missing: 'pages.chat.folderPanel.search_root_missing',

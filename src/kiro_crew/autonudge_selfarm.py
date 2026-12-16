@@ -47,13 +47,17 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry, replace_with_retry
 from kiro_crew.config.paths import data_home
+from kiro_crew.owner_only_files import owner_only_opener
+from kiro_crew.sqlite_quarantine import reserve_quarantine_name
 
 logger = logging.getLogger(__name__)
 
 #: The agents whose patrol wake may drop its own chat: the goal conductor and its
-#: deprecated alias name (``conductor_agents.DEPRECATED_AGENT_SPECS``).
+#: deprecated alias name (``conductor_agents.DEPRECATED_AGENT_SPECS``). A Bot's chat
+#: (``kirocrew-mate-conductor``) is left out on purpose: its wake cannot reset its
+#: conversation. The context cap reaches it on its own (``context_cap.py``).
 WAKE_RESET_AGENTS: frozenset[str] = frozenset({"kirocrew-conductor", "kirocrew-ledger-conductor"})
 
 SELF_ARM_RECORD_NAME = "autonudge-self-armed.json"
@@ -73,7 +77,7 @@ def _record_lock() -> Iterator[None]:
     path = self_arm_record_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.parent / _LOCK_NAME
-    with open(lock_path, "a+", encoding="utf-8") as fh:
+    with open(lock_path, "a+", encoding="utf-8", opener=owner_only_opener) as fh:
         with platform_compat.file_lock(fh.fileno(), exclusive=True):
             yield
 
@@ -83,23 +87,63 @@ def self_arm_record_path() -> Path:
     return data_home() / "trust" / SELF_ARM_RECORD_NAME
 
 
-def _read_record() -> dict[str, dict[str, Any]]:
-    """Return the record's entries, or ``{}`` for absent/unreadable/malformed."""
+def _read_record(
+    *, set_aside_damaged: bool = False, raise_unreadable: bool = False
+) -> dict[str, dict[str, Any]]:
+    """Return the record's entries, or ``{}`` for absent/unreadable/malformed.
+
+    The read goes through :func:`read_bytes_with_retry`, so on Windows (off the
+    event loop) a sharing violation is waited out the way the rename's is.
+
+    With *set_aside_damaged*, as :func:`record_self_arm` reads before its rewrite,
+    a record that opens but is cut off or has the wrong shape is first moved to a
+    ``.corrupt-<utc>`` file, so its bytes are kept and one damaged file does not
+    stop every later self-arm. A set-aside that fails is logged, and does not
+    refuse an arm.
+
+    A record that exists but cannot be opened reads as empty, which is right for
+    a reader and wrong for a writer: rewriting from ``{}`` would publish only the
+    new entry over every other loop's. With *raise_unreadable* the ``OSError``
+    propagates instead, so the writer leaves the old record untouched.
+    """
+    path = self_arm_record_path()
     try:
-        raw = json.loads(self_arm_record_path().read_text(encoding="utf-8"))
+        raw = json.loads(read_bytes_with_retry(path).decode("utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, OSError):
+            if raise_unreadable:
+                raise
+            logger.warning("autonudge self-arm record unreadable; treating as empty", exc_info=True)
+            # There are no bytes to keep from a record that could not be opened.
+            return {}
         logger.warning("autonudge self-arm record unreadable; treating as empty", exc_info=True)
-        return {}
+        raw = None
     entries = raw.get("loops") if isinstance(raw, dict) else None
     if not isinstance(entries, dict):
+        if set_aside_damaged:
+            _set_aside_damaged(path)
         return {}
     return {
         str(loop_id): entry
         for loop_id, entry in entries.items()
         if isinstance(entry, dict) and isinstance(entry.get("slot_key"), str)
     }
+
+
+def _set_aside_damaged(path: Path) -> None:
+    """Move a damaged record to a reserved ``.corrupt-<utc>`` name; a failure is logged."""
+    logger.warning("autonudge self-arm record is damaged; setting it aside")
+    target: Path | None = None
+    try:
+        target = reserve_quarantine_name(path)
+        replace_with_retry(path, target)
+    except OSError:
+        if target is not None:
+            with contextlib.suppress(OSError):
+                target.unlink(missing_ok=True)
+        logger.warning("autonudge self-arm record could not be set aside", exc_info=True)
 
 
 def _write_record(entries: dict[str, dict[str, Any]]) -> None:
@@ -119,7 +163,7 @@ def _write_record(entries: dict[str, dict[str, Any]]) -> None:
     )
 
 
-def record_self_arm(loop_id: str, slot_key: str) -> None:
+def record_self_arm(loop_id: str, slot_key: str, *, default_patrol: bool = False) -> None:
     """Record that *loop_id* on *slot_key* was armed by that session's own turn.
 
     A pure UPSERT of one entry: every other entry is preserved verbatim. The
@@ -133,13 +177,24 @@ def record_self_arm(loop_id: str, slot_key: str) -> None:
     (:func:`forget_self_arm`), reached from every path a loop leaves the store
     (``AutoNudgeService.remove_sync``), so the record cannot grow past the
     loops that were ever armed and not yet removed. Raises ``OSError`` on a
-    failed write: the caller (the authorizer) treats that as fail-closed -- a
-    self-armed loop that cannot be recorded would never be allowed to fire, so
-    it must not be reported as armed.
+    failed write, and on a record that exists but cannot be opened (after the
+    Windows sharing retry), which is then left untouched. The caller (the
+    authorizer) treats that as fail-closed -- a self-armed loop that cannot be
+    recorded would never be allowed to fire, so it must not be reported as
+    armed.
+
+    *default_patrol* records the gateway's fixed default patrol on a crewmate's
+    own thread (``autonudge_authz.admits_member_default_patrol``) instead of a
+    genuine self-arm. Such an entry never answers :func:`is_recorded_self_arm`;
+    only :func:`is_recorded_default_patrol` reads it, and the fire-time guard then
+    also checks that the stored loop still carries the fixed patrol.
     """
+    entry: dict[str, Any] = {"slot_key": str(slot_key), "armed_ts": time.time()}
+    if default_patrol:
+        entry["default_patrol"] = True
     with _record_lock():
-        entries = _read_record()
-        entries[str(loop_id)] = {"slot_key": str(slot_key), "armed_ts": time.time()}
+        entries = _read_record(set_aside_damaged=True, raise_unreadable=True)
+        entries[str(loop_id)] = entry
         _write_record(entries)
 
 
@@ -161,6 +216,27 @@ def is_recorded_self_arm(loop_id: str, slot_key: str) -> bool:
     Total: any failure to read is ``False`` (refuse). Both the id AND the slot
     must match, so a forged loop that reuses a recorded id on a different slot
     does not inherit the authorization.
+
+    A default-patrol grant (:func:`record_self_arm` with ``default_patrol``) is
+    not a self-arm and answers False here, so it vouches for nothing a self-arm
+    does beyond the patrol's own wake.
     """
     entry = _read_record().get(str(loop_id))
-    return entry is not None and entry.get("slot_key") == str(slot_key)
+    return (
+        entry is not None
+        and entry.get("slot_key") == str(slot_key)
+        and entry.get("default_patrol") is not True
+    )
+
+
+def is_recorded_default_patrol(loop_id: str, slot_key: str) -> bool:
+    """Whether the trust record holds a default-patrol grant for *loop_id* on *slot_key*.
+
+    Total like :func:`is_recorded_self_arm`: any failure to read is False.
+    """
+    entry = _read_record().get(str(loop_id))
+    return (
+        entry is not None
+        and entry.get("slot_key") == str(slot_key)
+        and entry.get("default_patrol") is True
+    )

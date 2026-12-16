@@ -2,10 +2,12 @@
 // spec/YAML file uploads, the refine round trip, the sessionStorage planning
 // recovery poll, the ?applied / ?autoRun deep link, and every per-status button
 // in the selected-run header (planned / planning / running / paused / completed).
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { screen, fireEvent, waitFor, within, act } from '@testing-library/react'
+import { useLocation } from 'react-router-dom'
 import { renderWithProviders } from './helpers'
-import ProjectsPage from '../pages/ProjectsPage'
+import ProjectsPage, { runStatusLabel } from '../pages/ProjectsPage'
+import { i18next } from '../i18n/all'
 import { api } from '../api/client'
 import type { ProjectRun, RunStatus } from '../types'
 
@@ -48,6 +50,7 @@ vi.mock('../api/client', () => ({
     renameTaskRun: vi.fn(),
     pauseTaskRun: vi.fn(),
     taskRunToChat: vi.fn(),
+    chatSlotDetail: vi.fn(),
     refineStatus: vi.fn(),
     refineTaskInput: vi.fn(),
     refineCancel: vi.fn(),
@@ -82,11 +85,18 @@ function resetApi(runs: ProjectRun[] = []) {
   vi.mocked(api.renameTaskRun).mockResolvedValue({ ok: true })
   vi.mocked(api.pauseTaskRun).mockResolvedValue({ ok: true })
   vi.mocked(api.taskRunToChat).mockResolvedValue({ slot: 2 })
+  vi.mocked(api.chatSlotDetail).mockResolvedValue({ messages: [], total: 0 })
   vi.mocked(api.refineTaskInput).mockResolvedValue({ ok: true })
   vi.mocked(api.refineCancel).mockResolvedValue({ ok: true })
   vi.mocked(api.createCron).mockResolvedValue({ ok: true })
 }
 
+
+/** Where the page navigated to, rendered beside it under the same router. */
+function Location() {
+  const { pathname, search } = useLocation()
+  return <output data-testid="location">{pathname + search}</output>
+}
 
 /** Select a run from the rail and return the header action row it opens. */
 async function openRun(name = 'Existing'): Promise<HTMLElement> {
@@ -102,6 +112,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   sessionStorage.clear()
   localStorage.clear()
+  vi.mocked(api.createCron).mockReset()
   resetApi()
   alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
 })
@@ -114,19 +125,19 @@ afterEach(() => {
 describe('ProjectsPage — mode tabs', () => {
   it('switches to the YAML panel and back to Compose, persisting the choice', async () => {
     renderWithProviders(<ProjectsPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'From YAML' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'From YAML' }))
     expect(screen.getByPlaceholderText('Paste YAML workflow or upload a .yaml file...')).toBeInTheDocument()
     expect(screen.getByText(/YAML workflows bypass the LLM decomposer/)).toBeInTheDocument()
     await waitFor(() => expect(sessionStorage.getItem('tr-mode')).toBe('yaml'))
 
-    fireEvent.click(screen.getByRole('button', { name: 'Compose' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Compose' }))
     expect(screen.getByPlaceholderText('Describe your task...')).toBeInTheDocument()
     await waitFor(() => expect(sessionStorage.getItem('tr-mode')).toBe('compose'))
   })
 
   it('keeps typed spec text in sessionStorage', async () => {
     renderWithProviders(<ProjectsPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'From Spec' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'From Spec' }))
     const ta = screen.getByPlaceholderText('Paste spec content or upload a file...')
     fireEvent.change(ta, { target: { value: 'step one' } })
     expect((ta as HTMLTextAreaElement).value).toBe('step one')
@@ -137,7 +148,7 @@ describe('ProjectsPage — mode tabs', () => {
 describe('ProjectsPage — spec and YAML uploads', () => {
   it('reads a picked spec file into the spec textarea and clears the picker', async () => {
     renderWithProviders(<ProjectsPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'From Spec' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'From Spec' }))
     const picker = screen.getByLabelText('Upload a file') as HTMLInputElement
     fireEvent.change(picker, { target: { files: [new File(['# plan body'], 'plan.md', { type: 'text/markdown' })] } })
     const ta = screen.getByPlaceholderText('Paste spec content or upload a file...') as HTMLTextAreaElement
@@ -148,17 +159,19 @@ describe('ProjectsPage — spec and YAML uploads', () => {
 
   it('refuses a YAML file on the spec tab and leaves the spec text untouched', async () => {
     renderWithProviders(<ProjectsPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'From Spec' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'From Spec' }))
     const picker = screen.getByLabelText('Upload a file') as HTMLInputElement
     fireEvent.change(picker, { target: { files: [new File(['a: 1'], 'flow.yaml', { type: 'text/yaml' })] } })
-    expect(alertSpy).toHaveBeenCalledWith('YAML files should be uploaded via the "From YAML" tab.')
+    expect(await screen.findByTestId('projects-status-notice')).toHaveTextContent('YAML files should be uploaded via the "From YAML" tab.')
+    expect(picker.value).toBe('')
+    expect(alertSpy).not.toHaveBeenCalled()
     const ta = screen.getByPlaceholderText('Paste spec content or upload a file...') as HTMLTextAreaElement
     await waitFor(() => expect(ta.value).toBe(''))
   })
 
   it('reads a picked .yml file into the YAML textarea', async () => {
     renderWithProviders(<ProjectsPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'From YAML' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'From YAML' }))
     const picker = screen.getByLabelText('Upload a file') as HTMLInputElement
     fireEvent.change(picker, { target: { files: [new File(['steps: []'], 'flow.yml', { type: 'text/yaml' })] } })
     const ta = screen.getByPlaceholderText('Paste YAML workflow or upload a .yaml file...') as HTMLTextAreaElement
@@ -166,25 +179,73 @@ describe('ProjectsPage — spec and YAML uploads', () => {
     expect(picker.value).toBe('')
   })
 
-  it('refuses a non-YAML file on the YAML tab', () => {
+  it('refuses a non-YAML file on the YAML tab', async () => {
     renderWithProviders(<ProjectsPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'From YAML' }))
+    await waitFor(() => expect(api.taskRunnerStatus).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('radio', { name: 'From YAML' }))
     const picker = screen.getByLabelText('Upload a file') as HTMLInputElement
     fireEvent.change(picker, { target: { files: [new File(['hi'], 'notes.md', { type: 'text/markdown' })] } })
-    expect(alertSpy).toHaveBeenCalledWith('Only .yaml/.yml files are accepted here. Use the "From Spec" tab for other formats.')
+    expect(await screen.findByTestId('projects-status-notice')).toHaveTextContent('Only .yaml/.yml files are accepted here. Use the "From Spec" tab for other formats.')
+    expect(picker.value).toBe('')
+    expect(alertSpy).not.toHaveBeenCalled()
   })
 
-  it('ignores a picker change that carries no file', () => {
+  it('ignores a picker change that carries no file', async () => {
     renderWithProviders(<ProjectsPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'From Spec' }))
+    await waitFor(() => expect(api.taskRunnerStatus).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('radio', { name: 'From Spec' }))
     fireEvent.change(screen.getByLabelText('Upload a file'), { target: { files: [] } })
+    expect(alertSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['From Spec', 'wrong.yaml', 'valid.md', 'Paste spec content or upload a file...'],
+    ['From YAML', 'wrong.md', 'valid.yml', 'Paste YAML workflow or upload a .yaml file...'],
+  ])('dismisses %s upload warnings and clears them when a valid file is retried', async (mode, wrongName, validName, placeholder) => {
+    renderWithProviders(<ProjectsPage />)
+    fireEvent.click(screen.getByRole('radio', { name: mode }))
+    const editor = screen.getByPlaceholderText(placeholder)
+    fireEvent.change(editor, { target: { value: 'unsaved draft' } })
+    const picker = screen.getByLabelText('Upload a file') as HTMLInputElement
+    const rejectFile = () => fireEvent.change(picker, { target: { files: [new File(['wrong'], wrongName)] } })
+    rejectFile()
+    const notice = await screen.findByTestId('projects-status-notice')
+    expect(notice).toHaveAttribute('data-tone', 'warn')
+    expect(editor).toHaveValue('unsaved draft')
+    expect(picker.value).toBe('')
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByTestId('projects-status-notice')).toBeNull()
+    rejectFile()
+    await screen.findByTestId('projects-status-notice')
+    fireEvent.change(picker, { target: { files: [new File(['valid body'], validName)] } })
+    expect(screen.queryByTestId('projects-status-notice')).toBeNull()
+    await waitFor(() => expect(editor).toHaveValue('valid body'))
+    expect(picker.value).toBe('')
     expect(alertSpy).not.toHaveBeenCalled()
   })
 })
 
-describe('ProjectsPage — refine round trip', () => {
-  it('does not start a refine with an empty prompt', () => {
+describe('ProjectsPage — upload notice ownership', () => {
+  it.each([
+    ['From Spec', 'wrong.yaml'],
+    ['From YAML', 'wrong.md'],
+  ])('hides a %s upload warning when a run is opened', async (mode, wrongName) => {
+    resetApi([mkRun()])
     renderWithProviders(<ProjectsPage />)
+    fireEvent.click(screen.getByRole('radio', { name: mode }))
+    fireEvent.change(screen.getByLabelText('Upload a file'), {
+      target: { files: [new File(['wrong'], wrongName)] },
+    })
+    await screen.findByTestId('projects-status-notice')
+    await openRun()
+    expect(screen.queryByTestId('projects-status-notice')).toBeNull()
+  })
+})
+
+describe('ProjectsPage — refine round trip', () => {
+  it('does not start a refine with an empty prompt', async () => {
+    renderWithProviders(<ProjectsPage />)
+    await waitFor(() => expect(api.taskRunnerStatus).toHaveBeenCalled())
     expect(screen.getByRole('button', { name: 'Refine into Spec' })).toBeDisabled()
     expect(api.refineTaskInput).not.toHaveBeenCalled()
   })
@@ -298,6 +359,25 @@ describe('ProjectsPage — planning lifecycle', () => {
     expect(sessionStorage.getItem('tr-planning')).toBeNull()
   })
 
+  it('keeps the planning banner and says why when the cancel is refused', async () => {
+    sessionStorage.setItem('tr-planning', '1')
+    vi.mocked(api.cancelPlan).mockRejectedValueOnce(new Error('zz-cancel-refused'))
+    renderWithProviders(<ProjectsPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(await screen.findByText(/zz-cancel-refused/)).toBeInTheDocument()
+    expect(await screen.findByText(/Generating execution plan/)).toBeInTheDocument()
+    expect(sessionStorage.getItem('tr-planning')).toBe('1')
+  })
+
+  it('keeps the planning banner when the cancel answers not ok', async () => {
+    sessionStorage.setItem('tr-planning', '1')
+    vi.mocked(api.cancelPlan).mockResolvedValueOnce({ ok: false, error: 'zz-no-cancel' })
+    renderWithProviders(<ProjectsPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(await screen.findByText(/zz-no-cancel/)).toBeInTheDocument()
+    expect(await screen.findByText(/Generating execution plan/)).toBeInTheDocument()
+  })
+
   it('ticks the planning banner dots', async () => {
     sessionStorage.setItem('tr-planning', '1')
     vi.useFakeTimers()
@@ -306,6 +386,27 @@ describe('ProjectsPage — planning lifecycle', () => {
     expect(banner.textContent).toBe('Generating execution plan')
     await act(async () => { await vi.advanceTimersByTimeAsync(500) })
     expect(banner.textContent).toBe('Generating execution plan.')
+  })
+
+  it('holds the planning banner still under reduced motion', async () => {
+    // The dots are JS-driven text, so the global reduced-motion CSS cut never
+    // reached them and they kept ticking for a user who asked for no motion.
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('prefers-reduced-motion'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    try {
+      sessionStorage.setItem('tr-planning', '1')
+      vi.useFakeTimers()
+      renderWithProviders(<ProjectsPage />)
+      const banner = screen.getByText(/Generating execution plan/)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500) })
+      expect(banner.textContent).toBe('Generating execution plan')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('recovery poll adopts a planned run and stops planning', async () => {
@@ -477,24 +578,38 @@ describe('ProjectsPage — renaming a run', () => {
 
 describe('ProjectsPage — header actions for a planned run', () => {
   const planned = () => mkRun({ status: 'planned' })
+  const launchWindow = () => window as Window & { __mc_chat_launch?: { message?: string; ts?: number } }
+  afterEach(() => { delete launchWindow().__mc_chat_launch })
 
-  it('hands the plan to chat', async () => {
+  it('opens the chat the server sends the plan to and stages nothing to send', async () => {
     resetApi([planned()])
-    const { store } = renderWithProviders(<ProjectsPage />)
+    vi.mocked(api.taskRunToChat).mockResolvedValue({ ok: true, slot: 'task-review-1', task_id: 'run-1' })
+    const { store } = renderWithProviders(<><ProjectsPage /><Location /></>)
     const header = await openRun()
     fireEvent.click(within(header).getByRole('button', { name: 'Chat' }))
-    await waitFor(() => expect(api.planContext).toHaveBeenCalledWith('run-1'))
-    await waitFor(() => expect(store.getState().chat.pendingInput).toContain('PLAN CONTEXT'))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('task-review-1'))
+    expect(api.taskRunToChat).toHaveBeenCalledWith('run-1')
+    expect(store.getState().dashboard.slots.map(s => s.key)).toContain('task-review-1')
+    // The plan is the task runner's text, which the server sends as context, so
+    // the page auto-sends nothing as the person's own message.
+    expect(api.planContext).not.toHaveBeenCalled()
+    expect(store.getState().chat.pendingInput).toBeNull()
+    expect(launchWindow().__mc_chat_launch).toBeUndefined()
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/chat'))
   })
 
-  it('does not push to chat when no plan context comes back', async () => {
+  it('stays put when the plan cannot be moved into a chat', async () => {
     resetApi([planned()])
-    vi.mocked(api.planContext).mockResolvedValue({ ok: true, context: '' })
-    const { store } = renderWithProviders(<ProjectsPage />)
+    vi.mocked(api.taskRunToChat).mockResolvedValue({ error: 'not found' })
+    const { store } = renderWithProviders(<><ProjectsPage /><Location /></>)
     const header = await openRun()
     fireEvent.click(within(header).getByRole('button', { name: 'Chat' }))
-    await waitFor(() => expect(api.planContext).toHaveBeenCalledTimes(1))
+    expect(await screen.findByTestId('projects-action-error')).toBeInTheDocument()
+    expect(api.taskRunToChat).toHaveBeenCalledTimes(1)
+    expect(store.getState().chat.activeSlot).toBeNull()
     expect(store.getState().chat.pendingInput).toBeNull()
+    expect(launchWindow().__mc_chat_launch).toBeUndefined()
+    expect(screen.getByTestId('location').textContent).toBe('/')
   })
 
   it('discards the plan and returns to the compose panel', async () => {
@@ -600,7 +715,12 @@ describe('ProjectsPage — header actions by run status', () => {
       message: 'run __inline__:rebuild the index',
       every: 86400,
     }))
-    expect(alertSpy).toHaveBeenCalledWith('Scheduled as daily cron job')
+    const notice = await screen.findByTestId('projects-status-notice')
+    expect(notice).toHaveTextContent('Scheduled as daily cron job')
+    expect(notice).toHaveAttribute('data-tone', 'info')
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByTestId('projects-status-notice')).toBeNull()
+    expect(alertSpy).not.toHaveBeenCalled()
   })
 
   it('refuses to schedule a run with nothing to re-run', async () => {
@@ -608,8 +728,84 @@ describe('ProjectsPage — header actions by run status', () => {
     renderWithProviders(<ProjectsPage />)
     const header = await openRun()
     fireEvent.click(within(header).getByRole('button', { name: 'Schedule' }))
-    await waitFor(() => expect(alertSpy).toHaveBeenCalledWith('No spec/idea to schedule'))
+    expect(await screen.findByTestId('projects-status-notice')).toHaveTextContent('No spec/idea to schedule')
+    expect(alertSpy).not.toHaveBeenCalled()
     expect(api.createCron).not.toHaveBeenCalled()
+  })
+
+  it('clears the previous schedule outcome while a retry is pending', async () => {
+    let finish!: (value: { ok: boolean }) => void
+    const pending = new Promise<{ ok: boolean }>(resolve => { finish = resolve })
+    vi.mocked(api.createCron).mockResolvedValueOnce({ ok: true }).mockReturnValueOnce(pending)
+    resetApi([mkRun()])
+    renderWithProviders(<ProjectsPage />)
+    const header = await openRun()
+    fireEvent.click(within(header).getByRole('button', { name: 'Schedule' }))
+    await screen.findByTestId('projects-status-notice')
+    fireEvent.click(within(header).getByRole('button', { name: 'Schedule' }))
+    await waitFor(() => expect(api.createCron).toHaveBeenCalledTimes(2))
+    expect(screen.queryByTestId('projects-status-notice')).toBeNull()
+    await act(async () => { finish({ ok: true }); await pending })
+    expect(await screen.findByTestId('projects-status-notice')).toHaveAttribute('data-tone', 'info')
+  })
+
+  it('preserves a failed run action when scheduling has no spec', async () => {
+    resetApi([mkRun({ spec_content: '', original_input: '' })])
+    vi.mocked(api.retryTaskRun).mockRejectedValueOnce(new Error('restart refused'))
+    renderWithProviders(<ProjectsPage />)
+    const header = await openRun()
+    fireEvent.click(within(header).getByRole('button', { name: 'Restart' }))
+    const error = await screen.findByTestId('projects-action-error')
+    await waitFor(() => expect(within(header).getByRole('button', { name: 'Schedule' })).toBeEnabled())
+    fireEvent.click(within(header).getByRole('button', { name: 'Schedule' }))
+    expect(await screen.findByTestId('projects-status-notice')).toHaveTextContent('No spec/idea to schedule')
+    expect(error).toBeInTheDocument()
+    expect(error).toHaveTextContent('restart refused')
+    expect(api.createCron).not.toHaveBeenCalled()
+  })
+
+  it('clears a schedule outcome when another run action starts', async () => {
+    resetApi([mkRun()])
+    vi.mocked(api.retryTaskRun).mockRejectedValueOnce(new Error('restart refused'))
+    renderWithProviders(<ProjectsPage />)
+    const header = await openRun()
+    fireEvent.click(within(header).getByRole('button', { name: 'Schedule' }))
+    expect(await screen.findByTestId('projects-status-notice')).toHaveTextContent('Scheduled as daily cron job')
+    await waitFor(() => expect(within(header).getByRole('button', { name: 'Restart' })).toBeEnabled())
+    fireEvent.click(within(header).getByRole('button', { name: 'Restart' }))
+    expect(await screen.findByTestId('projects-action-error')).toHaveTextContent('restart refused')
+    expect(screen.queryByTestId('projects-status-notice')).toBeNull()
+  })
+
+  it('hides a schedule warning when another run is opened', async () => {
+    resetApi([mkRun({ spec_content: '' }), mkRun({ task_id: 'run-2', name: 'Other' })])
+    renderWithProviders(<ProjectsPage />)
+    const header = await openRun()
+    fireEvent.click(within(header).getByRole('button', { name: 'Schedule' }))
+    await screen.findByTestId('projects-status-notice')
+    await openRun('Other')
+    expect(screen.queryByTestId('projects-status-notice')).toBeNull()
+  })
+
+  it('preserves another run\'s warning when a schedule completes late', async () => {
+    let finish!: (value: { ok: boolean }) => void
+    const pending = new Promise<{ ok: boolean }>(resolve => { finish = resolve })
+    resetApi([mkRun(), mkRun({ task_id: 'run-2', name: 'Other', spec_content: '' })])
+    vi.mocked(api.createCron).mockReturnValueOnce(pending)
+    renderWithProviders(<ProjectsPage />)
+    const header = await openRun()
+    fireEvent.click(within(header).getByRole('button', { name: 'Schedule' }))
+    await waitFor(() => expect(api.createCron).toHaveBeenCalledWith({
+      name: 'Project: Existing', message: 'run __inline__:spec body', every: 86400,
+    }))
+    const otherHeader = await openRun('Other')
+    fireEvent.click(within(otherHeader).getByRole('button', { name: 'Schedule' }))
+    expect(await screen.findByTestId('projects-status-notice')).toHaveTextContent('No spec/idea to schedule')
+    await act(async () => { finish({ ok: true }); await pending })
+    expect(screen.getByTestId('projects-status-notice')).toHaveTextContent('No spec/idea to schedule')
+    expect(api.createCron).toHaveBeenCalledTimes(1)
+    await openRun()
+    expect(screen.queryByTestId('projects-status-notice')).toBeNull()
   })
 
   it('restarts a failed run from the first step', async () => {
@@ -618,5 +814,25 @@ describe('ProjectsPage — header actions by run status', () => {
     const header = await openRun()
     fireEvent.click(within(header).getByRole('button', { name: 'Restart' }))
     await waitFor(() => expect(api.retryTaskRun).toHaveBeenCalledWith('run-1', 1))
+  })
+})
+
+describe('run status label', () => {
+  it('names a finished run in the app language in the run rail', async () => {
+    // Restored even when the test times out, which skips a `finally`.
+    onTestFinished(async () => { await i18next.changeLanguage('en') })
+    await i18next.changeLanguage('de')
+    resetApi([mkRun({ name: 'Existing', status: 'failed' })])
+    renderWithProviders(<ProjectsPage />)
+    const row = await screen.findByRole('button', { name: /Existing/ })
+    // Count and state come first in an element that wraps rather than
+    // truncates, so a narrow rail cuts only the id after them.
+    expect(within(row).getByText(/^1\/2 · Fehlgeschlagen$/)).not.toHaveClass('truncate')
+    expect(row.textContent).not.toContain('failed')
+  })
+
+  it('keeps an unknown status visible verbatim', () => {
+    expect(runStatusLabel({ running: false, status: 'archived' as RunStatus })).toBe('archived')
+    expect(runStatusLabel({ running: true, status: 'completed' })).toBe('Running')
   })
 })

@@ -34,7 +34,8 @@ Publishing never changes permissions. See [artifacts](artifacts.md).
 
 | File | Role |
 |---|---|
-| `src/kiro_crew/agent.py` | `_PIPELINE_CONDUCTOR_SYSTEM_PROMPT`, `_PIPELINE_CONDUCTOR_CORE_GRANTS`, `_PIPELINE_CONDUCTOR_DASHBOARD_GRANTS` |
+| `src/kiro_crew/agent_parts/spec_prompts.py` | `_PIPELINE_CONDUCTOR_SYSTEM_PROMPT` |
+| `src/kiro_crew/agent_parts/spec_grants.py` | `_PIPELINE_CONDUCTOR_CORE_GRANTS`, `_PIPELINE_CONDUCTOR_DASHBOARD_GRANTS` |
 | `src/kiro_crew/agent_materialization/conductor_agents.py` | `_install_pipeline_conductor_agent` |
 | `src/kiro_crew/agent_files.py` | `PIPELINE_CONDUCTOR_AGENT_FILENAME`, and its membership in `OWNED_KIRO_AGENT_FILES` |
 | `src/kiro_crew/subagent_parts/agent_policy.py` | `UNADVERTISED_AGENTS` — the conductor is never offered in a rendered agent roster (read through `kiro_crew.subagent`) |
@@ -57,15 +58,16 @@ into the kiro agents directory. It derives from `build_agent_config` and then
 narrows, and each narrowing is a permission decision:
 
 - **Tools:** `execute_bash`, `fs_read`, `web_fetch`, `session`, `report`,
-  `tool_search`, plus the `@kirocrew-core` and `@kirocrew-dashboard` servers.
+  `tool_search`, plus the `@kirocrew-core`, `@kirocrew-dashboard` and
+  `@kirocrew-work` servers.
   Neither `fs_write` nor `code` is mounted, which is what makes "never does the
   work" structural.
 - **`allowedTools` is verb by verb, never a whole server.** The conductor ingests
   untrusted content by design (issue text, PR bodies) on unattended cycles, so a
   server-wide grant would let that content start persistent work or spawn
   arbitrary subagents with nobody in the loop.
-- **`mcpServers` is narrowed** to `kirocrew-core` and a hand-built
-  `kirocrew-dashboard` entry. That entry carries `type` in registry mode (a
+- **`mcpServers` is narrowed** (`_conductor_mcp_servers`) to `kirocrew-core`, a
+  hand-built `kirocrew-dashboard` entry and `kirocrew-work`. That entry carries `type` in registry mode (a
   registry-mode client silently drops an entry without it) and the managed MCP
   env (without the data-home pin the shim reads the default home while the
   gateway runs under an override).
@@ -108,9 +110,10 @@ ledger (`session_ledger_read`, `session_ledger_record`), and reporting to the
 owner (`send_message`, `send_notification`, `ask_question`), and the quiet end
 of a patrol cycle with nothing to report (`nothing_to_do`, which mutates
 nothing). Auto-approved
-dashboard verbs are create-or-read only: `chat_folder_tree`,
-`chat_folder_create`, `session_create`, `session_read_message`, and
-`session_status` (a read of the caller's own children).
+dashboard verbs are create-or-read only: `session_create`,
+`session_read_message`, and `session_status` (a read of the caller's own
+children). Every `chat_folder_*` verb is withheld: a dispatcher does not manage
+folders, so the verbs stay mounted behind an approval.
 
 `session_send`, `session_stop` and `spawn_run` are mounted and **never**
 auto-approved, even though the intervention ladder uses all three. They start
@@ -121,6 +124,13 @@ practice: every script call goes through it, because `allowedTools` cannot match
 arguments, so trusting the five bundled scripts cannot be told apart from
 trusting arbitrary shell. A conductor session that was not armed therefore stalls
 on its first probe, not on its first intervention.
+
+After the initial seed, every direct Pipeline Conductor message to an existing
+worker passes `steer: true`. Rulings, corrections, nudges, resume requests and
+follow-ups therefore reach a busy worker's current turn instead of queueing
+behind it; an idle worker starts a turn. The initial seed remains a plain
+`session_send` because the new session has no turn to steer. A superseding steer
+names any older queued instruction it replaces.
 
 ## The pipeline spec file
 
@@ -236,6 +246,15 @@ properties matter beyond the classification:
 A malformed regex in the config is reported as malformed config with the
 offending pattern, never a crash mid-cycle.
 
+The handled-set state file is read two ways. The patrol reads it tolerantly: a
+missing, unreadable or corrupt file reads as an empty set, so the worst case is a
+handled signal firing again, never a crashed cycle. `--mark-handled` writes the
+set back, so it reads strictly: a present file that cannot be read, or is not
+UTF-8 JSON, is refused with exit 4 and left byte-for-byte unchanged, since
+writing past it would replace every recorded disposition with the one being
+marked. A missing file starts an empty set, and JSON of the wrong shape, which
+holds no handled set to lose, is rewritten as a valid one.
+
 The banned-process scan's contract:
 
 - **Built-in rules.** The pytest rule reports a run whose explicit worker count
@@ -253,6 +272,10 @@ The banned-process scan's contract:
   `unknown`), never an argument. `cmd=` carries only program names and flags,
   with the rest withheld, because a command line can carry a credential or a
   presigned URL.
+- **No scan, no count.** On a host with no `/proc` the scan does not run, and
+  the OK line prints `banned n/a | foreign n/a`, the same way `load/cpu n/a` and
+  `mem n/a` mark a field the host cannot measure. A `0` there always means a
+  scan ran and found nothing.
 
 The probe is three files. `fleet_probe.py` is the script an agent runs, and it
 loads `fleet_probe_sessions.py` and `fleet_probe_processes.py` from its own
@@ -283,7 +306,11 @@ as pod-verified. The check therefore fails closed rather than defaulting to
 `best_effort`; the accepted set is declared once, in the script's `_ENUMS` table,
 which is also the seam a future closed field registers in. An ABSENT field is not
 an error (omission is how a pipeline asks for its documented default), while an
-explicit `null` is a value and is refused.
+explicit `null` is a value and is refused. The spec is parsed through
+`user_json.loads_user_json`, so one leading UTF-8 byte order mark (Windows
+PowerShell 5.1's `Set-Content -Encoding UTF8`) is dropped, and a UTF-16 spec (its
+`>` redirect) is refused with `wide_bom_reason`'s "it is saved as UTF-16; re-save
+it as UTF-8" instead of the decoder's message.
 
 The spec path itself is operator-supplied, so the read is a GATED read: the file
 goes through `hooks.safe_read_file`, which re-checks the RESOLVED target against
@@ -373,13 +400,26 @@ invisible unless it keeps its own list.
 - **An absent script reads as `UNKNOWN`, never as permission.** Presence is
   checked at first use rather than assumed, so an install that does not carry a
   script loses that script's answers instead of gaining a default yes.
-- **The patrol expires silently.** `monitor_start` defaults to 24 cycles, so a
-  90-second patrol runs out in well under an hour, long before a fleet drains,
+- **The patrol expires silently.** `monitor_start` defaults to 24 cycles on a
+  loop that wakes every interval, so a 90-second patrol runs out in well under an hour, long before a fleet drains,
   and the loop simply stops with no symptom. `max_cycles` and
   `max_runtime_secs` are passed explicitly, with the interval times the cycle
   cap covering the runtime so the runtime is what ends the loop, and both are
   raised together mid-run with `monitor_update`. Coasting into the cap is a
   failure, not a finish, so `autonudge_stop` is called deliberately.
+- **One loop cannot outlive its lifetime cycle cap.** `max_cycles` counts the
+  loop's whole life and the server caps it at 1000, so a 90-second patrol lasts
+  about 25 hours, renewals included. A wake cannot replace its own loop: while
+  the loop runs `monitor_start` is refused, and once the wake stops it
+  `_refuse_stale_wake_arm` in
+  `src/kiro_crew/dashboard/session_directive_apply_monitor.py` refuses the
+  replacement. So the conductor asks for a renewal on the `10% or less left`
+  budget line and re-arms in the turn the person's own message starts; the
+  skill's Startup step 4 is the procedure. With no reply the patrol ends at its
+  bound. A `watch="work-ledger"` loop, whose spent bounds the server extends
+  while ledger items stay open, is not used: it skips the turn on a quiet cycle,
+  and this patrol's every-cycle duties (the merge reconcile, `open_rulings`, the
+  probe's idle detection) need that turn.
 - **The conductor cannot detect its own loop's death from the inside.** The
   procedure bounds what recovery it can and says so.
 - **Credit metering covers dashboard-session turns only.** Inspector `spawn_run`
@@ -410,8 +450,8 @@ schema. Unbuilt, and deliberately not described above as behaviour:
 - Five RFC decisions remain open.
 
 Related but separate: `issue_radar_crew_read` / `issue_radar_crew_record` are the
-**Issue Radar** app's own repository crew ledger, owned by
-[issue-radar.md](issue-radar.md). The pipeline conductor does not mount them and
+**Issue Radar** app's own repository crew ledger, owned by that app's
+repository. The pipeline conductor does not mount them and
 is not granted them; its durable state is the session work ledger
 ([session-work-ledger.md](session-work-ledger.md)) plus
 `conductor-status/v1`. The work-ledger tool family generalized from the Issue
@@ -420,8 +460,14 @@ Radar one, proposed in
 exists, and every conductor mounts it from the shared conductor base, this one
 included: each dispatched item is created, bound, reported and closed in the work
 ledger, and the queue and `decisions.md` stay the detail behind that row. The
-pipeline conductor auto-approves `work_ledger_read` and `work_ledger_record`; the
-worker verbs stay gated.
+pipeline conductor auto-approves `work_ledger_read`, `work_ledger_record` and
+`work_ask_record` (the shared protocol's relay step: a person wait counts on any
+surface only once its ask is recorded); the
+worker verbs stay gated. The shared protocol block ends with the goal conductors'
+`user_times` rule, the same copy: the GitHub and CI run log stamps the conductor
+reads are UTC and the work-ledger stamps carry the gateway host's own offset (its
+wake times UTC), so a time it writes for the person is converted by its own offset to the zone
+`[CURRENT DATE]` names.
 
 One sibling agent shares this one's installer mechanics and nothing else:
 `kirocrew-conductor` (the `goal-conductor` skill) decomposes a free-form goal and
@@ -436,7 +482,7 @@ derive `permissions` from the filtered list; all of them mount
 | Test | What it holds |
 |---|---|
 | `test/test_pipeline_conductor_agent.py` | Identity and charter, the owned filename, that the retired verbosity token is absent, patrol via `monitor_start` rather than `wait`, that the prompt names the tools and scripts it runs on, that no dedicated file-writing tool is mounted, that dashboard grants are create-and-read only, that core grants are named verbs rather than a whole server, that `mcpServers` is narrowed, and that a governed host withholds and audits |
-| `test/test_pipeline_conductor_skill_contract.py` | That the skill cites the script rather than a prose predicate, that every exit code has a documented action, that all five verdicts are named, that `UNKNOWN` is never permission, that a prose closure request needs author authorization, that an absent script has defined behaviour, and that a `verifier.repro_gate` outside its two declared values refuses the run instead of degrading to the generic contract |
+| `test/test_pipeline_conductor_skill_contract.py` | That the skill cites the script rather than a prose predicate, that every exit code has a documented action, that all five verdicts are named, that `UNKNOWN` is never permission, that a prose closure request needs author authorization, that an absent script has defined behaviour, that the patrol's bounds fit the server's cycle ceiling and a person's turn re-arms past it, and that a `verifier.repro_gate` outside its two declared values refuses the run instead of degrading to the generic contract |
 | `test/test_pipeline_conductor_probe_roundtrip.py` | That the probe classifies what the conversation log actually wrote, that the watchdog patterns match the constants the gateway emits, that the index needle matches the real writer, that a raw slot key finds the transcript the dashboard writes, and that `credit_spend.py` sums what the recorder wrote |
 | `test/test_pipeline_conductor_probe_banned_age.py` | That every banned-process line carries a process age or explicit unknown, and PID recycling cannot splice a new process onto stale ownership/age evidence |
 | `test/test_pipeline_conductor_claim_preflight.py` | The claim verdict lattice: merged-PR coverage and its near misses, fork PRs, prose self-claims, the `forge_claim` ownership check (foreign label or assignee skips, own claim exempt), closure requests outranking claims, and absent-symbol risk handling |
@@ -444,6 +490,7 @@ derive `permissions` from the filtered list; all of them mount
 | `test/test_pipeline_conductor_claim_preflight_end_to_end.py` | `main()` over a stubbed forge and a real git: a partial scan keeping what it confirmed, the read-only guard, every verdict's exit code and printed line, argument handling and the git flags |
 | `test/test_pipeline_conductor_fleet_probe.py` | The fleet probe's own failure directions, transcript side: reports recognised only in protocol form, sticky reports outliving heartbeats, tool rows never classifying, the index counting only session-produced rows, and what the handled set remembers; it heads the suite below, whose shared fixtures are in `test/pipeline_conductor_fleet_probe_helpers.py` |
 | `test/test_pipeline_conductor_fleet_probe_ownership.py` | Path comparison and process ownership failing toward `unknown`, and a process age bound to one incarnation of its pid |
+| `test/test_pipeline_conductor_fleet_probe_argv_sites.py` | That every whitespace join and split in the probe is listed with its reason, and that the space-joined command line is read only by the banned-operation rules, so a program path holding a space is never cut back into words |
 | `test/test_pipeline_conductor_fleet_probe_host_lines.py` | Host posture: which runs count as the fleet's problem, and a BANNED line that withholds every argument |
 | `test/test_pipeline_conductor_fleet_probe_cycle.py` | One probe cycle and what it fires or suppresses, recording a disposition, derived paths a config cannot widen, typed misconfiguration and `main` |
 | `test/test_pipeline_conductor_fleet_probe_worker_count.py` | Reading a run's worker count from its argv, every runner form crossed with the budgeted and unbudgeted spellings |

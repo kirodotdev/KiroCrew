@@ -17,7 +17,9 @@ DETACH = ROOT / "src/kiro_crew/deploy/skills/artifact-deploy/scripts/detach_back
 HANDLERS = ROOT / "src/kiro_crew/deploy/handlers.py"
 HANDLERS_SITES = ROOT / "src/kiro_crew/deploy/handlers_sites.py"
 WIDGETS_SKILL = ROOT / "src/kiro_crew/builtin_skills/widgets/SKILL.md"
+ARTIFACTS_SKILL = ROOT / "src/kiro_crew/builtin_skills/artifacts/SKILL.md"
 WIDGET_SRCDOC = ROOT / "website/src/lib/widgetSrcdoc.ts"
+WIDGET_HEIGHT_REPORTER = ROOT / "website/src/lib/widgetHeightReporter.ts"
 
 
 def _required_flags(path: Path) -> set[str]:
@@ -54,19 +56,62 @@ def test_verify_is_denied_to_agents_and_skill_does_not_tell_them_to_call_it():
     assert not re.search(r"confirm reachability via the core verify endpoint", skill, re.I)
 
 
+# A sentence saying deploy_artifact refuses a webapp slug, in any spelling the
+# skills use: `kind="webapp"` is rejected, a `kind=webapp` slug is rejected.
+_WEBAPP_REFUSED = re.compile(
+    r'kind\s*=\s*"?webapp"?`?(\s+slug)?\s+(is|are)\s+(rejected|refused)', re.I
+)
+
+# Shrink-only: skills that still say a webapp slug is refused on main today.
+# Correcting the sentence means deleting the row.
+WEBAPP_REFUSED_BASELINE: frozenset[str] = frozenset()
+
+
 def test_webapp_slug_refusal_code_matches_both_skills():
     assert '"webapp_root_unavailable"' in HANDLERS_SITES.read_text(encoding="utf-8")
     for skill in (DEPLOY_SKILL, DEPLOY_WEB_SKILL):
         text = skill.read_text(encoding="utf-8")
         assert "webapp_root_unavailable" in text, skill
-        assert '`kind="webapp"` is rejected' not in text, skill
+
+
+def test_no_skill_says_a_webapp_slug_is_refused():
+    """deploy_artifact deploys a webapp's static root (handlers_sites.py), so no
+    skill that names the tool may tell an agent the slug is refused."""
+    pkg = ROOT / "src/kiro_crew"
+    roots = [
+        pkg / "builtin_skills",
+        pkg / "deploy/skills",
+        *(pkg / "apps/builtins").glob("*/skills"),
+    ]
+    files = [p for root in roots for p in sorted(root.rglob("*.md"))]
+    assert {DEPLOY_SKILL, DEPLOY_WEB_SKILL, ARTIFACTS_SKILL} <= set(files)
+    saying = {
+        p.relative_to(pkg).as_posix()
+        for p in files
+        if _WEBAPP_REFUSED.search(" ".join(p.read_text("utf-8").split()))
+    }
+    new = sorted(saying - WEBAPP_REFUSED_BASELINE)
+    assert not new, f"says deploy_artifact refuses a webapp slug; it deploys one: {new}"
+    fixed = sorted(WEBAPP_REFUSED_BASELINE - saying)
+    assert not fixed, f"corrected; delete from WEBAPP_REFUSED_BASELINE: {fixed}"
+
+
+def test_webapp_refused_pattern():
+    assert _WEBAPP_REFUSED.search('`kind="webapp"` is rejected')
+    assert _WEBAPP_REFUSED.search("a `kind=webapp` slug is rejected")
+    assert not _WEBAPP_REFUSED.search("a `kind=webapp` artifact deploys its app's static root")
 
 
 def test_widget_action_prefills_and_form_keys_match_collector():
     skill = WIDGETS_SKILL.read_text(encoding="utf-8")
     assert "auto-submits" not in skill
     assert "PRE-FILLS" in skill
-    collector = WIDGET_SRCDOC.read_text(encoding="utf-8")
+    # The widget-action collector lives in the height-reporter script, which was
+    # split out of widgetSrcdoc.ts into widgetHeightReporter.ts for the line cap;
+    # read both so the check follows the collector wherever it lives.
+    collector = WIDGET_SRCDOC.read_text(encoding="utf-8") + WIDGET_HEIGHT_REPORTER.read_text(
+        encoding="utf-8"
+    )
     assert "inp.name || inp.id || inp.getAttribute('data-field')" in collector
     for key in ("`name`", "`id`", "`data-field`"):
         assert key in skill, f"widgets skill omits form key {key}"

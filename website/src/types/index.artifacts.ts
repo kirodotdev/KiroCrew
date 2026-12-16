@@ -28,11 +28,17 @@ export interface ArtifactPublication {
   notice: string
   /** Machine discriminator for `notice`, so the UI can pick the right copy
    *  instead of assuming every notice is "still rolling out". One of
-   *  `"rolling_out"` | `"distribution_disabled"` | `"unknown"`, or empty when
-   *  there is no notice. The frontend selects its string from this and falls
-   *  back to a generic (no time promise) line for an unrecognised value.
+   *  `"rolling_out"` | `"distribution_disabled"` | `"origin_mismatch"` |
+   *  `"unknown"`, or empty when there is no notice. The frontend selects its
+   *  string from this and falls back to a generic (no time promise) line for an
+   *  unrecognised value.
    *  Optional so an older gateway that omits it reads as "". */
   notice_code?: string
+  /** When the destination deletes the copy (ISO 8601, UTC), or empty for no known
+   *  expiry. Optional so an older gateway that omits it reads as no expiry. */
+  expires_at?: string
+  /** Whether `expires_at` has passed, decided by the gateway's clock at read time. */
+  expired?: boolean
 }
 
 /** A publishing provider's self-described capabilities for a given artifact kind,
@@ -64,6 +70,13 @@ export interface PublishProviderDescriptor {
     supports_expiration: boolean
     programmable: boolean
     out_of_band_url: string
+    /** Expiry periods in days a first publish may pick, ascending. Optional: older
+     *  gateways omit it, and an absent or empty list means no expiry choice. */
+    expiration_choices_days?: number[]
+    /** Whether "no expiry" may be picked alongside `expiration_choices_days`. */
+    allows_no_expiration?: boolean
+    /** The preselected period; `null` is "no expiry". */
+    default_expiration_days?: number | null
   }
   sync_model: { authority: string; concurrency: string; collab_mode: 'mirror' | 'live' }
   discovery_model: {
@@ -132,7 +145,7 @@ export interface Artifact {
    *  deliberately NOT in any picker: the backend keeps it out of
    *  `USER_SELECTABLE_KINDS` so nobody can mint one by hand, and a kind offered in
    *  the UI that the server refuses is a dead menu entry. */
-  kind: 'widget' | 'html' | 'markdown' | 'svg' | 'json' | 'text' | 'webapp' | 'image' | 'dashboard'
+  kind: 'widget' | 'html' | 'markdown' | 'svg' | 'json' | 'text' | 'webapp' | 'image' | 'dashboard' | 'canvas'
   /** Provenance/origin bucket. Carries either a legacy bucket
    * (chat|cron|subagent|manual|import) or the actual session origin
    * (dashboard|slack|cli|task-runner|unknown), so treated as an open string. */
@@ -151,8 +164,17 @@ export interface Artifact {
   /** Opaque optimistic-concurrency token for `content`; echo it back as
    * `expected_token` on a content save. Absent for live file-backed artifacts. */
   content_token?: string
-  /** Original source path for file-backed artifacts (live pointer). */
+  /** The shown `content` had text masked (credentials, suspicious URLs), so it is
+   *  not the stored content; saving it back would write the placeholders. */
+  content_redacted?: boolean
+  /** The same for `name`: a rename sends the whole name back. */
+  name_redacted?: boolean
+  /** The same for `tags`: a tag change sends the whole list back. */
+  tags_redacted?: boolean
+  /** Original source path; a live pointer unless source_copy_only is true. */
   source_path?: string
+  /** The store owns a copy; source_path is retained only for provenance and deduplication. */
+  source_copy_only?: boolean
   /** True when the live state differs from the latest numbered snapshot.
    * Computed at GET time — accounts for both silent saves and external
    * file edits to source_path. Drives the "Snapshot Live" button. */
@@ -183,6 +205,16 @@ export interface Artifact {
    * "save permanently" action changes. Absent on older payloads — treat
    * undefined as false. */
   auto_registered?: boolean
+  /** List responses only: true when the auto-widget sweep could delete this
+   *  record (the server's own `_is_sweepable_auto_widget`). It is the Artifacts
+   *  home page's "Recent output" row; everything else is made or kept. Absent
+   *  on older payloads -- treat undefined as false. */
+  sweepable?: boolean
+  /** True for a crewmate's weekly report or monthly review, set by the gateway
+   * when `save_goal_report` files it (never through the artifact API). The
+   * viewer opens such a page in the crewmate Dashboard page's sandbox
+   * (lib/artifactFrame.ts). Absent on older payloads — treat undefined as false. */
+  goal_report?: boolean
   /** Metadata for kind="webapp" artifacts (deploy state, architecture, costs). */
   webapp_metadata?: WebAppMetadata
   /** Metadata for kind="image" artifacts. The bytes themselves are never inlined
@@ -284,6 +316,9 @@ export interface ArtifactComment {
   anchor_orphaned?: boolean
   created_at: string
   updated_at: string
+  /** True when an app wrote the comment through the Crew API: the app's text,
+   * not the user's. Labelled as from an app and never sent to a chat. */
+  from_app?: boolean
 }
 
 // ── WebApp Artifact types (kind="webapp") ────────────────────────────────────

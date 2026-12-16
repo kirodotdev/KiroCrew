@@ -22,11 +22,12 @@ generated from the dashboard source rather than recalled. With ``area`` instead
 of ``query`` it lists one area of that index whole (``ui_index.browse_ui``,
 paged under the same byte cap), so a search miss can be answered by choosing
 the entry that means the question. Like ``search_docs`` it reads packaged files
-for its answer; it makes two bounded gateway calls, neither of which changes
-the static answer's content: which language the user's dashboard renders
-(``GET /api/guide/agent/language``), so labels are spelled as the screen
-spells them, and a live observation (``POST /api/guide/agent/observe``) that
-adds ``live`` per result.
+for its answer, with at most two bounded gateway calls: a live observation
+(``POST /api/guide/agent/observe``) that adds ``live`` per result and says
+which language the user's dashboard renders, so labels are spelled as the
+screen spells them, and, when no observation answered, that language on its
+own (``GET /api/guide/agent/language``), which for an app's own session also
+carries the app's declared guide targets.
 
 It also carries ``search_docs``: a read-only search and page read over the
 packaged user docs (``kiro_crew/docs/*.md``), so a how-to question ("how do I
@@ -67,402 +68,29 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import math
 import re
 import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.mcp_core import (
-    _get,
-    _post,
-    _resolve_session_key,
-    require_strict_session_key,
+from kiro_crew.mcp_core_parts.gateway import _get, _post
+from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
+from kiro_crew.mcp_guide_tool_list import (  # noqa: F401
+    _ACTION_ITEM_SCHEMA,
+    _FIND_UI_AREAS,
+    SERVER,
+    SERVER_NAME,
+    SERVER_VERSION,
+    _list_tools,
+    _tool_definitions,
 )
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.validation import MCP_GUIDE_SCHEMAS, validate_tool_args
+from kiro_crew.validation_parts.field_engine import validate_tool_args
+from kiro_crew.validation_parts.opt_in_server_schemas import MCP_GUIDE_SCHEMAS
 
 logger = logging.getLogger(__name__)
-
-SERVER_NAME = "kirocrew-guide"
-SERVER_VERSION = "1.0.0"
-
-_ACTION_ITEM_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "id": {
-            "type": "string",
-            "enum": ["settings.show", "crewmate.create", "mcp.open_add", "ui.show", "ui.find"],
-            "description": "A registered action id from guide_list_actions.",
-        },
-        "params": {
-            "type": "object",
-            "description": "The action's parameters, per its params_schema.",
-        },
-        "note": {
-            "type": "string",
-            "maxLength": 160,
-            "description": (
-                "Optional, your words shown under this action's final step: why it "
-                "matters for what the user asked. Plain text, one line, no links "
-                "or markup."
-            ),
-        },
-    },
-    "required": ["id"],
-    "additionalProperties": False,
-}
-
-
-#: The browse areas named in ``find_ui``'s description (``ui_index.AREAS``),
-#: listed here so the tool list needs no index read.
-_FIND_UI_AREAS = (
-    "sessions",
-    "composer",
-    "crewmates",
-    "schedule",
-    "artifacts",
-    "apps",
-    "connections",
-    "customize",
-    "notifications",
-    "shell",
-    "settings",
-    "developer",
-)
-
-
-def _tool_definitions() -> list[dict[str, Any]]:
-    return [
-        {
-            "name": "guide_list_actions",
-            "description": (
-                "List the registered dashboard actions you can guide the user "
-                "through, each with its parameter schema and whether it changes "
-                "anything. Call it before guide_start when unsure."
-            ),
-            "inputSchema": {"type": "object", "properties": {}},
-        },
-        {
-            "name": "guide_start",
-            "description": (
-                "Offer the user a step-by-step pointer through 1-8 registered "
-                "actions in THEIR dashboard tab for this conversation. Nothing "
-                "changes until the user clicks the real Save/Create button, and "
-                "you are told only the saved identity, never setting values or "
-                "credentials. Returns the guide; delivered_clients=0 means it is "
-                "queued until the tab loads, not shown. A new offer replaces this "
-                "conversation's unfinished guide by itself (superseded lists it), so "
-                "never check or cancel one first. Never say a guide is shown unless this "
-                "returned one. With no guide_ref to offer, a ui.find "
-                "action (a page and the control's on-screen name, from find_ui's "
-                "find_ref or a docs page) still points at it. After offering "
-                "it and any proposals the request needs, write ONE reply and end "
-                "your turn; check progress later with guide_status."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "actions": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 8,
-                        "items": _ACTION_ITEM_SCHEMA,
-                    },
-                    "intro": {
-                        "type": "string",
-                        "maxLength": 200,
-                        "description": (
-                            "Optional, your words shown on the offer card and the "
-                            "first step: what this guide gets the user. Plain text, "
-                            "one line, no links or markup."
-                        ),
-                    },
-                },
-                "required": ["actions"],
-            },
-        },
-        {
-            "name": "guide_status",
-            "description": (
-                "Read this conversation's guide: status (offered, active, "
-                "target_missing, completed, cancelled, expired), the current action "
-                "and step, and each finished action's result. Omit guide_id for "
-                "the latest one. A paused guide's reason says why: gate_off (a "
-                "setting is off; blocker.setting_id names it, the guide goes on "
-                "once it is on and never changes it), needs_selection (nothing to "
-                "choose yet; blocker.selection), predicate_unmet, ambiguous_target, "
-                "not_found, stale_tab or build_mismatch. A ui.find action carries "
-                "find: {result found|ambiguous|none, count, role}. ambiguous: "
-                "the page lists the matches for the user, who picks one "
-                "there; never offer ui.find again with a number as its "
-                "container. not_found: the control is not on that page or "
-                "in anything the tab could open, and the user is asked to open "
-                "the menu or section holding it; give the path in words and "
-                "say it was not on screen."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {"guide_id": {"type": "string", "maxLength": 64}},
-            },
-        },
-        {
-            "name": "guide_cancel",
-            "description": (
-                "Stop this conversation's guide. Call it only when the user asks "
-                "to stop the guide. A change the user already saved is not undone."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {"guide_id": {"type": "string", "maxLength": 64}},
-                "required": ["guide_id"],
-            },
-        },
-        {
-            "name": "list_change_kinds",
-            "description": (
-                "List the change-card kinds you can propose (settings, schedules, "
-                "crewmates, capabilities, templates, MCP servers, connections, "
-                "secrets, app trust, denied commands), each with its params schema "
-                "and which fields the user may edit on the card."
-            ),
-            "inputSchema": {"type": "object", "properties": {}},
-        },
-        {
-            "name": "find_setting",
-            "description": (
-                "Search the Settings page for a setting to change, e.g. 'shorter "
-                "replies' or 'restore sessions'. Returns up to 10 matches: "
-                "setting_id, label, path (the Settings click path), description "
-                "(help text the row shows), hint (help text behind the row's info "
-                "tip, never shown on the row; only when the row has one), tab, "
-                "writable (whether a "
-                "setting.change card can change it), current_value and "
-                "allowed_values; a list setting adds value_type 'string_list' "
-                "and ops; restart_required marks the few settings that apply "
-                "only after a restart. label and path are spelled as the user's "
-                "dashboard shows them (label_locale): quote them unchanged. To turn "
-                "something on or off, offer only the change current_value does not "
-                "already have. Pass the setting_id to propose_change."
-                " Keep findings for your final reply; if the request needs a proposal or guide, offer it before writing anything."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {"query": {"type": "string", "maxLength": 200}},
-                "required": ["query"],
-            },
-        },
-        {
-            "name": "get_member_capabilities",
-            "description": (
-                "Read one crewmate's current tools, tool approvals, MCP servers and "
-                "skills in exactly the shape a crewmate.capabilities draft takes: "
-                "rows {section, id, label, state, editable}, its template, and "
-                "whether the draft needs enroll=true. Call it before proposing "
-                "crewmate.capabilities. Your own approvals live on your own "
-                "member key, from [MEMBER IDENTITY]."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {"member": {"type": "string", "maxLength": 128}},
-                "required": ["member"],
-            },
-        },
-        {
-            "name": "diagnose_settings",
-            "description": (
-                "Explain why Kiro Crew behaves differently from its defaults. Returns "
-                "JSON: findings (read-only symptom checks of this install, problems "
-                "first: id, status ok|warn|problem|unknown, summary, evidence, and "
-                "fix, either {card: {kind, params}} to propose or {steps: [...]} for "
-                "the user), non_default (every setting whose current value differs from "
-                "the shipped default: key, store, setting_id and label when it is on "
-                "the Settings page, current, default; a credential-like setting shows "
-                "only whether it is set) and recent_changes (the newest 'Dashboard: "
-                "...' change records, made by hand or by a card, with their dates). "
-                "Pass topic (e.g. 'model', 'verbosity') to keep only matching rows. "
-                "Read-only; call it first for any 'why' question."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {"topic": {"type": "string", "maxLength": 200}},
-            },
-        },
-        {
-            "name": "propose_change",
-            "description": (
-                "Propose ONE change as a confirmation card in the user's dashboard "
-                "chat for this conversation. You pick the kind and fill its params; "
-                "the gateway writes what changes and how risky it is, and nothing "
-                "changes until the user presses the card's button. `reason` (plain "
-                "text, at most 500 characters) is shown separately as your "
-                "reasoning. For a secret, propose secret.save with only the name: "
-                "the user types the value into the card and you never see it. "
-                "In a dashboard turn, prefer a card for a setting change the user "
-                "asked for over a terminal command or a config edit. Never use a "
-                "card to get past a denial, a block or a refusal: propose a "
-                "denied-command, approval or secret change only when the user "
-                "explicitly asked for that exact change. "
-                "Returns the card, prepared but not applied. Make any other "
-                "proposals or guide offers the request needs, then write ONE reply "
-                "that refers to the button above and end your turn; never write "
-                "the answer before proposing, and read the outcome next turn "
-                "(or with get_change_status)."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "kind": {"type": "string", "description": "A kind id from list_change_kinds."},
-                    "params": {"type": "object", "description": "Per the kind's params_schema."},
-                    "reason": {"type": "string", "maxLength": 500},
-                },
-                "required": ["kind", "params"],
-            },
-        },
-        {
-            "name": "get_change_status",
-            "description": (
-                "Read one of this conversation's change cards: status (pending, "
-                "applying, applied, partial, failed, cancelled, expired, undone), "
-                "what changed and the result. Omit change_id for the latest."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {"change_id": {"type": "string", "maxLength": 48}},
-            },
-        },
-        {
-            "name": "search_docs",
-            "description": (
-                "Search the Kiro Crew user documentation for how a feature works or "
-                "how to set something up, e.g. 'connect Slack' or 'one-time "
-                "reminder'. Returns up to 5 pages: page, title and the matching "
-                "lines. Pass `page` (a name from the results) to read that page; "
-                "long pages continue from `offset`. Read-only; use it instead of a "
-                "shell command or a file read."
-                " Keep findings for your final reply; if the request needs a proposal or guide, offer it before writing anything."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "maxLength": 200},
-                    "page": {"type": "string", "maxLength": 80},
-                    "offset": {"type": "integer", "minimum": 0},
-                },
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "find_ui",
-            "description": (
-                "Find where something is in the dashboard, e.g. 'older sessions' or "
-                "'较早的会话'. Call it first for every where-is or how-do-I-find question "
-                "and quote only what it returns: never guess or recall a location. Pass the user's words as `query` and the language of "
-                "their words as `lang` (e.g. 'zh-CN') when known. Labels and paths "
-                "come back in the language the user's dashboard shows "
-                "(locale_source: dashboard), which can differ from the conversation's: "
-                "quote them unchanged, never translated, because they must match the "
-                "screen. Returns status ok|no_match|"
-                "unavailable and up to 8 results: the click path (path labels, "
-                "parent first), the route, prerequisites (requires: viewport, "
-                "shown_by another control, preview_flag with the setting that turns "
-                "it on, condition) and setting_id/guide_ref when there is one; "
-                "a guide_ref is an action you can pass to guide_start as-is. "
-                "A top-bar control has on_every_page: true and no route. "
-                "Quote labels and routes exactly as returned; when ambiguous is "
-                "true, name the results as alternatives instead of picking one. "
-                "A result with description instead of label is a control whose "
-                "on-screen text is live data (e.g. the model chip shows the model's "
-                "name): describe it in your own words from description and its path, "
-                "and never quote description as what the button says. "
-                "A control whose text flips with state carries label_by_state; "
-                "label is the one for the state the question implies. "
-                "A result with tier: auto (conditions_unknown: true) only means a "
-                "control with this label is on that page (or tab); its exact place "
-                "and prerequisites are unknown. Relay it hedged, e.g. 'on the X page "
-                "there should be a button called Y', never as a click-by-click path, "
-                "and if the user cannot find it point them to the guide or docs. "
-                "An auto result WITH a guide_ref (a control drawn by a reviewed "
-                "shared control) may be shown with ui.show like any other. A "
-                "result without a guide_ref may carry find_ref: a ui.find action "
-                "(route, label, role) to pass to guide_start as-is; the user's tab "
-                "then looks for that name on the page, inside menus and collapsed "
-                "sections too. Prefer guide_ref, then find_ref; never say you "
-                "cannot point at something while either is there. "
-                "A result with caution: true (or a find_ref with caution) is a destructive control (delete, "
-                "uninstall, clear, remove): offer its guide only when the user asked "
-                "for that very action. Its caution_text is the page's own account of "
-                "what pressing it removes and keeps: describe the consequences only "
-                "from it, and without one say only that it is a removal and to read "
-                "the page's warning first, never what it deletes or that it is "
-                "permanent; the guide only points, the user still presses it. "
-                "needs_object means the question named an action but not what to "
-                "act on: ask what they want to add/delete instead of guessing. "
-                "prose_note means condition text is English: translate it into "
-                "the reply's language when relaying. "
-                "no_match means not in "
-                "this build's index, not that the feature is missing; with "
-                "auto_tier: unavailable, unregistered controls were not searched at "
-                "all, so a no_match there says even less. Read-only. Each result "
-                "carries live: what the user's own tab shows right now (pointable, "
-                "offscreen, hidden, unmounted, disabled, ambiguous, unknown, with "
-                "observed_at), or not_observed when their tab did not answer; it "
-                "never reads page text. A result may also carry blocker: "
-                "gate_off (a setting such as developer mode is off; setting_id "
-                "names it, or is null when no setting turns it on), "
-                "needs_selection (the user must first open one item, e.g. a "
-                "crewmate, named in selection), "
-                "predicate_unmet (something the path needs is not true in their "
-                "tab, named in predicates; see conditions for what each means), "
-                "hidden_in_scope (a sidebar, menu or panel on the path is closed, "
-                "named in scopes), or not_observed. A blocker is for you, not the "
-                "user: when a result has a guide_ref, offer that guide (it shows the "
-                "same blocker itself) and never mention the blocker; without one, "
-                "say in plain words what to open first. "
-                "Keep findings for your final reply; if the request needs a proposal "
-                "or guide, offer it before writing anything. "
-                "A control that decides what an agent may do without asking (Settings "
-                "→ Security, approvals, the Approval mode picker, Computer Use, Secrets) "
-                "is answered in words with its path: no guide, and never an offer to "
-                "change it yourself. "
-                "BROWSE: pass `area` instead of `query` to list every indexed entry "
-                "of one area (id, label, path, short needs, tier), e.g. when a "
-                "search misses or is ambiguous. Areas: "
-                + ", ".join(_FIND_UI_AREAS)
-                + "; settings lists its settings.<tab> sub-areas (settings.chat, "
-                "settings.display, ...). A long listing is paged: truncated: true "
-                "with next_offset, passed back as `offset`."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "minLength": 1, "maxLength": 200},
-                    "lang": {"type": "string", "maxLength": 16},
-                    "surface": {
-                        "type": "string",
-                        "maxLength": 64,
-                        "description": "Optional: keep only one surface, e.g. 'chat' or 'settings'.",
-                    },
-                    "area": {
-                        "type": "string",
-                        "maxLength": 82,
-                        "description": "Browse instead of search: an area id from the list above, e.g. 'composer' or 'settings.chat'.",
-                    },
-                    "offset": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "description": "Browse only: next_offset from the previous page.",
-                    },
-                },
-                "additionalProperties": False,
-            },
-        },
-    ]
-
-
-def _list_tools() -> list[dict[str, Any]]:
-    """Unconditional: reaching this process means a spec granted the set."""
-    return _tool_definitions()
 
 
 def _strict_session_key() -> tuple[str, str]:
@@ -526,6 +154,13 @@ GUIDE_NOT_SHOWN_NOTE = (
 )
 
 
+#: The instruction on every ``find_setting`` result. Some answers are not a
+#: Settings row (always allowing one MCP tool is a switch in MCP Servers and on
+#: its approval card), and the packaged docs say so where the registry cannot.
+_FIND_SETTING_NEXT = (
+    "If no row here is what was asked, it may not be a setting: call search_docs "
+    "with the same words before answering, and never suggest a config key from memory."
+)
 #: The instruction on a ``find_ui`` miss: search again with the control's words.
 _FIND_UI_RETRY_NOTE = (
     "No match for these words. Before answering, call find_ui again with only the "
@@ -548,6 +183,13 @@ _PREVIEW_NOTE = (
 _NO_GUIDE_NOTE = (
     "None of these results has a guide: answer in words with its path from the "
     "result. Never say you can show, point at or guide to it, and never offer a card."
+)
+#: The instruction when the best match is a control the calling app declares on its
+#: own page that no guide may point at (the catalog refuses its label).
+_APP_CONTROL_NOTE = (
+    "The first result is a control on an app's page: answer in words with its "
+    "label and page. No guide or card is offered for it, so never say you can show, "
+    "point at or guide to it."
 )
 #: A messaging channel's Settings sub-page (Slack, Telegram, ...).
 _CHANNEL_SUB_PREFIX = "settings.sub.channels."
@@ -706,11 +348,11 @@ _MATCH_ORDER = (
 
 
 def _match_strength(r: dict[str, Any]) -> int:
+    """*r*'s rank in ``_MATCH_ORDER`` from 1, 0 for an unknown basis; a query
+    phrase ranks with a search term."""
     basis = str(r.get("match") or "")
     if basis in ("search_term", "query_phrase"):
         return 3
-    if basis == "phrase_overlap":
-        return 2
     return _MATCH_ORDER.index(basis) + 1 if basis in _MATCH_ORDER else 0
 
 
@@ -731,6 +373,8 @@ def _find_ui_next(d: dict[str, Any]) -> str | None:
     if not isinstance(results, list):
         return None
     rows = [r for r in results if isinstance(r, dict)]
+    if rows and rows[0].get("kind") == "app_control" and "guide_ref" not in rows[0]:
+        return _APP_CONTROL_NOTE
     flags = {
         str(req.get("setting_id"))
         for r in rows
@@ -913,7 +557,61 @@ _DOCS_MAX_RESULTS = 5
 _DOCS_MAX_LINES = 3
 _DOCS_LINE_CHARS = 240
 _DOCS_PAGE_CHARS = 12000
+#: A page's title and opening lines: a query word there earns half a name match.
+_DOCS_HEAD_CHARS = 400
 _WORD_RE = re.compile(r"[\w-]{2,}", re.UNICODE)
+#: Question words that say nothing about which page answers it ("how do I set
+#: up ..."). They are dropped from a query unless nothing else is left.
+_DOCS_STOPWORDS = frozenset(
+    "a an and are as at be by can could do does did for from get how i if in is it its"
+    " me my of on or our should so that the their them then there these this those to"
+    " up us was we what when where which who why will with would you your".split()
+)
+
+
+def _query_terms(query: str) -> list[re.Pattern[str]]:
+    """One pattern per distinct query word stem, matching at the start of a word.
+
+    Word-start matching lets ``remind`` find ``reminders`` while ``do`` no
+    longer counts inside ``window``. ``_`` starts a word too, so ``cycles``
+    still finds ``max_cycles``.
+    """
+    words = list(dict.fromkeys(w.lower() for w in _WORD_RE.findall(query or "")))
+    kept = [w for w in words if w not in _DOCS_STOPWORDS] or words
+    stems = dict.fromkeys(_word_stem(w) for w in kept)
+    return [re.compile(r"(?<![^\W_])" + s) for s in stems]
+
+
+#: Endings that keep a stem the same word: ``updat`` + ``e``, ``automatic`` +
+#: ``ally``. Anything longer after the stem makes it another word ("model").
+_WORD_ENDINGS = r"(?:ers|ing|ally|er|ed|es|ly|e|s|d)?"
+
+
+def _whole_word(term: re.Pattern[str]) -> re.Pattern[str]:
+    """*term* matched only as a whole word, allowing one of ``_WORD_ENDINGS``."""
+    return re.compile(term.pattern + _WORD_ENDINGS + r"(?![^\W_])")
+
+
+def _part_score(whole: re.Pattern[str], term: re.Pattern[str], text: str, full: int) -> float:
+    """*full* when *text* holds the whole word, half for only a longer word's start."""
+    if whole.search(text):
+        return full
+    return full / 2 if term.search(text) else 0
+
+
+def _word_stem(word: str) -> str:
+    """A regex for the start of *word* without one common English ending.
+
+    ``reminder`` and ``reminders`` both become ``remind``. A ``y`` / ``ies``
+    pair becomes one stem for both, so ``reply`` finds ``replies`` and back.
+    """
+    for end in ("ies", "y"):
+        if word.endswith(end) and len(word) - len(end) >= 3:
+            return re.escape(word[: -len(end)]) + "(?:y|ie)"
+    for end in ("ers", "ing", "er", "ed", "es", "s"):
+        if word.endswith(end) and len(word) - len(end) >= 4:
+            return re.escape(word[: -len(end)])
+    return re.escape(word)
 
 
 def _doc_pages() -> dict[str, Path]:
@@ -970,35 +668,76 @@ def search_docs(query: str = "", page: str = "", offset: int = 0) -> dict[str, A
         if start + _DOCS_PAGE_CHARS < len(text):
             out["next_offset"] = start + _DOCS_PAGE_CHARS
         return out
-    words = list(dict.fromkeys(w.lower() for w in _WORD_RE.findall(query or "")))
-    if not words:
+    terms = _query_terms(query)
+    if not terms:
         return {"error": "give a 'query' to search or a 'page' to read"}
-    scored: list[tuple[int, str, str, list[str]]] = []
+    matched: list[tuple[str, str, str, list[re.Pattern[str]]]] = []
     for name, path in pages.items():
         try:
             text = _doc_text(path)
         except OSError:
             continue
         lower, lname = text.lower(), name.lower()
-        hits = [w for w in words if w in lower or w in lname]
+        hits = [t for t in terms if t.search(lower) or t.search(lname)]
+        matched.append((name, text, lower, hits))
+    # How rare each word is across the pages: 1.0 on one page, 0.0 on all.
+    # A word on nearly every page ("set", "agent") then barely adds to the
+    # count part, so a long page cannot win on it alone.
+    n = len(matched)
+    whole = {t: _whole_word(t) for t in terms}
+    rarity: dict[re.Pattern[str], float] = {}
+    for t in terms:
+        df = sum(1 for *_rest, hits in matched if t in hits)
+        rarity[t] = math.log(n / df) / math.log(n) if df and n > 1 else 1.0
+    total_rarity = sum(rarity.values())
+    scored: list[tuple[int, str, str]] = []
+    for name, text, lower, hits in matched:
         if not hits:
             continue
-        score = 100 * len(hits) + 50 * sum(1 for w in hits if w in lname)
-        score += min(sum(lower.count(w) for w in hits), 99)
-        lines = [
-            ln.strip()[:_DOCS_LINE_CHARS]
-            for ln in text.splitlines()
-            if ln.strip() and any(w in ln.lower() for w in words)
-        ]
-        lines.sort(key=lambda ln: -sum(1 for w in words if w in ln.lower()))
-        scored.append((score, name, _doc_title(text, name), lines[:_DOCS_MAX_LINES]))
-    scored.sort(key=lambda r: (-r[0], r[1]))
+        # A page that misses a rare query word answers less of the question,
+        # so the word part shrinks by that word's share of the query's rarity.
+        # Its name matching other words ("task-runner" for "run a task in the
+        # background") then cannot outrank a page that holds every word, while
+        # a missed common word ("use") costs almost nothing.
+        held = sum(rarity[t] for t in hits) / total_rarity if total_rarity else 1.0
+        lname = name.lower()
+        # The page name, then its title and opening lines, say what it is about.
+        head = lower[:_DOCS_HEAD_CHARS]
+        score = 0.0
+        count = 0.0
+        for t in hits:
+            w = whole[t]
+            # The word itself counts full; only the start of a longer word
+            # ("mode" in "model", "run" in "runner") counts half.
+            score += (0.2 + 0.8 * rarity[t]) * (
+                (100 if w.search(lower) or w.search(lname) else 50)
+                + _part_score(w, t, lname, 100)
+                + _part_score(w, t, head, 50)
+            )
+            n_whole = len(w.findall(lower))
+            count += rarity[t] * (n_whole + 0.5 * (len(t.findall(lower)) - n_whole))
+        scored.append((round(score * held) + min(round(count), 99), name, text))
+    # A tie goes to the shorter page name: it is the closer match.
+    scored.sort(key=lambda r: (-r[0], len(r[1]), r[1]))
+    # The score reads neither the title nor the lines, so only the pages
+    # returned are split into lines for them.
     return {
         "results": [
-            {"page": name, "title": title, "lines": lines}
-            for _score, name, title, lines in scored[:_DOCS_MAX_RESULTS]
+            {"page": name, "title": _doc_title(text, name), "lines": _doc_lines(text, terms)}
+            for _score, name, text in scored[:_DOCS_MAX_RESULTS]
         ]
     }
+
+
+def _doc_lines(text: str, terms: list[re.Pattern[str]]) -> list[str]:
+    """*text*'s lines holding a query word, those holding the most first."""
+    lines = [
+        ln.strip()[:_DOCS_LINE_CHARS]
+        for ln in text.splitlines()
+        if ln.strip() and any(t.search(ln.lower()) for t in terms)
+    ]
+    lines.sort(key=lambda ln: -sum(1 for t in terms if t.search(ln.lower())))
+    return lines[:_DOCS_MAX_LINES]
 
 
 #: How long ``find_ui`` waits for the user's tab, end to end. The gateway
@@ -1009,26 +748,145 @@ _LIVE_MAX_TARGETS = 16
 #: How long ``find_ui`` waits for the gateway to say which language the user's
 #: dashboard shows (an in-memory read; no tab is asked).
 _UI_LANG_WAIT_SECONDS = 1.0
+#: How long ``get_member_capabilities`` waits for its route: past the route's
+#: own 20 s deadline on the read (``_bounded_read.GET_TIMEOUT_SECS``).
+_MEMBER_CAPABILITIES_WAIT_SECONDS = 30.0
 
 
 def _dashboard_ui_lang() -> str | None:
     """The language the caller's dashboard tab renders, or ``None`` when unknown.
 
     One bounded ask of the gateway (``GET /api/guide/agent/language``), fed by
-    the ``X-UI-Lang`` header of the user's own latest send in this chat. Never
-    fails the search: a refusal, no tab or a timeout leaves the labels in the
-    question's language, as before.
+    the ``X-UI-Lang`` header of the user's own latest send in this chat, else
+    the configured dashboard language. It never fails its caller: a refusal
+    or a timeout reads as ``None``.
+    """
+    return _ui_lang_of(_dashboard_language())
+
+
+def _ui_lang_of(answer: dict[str, Any]) -> str | None:
+    """The language a gateway answer names in ``ui_lang``, or ``None`` when it names none."""
+    tag = answer.get("ui_lang")
+    return tag if isinstance(tag, str) and tag else None
+
+
+def _dashboard_language() -> dict[str, Any]:
+    """The gateway's language answer for this session, or ``{}`` when it could not be asked.
+
+    Besides ``ui_lang`` it carries, for an app's own session, that app's
+    declared guide targets (:func:`_with_app_targets`).
     """
     sk, err = _strict_session_key()
     if err:
-        return None
+        return {}
     try:
         d = _get("/api/guide/agent/language", session_key=sk, timeout=_UI_LANG_WAIT_SECONDS)
     except Exception:  # a hint must never fail the search
         logger.debug("find_ui dashboard language lookup failed", exc_info=True)
-        return None
-    tag = d.get("ui_lang") if isinstance(d, dict) else None
-    return tag if isinstance(tag, str) and tag else None
+        return {}
+    return d if isinstance(d, dict) and not d.get("error") else {}
+
+
+def _with_app_targets(
+    d: dict[str, Any], answer: dict[str, Any], query: str, surface: str | None = None
+) -> dict[str, Any]:
+    """*d* with the declared app controls that match *query*.
+
+    *answer* is the gateway's language or observe answer, which carries
+    ``app_targets`` (``dashboard.handlers.guide._app_target_fields``): for an
+    app's own session (``app`` set) its own app's targets, put first; for the
+    person's session (``app`` empty) every enabled app's, put after the
+    dashboard's own results so an app's label never outranks them. A row offers
+    ``app.show`` as its guide_ref when the catalog would start it
+    (``guide_app_show.matching_targets``); otherwise ``_find_ui_next`` tells the
+    agent to answer in words. For an app's session it also drops every
+    guide_ref whose action that session may not start. When the gateway cut the
+    person's rows at its cap the result carries ``app_targets_truncated``.
+    """
+    app, rows = answer.get("app"), answer.get("app_targets")
+    if d.get("error") or not isinstance(rows, list):
+        return d
+    from kiro_crew.guide_app_show import APP_SESSION_ACTIONS, matching_targets
+
+    caller_app = app if isinstance(app, str) else ""
+    by_app: dict[str, dict[str, dict[str, str]]] = {}
+    for r in rows:
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str):
+            continue
+        name = str(r.get("app") or caller_app)
+        if name and (not caller_app or name == caller_app):
+            by_app.setdefault(name, {})[str(r["id"])] = {
+                "label": str(r.get("label") or ""),
+                "page": str(r.get("page") or ""),
+            }
+    terms = _query_terms(query)
+    # An app's own page is no dashboard surface: a search kept to one surface
+    # ("settings", "chat") gets none of the app's targets.
+    found = (
+        []
+        if surface
+        else [
+            row
+            for name, targets in by_app.items()
+            for row in matching_targets(name, targets, terms)
+        ]
+    )
+    results = d.get("results")
+    listed = results if isinstance(results, list) else []
+    kept = _startable_refs_only(listed, APP_SESSION_ACTIONS) if caller_app else listed
+    if answer.get("app_targets_truncated") is True and not surface:
+        # The gateway sent only the first apps' targets: a miss here is not proof.
+        d = {**d, "app_targets_truncated": True}
+    if not found:
+        return {**d, "results": kept} if isinstance(results, list) else d
+    if caller_app:
+        return {**d, "status": "ok", "ambiguous": False, "results": found + kept}
+    if not kept and len({row["app"] for row in found}) > 1:
+        return {**d, "status": "ok", "ambiguous": True, "tied": len(found), "results": found}
+    return {
+        **d,
+        "status": "ok",
+        "ambiguous": bool(kept) and d.get("ambiguous") is True,
+        "results": kept + found,
+    }
+
+
+def _startable_refs_only(rows: list[Any], allowed: frozenset[str]) -> list[Any]:
+    """*rows* without a guide_ref whose action is not in *allowed*.
+
+    An app's session may start only some actions: a guide_ref it would be
+    refused (``app_scoped_caller``) is not offered to it, whether the row came
+    from a search or from an area listing.
+    """
+    return [
+        (
+            {k: v for k, v in r.items() if k != "guide_ref"}
+            if isinstance(r, dict)
+            and isinstance(r.get("guide_ref"), dict)
+            and r["guide_ref"].get("action_id") not in allowed
+            else r
+        )
+        for r in rows
+    ]
+
+
+def _browse_for_caller(area: str, lang: str | None, offset: Any) -> dict[str, Any]:
+    """``find_ui``'s ``area`` listing, labelled in the dashboard's language.
+
+    The gateway's language answer also says whether the caller is an app's own
+    session; for one, the listing keeps only the guide_refs it may start, as a
+    search does (:func:`_with_app_targets`).
+    """
+    from kiro_crew.ui_index import browse_ui
+
+    answer = _dashboard_language()
+    d = browse_ui(area, lang, offset, label_lang=_ui_lang_of(answer))
+    app, entries = answer.get("app"), d.get("entries")
+    if d.get("error") or not isinstance(app, str) or not app or not isinstance(entries, list):
+        return d
+    from kiro_crew.guide_app_show import APP_SESSION_ACTIONS
+
+    return {**d, "entries": _startable_refs_only(entries, APP_SESSION_ACTIONS)}
 
 
 def _observable_ids(d: dict[str, Any]) -> list[str]:
@@ -1084,25 +942,29 @@ def _find_with_live(query: str, lang: str | None, surface: str | None) -> dict[s
     reported. Only when no observation could be asked (no observable id, or
     the call failed) is the language asked for on its own.
     """
-    from kiro_crew.ui_index import find_ui
+    from kiro_crew.ui_index import find_ui, relabel
 
     probe = find_ui(query, lang, surface)
     ids = _observable_ids(probe)
     obs = _observe(ids)
-    tag = obs.get("ui_lang")
-    shown = (tag or None) if isinstance(tag, str) else _dashboard_ui_lang()
-    d = find_ui(query, lang, surface, label_lang=shown) if shown else probe
-    return _with_live(d, obs=obs)
+    # An app's own session is never observed, so it always asks here. Either
+    # answer carries the declared app targets this caller may be offered.
+    answer = {} if isinstance(obs.get("ui_lang"), str) else _dashboard_language()
+    shown = _ui_lang_of(obs) or _ui_lang_of(answer)
+    d = probe
+    if shown:
+        # Searched again only when the dashboard's language reads the question
+        # or writes the labels in another locale than the first search did.
+        same = relabel(probe, lang, shown)
+        d = same if same is not None else find_ui(query, lang, surface, label_lang=shown)
+    return _with_app_targets(_with_live(d, obs=obs), answer or obs, query, surface)
 
 
 def _with_live(d: dict[str, Any], *, obs: dict[str, Any] | None = None) -> dict[str, Any]:
     """Add ``live`` to each search result: what the user's tab shows right now.
 
-    One bounded ask of the gateway for the curated ids among the results; the
-    gateway asks one tab and answers within the wait or not at all. A result
-    the tab did not answer for (no tab, a late reply, another build, an id no
-    tab can observe) is ``live: {status: not_observed}``. Never fails the
-    search: the static answer stands either way.
+    One bounded ask of the gateway, which asks one tab. A result the tab did not
+    answer for is ``live: {status: not_observed}``; the search never fails on it.
 
     A result whose plan the tab's state blocks also carries ``blocker``:
     ``gate_off`` (a gate on the path is off, with the ``setting_id`` that turns
@@ -1197,7 +1059,7 @@ def _blocker_for(
     scopes on its path that reported closed. A scope or predicate the tab did
     not know about (``unknown``) is never a blocker.
     """
-    if status in ("pointable", "offscreen"):
+    if status in _ON_SCREEN:
         return None
     gates = gates or {}
     unmet = [p for p in plan_predicates if predicate_states.get(p) == "unmet"]
@@ -1247,8 +1109,6 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # caller identity. Only the optional live observation of a search's
         # results resolves the strict key, and a refusal there leaves every
         # result not_observed instead of failing the search.
-        from kiro_crew.ui_index import browse_ui
-
         query, area = (args.get("query") or "").strip(), (args.get("area") or "").strip()
         if bool(query) == bool(area):
             return "Error: pass `query` to search or `area` to browse (one of them, not both)"
@@ -1259,8 +1119,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # Labels are spelled as the user's own dashboard shows them, whatever
         # language the question is in; ``lang`` only reads the question.
         if area:
-            shown = _dashboard_ui_lang()
-            d = browse_ui(area, args.get("lang") or None, args.get("offset") or 0, label_lang=shown)
+            d = _browse_for_caller(area, args.get("lang") or None, args.get("offset") or 0)
         else:
             d = _find_with_live(query, args.get("lang") or None, args.get("surface") or None)
             hint = _find_ui_next(d)
@@ -1278,11 +1137,19 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     if name == "find_setting":
         query = urllib.parse.urlencode({"q": args.get("query") or ""})
         d = _get(f"/api/cards/agent/settings?{query}", session_key=sk)
-        return _error_for(name, d) or _render({"settings": d.get("settings") or []})
+        return _error_for(name, d) or _render(
+            {"settings": d.get("settings") or [], "next": _FIND_SETTING_NEXT}
+        )
 
     if name == "get_member_capabilities":
         query = urllib.parse.urlencode({"member": args.get("member") or ""})
-        d = _get(f"/api/cards/agent/capabilities?{query}", session_key=sk)
+        # Past the route's own deadline on the read, so a slow Bot answers with
+        # the route's timed-out explanation instead of a bare transport timeout.
+        d = _get(
+            f"/api/cards/agent/capabilities?{query}",
+            session_key=sk,
+            timeout=_MEMBER_CAPABILITIES_WAIT_SECONDS,
+        )
         return _error_for(name, d) or _render(d)
 
     if name == "diagnose_settings":
@@ -1359,17 +1226,13 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
 #: Consumes the per-call caller block the gateway injects rather than reading
 #: identity from its own process, and refuses a caller the gateway cannot name.
 #: Kept in step with ``mcp_discovery._MANAGED_SERVERS_CALLER_AWARE``.
-ADVERTISE_CALLER_IDENTITY = True
+ADVERTISE_CALLER_IDENTITY = SERVER.advertise_caller_identity
 
 
 def run_mcp_server() -> None:
     """Run the MCP stdio server — reads JSON-RPC from stdin, writes to stdout."""
     run_mcp_stdio_loop(
-        SERVER_NAME,
-        SERVER_VERSION,
-        _list_tools,
-        _call_tool,
-        advertise_caller_identity=ADVERTISE_CALLER_IDENTITY,
+        SERVER_NAME, SERVER_VERSION, _list_tools, _call_tool, **SERVER.loop_options()
     )
 
 

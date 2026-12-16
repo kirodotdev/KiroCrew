@@ -42,7 +42,7 @@ const TEAMS = {
   jwt_available: false, // HAS_JWT is fixed when teams.client is first imported
 }
 const WHATSAPP = {
-  configured: false, connected: false, connect_error: WA_STATUS, read_only: false,
+  configured: false, connected: false, connect_error: WA_STATUS, connect_failed: true, read_only: false,
   enabled: true, dm_policy: 'self', allowed_wa_ids: [], groups: [], session_folder: '',
   state: 'unpaired',
 }
@@ -66,7 +66,7 @@ describe('Teams', () => {
     get.teams.mockResolvedValue({ ...TEAMS, ...card('/gw/bin/python -m pip install PyJWT') })
     renderWithProviders(<TeamsPanel />)
     expect(await screen.findByTestId('sdk-install-command')).toBeInTheDocument()
-    expect(text()).toMatch(/restart the gateway/i)
+    expect(text()).toMatch(/then restart .+'s background service and turn .+ on/i)
   })
 
   it('after install, before restart: the alert says to restart the gateway', async () => {

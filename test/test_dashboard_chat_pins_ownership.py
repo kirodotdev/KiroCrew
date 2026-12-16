@@ -256,7 +256,7 @@ async def test_delete_by_query_falls_back_to_message_ts_for_legacy(tmp_path):
         assert state._chat_pins == []
 
 
-# ── Concurrency regression: slot replaced between pre-check and lock ──
+# ── Concurrency: slot replaced between pre-check and lock ──
 
 
 @pytest.mark.asyncio
@@ -502,7 +502,6 @@ async def test_own_app_create_list_delete_success(tmp_path):
     state.get_or_create_slot("slot-own", app="app-x")
 
     async with _client(tmp_path, state=state, app_name="app-x") as client:
-        # Create
         resp = await client.post(
             "/api/chat/pins",
             json={

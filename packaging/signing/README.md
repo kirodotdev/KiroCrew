@@ -30,7 +30,21 @@ warnings).
   the actual `.app` at sign time, listing every nested Mach-O binary (notarization
   rejects any that is not Developer-ID signed); `sign.sh` runs it.
 - `sign.sh` — CI script that packages, uploads, submits to the signing
-  service, polls, downloads, and verifies the signed artifact.
+  service, polls, downloads, and verifies the signed artifact. A manifest of
+  100,000 bytes or more is signed in parts (see `split-manifest.py`); a smaller
+  one is one request, as always.
+- `split-manifest.py` — the service refuses a request body over 102,400 bytes.
+  `plan` cuts the backend files under `Contents/Resources` of an oversized
+  manifest into part requests under 90,000 bytes each, plus one final request.
+  Every request, parts and final, also lists the shell entries (helper apps,
+  frameworks, their Helpers, ShipIt): each task ends with the service's app
+  pass, which signs the frameworks and fails on one whose nested executables
+  are unsigned. A task takes as long as the tree it is given, so `stage` builds
+  each part its own input: the app without the backend files that part does not
+  list. `merge` copies a part's signed backend files out of the zip the
+  service returned into the local `.app`; the final request signs the shell
+  over the whole merged app.
+  `test/test_signing_split.py` drills it and `sign.sh` against a fake service.
 - `sign-dmg.sh` — the second signing task: Developer-ID signs the rebuilt DMG
   through the signing service with a `type: dmg` manifest, so Gatekeeper accepts
   it and it can be stapled. Mirrors `sign.sh`'s flow.
@@ -39,6 +53,11 @@ warnings).
   jittered doubling backoff, five attempts and at most 300s of waiting; any other
   failure is reported at once. `test/test_cdsigner_submit.py` drills it against a
   scripted fake `awscurl`.
+- `notarize-image.sh` — the fallback when `notarytool` refuses the signed zip
+  itself (exit 64, "must be a zip archive", before any upload): logs what the zip
+  is, then unpacks it and builds an unsigned disk image of the app for
+  `notarize.sh` to submit instead. `test/test_notarize_image.py` drills it against
+  a fake `hdiutil`.
 - `notarize.sh` — submits a file to the Apple notary service and polls
   `notarytool info` for the verdict, retrying transient request failures
   (NSURLErrorDomain timeouts, 5xx) with exponential backoff inside a 30m hard
@@ -48,14 +67,20 @@ warnings).
   single timed-out status request fail the job even after Apple had Accepted
   the submission. Fail-closed: `Invalid`/`Rejected` pulls the itemized Apple
   log and exits non-zero; the Gatekeeper `spctl` gates in the workflow are
-  unchanged. Used for both the app zip and the DMG.
+  unchanged. Used for both the app zip and the DMG. A `submit` that exits 64
+  (`notarytool` refused the file before any upload) is not retried: the script
+  exits 64 at once so the workflow can submit something else.
 - `build-dmg.sh` — replaces the unsigned app inside electron-builder's branded
   DMG layout template with the signed/stapled app, then shrinks and recompresses
   the image before the DMG signing and notarization stages.
 
   The mounted-volume phase races Spotlight and XProtect, which start reading
   the freshly-copied app and can hold the volume against ejection ("Resource
-  busy") — the same transient class electron-builder retries on. The script
+  busy"). electron-builder's own dmgbuild step hits the same race, so
+  `run_electron_builder_with_retry` in `packaging/desktop-electron-builder.sh` treats an
+  hdiutil "Resource busy" as transient: it detaches the device dmgbuild left
+  attached through `hdiutil-detach.sh`, then retries within its three-attempt
+  budget. The script
   layers its defenses: `-nobrowse` keeps the volume out of Finder, and the
   eject gets bounded retries with a synced force fallback (see
   `hdiutil-detach.sh`). hdiutil calls run without `-quiet`, because
@@ -134,6 +159,20 @@ and uses its canonical JSON, key-id derivation, runners and `kms_sign_digest`
 rather than carrying copies, so there is one signer to audit. The two schemas
 keep the two verifiers apart; the key grant is one grant, and a principal that
 may sign videos may sign a CLI manifest.
+
+The Linux desktop update manifest is the third document on that key
+(`desktop-linux-manifest.py`, schema `kirocrew-desktop-linux-update-v1`).
+`publish-linux.yml` signs one per (version, arch, format) with the same role
+and `CLI_MANIFEST_SIGNING_KEY_ARN`, over the exact payload bytes, and embeds
+payload and signature in the electron-updater feed as `kirocrewSignedManifest`.
+The app pins this PEM in `website/electron/runtime/update/linux-manifest.js`
+and installs a Linux update only when the downloaded file's sha512 and size
+match that manifest and its version, arch, format and edition (file name) are
+the ones the install expects. The channel is not signed, because the stable feed
+is copied to insider byte for byte. A feed without it is refused: the signer and the check
+ship in one release, so a build that checks never reads an unsigned feed, and
+builds from before the check ignore the field. Rotating the key means
+updating that pin as well.
 
 ### Trust-root configuration
 

@@ -43,8 +43,10 @@ event loop.
   cross-process safety is handled by its ``fcntl.flock`` store lock.
 * Timer (re)arming after a mutation is owned by CronService itself (via
   ``_arm_timer`` / ``call_soon_threadsafe``): no caller has to drain an arm.
-* If a cron job is executing when ``remove_all()`` is called (e.g. on disable),
-  the running job completes its current iteration but won't be scheduled again.
+* If a cron job is executing when ``remove_all_async()`` or ``remove_job_async()``
+  removes it, that run is ended and delivers nothing. The synchronous
+  ``remove_all()`` and ``remove_job()`` run off the gateway loop and leave a run in
+  flight to finish; it is not scheduled again.
 """
 from __future__ import annotations
 
@@ -54,6 +56,7 @@ from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 from kiro_crew.cron_script import resolve_script_path
+from kiro_crew.cron_service.removed_runs import end_removed_runs
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -255,9 +258,9 @@ class CronSDK:
         Raises ``ValueError`` on rejection (SEL-audited).
         """
         if command:
-            from kiro_crew.mcp_cron import _vet_shell_command
+            from kiro_crew.mcp_cron import _command_cron_platform_refusal, _vet_shell_command
 
-            err = _vet_shell_command(command)
+            err = _vet_shell_command(command) or _command_cron_platform_refusal()
             if err:
                 sel().log_api_access(
                     caller="cron_sdk",
@@ -313,6 +316,51 @@ class CronSDK:
             return f"{file_path}:{func_name}"
         return script
 
+    def _vet_agent(
+        self,
+        name: str,
+        agent: str,
+        agent_sequence: list[str] | None,
+        command: str,
+        script: str,
+    ) -> None:
+        """Refuse a job that starts a model turn and names none of the app's agents.
+
+        Such a job would run on the owner's default agent, with every tool the owner
+        has (``cron_service.identity.app_schedule_lacks_agent``). Raises
+        ``ValueError`` (SEL-audited) before anything is stored. In memory only.
+        """
+        from kiro_crew.cron_service.identity import APP_JOB_NEEDS_AGENT, app_schedule_lacks_agent
+
+        if app_schedule_lacks_agent(
+            agent or "", "", agent_sequence=agent_sequence, command=command, script=script
+        ):
+            sel().log_api_access(
+                caller="cron_sdk",
+                operation="cron_agent_vetted",
+                outcome="denied",
+                resources=f"app={self._owner_prefix} cron={name}",
+                error=APP_JOB_NEEDS_AGENT,
+            )
+            raise ValueError(APP_JOB_NEEDS_AGENT)
+
+    def _vet_update_agent(self, job_id: str, kwargs: dict[str, Any]) -> None:
+        """The :meth:`_vet_agent` rule for an update that changes ``agent_id``."""
+        if "agent_id" not in kwargs:
+            return
+        from kiro_crew.cron_service.identity import APP_JOB_NEEDS_AGENT, app_update_lacks_agent
+
+        job = self._find_owned_job(job_id)
+        if job is not None and app_update_lacks_agent(job, str(kwargs["agent_id"] or "")):
+            sel().log_api_access(
+                caller="cron_sdk",
+                operation="cron_agent_vetted",
+                outcome="denied",
+                resources=f"app={self._owner_prefix} job={job_id}",
+                error=APP_JOB_NEEDS_AGENT,
+            )
+            raise ValueError(APP_JOB_NEEDS_AGENT)
+
     def _add_job_kwargs(
         self,
         name: str,
@@ -333,8 +381,11 @@ class CronSDK:
         approval_mode: str,
         timeout_secs: int,
         timeout: int,
+        strict_schedule: bool = False,
         folder_id: str = "",
         app_manifest_digest: str = "",
+        auto_pause_after_failures: int | None = None,
+        alert_after_failures: int | None = None,
     ) -> dict[str, Any]:
         """Build the kwargs common to the sync/async ``CronService.add_job``.
 
@@ -369,12 +420,17 @@ class CronSDK:
           30s for a script when it is unset, so without it an app cannot create
           a command job with a wake budget under 305s at all.
         """
+        self._vet_agent(name, agent, agent_sequence, command, script)
         # An app-created cron is NOT promoted to a member selection even when
         # ``agent`` names a crew member: apps are confined (as Spawn SDK confines
         # them with an agent-scope check) and must not reach a member's private
         # memory by naming it. The name is passed through as ``agent_id``, so an
         # app cron behaves exactly as it does on main and can only reach global
         # V1 memory.
+        # Read here, as the store reads them, so an unreadable value (an infinite
+        # float included) is the store's ValueError, not an OverflowError.
+        from kiro_crew.cron_service.fields import whole_seconds
+
         kwargs: dict[str, Any] = dict(
             name=name,
             message=message,
@@ -391,8 +447,8 @@ class CronSDK:
             timezone=timezone or "",
             skip_dates=skip_dates or None,
             approval_mode=approval_mode or "",
-            timeout_secs=int(timeout_secs) if timeout_secs else 0,
-            timeout=int(timeout) if timeout else 0,
+            timeout_secs=whole_seconds("timeout_secs", timeout_secs) if timeout_secs else 0,
+            timeout=whole_seconds("timeout", timeout) if timeout else 0,
             folder_id=folder_id or "",
             created_by=self._owner_prefix,
         )
@@ -402,6 +458,15 @@ class CronSDK:
         # no stamp, so their kwargs stay exactly what they were.
         if app_manifest_digest:
             kwargs["app_manifest_digest"] = app_manifest_digest
+        # Only when set, for the same reason: the manifest bridge is the one caller
+        # that asks for an exact start time.
+        if strict_schedule:
+            kwargs["strict_schedule"] = True
+        # Only when set, like the two above: a manifest entry's own failure limit.
+        if auto_pause_after_failures is not None:
+            kwargs["auto_pause_after_failures"] = auto_pause_after_failures
+        if alert_after_failures is not None:
+            kwargs["alert_after_failures"] = alert_after_failures
         return kwargs
 
     # ── Create ──
@@ -559,8 +624,11 @@ class CronSDK:
         approval_mode: str = "",
         timeout_secs: int = 0,
         timeout: int = 0,
+        strict_schedule: bool = False,
         folder_id: str = "",
         app_manifest_digest: str = "",
+        auto_pause_after_failures: int | None = None,
+        alert_after_failures: int | None = None,
     ) -> Any:
         """Atomic add-if-absent by job name; returns None when already present.
 
@@ -591,7 +659,11 @@ class CronSDK:
         # once per job, and never on the loop.
         script = await asyncio.to_thread(self._vet_command_script, name, command, script)
         job = await self._cron.add_job_if_absent_async(
-            lambda existing, n=name: existing.name == n,
+            # Owner-scoped, as list_jobs is: names are not unique in the store, so a
+            # user's or another app's job of the same name must not count as present.
+            lambda existing, n=name, o=self._owner_prefix: (
+                existing.name == n and getattr(existing, "created_by", "") == o
+            ),
             **self._add_job_kwargs(
                 name, message,
                 every_secs=every_secs, cron_expr=cron_expr, agent=agent,
@@ -600,8 +672,11 @@ class CronSDK:
                 enabled=enabled, timezone=timezone, skip_dates=skip_dates,
                 approval_mode=approval_mode, timeout_secs=timeout_secs,
                 timeout=timeout,
+                strict_schedule=strict_schedule,
                 folder_id=folder_id,
                 app_manifest_digest=app_manifest_digest,
+                auto_pause_after_failures=auto_pause_after_failures,
+                alert_after_failures=alert_after_failures,
             ),
         )
         if job is not None:
@@ -626,6 +701,36 @@ class CronSDK:
             for j in self._cron.list_jobs(include_disabled=True)
             if getattr(j, "created_by", "") == self._owner_prefix
         ]
+
+    async def list_jobs_async(self, include_disabled: bool = False) -> list[Any]:
+        """This app's own jobs, read fresh from the store (seam level 27).
+
+        The service's ``list_jobs_async``: the store is re-read under its lock on a
+        worker thread, so a pause the owner just made from the CLI or the dashboard
+        is seen, which :meth:`list_jobs`'s in-memory snapshot may miss for up to one
+        timer poll. Then held to the jobs this app owns (``created_by`` is
+        ``app:<name>``), like :meth:`list_jobs`. *include_disabled* keeps paused jobs,
+        as on the service, whose default leaves them out. A non-bool is
+        ``ValueError``. Follow it with :meth:`raise_if_store_unreadable` before
+        deciding there is nothing to change.
+        """
+        if type(include_disabled) is not bool:
+            raise ValueError("include_disabled must be a boolean")
+        jobs = await self._cron.list_jobs_async(include_disabled)
+        return [j for j in jobs if getattr(j, "created_by", "") == self._owner_prefix]
+
+    def raise_if_store_unreadable(self) -> None:
+        """Raise ``backend_sdk.CronStoreUnreadable`` when the last store load failed (level 27).
+
+        The service's own latch, read with no I/O, so it is safe on the event loop. An
+        unreadable ``crons.json`` loads as an EMPTY job list without raising, so an app
+        that compares its jobs with what it wants would otherwise report a no-op over a
+        corrupt store. Call it right after :meth:`list_jobs_async`, which refreshes the
+        latch under the store lock; asked first, it is one poll stale. It says only
+        whether the store this app's jobs live in could be read; the error is the
+        service's own, worded once for every caller.
+        """
+        self._cron.raise_if_store_unreadable()
 
     # ── Remove one ──
 
@@ -653,6 +758,8 @@ class CronSDK:
         result = await self._cron.remove_job_async(
             job_id, actor=self._owner_prefix, source="cron_sdk"
         )
+        if result:
+            await end_removed_runs(self._cron, [job_id])
         self._audit_remove(job_id)
         return result
 
@@ -723,6 +830,7 @@ class CronSDK:
         self._assert_owned(job_id, "cron_update_job")
         if "enabled" in kwargs or "user_paused" in kwargs:
             raise ValueError("Use set_enabled or set_enabled_async to pause/resume a job")
+        self._vet_update_agent(job_id, kwargs)
         result = _run_sync_mutator(self._cron.update_job, job_id, _api="update_job", **kwargs)
         self._audit_update(job_id)
         return result
@@ -733,6 +841,7 @@ class CronSDK:
         self._assert_owned(job_id, "cron_update_job")
         if "enabled" in kwargs or "user_paused" in kwargs:
             raise ValueError("Use set_enabled or set_enabled_async to pause/resume a job")
+        self._vet_update_agent(job_id, kwargs)
         result = await self._cron.update_job_async(job_id, **kwargs)
         self._audit_update(job_id)
         return result
@@ -745,6 +854,27 @@ class CronSDK:
             resources=job_id,
         )
         logger.info("App %s updated cron job: %s", self._app_name, job_id)
+
+    # ── Run now ──
+
+    async def run_job_async(self, job_id: str) -> bool:
+        """Run a job this app owns now, off schedule, leaving its schedule as it is.
+
+        ``True`` means the run was dispatched, as by the dashboard's Run button (a
+        paused job runs too); ``False`` means a run of it is already in flight, or
+        the gateway is restarting.
+        Raises ``PermissionError`` (SEL-audited) for a job this app does not own.
+        Async only: the run starts as a task on the running loop.
+        """
+        self._assert_owned(job_id, "cron_run_job")
+        started = self._cron.trigger_run(job_id, expected_owner=self._owner_prefix)
+        sel().log_api_access(
+            caller=f"app:{self._app_name}",
+            operation="cron_run_job",
+            outcome="ok" if started else "rejected",
+            resources=job_id,
+        )
+        return started
 
     # ── Remove all (atomic) ──
 
@@ -781,6 +911,7 @@ class CronSDK:
         the cross-process orphan window), with the same all-or-nothing
         guarantee and ``CronStoreBusy`` propagation."""
         removed = await self._cron.remove_jobs_by_owner(self._owner_prefix)
+        await end_removed_runs(self._cron, removed)
         self._audit_remove_all(removed)
         return len(removed)
 

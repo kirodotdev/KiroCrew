@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import os
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 from kiro_crew.secrets.vault import SecretValue, SecretVault
+from kiro_crew.testing import wait
 
 
 @pytest.fixture
@@ -207,9 +212,83 @@ def test_restrict_to_owner_called_on_read(tmp_path, monkeypatch):
     assert ".vault_key" in calls[0]
 
 
+# ── Key birth: only a whole 32-byte key is ever used ──
+
+
+@pytest.mark.parametrize("size", [0, 16])
+def test_a_short_key_beside_a_store_is_refused(tmp_path, size):
+    """A key file that is not 32 bytes next to secrets.enc fails every reader."""
+    vault = SecretVault(tmp_path)
+    vault.set_sync("A", "x")
+    vault._key_path.write_bytes(b"k" * size)
+    for read in (
+        lambda: vault.derive_subkey("cron-grant-pin"),
+        lambda: vault.get("A"),
+        lambda: vault.set_sync("B", "y"),
+    ):
+        with pytest.raises(ValueError, match="wrong length"):
+            read()
+    assert vault._key_path.stat().st_size == size
+
+
+def test_a_short_key_with_no_store_is_replaced(tmp_path):
+    """With no store nothing was encrypted under an empty key, so first use replaces it."""
+    vault = SecretVault(tmp_path)
+    (tmp_path / ".vault").mkdir()
+    vault._key_path.write_bytes(b"")
+    subkey = vault.derive_subkey("cron-grant-pin")
+    key = vault._key_path.read_bytes()
+    assert len(key) == 32
+    assert subkey == hmac.new(key, b"cron-grant-pin", hashlib.sha256).digest()
+
+
+def test_a_first_use_racing_another_reads_the_finished_key(tmp_path, monkeypatch):
+    """A caller that meets the key file created but not yet written gets the written key."""
+    import kiro_crew.secrets.vault as vault_mod
+
+    real_restrict, real_lock = vault_mod.restrict_to_owner, vault_mod.file_lock
+    first = threading.current_thread()
+    progressed = threading.Event()
+    results: list = []
+    created: list = []
+
+    def race() -> None:
+        try:
+            results.append(SecretVault(tmp_path).derive_subkey("p"))
+        except Exception as exc:  # the assertion below reports it
+            results.append(exc)
+        finally:
+            progressed.set()
+
+    racer = threading.Thread(target=race)
+
+    def restrict(path):
+        # The first caller's only call is the one between creating the file and writing the key.
+        if threading.current_thread() is first and racer.ident is None:
+            created.append(os.stat(path).st_ino)
+            racer.start()
+            progressed.wait(timeout=wait.default_timeout())
+        real_restrict(path)
+
+    @contextmanager
+    def lock(fd, **kwargs):
+        if threading.current_thread() is racer:
+            progressed.set()
+        with real_lock(fd, **kwargs):
+            yield
+
+    monkeypatch.setattr(vault_mod, "restrict_to_owner", restrict)
+    monkeypatch.setattr(vault_mod, "file_lock", lock)
+    subkey = SecretVault(tmp_path).derive_subkey("p")
+    racer.join(timeout=wait.default_timeout())
+    assert not racer.is_alive()
+    assert results == [subkey]
+    assert (tmp_path / ".vault" / ".vault_key").stat().st_ino == created[0]  # never replaced
+
+
 # ── Agent isolation: the .vault keystone leaf denies same-UID reads ──
 #
-# GPT 5.6 review flagged (vault.py:217): a prompt-injected agent running as the
+# A review concern (vault.py): a prompt-injected agent running as the
 # same UID can `import SecretVault` / `open('.vault/...')` and read plaintext,
 # so "revert until .vault is hidden by every agent OS sandbox". This is a false
 # positive for the Kiro Crew agent path: `.vault` is registered as a keystone
@@ -565,3 +644,51 @@ async def test_a_revisioned_delete_removes_only_the_entry_that_write_stored(
     assert await vault.delete_if_revision("tok", second) is True
     assert vault.get("tok") is None
     assert await vault.delete_if_revision("tok", second) is False
+
+
+def _deny_store(monkeypatch, store: Path) -> None:
+    """Refuse every stat/read of *store* the way macOS data protection does, and
+    give ``Path.exists`` CPython 3.14's answer (False on any OSError)."""
+    import errno
+
+    real_stat = os.stat
+
+    def _stat(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(store):
+            raise PermissionError(errno.EPERM, "Operation not permitted", os.fspath(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", _stat)
+    monkeypatch.setattr(Path, "exists", lambda self, **_: os.path.exists(self))
+
+
+def test_unreadable_store_is_not_read_as_absent(tmp_path, monkeypatch) -> None:
+    """A delete over a store the OS refuses must raise, not no-op, so a
+    sign-out cannot report success while the credential stays on disk."""
+    vault = SecretVault(tmp_path)
+    vault.set_sync("kas.token", "secret")
+    store = tmp_path / ".vault" / "secrets.enc"
+
+    with monkeypatch.context() as mp:
+        _deny_store(mp, store)
+        with pytest.raises(PermissionError):
+            vault.delete_sync("kas.token")
+        with pytest.raises(PermissionError):
+            vault.list_names()
+        before = store.read_bytes()
+        with monkeypatch.context() as mp:
+            _deny_store(mp, store)
+            # A write over a store it cannot see must not replace it with a
+            # store holding only the new entry.
+            with pytest.raises(PermissionError):
+                vault.set_sync("other", "x")
+        assert store.read_bytes() == before
+    assert store.is_file()
+    assert vault.list_names() == ["kas.token"]
+
+
+def test_missing_store_still_reads_as_absent(tmp_path) -> None:
+    vault = SecretVault(tmp_path)
+    vault.delete_sync("kas.token")
+    assert vault.list_names() == []
+    assert not (tmp_path / ".vault" / "secrets.enc").exists()

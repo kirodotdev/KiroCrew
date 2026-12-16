@@ -20,11 +20,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from redaction_structured_cases import github_classic
 
 from kiro_crew import agent_state
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.config.paths import config_dir
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.handlers import agent_templates
 from kiro_crew.dashboard.handlers.agent_templates import (
     api_agent_template_create,
@@ -36,7 +38,12 @@ from kiro_crew.dashboard.handlers.agents import (
     api_default_agent,
     default_template_eligible,
 )
+from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.webhooks import token_store
+
+# An AWS key ID is an Identifier with the structured detectors on, so the
+# credential-shaped name these tests expect to be masked is a GitHub token.
+SECRET = github_classic(seed=13)
 
 
 @pytest.fixture(autouse=True)
@@ -114,8 +121,8 @@ def _EXECUTION_FOR(template_id: str) -> dict:
 
 
 def _seed_cron(agent_id: str, name: str = "nightly triage", **extra) -> None:
-    config_dir().mkdir(parents=True, exist_ok=True)
-    (config_dir() / "crons.json").write_text(
+    (config_dir() / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (config_dir() / _CRONS_FILE).write_text(
         json.dumps(
             {
                 "jobs": [
@@ -200,6 +207,23 @@ async def test_roster_marks_editability_and_references(agents_dir):
 
 
 @pytest.mark.asyncio
+async def test_roster_names_the_agents_folder_it_reads(agents_dir, tmp_path):
+    """The tab's copy names this folder rather than ``~/.kiro/agents``, which
+    ``KIRO_HOME`` and a pod gateway move it away from: written from home with
+    ``~`` when it sits under home, and in full when it does not."""
+    _seed_config()
+    # Path.home() is patched, not HOME: Windows reads the home from USERPROFILE.
+    with patch("pathlib.Path.home", return_value=tmp_path / "elsewhere"):
+        resp = await api_agent_templates(_request("GET"))
+    assert resp.status == 200, resp.text
+    assert (await _body(resp)).get("agents_folder") == str(agents_dir)
+
+    with patch("pathlib.Path.home", return_value=tmp_path):
+        resp = await api_agent_templates(_request("GET"))
+    assert (await _body(resp)).get("agents_folder") == "~/agents"
+
+
+@pytest.mark.asyncio
 async def test_roster_flags_which_rows_the_picker_may_offer(agents_dir):
     """The writer's shared predicate appears as one display flag per row."""
     from kiro_crew.agent_discovery import AgentInfo
@@ -223,7 +247,7 @@ async def test_roster_flags_which_rows_the_picker_may_offer(agents_dir):
     assert rows["reviewer"] is True
     assert rows["scribe"] is False
     masked = AgentInfo(
-        name="AKIAIOSFODNN7EXAMPLE",
+        name=SECRET,
         filename="masked.json",
         description="",
         model="",
@@ -259,7 +283,7 @@ async def test_roster_flags_which_rows_the_picker_may_offer(agents_dir):
         ({"name": "scribe", "filename": "notes--scribe.json"}, "", False),
         (
             {
-                "name": "AKIAIOSFODNN7EXAMPLE",
+                "name": SECRET,
                 "filename": "masked.json",
             },
             "",
@@ -317,7 +341,7 @@ async def test_roster_masks_package_controlled_strings_like_the_sibling_rosters(
     identity itself would be masked is left out rather than half-shown."""
     from kiro_crew.dashboard.handlers.core import _SENSITIVE_MASK
 
-    probe = "AKIAIOSFODNN7EXAMPLE"
+    probe = SECRET
     _write(agents_dir, "SomePkg-atlas.json", name="atlas", description=f"key {probe}", model=probe)
     _write(agents_dir, "reviewer.json", description="benign")
     _write(agents_dir, f"{probe}.json", name=probe)
@@ -575,7 +599,14 @@ async def test_create_revalidates_the_source_identity_under_the_lock(agents_dir,
     monkeypatch.setattr(agents_handlers, "_spec_stem_on_disk", _second_claimant_then_check)
     resp = await api_agent_template_create(_request("POST", body={"name": "mine", "from": "atlas"}))
     assert resp.status == 409, resp.text
-    assert (await _body(resp))["code"] == "ambiguous_template_name"
+    payload = await _body(resp)
+    assert payload["code"] == "ambiguous_template_name"
+    # The locked re-check names what it found, the late claimant included.
+    d = _home_relative(agents_dir)
+    assert payload["error"] == (
+        "'atlas' matches more than one template file "
+        f"({d}/SomePkg-atlas.json, {d}/atlas.json); rename one first."
+    )
     assert not (agents_dir / "mine.json").exists()
 
 
@@ -601,7 +632,10 @@ async def test_create_refuses_a_source_replaced_by_another_file_under_the_lock(
     monkeypatch.setattr(agents_handlers, "_spec_stem_on_disk", _replace_source_then_check)
     resp = await api_agent_template_create(_request("POST", body={"name": "mine", "from": "atlas"}))
     assert resp.status == 409, resp.text
-    assert (await _body(resp))["code"] == "ambiguous_template_name"
+    payload = await _body(resp)
+    assert payload["code"] == "ambiguous_template_name"
+    # One file answers now, so there is no "more than one" list to give.
+    assert payload["error"] == "'atlas' matches more than one template file; rename one first."
     assert not (agents_dir / "mine.json").exists()
 
 
@@ -651,7 +685,13 @@ async def test_create_from_an_ambiguous_name_is_a_409_not_a_500(agents_dir):
     _seed_config()
     resp = await api_agent_template_create(_request("POST", body={"name": "mine", "from": "atlas"}))
     assert resp.status == 409, resp.text
-    assert (await _body(resp))["code"] == "ambiguous_template_name"
+    payload = await _body(resp)
+    assert payload["code"] == "ambiguous_template_name"
+    d = _home_relative(agents_dir)
+    assert payload["error"] == (
+        "'atlas' matches more than one template file "
+        f"({d}/SomePkg-atlas.json, {d}/atlas.json); rename one first."
+    )
     assert not (agents_dir / "mine.json").exists()
 
 
@@ -845,8 +885,8 @@ async def test_delete_fails_closed_when_the_cron_store_is_unreadable(agents_dir)
     (503) and unlinks nothing rather than reading the store as empty."""
     _write(agents_dir, "reviewer.json")
     _seed_config({"pr-bot": "kirocrew"}, default="pr-bot")
-    config_dir().mkdir(parents=True, exist_ok=True)
-    (config_dir() / "crons.json").write_text("{not json", encoding="utf-8")
+    (config_dir() / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (config_dir() / _CRONS_FILE).write_text("{not json", encoding="utf-8")
     resp = await api_agent_template_delete(_request("DELETE", "reviewer"))
     assert resp.status == 503, resp.text
     assert (await _body(resp))["code"] == "schedule_store_unreadable"
@@ -942,8 +982,8 @@ async def test_delete_guard_ignores_a_cron_record_the_scheduler_cannot_load(agen
     """A record without a ``schedule`` never runs; it holds nothing."""
     _write(agents_dir, "reviewer.json")
     _seed_config({"pr-bot": "kirocrew"}, default="pr-bot")
-    config_dir().mkdir(parents=True, exist_ok=True)
-    (config_dir() / "crons.json").write_text(
+    (config_dir() / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (config_dir() / _CRONS_FILE).write_text(
         json.dumps(
             {"jobs": [{"id": "job-x", "name": "broken", "message": "go", "agent_id": "reviewer"}]}
         ),
@@ -978,6 +1018,60 @@ async def test_default_crew_alias_is_not_a_template_reference(agents_dir):
     assert not (agents_dir / "reviewer.json").exists()
 
 
+def _seed_conductor_mode_agent(name: str) -> None:
+    cfg = KiroCrewConfig()
+    cfg.agent.crew_mode_agent = name
+    cfg.save()
+
+
+CONDUCTOR_REF = {"kind": "conductor", "id": "crew_mode_agent", "label": "conductor mode"}
+
+
+@pytest.mark.asyncio
+async def test_delete_refuses_the_template_conductor_mode_runs(agents_dir):
+    """``agent.crew_mode_agent`` is what every conductor-mode chat switches to;
+    deleting its template would leave conductor mode on a name nothing declares."""
+    _write(agents_dir, "my-conductor.json", prompt="dispatch work")
+    _seed_conductor_mode_agent("my-conductor")
+    resp = await api_agent_template_delete(_request("DELETE", "my-conductor"))
+    assert resp.status == 409, resp.text
+    assert (agents_dir / "my-conductor.json").exists()
+    body = await _body(resp)
+    assert body["code"] == "template_referenced"
+    assert body["references"] == [CONDUCTOR_REF]
+
+
+@pytest.mark.asyncio
+async def test_roster_lists_conductor_mode_among_a_templates_users(agents_dir):
+    _write(agents_dir, "my-conductor.json", prompt="dispatch work")
+    _seed_conductor_mode_agent("my-conductor")
+    body = await _body(await api_agent_templates(_request("GET")))
+    rows = {r["name"]: r for r in body["templates"]}
+    assert rows["my-conductor"]["used_by"] == [CONDUCTOR_REF]
+
+
+@pytest.mark.asyncio
+async def test_a_template_conductor_mode_does_not_name_still_deletes(agents_dir):
+    _write(agents_dir, "my-conductor.json")
+    _write(agents_dir, "reviewer.json")
+    _seed_conductor_mode_agent("my-conductor")
+    resp = await api_agent_template_delete(_request("DELETE", "reviewer"))
+    assert resp.status == 200, resp.text
+    assert not (agents_dir / "reviewer.json").exists()
+
+
+def test_the_conductor_mode_agent_matches_trimmed_against_every_alias():
+    """The guard reads the name the way conductor mode does (trimmed), against
+    each alias of the template (its declared name and its filename stem)."""
+    cfg = KiroCrewConfig()
+    cfg.agent.crew_mode_agent = " my-conductor "
+    refs = agent_templates.template_references(
+        {"My Conductor", "my-conductor"}, cfg, {}, [], [], []
+    )
+    assert refs == [CONDUCTOR_REF]
+    assert agent_templates.template_references({"reviewer"}, cfg, {}, [], [], []) == []
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "filename, reason",
@@ -1005,7 +1099,7 @@ async def test_delete_refuses_read_only_specs(agents_dir, filename, reason):
 def test_tombstone_keeps_the_older_grave_when_the_rename_is_refused(agents_dir, monkeypatch):
     """The rename to the fresh grave comes first and the older tombstone goes
     only after it succeeded: a refused rename (a sharing lock on Windows) must
-    leave the live file AND the previous recovery copy exactly as they were."""
+    leave the live file in place AND the previous recovery copy exactly as it was."""
     spec = agents_dir / "reviewer.json"
     spec.write_text("{}", encoding="utf-8")
     older = agents_dir / "reviewer.json.bak.1"
@@ -1014,12 +1108,12 @@ def test_tombstone_keeps_the_older_grave_when_the_rename_is_refused(agents_dir, 
     def refuse(self, target):  # noqa: ARG001 - Path.rename signature
         raise PermissionError("sharing violation")
 
-    monkeypatch.setattr(Path, "rename", refuse)
-    with pytest.raises(PermissionError):
-        agent_templates._tombstone(spec)
-    assert spec.exists()
-    assert older.read_text(encoding="utf-8") == '{"prompt": "older"}'
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "rename", refuse)
+        with pytest.raises(PermissionError):
+            agent_templates._tombstone(spec)
+        assert spec.exists()
+        assert older.read_text(encoding="utf-8") == '{"prompt": "older"}'
     # Two deletes of the same name within one second still get distinct graves.
     grave = agent_templates._tombstone(spec)
     spec.write_text("{}", encoding="utf-8")
@@ -1136,6 +1230,49 @@ async def test_delete_never_unlinks_a_row_whose_filename_is_not_a_spec_beneath_a
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("on_disk", [True, False], ids=["deleted", "missing"])
+async def test_delete_checks_the_spec_path_off_the_event_loop_thread(
+    agents_dir, monkeypatch, on_disk
+):
+    """``_spec_file_beneath`` resolves the agents directory and stats the spec;
+    on a mount that stopped answering those block for as long as the kernel
+    does, so the handler never calls it on the loop thread -- and its answer
+    (a deletable file, or ``None`` for a row naming nothing on disk) still
+    decides the response exactly as before."""
+    import threading
+
+    from kiro_crew.agent_discovery import AgentInfo
+    from kiro_crew.dashboard.handlers import agent_templates as module
+
+    if on_disk:
+        _write(agents_dir, "scratch.json", name="scratch")
+    _seed_config()
+    rows = [AgentInfo(name="scratch", filename="scratch.json", description="", model="")]
+    monkeypatch.setattr(module, "_find_infos", lambda _name: rows)
+    loop_thread = threading.get_ident()
+    calls: list[tuple[int, Path | None]] = []
+    real = module._spec_file_beneath
+
+    def tracked(agents_dir_arg, filename):
+        result = real(agents_dir_arg, filename)
+        calls.append((threading.get_ident(), result))
+        return result
+
+    monkeypatch.setattr(module, "_spec_file_beneath", tracked)
+    resp = await api_agent_template_delete(_request("DELETE", "scratch"))
+    if on_disk:
+        assert resp.status == 200, resp.text
+        assert not (agents_dir / "scratch.json").exists()
+        # The pre-lock check and the re-check under the spec lock both ran.
+        assert [result for _thread, result in calls] == [agents_dir / "scratch.json"] * 2
+    else:
+        assert resp.status == 404, resp.text
+        assert (await _body(resp))["code"] == "template_not_found"
+        assert [result for _thread, result in calls] == [None]
+    assert all(thread != loop_thread for thread, _result in calls), calls
+
+
+@pytest.mark.asyncio
 async def test_delete_never_unlinks_a_file_that_does_not_answer_to_the_requested_name(
     agents_dir, monkeypatch
 ):
@@ -1178,7 +1315,7 @@ async def test_delete_classifies_the_file_on_disk_not_the_row(agents_dir, monkey
 async def test_delete_refusal_masks_reference_labels_like_the_roster(agents_dir):
     from kiro_crew.dashboard.handlers.core import _SENSITIVE_MASK
 
-    probe = "AKIAIOSFODNN7EXAMPLE"
+    probe = SECRET
     _write(agents_dir, "reviewer.json")
     _seed_config({"pr-bot": "kirocrew"}, default="pr-bot")
     _seed_cron("reviewer", name=f"nightly {probe}")
@@ -1199,7 +1336,13 @@ async def test_delete_refuses_a_name_that_reaches_two_files(agents_dir):
     _seed_config({"pr-bot": "kirocrew"}, default="pr-bot")
     resp = await api_agent_template_delete(_request("DELETE", "bar"))
     assert resp.status == 409, resp.text
-    assert (await _body(resp))["code"] == "ambiguous_template_name"
+    payload = await _body(resp)
+    assert payload["code"] == "ambiguous_template_name"
+    d = _home_relative(agents_dir)
+    assert payload["error"] == (
+        "'bar' matches more than one template file "
+        f"({d}/bar.json, {d}/foo.json); rename one first."
+    )
     assert (agents_dir / "bar.json").exists() and (agents_dir / "foo.json").exists()
 
 
@@ -1237,7 +1380,13 @@ async def test_delete_revalidates_ambiguity_under_the_spec_lock(agents_dir, monk
     monkeypatch.setattr(module, "_find_infos", _probe_then_install)
     resp = await api_agent_template_delete(_request("DELETE", "bar"))
     assert resp.status == 409, resp.text
-    assert (await _body(resp))["code"] == "ambiguous_template_name"
+    payload = await _body(resp)
+    assert payload["code"] == "ambiguous_template_name"
+    d = _home_relative(agents_dir)
+    assert payload["error"] == (
+        "'bar' matches more than one template file "
+        f"({d}/Pkg-bar.json, {d}/bar.json); rename one first."
+    )
     assert (agents_dir / "bar.json").exists() and (agents_dir / "Pkg-bar.json").exists()
 
 
@@ -1316,12 +1465,12 @@ async def test_patch_definition_refuses_an_ambiguous_name(agents_dir):
         assert resp.status == 409, resp.text
         payload = await _body(resp)
         assert payload["code"] == "ambiguous_template_name"
-        # The refusal names both claimants by file name, never the absolute path.
+        # The refusal names both claimants by their folder and file name.
+        d = _home_relative(agents_dir)
         assert payload["error"] == (
-            "'atlas' matches more than one template file in ~/.kiro/agents/ "
-            "(SomePkg-atlas.json, atlas.json); rename one first."
+            "'atlas' matches more than one template file "
+            f"({d}/SomePkg-atlas.json, {d}/atlas.json); rename one first."
         )
-        assert str(agents_dir) not in payload["error"]
     for f in ("atlas.json", "SomePkg-atlas.json"):
         spec = json.loads((agents_dir / f).read_text(encoding="utf-8"))
         assert spec["prompt"] != "rewritten" and "model" not in spec
@@ -1350,7 +1499,8 @@ async def test_patch_revalidates_ambiguity_under_the_write_lock(agents_dir, monk
     payload = await _body(resp)
     assert payload["code"] == "ambiguous_template_name"
     # The locked re-check names what it found, the late claimant included.
-    assert "(SomePkg-atlas.json, atlas.json)" in payload["error"]
+    d = _home_relative(agents_dir)
+    assert f"({d}/SomePkg-atlas.json, {d}/atlas.json)" in payload["error"]
     assert json.loads((agents_dir / "atlas.json").read_text(encoding="utf-8"))["prompt"] == "mine"
 
 
@@ -1363,13 +1513,53 @@ def test_ambiguous_refusal_text_without_scanned_paths():
     )
 
 
+def test_ambiguous_refusal_text_names_each_claimant_by_its_own_folder(tmp_path):
+    """Claimants come from the agents folder and the crewmate folder, and
+    ``KIRO_HOME`` can put the agents folder outside the home, as a pod gateway
+    does: each claimant is named by its own folder, home-relative under the home
+    and absolute outside it."""
+    from kiro_crew.dashboard.handlers.agents import _AmbiguousTemplateName
+
+    home = tmp_path / "home"
+    pod_agents = tmp_path / "pod" / "kiro" / "agents"
+    mates = home / ".kiro" / "mates" / "agents"
+    with patch("pathlib.Path.home", return_value=home):
+        text = _AmbiguousTemplateName(
+            "atlas", (mates / "atlas.json", pod_agents / "SomePkg-atlas.json")
+        ).refusal_text()
+
+    assert text == (
+        "'atlas' matches more than one template file "
+        f"({pod_agents}/SomePkg-atlas.json, ~/.kiro/mates/agents/atlas.json); "
+        "rename one first."
+    )
+
+
+@pytest.mark.asyncio
+async def test_delete_ambiguity_refusal_names_the_agents_folder_outside_the_home(
+    agents_dir, tmp_path
+):
+    """The delete names its claimants from the agents folder it scanned, which
+    ``KIRO_HOME`` can put outside the home, as a pod gateway does."""
+    _write(agents_dir, "bar.json", name="baz")
+    _write(agents_dir, "foo.json", name="bar")
+    with patch("pathlib.Path.home", return_value=tmp_path / "home"):
+        _seed_config()
+        resp = await api_agent_template_delete(_request("DELETE", "bar"))
+    assert resp.status == 409, resp.text
+    assert (await _body(resp))["error"] == (
+        "'bar' matches more than one template file "
+        f"({agents_dir}/bar.json, {agents_dir}/foo.json); rename one first."
+    )
+
+
 def test_ambiguous_refusal_text_masks_a_credential_shaped_file_name(tmp_path):
     """File names are written by whoever writes the agents directory, so a
     credential-shaped one is masked like every other agents-directory string."""
     from kiro_crew.dashboard.handlers.agents import _AmbiguousTemplateName
     from kiro_crew.dashboard.handlers.core import _SENSITIVE_MASK
 
-    probe = "AKIAIOSFODNN7EXAMPLE"
+    probe = SECRET
     exc = _AmbiguousTemplateName("atlas", (tmp_path / "atlas.json", tmp_path / f"{probe}.json"))
     text = exc.refusal_text()
     assert probe not in text
@@ -1393,6 +1583,30 @@ async def test_patch_definition_shape_is_validated(agents_dir, body):
     resp = await api_agent_detail(_request("PATCH", "reviewer", body))
     assert resp.status == 400
     assert (await _body(resp))["code"] == "invalid_definition"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "keys"),
+    [
+        ({"description": "new", "mcpServers": {"srv": {"command": "x"}}}, ["mcpServers"]),
+        ({"resources": ["file:///home/x/notes.md"]}, ["resources"]),
+        ({"prompt": "p", "resources": [], "mcpServers": {}}, ["mcpServers", "resources"]),
+    ],
+)
+async def test_patch_refuses_the_read_only_keys_and_writes_nothing(agents_dir, body, keys):
+    """The tab shows MCP servers and resources read-only, so a PATCH carrying either
+    is refused by name rather than answered 200 with the key dropped, and none of
+    its keys is written."""
+    _write(agents_dir, "reviewer.json", description="old", prompt="old", mcpServers={})
+    _seed_config()
+    before = (agents_dir / "reviewer.json").read_text(encoding="utf-8")
+    resp = await api_agent_detail(_request("PATCH", "reviewer", body))
+    assert resp.status == 400, resp.text
+    payload = await _body(resp)
+    assert payload["code"] == "definition_key_read_only"
+    assert payload["keys"] == keys
+    assert (agents_dir / "reviewer.json").read_text(encoding="utf-8") == before
 
 
 # ── PATCH: granting Crew's spawn tools declares the control plane ──────

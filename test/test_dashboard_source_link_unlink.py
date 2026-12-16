@@ -15,6 +15,7 @@ the shared links, slots and request builders in ``dashboard_source_link_unlink_h
 
 from __future__ import annotations
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -223,7 +224,9 @@ class TestPersistenceRoundTrip:
         key = _identity_key(PR_A)
         hkey = "cron:job99"
         # Seed the transcript metadata with a persisted dismissal.
-        state.conversation_log.update_metadata(hkey, {"dismissed_source_links": [key]})
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata, hkey, {"dismissed_source_links": [key]}
+        )
 
         # A fresh slot bound to that transcript that could NOT read the set.
         slot = _ChatSlot("cron-job99")
@@ -253,7 +256,9 @@ class TestPersistenceRoundTrip:
         state = _make_state(tmp_path)
         key = _identity_key(PR_A)
         hkey = "cron:jobEW"
-        state.conversation_log.update_metadata(hkey, {"dismissed_source_links": [key]})
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata, hkey, {"dismissed_source_links": [key]}
+        )
 
         # Bound, unhydrated, EMPTY window (no messages) -> empty-window save branch.
         slot = _ChatSlot("cron-jobEW")
@@ -285,7 +290,9 @@ class TestPersistenceRoundTrip:
         on_disk = _identity_key(PR_A)
         tentative = _identity_key(PR_B)
         hkey = "cron:jobTX"
-        state.conversation_log.update_metadata(hkey, {"dismissed_source_links": [on_disk]})
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata, hkey, {"dismissed_source_links": [on_disk]}
+        )
 
         slot = _ChatSlot("cron-jobTX")
         slot.linked_session_key = hkey
@@ -321,8 +328,10 @@ class TestPersistenceRoundTrip:
         committed_newer = _identity_key(PR_B)  # committed on disk AFTER the prefetch
         hkey = "cron:jobSTALE"
         # Disk already carries BOTH: the stale-known one and a newer committed one.
-        state.conversation_log.update_metadata(
-            hkey, {"dismissed_source_links": [stale_known, committed_newer]}
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            hkey,
+            {"dismissed_source_links": [stale_known, committed_newer]},
         )
 
         slot = _ChatSlot("cron-jobSTALE")
@@ -458,15 +467,10 @@ class TestUnlinkEndpoint:
 
     @pytest.mark.asyncio
     async def test_rebound_transcript_is_rejected_even_when_identity_and_stamp_match(self):
-        """A live slot can be REBOUND to a different transcript (a cron/workflow
-        injector assigning ``linked_session_key`` on an already-existing slot)
-        without changing ``row_identity`` or ``created_at``. The client staged
-        its confirm against the OLD binding, so the ``expect`` triple carries the
-        old (empty) ``linked_session_key``; the slot now carries a new one. The
-        gate must reject 409 rather than land the dismissal on the replacement
-        transcript the user never chose. Without the transcript binding in the
-        triple the row_identity+created_at would match and this would wrongly
-        pass — this is the GPT F1 rebind finding."""
+        """A slot rebound to another transcript rejects a stale confirm with 409.
+
+        An injector can set ``linked_session_key`` without changing ``row_identity`` or
+        ``created_at``, so the ``expect`` triple must include the transcript binding."""
         slot = _slot()
         state_slots = {"s1": slot}
         key = _identity_key(PR_A)
@@ -723,7 +727,7 @@ class TestUnlinkEndpoint:
 
     @pytest.mark.asyncio
     async def test_persist_writes_only_the_dismissed_field_never_a_full_save(self):
-        # GPT 5.6: a full-slot save rebuilds title/tags/folder from the requesting
+        # A full-slot save rebuilds title/tags/folder from the requesting
         # slot's live fields, so on a shared transcript it can revert a sibling
         # alias's committed rename. The unlink must persist ONLY the
         # dismissed_source_links field via update_metadata (a merge that leaves

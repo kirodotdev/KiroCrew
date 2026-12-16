@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Mapping
 from datetime import datetime, timezone
 
 from kiro_crew.auth.provider import KasAuthProvider
-from kiro_crew.auth.store import KasToken, TokenStore, TokenStoreError
+from kiro_crew.auth.store import KasToken, TokenStore
+from kiro_crew.auth.whoami import recorded_start_url
 from kiro_crew.config.paths import data_home
 
 logger = logging.getLogger(__name__)
@@ -51,42 +53,117 @@ def _usable(token: KasToken) -> bool:
     return token.is_usable()
 
 
-def vault_holds_identity() -> bool:
-    """True when Crew's own vault stores a USABLE Kiro identity (of any stored kind).
+def vault_holds_identity(*, warn: bool = True) -> bool:
+    """True when Crew's own vault is the sign-in: it stores an entry, usable or not.
 
     The spawn-time question the KAS relay asks before choosing its auth owner
-    (:mod:`kiro_crew.acp.kas_host_auth`), also reported by ``kirocrew doctor``.
-    A plain read of the vault -- no refresh, no network -- that never raises: a
-    missing, unreadable, or linked vault directory is ``False`` (the unreadable
-    case logged at WARNING), and so is an identity whose access token has expired
-    with no refresh token to renew it -- that entry cannot answer a single
-    callback, so handing the spawn to it would only shadow a working ``kiro-cli
-    login``. Both degrade to the kiro-cli-owned spawn rather than failing the
-    spawn. Blocking file IO -- call off the loop.
+    (:mod:`kiro_crew.acp.kas_host_auth`), also reported by ``kirocrew doctor``
+    and asked by the dashboard's usage poll. Answered by the shared sign-in
+    resolver (:func:`kiro_crew.lts_sign_in.select`, oss policy), so it picks
+    the source the LTS checks pick: a vault entry means the vault and only
+    the vault; an empty vault means kiro-cli (``False``). A lapsed entry, or a vault
+    that cannot be read, is still ``True`` (fail closed): the spawn is Crew-owned
+    and its first token callback reports "not signed in", never a silent switch to
+    kiro-cli's account. Remove the Crew sign-in (``kirocrew kas logout``) to use
+    kiro-cli's. A workload-identity host (:mod:`kiro_crew.workload_identity`) is
+    ``True`` without a read. A plain store read -- no refresh, no network -- that
+    never raises.
+    Blocking file IO -- call off the loop.
+
+    ``warn=False`` logs those diagnostics at DEBUG instead of WARNING, for a
+    caller that asks on a timer (the usage poll) where a spawn-time diagnostic
+    would repeat on every tick; the verdict is the same either way.
     """
-    try:
-        token = default_token_store().resolve()
-        if token is None:
-            return False
-        if not _usable(token):
-            logger.warning(
-                "Crew sign-in vault holds an expired %s identity with nothing to renew it; "
-                "KAS spawns cli-owned (sign in again or sign out to clear it)",
-                token.identity,
-            )
-            return False
+    log = logger.warning if warn else logger.debug
+    from kiro_crew import workload_identity
+
+    if workload_identity.active():
+        # The Crew signs in with its own workload identity, so the spawn is
+        # Crew-owned and the vault is not read. A bad setting fails the first
+        # token callback, never a quiet switch to kiro-cli's account.
         return True
-    except TokenStoreError as exc:
-        # `exc` is a store-level reason (a path or a permissions verdict), never
-        # a stored value -- the store raises before decrypting anything.
-        logger.warning("Crew sign-in vault unreadable; KAS spawns cli-owned: %s", exc)
+    # The shared sign-in resolver decides, under the oss policy: a vault entry is the
+    # sign-in, lapsed or not, and kiro-cli's only when the vault holds none. The two
+    # are never mixed: a lapsed or unreadable vault keeps the spawn Crew-owned, where
+    # its first token callback fails as "not signed in" instead of quietly running
+    # as kiro-cli's account.
+    from kiro_crew import lts_sign_in as sign_in
+
+    try:
+        chosen = sign_in.select(policy=sign_in.OSS)
+    except sign_in.SignInError as exc:
+        if exc.source is sign_in.Source.VAULT:
+            log("Crew sign-in vault unusable; KAS spawns Crew-owned: %s", exc)
+            return True
         return False
     except Exception as exc:  # noqa: BLE001 - a vault probe must never fail a spawn
-        logger.warning(
-            "Crew sign-in vault probe failed (%s); KAS spawns cli-owned",
-            type(exc).__name__,
-        )
+        log("Crew sign-in probe failed (%s); KAS spawns cli-owned", type(exc).__name__)
         return False
+    if chosen.source is not sign_in.Source.VAULT:
+        return False
+    if chosen.problem is not None:
+        log("%s", chosen.problem)
+    return True
+
+
+def api_key_sign_in_applies(environ: Mapping[str, str], *, warn: bool = True) -> bool:
+    """True when a spawn of Crew's own engine bundle signs in with ``KIRO_API_KEY``.
+
+    All four must hold: the operator turned ``agent.kas_api_key_sign_in`` on, KAS
+    machine mode is off (``kas_machine.configured_machine_auth``; it wins, as the
+    spawn strips the key there), the vault holds no identity
+    (:func:`vault_holds_identity`; a stored sign-in wins, as in
+    :class:`KasAuthProvider`), and the key is set in *environ* or the data home's
+    ``.env`` -- where ``config.loader.inject_kiro_cli_api_key`` reads it at launch.
+    The bundle route then plans the process cli-owned, so the key is handed to the
+    engine and the identity sweep counts it. Also read by ``kirocrew doctor``.
+    Blocking file IO -- call off the loop. Never raises: a failed read is ``False``,
+    which keeps the vault-only spawn. ``warn=False`` is for a caller that asks on a
+    timer (the dashboard's status poll), as in :func:`vault_holds_identity`.
+    """
+    try:
+        return _api_key_sign_in_offered(environ) and not vault_holds_identity(warn=warn)
+    except Exception as exc:  # noqa: BLE001 - this probe must never fail a spawn
+        logger.warning("KAS opt-in sign-in check failed (%s)", type(exc).__name__)
+        return False
+
+
+def api_key_waits_on_sign_out(environ: Mapping[str, str], *, warn: bool = True) -> bool:
+    """True when ``KIRO_API_KEY`` would sign the engine in, but a stored sign-in wins.
+
+    The other half of :func:`api_key_sign_in_applies`: the same opt-in, machine
+    mode and key, with a sign-in stored in the vault, usable or lapsed. The spawn
+    is then Crew-owned and the key is not handed over until that sign-in is
+    removed (``kirocrew kas logout``), so a sign-in message for that engine names
+    the sign-out. False on a workload-identity host, where no sign-out lets the
+    key in. Blocking file IO -- call off the loop. Never raises: a failed read is
+    ``False``, which adds nothing to a message.
+    """
+    try:
+        from kiro_crew import workload_identity
+
+        return (
+            _api_key_sign_in_offered(environ)
+            and not workload_identity.active()
+            and vault_holds_identity(warn=warn)
+        )
+    except Exception as exc:  # noqa: BLE001 - this probe must never fail a spawn
+        logger.warning("KAS opt-in sign-in check failed (%s)", type(exc).__name__)
+        return False
+
+
+def _api_key_sign_in_offered(environ: Mapping[str, str]) -> bool:
+    """The opt-in is on, KAS machine mode is off and the key is set: what
+    :func:`api_key_sign_in_applies` and :func:`api_key_waits_on_sign_out` share."""
+    from kiro_crew.agent_sdk.kas_bundle import kiro_cli_api_key_set
+    from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    return (
+        bool(KiroCrewConfig.load().agent.kas_api_key_sign_in)
+        and configured_machine_auth() is None
+        and kiro_cli_api_key_set(environ)
+    )
 
 
 #: The stored-identity fields that name WHICH account the vault is signed in as.
@@ -105,6 +182,36 @@ _VAULT_IDENTITY_CLAIMS = (
 )
 
 
+#: The two fingerprinted claims that name a KIND of account and nothing else:
+#: the store slot the identity came from (``builder_id`` / ``identity_center`` /
+#: ``external_idp`` / ``social``) and the governance classification (``BuilderId``
+#: / ``Enterprise`` / ``ExternalIdp`` / ``Google`` / ``Github``). What
+#: :func:`vault_identity_claims` returns in the clear: the ARN, region and client
+#: registration stay inside the digest.
+_VAULT_PUBLIC_CLAIMS = ("identity", "provider")
+
+
+def _identity_digest(token: KasToken, signin_generation: str = "") -> str:
+    """The identity fingerprint of one resolved token (see :data:`_VAULT_IDENTITY_CLAIMS`).
+
+    *signin_generation* is the vault's sign-in marker
+    (:meth:`TokenStore.signin_generation`). It tells apart two same-kind accounts
+    the server answered with one ``profileArn``. Folded in only when set, so a
+    vault no sign-in has marked yet keeps the fingerprint it already had.
+    """
+    digest = hashlib.sha256()
+    for claim in _VAULT_IDENTITY_CLAIMS:
+        digest.update(claim.encode())
+        digest.update(b"=")
+        digest.update(str(getattr(token, claim, None) or "").encode())
+        digest.update(b"\n")
+    if signin_generation:
+        digest.update(b"signin_generation=")
+        digest.update(signin_generation.encode())
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
 def vault_identity_fingerprint() -> str:
     """Digest naming which account Crew's own vault is signed in as, or ``""``.
 
@@ -117,19 +224,60 @@ def vault_identity_fingerprint() -> str:
     empty vault is ``""``, which the caller treats as "no Crew identity").
     Blocking file IO -- call off the loop.
     """
+    return vault_identity_claims()[0]
+
+
+def vault_identity_claims() -> tuple[str, dict[str, str]]:
+    """ONE vault read: the identity fingerprint and the claims naming the account's kind.
+
+    The dashboard labels a credit reading with the account it was read for, and
+    it brackets the credential read with the fingerprint to prove no sign-in
+    replaced that account meanwhile. Both halves come from the same ``resolve()``
+    so the labels a caller publishes describe the fingerprinted account, never
+    one that landed between a fingerprint read and a separate claims read. The
+    claims are :data:`_VAULT_PUBLIC_CLAIMS` -- the slot and the provider class,
+    which together say "a Builder ID sign-in", "a Google sign-in" -- plus the
+    Identity Center ``start_url`` the sign-in recorded, when it recorded one, and
+    no secret, ARN or registration detail. ``("", {})`` when nothing is stored or
+    the vault cannot be read; never raises. Blocking file IO -- call off the loop.
+    A workload-identity host (:mod:`kiro_crew.workload_identity`) answers
+    ``("", {})`` without a read: it has no person sign-in to name.
+    """
+    from kiro_crew import workload_identity
+
+    if workload_identity.active():
+        return "", {}
+    read: list[tuple[KasToken | None, str]] = []
+
+    def _read_token_and_marker() -> None:
+        token = store.resolve()
+        read.append((token, store.signin_generation() if token is not None else ""))
+
     try:
-        token = default_token_store().resolve()
+        store = default_token_store()
+        # Under the sign-out lock a login holds from its marker bump to its
+        # save, so the token and the marker always describe one sign-in: an
+        # unlocked read could pair the previous account's token with the new
+        # account's marker and fingerprint it as the new account.
+        store.with_signout_lock(_read_token_and_marker)
     except Exception:  # noqa: BLE001 - detection must never fail a turn
-        return ""
+        return "", {}
+    token, signin_generation = read[0] if read else (None, "")
     if token is None:
-        return ""
-    digest = hashlib.sha256()
-    for claim in _VAULT_IDENTITY_CLAIMS:
-        digest.update(claim.encode())
-        digest.update(b"=")
-        digest.update(str(getattr(token, claim, None) or "").encode())
-        digest.update(b"\n")
-    return digest.hexdigest()
+        return "", {}
+    claims = {
+        claim: value
+        for claim in _VAULT_PUBLIC_CLAIMS
+        if isinstance(value := getattr(token, claim, None), str) and value
+    }
+    # The Identity Center portal the sign-in was begun against, when it recorded
+    # one: the same field ``kirocrew kas whoami`` prints as ``startUrl``. A portal
+    # URL, not a secret, and outside the fingerprint (a token minted before the
+    # URL was recorded is the same account as one minted after).
+    start_url = recorded_start_url(token)
+    if start_url:
+        claims["start_url"] = start_url
+    return _identity_digest(token, signin_generation), claims
 
 
 def describe_vault_identity() -> str | None:
@@ -137,21 +285,33 @@ def describe_vault_identity() -> str | None:
 
     Names the identity kind and provider, whether the access token is inside the
     engine's refresh margin, and whether a refresh token is present -- the two
-    fields :func:`vault_holds_identity` decides on -- so a vault that will fail
+    fields :func:`vault_holds_identity` decides on -- plus the date a lapsed
+    SSO-OIDC client registration expired, so a vault that will fail
     its first callback is diagnosable before the first spawn. ``None`` when
-    nothing is stored or the vault cannot be read.
+    nothing is stored. A vault that cannot be read gets a line too: the shared
+    sign-in resolver (``lts_sign_in._vault_entry``) keeps it the spawn's owner,
+    and nothing else doctor prints says why that spawn will fail.
     """
     try:
         store = default_token_store()
         token = store.resolve()
+        if token is None and store.holds_no_identity():
+            return None
     except Exception:  # noqa: BLE001 - diagnostics never raise
-        return None
+        token = None
     if token is None:
-        return None
-    remaining = token.expires_at - datetime.now(timezone.utc)
+        return "sign-in vault could not be read -> NOT usable -- sign in again or sign out"
+    now = datetime.now(timezone.utc)
+    remaining = token.expires_at - now
     minutes = int(remaining.total_seconds() // 60)
     expiry = f"expires in {minutes}m" if minutes > 0 else "access token expired"
     renew = "refresh token present" if token.refresh_token else "no refresh token"
+    lapse = token.client_secret_expires_at
+    lapsed_on = ""
+    if isinstance(lapse, int) and lapse <= now.timestamp():
+        # SSO-OIDC refuses a refresh past this date with a bare invalid_client.
+        lapsed_on = datetime.fromtimestamp(lapse, timezone.utc).date().isoformat()
+        renew += f", client registration expired on {lapsed_on}"
     rejected = store.refresh_rejected(token.identity)
     if rejected is not None:
         # The issuer refused the refresh: the entry looks renewable but is not.
@@ -160,6 +320,8 @@ def describe_vault_identity() -> str | None:
         # user sees until they act.
         renew += f", refresh REJECTED by issuer at {rejected.isoformat(timespec='minutes')}"
         verdict = "sign-in expired -- sign in again from the dashboard or sign out"
+    elif lapsed_on:
+        verdict = "cannot renew -- sign in again from the dashboard or sign out"
     else:
         verdict = "usable" if _usable(token) else "NOT usable -- sign in again or sign out"
     return f"{token.identity}/{token.provider}, {expiry}, {renew} -> {verdict}"

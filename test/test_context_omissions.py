@@ -16,10 +16,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state, drain_background_tasks
+from crew_log_drain import assert_drained
 
 from kiro_crew import context_omissions
 from kiro_crew.context import ContextBuilder
 from kiro_crew.context_assembly import budget as _budgets
+from kiro_crew.crew_log import crew_log_path
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log.entry_types import validate_data
 from kiro_crew.crew_log.schema import KIND_SESSION
@@ -27,9 +29,11 @@ from kiro_crew.dashboard import chat_runner
 from kiro_crew.folder_steering import SteeringCollection, SteeringOmission, render_folder_steering
 from kiro_crew.learn import Lesson, LessonStore
 from kiro_crew.lesson_validation import render_lesson_tier, render_withheld_tier
+from kiro_crew.member_essential_context import ESSENTIAL_MAX_CHARS
 from kiro_crew.memory import MemoryStore
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.skills import SkillsLoader
+from kiro_crew.testing.wait import finished
 
 _RULE_NOTICE = re.compile(r"omitted (\d+) of (\d+) retained rules above the (\d+)-character")
 
@@ -213,11 +217,54 @@ class TestFolderSteeringRecordsItsCuts:
         assert cut == {}
 
 
+class TestMemberGuidesRecordTheirCuts:
+    """The member essential-context fit records the guides it leaves out whole."""
+
+    @staticmethod
+    def _fit(documents: list[tuple[str, str]]) -> int:
+        from kiro_crew.context_assembly.member import _fit_member_guides_into_envelope
+
+        guides = frozenset(source for source, _ in documents[1:])
+        _, left_out = _fit_member_guides_into_envelope(documents, guides, identity="I", owner="w")
+        return left_out
+
+    def test_an_over_budget_envelope_records_the_guides_it_left_out(self):
+        # The large guide cannot fit; the two small ones after it are given back.
+        documents = [
+            ("template#prompt", "c" * 1_000),
+            ("/project/big.md", "b" * ESSENTIAL_MAX_CHARS),
+            ("/project/a.md", "a" * 100),
+            ("/project/b.md", "b" * 100),
+        ]
+        with context_omissions.collect() as cut:
+            left_out = self._fit(documents)
+        assert left_out == 1
+        assert cut == {
+            "member_guides": {
+                "reason": "cap",
+                "omitted": 1,
+                "total": 3,
+                "budget_chars": ESSENTIAL_MAX_CHARS,
+            }
+        }
+
+    def test_an_envelope_that_fits_records_nothing(self):
+        with context_omissions.collect() as cut:
+            assert self._fit([("template#prompt", "c"), ("/project/a.md", "a")]) == 0
+        assert cut == {}
+
+
 class TestTheTurnWritesTheRecord:
     """The runner gathers the cuts around the build and writes them with the turn."""
 
     @pytest.mark.asyncio
-    async def test_a_cut_made_while_building_reaches_the_entry(self, tmp_path, monkeypatch):
+    async def test_a_cut_made_while_building_reaches_the_entry(
+        self, tmp_path, monkeypatch, request, _floor_monkeypatch
+    ):
+        _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+        _floor_monkeypatch.setenv(crew_log_emit.CREW_LOG_ENV, "1")
+        crew_log_emit.reset_caches()
+        request.addfinalizer(crew_log_emit.reset_caches)
         builder = ContextBuilder(
             memory=MemoryStore(workspace=tmp_path / "workspace"),
             skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
@@ -237,6 +284,8 @@ class TestTheTurnWritesTheRecord:
         state.context_builder.build_message = MagicMock(side_effect=build)
         state.context_builder.ensure_store = AsyncMock(return_value=object())
         provider = MagicMock()
+        provider.session_id = "acp-omissions-0001"
+        provider.client._session_id = "acp-omissions-0001"
 
         async def stream(*_args, **_kwargs):
             yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Done.")
@@ -248,18 +297,21 @@ class TestTheTurnWritesTheRecord:
         state.sessions.consume_needs_reinjection = MagicMock(return_value=False)
         state.sessions.record_failure = AsyncMock()
         state.broadcast_ws = MagicMock()
-        composed = MagicMock()
-        monkeypatch.setattr(crew_log_emit, "on_context_composed", composed)
         monkeypatch.setattr(chat_runner, "title_then_refresh", AsyncMock())
         monkeypatch.setattr(chat_runner, "generate_session_summary", AsyncMock())
 
         slot = state.get_or_create_slot("omissions-chat")
         slot.append("user", "plan it")
         await asyncio.wait_for(chat_runner._run_chat(state, slot, "plan it"), 30)
-        await asyncio.wait_for(drain_background_tasks(state), 10)
+        await finished(drain_background_tasks(state), "draining the background tasks", timeout=10)
+        assert_drained()
 
-        composed.assert_called_once()
-        assert composed.call_args.kwargs["omitted"] == {
+        path = crew_log_path("session", "acp-omissions-0001")
+        with path.open("r", encoding="utf-8") as handle:
+            entries = [json.loads(line) for line in handle if line.strip()][1:]
+        composed = [e for e in entries if e["type"] == "context/composed"]
+        assert len(composed) == 1
+        assert composed[0]["data"]["omitted"] == {
             context_omissions.LESSON_RULES: {
                 "reason": "budget",
                 "omitted": 3,

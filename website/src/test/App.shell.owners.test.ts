@@ -56,18 +56,15 @@ describe('app shell composition', () => {
       'useMacFullscreen()',
       'useFocusChrome({',
       'useDrawerSwipe(shellRef, {',
-      'useAppRailOrder(appNavItems)',
+      'useAppRailOrder(appNavItems, railConfig)',
       'useRailBadges(approvalCount)',
       'useShellKeyboard({',
       'useKiroUsageReadout()',
-      'useMetricsReadout(isMobile, updateAvailable, topbarLevels.right)',
-      'useDeveloperMode(location.pathname)',
+      'useMetricsReadout(isMobile, updatePillShown, topbarLevels.right)',
       'subscribeNativeNavigate(',
       'dispatch(fetchSlots())',
       'useWebSocket()',
       'useDashboardHealthProbe(forceReconnect)',
-      'useUpdateFlow()',
-      'useStartupVideo({',
       'useNativeNotification(botName, avatar)',
       'useRequestFeature(colorTheme)',
       'useRouteActiveModel(',
@@ -81,16 +78,22 @@ describe('app shell composition', () => {
     expect([...at].sort((a, b) => a - b)).toEqual(at)
   })
 
-  it('installs the WebSocket exactly once, in the shell', () => {
+  it('installs the WebSocket exactly once per document: the shell, or the desktop window root instead of it', () => {
     const installs = [...walk(SRC)].filter(f => readFileSync(f, 'utf8').includes('useWebSocket()'))
       .map(f => relative(SRC, f).replaceAll('\\', '/'))
       .filter(f => f !== 'hooks/useWebSocket.ts')
-    expect(installs).toEqual(['shell/appShell.tsx'])
+      .sort()
+    expect(installs).toEqual(['desktopWindow/DesktopWindowRoot.tsx', 'shell/appShell.tsx'])
+    // main.tsx renders one root or the other, never both in one document.
+    const main = readFileSync(join(SRC, 'main.tsx'), 'utf8')
+    expect(main).toMatch(/const rootTree = desktopTarget\s*\?\s*<Suspense[^>]*><DesktopWindowRoot [^]*?:\s*appTree\n/)
+    expect(main.match(/\.render\(/g)).toEqual(['.render('])
+    expect(main).toContain('.render(<AppMotionConfig>{rootTree}</AppMotionConfig>)')
   })
 
   it('keeps the facade exports and their identities', () => {
     expect(Object.keys(AppModule).sort()).toEqual([
-      'MobileNavGlyph', 'NavBadge', 'NavItem', 'RailHeaderGlyph', 'UpdateOverlay', 'WsContext',
+      'MobileNavGlyph', 'NavBadge', 'NavItem', 'RailHeaderGlyph', 'WsContext',
       'default', 'memColorClass', 'metricColor',
     ])
     expect(AppModule.RailHeaderGlyph).toBe(RailHeaderGlyph)

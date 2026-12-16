@@ -1,9 +1,8 @@
 /** The three list lanes: the conductor lane (sessions nested under the one that
  *  opened them), the flat lane (date segments, no folders) and the folder tree,
- *  with the drag overlay and the chat-pane drop target the flat and tree lanes
- *  share. */
+ *  with the drag overlay and the chat-area drop targets (the open chat, or each
+ *  Split View pane) the flat and tree lanes share. */
 import { Fragment } from 'react'
-import { createPortal } from 'react-dom'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { motion } from 'framer-motion'
 import { DndContext, DragOverlay, MeasuringStrategy, type Modifier } from '@dnd-kit/core'
@@ -17,15 +16,20 @@ import { SessionRowWindowContext } from '../chat/sessionRowWindow'
 import { slotActivityTs } from '../chat/sessionOrder'
 import { i18nT } from '../../i18n/t'
 import { sidebarCollision } from './dnd/collision'
-import { ChatPaneDropZone, RootDropHint, SortableFolderBlock, FolderDragGhost, SessionDragGhost } from './dnd/targets'
+import { ChatDropZones, RootDropHint, SortableFolderBlock, FolderDragGhost, SessionDragGhost } from './dnd/targets'
+import { dropPinsSession, type SessionDragData } from './dnd/pinDrop'
 import type { Slot } from './types'
-import { sessionRowIdentity } from './rowIdentity'
+import { isPeerRow, sessionRowIdentity } from './rowIdentity'
 import { citedCreatorOf } from './conductor'
+import { crewSignalsFrom, foldCodeChannelCrews } from './codeChannelCrew'
+import { CodeChannelCrewWorkers } from './CodeChannelCrewWorkers'
 import { COLLAPSE_FLOOR_ATTR } from './collapseFloor'
 import { PinnedSessionDivider, dateSegment } from './chrome'
 import type { LaneRows } from './laneRows'
 import type { FolderBlocks } from './folderBlocks'
 import type { SidebarScope } from './scope'
+import { noSessionsMatchText } from './searchScope'
+import { KindSectionHeader, sectionHeaders, sectionRankOf, sectionRows } from './kindSections'
 
 /** Move only the visual SESSION preview away from a pointer-owned destination
  * cue. Collision detection continues to use the real pointer coordinates; this
@@ -33,18 +37,23 @@ import type { SidebarScope } from './scope'
  * preview aligned with their synthetic position. A pointer drag is moved only
  * while a `folder-drop` destination is under it — a folder block, a parent cue,
  * the root lane or the un-nest hint, each of which paints its cue in the lane
- * under the pointer; the chat pane anchors its cue to the composer, so there the
+ * under the pointer — or a pinned row it would pin onto, whose insertion line is
+ * that row's cue; the chat pane anchors its cue to the composer, so there the
  * preview stays where dnd-kit put it. While a folder is targeted, prefer the
  * open space beside the sidebar so both the parent cue and the child row stay
  * readable; a narrow viewport with no side room moves the ghost below both rows
  * instead, stopping at the same gutter the side placements keep so it cannot
  * leave the viewport. */
 const offsetSessionDragGhost: Modifier = ({
-  transform, activatorEvent, activeNodeRect, overlayNodeRect, over, windowRect,
+  transform, activatorEvent, active, activeNodeRect, overlayNodeRect, over, windowRect,
 }) => {
   if (typeof KeyboardEvent !== 'undefined' && activatorEvent instanceof KeyboardEvent) return transform
   const overData = over?.data.current as { type?: string } | undefined
-  if (overData?.type !== 'folder-drop' || !activeNodeRect || !overlayNodeRect || !windowRect) return transform
+  // A pin drop paints its cue in the lane too: the insertion line on the pinned
+  // row under the pointer, which the preview would otherwise cover.
+  const laneCue = overData?.type === 'folder-drop'
+    || dropPinsSession(active?.data.current as SessionDragData | undefined, overData)
+  if (!laneCue || !activeNodeRect || !overlayNodeRect || !windowRect) return transform
   const sideGap = 12
   const currentLeft = overlayNodeRect.left + transform.x
   const rightOffset = activeNodeRect.width + sideGap
@@ -65,17 +74,18 @@ const SESSION_DRAG_GHOST_MODIFIERS = [offsetSessionDragGhost]
 
 /** The list lane renderers for one shell render. */
 export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
-  const { activeDrag, activeSlot, allHiddenFolders, chatDropTarget, citedCreatorExists, conductorExpanded,
+  const { activeDrag, dragOpenSlot, allHiddenFolders, citedCreatorExists, conductorExpanded,
     conductorMatching, conductorRows, dndSensors, flatSlots, folderCreateError, folderCreateMountAbsent,
     folderDragWithheld, folderNameMatchIds, folderReorderable, folderSubtrees, folders,
     handleSidebarDragCancel, handleSidebarDragEnd, handleSidebarDragOver, handleSidebarDragStart,
-    heldDisplacedRef, heldLane, hiddenByContainer, hoverPinRef, isActiveRow, laneRowWindow, laneScrollMemory,
-    laneSlots, lineage, listNarrowed, localGroupHeader, localSlots, onDropSessionRef, pinned,
+    heldDisplacedRef, heldLane, hiddenByContainer, hoverPinRef, keepCrewWorkerShown, kindSections, laneRowWindow, laneScrollMemory,
+    laneSlots, lineage, listNarrowed, localGroupHeader, localSlots, onDropSessionRef, onShowSessionInPane,
     renderCrewGroups, renderFolderBlock, renderFolderCreateError, renderHiddenReveal,
     renderOlderSessionsHint, renderSessionRow, renderStaleSection, reportDndActive, rootFolderIds,
-    rootFolders, rowAnimEnabled, searchRanked, setLaneScrollEl, shownCrewGroups, shownCrewRowCount,
+    rootFolders, rowAnimEnabled, searchHeader, searchLaneActive, searchRanked, setLaneScrollEl, shownCrewGroups, shownCrewRowCount,
     sidebarRows, slotFilter, slotFolders, sortKey, splitStale, staleExpanded, startsAutomaticSection,
-    subagentApprovalCounts, ungroupedSlots, unreadSet, visibleRootFolders } = shell
+    subagentApprovalCounts, unfiledAboveFolders, ungroupedSlots, unreadSet, visibleRootFolders, pinnedBandCaption, searchScope } = shell
+  const noMatchText = noSessionsMatchText(searchScope)
   // True while actively dragging a session that currently lives in a folder.
   // Used to reveal the empty-state drop placeholder inside the "No folder"
   // group so there's always a reachable ungroup target.
@@ -88,13 +98,72 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
   const draggingRefRefusal = activeDrag?.type === 'session'
     ? sessionRefBlockReason({
       key: activeDrag.id,
-      activeSlot,
+      activeSlot: dragOpenSlot,
       memoryMode: localSlots.find(x => x.key === activeDrag.id)?.memory_mode,
     })
     : null
+  // The drag's target in the chat area, flat and tree lanes alike: in Split View
+  // one per pane, otherwise the open chat's composer.
+  const chatDropZone = activeDrag?.type !== 'session' ? null
+    : <ChatDropZones draggedKey={activeDrag.id} onShow={onShowSessionInPane} takesReference={!!onDropSessionRef} refusal={draggingRefRefusal} />
   // True while dragging a folder that currently has a parent — the only case
   // where "drop on the root lane to move to top level" applies.
   const draggingNestedFolder = activeDrag?.type === 'folder' && !!folders.find(f => f.id === activeDrag.id)?.parent_id
+  /** The ring classes of a null-folder drop target (the ungrouped bucket, the
+   *  lane tail) while it is hovered by a drag that ungrouping applies to. */
+  const rootDropRing = (isOver: boolean) => (isOver && (draggingFolderedSession || draggingNestedFolder) ? 'ring-1 ring-accent' : '')
+  /** The ungrouped bucket's rows: the fresh unfiled rows with their pinned
+   *  dividers, then the dormant section. Call it from inside the bucket's render
+   *  prop in both layouts. The rows then take their paint-order stamps at the
+   *  bucket's position among the folder rows. */
+  const renderRootBucketRows = (): React.ReactNode => {
+    const rootSplit = splitStale(ungroupedSlots)
+    // Slack code channel crews among the ungrouped rows fold
+    // under their conductor, as they do inside a folder.
+    const rootFold = foldCodeChannelCrews(ungroupedSlots, rootSplit.fresh, rootSplit.stale, {
+      narrowed: listNarrowed || slotFilter.trim() !== '', expanded: conductorExpanded,
+      keepShown: keepCrewWorkerShown,
+      signals: crewSignalsFrom({ isRunning: sidebarRows.isRunning, subagentApprovalCounts, unreadSet }),
+    })
+    const freshRootRaw = rootFold.fresh
+    const staleRoot = rootFold.stale
+    const { rows: freshRoot, navScope: treeRootScope, container: treeRootContainer } = heldLane(sectionRows(freshRootRaw, sidebarRows.isPinned, kindSections), 'list', 'tree:root', undefined, sectionRankOf(sidebarRows.isPinned, kindSections))
+    const rootHeaders = sectionHeaders(freshRoot, sidebarRows.isPinned, kindSections)
+    return (
+      <>
+        {/* Caption header before the pinned band when a property filter narrows the list. */}
+        {pinnedBandCaption && freshRoot.length > 0 && sidebarRows.isPinned(freshRoot[0]) && (
+          <PinnedSessionDivider caption={pinnedBandCaption} />
+        )}
+        {freshRoot.map((s, i) => {
+          const dividerNext = i < freshRoot.length - 1
+            && !startsAutomaticSection(freshRoot, i + 1) && !rootHeaders[i + 1] ? freshRoot[i + 1] : null
+          const kindHeader = rootHeaders[i]
+          const crew = rootFold.viewOf(s)
+          const openWorkers = crew ? rootFold.openWorkersOf(s) : null
+          // Their own hold container, as inside a folder.
+          const crewHold = openWorkers ? heldLane(openWorkers, treeRootScope, `${treeRootContainer}:crew:${sessionRowIdentity(s)}`) : null
+          const crewWorkers = crewHold ? crewHold.rows : null
+          return (
+            <Fragment key={sessionRowIdentity(s)}>
+              {startsAutomaticSection(freshRoot, i) && <PinnedSessionDivider closesBand={!!pinnedBandCaption} />}
+              {kindHeader && <KindSectionHeader kind={kindHeader} />}
+              {renderSessionRow(s, 0, crewWorkers ? null : dividerNext, treeRootScope, treeRootScope, treeRootContainer, undefined, undefined, crew)}
+              {crewWorkers && (
+                <CodeChannelCrewWorkers conductorId={sessionRowIdentity(s)}>
+                  {crewWorkers.map((w, j) => renderSessionRow(w, 1, crewWorkers[j + 1] ?? null, treeRootScope, treeRootScope, crewHold!.container))}
+                </CodeChannelCrewWorkers>
+              )}
+            </Fragment>
+          )
+        })}
+        {!searchRanked && staleExpanded.has('root')
+          && staleRoot.length > 0 && freshRoot.length > 0
+          && sidebarRows.isPinned(freshRoot[freshRoot.length - 1]) && <PinnedSessionDivider closesBand={!!pinnedBandCaption} />}
+        {renderStaleSection('root', staleRoot, 0)}
+      </>
+    )
+  }
   // Droppable rects are normally snapshotted once at drag-start, but these
   // lanes ANIMATE during drags (the dragged folder's body collapses over 150ms;
   // hovered collapsed folders auto-expand; the chat-pane zone mounts mid-drag),
@@ -145,6 +214,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
           <SessionRowWindowContext.Provider value={laneRowWindow.rowWindow}>
           <motion.div ref={setLaneScrollEl} onScroll={laneScrollMemory.onScroll} layoutScroll={rowAnimEnabled} className={`${LIST_BODY_CLS} flex flex-col`} style={{ scrollbarWidth: 'none' }} data-testid="conductor-view-lane">
             {folderCreateError && renderFolderCreateError(folderCreateError.folderId, folderCreateError.columnId)}
+            {searchHeader}
             {localGroupHeader}
             {(() => {
               const tree = lineage
@@ -167,6 +237,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
               }
               const keptKids = (key: string) =>
                 (tree.children.get(key) ?? []).filter(k => kept.has(k))
+              const rootHeaderAt = new Map<number, ReturnType<typeof sectionHeaders>[number]>()
               const rows: Array<{ id: string; slot: Slot; depth: number; childCount: number; expanded: boolean; orphanOf: string | null; citesParent?: string | null; anchorOnly: boolean; aggregate: { needsYou: number; running: number } | null }> = []
 
               /** Does this row want the user? The same two signals the row itself
@@ -180,12 +251,15 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
               // way its own row is drawn, and a subagent awaiting approval is an ask
               // even though the slot itself carries no `pending_approval`.
               const isRunning = sidebarRows.isRunning
+              // The approval counts and the unread set are LOCAL state keyed by
+              // local slot key; a peer row's raw key can spell a local one, so
+              // only a local row reads them.
               const wantsUser = (s: Slot) =>
                 !!(
                   s.pending_approval
                   || s.needs_input
-                  || (subagentApprovalCounts[s.key] || 0) > 0
-                  || (unreadSet.has(s.key) && !isRunning(s))
+                  || (!isPeerRow(s) && (subagentApprovalCounts[s.key] || 0) > 0)
+                  || (!isPeerRow(s) && unreadSet.has(s.key) && !isRunning(s))
                 )
 
               const emit = (key: string, depth: number) => {
@@ -246,15 +320,27 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                   rows.push({ id: sessionRowIdentity(s), slot: s, depth: 0, childCount: 0, expanded: false, orphanOf: null, citesParent: s.parent?.slot ?? null, anchorOnly: false, aggregate: null })
                 }
               } else {
-                for (const key of tree.roots) if (kept.has(key)) emit(key, 0)
+                const roots = tree.roots.filter(key => kept.has(key))
+                // "Group by kind" splits the top-level rows; a nested row stays under
+                // the session that opened it. The lane order puts pinned roots first,
+                // and they stay first, unsplit, as in every other lane.
+                const rootSlots = roots.map(key => byKey.get(key)).filter((x): x is Slot => !!x)
+                const ordered = sectionRows(rootSlots, sidebarRows.isPinned, kindSections)
+                const headers = sectionHeaders(ordered, sidebarRows.isPinned, kindSections)
+                ordered.forEach((slot, i) => {
+                  const kind = headers[i]
+                  if (kind) rootHeaderAt.set(rows.length, kind)
+                  emit(sessionRowIdentity(slot), 0)
+                })
               }
 
               return rows.map((row, i) => {
                 const next = i < rows.length - 1 ? rows[i + 1] : null
-                const isActive = isActiveRow(row.slot)
-                const showDivider = next != null && !isActive && !isActiveRow(next.slot)
+                const dividerNext = next != null && !rootHeaderAt.get(i + 1) ? next.slot : null
+                const kindHeader = rootHeaderAt.get(i)
                 return (
                   <Fragment key={row.id}>
+                    {kindHeader && <KindSectionHeader kind={kindHeader} />}
                     {/* NO WRAPPER. The row is rendered exactly as the flat lane renders
                      *  it, and the lane's three additions are handed INTO it (see
                      *  `ConductorRowView`, and the chevron's `toggleConductor` action).
@@ -262,12 +348,15 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                      *  beside it narrowed the card: its title truncated early, its own
                      *  divider stopped short of the row, and the counts took the column
                      *  the top line keeps for the time. */}
-                    {renderSessionRow(row.slot, row.depth, showDivider, 'conductor', 'conductor', 'conductor', {
+                    {renderSessionRow(row.slot, row.depth, dividerNext, 'conductor', 'conductor', 'conductor', {
                       depth: row.depth,
                       childCount: row.childCount,
                       expanded: row.expanded,
                       aggregate: row.aggregate,
                       orphanOf: row.orphanOf,
+                      // The closed creator's last-known title, when the backend still
+                      // remembers it (`parent.title`); only an orphan row names one.
+                      orphanTitle: row.orphanOf != null ? (row.slot.parent?.title ?? null) : null,
                       citesParent: row.citesParent ?? null,
                       anchorOnly: row.anchorOnly,
                     })}
@@ -276,7 +365,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
               })
             })()}
             {flatSlots.length === 0 && shownCrewRowCount === 0 && (
-              <div className="px-3 py-4 text-[12px] text-muted">{i18nT('pages.chatSidebar.no_sessions_match')}</div>
+              <div className="px-3 py-4 text-[12px] text-muted">{noMatchText}</div>
             )}
             {flatSlots.length > 0 && lineage != null && lineage.children.size === 0 && allHiddenFolders.length === 0 && (
               // Not an error state: the crew log may be off, or nothing has opened
@@ -307,24 +396,26 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
           // Inactive without folders (the toggle is hidden then too), so a
           // persisted flat preference can never strand the user.
           //
-          // Its DndContext carries EXACTLY ONE target: the chat pane. No
-          // SortableContext and no folder droppables are registered, so
+          // Its DndContext carries the chat-area targets (the chat pane, or
+          // each pane in Split View). No SortableContext and no folder
+          // droppables are registered, so
           // dragging a session into the open chat works here just as it does in
           // the tree, while row order stays a pure function of the sort key —
           // there is nothing for a drop inside the lane to land on. (Order is
           // the reason: a flat lane spans every folder, so a manual position
-          // would have no place to be stored.) `sidebarCollision` also keeps the
-          // pane out of its closest-edge fallback, so a release inside the
-          // sidebar resolves to no target rather than snapping to the pane.
+          // would have no place to be stored.) The rows' own targets are the
+          // exception. A pinned row takes a pinned session's move and an
+          // unpinned session's pin (dnd/pinDrop.ts), and here that session can
+          // come from any folder, because every flat row shares one container.
+          // `sidebarCollision` keeps the pane out of its closest-edge fallback,
+          // and a pinned row too once the drag is a row height or more from it,
+          // so a release on no row resolves to no target rather than snapping
+          // to the pane or pinning the session.
           <DndContext sensors={dndSensors} collisionDetection={sidebarCollision}
             measuring={dndMeasuring}
             onDragStart={handleSidebarDragStart} onDragEnd={handleSidebarDragEnd} onDragCancel={handleSidebarDragCancel}>
             <DndActiveProbe report={reportDndActive} />
-            {chatDropTarget && onDropSessionRef && activeDrag?.type === 'session'
-              && createPortal(
-                <ChatPaneDropZone refusal={draggingRefRefusal} />,
-                chatDropTarget,
-              )}
+            {chatDropZone}
             <SessionRowWindowContext.Provider value={laneRowWindow.rowWindow}>
             <motion.div ref={setLaneScrollEl} onScroll={laneScrollMemory.onScroll} layoutScroll={rowAnimEnabled} className={`${LIST_BODY_CLS} flex flex-col`} style={{ scrollbarWidth: 'none' }} data-testid="flat-view-lane">
               {/* Flat view renders no folder headers, so the per-folder mount
@@ -333,17 +424,28 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                *  notice at the top of the lane so a failed folder create is
                *  never console-only in this layout. */}
               {folderCreateError && renderFolderCreateError(folderCreateError.folderId, folderCreateError.columnId)}
+              {searchHeader}
               {localGroupHeader}
+              {/* Caption header before the pinned band when a property filter narrows the list. */}
+              {pinnedBandCaption && flatSlots.length > 0 && sidebarRows.isPinned(flatSlots[0]) && (
+                <PinnedSessionDivider caption={pinnedBandCaption} />
+              )}
               {(() => {
                 // Date segments (Today / Yesterday / Last 7 Days / …) between
                 // rows — resurrects the 9bb0f71 active-list pattern: only for
                 // date sorts (segments mislead on name/created order, same
                 // guard as the history pane), and pinned rows render first
-                // without segments since pinning overrides date order.
-                const isDateSort = sortKey === 'date-desc' || sortKey === 'date-asc'
+                // without segments since pinning overrides date order, as do
+                // the running rows "In progress, then newest" lifts above the rest.
+                // A search orders by relevance, so date segments would mislabel it.
+                const isDateSort = !searchLaneActive && (sortKey === 'date-desc' || sortKey === 'date-asc' || sortKey === 'active-then-date')
+                const undated = (s: Slot) => sidebarRows.isPinned(s) || (sortKey === 'active-then-date' && sidebarRows.isRunning(s))
                 // Hoisted above the hold so the pixel anchor can count header heights.
-                const baseSeg = (s: Slot) => (isDateSort && !sidebarRows.isPinned(s) ? dateSegment(slotActivityTs(s)) : '')
-                const { rows: flatRows, navScope: flatLaneScope, container: flatHoldContainer } = heldLane(flatSlots, 'flat', 'flat', baseSeg)
+                const baseSeg = (s: Slot) => (isDateSort && !undated(s) ? dateSegment(slotActivityTs(s)) : '')
+                // "Group by kind": the unpinned rows by section, each in lane order.
+                const flatOrdered = sectionRows(flatSlots, sidebarRows.isPinned, kindSections)
+                const { rows: flatRows, navScope: flatLaneScope, container: flatHoldContainer } = heldLane(flatOrdered, 'flat', 'flat', baseSeg, sectionRankOf(sidebarRows.isPinned, kindSections))
+                const flatHeaders = sectionHeaders(flatRows, sidebarRows.isPinned, kindSections)
                 // Reads the flag holdHovered just set for THIS lane, so the header
                 // rule and the hold cannot disagree about the row being displaced.
                 const heldKey = heldDisplacedRef.current ? hoverPinRef.current?.key : undefined
@@ -355,29 +457,31 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                 }
                 let prevSeg = ''
                 return flatRows.map((s, i) => {
+                  const kindHeader = flatHeaders[i]
+                  // A new section starts its own date segments.
+                  if (kindHeader) prevSeg = ''
                   const seg = segOf(s)
                   const showHeader = seg !== '' && seg !== prevSeg
                   if (seg) prevSeg = seg
                   const next = i < flatRows.length - 1 ? flatRows[i + 1] : null
-                  const nextIsActive = isActiveRow(next)
-                  const isActive = isActiveRow(s)
                   // No divider before a segment header — the header separates.
                   const nextSeg = next ? segOf(next) : seg
-                  const showDivider = next != null && !isActive && !nextIsActive && nextSeg === seg
-                    && !startsAutomaticSection(flatSlots, i + 1)
+                  const dividerNext = next != null && nextSeg === seg
+                    && !startsAutomaticSection(flatOrdered, i + 1) && !flatHeaders[i + 1] ? next : null
                   return (
                     <Fragment key={sessionRowIdentity(s)}>
-                      {startsAutomaticSection(flatSlots, i) && <PinnedSessionDivider />}
+                      {startsAutomaticSection(flatOrdered, i) && <PinnedSessionDivider closesBand={!!pinnedBandCaption} />}
+                      {kindHeader && <KindSectionHeader kind={kindHeader} />}
                       {showHeader && (
                         <div data-date-header data-testid="date-segment-header" className="px-3 pt-3 pb-1 text-[11px] font-semibold text-muted uppercase tracking-[.06em] select-none first:pt-1">{seg}</div>
                       )}
-                      {renderSessionRow(s, 0, showDivider, flatLaneScope, flatLaneScope, flatHoldContainer)}
+                      {renderSessionRow(s, 0, dividerNext, flatLaneScope, flatLaneScope, flatHoldContainer)}
                     </Fragment>
                   )
                 })
               })()}
               {flatSlots.length === 0 && shownCrewRowCount === 0 && (
-                <div className="px-3 py-4 text-[12px] text-muted">{i18nT('pages.chatSidebar.no_sessions_match')}</div>
+                <div className="px-3 py-4 text-[12px] text-muted">{searchLaneActive && folderNameMatchIds ? i18nT('pages.chatSidebar.no_sessions_match_folders') : noMatchText}</div>
               )}
               {/* Flat view has no containers to anchor to — every hide, top-level
                *  or nested, collapses into this one row at the bottom of the lane. */}
@@ -426,17 +530,27 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                *  React portals preserve context, and useDroppable measures the
                *  node where it actually renders. Mounted only during a session
                *  drag, and only when a pane and a handler exist. */}
-              {chatDropTarget && onDropSessionRef && activeDrag?.type === 'session'
-                && createPortal(
-                  <ChatPaneDropZone refusal={draggingRefRefusal} />,
-                  chatDropTarget,
-                )}
+              {chatDropZone}
               {/* Root lane is the fallback drop target: dropping a session on
                *  empty space (not over a folder) ungroups it (folderId: null). */}
               <DndDroppable id="root-lane" data={{ type: 'folder-drop', folderId: null }}>
                 {({ setNodeRef }) => (
                   <div ref={setNodeRef} className="flex flex-col flex-1 min-h-0">
                     {localGroupHeader}
+                    {/* Unfiled sessions ABOVE the folders (dashboard.unfiled_sessions_above_folders).
+                     *  The bucket renders first, at natural height, and only when it has
+                     *  rows. The lane tail below the folders is then the whole-lower-area
+                     *  drop target and carries the drop hints, so nothing above the
+                     *  pointer moves when a drag starts. */}
+                    {unfiledAboveFolders && ungroupedSlots.length > 0 && (
+                      <DndDroppable id="root-group" data={{ type: 'folder-drop', folderId: null }}>
+                        {({ setNodeRef: setRootGroupRef, isOver }) => (
+                          <div ref={setRootGroupRef} data-testid="root-group" className={`flex flex-col rounded-md transition-all ${rootDropRing(isOver)}`}>
+                            {renderRootBucketRows()}
+                          </div>
+                        )}
+                      </DndDroppable>
+                    )}
                     <SortableContext items={rootFolderIds} strategy={verticalListSortingStrategy}>
                       {visibleRootFolders.map(f => <SortableFolderBlock key={f.id} folder={f} subtree={[...(folderSubtrees.get(f.id) ?? collectFolderSubtreeIds(folders, f.id))]} siblings={rootFolderIds} reorderable={folderReorderable} dragWithheld={folderDragWithheld} renderFolderBlock={renderFolderBlock} />)}
                     </SortableContext>
@@ -462,55 +576,49 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                         contradiction with the roles reversed. It claims only that
                         a folder name matched; the marks say which row. */}
                     {laneSlots.length === 0 && shownCrewRowCount === 0 && listNarrowed && (
-                      <div className="px-3 py-4 text-[12px] text-muted">{i18nT(folderNameMatchIds ? 'pages.chatSidebar.no_sessions_match_folders' : 'pages.chatSidebar.no_sessions_match')}</div>
+                      <div className="px-3 py-4 text-[12px] text-muted">{folderNameMatchIds ? i18nT('pages.chatSidebar.no_sessions_match_folders') : noMatchText}</div>
                     )}
-                    {/* Ungrouped sessions live in a headerless droppable bucket
-                     *  (folderId: null) that fills the remaining height below the
-                     *  folders, so the whole empty lower area is a drop target —
-                     *  dropping a session here ungroups it. The ring only lights up
-                     *  while dragging a foldered session (when ungrouping applies). */}
-                    {(rootFolders.length > 0 || ungroupedSlots.length > 0 || shownCrewGroups.length > 0) && (
-                      <DndDroppable id="root-group" data={{ type: 'folder-drop', folderId: null }}>
-                        {({ setNodeRef: setRootGroupRef, isOver }) => (
-                          <div ref={setRootGroupRef} className={`flex flex-col flex-1 min-h-0 rounded-md transition-all ${isOver && (draggingFolderedSession || draggingNestedFolder) ? 'ring-1 ring-accent' : ''}`}>
-                            {/* Explicit un-nest target while dragging a subfolder —
-                             *  same escape hatch (and wording) as the session zone
-                             *  below, always reachable even when the root lane has
-                             *  no empty space. */}
-                            {draggingNestedFolder && <RootDropHint />}
-                            {(() => {
-                              const { fresh: freshRootRaw, stale: staleRoot } = splitStale(ungroupedSlots)
-                              const { rows: freshRoot, navScope: treeRootScope, container: treeRootContainer } = heldLane(freshRootRaw, 'list', 'tree:root')
-                              return (
-                                <>
-                                  {freshRoot.map((s, i) => {
-                                    const nextIsActive = isActiveRow(freshRoot[i + 1])
-                                    const isActive = isActiveRow(s)
-                                    const showDivider = i < freshRoot.length - 1 && !isActive && !nextIsActive
-                                      && !startsAutomaticSection(freshRoot, i + 1)
-                                    return (
-                                      <Fragment key={sessionRowIdentity(s)}>
-                                        {startsAutomaticSection(freshRoot, i) && <PinnedSessionDivider />}
-                                        {renderSessionRow(s, 0, showDivider, treeRootScope, treeRootScope, treeRootContainer)}
-                                      </Fragment>
-                                    )
-                                  })}
-                                  {!searchRanked && staleExpanded.has('root')
-                                    && staleRoot.length > 0 && freshRoot.length > 0
-                                    && pinned.has(freshRoot[freshRoot.length - 1].key) && <PinnedSessionDivider />}
-                                  {renderStaleSection('root', staleRoot, 0)}
-                                  {/* After the dormant expander, so it stays the
-                                   *  lane's last line even when rows are folded. */}
-                                  {renderOlderSessionsHint('root')}
-                                  {renderCrewGroups()}
-                                </>
-                              )
-                            })()}
-                            {ungroupedSlots.length === 0 && draggingFolderedSession && <RootDropHint />}
-                          </div>
-                        )}
-                      </DndDroppable>
-                    )}
+                    {/* The space below the folders fills the remaining height. The
+                     *  whole empty lower area is a drop target (folderId: null), and
+                     *  dropping a session there ungroups it. The ring lights up only
+                     *  while a foldered session or a nested folder drags, when
+                     *  ungrouping applies. With unfiled sessions below the folders
+                     *  this is the ungrouped bucket itself: a headerless droppable
+                     *  that holds the rows and the lane's tail. With them above, the
+                     *  bucket sits at the top and this is the lane tail: a droppable
+                     *  of its own that holds the tail alone. */}
+                    {(rootFolders.length > 0 || ungroupedSlots.length > 0 || shownCrewGroups.length > 0) && (unfiledAboveFolders
+                      ? (
+                        <DndDroppable id="root-lane-tail" data={{ type: 'folder-drop', folderId: null }}>
+                          {({ setNodeRef: setLaneTailRef, isOver }) => (
+                            <div ref={setLaneTailRef} data-testid="root-lane-tail" className={`flex flex-col flex-1 min-h-0 rounded-md transition-all ${rootDropRing(isOver)}`}>
+                              {draggingNestedFolder && <RootDropHint />}
+                              {renderOlderSessionsHint('root')}
+                              {renderCrewGroups()}
+                              {ungroupedSlots.length === 0 && draggingFolderedSession && <RootDropHint />}
+                            </div>
+                          )}
+                        </DndDroppable>
+                      )
+                      : (
+                        <DndDroppable id="root-group" data={{ type: 'folder-drop', folderId: null }}>
+                          {({ setNodeRef: setRootGroupRef, isOver }) => (
+                            <div ref={setRootGroupRef} className={`flex flex-col flex-1 min-h-0 rounded-md transition-all ${rootDropRing(isOver)}`}>
+                              {/* Explicit un-nest target while dragging a subfolder —
+                               *  same escape hatch (and wording) as the session zone
+                               *  below, always reachable even when the root lane has
+                               *  no empty space. */}
+                              {draggingNestedFolder && <RootDropHint />}
+                              {renderRootBucketRows()}
+                              {/* After the dormant expander, so it stays the
+                               *  lane's last line even when rows are folded. */}
+                              {renderOlderSessionsHint('root')}
+                              {renderCrewGroups()}
+                              {ungroupedSlots.length === 0 && draggingFolderedSession && <RootDropHint />}
+                            </div>
+                          )}
+                        </DndDroppable>
+                      ))}
                   </div>
                 )}
               </DndDroppable>

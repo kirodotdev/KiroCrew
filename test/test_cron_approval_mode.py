@@ -11,6 +11,8 @@ Persistence tests live in test_cron.py. This file covers:
 from __future__ import annotations
 
 import asyncio
+import tempfile
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -18,6 +20,7 @@ import pytest
 from kiro_crew.cron import CronJob, CronSchedule
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 from kiro_crew.llm_helpers import ToolApprovalPolicy
+from kiro_crew.sel import SecurityEventLog
 from kiro_crew.subagent_persistence import create_agent_folder
 
 
@@ -61,6 +64,7 @@ class TestCronApprovalModeGateway:
         gw._owner_id = "U000"
         gw.subagent_mgr = None
         gw._cron_injecting = {}
+        gw._cron_runs_holding = set()
         gw._no_crons = False
         gw.sessions.get_or_create = AsyncMock(return_value=(MagicMock(), True, False))
         gw.sessions.release = MagicMock()
@@ -68,7 +72,8 @@ class TestCronApprovalModeGateway:
         gw.sessions.cancel_current = AsyncMock()
         gw.ctx_builder.build_message = MagicMock(return_value=("msg", None))
         gw.ctx_builder.hooks = MagicMock()
-        gw._interactive_approval = MagicMock(return_value="interactive_cb")
+        # The prompt nobody answers: a call that reaches it is declined.
+        gw._interactive_approval = MagicMock(return_value=AsyncMock(return_value=False))
 
         captured = {}
 
@@ -108,15 +113,33 @@ class TestCronApprovalModeGateway:
 
         return captured
 
-    def test_auto_mode_passes_auto_approve_and_no_callback(self) -> None:
+    def test_auto_mode_passes_auto_approve_and_a_live_auto_check(self) -> None:
         captured = self._run_cron_callback("auto")
         assert captured["approval_policy"] == ToolApprovalPolicy.AUTO_APPROVE
-        assert captured["on_tool_approval"] is None
+        # The callback approves while ``auto`` holds; a mid-turn policy deny asks
+        # instead (RFC LTS edition D9).
+        approve = captured["on_tool_approval"]
+        assert asyncio.run(approve(MagicMock())) is True
 
     def test_empty_mode_passes_hook_based_and_callback(self) -> None:
         captured = self._run_cron_callback("")
         assert captured["approval_policy"] == ToolApprovalPolicy.HOOK_BASED
         assert captured["on_tool_approval"] is not None
+
+    def test_a_bots_grant_runs_the_turn_auto_and_rechecks_each_call(self) -> None:
+        """A job whose Bot grant holds (``owner_grant``) runs as an ``auto`` job does."""
+        holds = {"now": True}
+        with patch(
+            "kiro_crew.cron_service.owner_grant.owner_grant_holds",
+            lambda job, execution, config: holds["now"],
+        ):
+            captured = self._run_cron_callback("")
+            assert captured["approval_policy"] == ToolApprovalPolicy.AUTO_APPROVE
+            approve = captured["on_tool_approval"]
+            assert asyncio.run(approve(MagicMock())) is True
+            # The Bot's Profile is lowered mid-turn: the next call goes to the prompt.
+            holds["now"] = False
+            assert asyncio.run(approve(MagicMock())) is False
 
 
 class TestCronApprovalModeExtraEnv:
@@ -139,6 +162,7 @@ class TestCronApprovalModeExtraEnv:
         gw._owner_id = "U000"
         gw.subagent_mgr = None
         gw._cron_injecting = {}
+        gw._cron_runs_holding = set()
         gw._no_crons = False
 
         captured_kwargs: dict = {}
@@ -196,6 +220,13 @@ class TestCronApprovalModeExtraEnv:
 
     def test_empty_mode_does_not_inject_env_var(self) -> None:
         captured = self._run_cron_callback_capture_get_or_create("")
+        assert captured["extra_env"] is None
+
+    def test_a_bots_grant_stays_off_the_session_and_its_spawns(self) -> None:
+        """Only the turn's own calls carry it: no child gets a grant a Profile change misses."""
+        with patch("kiro_crew.cron_service.owner_grant.owner_grant_holds", lambda *a: True):
+            captured = self._run_cron_callback_capture_get_or_create("")
+        assert captured["approval_policy"] == ""
         assert captured["extra_env"] is None
 
     def test_auto_mode_preserves_existing_job_env(self) -> None:
@@ -257,10 +288,10 @@ class TestCronApprovalModeValidation:
                 "cron_add",
                 {"name": "test", "message": "go", "every": 300, "approval_mode": "auto"},
             )
-        assert "v1" in result
-        # #391: approval_mode is folded into add_job's single locked save, not
-        # mutated onto the returned job -- assert it was passed INTO add_job.
-        assert mock_svc.return_value.add_job.call_args.kwargs["approval_mode"] == "auto"
+        # 'auto' is the owner's switch (Schedule page): a tool call is refused
+        # before anything is written.
+        assert result.startswith("Error: approval_mode 'auto' can only be turned on by the owner")
+        mock_svc.return_value.add_job.assert_not_called()
 
     def test_valid_empty(self) -> None:
         with patch("kiro_crew.mcp_cron.CronService") as mock_svc:
@@ -375,8 +406,12 @@ class TestSubagentInheritsPolicy:
             captured = self._run_inner_and_capture("", parent_session_key="")
         assert captured["approval_policy"] == "auto"
 
-    def _run_inner_with_tool_event(self, parent_policy: str, on_tool_approval=None, parent_session_key: str = "parent-key") -> MagicMock:
-        """Invoke _run_inner with a PERMISSION_REQUEST event and return the mock client."""
+    def _run_inner_with_tool_event(self, parent_policy: str, on_tool_approval=None, parent_session_key: str = "parent-key") -> tuple[MagicMock, list[dict]]:
+        """Invoke _run_inner with a PERMISSION_REQUEST event.
+
+        Returns the mock client and the ``tool_invocation`` rows a real, synchronous
+        security event log recorded, so a test reads the audited decision itself.
+        """
         from kiro_crew.hooks import TOOL_ALLOW, ToolHookResult
         from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, LLMEvent
         from kiro_crew.subagent import SubagentInfo, SubagentManager
@@ -421,14 +456,24 @@ class TestSubagentInheritsPolicy:
         )
 
         create_agent_folder(info.id, task=info.task, execution_context=info.execution_context)
-        with patch("kiro_crew.subagent.sel"):
-            asyncio.run(runner._run_inner(info, "subagent:sub1"))
-        return mock_client
+        # The log is a process singleton: clear it around the construction so this
+        # test gets its own log, and no other caller is handed it.
+        with tempfile.TemporaryDirectory() as sel_dir:
+            with (
+                patch.object(SecurityEventLog, "_instance", None),
+                patch.object(SecurityEventLog, "_initialized", False),
+            ):
+                audit = SecurityEventLog(base_dir=Path(sel_dir), sync=True)
+            with patch("kiro_crew.subagent.sel", return_value=audit):
+                asyncio.run(runner._run_inner(info, "subagent:sub1"))
+            rows = [e for e in audit.recent() if e["event_type"] == "tool_invocation"]
+        return mock_client, rows
 
     def test_auto_policy_approves_tool(self) -> None:
-        client = self._run_inner_with_tool_event("auto")
+        client, rows = self._run_inner_with_tool_event("auto")
         client.approve_tool.assert_called_once_with("req-1")
         client.reject_tool.assert_not_called()
+        assert [(r["operation"], r["outcome"]) for r in rows] == [("some_tool", "auto_approved")]
 
     def test_deny_by_default_rejects_tool(self) -> None:
         # With interactive approval_mode, empty parent policy stays empty
@@ -437,9 +482,13 @@ class TestSubagentInheritsPolicy:
             "kiro_crew.subagent.KiroCrewConfig.load",
             return_value=MagicMock(agent=MagicMock(approval_mode="interactive")),
         ):
-            client = self._run_inner_with_tool_event("", on_tool_approval=None, parent_session_key="")
+            client, rows = self._run_inner_with_tool_event("", on_tool_approval=None, parent_session_key="")
         client.reject_tool.assert_called_once_with("req-1")
         client.approve_tool.assert_not_called()
+        # The audit names the headless rung: no policy, no approver, refused by default.
+        assert [(r["operation"], r["outcome"], r["metadata"].get("reason")) for r in rows] == [
+            ("some_tool", "rejected", "no_policy_deny_default")
+        ]
 
     def test_empty_policy_with_parent_stays_empty(self) -> None:
         """When a real parent exists but returns empty policy, config fallback must NOT activate."""
@@ -456,11 +505,15 @@ class TestSubagentInheritsPolicy:
             "kiro_crew.subagent.KiroCrewConfig.load",
             return_value=MagicMock(agent=MagicMock(approval_mode="auto")),
         ):
-            client = self._run_inner_with_tool_event(
+            client, rows = self._run_inner_with_tool_event(
                 "", on_tool_approval=None, parent_session_key="parent-key"
             )
         client.reject_tool.assert_called_once_with("req-1")
         client.approve_tool.assert_not_called()
+        # The config's ``auto`` must not lift a real parent's empty policy.
+        assert [(r["operation"], r["outcome"], r["metadata"].get("reason")) for r in rows] == [
+            ("some_tool", "rejected", "no_policy_deny_default")
+        ]
 
 
 class TestCronSubagentInjection:
@@ -479,9 +532,11 @@ class TestCronSubagentInjection:
         gw.dashboard_state = None
         gw._owner_id = "U000"
         gw._cron_injecting = {}
+        gw._cron_runs_holding = set()
         gw._cfg = MagicMock()
         gw._cfg.agent.max_subagents = 5
-        gw.sessions.get_or_create = AsyncMock(return_value=(MagicMock(), True, False))
+        # The cron run's live session: a completion continues it (``is_new`` False).
+        gw.sessions.get_or_create = AsyncMock(return_value=(MagicMock(), False, False))
         gw.sessions.release = MagicMock()
         gw.sessions.reset = AsyncMock()
         gw.sessions.cancel_current = AsyncMock()
@@ -546,7 +601,9 @@ class TestCronSubagentInjection:
 
         gw.sessions.get_or_create.assert_awaited_once_with("cron:daily-prep")
         gw.sessions.release.assert_called_once_with("cron:daily-prep")
-        gw.sessions.reset.assert_awaited_once_with("cron:daily-prep")
+        gw.sessions.reset.assert_awaited_once_with(
+            "cron:daily-prep", skip_if_busy=True, skip_if_injecting=True
+        )
         assert gw._cron_injecting == {}
 
     def test_cron_injection_defers_reset_when_others_running(self) -> None:
@@ -572,6 +629,7 @@ class TestCronSubagentInjection:
 
         gw.sessions.release.assert_called_once_with("cron:daily-prep")
         gw.sessions.reset.assert_not_awaited()
+        assert gw._cron_injecting == {}
 
     def test_cron_injection_failure_still_cleans_up(self) -> None:
         """On injection failure, counter is cleaned up and session is reset."""
@@ -636,6 +694,8 @@ class TestCronSubagentInjection:
 
         gw.sessions.release.assert_called_once_with("cron:daily-prep")
         gw.sessions.reset.assert_not_awaited()
+        # This run's own count is returned; the other injection's stays.
+        assert gw._cron_injecting == {"cron:daily-prep": 1}
 
     def test_cron_injection_get_or_create_failure_no_release(self) -> None:
         """When get_or_create fails, release is NOT called but counter is cleaned up."""
@@ -717,6 +777,7 @@ class TestNoCronsFlag:
             asyncio.run(gw._init_cron())
             reconcile.assert_awaited_once_with(svc)
             svc.start.assert_awaited_once()
+            assert gw._cron_reconciled is True
 
     def test_reconcile_failure_leaves_cron_scheduler_stopped(self) -> None:
         gw = self._make_gateway(no_crons=False)
@@ -731,6 +792,8 @@ class TestNoCronsFlag:
             mock_cls.create = AsyncMock(return_value=svc)
             asyncio.run(gw._init_cron())
             svc.start.assert_not_awaited()
+            # Not marked reconciled, so no later path may arm the scheduler either.
+            assert getattr(gw, "_cron_reconciled", False) is False
 
     def test_init_stores_no_crons(self) -> None:
         """GatewayOrchestrator.__init__ stores _no_crons attribute."""
@@ -776,6 +839,7 @@ class TestNoCronsFlag:
             mock_cls.assert_called_once_with(
                 cfg,
                 no_dashboard=False,
+                headless=False,
                 no_crons=True,
                 no_open=False,
                 port_override=None,

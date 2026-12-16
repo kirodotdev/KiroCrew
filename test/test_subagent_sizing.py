@@ -1,18 +1,16 @@
 """Tests for sub-agent cap sizing (``subagent.compute/resolve_max_subagents``)
 and the memory-sized TaskRunner figure (``compute_memory_sized_parallel_cap``).
 
-The subagent auto cap is ``agent.subagent_auto_max`` as written -- memory bounds
-each start through the spawn floor, not the count -- so the memory arithmetic and
-its worked examples now pin the TaskRunner's auto parallel-step figure, whose
-steps no per-start floor prices. Costs are fallback costs; effective memory is
-fed directly via the patched ``_available_memory_gb``.
+The subagent auto cap is ``agent.subagent_auto_max`` as written (memory bounds each start
+through the spawn floor), so the memory arithmetic pins the TaskRunner's figure. Memory is
+fed via the patched ``_available_memory_gb``.
 """
 
 from __future__ import annotations
 
 import time
 import types
-from io import StringIO
+from io import BytesIO, StringIO
 from typing import Any
 
 import pytest
@@ -28,6 +26,7 @@ from kiro_crew.subagent import (
     resolve_max_subagents,
 )
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import await_until
 
 # ``SubagentManager.spawn`` refuses -- registering no task -- while the host
 # looks short of memory, which is the runner's state, not this test's input.
@@ -83,7 +82,7 @@ def patch_host(monkeypatch):
     return _apply
 
 
-# --- memory is the only host term ------------------------------------------
+# memory is the only host term
 
 
 class TestTheSubagentAutoCapIsACountCeiling:
@@ -140,11 +139,8 @@ class TestTheSubagentAutoCapIsACountCeiling:
 class TestMemoryIsTheOnlyHostTerm:
     """``compute_memory_sized_parallel_cap`` sizes from memory alone.
 
-    Over-committing memory ends in the OOM killer, an unrecoverable hard
-    failure, so it is sized up front. Over-committing CPU only slows work down,
-    and the adaptive controller already backs off on the pressure that slowness
-    produces; a static CPU term stacked on that loop priced every slot at the
-    busiest agent's one-minute burst and pinned a 32-core host at 4.
+    Over-committing memory ends in the OOM killer; over-committing CPU only slows work, and
+    the adaptive controller backs off on that. A static CPU term pinned a 32-core host at 4.
     """
 
     def test_cpu_count_and_cpu_cost_do_not_bind(self, patch_host) -> None:
@@ -168,48 +164,88 @@ class TestMemoryIsTheOnlyHostTerm:
         assert "agent.subagent_cpu_cost_cores" not in SubagentManager.LIVE_CONFIG_PATHS
 
 
-# --- Worked examples from dynamic-subagent-sizing.md §3.3 -------------------
+# --- Worked examples from dynamic-subagent-sizing.md §3.3, then clamp edges --
 
 
-def test_example_a_hard_cap_binds(patch_host) -> None:
+_SIZING_CASES = [
     # 174.7 GB: mem_term=443, clamp(443,3,16) = 16
-    patch_host(174.7, 48)
-    cfg = _cfg(mem_cost=0.315, cpu_cost=0.8, hard_cap=16)
-    assert compute_memory_sized_parallel_cap(cfg) == 16
-
-
-def test_example_b_floor(patch_host) -> None:
+    pytest.param(
+        174.7,
+        48,
+        {"mem_cost": 0.315, "cpu_cost": 0.8, "hard_cap": 16},
+        16,
+        id="test_example_a_hard_cap_binds",
+    ),
     # 2 GB, fallback cost: mem_term = floor(2*0.8/0.5) = 3, floor = 3
-    patch_host(2.0, 4)
-    cfg = _cfg(mem_cost=0.5, cpu_cost=1.0, hard_cap=16)
-    assert compute_memory_sized_parallel_cap(cfg) == 3
-
-
-def test_example_c_pool_reservation_binds(patch_host) -> None:
+    pytest.param(
+        2.0,
+        4,
+        {"mem_cost": 0.5, "cpu_cost": 1.0, "hard_cap": 16},
+        3,
+        id="test_example_b_floor",
+    ),
     # 8 GB, pool=5: mem_term = floor((8*0.8 - 5*0.4)/0.4) = 11, clamp(11,3,16) = 11
-    patch_host(8.0, 12)
-    cfg = _cfg(mem_cost=0.4, cpu_cost=0.8, hard_cap=16, pool_size=5)
-    assert compute_memory_sized_parallel_cap(cfg) == 11
-
-
-def test_example_d_memory_binds(patch_host) -> None:
+    pytest.param(
+        8.0,
+        12,
+        {"mem_cost": 0.4, "cpu_cost": 0.8, "hard_cap": 16, "pool_size": 5},
+        11,
+        id="test_example_c_pool_reservation_binds",
+    ),
     # Effective 4 GB (cgroup headroom fed directly): mem_term=10
-    patch_host(4.0, 48)
-    cfg = _cfg(mem_cost=0.315, cpu_cost=0.8, hard_cap=16)
-    assert compute_memory_sized_parallel_cap(cfg) == 10
-
-
-def test_shared_marginal_cost_binds_on_provider_ceiling(patch_host) -> None:
-    # Stage 1: with the session-shared marginal memory cost (≈0.05 GB), even a
-    # modest 8 GB host is not RAM-bound — the cap rises to the provider ceiling
-    # (hard_cap) instead of the legacy floor of 3.
+    pytest.param(
+        4.0,
+        48,
+        {"mem_cost": 0.315, "cpu_cost": 0.8, "hard_cap": 16},
+        10,
+        id="test_example_d_memory_binds",
+    ),
+    # With the session-shared marginal memory cost (≈0.05 GB), even a modest
+    # 8 GB host is not RAM-bound: the cap rises to the provider ceiling
+    # (hard_cap) instead of the floor of 3.
     # mem_term = floor((8*0.8)/0.05) = 128; clamp(128, 3, 16) = 16.
-    patch_host(8.0, 4)
-    cfg = _cfg(mem_cost=0.05, cpu_cost=0.25, hard_cap=16)
-    assert compute_memory_sized_parallel_cap(cfg) == 16
+    pytest.param(
+        8.0,
+        4,
+        {"mem_cost": 0.05, "cpu_cost": 0.25, "hard_cap": 16},
+        16,
+        id="test_shared_marginal_cost_binds_on_provider_ceiling",
+    ),
+    pytest.param(
+        174.7,
+        48,
+        {"mem_cost": 0.315, "cpu_cost": 0.8, "hard_cap": 8},
+        8,
+        id="test_hard_cap_clamps_high",
+    ),
+    # Tiny host.
+    pytest.param(
+        1.0,
+        1,
+        {"mem_cost": 0.5, "cpu_cost": 1.0, "hard_cap": 16},
+        3,
+        id="test_floor_never_below_three",
+    ),
+    # A misconfigured subagent_auto_max < 3 does not drop the cap below 3:
+    # compute_max_subagents enforces a hard floor of 3 (the loader also clamps
+    # subagent_auto_max up to 3, but compute defends independently).
+    pytest.param(
+        174.7,
+        48,
+        {"hard_cap": 2},
+        3,
+        id="test_hard_cap_below_floor_is_raised_to_three",
+    ),
+]
 
 
-# --- Edge cases ------------------------------------------------------------
+@pytest.mark.parametrize(("avail_gb", "cpu_count", "cfg_kwargs", "expected"), _SIZING_CASES)
+def test_memory_sized_parallel_cap(patch_host, avail_gb, cpu_count, cfg_kwargs, expected) -> None:
+    patch_host(avail_gb, cpu_count)
+    assert compute_memory_sized_parallel_cap(_cfg(**cfg_kwargs)) == expected
+
+
+# Edge cases
 
 
 def test_pool_reservation_reduces_memory_budget(patch_host) -> None:
@@ -226,34 +262,13 @@ def test_pool_reservation_reduces_memory_budget(patch_host) -> None:
     assert with_pool == 22
 
 
-def test_hard_cap_clamps_high(patch_host) -> None:
-    patch_host(174.7, 48)
-    cfg = _cfg(mem_cost=0.315, cpu_cost=0.8, hard_cap=8)
-    assert compute_memory_sized_parallel_cap(cfg) == 8
-
-
-def test_floor_never_below_three(patch_host) -> None:
-    patch_host(1.0, 1)  # tiny host
-    cfg = _cfg(mem_cost=0.5, cpu_cost=1.0, hard_cap=16)
-    assert compute_memory_sized_parallel_cap(cfg) == 3
-
-
-def test_hard_cap_below_floor_is_raised_to_three(patch_host) -> None:
-    # A misconfigured subagent_auto_max < 3 does not drop the cap below 3:
-    # compute_max_subagents enforces a hard floor of 3 (the loader also clamps
-    # subagent_auto_max up to 3, but compute defends independently).
-    patch_host(174.7, 48)
-    cfg = _cfg(hard_cap=2)
-    assert compute_memory_sized_parallel_cap(cfg) == 3
-
-
 def test_unreadable_memory_fails_open_to_legacy_default(patch_host) -> None:
     patch_host(-1.0, 48)  # /proc/meminfo unreadable
     cfg = _cfg(hard_cap=16)
     assert compute_memory_sized_parallel_cap(cfg) == 3
 
 
-# --- Sentinel routing ------------------------------------------------------
+# Sentinel routing
 
 
 def test_resolve_explicit_value_bypasses_compute(patch_host) -> None:
@@ -279,7 +294,7 @@ def test_resolve_floors_explicit_pin_below_three(patch_host) -> None:
     assert resolve_max_subagents(_cfg(max_subagents=5, hard_cap=16)) == 5
 
 
-# --- Gateway wiring contract (Stage 3) -------------------------------------
+# Gateway wiring contract (Stage 3)
 
 
 def test_manager_reports_resolved_cap_for_auto_sentinel(patch_host) -> None:
@@ -319,9 +334,7 @@ def test_manager_effective_cap_sits_under_the_resolved_ceiling(patch_host) -> No
     assert mgr.set_effective_cap(None) == 16
 
 
-# ---------------------------------------------------------------------------
 # Unified spawn staggering (Stage 4, dynamic-subagent-sizing.md §5.3)
-# ---------------------------------------------------------------------------
 
 
 def _mgr(*, running: int, max_concurrent: int, last_ts: float, stagger: float = 2.0):
@@ -359,11 +372,8 @@ class _PinnedClock:
 def _pin_pump_clock(monkeypatch, now: float) -> None:
     """Freeze the clock the spawn gate and the drain pump read at ``now``.
 
-    Both read ``time.monotonic()`` through ``kiro_crew.subagent``'s globals (the
-    admission ``*_impl`` functions are rebound onto that namespace), so swapping
-    that one ``time`` name pins them. The process-wide module stays untouched:
-    ``asyncio.run()`` keeps reading it for its own scheduling, and ``_mgr()`` may
-    take seconds of real I/O on a loaded runner without moving this clock.
+    Both read ``time.monotonic()`` through ``kiro_crew.subagent``'s globals, so only that
+    ``time`` name is swapped; the real module stays for ``asyncio.run()``'s own scheduling.
     """
     monkeypatch.setattr(subagent, "time", _PinnedClock(now))
 
@@ -507,9 +517,7 @@ class TestDrainPump:
         asyncio.run(run())
 
 
-# ---------------------------------------------------------------------------
 # Learned-cost sampling (Stage 6, dynamic-subagent-sizing.md §4.1)
-# ---------------------------------------------------------------------------
 
 
 class TestQueuedDepthEmission:
@@ -751,14 +759,9 @@ class TestQueuedReasonOnTheEvent:
 class TestQueuedIdentityRoundTrip:
     """A queued member must START under the id its caller was handed.
 
-    Without this, spawn() returns a throwaway ``q<n>`` sentinel for any
-    spawn that hits the stagger/concurrency gate, and _drain_queue mints a FRESH
-    uuid when it actually starts the agent. With the default 2s stagger that is
-    every wave member after the first, so ``spawn_run``'s printed wave roster
-    listed one real id plus N placeholders no agent ever had — the inline
-    SubagentRunCard, which resolves a wave by matching those ids against live
-    per-agent events, could never observe more than one member and reported
-    "1 agent running" for a 2-agent wave the sidebar counted correctly.
+    With the default 2s stagger every wave member after the first is queued. A fresh id at
+    drain time would leave ``spawn_run``'s roster naming ids no agent has, so the inline
+    SubagentRunCard would see only one member.
     """
 
     def test_drained_spawn_reuses_the_announced_id(self, monkeypatch) -> None:
@@ -814,14 +817,10 @@ class TestQueuedIdentityRoundTrip:
         assert m._queue[0]["_preassigned_id"] == first.id
 
     def test_rejection_on_drain_uses_the_announced_id(self, monkeypatch) -> None:
-        """A member REJECTED when its queued spawn drains is announced under the
-        id its caller was handed, not a fresh one.
+        """A member rejected when its queued spawn drains is announced under its handed id.
 
-        The guards that refuse a spawn (empty task, low memory, bad cwd,
-        governance, bad agent name) re-run on the drain pass, so a spawn accepted
-        at queue time can still be refused when it starts. Minting a fresh uuid
-        there would announce the failure under an id the caller never saw — the
-        same identity break this class of bug is about, just on the error path.
+        The spawn guards (empty task, low memory, bad cwd, governance, bad agent name) re-run
+        at drain time, so a queued spawn can still be refused.
         """
         import time as _t
 
@@ -859,6 +858,7 @@ class TestSubtreeCpuJiffies:
         # tree: 1 -> [2, 3]; 2 -> [4]
         children = {1: [2, 3], 2: [4], 3: [], 4: []}
         jiffies = {1: 100, 2: 50, 3: 25, 4: 10}
+        monkeypatch.setattr(sub.platform_compat, "IS_WINDOWS", False)
         monkeypatch.setattr(
             sub.platform_compat, "_proc_children", lambda pid: children.get(pid, [])
         )
@@ -985,12 +985,42 @@ class TestSampleLiveCosts:
         m._sample_live_costs()
         assert a.peak_rss_gb == pytest.approx(3.0, abs=0.01)
 
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_windows_tree_readings_reach_the_cost_log(self, monkeypatch, tmp_path, shared) -> None:
+        """Windows has no ``/proc``: the sweep reads the lineage-validated tree
+        through the real walker, and the run lands in the cost log."""
+        import json
 
-# ---------------------------------------------------------------------------
+        import kiro_crew.platform_compat as pc
+        import kiro_crew.subagent_cost as cost
+
+        log = tmp_path / "cost_samples.jsonl"
+        monkeypatch.setattr(cost, "_cost_log_path", lambda: log)
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(pc, "_open_process_termination_handle", lambda _pid: 900)
+        monkeypatch.setattr(pc, "_windows_process_handle_identity", lambda _h: (4242, 1, None))
+        monkeypatch.setattr(pc, "descendant_termination_handles", lambda _pid, **_k: {4243: 901})
+        monkeypatch.setattr(pc, "close_process_handle", lambda _h: None)
+        rss = {4242: 256 * 1024 * 1024, 4243: 256 * 1024 * 1024}
+        monkeypatch.setattr(pc, "proc_rss_bytes_for_pid", rss.get)
+        monkeypatch.setattr(pc, "proc_cpu_nanos_for_pid", lambda _pid: 1_000_000_000)
+
+        m = _mgr(running=1, max_concurrent=16, last_ts=0.0)
+        info = self._agent()
+        info._session_sharing = shared
+        m._agents = {"a1": info}
+        m._sample_live_costs()
+        m._sample_live_costs()
+        m._record_cost(info)
+
+        (record,) = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        assert record["mem_gb"] == pytest.approx(0.5, abs=0.01)
+        assert record.get("shared", False) is shared
+
+
 # Settled-runtime reading: what a dedicated runtime holds once it is up, which
 # the admission gate's dedicated start projection learns from; the cap divisor
 # is unchanged.
-# ---------------------------------------------------------------------------
 
 
 class TestSettledRuntimeReading:
@@ -1171,7 +1201,7 @@ class TestSettledRuntimeReading:
         await asyncio.create_task(_arm())
         recovery = mgr._tasks.get(f"{info.id}:recovery")
         assert recovery is not None, "recovery task was not registered"
-        await asyncio.wait_for(recovery, timeout=5)
+        await await_until(recovery, timeout=5, what="the recovery task")
 
         assert info._rss_generation == gen_before + 1
         assert info._rss_samples == 0
@@ -1299,9 +1329,7 @@ class TestSettledRuntimeReading:
         assert m._learned_settled_gb == {}, "a failed read keeps nothing past the horizon"
 
 
-# ---------------------------------------------------------------------------
 # Container / cgroup hardening (Stage 8, dynamic-subagent-sizing.md §9)
-# ---------------------------------------------------------------------------
 
 
 class TestReadIntFile:
@@ -1334,13 +1362,13 @@ class TestCgroupAvailable:
         """All kernel inputs are synthetic, including membership and mounts."""
         files = {}
 
-        def read(path, **kwargs):
+        def read(path, mode="r", **kwargs):
             value = files.get(str(path))
             if value is None:
                 raise FileNotFoundError(path)
             if isinstance(value, Exception):
                 raise value
-            return StringIO(str(value))
+            return BytesIO(str(value).encode()) if "b" in mode else StringIO(str(value))
 
         monkeypatch.setattr(subagent, "open", read, raising=False)
         return files
@@ -1395,7 +1423,8 @@ class TestCgroupAvailable:
             f"anon {3 * gib}\nfile {12 * gib}\nactive_file {2 * gib}\n"
             f"inactive_file {10 * gib}\n"
         )
-        assert sub._cgroup_available_gb() == pytest.approx(11.0, abs=0.01)
+        # 16 - (15 - 10 - 2)
+        assert sub._cgroup_available_gb() == pytest.approx(13.0, abs=0.01)
 
     def test_v1_reads_the_hierarchical_inactive_cache(self, cgroup_files, monkeypatch) -> None:
         import kiro_crew.subagent as sub
@@ -1406,11 +1435,43 @@ class TestCgroupAvailable:
             "/sys/fs/cgroup/memory/memory.usage_in_bytes": 7 * gib,
         }
         monkeypatch.setattr(sub, "_read_int_file", lambda p: vals.get(p))
-        # v1's local ``inactive_file`` excludes children; only the total counts.
+        # v1's local keys exclude children; only the ``total_`` keys count.
         cgroup_files["/sys/fs/cgroup/memory/memory.stat"] = (
-            f"inactive_file {1 * gib}\ntotal_inactive_file {4 * gib}\n"
+            f"inactive_file {1 * gib}\nactive_file {1 * gib}\ndirty {1 * gib}\n"
+            f"total_inactive_file {3 * gib}\ntotal_active_file {2 * gib}\n"
+            f"total_dirty {1 * gib}\ntotal_writeback 0\n"
         )
+        # 8 - (7 - (3 + 2 - 1))
         assert sub._cgroup_available_gb() == pytest.approx(5.0, abs=0.01)
+
+    def test_reading_pairs_the_limit_with_the_headroom_admission_uses(self, monkeypatch) -> None:
+        """The dashboard's total and free figure come from the walk admission sizes on."""
+        import kiro_crew.subagent as sub
+
+        gib = 1024**3
+        vals = {
+            "/sys/fs/cgroup/memory/memory.limit_in_bytes": 8 * gib,
+            "/sys/fs/cgroup/memory/memory.usage_in_bytes": 3 * gib,
+        }
+        monkeypatch.setattr(sub, "_read_int_file", lambda p: vals.get(p))
+        limit, headroom = sub._container_cgroup_reading()
+        assert limit == 8 * gib
+        assert headroom == pytest.approx(5.0, abs=0.01)
+        assert headroom == sub._container_cgroup_available_gb()
+
+    def test_reading_keeps_a_limit_whose_usage_is_unreadable(self, monkeypatch) -> None:
+        import kiro_crew.subagent as sub
+
+        vals = {"/sys/fs/cgroup/memory/memory.limit_in_bytes": 8 * 1024**3}
+        monkeypatch.setattr(sub, "_read_int_file", lambda p: vals.get(p))
+        assert sub._container_cgroup_reading() == (8 * 1024**3, 0.0)
+        assert sub._container_cgroup_reading(measured_only=True) == (8 * 1024**3, -1.0)
+
+    def test_reading_without_a_finite_limit_is_empty(self, monkeypatch) -> None:
+        import kiro_crew.subagent as sub
+
+        monkeypatch.setattr(sub, "_read_int_file", lambda p: None)
+        assert sub._container_cgroup_reading() == (None, -1.0)
 
     @pytest.mark.parametrize("used_gb", [2, 3])
     def test_nested_exhaustion_blocks_admission(self, monkeypatch, cgroup_files, used_gb):
@@ -1583,6 +1644,25 @@ class TestCgroupAvailable:
         assert subagent._cgroup_available_gb() == 8.0
 
 
+def _real_reader_on_meminfo(monkeypatch, *, host_gb: float) -> None:
+    """The real ``check_memory_available``, which folds the cgroup in, on a synthetic meminfo."""
+    meminfo = f"MemAvailable: {int(host_gb * 1024 * 1024)} kB\n"
+    real_open = open
+
+    def read(path, *args, **kwargs):
+        if path == "/proc/meminfo":
+            return StringIO(meminfo)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(subagent, "open", read, raising=False)
+    check = subagent.check_memory_available
+    monkeypatch.setattr(
+        subagent,
+        "check_memory_available",
+        lambda min_gb=0.0: check(min_gb=min_gb, path="/proc/meminfo"),
+    )
+
+
 class TestAvailableMemoryClamp:
     def test_clamps_to_cgroup_when_smaller(self, monkeypatch) -> None:
         import kiro_crew.subagent as sub
@@ -1590,7 +1670,7 @@ class TestAvailableMemoryClamp:
         # Force the Linux branch so the clamp logic runs regardless of test host.
         monkeypatch.setattr(sub.platform_compat, "IS_LINUX", True)
         monkeypatch.setattr(sub.platform_compat, "IS_MACOS", False)
-        monkeypatch.setattr(sub, "check_memory_available", lambda **k: (True, 100.0))
+        _real_reader_on_meminfo(monkeypatch, host_gb=100.0)
         monkeypatch.setattr(sub, "_cgroup_available_gb", lambda: 14.0)
         assert sub._available_memory_gb() == pytest.approx(14.0, abs=0.01)
 
@@ -1618,14 +1698,14 @@ class TestAvailableMemoryClamp:
 
         monkeypatch.setattr(sub.platform_compat, "IS_LINUX", True)
         monkeypatch.setattr(sub.platform_compat, "IS_MACOS", False)
-        monkeypatch.setattr(sub, "check_memory_available", lambda **k: (True, 174.7))
+        _real_reader_on_meminfo(monkeypatch, host_gb=174.7)
         monkeypatch.setattr(sub, "_cgroup_available_gb", lambda: 4.0)  # headroom 4 GB
         monkeypatch.setattr(sub.os, "cpu_count", lambda: 48)
         cfg = _cfg(mem_cost=0.315, cpu_cost=0.8, hard_cap=16)
         # mem_term = floor(4*0.8/0.315)=10 ; cpu_term=48 → min 10, clamp(10,3,16)=10
         assert compute_memory_sized_parallel_cap(cfg) == 10
 
-    # --- platform dispatch -------------------------------------------------
+    # platform dispatch
 
     def test_macos_branch_uses_macos_probe(self, monkeypatch) -> None:
         """On macOS, dispatch delegates to the vm_stat probe (not /proc)."""
@@ -1656,9 +1736,7 @@ class TestAvailableMemoryClamp:
         assert sub._available_memory_gb() == -1.0
 
 
-# ---------------------------------------------------------------------------
 # Queued-spawn parameter preservation + reap-drains-queue (round-2 bugfix)
-# ---------------------------------------------------------------------------
 
 
 class TestMacosMemoryProbe:
@@ -1677,29 +1755,30 @@ class TestMacosMemoryProbe:
             sub.os,
             "sysconf",
             lambda n: 16384 if n == "SC_PAGE_SIZE" else real_sysconf(n),  # 16 KiB pages
+            raising=False,
         )
         monkeypatch.setattr(sub, "_macos_vm_reclaimable_pages", lambda: 200000)
         expected = round(200000 * 16384 / (1024**3), 2)
         assert sub._macos_available_memory_gb() == pytest.approx(expected, abs=0.01)
 
-    def test_none_page_count_fails_open(self, monkeypatch) -> None:
+    @pytest.mark.parametrize(
+        "pages",
+        [
+            pytest.param(None, id="test_none_page_count_fails_open"),
+            pytest.param(0, id="test_zero_page_count_fails_open"),
+        ],
+    )
+    def test_missing_page_count_fails_open(self, monkeypatch, pages) -> None:
         import kiro_crew.subagent as sub
 
         real_sysconf = getattr(sub.os, "sysconf", absent_sysconf)
         monkeypatch.setattr(
-            sub.os, "sysconf", lambda n: 16384 if n == "SC_PAGE_SIZE" else real_sysconf(n)
+            sub.os,
+            "sysconf",
+            lambda n: 16384 if n == "SC_PAGE_SIZE" else real_sysconf(n),
+            raising=False,
         )
-        monkeypatch.setattr(sub, "_macos_vm_reclaimable_pages", lambda: None)
-        assert sub._macos_available_memory_gb() == -1.0
-
-    def test_zero_page_count_fails_open(self, monkeypatch) -> None:
-        import kiro_crew.subagent as sub
-
-        real_sysconf = getattr(sub.os, "sysconf", absent_sysconf)
-        monkeypatch.setattr(
-            sub.os, "sysconf", lambda n: 16384 if n == "SC_PAGE_SIZE" else real_sysconf(n)
-        )
-        monkeypatch.setattr(sub, "_macos_vm_reclaimable_pages", lambda: 0)
+        monkeypatch.setattr(sub, "_macos_vm_reclaimable_pages", lambda: pages)
         assert sub._macos_available_memory_gb() == -1.0
 
     def test_sysconf_error_fails_open(self, monkeypatch) -> None:
@@ -1712,7 +1791,7 @@ class TestMacosMemoryProbe:
                 raise ValueError("SC_PAGE_SIZE unavailable")
             return real_sysconf(n)
 
-        monkeypatch.setattr(sub.os, "sysconf", _boom)
+        monkeypatch.setattr(sub.os, "sysconf", _boom, raising=False)
         assert sub._macos_available_memory_gb() == -1.0
 
     def test_nonpositive_page_size_fails_open(self, monkeypatch) -> None:
@@ -1720,7 +1799,10 @@ class TestMacosMemoryProbe:
 
         real_sysconf = getattr(sub.os, "sysconf", absent_sysconf)
         monkeypatch.setattr(
-            sub.os, "sysconf", lambda n: 0 if n == "SC_PAGE_SIZE" else real_sysconf(n)
+            sub.os,
+            "sysconf",
+            lambda n: 0 if n == "SC_PAGE_SIZE" else real_sysconf(n),
+            raising=False,
         )
         # _macos_vm_reclaimable_pages must not even be consulted
         monkeypatch.setattr(

@@ -6,22 +6,24 @@ crash interrupted. The ``TASK_PROGRESS.md`` checkpoints and the status view read
 registry. A new persisted run field is written and read back here.
 
 Instance fields written: ``_persist_failed``, ``_persist_seq``, ``_persist_written``,
-``_runs``, ``_snapshot_recovery_incomplete``.
+``_recovery_pending``, ``_runs``, ``_runs_file``, ``_snapshot_recovery_incomplete``.
 
-Instance fields read: ``_agent``, ``_persist_lock``, ``_tasks``, ``_work_dir``.
+Instance fields read: ``_persist_lock``, ``_run_session_keys``, ``_tasks``, ``_work_dir``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, replace_with_retry
+from kiro_crew.config import paths as _paths
+from kiro_crew.config.loader_locations import _resolve_workspace_root
 from kiro_crew.execution_context import capture_session_execution, execution_from_record
 from kiro_crew.safety_override import safety_override
+from kiro_crew.session_work_dir import data_home_id
 from kiro_crew.task_models import Project, Task, TaskStatus
 from kiro_crew.task_reporter import (
     build_resume_context,
@@ -29,6 +31,7 @@ from kiro_crew.task_reporter import (
     load_checkpoint,
     save_progress,
 )
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX, _auto_approve_scope
 from kiro_crew.workflow_memory import TaskSnapshotError
 
@@ -36,12 +39,97 @@ if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
 
 
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
+def _home_runs_file(work_dir: Path, default: str) -> str:
+    """``runs-<data_home_id>.json`` for a ``KIROCREW_HOME`` override in the shared root.
+
+    The default workspace root is one folder per OS user, so every data home with no
+    workspace of its own runs its task runner in the same folder; there an override
+    home keeps a registry of its own. Anywhere else, and for the default home,
+    *default*.
+    """
+    override = _paths._valid_override_home()
+    if override is not None and override != _paths._default_home().resolve():
+        # Both macOS bases count (``/Volumes/workplace`` and ``~/workplace``), so a
+        # volume mounting after start never changes which name a folder gets.
+        for base in {_paths._default_workspace_base(), Path.home() / "workplace"}:
+            shared_root = _resolve_workspace_root(base / _paths._WORKSPACE_DIR_NAME, create=False)
+            if work_dir.is_relative_to(shared_root):
+                return f"runs-{data_home_id()}.json"
+    return default
+
+
+def _adopt_home_rows(shared: Path, own: Path) -> bool:
+    """Copy this data home's rows out of the shared registry into its own new one.
+
+    A row is this home's when this home's own session history holds the run's
+    ``taskrunner:<task_id>:runtime`` record, which binding the run's execution
+    writes. Only *own* is written; *shared* is never written, moved or deleted.
+    Rows left in *shared* are counted in a warning, so none is hidden silently.
+
+    Returns ``False`` when it could not finish (a read or the write failed, or a
+    row's record could not be read), so the caller fences writes and the next
+    start tries again; a shared file that is not a registry at all returns ``True``.
+    """
+    from kiro_crew.history import METADATA_LINE_CORRUPT, ConversationLog
+
+    try:
+        rows = json.loads(shared.read_text(encoding="utf-8"))
+    except OSError:
+        return False
+    except ValueError:
+        rows = None
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        logger.warning(
+            "The shared task-run registry %s could not be read; none of its runs "
+            "are listed for this data home (the file is left as it is)",
+            shared,
+        )
+        return True
+    history = ConversationLog()
+    mine = []
+    for row in rows:
+        task_id = row.get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            continue
+        key = f"{_SESSION_PREFIX}:{task_id}:runtime"
+        try:
+            metadata, readable = history.get_metadata_status(key)
+            corrupt = not readable and history.metadata_line_state(key) == METADATA_LINE_CORRUPT
+        except OSError:
+            return False
+        if corrupt:
+            continue  # never readable: the row stays shared and is counted below
+        if not readable:
+            return False
+        if isinstance(metadata, dict) and metadata:
+            mine.append(row)
+    if mine:
+        from kiro_crew.workflow_memory import write_task_snapshot
+
+        try:
+            write_task_snapshot(own, json.dumps(mine), writer=atomic_write)
+        except (OSError, ValueError, TaskSnapshotError):
+            return False
+    if len(rows) > len(mine):
+        logger.warning(
+            "%d run(s) in the shared task-run registry %s have no session record in "
+            "this data home, so they are not listed here (the file is left as it is)",
+            len(rows) - len(mine),
+            shared,
+        )
+    return True
 
 
 def _runs_path(self: TaskRunner) -> Path:
-    return self._work_dir / self._RUNS_FILE
+    """The registry: named by this data home and the work dir only.
+
+    While the work dir is the folder ``_load_runs`` read, the write goes to that same
+    file, even if the default base moved since. A live ``taskrunner.workspace_dir``
+    change to another folder writes the name a start there reads.
+    """
+    if self._runs_file.parent.resolve() == self._work_dir.resolve():
+        return self._runs_file
+    return self._work_dir / _home_runs_file(self._work_dir, self._RUNS_FILE)
 
 
 def _persist_runs(self: TaskRunner) -> None:
@@ -123,12 +211,20 @@ def _serialize_runs(self: TaskRunner) -> str:
                     "source": run.source,
                     "spec_content": run.spec_content,
                     "auto_approve": run.auto_approve,
+                    "agent": run.agent,
+                    "include_memory": run.include_memory,
+                    "memory_default": run.memory_default,
                     "workflow_run_id": run.workflow_run_id,
                     "workflow_id": run.workflow_id,
                     "workflow_slug": run.workflow_slug,
                     "workflow_revision": run.workflow_revision,
                     "derived_from_workflow_id": run.derived_from_workflow_id,
                     "derived_from_revision": run.derived_from_revision,
+                    # The conversation the run was started from, so a restart's
+                    # recovery and resume notices still reach it; the sink checks
+                    # that it resolves before it posts there.
+                    "origin_session_key": self._run_session_keys.get(run.task_id, ""),
+                    "origin_project": run.origin_project,
                     "task_details": [
                         {
                             "index": t.index,
@@ -137,16 +233,24 @@ def _serialize_runs(self: TaskRunner) -> str:
                             "depends_on": t.depends_on,
                             "requires_approval": t.requires_approval,
                             "force_approval": t.force_approval,
+                            "status_file": t.status_file,
                             "status": t.status.value,
                             "error": t.error or "",
                             "result": (t.result or "")[:2000],
                             "attempts": t.attempts,
+                            "created_at": t.created_at,
+                            "started_at": t.started_at,
+                            "finished_at": t.finished_at,
                             # Durable so an ambiguous-delivery resume hint set
                             # on a crash-recovery retry survives a gateway
                             # restart; without it a restart in that window
                             # would restore the task to a verbatim replay of a
                             # possibly-executed step.
                             "resume_hint": t.resume_hint or "",
+                            "superseded": t.superseded,
+                            # Written only when set: a passed step's work that no
+                            # commit took keeps the worktree after a restart too.
+                            **({"uncommitted_work": True} if t.uncommitted_work else {}),
                             "verification": t.verification,
                         }
                         for t in run.tasks
@@ -228,7 +332,22 @@ async def _apersist_runs(self: TaskRunner) -> None:
 
 
 def _load_runs(self: TaskRunner) -> None:
+    # Chosen once, so every snapshot lands in the file this load read even when the
+    # default workspace base moves later (macOS: a volume mounting /Volumes/workplace).
+    self._runs_file = self._work_dir / _home_runs_file(self._work_dir, self._RUNS_FILE)
     path = self._runs_path()
+    shared = self._work_dir / self._RUNS_FILE
+    if path != shared and not path.exists() and shared.exists():
+        # First start under a per-home name: take this home's rows with it.
+        if not _adopt_home_rows(shared, path):
+            # A fresh snapshot here would end the retry and strand those rows.
+            self._snapshot_recovery_incomplete = True
+            logger.error(
+                "Could not copy this data home's runs out of %s; writes require a "
+                "restart (the file is left as it is)",
+                shared,
+            )
+            return
     try:
         from kiro_crew.workflow_memory import read_task_registry
 
@@ -264,16 +383,29 @@ def _load_runs(self: TaskRunner) -> None:
         # surface the corruption loudly and preserve the bad file as a
         # sidecar for recovery instead of returning an empty registry.
         bak = path.with_suffix(path.suffix + ".corrupt")
+        try:
+            replace_with_retry(path, bak)
+        except OSError:
+            # The rename lost to another handle on the file (Windows sharing
+            # violation). Without the fence the first snapshot would write the
+            # empty registry over the only copy of the corrupt bytes.
+            self._snapshot_recovery_incomplete = True
+            logger.error(
+                "Runs registry %s is corrupt (%s) and could not be moved to %s; "
+                "starting with an empty registry, the file is left in place and "
+                "writes require a restart",
+                path,
+                exc,
+                bak,
+                exc_info=True,
+            )
+            return
         logger.error(
-            "Runs registry %s is corrupt (%s); preserved as %s, starting " "with an empty registry",
+            "Runs registry %s is corrupt (%s); preserved as %s, starting with an empty registry",
             path,
             exc,
             bak,
         )
-        try:
-            path.replace(bak)
-        except OSError:
-            logger.warning("Failed to preserve corrupt runs registry", exc_info=True)
         return
     try:
         from kiro_crew.workflow_memory import read_task_snapshot
@@ -334,11 +466,18 @@ def _load_runs(self: TaskRunner) -> None:
                     error=t.get("error", ""),
                     result=t.get("result", ""),
                     resume_hint=t.get("resume_hint", ""),
+                    superseded=t.get("superseded", False) is True,
+                    uncommitted_work=t.get("uncommitted_work") is True,
                     verification=str(t.get("verification", "")),
                     attempts=t.get("attempts", 1),
                     depends_on=t.get("depends_on", []),
                     requires_approval=t.get("requires_approval", False),
                     force_approval=t.get("force_approval", False),
+                    status_file=str(t.get("status_file") or ""),
+                    # A row written before the step times loads as never stamped.
+                    created_at=t.get("created_at", 0.0),
+                    started_at=t.get("started_at", 0.0),
+                    finished_at=t.get("finished_at", 0.0),
                 )
                 for t in item.get("task_details", item.get("tasks", []))
             ]
@@ -376,6 +515,10 @@ def _load_runs(self: TaskRunner) -> None:
                 source=item.get("source", ""),
                 tasks=tasks,
                 auto_approve=item.get("auto_approve", False),
+                agent=item.get("agent", ""),
+                # A run persisted before the flag existed keeps memory.
+                include_memory=item.get("include_memory") is not False,
+                memory_default=item.get("memory_default") is True,
                 workflow_run_id=item.get("workflow_run_id", ""),
                 workflow_id=item.get("workflow_id", ""),
                 workflow_slug=item.get("workflow_slug", ""),
@@ -425,7 +568,17 @@ def _load_runs(self: TaskRunner) -> None:
                 logger.info(
                     "Recovered crashed cancelling run %s — marked as cancelled", run.task_id
                 )
+            if run.status in ("paused", "planned"):
+                # The adoption sweep may resume it (``taskq_bridge._resume``):
+                # fair admission holds its record until the sweep decides.
+                self._recovery_pending.add(run.task_id)
+            origin_project = item.get("origin_project")
+            run.origin_project = (
+                origin_project if isinstance(origin_project, str) and origin_project else None
+            )
             self._runs[run.task_id] = run
+            origin = item.get("origin_session_key")
+            self._register_run_origin(run.task_id, origin if isinstance(origin, str) else "")
         except Exception as exc:
             self._snapshot_recovery_incomplete = True
             logger.error("Failed to deserialize a task snapshot row (%s)", type(exc).__name__)
@@ -444,4 +597,6 @@ def _build_resume_context(self: TaskRunner, completed: list[Task]) -> str:
 
 
 def status(self: TaskRunner) -> dict:
-    return build_status(self._runs, self._tasks, self._agent)
+    # Each run row carries its own agent; the top-level one is the latest run's.
+    latest = self.current_run
+    return build_status(self._runs, self._tasks, latest.agent if latest else "")

@@ -9,7 +9,7 @@
  * and how the picker closes.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -30,6 +30,7 @@ const mockApi = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({ api: mockApi }))
 
 import PromptsTab from '../pages/overview/PromptsTab'
+import { pressMouse } from './mousePress'
 
 interface Prompt {
   name: string
@@ -124,9 +125,10 @@ describe('PromptsTab query states', () => {
     expect(await screen.findByText('No prompts yet')).toBeInTheDocument()
     expect(screen.queryByText(/\.kiro\/prompts/)).not.toBeInTheDocument()
     expect(screen.getAllByText('Create New Prompt').length).toBeGreaterThan(0)
-    // The registry label is still case-folded for prose; it moved out of the
-    // install nudge and into the header InfoTip, which carries it as a title.
-    expect(screen.getByTitle(/Saved prompts from packages/)).toBeInTheDocument()
+    // The registry label sits in the header InfoTip, which carries it as a
+    // title. It is shown as the catalog spells it: case-folding a translated
+    // name is wrong in languages that capitalize nouns.
+    expect(screen.getByTitle(/Saved prompts from Packages/)).toBeInTheDocument()
   })
 })
 
@@ -237,6 +239,9 @@ describe('PromptsTab detail pane', () => {
     await ready()
     fireEvent.click(option('review'))
     await waitFor(() => expect(option('review')).toHaveAttribute('aria-selected', 'true'))
+    // Selected is not settled: every check below also passes on the loading
+    // frame, so wait for the read's own answer to render first.
+    await waitFor(() => expect(screen.queryByText('Loading prompt…')).not.toBeInTheDocument())
     expect(screen.queryByText('PROMPT BODY')).not.toBeInTheDocument()
     // The pane still renders, and a body-less response is not a failed fetch,
     // so it must not claim the prompt could not be loaded.
@@ -300,25 +305,73 @@ describe('PromptsTab detail pane', () => {
 describe('PromptsTab slot picker', () => {
   async function openPicker(slots: ChatSlot[] = []) {
     const ctx = renderTab(slots)
-    // The first row is auto-selected, so the detail header the picker now hangs
-    // off is already on screen — nothing has to be expanded first.
+    // The first row is auto-selected, so the detail header the picker hangs off
+    // needs no expanding. Wait for the button itself, not the detail read: the
+    // selection effect fires that read before React commits the selected row,
+    // so the read can be seen while the header is not on screen yet.
     await waitFor(() => expect(mockApi.promptDetail).toHaveBeenCalled())
-    fireEvent.click(screen.getByRole('button', { name: /Use in Chat/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Use in Chat/ }))
     expect(await screen.findByText('Send to…')).toBeInTheDocument()
     return ctx
   }
 
-  it('labels each slot by title, then agent, then key — and dots the running one', async () => {
+  it('labels each slot by title, then agent, then "Untitled session" — and dots the running one', async () => {
     await openPicker([
       slot({ key: 'a', title: 'Alpha session', running: true }),
       slot({ key: 'b', title: 'b', agent: 'researcher' }),
       slot({ key: 'c' }),
     ])
     expect(screen.getByRole('button', { name: 'Alpha session' })).toBeInTheDocument()
-    // title === key is treated as no title, so the agent name wins.
-    expect(screen.getByRole('button', { name: 'researcher' })).toBeInTheDocument()
-    // No title and no agent leaves the raw key.
-    expect(screen.getByRole('button', { name: 'c' })).toBeInTheDocument()
+    // title === key is treated as no title, so the agent name wins; the key
+    // follows it on the row's muted second line.
+    expect(screen.getByRole('button', { name: /^researcher\b/ })).toBeInTheDocument()
+    // No title and no agent reads "Untitled session", never the raw key alone (#23084).
+    expect(screen.getByRole('button', { name: /^Untitled session\b/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'c' })).toBeNull()
+  })
+
+  it('shows an untitled row its key on a visible second line so identical rows stay tellable apart', async () => {
+    await openPicker([
+      slot({ key: 'chat/u1' }),
+      slot({ key: 'chat/u2' }),
+      slot({ key: 'chat/t', title: 'Titled one' }),
+      slot({ key: 'chat/r', agent: 'researcher' }),
+    ])
+    const rowOf = (hint: HTMLElement) => hint.closest('[role="button"]') as HTMLElement
+    const hints = screen.getAllByTestId('slot-key-hint')
+    // Only the three untitled rows carry a key hint; the titled row does not.
+    expect(hints.map(h => h.textContent)).toEqual(['chat/u1', 'chat/u2', 'chat/r'])
+    const untitled = screen.getAllByText('Untitled session').map(el => el.closest('[role="button"]') as HTMLElement)
+    expect(untitled).toHaveLength(2)
+    expect(rowOf(hints[0])).toBe(untitled[0])
+    expect(rowOf(hints[1])).toBe(untitled[1])
+    // The visible text of the two untitled rows differs, not just their hover.
+    expect(untitled[0].textContent).not.toBe(untitled[1].textContent)
+    expect(untitled[0]).toHaveAttribute('title', 'Untitled session · chat/u1')
+    expect(untitled[1]).toHaveAttribute('title', 'Untitled session · chat/u2')
+    // A titled row shows and hovers its title alone; an untitled row with an
+    // agent shows that agent with its key beneath.
+    const titled = screen.getByRole('button', { name: 'Titled one' })
+    expect(titled).toHaveAttribute('title', 'Titled one')
+    expect(within(titled).queryByTestId('slot-key-hint')).toBeNull()
+    expect(titled).not.toHaveTextContent('chat/t')
+    expect(rowOf(hints[2])).toHaveAttribute('title', 'researcher · chat/r')
+    expect(rowOf(hints[2])).toHaveTextContent('researcher')
+  })
+
+  it('the Use in Chat button says whether the slot picker is open', async () => {
+    renderTab()
+    await waitFor(() => expect(mockApi.promptDetail).toHaveBeenCalled())
+    // Same race as openPicker: the read can be seen before the header commits.
+    const toggle = await screen.findByRole('button', { name: /Use in Chat/ })
+
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle)
+    expect(await screen.findByText('Send to…')).toBeInTheDocument()
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(toggle)
+    expect(screen.queryByText('Send to…')).toBeNull()
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('says so when there is no chat to send to', async () => {
@@ -368,7 +421,7 @@ describe('PromptsTab slot picker', () => {
     fireEvent.mouseDown(screen.getByText('Send to…'))
     expect(screen.getByText('Send to…')).toBeInTheDocument()
 
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => expect(screen.queryByText('Send to…')).not.toBeInTheDocument())
   })
 

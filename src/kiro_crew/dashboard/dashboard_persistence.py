@@ -11,15 +11,22 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.dashboard import slot_window_release
+from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
+from kiro_crew.dashboard.slot_registry import SlotRegistry, TakeoverBasis
+
 AtomicWriter = Callable[..., None]
 JsonCodecProvider = Callable[[], Any]
 # Keyword-accepting: the periodic writer passes ``expected_slot_name`` so the
-# save's in-lock ownership guard can refuse a write whose slot was replaced.
+# save's in-lock ownership guard can refuse a write whose slot was replaced, and
+# ``takeover_basis`` so a truncating retry's ordering claim is anchored to the
+# instant this pass vouched for the slot.
 SlotSaver = Callable[..., Any]
 
 
@@ -68,7 +75,7 @@ class DashboardPersistenceCoordinator:
         # Keyed on the path as well as the set: a test (or a home switch) can repoint
         # ``config_dir`` under a live coordinator, where an unchanged set must not
         # suppress the first write to the NEW file.
-        self._open_slots_written: tuple[Path, frozenset[str]] | None = None
+        self._open_slots_written: tuple[Path, frozenset[str], str, tuple[str, ...]] | None = None
         # Guards the whole sample-compare-rotate-write-publish sequence above. A
         # plain Lock rather than an RLock: nothing inside that sequence re-enters it,
         # and an RLock would quietly permit a future caller that does.
@@ -95,6 +102,7 @@ class DashboardPersistenceCoordinator:
     async def _flush_loop(self, owner: Any) -> None:
         """Periodically save dirty slots so a crash loses at most one interval."""
         shutdown_event = self._shutdown_event_provider()
+        last_release = time.monotonic()
         while not shutdown_event.is_set():
             try:
                 await asyncio.wait_for(shutdown_event.wait(), timeout=owner._FLUSH_INTERVAL)
@@ -110,9 +118,30 @@ class DashboardPersistenceCoordinator:
 
             for slot in list(owner._slots.values()):
                 apply_pending_slot_memory_mode(owner, slot)
+            # After the flush, so a window it just saved can be released now.
+            if time.monotonic() - last_release >= slot_window_release.RELEASE_INTERVAL_SECS:
+                last_release = time.monotonic()
+                try:
+                    slot_window_release.release_idle_windows(owner, now=time.time())
+                except Exception:
+                    self._logger_provider().warning(
+                        "Releasing idle chat windows failed", exc_info=True
+                    )
 
-    def flush_slot_now(self, owner: Any, slot: Any) -> None:
-        """Write one dirty slot and clear only the generation that was saved."""
+    def flush_slot_now(
+        self, owner: Any, slot: Any, takeover_basis: TakeoverBasis | None = None
+    ) -> None:
+        """Write one dirty slot and clear only the generation that was saved.
+
+        ``takeover_basis`` is the slot key's open takeover watch, opened and
+        closed by the caller around this call (``_flush_dirty_slots`` opens it
+        while it can still vouch the slot came out of the live table). A
+        truncating retry (``_pending_rewrite``) carries it into the save's
+        publication-ordering claim, so a same-key takeover landing between
+        that instant and the claim registration still refuses the write.
+        ``None`` means the caller anchored to no earlier instant and the claim
+        observes takeovers from its registration on.
+        """
         # Endpoint metadata is applied to the live slot before its guarded
         # history write.  Do not let this unpinned periodic writer make that
         # provisional value durable while the guarded writer is still waiting.
@@ -176,9 +205,12 @@ class DashboardPersistenceCoordinator:
                     expected_slot_name=slot.key,
                     force=True,
                     refuse_stale_empty_merge=True,
+                    takeover_basis=takeover_basis,
                 )
             else:
-                save_slot_to_history(owner, slot, expected_slot_name=slot.key)
+                save_slot_to_history(
+                    owner, slot, expected_slot_name=slot.key, takeover_basis=takeover_basis
+                )
         except Exception:
             # A failed write remains owed to the next periodic pass.
             self._logger_provider().warning("Flush failed for slot %s", slot.key, exc_info=True)
@@ -201,8 +233,30 @@ class DashboardPersistenceCoordinator:
             # constructor until construction ends.
             if slot.key in getattr(owner, "_slots_under_construction", ()):
                 continue
-            flush_slot_now = self._owner_method(owner, "flush_slot_now", self.flush_slot_now)
-            flush_slot_now(slot)
+            # The takeover watch opens HERE, while this pass can still vouch
+            # that ``slot`` came out of the live table: the per-slot saves
+            # below take real disk time each, so a same-key close-and-recreate
+            # can replace a later slot long before its turn comes. The re-read
+            # below is the vouch itself, checked AFTER the open: a takeover
+            # before the open changes the occupant (skip), one after it moves
+            # the watch count past the basis (a truncating retry's claim is
+            # born overtaken), so no arrival instant lands the popped slot's
+            # window on the replacement's transcript. A skipped slot is not
+            # flushed by anyone again — the close flow that popped it owns its
+            # tail, exactly as it does for every slot it pops.
+            basis = SlotRegistry.open_takeover_basis(owner, slot.key)
+            try:
+                if owner._slots.get(slot.key) is not slot:
+                    self._logger_provider().debug(
+                        "Flush skipped for slot %s: the key changed owner after this "
+                        "pass snapshotted the slot table",
+                        slot.key,
+                    )
+                    continue
+                flush_slot_now = self._owner_method(owner, "flush_slot_now", self.flush_slot_now)
+                flush_slot_now(slot, takeover_basis=basis)
+            finally:
+                SlotRegistry.close_takeover_basis(owner, basis)
 
         # Preserve the original ordering. Open tabs are the authoritative set
         # used to prune context snapshots, and both disk writes stay off-loop.
@@ -216,6 +270,11 @@ class DashboardPersistenceCoordinator:
             self._persist_context_snapshots,
         )
         persist_context_snapshots()
+        # Which chats hold an approval mode, so a crash still ends in the restart
+        # notice. Off the loop with the writes above.
+        from kiro_crew.dashboard import chat_trust_restart
+
+        chat_trust_restart.record(owner)
 
     def _read_persisted_open_slot_keys(self, path: Path) -> list[str] | None:
         """Return the raw string ``keys`` already on disk.
@@ -367,6 +426,7 @@ class DashboardPersistenceCoordinator:
         """The body of :meth:`_persist_open_slots`, with its lock already held."""
         try:
             path = self._config_dir_provider() / "open_slots.json"
+            ready = unlisted_ready_workers(owner)
             # Incognito, temporary, and future non-persistent modes must never
             # be resurrected by a later gateway process.
             keys = [
@@ -378,6 +438,8 @@ class DashboardPersistenceCoordinator:
                 # resurrect a half-hydrated slot. Its constructor adds it on the
                 # normal flush once construction ends.
                 and name not in getattr(owner, "_slots_under_construction", ())
+                # An untaken ready worker is no tab yet: a restart does not reopen it.
+                and name not in ready
             ]
             # A transient read failure during restore must not let the next
             # live-slot snapshot erase the unread key permanently. The restore
@@ -423,14 +485,33 @@ class DashboardPersistenceCoordinator:
             # the file to advance a timestamp nothing reads would make the skip
             # unreachable.
             written = frozenset(keys)
-            if self._open_slots_written == (path, written) and path.exists():
+            # The focus and visible keys order the next restore. They are part of the
+            # comparison so a focus change alone reaches the disk.
+            focus = str(getattr(owner, "last_focused_slot", "") or "")
+            visible = [str(k) for k in getattr(owner, "last_visible_slots", ())]
+            if not focus:
+                # No dashboard has reported a focus in this process (a flush before the
+                # restore, an unattended gateway, the shutdown flush): the saved focus
+                # stays until a live report replaces it.
+                from kiro_crew.dashboard.slot_persistence.restore_inputs import (
+                    read_open_slot_focus,
+                )
+
+                focus, visible = read_open_slot_focus(path.parent)
+            marker = (path, written, focus, tuple(visible))
+            if self._open_slots_written == marker and path.exists():
                 return
             # The generation about to be replaced becomes the fallback, BEFORE the
             # replacement starts. Ordered this way because the window the fallback
             # covers is the replacement itself.
             self._rotate_open_slots_generation(path)
             payload = self._json_codec_provider().dumps(
-                {"keys": keys, "ts": self._wall_time_provider()}
+                {
+                    "keys": keys,
+                    "ts": self._wall_time_provider(),
+                    "focus": focus,
+                    "visible": visible,
+                }
             )
             # The canonical writer uses a unique temporary file, which avoids
             # collisions between the periodic and shutdown flush threads.
@@ -446,7 +527,7 @@ class DashboardPersistenceCoordinator:
             # user's whole working set on the next flush.
             self._atomic_write_provider()(path, payload, mode=0o600, fsync=True)
             self._fsync_dir(path.parent)
-            self._open_slots_written = (path, written)
+            self._open_slots_written = marker
         except Exception:
             # Including a failed write: what landed is unknown, so forget what this
             # coordinator believes is on disk rather than letting the skip above
@@ -479,7 +560,13 @@ class DashboardPersistenceCoordinator:
         slot_key: str,
         payload: dict,
     ) -> None:
-        """Broadcast one context reading and record its durable snapshot."""
+        """Broadcast one context reading and record its durable snapshot.
+
+        The snapshot carries ``at``, the wall-clock time this reading was first
+        recorded. An unchanged reading keeps its first ``at``: context grows with every
+        request, so a repeat measures no new one. The context cap reads it as the end
+        of the chat's last turn once the session that took the reading is gone.
+        """
         owner.broadcast_ws("context_usage", payload)
         slot = owner.get_slot(slot_key)
         if slot is None:
@@ -505,8 +592,13 @@ class DashboardPersistenceCoordinator:
             snapshot["window_tokens"] = window
             snapshot["used_tokens"] = payload.get("used_tokens", 0)
         with owner._context_snapshots_lock:
-            if owner._context_snapshots.get(slot_key) == snapshot:
+            previous = owner._context_snapshots.get(slot_key)
+            if (
+                isinstance(previous, dict)
+                and {key: value for key, value in previous.items() if key != "at"} == snapshot
+            ):
                 return
+            snapshot["at"] = self._wall_time_provider()
             owner._context_snapshots[slot_key] = snapshot
             owner._context_snapshots_dirty = True
 
@@ -520,16 +612,29 @@ class DashboardPersistenceCoordinator:
         and the next call retries. Latching an empty map here would let the
         next flush replace the file with only the live readings and destroy
         every other tab's saved reading. Content that was read but does not
-        parse (truncated or non-object JSON) holds nothing recoverable, so it
-        is treated as empty and latched, and the next write repairs the file.
+        parse (undecodable bytes, truncated or non-object JSON) holds nothing
+        recoverable, so it is treated as empty and latched, and the next write
+        repairs the file.
         """
         with owner._context_snapshots_lock:
             if owner._context_snapshots_loaded:
                 return True
         try:
-            text = (self._config_dir_provider() / "context_snapshots.json").read_text()
+            text = (self._config_dir_provider() / "context_snapshots.json").read_text(
+                encoding="utf-8"
+            )
         except FileNotFoundError:
             text = None
+        except UnicodeDecodeError:
+            # Read, but not text: damage, like content that does not parse, so it
+            # is merged as empty below and the next write repairs the file. Caught
+            # by name because it is a ``ValueError`` the OSError clause cannot see,
+            # and a raise here ends the periodic flush loop.
+            self._logger_provider().debug(
+                "context_snapshots.json is not valid text; starting empty",
+                exc_info=True,
+            )
+            text = "{}"
         except OSError:
             self._logger_provider().debug(
                 "context_snapshots.json unreadable; not latching, will retry",

@@ -3,7 +3,8 @@
  *  own folder rows, reorderable per column) and the unfile strip. */
 import { Fragment } from 'react'
 import { OverlayPortal } from '../../components/overlayRoot'
-import { Plus, X, EyeOff, FolderPlus, MessageSquarePlus, ChevronRight, MoreVertical, Tag as TagIcon, GripVertical, Server } from 'lucide-react'
+import { Plus, X, EyeOff, FolderPlus, MessageSquarePlus, ChevronRight, MoreVertical, Tag as TagIcon, GripVertical, Server, Loader2 } from 'lucide-react'
+import { LIST_BODY_CLS } from '../../components/listShell'
 import { FolderBody } from '../../components/FolderBody'
 import { FolderRail } from '../../components/FolderRail'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -16,17 +17,19 @@ import { Input } from '../../components/ui'
 import { safeSetItem } from '../../utils/safeStorage'
 import TagManagerList from '../../components/TagManagerList'
 import { DndActiveProbe, DndDroppable } from '../../components/dnd'
-import { collectFolderSubtreeIds } from '../../utils/folderTree'
+import { collectFolderSubtreeIds, countWithSubfolders } from '../../utils/folderTree'
+import { isEmptyBotSubfolder, isMateManaged } from '../../utils/mateFolders'
 import type { ChatFolder, ChatTag } from '../../types'
 import { SESSION_LANES } from '../chat/sessionLane'
 import { SessionRowWindowScroller } from '../chat/sessionRowWindow'
 import { i18nT } from '../../i18n/t'
 import { sidebarCollision } from './dnd/collision'
 import { BoardUnfileDropStrip, SortableColumnFolder, FolderDragGhost } from './dnd/targets'
+import { COLUMN_DRAG_CLASSES, columnDropSide, draggedColumnId, endColumnDrag, markColumnDropSide, startColumnDrag } from './columnDragFeedback'
 import type { Slot } from './types'
 import { FOLDERS_SHELVED_LS_KEY } from './persistence'
 import { sessionRowIdentity } from './rowIdentity'
-import { BOARD_FOLDER_BODY_CLS, FOLDER_BODY_OPEN_PADDING, PinnedSessionDivider, createTabModeForClick } from './chrome'
+import { BOARD_FOLDER_BODY_CLS, FOLDER_BODY_OPEN_PADDING, PinnedSessionDivider, createTabModeForClick, folderNameTitle } from './chrome'
 import type { LaneRows } from './laneRows'
 import type { FolderBlocks } from './folderBlocks'
 import type { SidebarScope } from './scope'
@@ -36,16 +39,16 @@ import { offlineProps } from '../../utils/offline'
 export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
   const { activeDrag, addColumnAfterMutation, attachStripEdges, boardError, boardFolderCollapsed,
     boardPeerCount, closeColumnPopover, columnEditId, columnMatches, columnPopoverImeLatch, columnPopoverRef,
-    connected, createChatInFolder, deleteColumnWithConfirm, derivedHintCol, dndSensors,
-    dropSlotMutation, editName, editScope, editingId, flatView, folderCompare, folderCreateError,
-    folderCreateMountAbsent, folderDragWithheld, folderEditInputRef, folderReorderable,
+    connected, gatewayConnecting, createChatInFolder, deleteColumnWithConfirm, derivedHintCol, dndSensors,
+    dropSlotMutation, editName, editScope, editingId, flatView, folderCompare, countSubfolderContents, folderCreateError, folderSortMode,
+    folderCreateMountAbsent, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef, folderReorderable,
     folderSubtrees, folders, handleSidebarDragCancel, handleSidebarDragEnd, handleSidebarDragStart, heldLane,
-    hiddenFolderCount, hideEmptyFolderBody, ime, isActiveRow, isFolderFilteredOut, laneSlots, moveByDrag,
+    hiddenFolderCount, hideEmptyFolderBody, ime, isFolderFilteredOut, laneSlots, moveByDrag,
     nativeSessionDrag, onMenuCloseAutoFocus, onOpenSlotInNewTab, orderedColumns, popoverPos,
     renameCommit, renderFolderCreateError, renderFolderMenuItems, renderSessionRow, reorderColumnsMutation, reportDndActive,
     revealFlash, rootFolders, setBoardError, setColumnEditId, setDerivedHintCol, setEditName, setEditScope,
-    setEditingId, setFilterSortOpen, setFolderModal, setFolderOfflineNotice, setFoldersShelved, sidebarRows, slotFolders,
-    startsAutomaticSection, stripEdges, tagById, toggleColumnCollapse,
+    setEditingId, setFilterSortOpen, setFolderModal, setFolderOfflineNotice, setFoldersShelved, sidebarRows, slotFolders, foldersHoldingSessions,
+    startsAutomaticSection, stripEdges, tagById, toggleColumnCollapse, unfiledAboveFolders,
     updateColumnMutation } = shell
   // Does any descendant (direct or nested) of `folderId` contain a slot from `slots`?
   function descendantMatch(fs: ChatFolder[], folderId: string, slots: Slot[], visited = new Set<string>()): boolean {
@@ -75,10 +78,16 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
     // the collapse state it no longer has anything to remember.
     const emptyBody = hideEmptyFolderBody && deepChildren.length === 0 && childSlots.length === 0
     const collapsed = boardFolderCollapsed(columnId, folder)
+    // A mate's folder is managed for the person: open and collapse only. No
+    // menu, rename, new chat, drag, or drop -- the list view's rule.
+    const mateManaged = isMateManaged(folder, folders)
+    // An empty Bot sub-folder opens a Delete-only menu; the list view's rule.
+    const botDeletable = mateManaged && isEmptyBotSubfolder(folder, folders, foldersHoldingSessions.has(folder.id))
     // Valid "Move folder to" destinations: everything outside this folder's
     // own subtree (cycle guard). One O(1) lookup, computed once per row.
     const subtreeIds = folderSubtrees.get(folder.id) ?? collectFolderSubtreeIds(folders, folder.id)
-    const reparentTargets = folders.filter(f => !subtreeIds.has(f.id))
+    // A mate's folder takes no folder moved into it, so it is no destination.
+    const reparentTargets = folders.filter(f => !subtreeIds.has(f.id) && !isMateManaged(f, folders))
     // The board lane's answer to a reveal. A column has no folder HEADER row, so the
     // tree's `folderFlash` has nothing to attach to here and a board reveal used to
     // scroll to the column and then sit there unmarked -- the scroll alone is not the
@@ -87,14 +96,16 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
     const boardFolderFlash = revealFlash?.kind === 'folder' && revealFlash.key === folder.id
       ? (revealFlash.fading ? 'fade' : 'flash')
       : null
-    const count = childSlots.length + deepChildren.filter(cf => {
-      const cfSlots = sidebarRows.folderTree.rowsIn(cf.id).filter(s => colSlotKeys.has(sessionRowIdentity(s)))
-      return cfSlots.length > 0 || descendantMatch(
-        folders,
-        cf.id,
-        laneSlots.filter(s => colSlotKeys.has(sessionRowIdentity(s))),
-      )
-    }).length
+    // A column copy counts this column's sessions in it and the subfolders (bar the
+    // unchecked ones) holding one of them, directly or deeper. With "Include
+    // Subfolder Contents in Folder Counts" on, each such subfolder's total is added in.
+    const inColumn = (s: Slot) => colSlotKeys.has(sessionRowIdentity(s))
+    const columnSlots = laneSlots.filter(inColumn)
+    const countedChildren = (f: ChatFolder) => folders.filter(cf => cf.parent_id === f.id && !isFolderFilteredOut(cf)
+      && (sidebarRows.folderTree.rowsIn(cf.id).some(inColumn) || descendantMatch(folders, cf.id, columnSlots)))
+    const count = countSubfolderContents
+      ? countWithSubfolders(folder, countedChildren, f => sidebarRows.folderTree.rowsIn(f.id).filter(inColumn).length)
+      : childSlots.length + countedChildren(folder).length
     // Board-view folders become sortable only when a drag handle is supplied
     // (root folders wrapped in SortableColumnFolder). Subfolders render without
     // one, so a board subfolder is not directly draggable at all — neither
@@ -104,7 +115,11 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
     // path does not pass down, so it stays a separate piece of work. Disabled
     // while renaming in THIS column (rename is per-column via editScope) so
     // the inline input stays usable.
-    const draggable = !!dragHandleProps && !(editingId === folder.id && editScope === columnId)
+    const focusBoardFolderRow = () => {
+      // The header row itself, like the list view's `focusListFolderRow`.
+      document.querySelector<HTMLElement>(`[data-board-folder-row="${columnId}:${folder.id}"]`)?.focus({ preventScroll: true })
+    }
+    const draggable = !!dragHandleProps && !mateManaged && !(editingId === folder.id && editScope === columnId)
     return (
       // Two drop mechanisms coexist on this block, one per drag SOURCE:
       //  • Native HTML5 onDrop (below) — SESSION cards drag natively (they set
@@ -118,7 +133,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
       //    drag never fires dnd-kit's onDragEnd and a dnd-kit drag never fires
       //    the DOM drop event. Id is column-scoped because a root folder renders
       //    once per board column and dnd-kit droppable ids must be unique.
-      <DndDroppable key={`col-${columnId}-folder-drop-${folder.id}`} id={`col-${columnId}-folder-drop:${folder.id}`} data={{ type: 'folder-drop', folderId: folder.id }}>
+      <DndDroppable key={`col-${columnId}-folder-drop-${folder.id}`} id={`col-${columnId}-folder-drop:${folder.id}`} data={{ type: 'folder-drop', folderId: folder.id }} disabled={mateManaged}>
         {({ setNodeRef, isOver }) => (
       // The drag handlers below make this a mouse-only drop target with no
       // keyboard analogue, so scope-disable the static-interaction rule.
@@ -133,9 +148,12 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
         // paints nothing. Naming this box gives the same declaration something to
         // key on here.
         className={`folder-col rounded-md transition-all mb-0.5${isOver ? ' ring-1 ring-accent' : ''}${boardFolderFlash ? ` session-reveal-flash${boardFolderFlash === 'fade' ? ' session-reveal-flash-fade' : ''}` : ''}`}
-        onDragOver={e => { e.preventDefault(); e.stopPropagation(); e.currentTarget.classList.add('ring-1', 'ring-accent') }}
-        onDragLeave={e => { e.stopPropagation(); e.currentTarget.classList.remove('ring-1', 'ring-accent') }}
+        // A mate's folder accepts no card: without preventDefault on dragover
+        // the browser reads the box as no drop target, so no drop fires here.
+        onDragOver={e => { if (mateManaged) return; e.preventDefault(); e.stopPropagation(); e.currentTarget.classList.add('ring-1', 'ring-accent') }}
+        onDragLeave={e => { if (mateManaged) return; e.stopPropagation(); e.currentTarget.classList.remove('ring-1', 'ring-accent') }}
         onDrop={e => {
+          if (mateManaged) return
           e.preventDefault(); e.stopPropagation()
           e.currentTarget.classList.remove('ring-1', 'ring-accent')
           const k = e.dataTransfer.getData('text/plain')
@@ -145,13 +163,19 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
         {/* Only the header opens the folder menu; body rows keep their own
          * menus and the rename input keeps its native editing menu. */}
         <ContextMenu>
-          <ContextMenuTrigger asChild disabled={editingId === folder.id && editScope === columnId}>
+          <ContextMenuTrigger asChild disabled={!!forceCollapsed || (mateManaged && !botDeletable) || (editingId === folder.id && editScope === columnId)}>
         {/* Same rule as the tree row: a column copy with no body has nothing to
          *  toggle, so it is not a control - no button role, no tab stop, no
          *  pointer cursor, no expanded state and no handler. It stays draggable,
          *  because reordering a folder is an action an empty folder can honour. */}
         <div
-          className={`group relative flex items-center gap-2 pr-2 py-1 rounded-md ${draggable ? 'cursor-grab active:cursor-grabbing' : emptyBody ? 'cursor-default' : 'cursor-pointer'} text-[12px] text-muted transition-all${emptyBody ? '' : ' hover:text-text hover:bg-bg-hover'}`}
+          // The focus target after a rename closes, the board's counterpart to
+          // the tree's `data-folder-row`. Column-scoped, because a root folder
+          // renders once per column and focus must land in the column the
+          // rename happened in. A dedicated marker rather than `data-testid`
+          // (#22769): test ids are not a runtime contract.
+          data-board-folder-row={`${columnId}:${folder.id}`}
+          className={`focus-ring-accent-inset group relative flex items-center gap-2 pr-2 py-1 rounded-md ${draggable ? 'cursor-grab active:cursor-grabbing' : emptyBody ? 'cursor-default' : 'cursor-pointer'} text-[12px] text-muted transition-all${emptyBody ? '' : ' hover:text-text hover:bg-bg-hover'}`}
           style={{ paddingLeft: '6px' }}
           {...(draggable ? dragHandleProps : {})}
           // The collapse props go AFTER the drag spread, and the order is
@@ -172,7 +196,10 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
               tabIndex: 0,
               'aria-label': i18nT('pages.chatSidebar.folder_2', { name: folder.name }),
               'aria-roledescription': i18nT('pages.chatSidebar.drag_to_reorder'),
-            } : {})
+            // Inert row: still no tab stop, but `tabIndex: -1` lets the rename
+            // close hand focus back to it - the list row's own contract.
+            // Without it the focus call is a no-op and focus drops to <body>.
+            } : { tabIndex: -1 })
             : {
               role: 'button',
               tabIndex: 0,
@@ -183,7 +210,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
               // the row itself. Without it the row swallows every Space typed in a
               // focused DESCENDANT - the inline rename input below - because
               // preventDefault() drops the character and the folder collapses
-              // instead. Same guard as Clickable and UpdateModal.
+              // instead. Same guard as Clickable.
               onKeyDown: (e: React.KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleColumnCollapse(columnId, folder) } },
             })}
         >
@@ -201,17 +228,17 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
              *  handled the other way round — the row's onKeyDown ignores events
              *  whose target is not the row — so Space types a space here rather
              *  than collapsing the folder. */
-            <Input ref={folderEditInputRef} className="flex-1 py-0.5 text-[12px] min-w-0" value={editName} onChange={e => setEditName(e.target.value)} onClick={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()} {...ime.bindEnter<HTMLInputElement>({ onEnter: () => renameCommit(folder.id, editName), onEscape: () => setEditingId(null), onBlur: () => renameCommit(folder.id, editName) })} />
+            <Input ref={folderEditInputRef} aria-label={i18nT('pages.chatSidebar.folder_name_label')} className="flex-1 py-0.5 text-[12px] min-w-0" value={editName} onChange={e => setEditName(e.target.value)} onClick={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()} {...ime.bindEnter<HTMLInputElement>({ onEnter: () => { if (renameCommit(folder.id, editName)) requestAnimationFrame(focusBoardFolderRow) }, onEscape: () => { folderCancelEscapeRef.current = true; folderEditInputRef.current?.blur(); setEditingId(null); requestAnimationFrame(focusBoardFolderRow) }, onBlur: () => { if (folderCancelEscapeRef.current) { folderCancelEscapeRef.current = false; return } renameCommit(folder.id, editName) } })} />
           ) : (
             // Double-click rename is a mouse-only power shortcut; the accessible
             // path is the ⋯-menu Rename item, so scope-disable the interaction rule.
             // eslint-disable-next-line jsx-a11y/no-static-element-interactions
-            <span className="flex-1 truncate" title={i18nT('pages.chatSidebar.double_click_to_rename')} {...offlineProps(connected, i18nT('utils.offline.rename_folders'))} onDoubleClick={e => { e.stopPropagation(); if (!connected) { setFolderOfflineNotice(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.rename_folders') })); return } setEditingId(folder.id); setEditScope(columnId); setEditName(folder.name) }}>{folder.name}</span>
+            <span className="flex-1 truncate" title={folderNameTitle(folder, folderSortMode, !mateManaged)} {...(mateManaged ? {} : offlineProps(connected, i18nT('utils.offline.rename_folders'), undefined, gatewayConnecting))} onDoubleClick={e => { e.stopPropagation(); if (mateManaged) return; if (!connected) { setFolderOfflineNotice(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.rename_folders') })); return } setEditingId(folder.id); setEditScope(columnId); setEditName(folder.name) }}>{folder.name}</span>
           )}
           <span className="text-[10px] text-muted shrink-0">{count}</span>
           {/* List-view parity: an empty folder's row keeps its action cluster
             *  visible (see the note in renderFolderHeader). */}
-          {!(editingId === folder.id && editScope === columnId) && (
+          {(!mateManaged || botDeletable) && !(editingId === folder.id && editScope === columnId) && (
           <span className={`${emptyBody ? '' : 'opacity-0 '}group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 has-[[data-state=open]]:opacity-100 transition-opacity flex items-center gap-0.5`}>
             {/* ⋯ menu + a primary "new chat in folder" action, mirroring the
              *  list-view folder header (renderFolderHeader) so board view has
@@ -229,7 +256,8 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
             {/* Same three-gesture contract as the header New button; the
              *  existing stopPropagation stays so the header click/drag
              *  handlers never see the press. */}
-            <button type="button" data-testid={`col-${columnId}-folder-${folder.id}-new-chat`} className="text-muted hover:text-accent bg-transparent border-none cursor-pointer p-[2px]" title={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} aria-label={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} {...offlineProps(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name }))}
+            {!mateManaged && (
+            <button type="button" data-testid={`col-${columnId}-folder-${folder.id}-new-chat`} className="text-muted hover:text-accent bg-transparent border-none cursor-pointer p-[2px]" title={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} aria-label={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} {...offlineProps(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name }), gatewayConnecting)}
               onClick={e => { e.stopPropagation(); createChatInFolder(folder.id, { columnId, inNewTab: onOpenSlotInNewTab ? createTabModeForClick(e) : false }) }}
               onMouseDown={e => { e.stopPropagation(); if (e.button === 1 && onOpenSlotInNewTab) e.preventDefault() }}
               onAuxClick={onOpenSlotInNewTab ? (e => {
@@ -240,7 +268,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
               }) : undefined}
               onKeyDown={e => { e.stopPropagation() }}>
               <MessageSquarePlus size={11} />
-            </button>
+            </button>)}
           </span>
           )}
         </div>
@@ -262,7 +290,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
             {/* Default: the empty-folder affordance stays exactly as it was, in
              *  list-view parity (see renderFolderBlock). Reached only when the
              *  setting is OFF - with it on there is no body to put this in. */}
-            {deepChildren.length === 0 && childSlots.length === 0 && (
+            {deepChildren.length === 0 && childSlots.length === 0 && !mateManaged && (
               <button key={`col-${columnId}-newchat-${folder.id}`} type="button" data-testid={`col-${columnId}-folder-${folder.id}-empty-new-chat`} data-folder-new-chat=""
                 // Same three-gesture contract as the folder header's "+".
                 onMouseDownCapture={onOpenSlotInNewTab ? (e => { if (e.button === 1) e.preventDefault() }) : undefined}
@@ -272,17 +300,15 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
                   createChatInFolder(folder.id, { columnId, inNewTab: 'background' })
                 }) : undefined}
                 onClick={e => createChatInFolder(folder.id, { columnId, inNewTab: onOpenSlotInNewTab ? createTabModeForClick(e) : false })}
-                title={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} aria-label={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} {...offlineProps(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name }))}
+                title={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} aria-label={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} {...offlineProps(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name }), gatewayConnecting)}
                 className="w-full flex items-center gap-2.5 px-4 py-2 rounded-md text-[11px] text-muted hover:text-accent hover:bg-bg-hover transition-all bg-transparent border-none cursor-pointer text-left">
                 <span>{i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })}</span><MessageSquarePlus size={11} className="shrink-0 ml-auto" />
               </button>
             )}
             {deepChildren.map(cf => renderColumnFolder(cf, columnId, colSlotKeys))}
             {childSlots.map((s, i) => {
-              const isActive = isActiveRow(s)
-              const nextIsActive = isActiveRow(childSlots[i + 1])
-              const showDivider = i < childSlots.length - 1 && !isActive && !nextIsActive
-                && !startsAutomaticSection(childSlots, i + 1)
+              const dividerNext = i < childSlots.length - 1
+                && !startsAutomaticSection(childSlots, i + 1) ? childSlots[i + 1] : null
               // `scope` stays per-folder so the Framer layoutId and the inline
               // rename target remain unique, but the arrow rove is scoped to the
               // COLUMN: a board column's foldered and ungrouped rows are one
@@ -290,7 +316,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
               return (
                 <Fragment key={sessionRowIdentity(s)}>
                   {startsAutomaticSection(childSlots, i) && <PinnedSessionDivider />}
-                  {renderSessionRow(s, 1, showDivider, `${folderLaneScope}:${folder.id}`, folderLaneScope, folderHoldContainer)}
+                  {renderSessionRow(s, 1, dividerNext, `${folderLaneScope}:${folder.id}`, folderLaneScope, folderHoldContainer)}
                 </Fragment>
               )
             })}
@@ -368,22 +394,28 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
             * undo. It also UNSHELVES the menu's folder list on the way: that list is the
             * way back and it is gated behind the shelf, so opening the menu over a
             * rolled-up shelf lands the reader on a dense panel with no folders in it and
-            * the word on the button promises something that did not happen. The other
-            * lanes' row peeks the folders open in place; this is the same gesture as far
-            * as a board can carry it. */}
+            * the word on the button promises something that did not happen. For the same
+            * reason it opens the menu ON that list (`'folders'`): the list sits last, so a
+            * menu taller than the room below the funnel would open with it out of sight.
+            * The other lanes' row peeks the folders open in place; this is the same
+            * gesture as far as a board can carry it.
+            *
+            * Muted gray, the same tint as the other lanes' reveal row: the hide is
+            * something the person chose, so it is not a warning. The funnel keeps the
+            * warn tint that sets it apart from the view toggle beside it (#14087). */}
           {hiddenFolderCount > 0 && (
             <button
               type="button"
               onClick={() => {
                 setFoldersShelved(false)
                 safeSetItem(FOLDERS_SHELVED_LS_KEY, '0')
-                setFilterSortOpen(true)
+                setFilterSortOpen('folders')
               }}
               title={i18nT('pages.chatSidebar.show_hidden_folders_from_board', { count: hiddenFolderCount })}
               aria-label={i18nT('pages.chatSidebar.show_hidden_folders_from_board', { count: hiddenFolderCount })}
               data-testid="board-hidden-folders"
               data-hidden-folder-count={String(hiddenFolderCount)}
-              className="mx-2 mt-2 px-2 py-1.5 rounded-md bg-warn-subtle border border-warn/40 text-warn-text text-[11px] flex items-center gap-1.5 text-left cursor-pointer hover:bg-warn/20 transition-colors"
+              className="mx-2 mt-2 px-2 py-1.5 rounded-md bg-transparent border-none text-muted text-[11px] flex items-center gap-1.5 text-left cursor-pointer hover:text-text hover:bg-accent-subtle transition-colors"
             >
               <EyeOff size={11} aria-hidden="true" className="shrink-0" />
               <span className="min-w-0 truncate" data-testid="board-hidden-folders-count">
@@ -421,16 +453,24 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
                 // Board column is a drag-and-drop drop zone (column reorder + session
                 // card drop); mouse-only drag handlers, so scope-disable the rule.
                 // eslint-disable-next-line jsx-a11y/no-static-element-interactions
-                <div key={col.id} data-testid={`column-${col.id}`} className="flex flex-col flex-1 min-w-0 bg-card border border-border rounded-md overflow-hidden" style={{ minWidth: orderedColumns.length > 1 ? '220px' : undefined }}
+                <div key={col.id} data-testid={`column-${col.id}`} data-board-column={col.id} className={`flex flex-col flex-1 min-w-0 bg-card border border-border rounded-md overflow-hidden ${COLUMN_DRAG_CLASSES}`} style={{ minWidth: orderedColumns.length > 1 ? '220px' : undefined }}
                   // Clear first, on the way down: a folder block or unfile strip
                   // inside the lane takes the card and stops the dragover, so only
                   // a dragover that reaches the lane itself shows the hint again.
-                  onDragOverCapture={laneDef ? () => setDerivedHintCol(c => (c === col.id ? null : c)) : undefined}
+                  // The column-reorder landing mark follows the same rule: a folder
+                  // block stops a column drag's dragover and drop, so a release there
+                  // reorders nothing and must not show where the column would land.
+                  onDragOverCapture={e => {
+                    markColumnDropSide(e.currentTarget, null)
+                    if (laneDef) setDerivedHintCol(c => (c === col.id ? null : c))
+                  }}
                   onDragOver={e => {
                     const types = e.dataTransfer.types
                     // Accept column reorder on the entire column surface
                     if (types.includes('application/mc-column')) {
                       e.preventDefault()
+                      const dragged = draggedColumnId(e.currentTarget)
+                      markColumnDropSide(e.currentTarget, dragged ? columnDropSide(orderedColumns.map(c => c.id), dragged, col.id) : null)
                       return
                     }
                     // A derived lane leaves the drop refused (no preventDefault)
@@ -448,11 +488,15 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
                   onDragLeave={e => {
                     e.currentTarget.classList.remove('ring-1', 'ring-accent')
                     // Moving onto a child also fires dragleave; only leaving the lane clears.
-                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDerivedHintCol(c => (c === col.id ? null : c))
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setDerivedHintCol(c => (c === col.id ? null : c))
+                      markColumnDropSide(e.currentTarget, null)
+                    }
                   }}
                   onDrop={e => {
                     e.currentTarget.classList.remove('ring-1', 'ring-accent')
                     setDerivedHintCol(null)
+                    endColumnDrag(e.currentTarget)
                     // Column reorder takes priority
                     const draggedCol = e.dataTransfer.getData('application/mc-column')
                     if (draggedCol && draggedCol !== col.id) {
@@ -472,7 +516,12 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
                     {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
                     <span draggable
                       className="cursor-grab text-muted hover:text-text shrink-0"
-                      onDragStart={e => { e.dataTransfer.setData('application/mc-column', col.id); e.dataTransfer.effectAllowed = 'move' }}
+                      onDragStart={e => {
+                        e.dataTransfer.setData('application/mc-column', col.id)
+                        e.dataTransfer.effectAllowed = 'move'
+                        startColumnDrag(e, e.currentTarget.closest<HTMLElement>('[data-board-column]'), col.id)
+                      }}
+                      onDragEnd={e => endColumnDrag(e.currentTarget.closest<HTMLElement>('[data-board-column]'))}
                       title={i18nT('pages.chatSidebar.drag_to_reorder')}>
                       <GripVertical size={12} />
                     </span>
@@ -551,6 +600,8 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
                       style={{ top: popoverPos.top, left: popoverPos.left }}
                       onClick={e => e.stopPropagation()}
                       onKeyDown={e => {
+                        // Portaled modal keys belong to that modal, not its React ancestor.
+                        if (!e.currentTarget.contains(e.target as Node)) return
                         if (e.key === 'Escape') { e.stopPropagation(); closeColumnPopover(col.id); return }
                         if (e.key !== 'Tab') return
                         // Trap Tab within the dialog — portal content sits at the end of
@@ -582,7 +633,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
                         <span className="text-[11px] font-semibold text-muted uppercase tracking-wider">{i18nT('pages.chatSidebar.column_filter')}</span>
                         <button className="text-muted hover:text-text bg-transparent border-none cursor-pointer p-0" onClick={() => closeColumnPopover(col.id)} aria-label={i18nT('pages.chatSidebar.close')}><X size={13} /></button>
                       </div>
-                      <Input className="w-full py-1 text-[12px] mb-2" placeholder={i18nT('pages.chatSidebar.column_name_optional')} defaultValue={col.name} onBlur={e => { const v = e.target.value.trim(); if (v !== col.name) updateColumnMutation.mutate({ id: col.id, body: { name: v } }) }} />
+                      <Input className="w-full py-1 text-[12px] mb-2" placeholder={i18nT('pages.chatSidebar.column_name_optional')} aria-label={i18nT('pages.chatSidebar.column_name_label')} defaultValue={col.name} onBlur={e => { const v = e.target.value.trim(); if (v !== col.name) updateColumnMutation.mutate({ id: col.id, body: { name: v } }) }} />
                       <div className="flex items-center gap-1 mb-2" role="radiogroup" aria-label={i18nT('pages.chatSidebar.match_mode')}>
                         {(['any', 'all', 'none'] as const).map(m => (
                           <button key={m} role="radio" aria-checked={col.mode === m} className={`text-[11px] px-2 py-0.5 rounded cursor-pointer border transition-all ${col.mode === m ? 'border-accent text-accent bg-accent-subtle' : 'border-border text-muted hover:text-text'}`} onClick={() => updateColumnMutation.mutate({ id: col.id, body: { mode: m } })}>{m}</button>
@@ -666,8 +717,22 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
                       // empty — folder structure alone must not suppress the
                       // "no sessions" notice.
                       const hasAny = colSlots.length > 0 || (!flatView && folders.length > 0)
+                      // Unfiled sessions above the folder blocks when the setting is on.
+                      // Inert in flat view, which renders no folder block to swap past.
+                      const unfiledFirst = unfiledAboveFolders && !flatView
+                      const ungroupedRows = ungrouped.map((s, i) => {
+                        const dividerNext = i < ungrouped.length - 1
+                          && !startsAutomaticSection(ungrouped, i + 1) ? ungrouped[i + 1] : null
+                        return (
+                          <Fragment key={sessionRowIdentity(s)}>
+                            {startsAutomaticSection(ungrouped, i) && <PinnedSessionDivider />}
+                            {renderSessionRow(s, 0, dividerNext, colLaneScope, colLaneScope, colHoldContainer)}
+                          </Fragment>
+                        )
+                      })
                       return (
                         <>
+                          {unfiledFirst && ungroupedRows}
                           {/* Folder reorder in board view: one DndContext per
                            *  column (folder ids stay unique within it) + the
                            *  header as drag handle. Reorders flow through the
@@ -701,18 +766,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
                             }</OverlayPortal>
                           </DndContext>
                           )}
-                          {ungrouped.map((s, i) => {
-                            const isActive = isActiveRow(s)
-                            const nextIsActive = isActiveRow(ungrouped[i + 1])
-                            const showDivider = i < ungrouped.length - 1 && !isActive && !nextIsActive
-                              && !startsAutomaticSection(ungrouped, i + 1)
-                            return (
-                              <Fragment key={sessionRowIdentity(s)}>
-                                {startsAutomaticSection(ungrouped, i) && <PinnedSessionDivider />}
-                                {renderSessionRow(s, 0, showDivider, colLaneScope, colLaneScope, colHoldContainer)}
-                              </Fragment>
-                            )
-                          })}
+                          {!unfiledFirst && ungroupedRows}
                           {!hasAny && <div className="text-muted text-[12px] text-center py-4">{i18nT('pages.chatSidebar.no_sessions')}</div>}
                         </>
                       )
@@ -752,5 +806,15 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
           </div>
           </div>
   )
-  return { renderBoardLane }
+  /** The body while a board user's columns are still loading: their lanes are
+   *  not known yet, and the list in their place would be the wrong view. */
+  const renderColumnsLoading = (): React.ReactNode => (
+    <div className={`${LIST_BODY_CLS} flex items-start justify-center`} data-testid="board-columns-loading">
+      <div role="status" className="flex items-center gap-2 px-3 py-4 text-[12px] text-muted">
+        <Loader2 size={14} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+        {i18nT('pages.chatSidebar.loading_board')}
+      </div>
+    </div>
+  )
+  return { renderBoardLane, renderColumnsLoading }
 }

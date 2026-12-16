@@ -15,15 +15,9 @@ from kiro_crew.hooks import HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMI
 def _provider_mock() -> AsyncMock:
     """A stand-in for the ACP session provider a chat turn drives.
 
-    The turn surface (``stream``, ``shutdown``, ``approve_tool`` ...) is async,
-    so the double is an ``AsyncMock``. The telemetry accessors the runner reads
-    after every turn -- ``context_usage_pct``, ``context_window_tokens``,
-    ``context_used_tokens``, ``mcp_session_report``, ``available_models``, and the
-    inner client's ``pop_pending_oauth_requests`` -- are SYNCHRONOUS on the real
-    provider and are called without ``await``. Left as
-    ``AsyncMock`` children each call would hand back a coroutine nobody awaits,
-    which the interpreter reports at garbage collection against whichever later
-    test happens to trigger it. Tests override any accessor they assert on.
+    The turn surface is async, but the telemetry accessors (``context_usage_pct`` ...,
+    ``pop_pending_oauth_requests``) are sync; as ``AsyncMock`` children they would leak
+    unawaited coroutines reported against a later test. Tests override what they assert.
     """
     client = AsyncMock()
     client.context_usage_pct = MagicMock(return_value=0.0)
@@ -61,7 +55,6 @@ class TestHookHandlerIntegration:
         """Hook CRUD operations work through store."""
         store = ScriptHookStore(tmp_path)
 
-        # Create
         hook = store.create(
             {
                 "name": "test-hook",
@@ -72,16 +65,13 @@ class TestHookHandlerIntegration:
         )
         assert hook.id is not None
 
-        # Retrieve
         retrieved = store.get(hook.id)
         assert retrieved is not None
         assert retrieved.name == "test-hook"
 
-        # Update
         updated = store.update(hook.id, {"name": "updated-name"})
         assert updated.name == "updated-name"
 
-        # Delete
         assert store.delete(hook.id) is True
         assert store.get(hook.id) is None
 

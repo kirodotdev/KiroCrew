@@ -22,7 +22,7 @@ name: macOS Tests (on demand)
 # merges, and it arrives hours rather than up to a day later.
 #
 # WHY THE WHOLE SUITE AND NOT A SUBSET. Calling platform-tests.yml means the PR
-# path and the nightly run byte-identical steps: the four shards, the darwin gap
+# path and the nightly run byte-identical steps: the eight shards, the darwin gap
 # lists, and the three admission-gating contracts asserted by name in shard 1
 # (peer identity, the compiled Seatbelt private-memory boundary, the terminal
 # handler suite that test/macos-collect-ignore.txt keeps out of every shard). A
@@ -90,7 +90,8 @@ jobs:
   # Over the four switches sits a CEILING, not a fifth switch: `paths`,
   # `sample` and `content` are refused while this lane already holds
   # `LANE_MAX_LIVE_RUNS` live runs of the hosted macOS pool. `label` is never refused, and neither is a
-  # re-run. See the env block on the verdict step for the measurement behind it.
+  # re-run, nor a diff that touches a `darwin_uncapped` path (it queues instead).
+  # See the env block on the verdict step for the measurement behind it.
   #
   # A FORK pull request gets only the `label` switch. `paths`, `sample` and
   # `content` are off for it: about half the suites these three started were
@@ -99,7 +100,7 @@ jobs:
   # fork's darwin verdict before merge adds `ci:macos`.
   decide:
     name: Decide whether the macOS suite runs
-    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -112,10 +113,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # dorny/paths-filter with `token: ''` diffs locally against the PR base
-          # commit, so that commit must be present.
-          fetch-depth: 0
+          # fetch-depth: 2 gives the merge commit (HEAD) and its first parent
+          # (the base tip, HEAD^1). paths-filter with token: '' diffs HEAD^1
+          # vs HEAD locally, and the content switch uses HEAD^1 HEAD -- no
+          # extra fetch needed.
+          fetch-depth: 2
           persist-credentials: false
+
+      - name: Fetch PR base commit (for paths-filter local diff)
+        # With token: '', dorny/paths-filter diffs pull_request.base.sha
+        # against HEAD with local git. fetch-depth: 2 gives HEAD and its merge
+        # parent but may not carry base.sha when main has moved since the merge
+        # ref was built; this fetch ensures it is present.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
 
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
@@ -151,6 +163,9 @@ jobs:
               - "src/kiro_crew/hooks.py"
               - "src/kiro_crew/hook_runtime/**"
               - "src/kiro_crew/pinned_fs.py"
+              - "src/kiro_crew/pinned_fs_dirs.py"
+              - "src/kiro_crew/pinned_fs_files.py"
+              - "src/kiro_crew/pinned_fs_primitives.py"
               - "src/kiro_crew/dashboard/handlers/files.py"
               - "src/kiro_crew/dashboard/file_api/**"
               - "test/test_safe_read_file_bytes_descriptor.py"
@@ -202,10 +217,8 @@ jobs:
               - "src/kiro_crew/dashboard/handlers/terminal_transport.py"
               - "src/kiro_crew/dashboard/terminal_commands.py"
               - "src/kiro_crew/subagent_manager/terminal.py"
-              # The contracts themselves, and the two darwin gap lists a change
-              # here can silently widen.
+              # The contracts themselves.
               - "test/test_socketsec.py"
-              - "test/test_member_memory_filesystem.py"
               - "test/test_terminal_handler.py"
               - "test/test_terminal_handler_child_process.py"
               - "test/test_terminal_handler_completion.py"
@@ -229,17 +242,55 @@ jobs:
               - "src/kiro_crew/session_cleanup.py"
               - "src/kiro_crew/session_pool.py"
               - "test/test_darwin_native_provider_reap.py"
+              # The POSIX installers run on macOS against the BSD userland
+              # (its `mktemp` with a template ignores TMPDIR), and their tests
+              # drive the real scripts, so a GNU-only assumption passes on
+              # Linux alone.
+              - "cli.sh"
+              - "install.sh"
+              - "cloud-install.sh"
+              - "ensure-node.sh"
+              - "ensure-python.sh"
+              - "scripts/lib/pinned-mise.sh"
+              - "scripts/lib/acp-adapter-pin.sh"
+              - "test/installer_test_helpers.py"
+              - "test/test_installer_*.py"
+              - "test/test_ensure_python_*.py"
+              - "test/test_cli_manifest_signature.py"
+              # Tests that run a Linux-runner script on the host, where a
+              # GNU-only flag (`date -d`, `grep -P`, `sha256sum -c`) is in reach.
+              - "test/test_ship_report_*.py"
+              - ".github/workflows/ship-report.yml"
+              # Every CI shell script: each one is driven by a test under
+              # test/, which runs it against the host's userland (BSD `tr`
+              # broke test_added_text_lines.py on the Dec 7 nightly). Also on
+              # `darwin_uncapped` below.
+              - ".github/scripts/*.sh"
+              - "test/test_code_review_history_fetch.py"
+              - "src/kiro_crew/cloud/ssm.py"
+              - "test/test_cloud_ssm.py"
+              - "test/test_cloud_ssm_cov80.py"
+              # The two darwin gap lists a change here can silently widen.
               - "test/macos-expected-failures.txt"
               - "test/macos-collect-ignore.txt"
               # This lane and the workflow it calls.
               - ".github/workflows/macos-on-demand.yml"
               - ".github/workflows/platform-tests.yml"
+            # A subset of `darwin` that the pool ceiling never refuses: the
+            # run waits in the macOS queue instead of being skipped. Only
+            # paths whose darwin break has already slipped past a capped PR
+            # into the nightly belong here, and every entry must also be on
+            # `darwin`. Measured 2026-11-24..12-07: 5 of 3760 merged commits
+            # touched one, about 0.7 extra suite runs a day.
+            darwin_uncapped:
+              - ".github/scripts/*.sh"
 
       - name: Combine the four switches
         id: verdict
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PATHS_HIT: ${{ steps.filter.outputs.darwin }}
+          UNCAPPED_HIT: ${{ steps.filter.outputs.darwin_uncapped }}
           LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -255,10 +306,13 @@ jobs:
           FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           # The lane's ceiling on the hosted macOS pool, in LIVE runs of this
           # workflow. What the pool actually feels is JOBS, and a run holds one
-          # per shard, so this number has to move whenever the shard count in
-          # platform-tests.yml does or the real ceiling drifts while this value
-          # looks untouched: 6 runs of 3 shards was 18 jobs, and 4 runs of the
-          # current 4 shards is 16 -- the same order, deliberately not more.
+          # per shard it has running at once: min(SHARD_COUNT, max-parallel) in
+          # platform-tests.yml, since shards past the matrix cap queue behind the
+          # first wave inside the same run. So this number has to move whenever
+          # either of those does, or the real ceiling drifts while this value
+          # looks untouched: 4 runs of min(8 shards, max-parallel 4) is 16 jobs,
+          # inside the 18 the pool was calibrated at
+          # (test_macos_platform_tests_gate.py asserts the product).
           # Measured 2026-09-24: this lane
           # held 53 of the 56 in-progress macOS jobs and 37 of the 40 queued
           # ones, across 22 live runs, and a shard created at 08:29 did not get a
@@ -267,8 +321,11 @@ jobs:
           # macOS work; it WAS the pool, and `build.yml` and `release.yml` (the
           # signing paths, which cannot run anywhere else) queued behind it.
           # A capped run is skipped outright rather than queued, so the ceiling
-          # bounds demand and not just occupancy: at roughly 40 minutes a suite
-          # this lane settles at about six verdicts an hour. That is a deliberate
+          # bounds demand and not just occupancy: 8 shards at max-parallel 4 run
+          # in two shard-waves (4 then 4) of about 21-26 minutes each, about 50
+          # minutes of wall clock a suite (platform-tests.yml carries the
+          # per-shard measurement), so 4 live runs settle at about four or five verdicts
+          # an hour. That is a deliberate
           # trade -- a timely verdict for a few pull requests instead of a
           # 14-hour verdict for all of them, with the nightly still covering
           # every merge. It is a first calibration off one day's measurement;
@@ -295,17 +352,16 @@ jobs:
           if [ "$bucket" -eq 0 ]; then reason="${reason:+$reason,}sample"; fi
           # Added lines only (`-U0`, `^+` minus the `+++` header). No `grep -q`
           # at the end of the pipe: under pipefail its early exit can SIGPIPE
-          # the grep before it and turn a match into a miss. A diff that cannot
-          # be read leaves the switch off with a warning rather than failing
-          # `decide` -- this lane is advisory, and the other switches still apply.
-          if [ -n "${BASE_SHA:-}" ] \
-              && added="$(git diff -U0 --no-color "${BASE_SHA}...${HEAD_SHA}" -- '*.py' '*.sh')"; then
+          # the grep before it and turn a match into a miss. HEAD^1 is the
+          # base-branch tip, so this diff is exactly the set of lines this PR
+          # adds -- no history beyond depth-2 is needed.
+          if added="$(git diff -U0 --no-color HEAD^1 HEAD -- '*.py' '*.sh')"; then
             hits="$(printf '%s\n' "$added" | grep -P '^\+(?!\+\+)' | grep -cP "$LINUX_ONLY_PRIMITIVES" || true)"
             if [ "${hits:-0}" -gt 0 ]; then
               reason="${reason:+$reason,}content"
             fi
           else
-            echo "::warning::could not read ${BASE_SHA:-<no base>}...${HEAD_SHA}; the content switch is off for this run"
+            echo "::warning::could not compute diff HEAD^1..HEAD; the content switch is off for this run"
           fi
 
           # A fork head keeps only the label switch (see the job comment). Unset
@@ -328,13 +384,18 @@ jobs:
             *,label,*) ;;
             ,,) ;;
             *)
+              # A `darwin_uncapped` path waits for the pool instead of being
+              # skipped: a skip there has already let a darwin break reach the
+              # nightly. Checked before the count, so it spends no API read.
+              if [ "${UNCAPPED_HIT:-false}" = "true" ]; then
+                echo "::notice::macOS suite on ${HEAD_SHA:0:12} touches a darwin_uncapped path; the pool ceiling does not apply, so it waits in the macOS queue"
               # First attempt only. A re-run must not be able to turn a RED lane
               # into a skip just because the pool happened to be busy the second
               # time; that is the same property the SHA sample protects, and it
               # only holds if the ceiling cannot move a verdict from red to
               # absent. The reverse direction is safe, so a re-run of a capped
               # run may go on to run the suite.
-              if [ "$RUN_ATTEMPT" = "1" ]; then
+              elif [ "$RUN_ATTEMPT" = "1" ]; then
                 ids=""
                 unreadable=""
                 for status in in_progress queued; do
@@ -412,7 +473,7 @@ jobs:
           fi
 
   # The nightly's own workflow, called against this pull request's head. Same
-  # four shards, same 40-minute cap per shard, same contracts -- and the same
+  # shards, same per-shard time limit, same contracts -- and the same
   # runner queue, which is why it is behind `decide` and outside readiness.
   platform-tests:
     name: macOS Tests

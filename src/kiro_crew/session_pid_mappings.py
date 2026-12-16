@@ -136,11 +136,21 @@ def _prune_session_pid_files_pass(narrow_with_leaders: bool, retract: bool) -> i
                 if retract and _retract_recycled_mapping(pid_file, pid):
                     stale_pid_files += 1
                 continue
-        pid_file.unlink(missing_ok=True)
+        try:
+            pid_file.unlink(missing_ok=True)
+        except OSError:
+            # One entry that cannot be removed (a directory at that name, a
+            # locked file) must not stop the pass: boot and shutdown call it
+            # unguarded, so a raise here would stop the gateway from starting.
+            logger.debug("Could not remove stale pid file: %s", pid_file.name, exc_info=True)
+            continue
         # Remove the HMAC sidecar (session_pid_<pid>.sig) alongside its
         # .txt — a dangling sidecar is harmless (verification requires
         # both) but would accumulate forever.
-        pid_file.with_suffix(".sig").unlink(missing_ok=True)
+        try:
+            pid_file.with_suffix(".sig").unlink(missing_ok=True)
+        except OSError:
+            logger.debug("Could not remove stale pid sidecar for %s", pid_file.name, exc_info=True)
         stale_pid_files += 1
     if stale_pid_files:
         logger.info("Cleaned up %d stale session PID files", stale_pid_files)
@@ -379,33 +389,45 @@ def _prune_stale_session_token_files(ttl_secs: float = _SESSION_TOKEN_TTL_SECS) 
     reach the case that actually accumulates files — a gateway that dies without
     running one — so an age-based pass is what bounds the directory.
 
-    It runs where its caller runs: :func:`cleanup_orphaned_sessions` is startup and
-    graceful-shutdown only, NOT periodic. A long-lived gateway therefore holds one
-    mapping per session started since its last boot or clean stop. Stated because
-    the TTL below reads like a continuous expiry and is not one.
+    It runs from :func:`cleanup_orphaned_sessions` at startup and graceful shutdown,
+    and from the session cleanup loop's periodic tick
+    (``SessionCleanup._sweep_session_token_mappings``, at most hourly), so a
+    long-lived gateway reclaims a mapping within an hour of it passing the TTL.
 
     A mapping outliving its session is not a forgery risk: it names a session that
     does not exist, and any holder of its token is inside the trust boundary. So
     this is hygiene rather than a control, and it fails soft on every file it
     cannot read or unlink.
 
+    Each file's age is read and the file unlinked under
+    ``session_token_sig.MAPPING_WRITE_LOCK``, the lock every publication in this
+    process holds around its write. So a session that republishes its mapping
+    while this pass runs is either seen as fresh or writes after the unlink; the
+    pass never removes or hides a mapping published after its age check. The
+    lock is per process: a publication by a different process on the same data
+    home is not ordered against this pass.
+
     Returns the number of mappings removed.
     """
+    from kiro_crew.session_token_sig import MAPPING_WRITE_LOCK, SESSION_TOKEN_DIR
+
     removed = 0
-    now = time.time()
     try:
+        # A mapping directly in the data-home root is never read; the pass clears it too.
         candidates = list(config_dir().glob("session_token_*.sig"))
+        candidates += config_dir().joinpath(SESSION_TOKEN_DIR).glob("session_token_*.sig")
     except OSError:
         return 0
     for path in candidates:
-        try:
-            if now - path.stat().st_mtime <= ttl_secs:
+        with MAPPING_WRITE_LOCK:
+            try:
+                if time.time() - path.stat().st_mtime <= ttl_secs:
+                    continue
+                path.unlink(missing_ok=True)
+            except OSError:
+                # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure - path.name is the sha256 DIGEST of a token, never a token  # noqa: E501
+                logger.debug("could not prune identity mapping %s", path.name, exc_info=True)
                 continue
-            path.unlink(missing_ok=True)
-        except OSError:
-            # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure - path.name is the sha256 DIGEST of a token, never a token  # noqa: E501
-            logger.debug("could not prune identity mapping %s", path.name, exc_info=True)
-            continue
         removed += 1
     if removed:
         logger.info("Cleaned up %d stale session-token mappings", removed)

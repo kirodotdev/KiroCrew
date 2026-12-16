@@ -8,6 +8,7 @@ stale profile sweep complete the spawn path.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import os
@@ -20,12 +21,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import sandbox_argv_helpers
+from pid_lifecycle_helpers import reaped_pid
 from sandbox_argv_helpers import _POSIX_ONLY, _SECCOMP_ALLOW, _SECCOMP_EPERM, _seccomp_verdict
-from test_sandbox_launcher_program import RecordingLibc, payload
+from test_sandbox_launcher_program import RecordingLibc, _OsProxy, payload
 
 import kiro_crew.sandbox as sandbox_mod
-from kiro_crew import sandbox_launcher
+from kiro_crew import atomic_write, sandbox_launcher
 from kiro_crew import sandbox_launcher_program as launcher_program
+from kiro_crew import supervised_tree
 from kiro_crew.sandbox import (
     _build_launcher_script,
     _resolve_agent_executable,
@@ -34,6 +37,7 @@ from kiro_crew.sandbox import (
     sandbox_exec_argv,
     wrap_argv,
 )
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # Several tests of this suite spawn real child interpreters (subprocess.run([sys.executable,
 # ...])); every part of it pins itself to the same dedicated xdist worker so concurrent
@@ -188,6 +192,7 @@ class TestLauncherStdlibShadowing:
                 f"(stderr={preview}); "
                 "positive test (test_launcher_survives_sibling_struct_py) still guards the fix"
             )
+        assert result.returncode != 0, result.stderr
 
     def test_control_unhardened_import_takes_a_sibling_ctypes(self, tmp_path):
         """Control for the prelude test: the ``ctypes.py`` poison bites an un-hardened script.
@@ -366,6 +371,40 @@ class TestSignalBroadcastGuard:
         assert result.returncode == 7, result.stderr
 
 
+@contextlib.contextmanager
+def _run_dir_writes_store(run_dir, share):  # noqa: ANN001, ANN202
+    """Let each write that persists a file in *run_dir* store ``share(len)`` bytes.
+
+    The stand-ins go on the writer's own bindings, so no other caller in the worker
+    meets them, and a descriptor counts only while it persists a file in *run_dir*.
+    Yields the buffers those writes asked to store, in order.
+    """
+    stages: set[int] = set()
+    asked: list[bytes] = []
+    real_write_all, real_write = atomic_write._write_all, atomic_write.os.write
+
+    def _write_all(fd, data, path):  # noqa: ANN001, ANN202
+        if Path(path).parent != Path(run_dir):
+            return real_write_all(fd, data, path)
+        stages.add(fd)
+        try:
+            return real_write_all(fd, data, path)
+        finally:
+            stages.discard(fd)
+
+    def _write(fd, data):  # noqa: ANN001, ANN202
+        if fd not in stages:
+            return real_write(fd, data)
+        asked.append(bytes(data))
+        return real_write(fd, bytes(data)[: share(len(data))])
+
+    with (
+        patch.object(atomic_write, "_write_all", _write_all),
+        patch.object(atomic_write, "os", _OsProxy(atomic_write.os, write=_write)),
+    ):
+        yield asked
+
+
 class TestSandboxExecArgv:
     def test_exports_the_in_sandbox_marker(self):
         """The seatbelt wrap must mark the tree, mirroring the Linux launcher.
@@ -447,19 +486,27 @@ class TestSandboxExecArgv:
             if profile_path:
                 os.unlink(profile_path)
 
+    def test_a_profile_write_that_stores_nothing_refuses_and_leaves_no_profile(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(sandbox_mod, "_ensure_run_dir", lambda: str(tmp_path))
+        with _run_dir_writes_store(tmp_path, lambda n: 0):
+            with pytest.raises(OSError, match="short write persisting"):
+                sandbox_exec_argv(["echo", "hi"], "strict")
+        assert list(tmp_path.iterdir()) == []
+
 
 @_POSIX_ONLY
 class TestNamespaceArgv:
     @patch("kiro_crew.sandbox._resolve_agent_executable", return_value="/usr/local/bin/kiro-cli")
     def test_wraps_with_python_launcher(self, mock_resolve):
         result = namespace_argv(["kiro-cli", "acp"], "strict")
-        assert result[0] == sys.executable
+        assert result[0] == supervised_tree.running_interpreter_path()
         assert result[1] == "-I"
         assert result[2] == "-S"
         assert result[3].endswith(".py")
         assert result[4] == "/usr/local/bin/kiro-cli"
         assert result[5] == "acp"
-        # Cleanup temp file
         os.unlink(result[3])
 
     @patch("kiro_crew.sandbox._resolve_agent_executable", return_value="/usr/local/bin/kiro-cli")
@@ -502,6 +549,31 @@ class TestNamespaceArgv:
         mode = os.stat(launcher_path).st_mode
         assert mode & 0o700 == 0o700
         os.unlink(launcher_path)
+
+    @patch("kiro_crew.sandbox._resolve_agent_executable", return_value="/usr/local/bin/kiro-cli")
+    def test_a_short_write_still_stores_the_whole_launcher(
+        self, mock_resolve, tmp_path, monkeypatch
+    ):
+        """``write(2)`` may store part of a buffer: the launcher must still hold all of it.
+
+        A cut program can still compile, define its functions and exit 0 without ever
+        reaching the call that runs the command.
+        """
+        monkeypatch.setattr(sandbox_mod, "_ensure_run_dir", lambda: str(tmp_path))
+        with _run_dir_writes_store(tmp_path, lambda n: max(1, n // 2)) as asked:
+            result = namespace_argv(["kiro-cli"], "strict")
+        assert len(asked) > 1
+        assert Path(result[3]).read_bytes() == asked[0]
+
+    @patch("kiro_crew.sandbox._resolve_agent_executable", return_value="/usr/local/bin/kiro-cli")
+    def test_a_write_that_stores_nothing_refuses_and_leaves_no_launcher(
+        self, mock_resolve, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(sandbox_mod, "_ensure_run_dir", lambda: str(tmp_path))
+        with _run_dir_writes_store(tmp_path, lambda n: 0):
+            with pytest.raises(OSError, match="short write persisting"):
+                namespace_argv(["kiro-cli"], "strict")
+        assert list(tmp_path.iterdir()) == []
 
     @patch("kiro_crew.sandbox._resolve_agent_executable", return_value="/usr/local/bin/kiro-cli")
     def test_launcher_flags_precede_the_script_path(self, mock_resolve):
@@ -747,7 +819,7 @@ class TestCleanupStaleSandboxProfiles:
 
         run_dir = tmp_path / ".kirocrew" / "run"
         run_dir.mkdir(parents=True)
-        stale_file = run_dir / "kirocrew_sandbox_99999_abc123.sb"
+        stale_file = run_dir / f"kirocrew_sandbox_{UNALLOCATABLE_PID}_abc123.sb"
         stale_file.write_text("(version 1)")
 
         with patch("kiro_crew.sandbox.config_dir", return_value=tmp_path / ".kirocrew"):
@@ -803,7 +875,11 @@ class TestCleanupStaleSandboxProfiles:
 
         run_dir = tmp_path / ".kirocrew" / "run"
         run_dir.mkdir(parents=True)
-        dead = [run_dir / "kirocrew_pi_gate_99999_abc.sh", run_dir / "kirocrew_pi_gate_99999.ts"]
+        gone = reaped_pid()
+        dead = [
+            run_dir / f"kirocrew_pi_gate_{gone}_abc.sh",
+            run_dir / f"kirocrew_pi_gate_{gone}.ts",
+        ]
         for f in dead:
             f.write_text("x")
         mine_sh = run_dir / f"kirocrew_pi_gate_{os.getpid()}_def.sh"

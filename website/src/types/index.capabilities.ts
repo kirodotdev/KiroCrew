@@ -21,6 +21,9 @@ export interface Lesson {
   /** Where the lesson came from (`user_explicit`, `consolidation`, ...), as the
    *  store recorded it. Absent or empty when the row carries no source. */
   source?: string
+  /** `false` when the shown `rule` is redacted, so editing it would store the
+   *  placeholder; absent when the row can be edited. */
+  rule_editable?: boolean
 }
 
 /** One row of `GET /api/memory/stores` — a declared memory store.
@@ -36,6 +39,9 @@ export interface MemoryStoreSummary {
   owner_member?: string
   /** The owner's validated avatar override; use owner_member as its exact seed. */
   owner_avatar?: unknown
+  /** The owner's `display_name` from config, read on every listing; `''` when
+   *  the bot has none or no such bot exists. Name a store with `storeDisplayName`. */
+  owner_display_name?: string
   memory_version?: number | null
   is_default: boolean
   /** `'v1'` is the shared schema every install starts on; `'crew'` is the
@@ -52,6 +58,8 @@ export interface MemoryStoreSummary {
   backup_count: number | null
   /** ISO-8601 UTC, or null when the store has never been backed up. */
   newest_backup: string | null
+  /** A memory provider replaces this store's own memory, so a copy into it is refused. */
+  provider_replaces?: boolean
 }
 
 /** One row of `GET /api/memory/retired` — an episode a semantic write superseded.
@@ -125,6 +133,10 @@ export interface Skill {
    *  `deliveries` is. Drives the Skills list's "last used" text and its
    *  Recently used sort. */
   last_used_at?: number | null
+  /** Unix time (seconds) from the SKILL.md frontmatter's `created_at`;
+   *  `null`/absent when none is recorded (never the file's mtime). Drives the
+   *  Newest first sort. */
+  created_at?: number | null
   /** False when the SKILL.md lives outside the directory Kiro Crew owns (e.g. a
    *  `skills.extra_paths` entry). Such a skill is listed but not ours to rewrite,
    *  so the injection toggle must not be offered — the endpoint refuses it. */
@@ -137,12 +149,21 @@ export interface Skill {
    *  SKILL.md path.  Empty list means no agent loads it via kiro-cli's
    *  native ``skill://`` loader (it may still load via Kiro Crew text-injection). */
   loaded_by_agents?: string[]
+  /** Other keys the catalog resolves to this row (a qualified `kiro-user/` spelling, or
+   *  the key of a duplicate row folded into it). Absent when there are none. */
+  aliases?: string[]
 }
 
 /** Response shape for GET /api/skills/budget — the control-plane cost data. */
 export interface SkillBudgetRow {
   key: string
   name: string
+  /** SKILL.md frontmatter description, `""` when the skill has none. Optional:
+   *  an older gateway behind a remote hub does not send it. */
+  description?: string
+  /** Where the skill came from: shipped with the product, registered by an
+   *  app the user installed, or the user's own. Optional as above. */
+  origin?: 'builtin' | 'app' | 'user'
   size_bytes: number
   deliveries: number | null
   /** null when the cost is not measurable: an `always: true` skill is injected
@@ -159,7 +180,21 @@ export interface SkillBudgetResponse {
   window_days: number
   total_chars: number
   rows: SkillBudgetRow[]
+  /** The startup `[Skills:]` index, computed for the default agent with no
+   *  project open: its character allowance, and how many on-demand skills it
+   *  names of how many. Both counts are null when the index could not be
+   *  rendered; all three are absent from an older gateway. */
+  index_budget_chars?: number
+  index_listed?: number | null
+  index_total?: number | null
+  /** Where the index allowance and the project always-on budget come from:
+   *  the security policy, the config, or the built-in default. Absent from an
+   *  older gateway. */
+  index_budget_source?: SkillAllowanceSource
+  project_always_budget_chars?: number
+  project_always_budget_source?: SkillAllowanceSource
 }
+export type SkillAllowanceSource = 'default' | 'config' | 'policy'
 
 /** A single entry in a skill folder's tree listing. */
 export interface SkillTreeEntry {
@@ -176,7 +211,8 @@ export interface SteeringFile {
   name: string
   /** Path relative to the steering root, posix-style. */
   rel: string
-  /** ``user`` → ~/.kiro/steering (global), ``workspace`` → <project>/.kiro/steering. */
+  /** ``user`` → ~/.kiro/steering (global), ``workspace`` → <project>/.kiro/steering,
+   *  ``kiro-org`` / ``kiro-cloud`` → documents Kiro cloud syncs (list-only, read-only). */
   source: string
   /** Display path with the home prefix collapsed to ``~``. */
   path: string
@@ -207,13 +243,20 @@ export interface SteeringFile {
    *  Optional: an absent field fails OPEN (editable), see `selectedReadOnly`. */
   editable?: boolean
   /** Resolved symlink target (display path, home collapsed to `~`); `''` when
-   *  the entry is not linked. */
+   *  the entry is not linked, or when it is linked but not readable. */
   target?: string
+  /** False for a linked entry whose target lies outside the folders the
+   *  dashboard may read: it is listed by name so the tab matches what sessions
+   *  load, but the server refuses to read it and sends no target, size or
+   *  metadata. Optional: an absent field reads as readable. */
+  readable?: boolean
 }
 
 /** Response shape of ``GET /api/steering``. */
 export interface SteeringList {
   files: SteeringFile[]
+  /** The cloud document list reached its row or walk limit before it finished. */
+  cloud_truncated?: boolean
   roots: Array<{ source: string; path: string; exists: boolean }>
   /** Active project directory (display path), empty when none is set. */
   project: string
@@ -275,6 +318,8 @@ export interface DiscoverSkillPreview {
   /** Bundle file manifest (capped at 200 entries). */
   files?: string[]
   file_count?: number
+  /** Digest of a previewed skills.sh bundle; install sends it back so it writes these files. */
+  bundle_sha256?: string
   /** Why the provider could not fetch the skill, when it said (scrubbed server-side). */
   error?: string
 }
@@ -314,7 +359,12 @@ export interface DiscoveredMcpServer {
 /** Outcome of one provider leg in an MCP discovery search. */
 export interface McpProviderOutcome {
   name: string
-  status: 'ok' | 'timeout' | 'error'
+  /** Display label for the provider; absent on gateways that predate it. */
+  display_name?: string
+  /** `unavailable`: a registered provider that was not ready and said why in `message`. */
+  status: 'ok' | 'timeout' | 'error' | 'unavailable'
+  /** The provider's reason, scrubbed server-side. Set only when it said why it could not search. */
+  message?: string
 }
 
 /** Response from GET /api/mcp/discover */
@@ -367,6 +417,8 @@ export interface McpCustomSpec {
   url?: string
   /** Authorable on remote (url) specs; read responses redact every stored value. */
   headers?: Record<string, string>
+  /** OAuth scopes a remote spec requests; the backend writes them as `oauthScopes`. */
+  scopes?: string[]
 }
 
 /** GET /api/mcp/custom/{name} — editable spec; header values are redacted. */
@@ -390,11 +442,43 @@ export interface McpTempRefusal {
   cause: 'sealed' | 'unclassifiable' | 'check-failed'
 }
 
+/** Why a KAS chat does not use the sign-in an MCP row holds or offers:
+ *  `chat`, the row's sign-in runs on kiro-cli, so the chat signs in itself;
+ *  `again`, the row's sign-in is saved for KAS chats, but the grant it holds now
+ *  is kiro-cli's only, so signing in again here is what reaches them. */
+export type McpKasChatSignIn = 'chat' | 'again'
+
+/** A row's `harnessSignInUnused`: chats run on `backend`, a harness that does not
+ *  read the sign-in this row holds or offers (not KAS, and not Kiro CLI).
+ *  `crewSignIn`: that harness reaches MCP sign-in by Kiro Crew and this build can
+ *  turn it on, so the row links to that setting. */
+export type McpHarnessSignInUnused = { backend: string; crewSignIn: boolean }
+
 export interface McpServer {
   name: string; command: string; args?: string[]
   url?: string
   /** Header names are preserved, but read responses redact every value. */
   headers?: Record<string, string>
+  /** The public OAuth client id the entry's own `oauth` block names, if any. */
+  clientId?: string
+  /** The entry's own `oauth` block reaches no KAS engine: it names a client
+   *  secret, or keeps nothing Crew sends. Absent means false. */
+  oauthWithheld?: boolean
+  /** Where a remote server with a `clientId` gets its OAuth client secret: its own
+   *  config (`config`), the MCP sign-in vault (`vault`) or nowhere (`none`);
+   *  `unavailable` when no session would read a saved one, with the reason in
+   *  `clientSecretUnavailable`. Absent on rows with no client id. Never the value. */
+  clientSecret?: 'config' | 'vault' | 'none' | 'unavailable'
+  /** Why a `clientSecret: 'unavailable'` row offers no field: MCP sign-in saving
+   *  is off (`storage_off`). */
+  clientSecretUnavailable?: 'storage_off'
+  /** The server signs in with `client-credentials`, so it cannot connect without
+   *  a client secret. Absent means the client may be a public one that needs none. */
+  clientSecretRequired?: boolean
+  /** Which OAuth client (url, client id and issuer) a save or removal from the row
+   *  is for, a digest that is not secret; a request for a client the config has
+   *  since changed is refused. Present with `clientSecret`. */
+  clientSecretTarget?: string
   status: string; error?: string; tools?: string[]
   source: string; enabled: boolean; disabledTools?: string[]
   /** How status/tools were established: "handshake" (real spawn + tools/list)
@@ -412,10 +496,37 @@ export interface McpServer {
    *  alongside `authChallenge`; absent is "unknown", which is why the sign-in
    *  wording is gated on an explicit `false`. */
   authGrantPresent?: boolean
+  /** Crew holds this server's sign-in (`dashboard.feature_previews.crew_oauth` on KAS):
+   *  `authGrantPresent` is Crew's, and KAS chats use it through Crew. */
+  authCrewHeld?: boolean
   /** The owner added this remote server from the dashboard, at this url, so the
    *  table may offer the in-place sign-in on it. Absent or false for a server
    *  an agent, a session or a hand edit added. */
   ownerSignIn?: boolean
+  /** This row is a Connections provider's server whose client the user may hold
+   *  themselves (Slack), and no OAuth Apps record exists for it yet. The card
+   *  leaves the row alone and the row keeps its own chat sign-in guidance. */
+  connectionUnconfigured?: boolean
+  /** On a `connectionUnconfigured` row whose chat sign-in cannot start: the entry
+   *  names no client of its own, or Crew's sign-in serves it and has no OAuth app.
+   *  The row names the missing OAuth app instead of sending the user to chat. */
+  connectionNeedsApp?: boolean
+  /** The provider's OAuth app is saved, but Crew's sign-in is unavailable.
+   *  The row links to setup instead of offering a sign-in that cannot work. */
+  connectionNeedsCrewSignIn?: boolean
+  /** A Connections card's row that Kiro Crew's own sign-in may hold (the
+   *  `crew_oauth` preview serves the provider for the chat backend). It can mark
+   *  a row the status feed's `crewHeld` does not; the card reads it only until
+   *  that feed answers. */
+  connectionCrewSignIn?: boolean
+  /** Set by the gateway only while chats run on KAS, on a row that asked for
+   *  OAuth whose sign-in a KAS chat would not use (see `McpKasChatSignIn`).
+   *  Absent: no caveat. */
+  kasChatSignIn?: McpKasChatSignIn
+  /** Set by the gateway only while chats run on a harness that does not use this
+   *  row's sign-in (see `McpHarnessSignInUnused`), on a row that asked for OAuth
+   *  whose sign-in Kiro Crew does not hold. Absent: no line. */
+  harnessSignInUnused?: McpHarnessSignInUnused
   /** Spec-declared temp keys the probe refused (path already redacted); the
    *  probe ran with the managed temp instead. Absent when nothing was refused. */
   tempRefusals?: McpTempRefusal[]
@@ -425,6 +536,15 @@ export interface McpServer {
   /** True when the entry lives in Kiro Crew's own mcp.json — the scope the
    *  Edit JSON action reads and writes (consent-disabled rows included). */
   kirocrewManaged?: boolean
+  /** One of Kiro Crew's own servers (`kirocrew-core`, `kirocrew-cron`, ...).
+   *  The table locks its Kiro Crew switch on and offers no Uninstall, and the
+   *  backend refuses turning it off or removing it. */
+  builtin?: boolean
+  /** The installed app whose manifest declares this server (`{app}:{server}`).
+   *  The agent rebuild re-derives it from the manifest, so Uninstall cannot
+   *  stick and the row has none; its Kiro Crew switch still works. Absent on
+   *  every other row. */
+  app?: string
   /** Which config switched the row off, from the backend — never inferred from
    *  `enabled` + `kirocrewManaged`. `kirocrew`: a disable in Kiro Crew's own
    *  store, which the Kiro Crew scope badge + Apply lifts (the consent step).
@@ -432,6 +552,10 @@ export interface McpServer {
    *  shared Kiro MCP config the IDE edits, or a provider global), so the row is
    *  inert here; a row disabled in both reads `shared`. `null` when enabled. */
   disabledIn?: 'shared' | 'kirocrew' | null
+  /** On a `kirocrew` row only: the list switched this server off while it ran and its
+   *  launch (command, arguments, env, URL) is unchanged since, so All on may turn it
+   *  back on. A registry install or custom add nobody switched on never has it. */
+  switchedOffWhileOn?: boolean
   /** The file to edit to re-enable a `shared` row, home collapsed to `~`, when
    *  the backend can name it; `null` when it cannot. */
   disabledInFile?: string | null
@@ -448,6 +572,21 @@ export interface McpServer {
    *  mounted into new sessions. Distinct from `enabled`, which is the user's own
    *  choice and is never overwritten by this. */
   probeFailing?: boolean
+  /** The error and time of this server's latest failed probe, from the same
+   *  record as `probeFailures`; absent once a probe passes. `lastErrorHint` is a
+   *  hint key when that error has a known shape (see `mcp_error_hint`). */
+  lastError?: string
+  lastFailedAt?: number
+  lastErrorHint?: 'command_not_found' | 'auth_rejected' | 'env_missing' | 'timeout' | ''
+  /** Set when the latest default-agent rebuild left this server out of the
+   *  agent, so its tools never reach a chat. `command` is the declared command
+   *  that was not found. Absent when the server was mounted. */
+  agentDropped?: { command: string; reason: 'command_not_found' }
+  /** Set when the user's own MCP file declares another server under this name,
+   *  which the agent does not run: this build ships a server of the same name,
+   *  and that one wins. `file` is the user's file (home shown as `~`), `command`
+   *  the command or URL their entry names. Absent otherwise. */
+  ownEntryUnused?: { file: string; command: string }
 }
 
 export interface McpApplyChange {
@@ -468,4 +607,12 @@ export interface McpGlobalScope {
   id: string
   /** Human display label for the scope badge, e.g. "Claude". */
   label: string
+}
+
+/** An MCP config file the servers list skipped (`GET /api/mcp/unreadable`). */
+export interface McpUnreadableFile {
+  /** The file, with the home directory shown as `~`. */
+  file: string
+  /** The gateway's fixed repair reason, e.g. "it is saved as UTF-16; re-save it as UTF-8". */
+  reason: string
 }

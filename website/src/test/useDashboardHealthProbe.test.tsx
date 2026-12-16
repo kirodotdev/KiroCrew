@@ -7,15 +7,15 @@
  *   - On INITIAL page load (connected=false, never been true), the probe is
  *     silent -- it only kicks in for genuine post-connect disconnects.
  *   - When the WS goes connected -> disconnected, /api/status is polled
- *     immediately + on interval, and a 200 response triggers forceReconnect
- *     exactly once per disconnect cycle.
+ *     immediately + on interval, and each 200 response triggers
+ *     forceReconnect until the socket is back.
  *   - When the probe rejects (e.g. /api/status 403 -> throws via the j
  *     wrapper, or network error), forceReconnect is NOT called.
  *   - When the connected flag flips back to true mid-poll-cycle, the
  *     interval is cleared.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { renderHook } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import type { RootState } from '../store'
 import { createTestStore } from './helpers'
@@ -74,7 +74,7 @@ async function renderProbeAfterDisconnect(forceReconnect: () => void) {
     { wrapper: wrapper(store) },
   )
   // Drop to disconnected -- the recovery scenario the probe handles.
-  store.dispatch({ type: 'dashboard/sseDisconnected' })
+  act(() => { store.dispatch({ type: 'dashboard/sseDisconnected' }) })
   rerender()
   return { store, rerender, unmount }
 }
@@ -131,13 +131,13 @@ describe('useDashboardHealthProbe', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(apiStatusMock).not.toHaveBeenCalled()
     // Step 2: simulate WS connect -> connected=true
-    store.dispatch({ type: 'dashboard/sseConnected' })
+    act(() => { store.dispatch({ type: 'dashboard/sseConnected' }) })
     rerender()
     await vi.advanceTimersByTimeAsync(5_000)
     // Still no probe -- we're connected, no recovery needed
     expect(apiStatusMock).not.toHaveBeenCalled()
     // Step 3: simulate WS drop -> connected=false; probe SHOULD now fire
-    store.dispatch({ type: 'dashboard/sseDisconnected' })
+    act(() => { store.dispatch({ type: 'dashboard/sseDisconnected' }) })
     rerender()
     await vi.advanceTimersByTimeAsync(0)
     await Promise.resolve()
@@ -164,25 +164,23 @@ describe('useDashboardHealthProbe', () => {
     expect(forceReconnect).toHaveBeenCalled()
   })
 
-  it('only calls forceReconnect ONCE per disconnect cycle, even if WS handshake exceeds INTERVAL_MS', async () => {
-    // Regression: without `cancelled = true` after the first success, the
-    // 3s interval would tick again, hit api.status() success, and call
-    // forceReconnect() a second time -- tearing down the in-progress WS
-    // and starting a new one in a reconnection loop. This test pins that
-    // forceReconnect fires AT MOST ONCE between disconnect and reconnect,
-    // even when the probe stays successful for many intervals (simulating
-    // a slow WS handshake e.g. over SSH tunnel).
+  it('forces again on each successful tick while still disconnected', async () => {
+    // A stopping gateway answers /api/status 200 while it refuses new sockets,
+    // so one forced reconnect against it must not be the last: the probe goes
+    // on forcing until the socket opens, and the new gateway is found within a
+    // tick instead of at the backoff's next try (up to 10s). A slow handshake
+    // (SSH tunnel) is protected inside forceReconnect, which leaves a
+    // CONNECTING socket alone (useWebSocket.relayQuietReconnect.test.ts).
     const forceReconnect = vi.fn()
     apiStatusMock.mockResolvedValue({ ok: true })
     await renderProbeAfterDisconnect(forceReconnect)
-    // Immediate probe + 5 interval ticks (15s of "successful" probes).
     await vi.advanceTimersByTimeAsync(0)
     await Promise.resolve()
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 2; i++) {
       await vi.advanceTimersByTimeAsync(3000)
       await Promise.resolve()
     }
-    expect(forceReconnect).toHaveBeenCalledTimes(1)
+    expect(forceReconnect).toHaveBeenCalledTimes(3)
   })
 
   it('does NOT call forceReconnect when /api/status rejects', async () => {

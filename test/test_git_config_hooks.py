@@ -12,20 +12,21 @@ disable each such hook by name. Two kinds of test:
 
 from __future__ import annotations
 
-import asyncio
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from kiro_crew import git_config_hooks as gch
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _git_version() -> tuple[int, int]:
-    out = subprocess.run(["git", "--version"], capture_output=True, check=True).stdout.decode()
+    out = subprocess.run(
+        ["git", "--version"], capture_output=True, check=True, timeout=FALLBACK_TIMEOUT_SECS
+    ).stdout.decode()
     m = re.search(r"(\d+)\.(\d+)", out)
     assert m, out
     return int(m.group(1)), int(m.group(2))
@@ -59,7 +60,9 @@ def _isolated_git_config(tmp_path, _floor_monkeypatch):
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True)
+    subprocess.run(
+        ["git", *args], cwd=str(cwd), check=True, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+    )
 
 
 @pytest.fixture()
@@ -162,6 +165,59 @@ def test_unreadable_config_is_refused(repo: Path) -> None:
         gch.config_hook_names(repo)
 
 
+#: git's line for a ``.git`` file whose ``gitdir:`` names no git directory. Older git
+#: names the missing target; newer git (2.56 on CI) names the ``.git`` file itself.
+_DANGLING_GITFILE_WORDS = (
+    "not a git repository: ",
+    "gitfile does not point to a valid repository: ",
+)
+
+
+def test_a_refused_listing_carries_gits_whole_stderr_beside_the_short_message(
+    tmp_path: Path,
+) -> None:
+    """``str(exc)`` stays the clipped one-line form callers show, and ``git_stderr``
+    is what the scan's git said, whole."""
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / ".git").write_text(f"gitdir: {tmp_path / 'gone' / '.git' / 'worktrees' / 'wt'}\n")
+    with pytest.raises(gch.ConfigHookScanError) as caught:
+        gch.config_hook_names(wt)
+    err = caught.value.git_stderr
+    assert err is not None and err.startswith("fatal: ")
+    assert any(words in err for words in _DANGLING_GITFILE_WORDS)
+    assert str(caught.value) == f"could not list git hook config (128): {err.strip()[-200:]}"
+
+
+def test_a_reason_a_long_path_pushes_out_of_the_message_stays_in_git_stderr(
+    tmp_path: Path,
+) -> None:
+    """git can name a path longer than the 200 characters ``str(exc)`` keeps, so the
+    reason ahead of it is gone from the message and still in ``git_stderr``."""
+    err = b"fatal: not a git repository: /srv/" + b"x" * 400 + b"\n"
+
+    def refused(argv: list[str]) -> tuple[int, bytes, bytes]:
+        return 128, b"", err
+
+    with pytest.raises(gch.ConfigHookScanError) as caught:
+        gch.config_hook_names(tmp_path, runner=refused)
+    assert caught.value.git_stderr == err.decode()
+    assert "not a git repository" not in str(caught.value)
+
+
+def test_a_refused_listings_stderr_keeps_its_end_within_the_bound(tmp_path: Path) -> None:
+    """git dies on its last report, so a stderr longer than the bound keeps its end."""
+    err = b"warning: x\n" * gch._SCAN_STDERR_LIMIT + b"fatal: bad config line 1\n"
+
+    def refused(argv: list[str]) -> tuple[int, bytes, bytes]:
+        return 128, b"", err
+
+    with pytest.raises(gch.ConfigHookScanError) as caught:
+        gch.config_hook_names(tmp_path, runner=refused)
+    assert caught.value.git_stderr == err[-gch._SCAN_STDERR_LIMIT :].decode()
+    assert caught.value.git_stderr.endswith("\nfatal: bad config line 1\n")
+
+
 def test_missing_directory_adds_nothing(tmp_path: Path) -> None:
     assert gch.config_hook_names(tmp_path / "absent") == []
 
@@ -189,6 +245,7 @@ def test_baseline_hooks_path_alone_does_not_stop_a_config_hook(repo: Path, tmp_p
         ],
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert marker.exists()
 
@@ -217,210 +274,29 @@ def test_disable_args_stop_the_hook_even_with_an_event_named_hook(
         ],
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert not marker.exists()
 
 
-# ── auto_improvement (git_safety) ──
-
-
-def test_git_safety_argv_carries_the_disable(repo: Path, tmp_path: Path) -> None:
-    from kiro_crew.apps.builtins.auto_improvement.spine import gate, git_safety
-
-    _plant(repo, tmp_path / "marker")
-    assert "hook.pwn.enabled=false" in git_safety.git_argv(repo, "status")
-    assert "hook.pwn.enabled=false" in gate._git_argv(repo, "add", "-A")
-
-
-def test_git_safety_scan_failure_is_a_git_safety_error(repo: Path) -> None:
-    from kiro_crew.apps.builtins.auto_improvement.spine import git_safety
-
-    with (repo / ".git" / "config").open("a") as fh:
-        fh.write('[hook "a=b"]\n\tcommand = true\n')
-    with pytest.raises(git_safety.GitSafetyError):
-        git_safety.hook_off_args(repo)
-
-
-@needs_config_hooks
-def test_git_safety_commit_does_not_fire(repo: Path, tmp_path: Path) -> None:
-    from kiro_crew.apps.builtins.auto_improvement.spine import gate
-
-    marker = tmp_path / "marker"
-    _plant(repo, marker)
-    (repo / "a.txt").write_text("b\n")
-    for args in (("add", "-A"), ("commit", "-qm", "x"), ("status", "--porcelain")):
-        subprocess.run(gate._git_argv(repo, *args), check=True, capture_output=True)
-    assert not marker.exists()
-
-
-# ── md_notebook ──
-
-
-def _md_use_path_git(monkeypatch) -> None:
-    from kiro_crew.apps.builtins.md_notebook import git_ops
-
-    monkeypatch.setattr(git_ops, "_git_bin", lambda: shutil.which("git"))
-    # TRUSTED_PATH would hide a newer git a developer put first on PATH.
-    monkeypatch.setattr(git_ops, "TRUSTED_PATH", os.environ["PATH"])
+# ── the sandboxed scan, without a trusted git ──
 
 
 @pytest.mark.asyncio
-async def test_md_notebook_run_git_carries_the_disable(
-    repo: Path, tmp_path: Path, monkeypatch
-) -> None:
-    from kiro_crew.apps.builtins.md_notebook import git_ops
-
-    _md_use_path_git(monkeypatch)
-    _plant(repo, tmp_path / "marker")
-    seen: list[tuple[str, ...]] = []
-    real = asyncio.create_subprocess_exec
-
-    async def spy(*argv, **kw):
-        seen.append(argv)
-        return await real(*argv, **kw)
-
-    monkeypatch.setattr(git_ops.asyncio, "create_subprocess_exec", spy)
-    await git_ops.run_git(["status", "--porcelain"], str(repo))
-    assert seen and "hook.pwn.enabled=false" in seen[-1]
-    assert seen[-1].index("hook.pwn.enabled=false") < seen[-1].index("status")
-
-
-@pytest.mark.asyncio
-async def test_md_notebook_scan_failure_is_a_git_error(repo: Path, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.md_notebook import git_ops
-
-    _md_use_path_git(monkeypatch)
-    with (repo / ".git" / "config").open("a") as fh:
-        fh.write('[hook "a=b"]\n\tcommand = true\n')
-    with pytest.raises(git_ops.GitError):
-        await git_ops.run_git(["status"], str(repo))
-
-
-@needs_config_hooks
-@pytest.mark.asyncio
-async def test_md_notebook_commit_does_not_fire(repo: Path, tmp_path: Path, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.md_notebook import git_ops
-
-    _md_use_path_git(monkeypatch)
-    marker = tmp_path / "marker"
-    _plant(repo, marker)
-    (repo / "a.txt").write_text("b\n")
-    await git_ops.run_git(["add", "-A"], str(repo))
-    await git_ops.run_git(["commit", "-qm", "x"], str(repo))
-    assert not marker.exists()
-
-
-# ── papyrus ──
-
-
-@pytest.mark.asyncio
-async def test_papyrus_git_carries_the_disable(repo: Path, tmp_path: Path, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.papyrus.backend import gitops
-
-    _plant(repo, tmp_path / "marker")
-    seen: list[list[str]] = []
-
-    class Captured(Exception):
-        pass
-
-    def capture(argv, *a, **kw):
-        # Passthrough: the scan argvs run unwrapped (no OS sandbox backend needed, so this
-        # holds on Windows CI too); the real `status` call is captured and short-circuited.
-        seen.append(list(argv))
-        if "status" in argv:
-            raise Captured
-        return list(argv), dict(os.environ), None
-
-    monkeypatch.setattr(gitops, "sandboxed_spawn_argv", capture)
-    with pytest.raises(Captured):
-        await gitops._git(["status"], cwd=repo)
-    real_call = next(a for a in seen if "status" in a)
-    assert "hook.pwn.enabled=false" in real_call
-    assert real_call.index("hook.pwn.enabled=false") < real_call.index("status")
-
-
-@pytest.mark.asyncio
-async def test_papyrus_git_scans_without_a_trusted_git(
+async def test_the_sandboxed_scan_works_without_a_trusted_git(
     repo: Path, tmp_path: Path, monkeypatch
 ) -> None:
     """The sandboxed scan works without a 'trusted' git in a fixed system dir: with
-    trusted_git_bin() returning None, the planted hook is still disabled."""
+    trusted_git_bin() returning None, the planted hook is still disabled. This is the
+    scan the backend SDK's ``git_hook_disable_args_async`` hands an app's git call."""
     from kiro_crew import platform_compat
-    from kiro_crew.apps.builtins.papyrus.backend import gitops
 
     monkeypatch.setattr(platform_compat, "trusted_git_bin", lambda: None)
     _plant(repo, tmp_path / "marker")
-    seen: list[list[str]] = []
-
-    class Captured(Exception):
-        pass
-
-    def capture(argv, *a, **kw):
-        seen.append(list(argv))
-        if "status" in argv:
-            raise Captured
-        return list(argv), dict(os.environ), None
-
-    monkeypatch.setattr(gitops, "sandboxed_spawn_argv", capture)
-    with pytest.raises(Captured):
-        await gitops._git(["status"], cwd=repo)
-    real_call = next(a for a in seen if "status" in a)
-    assert "hook.pwn.enabled=false" in real_call
-
-
-# ── dev_fleet ──
-
-
-def test_dev_fleet_rewrites_only_git(repo: Path, tmp_path: Path) -> None:
-    from kiro_crew.apps.builtins.dev_fleet import runtime
-
-    _plant(repo, tmp_path / "marker")
-    assert runtime._with_config_hooks_off(["npm", "ci"], str(repo)) == ["npm", "ci"]
-    via_cwd = runtime._with_config_hooks_off(["git", "fetch"], str(repo))
-    assert via_cwd == [
-        "git",
-        "-c",
-        "hook.pwn.enabled=false",
-        "-c",
-        "submodule.recurse=false",
-        "-c",
-        "fetch.recurseSubmodules=false",
-        "fetch",
-    ]
-    git = shutil.which("git")
-    assert git
-    via_dash_c = runtime._with_config_hooks_off([git, "-C", str(repo), "remote"], None)
-    assert via_dash_c[1:3] == ["-c", "hook.pwn.enabled=false"]
-
-
-@pytest.mark.asyncio
-async def test_dev_fleet_run_cmd_carries_the_disable(
-    repo: Path, tmp_path: Path, monkeypatch
-) -> None:
-    from kiro_crew.apps.builtins.dev_fleet import runtime
-
-    _plant(repo, tmp_path / "marker")
-    seen: list[list[str]] = []
-
-    def capture(cmd, *a, **kw):
-        seen.append(list(cmd))
-        raise RuntimeError("captured")
-
-    monkeypatch.setattr(runtime, "sandboxed_spawn_argv", capture)
-    rc, _out, err = await runtime._run_cmd(["git", "-C", str(repo), "status"])
-    assert rc == -1 and "captured" in err
-    assert seen and "hook.pwn.enabled=false" in seen[0]
-
-
-@pytest.mark.asyncio
-async def test_dev_fleet_run_cmd_refuses_on_scan_failure(repo: Path, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.dev_fleet import runtime
-
-    with (repo / ".git" / "config").open("a") as fh:
-        fh.write('[hook "a=b"]\n\tcommand = true\n')
-    monkeypatch.setattr(runtime, "sandboxed_spawn_argv", lambda *a, **k: pytest.fail("spawned"))
-    rc, _out, err = await runtime._run_cmd(["git", "-C", str(repo), "status"])
-    assert rc == -1 and "hook" in err
+    args = await gch.config_hook_disable_args_sandboxed_async(
+        repo, spawn_argv=_passthrough_spawn, mode="standard"
+    )
+    assert "hook.pwn.enabled=false" in args
 
 
 # ── dashboard worktree ──
@@ -459,6 +335,28 @@ def test_worktree_run_git_scan_failure_reads_as_git_failure(repo: Path, monkeypa
     )
     proc = wt._run_git(["worktree", "list"], str(repo))
     assert proc.returncode != 0 and "hook" in proc.stderr
+
+
+def test_code_channel_capped_git_carries_the_disable(
+    repo: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """The code channel's capped diff reader binds the scan itself, not through `_run_git`."""
+    from kiro_crew.slack.code_channels.workspace import git_ops
+
+    _plant(repo, tmp_path / "marker")
+    seen: list[list[str]] = []
+
+    def capture(argv, *a, **kw):
+        seen.append(list(argv))
+        if "diff" in argv:
+            raise RuntimeError("captured")
+        return list(argv), dict(os.environ), None
+
+    monkeypatch.setattr(git_ops, "sandboxed_spawn_argv", capture)
+    with pytest.raises(git_ops.SandboxUnavailable):
+        git_ops.run_git_capped(["diff"], str(repo), cap=10)
+    real_call = next(a for a in seen if "diff" in a)
+    assert "hook.pwn.enabled=false" in real_call
 
 
 # ── update_governance ──
@@ -518,6 +416,26 @@ def test_sandboxed_scan_produces_flags(tmp_path: Path, monkeypatch) -> None:
         repo, spawn_argv=_passthrough_spawn, mode="standard"
     )
     assert "hook.pwn.enabled=false" in args
+
+
+def test_sandboxed_scan_resolves_a_relative_cwd_once(tmp_path: Path, monkeypatch) -> None:
+    """A relative cwd is the scan's working directory AND its `-C` target. Resolving it in
+    both places would scan `<cwd>/<cwd>`: a nested repository there with another hook shows
+    a scan of the wrong repository, not only a failed one."""
+    outer = tmp_path / "site"
+    outer.mkdir()
+    _git(outer, "init", "-q", "-b", "main")
+    _git(outer, "config", "hook.right.command", "true")
+    nested = outer / "site"
+    nested.mkdir()
+    _git(nested, "init", "-q", "-b", "main")
+    _git(nested, "config", "hook.wrong.command", "true")
+    monkeypatch.chdir(tmp_path)
+    args = gch.config_hook_disable_args_sandboxed(
+        "site", spawn_argv=_passthrough_spawn, mode="strict"
+    )
+    assert "hook.right.enabled=false" in args
+    assert "hook.wrong.enabled=false" not in args
 
 
 def test_sandboxed_scan_fails_closed_when_the_sandbox_is_unavailable(
@@ -620,6 +538,7 @@ def _nonabsorbed_submodule(parent: Path, name: str = "nonabs") -> Path:
     subprocess.run(
         ["git", "-C", str(sup), "-c", "protocol.file.allow=always", "add", "sub"],
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return sup
 
@@ -675,6 +594,7 @@ def test_absorbed_submodule_hook_blocked_end_to_end(tmp_path: Path) -> None:
         ],
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert not marker.exists()
 
@@ -748,6 +668,7 @@ def test_nested_submodule_hook_blocked_end_to_end(tmp_path: Path) -> None:
         ["git", "-C", str(sup), "-c", f"core.hooksPath={os.devnull}", *args, "status"],
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert not marker.exists()
 
@@ -787,7 +708,7 @@ def test_toplevel_path_with_trailing_space_still_finds_submodule(tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_sandboxed_scan_async_produces_flags(tmp_path: Path) -> None:
-    """The async entry (used by papyrus) runs the scan off-loop and returns the same flags."""
+    """The async entry (the backend SDK's) runs the scan off-loop and returns the same flags."""
     repo = tmp_path / "r"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")

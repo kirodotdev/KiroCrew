@@ -16,10 +16,8 @@ Leaf module within the workflows package (no intra-package sibling imports) so
 it sits at the bottom of the layering (GATE F1); ``runner`` imports it. Prose
 recovery is delegated to the shared ``kiro_crew.llm_helpers`` extractor — an
 external import, like the optional adapters' — the same scanner the spine and
-task-planner call sites use (a few bespoke span-scans remain elsewhere, e.g.
-dashboard/chat_summary and knowledge/extractor; consolidating them is tracked
-separately). Pure functions + one async retry helper, all unit-testable against
-a stub text producer (never a real agent).
+task-planner call sites use. Pure functions + one async retry helper, all
+unit-testable against a stub text producer (never a real agent).
 
 Gates: C1 valid object returned · C2 malformed→retry→success, all-malformed→None ·
 C3 schema-violating object rejected. See ``docs/system-specs/modules/workflows.md``.
@@ -33,7 +31,7 @@ from typing import Any, Awaitable, Callable, Optional
 from kiro_crew.llm_helpers import _extract_json_of_type
 
 # Bounded retries before ``ctx.agent(schema=)`` gives up and returns None
-# (matches ``_SCHEMA_RETRIES`` in the module spec).
+# (the module spec's ``schema.DEFAULT_SCHEMA_RETRIES``).
 DEFAULT_SCHEMA_RETRIES = 2
 
 _JSON_TYPES: dict[str, type | tuple[type, ...]] = {
@@ -55,10 +53,31 @@ def _type_ok(value: Any, json_type: Any) -> bool:
         return any(_type_ok(value, member) for member in json_type)
     if json_type in ("integer", "number") and isinstance(value, bool):
         return False  # bool is not a number for our purposes
+    if json_type == "integer" and isinstance(value, float):
+        # JSON Schema counts a number with a zero fractional part (3.0) as an
+        # integer; ``is_integer`` is False for inf and nan.
+        return value.is_integer()
     expected = _JSON_TYPES.get(json_type)
     if expected is None:
         return True  # unknown type keyword → don't reject on it
     return isinstance(value, expected)
+
+
+def _json_equal(a: Any, b: Any) -> bool:
+    """JSON-semantics equality for ``enum`` members.
+
+    Python treats ``True == 1`` and ``False == 0``; JSON keeps booleans and
+    numbers apart, so a boolean equals only a boolean. ``1 == 1.0`` holds, as
+    JSON has one number type. Arrays and objects compare member by member
+    under the same rule.
+    """
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_json_equal(a[k], b[k]) for k in a)
+    return bool(a == b)
 
 
 def validate_against_schema(value: Any, schema: dict, *, path: str = "$") -> list[str]:
@@ -75,7 +94,7 @@ def validate_against_schema(value: Any, schema: dict, *, path: str = "$") -> lis
         errors.append(f"{path}: expected type '{expected_type}', got {type(value).__name__}")
         return errors  # type mismatch — deeper checks would be noise
 
-    if "enum" in schema and value not in schema["enum"]:
+    if "enum" in schema and not any(_json_equal(value, member) for member in schema["enum"]):
         errors.append(f"{path}: {value!r} not in enum {schema['enum']}")
 
     # Container sub-checks key on the VALUE's runtime type, not the ``type``
@@ -90,7 +109,7 @@ def validate_against_schema(value: Any, schema: dict, *, path: str = "$") -> lis
                 errors.append(f"{path}: missing required property '{key}'")
         props = schema.get("properties", {})
         for key, subschema in props.items():
-            if key in value:
+            if key in value and isinstance(subschema, dict):
                 errors.extend(validate_against_schema(value[key], subschema, path=f"{path}.{key}"))
 
     if isinstance(value, list):
@@ -108,10 +127,10 @@ def parse_json(text: str, *, prefer: Callable[[Any], bool] | None = None) -> Any
     Handles the common cases of a fenced ```json block or surrounding prose.
     Prose recovery delegates to the shared ``llm_helpers._extract_json_of_type``
     scanner (stdlib ``raw_decode`` over successive ``{`` / ``[`` offsets), which
-    skips stray braces/brackets in the prose — the previous outermost-span
-    (``find``/``rfind``) approach corrupted the whole span on any stray
-    delimiter. Positional scanning preserves the old guarantee that a
-    prose-wrapped array yields the outer array, not an inner object.
+    skips stray braces/brackets in the prose, where an outermost-span
+    (``find``/``rfind``) slice would corrupt the whole span on any stray
+    delimiter. Positional scanning means a prose-wrapped array yields the outer
+    array, not an inner object.
 
     *prefer* narrows prose recovery when the caller knows the expected shape
     (see ``coerce_and_validate``); it is a disambiguator among prose-embedded
@@ -122,8 +141,16 @@ def parse_json(text: str, *, prefer: Callable[[Any], bool] | None = None) -> Any
     if not isinstance(text, str):
         raise ValueError("model output is not text")
     stripped = text.strip()
+    fence_body: str | None = None
     # Strip a leading/trailing code fence if present.
     if stripped.startswith("```"):
+        fence_body = stripped[3:]
+        tag, newline, after_tag = fence_body.partition("\n")
+        if newline and (not tag.strip() or tag.strip().isalnum()):
+            fence_body = after_tag
+        elif fence_body.startswith("json"):
+            fence_body = fence_body[4:]
+        fence_body = fence_body.strip()
         parts = stripped.split("```", 2)
         stripped = parts[1] if len(parts) >= 2 else ""
         if stripped.startswith("json"):
@@ -131,11 +158,38 @@ def parse_json(text: str, *, prefer: Callable[[Any], bool] | None = None) -> Any
         stripped = stripped.strip()
     try:
         return json.loads(stripped)
-    except json.JSONDecodeError:
-        result = _extract_json_of_type(stripped, (dict, list), prefer=prefer)
-        if result is None:
-            raise ValueError("model output is not valid JSON")
-        return result
+    except (json.JSONDecodeError, RecursionError):
+        pass
+    if fence_body is not None:
+        # The split above cuts at the FIRST later fence, so a value whose own
+        # strings hold a ``` (a Markdown field with a code block) arrives cut
+        # inside that string. Read the fence body as one value instead.
+        found, value = _value_up_to_closing_fence(fence_body)
+        if found:
+            return value
+    result = _extract_json_of_type(stripped, (dict, list), prefer=prefer)
+    if result is None:
+        raise ValueError("model output is not valid JSON")
+    return result
+
+
+_DECODER = json.JSONDecoder()
+
+
+def _value_up_to_closing_fence(body: str) -> tuple[bool, Any]:
+    """Decode the JSON value that opens *body*, the text after an opening fence.
+
+    Counts only when nothing but the closing fence (and whatever follows it)
+    comes after the value, so a fence holding two values still goes to prose
+    recovery and its ambiguity refusal."""
+    try:
+        value, end = _DECODER.raw_decode(body)
+    except (json.JSONDecodeError, RecursionError):
+        return False, None
+    rest = body[end:].lstrip()
+    if rest and not rest.startswith("```"):
+        return False, None
+    return True, value
 
 
 def _prefer_dict(value: Any) -> bool:
@@ -161,9 +215,9 @@ def _shape_preference(expected: Any) -> Callable[[Any], bool] | None:
     """The prefer predicate a schema ``type`` implies: the single container shape
     it admits. A union list counts only its container members — ``"null"`` and
     scalar members add no prose-recoverable shape, so ``["object", "null"]``
-    still prefers the object (GPT review: routing unions to no-preference let a
-    worked example win first-match instead of triggering ambiguity refusal). A
-    union admitting BOTH containers has no single shape to prefer."""
+    still prefers the object (with no preference, a worked example earlier in
+    the prose would win first-match instead of triggering the ambiguity
+    refusal). A union admitting BOTH containers has no single shape to prefer."""
     if isinstance(expected, str):
         return _SHAPE_PREFERENCE.get(expected)
     if isinstance(expected, list):
@@ -190,7 +244,32 @@ def coerce_and_validate(text: str, schema: dict) -> tuple[Optional[Any], list[st
     errors = validate_against_schema(value, schema)
     if errors:
         return None, errors
-    return value, []
+    return _normalize_integers(value, schema), []
+
+
+def _normalize_integers(value: Any, schema: dict) -> Any:
+    """Return *value* with every ``integer``-typed float (``3.0``) as an ``int``.
+
+    Runs on a value that already validated, so a float reaching an
+    ``integer``-only slot has no fraction. A workflow then gets the ``int`` its
+    schema promised: ``3``, not ``3.0``, in an f-string, a ``range`` or an
+    index. A slot that also admits ``number`` keeps the float.
+    """
+    json_type = schema.get("type")
+    names = json_type if isinstance(json_type, (list, tuple)) else [json_type]
+    if isinstance(value, float) and "integer" in names and "number" not in names:
+        return int(value)
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        return {
+            key: _normalize_integers(item, props[key]) if isinstance(props.get(key), dict) else item
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            return [_normalize_integers(item, item_schema) for item in value]
+    return value
 
 
 async def run_with_schema(

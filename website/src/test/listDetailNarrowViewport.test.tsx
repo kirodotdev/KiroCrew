@@ -54,9 +54,10 @@ function renderTab() {
   return render(<QueryClientProvider client={qc}><SteeringTab /></QueryClientProvider>)
 }
 
-/** The list pane, addressed by the role it already carries. */
+/** The list pane: the bordered box around the rows' group, which is its inner
+ *  scroller (so the bottom scroll fade does not fade the border). */
 function listPane() {
-  return screen.queryByRole('listbox', { name: 'Steering files' })
+  return screen.queryByRole('group', { name: 'Steering files' })?.parentElement ?? null
 }
 
 beforeEach(() => {
@@ -111,9 +112,9 @@ describe('SteeringTab at phone width', () => {
   it('auto-selection does not open the detail: the list is what the user lands on', async () => {
     mobile = true
     renderTab()
-    await waitFor(() => expect(screen.getByText('personal.md')).toBeInTheDocument())
-    // Precondition — auto-select HAS run, so a selection exists.
-    expect(screen.getByLabelText('Select personal.md')).toHaveAttribute('aria-current', 'true')
+    // Precondition — auto-select HAS run, so a selection exists. Its effect
+    // commits the selection after the rows render, so wait for the selection.
+    await waitFor(() => expect(screen.getByLabelText('Select personal.md')).toHaveAttribute('aria-current', 'true'))
     // ...and yet the detail is not on screen, and the list is full width.
     expect(screen.queryByTestId('md')).toBeNull()
     expect(listPane()!.className).toContain('w-full')

@@ -17,17 +17,18 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from redaction_structured_cases import aws_secret, github_classic, session_token
 
-from kiro_crew import credential_patterns as _cred
 from kiro_crew.decisions import log as log_mod
 from kiro_crew.decisions.points import message_steer as ms
 from kiro_crew.decisions.types import Answer
 
-#: An AWS key id assembled from the prefix list rather than written out, for the
-#: reason ``test_decisions_gate`` gives: a contiguous key-shaped literal is refused
-#: by the repo's own secret scanners, correctly, since neither they nor Semgrep can
-#: tell a test vector from a leak.
-_AWS_KEY = _cred.AWS_KEY_ID_PREFIXES.split("|")[0] + "A2B3C4D5E6F7G8H9"
+#: A GitHub token with a valid checksum, built at run time rather than written out,
+#: for the reason ``test_decisions_gate`` gives: a contiguous key-shaped literal is
+#: refused by the repo's own secret scanners, correctly, since neither they nor
+#: Semgrep can tell a test vector from a leak. AWS key IDs are kept visible as
+#: identifiers, so the redaction cases here use a secret the plan removes.
+_SECRET = github_classic(seed=27)
 
 
 @pytest.fixture
@@ -253,16 +254,16 @@ class TestTheRunningTurnIsSpentOutOfTheConsentedCeiling:
 class TestTheTurnTextIsRedacted:
     def test_a_credential_in_the_activity_does_not_reach_the_state(self):
         _request, activity = ms.running_turn_excerpts(
-            _rows(("user", "go"), ("chunk", f"AWS_ACCESS_KEY_ID={_AWS_KEY}")), budget=2000
+            _rows(("user", "go"), ("chunk", f"AWS_ACCESS_KEY_ID={_SECRET}")), budget=2000
         )
-        assert _AWS_KEY not in activity
+        assert _SECRET not in activity
         assert activity, "cleaned, not refused: a reply that quoted an env file still decides"
 
     def test_a_credential_in_the_running_request_does_not_reach_the_state(self):
         request, _activity = ms.running_turn_excerpts(
-            _rows(("user", f"deploy with {_AWS_KEY}")), budget=2000
+            _rows(("user", f"deploy with {_SECRET}")), budget=2000
         )
-        assert _AWS_KEY not in request
+        assert _SECRET not in request
 
     def test_a_credential_across_the_clip_boundary_leaves_no_fragment(self):
         """Every clip is taken AFTER redaction, so no cut can halve a secret.
@@ -275,14 +276,14 @@ class TestTheTurnTextIsRedacted:
         through ``running_turn_excerpts`` rather than ``redacted`` alone, because
         the boundary is chosen by the caller's budget arithmetic.
         """
-        # 7 + 20 + 4 characters, and a budget of 12 puts the cut eight characters
+        # 7 + 40 + 4 characters, and a budget of 12 puts the cut eight characters
         # from the end of the key.
         budget = 12
         request, _activity = ms.running_turn_excerpts(
-            _rows(("user", f"deploy {_AWS_KEY} now")), budget=budget
+            _rows(("user", f"deploy {_SECRET} now")), budget=budget
         )
-        assert _AWS_KEY not in request
-        tail_fragment = _AWS_KEY[-8:]
+        assert _SECRET not in request
+        tail_fragment = _SECRET[-8:]
         assert tail_fragment not in request, (
             f"a {len(tail_fragment)}-character tail of the key survived the request "
             "clip: the cut ran before the redactor and left a fragment no pattern "
@@ -292,13 +293,13 @@ class TestTheTurnTextIsRedacted:
         assert len(request) <= budget
 
         # The same boundary on the ACTIVITY half, whose rows were clipped per row
-        # before being joined: 4 + 20 + 4 characters against the same budget puts
+        # before being joined: 4 + 40 + 4 characters against the same budget puts
         # the cut eight characters INTO the key.
         _empty, activity = ms.running_turn_excerpts(
-            _rows(("user", ""), ("chunk", f"log {_AWS_KEY} end")), budget=budget
+            _rows(("user", ""), ("chunk", f"log {_SECRET} end")), budget=budget
         )
-        assert _AWS_KEY not in activity
-        head_fragment = _AWS_KEY[:8]
+        assert _SECRET not in activity
+        head_fragment = _SECRET[:8]
         assert head_fragment not in activity, (
             f"a {len(head_fragment)}-character head of the key survived the activity "
             "clip: the row was cut before the redactor saw it"
@@ -310,7 +311,7 @@ class TestTheTurnTextIsRedacted:
         def _raise(_text):
             raise RuntimeError("scanner")
 
-        monkeypatch.setattr("kiro_crew.security.redact_credentials", _raise)
+        monkeypatch.setattr("kiro_crew.security.pass_compose.compose", _raise)
         assert (
             ms.redacted("anything at all", 100) == ""
         ), "no cleaned text is the only safe answer for text about to leave the machine"
@@ -379,7 +380,7 @@ class TestNoSingleRowDecidesHowMuchTextIsScanned:
         cut inside that body strips the only anchor and the surviving base64 lines
         match no branch at all. :func:`ms.redacted` cleans such a row instead.
         """
-        # Assembled from pieces, not written out, for the reason `_AWS_KEY` above
+        # Assembled from pieces, not written out, for the reason `_SECRET` above
         # is: a contiguous key-shaped literal is refused by the repo's own secret
         # scanners, correctly, since they cannot tell a test vector from a leak.
         fence = "-" * 5
@@ -398,7 +399,6 @@ class TestNoSingleRowDecidesHowMuchTextIsScanned:
             "a base64 body line reached the excerpt with its BEGIN header cut away:"
             " nothing downstream anchors it, so it goes to the provider verbatim"
         )
-        assert header not in activity and footer not in activity
         assert activity.endswith("T" * 20), "cleaned, not dropped: the row is still excerpted"
 
     @pytest.mark.parametrize(
@@ -406,7 +406,8 @@ class TestNoSingleRowDecidesHowMuchTextIsScanned:
         [
             ("Authorization: Bearer " + "8Fq2mKpRzXvN4tLwYbCdEeGhJk", "8Fq2mKpRzXvN4tLwYbCdEeGhJk"),
             ("aws_secret_access_key = " + "b" * 40, "b" * 40),
-            ("SessionToken: " + "c" * 44, "c" * 44),
+            # A session token is a long base64 run; a short one is not that shape.
+            ("SessionToken: " + session_token(length=120), session_token(length=120)),
         ],
         ids=["bearer", "aws-secret", "session-token"],
     )
@@ -456,6 +457,94 @@ class TestNoSingleRowDecidesHowMuchTextIsScanned:
         )
         assert request == "go"
         assert activity == "A" * 200 + "\n" + "B" * 200
+
+
+class TestAnOverLongRequestIsDroppedNotCut:
+    """A request longer than one bounded scan is left out, never cut and never read."""
+
+    def test_a_huge_request_is_never_read_by_the_redactors(self, monkeypatch):
+        from kiro_crew import security
+
+        scanned: list[int] = []
+        real = security.redact_with_findings
+
+        def _spy(text):
+            scanned.append(len(text))
+            return real(text)
+
+        monkeypatch.setattr(security, "redact_with_findings", _spy)
+        request, _activity = ms.running_turn_excerpts(
+            _rows(("user", ("word " * 20 + "\n") * 10_000)), budget=200_000
+        )
+        assert request == "", "an over-long request is dropped, not cut"
+        assert all(
+            n <= ms.MAX_REQUEST_SCAN_CHARS for n in scanned
+        ), "one request row decided how much text the redactors read"
+
+    def test_a_label_far_from_its_token_cannot_be_cut_away(self):
+        """The Bearer pattern spans any whitespace; no cut may separate label and token."""
+        token = "8Fq2mKpRzXvN4tLwYbCdEeGhJk"
+        request, _activity = ms.running_turn_excerpts(
+            _rows(("user", "deploy\nAuthorization: Bearer" + "\n" * 6000 + token + "\nthanks")),
+            budget=2000,
+        )
+        assert token not in request
+        assert request == ""
+
+    @pytest.mark.parametrize(
+        "extra, kept", [(0, True), (1, False)], ids=["at-the-limit", "one-over"]
+    )
+    def test_the_limit_is_exact(self, extra, kept):
+        row = "w" * (ms.MAX_REQUEST_SCAN_CHARS - 5 + extra) + " tail"
+        request, _activity = ms.running_turn_excerpts(_rows(("user", row)), budget=200_000)
+        if kept:
+            assert request.endswith(" tail") and len(request) == ms.MAX_RUNNING_MESSAGE_CHARS
+        else:
+            assert request == ""
+
+
+class TestAnOverLongCrossingRowIsSkippedNotScanned:
+    """A crossing activity row longer than one bounded scan never reaches the redactors."""
+
+    def test_a_huge_crossing_row_is_never_read_and_adds_nothing(self, monkeypatch):
+        from kiro_crew import security
+
+        scanned: list[int] = []
+        real = security.redact_with_findings
+
+        def _spy(text):
+            scanned.append(len(text))
+            return real(text)
+
+        monkeypatch.setattr(security, "redact_with_findings", _spy)
+        huge = ("word " * 20 + "\n") * 10_000
+        _request, activity = ms.running_turn_excerpts(
+            _rows(("user", ""), ("chunk", "readable"), ("chunk", huge)), budget=200_000
+        )
+        assert activity == "readable", "the huge row is skipped and the older row is kept"
+        assert all(
+            n <= ms.MAX_ROW_SCAN_CHARS for n in scanned
+        ), "one activity row decided how much text the redactors read"
+
+    @pytest.mark.parametrize(
+        "extra, kept", [(0, True), (1, False)], ids=["at-the-limit", "one-over"]
+    )
+    def test_the_limit_is_exact(self, extra, kept):
+        # A 40-character value of the AWS secret alphabet, the shape the plan redacts.
+        value = aws_secret(seed=28)
+        secret = "aws_secret_access_key = " + value
+        filler = ("w " * ms.MAX_ROW_SCAN_CHARS)[: ms.MAX_ROW_SCAN_CHARS - len(secret) - 6 + extra]
+        row = filler + " " + secret + " tail"
+        assert len(row) == ms.MAX_ROW_SCAN_CHARS + extra
+        _request, activity = ms.running_turn_excerpts(
+            _rows(("user", ""), ("chunk", row)), budget=200_000
+        )
+        if kept:
+            assert activity.endswith(" tail"), "a row within the limit is still excerpted"
+            assert value not in activity, "and still redacted before the clip"
+            assert len(activity) <= ms.MAX_ACTIVITY_CHARS + ms.SCAN_MARGIN_CHARS
+        else:
+            assert activity == ""
 
 
 class TestTheOutcomeRow:

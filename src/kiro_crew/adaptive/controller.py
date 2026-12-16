@@ -69,7 +69,7 @@ from .policy import (
     PolicyParams,
     params_from_config,
 )
-from .signals import SIGNAL_LOOP_LAG, Sample, SpawnGateStats
+from .signals import SIGNAL_LOOP_LAG, HealthThresholds, Sample, SpawnGateStats, health_telemetry
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +100,13 @@ OUTCOME_NON_CONGESTION = "non_congestion"
 
 
 def classify_run_outcome(info: Any) -> str:
-    """Bucket a finished run for the controller. Conservative by default."""
+    """Bucket a finished run for the controller. Conservative by default.
+
+    A stopped run (a person's Stop, or its parent's end) is a cancellation. A
+    stop leaves ``error`` unset, so the record's own ``outcome`` is what names
+    it, and a stop wins over any error text there too."""
+    if getattr(info, "outcome", None) == "stopped":
+        return OUTCOME_NON_CONGESTION
     error = str(getattr(info, "error", "") or "")
     if not error:
         return OUTCOME_SUCCESS
@@ -158,6 +164,7 @@ class HostSample:
     #: ``controller_sample_secs`` a few hundred milliseconds of it is a
     #: double-digit-percent error published as a measured value.
     cpu_clock: float = -1.0
+    observed_at: float = -1.0
 
 
 def probe_host() -> HostSample:
@@ -167,6 +174,7 @@ def probe_host() -> HostSample:
     its platform equivalent) stays off the event loop.
     """
     out = HostSample()
+    out.observed_at = time.monotonic()
     try:
         from kiro_crew.resource_status import _read_available_gb
 
@@ -209,6 +217,10 @@ class _StartRecord:
     ok: bool
     attributable: bool
     key: str
+    #: The id ``record_start`` returned for this start.
+    sample_id: int = 0
+    #: The run that owned this start failed with it (``_pair_with_own_start``).
+    paired: bool = False
 
 
 @dataclass
@@ -246,6 +258,8 @@ class AdaptiveController:
         set_gate_capacity: Optional[GateSetter] = None,
         read_gate_stats: Optional[StatsReader] = None,
         read_runner_lane: Optional[LaneReader] = None,
+        read_active_sessions: Optional[Callable[[], int]] = None,
+        read_cron_queue: Optional[Callable[[], int]] = None,
         host_probe: Optional[Callable[[], HostSample]] = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -258,6 +272,8 @@ class AdaptiveController:
         self._set_gate_capacity = set_gate_capacity
         self._read_gate_stats = read_gate_stats
         self._read_runner_lane = read_runner_lane
+        self._read_active_sessions = read_active_sessions
+        self._read_cron_queue = read_cron_queue
         self._host_probe = host_probe
         self._clock = clock
         self._sleep = sleep
@@ -275,7 +291,13 @@ class AdaptiveController:
         self._policy = AdaptivePolicy(self._params_for(cfg))
         self._apply_enabled_from(cfg)
         self._evidence = _Evidence()
-        self._seen_done: dict[str, bool] = {}
+        #: The last id ``record_start`` handed out.
+        self._start_samples = 0
+        #: Each run's ``done`` as last read. Seeded from the run table as it
+        #: stands, so a run that ended before this controller watched is not a
+        #: completion of its first tick (the lane's first reading, below, seeds
+        #: its base by the same rule).
+        self._seen_done: dict[str, bool] = self._done_by_run()
         self._seen_activity: dict[str, float] = {}
         #: The runner lane's cumulative ``settled_ok`` as of the previous tick.
         #: Lane completions are the delta against this; ``-1`` means no lane has
@@ -371,6 +393,12 @@ class AdaptiveController:
             self._apply_exec(None)
             self._gate_pending = self._gate_bounds[0]
         elif not was_enabled:
+            # A disabled tick reads nothing, so what the runs did since the last
+            # enabled tick's reading is history: read the table and the lane
+            # afresh, as a new controller would.
+            self._seen_done = self._done_by_run()
+            self._seen_activity = {}
+            self._lane_completions_base = -1
             self._apply_exec(self._policy.exec_cap)
             self._gate_pending = self._policy.gate_cap
         logger.info(
@@ -385,13 +413,24 @@ class AdaptiveController:
 
     def record_start(
         self, duration_ms: float, *, ok: bool, attributable_timeout: bool = False, key: str = ""
-    ) -> None:
+    ) -> int:
         """A session/backend start finished: how long it took and whether it
         timed out for a congestion reason. ``key`` groups starts by PoolKey so
-        the classifier can tell one slow server from a slow host."""
+        the classifier can tell one slow server from a slow host. Returns the
+        sample's id: a run that owned a timed-out start keeps it, so its failure
+        while starting counts once with that start (``_pair_with_own_start``)."""
+        self._start_samples += 1
         self._evidence.starts.append(
-            _StartRecord(self._clock(), float(duration_ms), ok, attributable_timeout, key)
+            _StartRecord(
+                self._clock(),
+                float(duration_ms),
+                ok,
+                attributable_timeout,
+                key,
+                self._start_samples,
+            )
         )
+        return self._start_samples
 
     def record_provider_throttle(self, scope: str) -> None:
         """A typed 429 / throttle from provider ``scope``. Never a host signal."""
@@ -478,7 +517,7 @@ class AdaptiveController:
 
     # -- one cycle -----------------------------------------------------------
 
-    def _emit_process_histograms(self, host: HostSample) -> None:
+    def _emit_process_histograms(self, host: HostSample) -> float | None:
         """Publish this tick's resident-set and CPU-share distributions.
 
         Recorded from this loop rather than from the instrument module that owns
@@ -517,9 +556,9 @@ class AdaptiveController:
             self._prev_cpu_seconds = host.cpu_seconds
             self._prev_cpu_clock = host.cpu_clock
         if prev_seconds <= 0.0 or prev_clock < 0.0:
-            return  # first measured tick of this process: no predecessor to difference
+            return None  # first measured tick of this process: no predecessor to difference
         if host.cpu_clock < 0.0:
-            return  # a total with no instant of its own is not a measurement
+            return None  # a total with no instant of its own is not a measurement
         if self._cores is None:
             self._cores = read_logical_cores()
         share = cpu_utilization(
@@ -529,13 +568,14 @@ class AdaptiveController:
             cores=self._cores,
         )
         if share is None:
-            return  # a gap in the series, never a fake zero
+            return None  # a gap in the series, never a fake zero
         emit_histogram(
             PROCESS_CPU_UTILIZATION,
             share,
             {"process": _PROCESS},
             unit=NON_MS_HISTOGRAM_UNITS[PROCESS_CPU_UTILIZATION],
         )
+        return share
 
     async def tick(self, *, loop_lag_ms: float = 0.0, loop_busy: str = "") -> Decision:
         """Sample, decide, apply. Public so tests drive one cycle at a time.
@@ -550,7 +590,10 @@ class AdaptiveController:
             host = await asyncio.to_thread(probe_host)
         else:
             host = await asyncio.to_thread(self._host_probe)
-        self._emit_process_histograms(host)
+        share = self._emit_process_histograms(host)
+        cpu_pressure = -1.0
+        if share is not None and self._cores:
+            cpu_pressure = share * self._cores
         gate_snap: dict[str, Any] = {}
         budget_snap: dict[str, Any] = {}
         if self._read_gate_stats is not None:
@@ -563,8 +606,16 @@ class AdaptiveController:
             if isinstance(admission, dict):
                 gate_snap = admission.get("spawn_gate") or {}
                 budget_snap = admission.get("host_budget") or {}
+        if not self._enabled:
+            # Turned off while this tick waited: it reads the runs no more than
+            # a disabled tick does.
+            return await self.step(Sample(t=self._clock()))
         sample = self.build_sample(
-            loop_lag_ms=loop_lag_ms, host=host, gate_snap=gate_snap, budget_snap=budget_snap
+            loop_lag_ms=loop_lag_ms,
+            host=host,
+            gate_snap=gate_snap,
+            budget_snap=budget_snap,
+            cpu_pressure=cpu_pressure,
         )
         return await self.step(sample)
 
@@ -575,6 +626,7 @@ class AdaptiveController:
         host: HostSample,
         gate_snap: dict[str, Any],
         budget_snap: dict[str, Any],
+        cpu_pressure: float = -1.0,
     ) -> Sample:
         now = self._clock()
         progressing = self._ingest_manager_runs(now)
@@ -598,7 +650,15 @@ class AdaptiveController:
         finished = len(starts) + len(completed)
         attributable = attributable_starts + attributable_runs
         timeout_rate = attributable / finished if finished else 0.0
-        admitted = len(completed)
+        # A run whose session start failed with its own timed-out start
+        # (``_pair_with_own_start``): the pair counts once while that start is in
+        # the window, and the failure counts on its own after the start has left
+        # it. The rate reads both records.
+        paired = sum(1 for s in starts if s.paired)
+        distinct_timeouts = attributable - paired
+        # Non-congestion outcomes (cancels, denials, turn limits) are not the
+        # host failing to finish work, so they stay out of the denominator.
+        admitted = done_ok + attributable_runs
         completion_rate = (done_ok / admitted) if admitted else 1.0
 
         throttles: dict[str, int] = {}
@@ -616,6 +676,18 @@ class AdaptiveController:
         mgr_running = int(getattr(self._manager, "running_count", 0) or 0)
         mgr_queued = len(getattr(self._manager, "_queue", ()) or ())
         healthy = max(0, mgr_running - self._stalled_running())
+        active_sessions = -1
+        if self._read_active_sessions is not None:
+            try:
+                active_sessions = int(self._read_active_sessions())
+            except Exception:
+                active_sessions = -1
+        cron_queue_depth = -1
+        if self._read_cron_queue is not None:
+            try:
+                cron_queue_depth = int(self._read_cron_queue())
+            except Exception:
+                cron_queue_depth = -1
 
         # The runner lane is a second admission point on the same effective
         # cap: its occupancy is demand and its committed completions earn an
@@ -657,6 +729,7 @@ class AdaptiveController:
             start_latency_p50_ms=p50,
             start_latency_p95_ms=p95,
             attributable_timeout_rate=timeout_rate,
+            attributable_timeouts=distinct_timeouts,
             completion_rate=completion_rate,
             admitted_in_window=admitted,
             completions=ev.completions_total + self._lane_completions_total,
@@ -669,6 +742,10 @@ class AdaptiveController:
             progressing=progressing,
             saturating=saturating,
             saturating_demand=saturating_demand,
+            active_sessions=active_sessions,
+            cron_queue_depth=cron_queue_depth,
+            cpu_pressure=cpu_pressure,
+            observed_at=host.observed_at,
         )
         self._samples.append(sample)
         return sample
@@ -711,7 +788,8 @@ class AdaptiveController:
         )
         if decision.action in self._counts:
             self._counts[decision.action] += 1
-        if decision.changed and decision.action not in (ACTION_HOLD, ACTION_FIXED):
+        announced = decision.changed and decision.action not in (ACTION_HOLD, ACTION_FIXED)
+        if announced:
             emit_counter(ADAPTIVE_DECISIONS, {"action": decision.action})
             # gateway.log keeps WARNING and above, and a cap reduction, and
             # the resume that closes a pause, are the events an operator later
@@ -740,7 +818,7 @@ class AdaptiveController:
                 busy,
             )
         self._track_throttled_period(decision)
-        if moved or (decision.changed and decision.action not in (ACTION_HOLD, ACTION_FIXED)):
+        if moved or announced:
             # Any confirmed move belongs in the history, whatever the decision
             # said: a hold after a live ``agent.max_subagents`` drop clamps the
             # cap, a fixed-mode hot-reload from a reduced AIMD cap restores it,
@@ -853,6 +931,16 @@ class AdaptiveController:
 
     # -- manager observation -------------------------------------------------
 
+    def _done_by_run(self) -> dict[str, bool]:
+        """Each run in the manager's table with its ``done`` state."""
+        agents = getattr(self._manager, "_agents", None)
+        if not isinstance(agents, dict):
+            return {}
+        return {
+            str(agent_id): bool(getattr(info, "done", False))
+            for agent_id, info in list(agents.items())
+        }
+
     def _ingest_manager_runs(self, now: float) -> int:
         agents = getattr(self._manager, "_agents", None)
         if not isinstance(agents, dict):
@@ -882,11 +970,33 @@ class AdaptiveController:
                 self._evidence.completed_at.append((now, kind))
                 if kind == OUTCOME_SUCCESS:
                     self._evidence.completions_total += 1
+                elif kind == OUTCOME_ATTRIBUTABLE:
+                    self._pair_with_own_start(info, now)
             self._seen_done[key] = done
         for stale in [k for k in self._seen_done if k not in live_ids]:
             del self._seen_done[stale]
             self._seen_activity.pop(stale, None)
         return progressing
+
+    def _pair_with_own_start(self, info: Any, now: float) -> None:
+        """Count a run whose session start failed once with its own timed-out start.
+
+        A run keeps the id of the timed-out ``session/new`` its session start failed
+        with (``_timed_out_start_sample``, set by ``acquire_session`` and reset for
+        every execution); a run that got its session keeps none. Only that record
+        pairs, and only while it is in the window; a run without one is a timeout of
+        its own.
+        """
+        own = getattr(info, "_timed_out_start_sample", 0)
+        if not isinstance(own, int) or own <= 0:
+            return
+        since = now - WINDOW_SECS
+        for start in reversed(self._evidence.starts):
+            if start.t < since:
+                return
+            if start.sample_id == own:
+                start.paired = start.attributable
+                return
 
     def _stalled_running(self) -> int:
         agents = getattr(self._manager, "_agents", None)
@@ -906,8 +1016,8 @@ class AdaptiveController:
         demand and the lane completions since the previous tick. The lane is a
         SEPARATE admission point from the sub-agent manager -- a workflow agent
         holds a lane slot, a sub-agent holds a manager slot, never both -- so
-        this evidence adds to the manager's rather than overlapping it, and the
-        issue's "nothing counted twice" holds by construction.
+        this evidence adds to the manager's rather than overlapping it, and
+        nothing is counted twice.
 
         A lane completion is a committed ``done`` (``RunnerLane.settled_ok``),
         never a grant; attributable lane failures reach the controller through
@@ -949,6 +1059,7 @@ class AdaptiveController:
 
     def state(self) -> dict[str, Any]:
         """Structured state for ``resource_status`` and the dashboard."""
+        now = self._clock()
         last = self._samples[-1] if self._samples else None
         snapshot = self._policy.snapshot()
         cut = snapshot.get("last_cut")
@@ -956,9 +1067,21 @@ class AdaptiveController:
             # The policy stamps a cut with the SAMPLE clock (this controller's
             # ``_clock``, monotonic); a reader outside the process needs an age.
             try:
-                cut["age_secs"] = round(max(0.0, self._clock() - float(cut["t"])), 1)
+                cut["age_secs"] = round(max(0.0, now - float(cut["t"])), 1)
             except (KeyError, TypeError, ValueError):
                 pass
+        # Pressure at the floor or inside the cooldown cuts nothing, so the cut's
+        # age alone would read sustained pressure as past.
+        pressure_t = snapshot.pop("last_exec_pressure_t", None)
+        snapshot["exec_pressure_age_secs"] = (
+            round(max(0.0, now - float(pressure_t)), 1)
+            if isinstance(pressure_t, (int, float))
+            else None
+        )
+        health = None
+        thresholds = HealthThresholds.for_cadence(self._sample_secs)
+        if last is not None:
+            health = health_telemetry(last, thresholds, now=now)
         return {
             "enabled": self._enabled,
             "sample_secs": self._sample_secs,
@@ -968,13 +1091,30 @@ class AdaptiveController:
             "applied_gate_cap": self._applied_gate,
             "gate_pending": self._gate_pending,
             "last_error": self._last_error,
+            "health": (
+                {
+                    "signals": sorted(health.signals),
+                    "stale": health.stale,
+                    "age_secs": round(health.age_secs, 1),
+                    "max_age_secs": round(thresholds.sample_max_age_secs, 1),
+                    "cron_collision_suspected": health.cron_collision_suspected,
+                    "renderer_suspected": health.renderer_suspected,
+                }
+                if health is not None
+                else None
+            ),
             "last_sample": (
                 {
                     "loop_lag_ms": round(last.loop_lag_ms, 1),
                     "free_mem_mb": round(last.free_mem_mb, 1),
                     "rss_mb": round(last.rss_mb, 1),
+                    "active_sessions": last.active_sessions,
+                    "cron_queue_depth": last.cron_queue_depth,
+                    "cpu_pressure": round(last.cpu_pressure, 3),
+                    "sample_age_secs": round(health.age_secs, 1) if health is not None else 0.0,
                     "fd_count": last.fd_count,
                     "running": last.running,
+                    "saturating": last.saturating,
                     "queued": last.queued,
                     "attributable_timeout_rate": round(last.attributable_timeout_rate, 3),
                     "completion_rate": round(last.completion_rate, 3),

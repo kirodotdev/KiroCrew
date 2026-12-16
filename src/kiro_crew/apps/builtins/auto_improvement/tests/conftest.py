@@ -78,6 +78,17 @@ def _git_identity_for_production_commit_paths(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.fixture(autouse=True)
+def _hermetic_git_config(_floor_monkeypatch: pytest.MonkeyPatch, _git_global_config: Path) -> None:
+    """Keep the host's global git config out of this suite's git.
+
+    The rootdir floor's global file includes the host's ``~/.gitconfig``, so a host
+    ``core.hooksPath`` whose ``pre-commit`` refuses a commit on ``main`` failed every
+    fixture commit here. System config stays: Windows runners need its ``core.autocrlf``.
+    """
+    _floor_monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(_git_global_config))
+
+
+@pytest.fixture(autouse=True)
 def _isolated_app_data_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the app's data root and clone scratch at this test's temp directory.
 
@@ -128,8 +139,8 @@ def _public_dns(monkeypatch: pytest.MonkeyPatch) -> None:
     assertions and letting the refusal assertions pass for the WRONG reason (the
     resolver-error path instead of the allowlist/identity path they exist to pin).
     Tests that request this fixture are about URL/identity validation, not address
-    screening, so resolution is stubbed — the same shape as the ``public_dns``
-    fixture in ``test/test_meetings_providers.py``. The address decision itself
+    screening, so resolution is stubbed — the same shape as the Meetings app's
+    ``public_dns`` calendar fixture. The address decision itself
     keeps its own live coverage elsewhere; the production fail-closed behaviour is
     deliberately untouched (it is correct for a real DNS failure — the defect was a
     unit test exercising the real resolver).

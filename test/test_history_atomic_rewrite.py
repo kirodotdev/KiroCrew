@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 from pathlib import Path
 
 import pytest
 from consolidation_lease_helpers import lease_aware_log
 
 from kiro_crew.history import ConversationLog
+from kiro_crew.testing.wait import wait_until
 
 
 class TestMarkConsolidatedAtomic:
@@ -42,8 +42,8 @@ class TestMarkConsolidatedAtomic:
 
     def test_missing_file_is_noop(self, tmp_path: Path) -> None:
         log = ConversationLog(base_dir=tmp_path)
-        # No file for this key — must not raise.
         log.mark_consolidated("nope", 0)
+        assert list(tmp_path.glob("*.jsonl")) == []
 
 
 class TestMarkConsolidatedOffloaded:
@@ -104,6 +104,7 @@ class TestConcurrentAppendVsRewrite:
 
         stop = threading.Event()
         appended: list[str] = []
+        rewrites: list[int] = []
         errors: list[Exception] = []
 
         def appender() -> None:
@@ -134,6 +135,7 @@ class TestConcurrentAppendVsRewrite:
                         for line in path.read_text(encoding="utf-8").splitlines():
                             if line.strip():
                                 json.loads(line)
+                    rewrites.append(1)
                 except Exception as exc:  # noqa: BLE001
                     errors.append(exc)
 
@@ -143,10 +145,16 @@ class TestConcurrentAppendVsRewrite:
         ]
         for t in threads:
             t.start()
-        time.sleep(0.4)
-        stop.set()
-        for t in threads:
-            t.join()
+        try:
+            # Run until both sides have done real work side by side, or one failed.
+            wait_until(
+                lambda: errors or (len(appended) >= 100 and len(rewrites) >= 20),
+                describe=lambda: f"appends={len(appended)} rewrites={len(rewrites)}",
+            )
+        finally:
+            stop.set()
+            for t in threads:
+                t.join()
 
         assert errors == []
         fresh = ConversationLog(base_dir=tmp_path)

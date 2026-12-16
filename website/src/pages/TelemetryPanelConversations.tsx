@@ -4,7 +4,7 @@
  *  occupancy and headroom colour thresholds they read. Both name and link a
  *  conversation row through the same two rules, `sessionLabel` and
  *  `linksToConversation`. */
-import React, { useContext, useMemo } from 'react'
+import React, { useContext, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight, Coins } from 'lucide-react'
 import { Link } from 'react-router-dom'
@@ -12,20 +12,24 @@ import { api } from '../api/client'
 import ErrorNotice from '../components/ErrorNotice'
 import InfoTip from '../components/InfoTip'
 import SegmentedControl from '../components/SegmentedControl'
+import SimpleSelect from '../components/SimpleSelect'
+import TruncatedText from '../components/TruncatedText'
 import { Btn, Card, CardTitle, EmptyState } from '../components/ui'
 import { usePersistedBool } from '../hooks/usePersistedBool'
-import { fmtDateNumeric, fmtNumber, fmtPercent, fmtTimeNumeric, fmtUnit } from '../i18n/format'
+import { fmtDateNumeric, fmtList, fmtNumber, fmtPercent, fmtTimeNumeric, fmtUnit } from '../i18n/format'
 import { i18nT } from '../i18n/t'
+import { formatCost } from '../utils/formatCost'
 import {
   type ContextSession,
   type Context,
   type CostRow,
   type CostConvo,
+  type CostOutcome,
   type Cost,
   PanelWindowCtx,
   usePersistedChoice,
 } from './telemetryPanelModel'
-import { type Col, DataTable, Sums, Histogram } from './TelemetryPanelBlocks'
+import { type Col, DataTable, Sums, Histogram, SpendAdvicePanel } from './TelemetryPanelBlocks'
 
 /**
  * A share that is real but rounds to zero must not read as zero.
@@ -45,6 +49,23 @@ const fmtSharePct = (credits: number, total: number): string => {
 
 const fmtDelta = (d?: number | null): string =>
   d == null ? i18nT('pages.telemetryPanel.cost_new') : (d > 0 ? '+' : '') + fmtPercent(d / 100)
+
+/** What the Spend tab's amounts are counted in; a gateway that sends no unit counts credits. */
+type SpendUnit = 'credits' | 'usd'
+
+const spendUnit = (c: Cost): SpendUnit => (c.unit === 'usd' ? 'usd' : 'credits')
+
+/** A spend amount in its unit: dollars as money, credits as the plain figure they are. */
+const fmtSpend = (v: number, unit: SpendUnit, opts?: Intl.NumberFormatOptions): string =>
+  unit === 'usd' ? formatCost(v) : fmtNumber(v, opts)
+
+/** A sub-agent part: `null` is a figure nothing reported, never a zero. */
+const fmtSubagents = (v: number | null | undefined): string =>
+  v == null ? i18nT('pages.telemetryPanel.not_reported') : fmtNumber(v)
+
+/** The column and tile label for a spend amount. */
+const spendLabel = (unit: SpendUnit): string =>
+  unit === 'usd' ? i18nT('pages.telemetryPanel.cost_col') : i18nT('pages.telemetryPanel.credits_col')
 
 /**
  * Occupancy colour thresholds, applied ONLY to the aggregate percentiles.
@@ -73,7 +94,7 @@ const headroomColor = (turns: number): string | undefined =>
 
 // ── Spend ──────────────────────────────────────────────────────
 
-type SpendGroup = 'session' | 'category' | 'model'
+type SpendGroup = 'session' | 'category' | 'folder' | 'model' | 'purpose'
 
 /** One row of GET /api/usage/turns — the same shard rows the totals above
  *  aggregate, returned individually. Every numeric field is optional: the
@@ -86,6 +107,9 @@ type TurnUsageRow = {
   duration_ms?: number
   context_used?: number
   context_window?: number
+  /** Whether the turn streamed any reply text. Absent on rows that do not
+   *  record it, which is unknown, not undelivered. */
+  delivered?: boolean
 }
 
 const DRILL_TH = 'text-left font-normal text-[10px] text-muted uppercase tracking-wide px-2 py-1'
@@ -106,7 +130,7 @@ const DRILL_HIDE_CONTEXT = 'max-[480px]:hidden'
  * "which session cost the most"; this answers "which TURNS did it" — a model
  * switch mid-session or one runaway turn is invisible in an average.
  */
-function SessionTurnsDrilldown({ slot }: { slot: string }) {
+function SessionTurnsDrilldown({ slot, unit }: { slot: string; unit: SpendUnit }) {
   const { range } = useContext(PanelWindowCtx)
   const q = useQuery<{ turns: TurnUsageRow[] }>({
     queryKey: ['usage-turns', slot, range],
@@ -146,7 +170,7 @@ function SessionTurnsDrilldown({ slot }: { slot: string }) {
           <th className={DRILL_TH}>{i18nT('pages.telemetryPanel.turn_col')}</th>
           <th className={`${DRILL_TH} ${DRILL_HIDE_TIME}`}>{i18nT('pages.telemetryPanel.time_col')}</th>
           <th className={DRILL_TH}>{i18nT('pages.telemetryPanel.model_col')}</th>
-          <th className={`${DRILL_TH} text-right`}>{i18nT('pages.telemetryPanel.credits_col')}</th>
+          <th className={`${DRILL_TH} text-right`}>{spendLabel(unit)}</th>
           <th className={`${DRILL_TH} text-right ${DRILL_HIDE_DURATION}`}>{i18nT('pages.telemetryPanel.duration_col')}</th>
           <th className={`${DRILL_TH} text-right ${DRILL_HIDE_CONTEXT}`}>{i18nT('pages.telemetryPanel.context_col')}</th>
         </tr>
@@ -154,7 +178,12 @@ function SessionTurnsDrilldown({ slot }: { slot: string }) {
       <tbody>
         {turns.map((t, i) => (
           <tr key={`${t.ts}-${i}`} className="border-b border-border/40 last:border-b-0">
-            <td className={`${DRILL_TD} text-muted`}>{fmtNumber(i + 1)}</td>
+            <td className={`${DRILL_TD} text-muted`}>
+              {fmtNumber(i + 1)}
+              {t.delivered === false && (
+                <span className="ml-1.5 font-sans">{i18nT('pages.telemetryPanel.turn_no_reply')}</span>
+              )}
+            </td>
             <td className={`${DRILL_TD} ${DRILL_HIDE_TIME}`}>
               {fmtDateNumeric(t.ts)} {fmtTimeNumeric(t.ts)}
             </td>
@@ -162,12 +191,12 @@ function SessionTurnsDrilldown({ slot }: { slot: string }) {
                 column one table up, truncated so a long id cannot widen the
                 narrow layout the hidden columns just paid for. */}
             <td className={`${DRILL_TD} text-muted`}>
-              <span className="block max-w-[160px] truncate" title={t.model}>
-                {t.model || '—'}
-              </span>
+              {t.model ? <TruncatedText full={t.model} className="block max-w-[160px]" /> : '—'}
             </td>
             <td className={`${DRILL_TD} text-right`}>
-              {t.credits !== undefined ? fmtNumber(t.credits, { maximumFractionDigits: 2 }) : '—'}
+              {unit === 'usd'
+                ? t.cost !== undefined ? formatCost(t.cost) : '—'
+                : t.credits !== undefined ? fmtNumber(t.credits, { maximumFractionDigits: 2 }) : '—'}
             </td>
             <td className={`${DRILL_TD} text-right text-muted ${DRILL_HIDE_DURATION}`}>
               {t.duration_ms !== undefined
@@ -191,7 +220,12 @@ function SessionTurnsDrilldown({ slot }: { slot: string }) {
  * whose empty rows — a model with a 0.4% share still drew a full-width rail —
  * made half the section blank.
  */
-function convoCols(navigable: string): Col<CostConvo>[] {
+function convoCols(
+  navigable: string,
+  unit: SpendUnit,
+  outcomeScan: number | null,
+  subagents: boolean,
+): Col<CostConvo>[] {
   return [
     {
       key: 'name',
@@ -213,12 +247,12 @@ function convoCols(navigable: string): Col<CostConvo>[] {
             {v.title}
           </Link>
         ) : (
-          <span className="block max-w-[320px] truncate text-muted" title={v.slot}>
+          <TruncatedText full={v.slot} className="block max-w-[320px] text-muted">
             {v.title ??
               i18nT('pages.telemetryPanel.untitled_conversation_on', {
                 date: fmtDateNumeric(v.first_ts * 1000),
               })}
-          </span>
+          </TruncatedText>
         ),
     },
     {
@@ -244,10 +278,23 @@ function convoCols(navigable: string): Col<CostConvo>[] {
     },
     {
       key: 'credits',
-      label: i18nT('pages.telemetryPanel.credits_col'),
+      label: spendLabel(unit),
       sort: v => v.credits,
-      render: v => fmtNumber(v.credits),
+      render: v => fmtSpend(v.credits, unit),
     },
+    ...(subagents
+      ? [
+          {
+            key: 'credits_subagents',
+            label: i18nT('pages.telemetryPanel.subagents_col'),
+            tip: i18nT('pages.telemetryPanel.subagents_col_tip'),
+            // Never hidden at a breakpoint: this column is the only place a session's
+            // sub-agent part is shown, and the table scrolls sideways on a phone.
+            sort: (v: CostConvo) => v.credits_subagents ?? null,
+            render: (v: CostConvo) => fmtSubagents(v.credits_subagents),
+          },
+        ]
+      : []),
     {
       key: 'turns',
       label: i18nT('pages.telemetryPanel.turns_col'),
@@ -262,8 +309,9 @@ function convoCols(navigable: string): Col<CostConvo>[] {
       // total below it do not quote the same quantity at two precisions.
       label: i18nT('pages.telemetryPanel.per_turn_col'),
       sort: v => (v.turns ? v.credits / v.turns : null),
-      render: v => (v.turns ? fmtNumber(v.credits / v.turns, { maximumFractionDigits: 1 }) : '—'),
+      render: v => (v.turns ? fmtSpend(v.credits / v.turns, unit, { maximumFractionDigits: 1 }) : '—'),
     },
+    ...(outcomeScan === null ? [] : outcomeCols(unit, outcomeScan)),
     {
       key: 'peak',
       label: i18nT('pages.telemetryPanel.peak_ctx_col'),
@@ -305,6 +353,73 @@ function convoCols(navigable: string): Col<CostConvo>[] {
 }
 
 /**
+ * The merged cell. A count after `≥` (at least) means more pull requests may be
+ * merged than the gateway has looked up; no count means it has looked up none of
+ * them, which is not the same as none being merged. Not a trailing `+`: the Lines
+ * cell beside it already uses `+` for lines added.
+ */
+function mergedCell(o: CostOutcome): string {
+  if (o.merged === undefined || (o.merged === 0 && (o.unchecked ?? 0) > 0)) return '—'
+  return (o.unchecked ?? 0) > 0 ? `≥${fmtNumber(o.merged)}` : fmtNumber(o.merged)
+}
+
+/**
+ * What each session delivered, beside what it cost. Only shown once the gateway
+ * has found a delivery in the window; a session with none reads `—` rather than
+ * 0, because the transcript proves a commit or a pull request and cannot prove
+ * their absence.
+ */
+function outcomeCols(unit: SpendUnit, scanned: number): Col<CostConvo>[] {
+  return [
+    {
+      key: 'commits',
+      label: i18nT('pages.telemetryPanel.commits_col'),
+      tip: i18nT('pages.telemetryPanel.outcome_tip', { n: scanned }),
+      sort: v => v.outcome?.commits ?? null,
+      render: v => (v.outcome ? fmtNumber(v.outcome.commits) : '—'),
+    },
+    {
+      key: 'lines',
+      label: i18nT('pages.telemetryPanel.lines_col'),
+      hide: 'max-[900px]:hidden',
+      sort: v => (v.outcome ? v.outcome.lines_added + v.outcome.lines_removed : null),
+      render: v =>
+        v.outcome ? (
+          <>
+            <span className="text-[var(--ok)]">{`+${fmtNumber(v.outcome.lines_added)}`}</span>{' '}
+            <span className="text-[var(--danger)]">{`−${fmtNumber(v.outcome.lines_removed)}`}</span>
+          </>
+        ) : (
+          '—'
+        ),
+    },
+    {
+      key: 'prs',
+      label: i18nT('pages.telemetryPanel.prs_col'),
+      hide: 'max-[900px]:hidden',
+      sort: v => v.outcome?.prs ?? null,
+      render: v => (v.outcome ? fmtNumber(v.outcome.prs) : '—'),
+    },
+    {
+      key: 'merged',
+      label: i18nT('pages.telemetryPanel.merged_col'),
+      tip: i18nT('pages.telemetryPanel.merged_tip'),
+      sort: v => v.outcome?.merged ?? null,
+      render: v => (v.outcome ? mergedCell(v.outcome) : '—'),
+    },
+    {
+      key: 'per_merged',
+      label: i18nT('pages.telemetryPanel.per_merged_col'),
+      sort: v => v.outcome?.per_merged ?? null,
+      render: v =>
+        v.outcome?.per_merged == null
+          ? '—'
+          : fmtSpend(v.outcome.per_merged, unit, { maximumFractionDigits: 1 }),
+    },
+  ]
+}
+
+/**
  * `bg` is a coined abbreviation with no external referent, so it gets a translated
  * label; a transport name (`dashboard`, `telegram`, `slack`) is a proper noun the
  * reader already knows and is shown as the backend sent it.
@@ -317,7 +432,86 @@ function categoryLabel(name: string): string {
   return name === 'bg' ? i18nT('pages.telemetryPanel.category_bg') : name
 }
 
-function shareCols(first: string, total: number, firstTip?: string): Col<CostRow>[] {
+/**
+ * The Purpose rows are the backend's fixed names, so each gets a translated
+ * label; a name this build does not know renders as itself.
+ */
+function purposeLabel(name: string): string {
+  switch (name) {
+    case 'turn':
+      return i18nT('pages.telemetryPanel.purpose_turn')
+    case 'helper':
+      return i18nT('pages.telemetryPanel.purpose_helper')
+    case 'helper_title':
+      return i18nT('pages.telemetryPanel.purpose_helper_title')
+    case 'helper_summary':
+      return i18nT('pages.telemetryPanel.purpose_helper_summary')
+    case 'helper_memory':
+      return i18nT('pages.telemetryPanel.purpose_helper_memory')
+    case 'automation':
+      return i18nT('pages.telemetryPanel.purpose_automation')
+    case 'unknown':
+      return i18nT('pages.telemetryPanel.purpose_unknown')
+    default:
+      return name
+  }
+}
+
+/** The sidebar breadcrumb separator (`FolderRepository.breadcrumb`). */
+const FOLDER_PATH_SEP = ' › '
+
+/**
+ * The folder rows that have a subfolder row of their own in *rows*.
+ *
+ * A row counts only sessions filed directly in its folder, so a parent shown
+ * above its own subfolder reads as the project total unless its label says
+ * otherwise. Only these rows carry the "direct only" cue: a folder with no
+ * subfolder row has nothing to be confused with.
+ */
+function folderParents(rows: CostRow[]): Set<string> {
+  const paths = rows.filter(r => r.folder_id).map(r => r.name)
+  const parents = new Set<string>()
+  for (const r of rows) {
+    if (r.folder_id && paths.some(p => p.startsWith(r.name + FOLDER_PATH_SEP))) {
+      parents.add(r.folder_id)
+    }
+  }
+  return parents
+}
+
+/**
+ * A folder row's label: its path, or Unfiled for the row with no folder. A
+ * row in *parents* is marked as counting its own sessions only.
+ */
+function folderLabel(row: CostRow, parents?: Set<string>): string {
+  if (!row.folder_id) return i18nT('pages.telemetryPanel.folder_unfiled')
+  return parents?.has(row.folder_id)
+    ? i18nT('pages.telemetryPanel.folder_direct_label', { path: row.name })
+    : row.name
+}
+
+/** How a share row names itself: folder rows by path, the rest through *label*. */
+function shareLabel(
+  row: CostRow,
+  parents?: Set<string>,
+  label: (name: string) => string = categoryLabel,
+): string {
+  return row.folder_id !== undefined ? folderLabel(row, parents) : label(row.name)
+}
+
+/** Stable identity for a share row. Two folders may share a name; ids do not. */
+function shareKey(row: CostRow): string {
+  return row.folder_id !== undefined ? `folder:${row.folder_id}` : row.name
+}
+
+function shareCols(
+  first: string,
+  total: number,
+  unit: SpendUnit,
+  firstTip?: string,
+  label: (name: string) => string = categoryLabel,
+  parents?: Set<string>,
+): Col<CostRow>[] {
   return [
     {
       key: 'name',
@@ -327,14 +521,23 @@ function shareCols(first: string, total: number, firstTip?: string): Col<CostRow
       // grouping in force; grouping by model leaves it unset.
       tip: firstTip,
       left: true,
-      sort: r => r.name,
-      render: r => categoryLabel(r.name),
+      sort: r => shareLabel(r, parents, label),
+      // A folder path is long, and wrapped onto two or three lines on a phone
+      // it makes the rows uneven to scan. One truncated line, with the full
+      // label in the tip, as the bar labels do; from `sm` the column has
+      // room for the whole path.
+      render: r =>
+        r.folder_id !== undefined ? (
+          <TruncatedText full={shareLabel(r, parents)} className="block max-w-[11rem] sm:max-w-none" />
+        ) : (
+          label(r.name)
+        ),
     },
     {
       key: 'credits',
-      label: i18nT('pages.telemetryPanel.credits_col'),
+      label: spendLabel(unit),
       sort: r => r.credits,
-      render: r => fmtNumber(r.credits),
+      render: r => fmtSpend(r.credits, unit),
     },
     {
       key: 'turns',
@@ -346,7 +549,7 @@ function shareCols(first: string, total: number, firstTip?: string): Col<CostRow
       key: 'per_turn',
       label: i18nT('pages.telemetryPanel.per_turn_col'),
       sort: r => r.per_turn,
-      render: r => fmtNumber(r.per_turn),
+      render: r => fmtSpend(r.per_turn, unit),
     },
     {
       key: 'share',
@@ -357,7 +560,7 @@ function shareCols(first: string, total: number, firstTip?: string): Col<CostRow
   ]
 }
 
-const SPEND_GROUPS = ['session', 'category', 'model'] as const
+const SPEND_GROUPS = ['session', 'category', 'folder', 'model', 'purpose'] as const
 
 /**
  * How many rows a spend block plots before the remainder folds into one row.
@@ -395,12 +598,14 @@ function SpendBlock({
   rows,
   labelClass,
   note,
+  formatValue,
 }: {
   title: string
   tip?: string
   rows: SpendBar[]
   labelClass: string
-  note?: string
+  note?: React.ReactNode
+  formatValue: (n: number) => string
 }) {
   return (
     <div className="min-w-0">
@@ -415,6 +620,7 @@ function SpendBlock({
             labelClass={labelClass}
             valueClass="w-14"
             barDecorative
+            formatValue={formatValue}
           />
           {note && <div className="text-[10px] text-muted mt-1.5">{note}</div>}
         </>
@@ -436,17 +642,21 @@ function SpendBlock({
  * wide. Folding the tail keeps the block scannable while every credit stays on
  * screen, so the block and the table below it account for the same total.
  */
-function groupBars(rows: CostRow[], limit: number): SpendBar[] {
+function groupBars(rows: CostRow[], limit: number, parents?: Set<string>): SpendBar[] {
   const sorted = [...rows].sort((a, b) => b.credits - a.credits)
   const bars: SpendBar[] = sorted.slice(0, limit).map(r => ({
     credits: r.credits,
     // Monospace for the same reason the table's cells use it: a model id and a
-    // session-origin enum are tokens to compare character by character. The
-    // title reveals the raw value behind a translated label.
+    // session-origin enum are tokens to compare character by character. A
+    // folder path is a name the user typed, so it keeps the sidebar's face. The
+    // tip reveals the raw value behind a translated label.
     label: (
-      <span className="block truncate font-mono text-muted" title={r.name}>
-        {categoryLabel(r.name)}
-      </span>
+      <TruncatedText
+        full={r.folder_id === '' ? shareLabel(r) : r.name}
+        className={`block text-muted${r.folder_id === undefined ? ' font-mono' : ''}`}
+      >
+        {shareLabel(r, parents)}
+      </TruncatedText>
     ),
   }))
   const rest = sorted.slice(limit)
@@ -455,7 +665,7 @@ function groupBars(rows: CostRow[], limit: number): SpendBar[] {
       credits: rest.reduce((sum, r) => sum + r.credits, 0),
       // The folded names themselves, so the row says WHAT it folded. The row is
       // inert, and a fold that names nothing reads as something to click.
-      title: rest.map(r => categoryLabel(r.name)).join(', '),
+      title: fmtList(rest.map(r => shareLabel(r, parents))),
       label: (
         <span className="block truncate text-muted">
           {i18nT('pages.telemetryPanel.other_group', { n: fmtNumber(rest.length) })}
@@ -488,27 +698,86 @@ function sessionBars(convos: CostConvo[], navigable: string, limit: number): Spe
           {v.title}
         </Link>
       ) : (
-        // The title attribute holds the slot, which this block has no column to
-        // show: an inert row still has to be identifiable.
-        <span className="block truncate text-muted" title={v.slot}>
+        // The tip holds the slot, which this block has no column to show: an
+        // inert row still has to be identifiable.
+        <TruncatedText full={v.slot} className="block text-muted">
           {sessionLabel(v, v.slot)}
-        </span>
+        </TruncatedText>
       ),
     }))
 }
 
-export function SpendTab({ c }: { c: Cost }) {
+export function SpendTab({ c, nested = false }: { c: Cost; nested?: boolean }) {
   const win = useContext(PanelWindowCtx)
-  const [group, setGroup] = usePersistedChoice<SpendGroup>(
-    'telemetry:spend-group',
+  // The nested dollar card of a mixed window keeps its own remembered state, so
+  // the two cards can be grouped, sorted and opened independently. A window
+  // billed in one unit keeps the keys it always had, whatever that unit is.
+  const keySuffix = nested ? ':usd' : ''
+  const [chosenGroup, setGroup] = usePersistedChoice<SpendGroup>(
+    `telemetry:spend-group${keySuffix}`,
     SPEND_GROUPS,
     'session',
   )
+  // An older gateway sends no by_purpose, so the Purpose choice is not offered and
+  // a remembered one falls back to the session grouping.
+  const hasPurpose = c.by_purpose !== undefined
+  const unit = spendUnit(c)
+  const fmtAmount = (v: number) => fmtSpend(v, unit)
+  // Folder grouping only exists once some spend sits in a folder. With every
+  // credit Unfiled the block is one 100% bar that answers nothing, so the block
+  // and its group-by segment stay hidden, and a remembered Folder choice reads
+  // as Session until a folder has spend again. A folder row with turns but no
+  // credits (a token- or cost-only provider) is not spend either.
+  const hasFolders = (c.by_folder ?? []).some(r => r.folder_id && r.credits > 0)
+  const folderRows = c.by_folder ?? []
+  const parents = folderParents(folderRows)
+  // What Unfiled took in from sessions this view could not sort, credits and
+  // turns, or Unfiled reads as sessions nobody filed. One line for both
+  // causes: neither is something the user can act on, so the line says what
+  // happened and the Folder tip says why.
+  const unfiled = folderRows.find(r => r.folder_id === '')
+  const unsortedCredits = unfiled?.unsorted_credits ?? 0
+  const unsortedTurns = unfiled?.unsorted_turns ?? 0
+  // One line per sentence. The direct-filing rule is the one that changes how
+  // the bars read, so it keeps body colour rather than the muted caption face.
+  const folderNote = (
+    <>
+      <div className="text-[11px] text-text">{i18nT('pages.telemetryPanel.folder_direct_only')}</div>
+      {(unsortedCredits > 0 || unsortedTurns > 0) && (
+        <div className="mt-0.5">
+          {unit === 'usd'
+            ? i18nT('pages.telemetryPanel.folder_unsorted_cost', {
+                cost: fmtAmount(unsortedCredits),
+                turns: fmtNumber(unsortedTurns),
+              })
+            : i18nT('pages.telemetryPanel.folder_unsorted_spend', {
+                credits: fmtNumber(unsortedCredits),
+                turns: fmtNumber(unsortedTurns),
+              })}
+        </div>
+      )}
+    </>
+  )
+  const group: SpendGroup =
+    (chosenGroup === 'purpose' && !hasPurpose) || (chosenGroup === 'folder' && !hasFolders)
+      ? 'session'
+      : chosenGroup
   // Closed on first paint. The table answers "which row exactly", which is a
   // second question: the blocks above it already say where the credits went, and
   // opening on 45 rows puts the answer below the fold.
-  const [tableOpen, setTableOpen] = usePersistedBool('telemetry:spend-table-open', false)
+  const [tableOpen, setTableOpen] = usePersistedBool(`telemetry:spend-table-open${keySuffix}`, false)
+  // '' is every origin. The options are the window's own origins (`by_category`,
+  // grouped over every row), so an app's sessions can be picked out of the table
+  // by the same name its bar carries. A choice the window no longer holds reads
+  // as no filter rather than as an empty table.
+  const [origin, setOrigin] = useState('')
+  const origins = c.by_category.map(r => r.name)
+  const convos =
+    origin && origins.includes(origin) ? c.conversations.filter(v => v.category === origin) : c.conversations
   const bands = c.context_bands
+  // The sub-agent part is billed in credits, so a dollar view and an older
+  // gateway that sends no such field show neither the tile nor the column.
+  const subagents = unit === 'credits' && c.credits_subagents !== undefined
   // Shown as "8 / 252" when the payload clamps the list. With the count alone, a
   // reader who looks for a conversation outside the slice reads "no rows match"
   // as "it spent nothing"; the ratio states the truncation. The pair is equal on
@@ -518,9 +787,10 @@ export function SpendTab({ c }: { c: Cost }) {
       ? fmtNumber(c.conversation_count)
       : `${fmtNumber(c.conversations.length)} / ${fmtNumber(c.conversation_count)}`
   return (
+    <>
     <Card className="mb-4">
       <CardTitle>
-        {i18nT('pages.telemetryPanel.credits')}
+        {unit === 'usd' ? i18nT('pages.telemetryPanel.cost') : i18nT('pages.telemetryPanel.credits')}
         <InfoTip text={win.measured} />
         <span className="ml-auto text-[12px] text-muted font-mono tabular-nums font-normal">{win.period}</span>
       </CardTitle>
@@ -533,8 +803,8 @@ export function SpendTab({ c }: { c: Cost }) {
       <Sums
         items={[
           {
-            label: i18nT('pages.telemetryPanel.credits_col'),
-            value: fmtNumber(c.credits),
+            label: spendLabel(unit),
+            value: fmtAmount(c.credits),
             color: 'var(--accent)',
             // The change rides on the total it describes. A percentage standing
             // on its own cannot say whether it moved 12 credits or 1,200, and
@@ -553,18 +823,32 @@ export function SpendTab({ c }: { c: Cost }) {
                   <span className="text-text tabular-nums">{fmtDelta(c.delta_pct)}</span>
                 </div>
                 <div className="text-[10px] text-muted">
-                  {i18nT('pages.telemetryPanel.prior_credits_turns', {
-                    credits: fmtNumber(c.prior_credits),
-                    turns: fmtNumber(c.prior_turns),
-                  })}
+                  {unit === 'usd'
+                    ? i18nT('pages.telemetryPanel.prior_cost_turns', {
+                        cost: fmtAmount(c.prior_credits),
+                        turns: fmtNumber(c.prior_turns),
+                      })
+                    : i18nT('pages.telemetryPanel.prior_credits_turns', {
+                        credits: fmtNumber(c.prior_credits),
+                        turns: fmtNumber(c.prior_turns),
+                      })}
                 </div>
               </>
             ),
           },
+          ...(subagents
+            ? [
+                {
+                  label: i18nT('pages.telemetryPanel.subagents_col'),
+                  value: fmtSubagents(c.credits_subagents),
+                  sub: i18nT('pages.telemetryPanel.subagents_sum_sub'),
+                },
+              ]
+            : []),
           {
             label: i18nT('pages.telemetryPanel.per_turn_col'),
-            value: fmtNumber(c.per_turn),
-            sub: i18nT('pages.telemetryPanel.was_value', { value: fmtNumber(c.prior_per_turn) }),
+            value: fmtAmount(c.per_turn),
+            sub: i18nT('pages.telemetryPanel.was_value', { value: fmtAmount(c.prior_per_turn) }),
           },
           {
             label: i18nT('pages.telemetryPanel.turns_col'),
@@ -572,13 +856,14 @@ export function SpendTab({ c }: { c: Cost }) {
           },
           {
             label: i18nT('pages.telemetryPanel.priciest_turn'),
-            value: fmtNumber(c.priciest.credits),
+            value: fmtAmount(c.priciest.credits),
             // The unit, because a bare number under "Priciest turn" reads as a
             // turn's ordinal just as readily as its cost.
-            sub: i18nT('pages.telemetryPanel.credits_col'),
+            sub: spendLabel(unit),
           },
         ]}
       />
+      <SpendAdvicePanel advice={c.advice} />
       {/* Both groupings at once. As a group-by over one table they were mutually
           exclusive: seeing which origin spent the credits meant giving up the
           model split, so no single screen answered where the window went.
@@ -590,23 +875,52 @@ export function SpendTab({ c }: { c: Cost }) {
           still answer without a click and both keep their bars. */}
       <div className="grid gap-x-8 gap-y-4 mt-4 xl:grid-cols-2">
         <SpendBlock
-          title={i18nT('pages.telemetryPanel.credits_by_origin')}
+          title={
+            unit === 'usd'
+              ? i18nT('pages.telemetryPanel.cost_by_origin')
+              : i18nT('pages.telemetryPanel.credits_by_origin')
+          }
           tip={i18nT('pages.telemetryPanel.category_col_tip')}
           rows={groupBars(c.by_category, SPEND_GROUP_ROWS)}
           labelClass="w-32"
+          formatValue={fmtAmount}
         />
         <SpendBlock
-          title={i18nT('pages.telemetryPanel.credits_by_model')}
+          title={
+            unit === 'usd'
+              ? i18nT('pages.telemetryPanel.cost_by_model')
+              : i18nT('pages.telemetryPanel.credits_by_model')
+          }
           rows={groupBars(c.by_model, SPEND_GROUP_ROWS)}
           labelClass="w-32"
+          formatValue={fmtAmount}
         />
       </div>
+      {/* Full width, like the session list: a folder path is long and nested
+          ("Platform dev › Telemetry"), and a half-width label column would
+          truncate exactly the segment that tells two folders apart. */}
+      {hasFolders && (
+        <div className="mt-4">
+          <SpendBlock
+            title={
+              unit === 'usd'
+                ? i18nT('pages.telemetryPanel.cost_by_folder')
+                : i18nT('pages.telemetryPanel.credits_by_folder')
+            }
+            tip={i18nT('pages.telemetryPanel.folder_col_tip')}
+            rows={groupBars(folderRows, SPEND_GROUP_ROWS, parents)}
+            labelClass="w-[46%]"
+            note={folderNote}
+            formatValue={fmtAmount}
+          />
+        </div>
+      )}
       <div className="mt-4">
         <SpendBlock
           title={i18nT('pages.telemetryPanel.top_sessions')}
           rows={sessionBars(c.conversations, c.navigable_category, SPEND_SESSION_ROWS)}
           labelClass="w-[46%]"
-          note={i18nT('pages.telemetryPanel.top_spenders_link_to_chat')}
+          formatValue={fmtAmount}
         />
       </div>
       <div className="border-t border-border mt-4 pt-3">
@@ -639,39 +953,88 @@ export function SpendTab({ c }: { c: Cost }) {
               </span>
               <SegmentedControl<SpendGroup>
                 collapse={false}
+                // Content-sized segments: one row at desktop widths. Five groupings
+                // in the longer locales outgrow a phone-width card, whose overflow
+                // is hidden, so wrap there rather than clip.
+                wrap="hug"
                 value={group}
                 onChange={setGroup}
                 segments={[
                   { key: 'session', label: i18nT('pages.telemetryPanel.session_col') },
                   { key: 'category', label: i18nT('pages.telemetryPanel.category_col') },
+                  ...(hasFolders
+                    ? [{ key: 'folder' as const, label: i18nT('pages.telemetryPanel.folder_col') }]
+                    : []),
                   { key: 'model', label: i18nT('pages.telemetryPanel.model_col') },
+                  ...(hasPurpose
+                    ? [{ key: 'purpose' as const, label: i18nT('pages.telemetryPanel.purpose_col') }]
+                    : []),
                 ]}
               />
+              {group === 'session' && origins.length > 1 && (
+                // Capped to the row so a long app name shrinks the trigger
+                // instead of pushing the table controls past a narrow pane.
+                <div className="min-w-0 max-w-full">
+                  <SimpleSelect
+                    options={['', ...origins]}
+                    optionLabels={[i18nT('pages.telemetryPanel.all_origins'), ...origins.map(categoryLabel)]}
+                    value={origins.includes(origin) ? origin : ''}
+                    aria-label={i18nT('pages.telemetryPanel.filter_by_origin')}
+                    onChange={setOrigin}
+                  />
+                </div>
+              )}
             </div>
             {group === 'session' ? (
               <DataTable<CostConvo>
-                rows={c.conversations}
-                key="telemetry-spend-conversation"
-                tableId="telemetry-spend-conversation"
-                cols={convoCols(c.navigable_category)}
+                rows={convos}
+                key={`telemetry-spend-conversation${keySuffix}`}
+                tableId={`telemetry-spend-conversation${keySuffix}`}
+                cols={convoCols(
+                  c.navigable_category,
+                  unit,
+                  c.conversations.some(v => v.outcome) ? (c.outcome_scan ?? 0) : null,
+                  subagents,
+                )}
                 rowKey={v => v.slot}
                 defaultSort="credits"
                 emptyTitle={i18nT('pages.telemetryPanel.no_spend_recorded')}
-                renderExpanded={v => <SessionTurnsDrilldown slot={v.slot} />}
+                renderExpanded={v => <SessionTurnsDrilldown slot={v.slot} unit={unit} />}
               />
             ) : (
               <DataTable<CostRow>
-                rows={group === 'model' ? c.by_model : c.by_category}
-                key="telemetry-spend-share"
-                tableId="telemetry-spend-share"
+                rows={
+                  group === 'model'
+                    ? c.by_model
+                    : group === 'folder'
+                      ? folderRows
+                      : group === 'purpose'
+                        ? (c.by_purpose ?? [])
+                        : c.by_category
+                }
+                key={`telemetry-spend-share${keySuffix}`}
+                tableId={`telemetry-spend-share${keySuffix}`}
                 cols={shareCols(
                   group === 'model'
                     ? i18nT('pages.telemetryPanel.model_col')
-                    : i18nT('pages.telemetryPanel.category_col'),
+                    : group === 'folder'
+                      ? i18nT('pages.telemetryPanel.folder_col')
+                      : group === 'purpose'
+                        ? i18nT('pages.telemetryPanel.purpose_col')
+                        : i18nT('pages.telemetryPanel.category_col'),
                   c.credits,
-                  group === 'model' ? undefined : i18nT('pages.telemetryPanel.category_col_tip'),
+                  unit,
+                  group === 'model'
+                    ? undefined
+                    : group === 'folder'
+                      ? i18nT('pages.telemetryPanel.folder_col_tip')
+                      : group === 'purpose'
+                        ? i18nT('pages.telemetryPanel.purpose_col_tip')
+                        : i18nT('pages.telemetryPanel.category_col_tip'),
+                  group === 'purpose' ? purposeLabel : categoryLabel,
+                  group === 'folder' ? parents : undefined,
                 )}
-                rowKey={r => r.name}
+                rowKey={shareKey}
                 defaultSort="credits"
                 emptyTitle={i18nT('pages.telemetryPanel.no_spend_recorded')}
               />
@@ -686,13 +1049,15 @@ export function SpendTab({ c }: { c: Cost }) {
         // relationship, and that fits on one line.
         <div className="text-[10px] text-muted mt-3 leading-relaxed">
           <span className="uppercase tracking-wide">
-            {i18nT('pages.telemetryPanel.mean_credits_by_occupancy')}
+            {unit === 'usd'
+              ? i18nT('pages.telemetryPanel.mean_cost_by_occupancy')
+              : i18nT('pages.telemetryPanel.mean_credits_by_occupancy')}
           </span>{' '}
           {bands.map((b, i) => (
             <span key={b.label}>
               {i > 0 && ' · '}
               <span className="font-mono">{b.label}</span>{' '}
-              <span className="text-text tabular-nums">{fmtNumber(b.mean_credits)}</span>{' '}
+              <span className="text-text tabular-nums">{fmtAmount(b.mean_credits)}</span>{' '}
               <span className="tabular-nums">
                 ({i18nT('pages.telemetryPanel.sample_count', { count: fmtNumber(b.turns) })})
               </span>
@@ -701,6 +1066,10 @@ export function SpendTab({ c }: { c: Cost }) {
         </div>
       )}
     </Card>
+    {/* A window with both credit-billed and dollar-billed turns: the same view
+        over the dollar turns, so neither unit's spend reads as zero. */}
+    {c.usd && <SpendTab c={c.usd} nested />}
+    </>
   )
 }
 
@@ -743,10 +1112,12 @@ export function SpendTab({ c }: { c: Cost }) {
  * no category, and link all of them.
  */
 function linksToConversation(
-  convo: Pick<CostConvo, 'title' | 'category'> | undefined,
+  convo: Pick<CostConvo, 'title' | 'channel'> | undefined,
   navigable: string | undefined,
 ): boolean {
-  return !!convo?.title && !!navigable && convo.category === navigable
+  // The transport, not the origin: a dashboard chat an app opened is filed under
+  // `app:<name>` but still opens at /chat like any other dashboard chat.
+  return !!convo?.title && !!navigable && convo.channel === navigable
 }
 
 function sessionLabel(convo: CostConvo | undefined, slot: string): string {
@@ -802,15 +1173,11 @@ function sessionCols(
           // Muted, like every non-link title on Spend: the same conversation should
           // read the same weight on both tabs, and the contrast with the accent link
           // is what makes "this one is clickable" legible at a glance.
-          <span className="block max-w-[260px] truncate text-muted" title={label}>
-            {label}
-          </span>
+          <TruncatedText full={label} className="block max-w-[260px] text-muted" />
         ) : (
           // Monospace only for the raw id: an id is a token to compare
           // character by character, a title is prose.
-          <span className="block max-w-[260px] truncate font-mono text-[11.5px]" title={s.slot}>
-            {s.slot}
-          </span>
+          <TruncatedText full={s.slot} className="block max-w-[260px] font-mono text-[11.5px]" />
         )
       },
     },

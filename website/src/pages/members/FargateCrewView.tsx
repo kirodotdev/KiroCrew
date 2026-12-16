@@ -308,9 +308,6 @@ export default function FargateCrewView({
         <Btn primary onClick={goToSettings} data-testid="deploy-action-deploy">
           {t('pages.membersPage.deploy_action_deploy')}
         </Btn>
-        <div className="text-[11.5px] text-muted" data-testid="deploy-action-hint">
-          {t('pages.membersPage.deploy_action_hint')}
-        </div>
       </div>
     )
   }
@@ -378,7 +375,7 @@ export default function FargateCrewView({
       {phase === 'stopped' && task && (
         <div className="text-[12px] text-center text-text" data-testid="deploy-task-stopped">
           {task.stopped_at != null && (
-            <div>{t('pages.membersPage.deploy_task_stopped_when', { age: deployAge(task.stopped_at) })}</div>
+            <div>{t('pages.membersPage.deploy_task_stopped_when', { age: deployAge(task.stopped_at, undefined, 'short') })}</div>
           )}
           {task.stopped_reason && (
             <div className="font-mono text-[11px] text-muted break-words" data-testid="deploy-task-stopped-reason">
@@ -440,9 +437,6 @@ export default function FargateCrewView({
           <Btn primary onClick={goToSettings} data-testid="deploy-action-deploy">
             {t('pages.membersPage.deploy_action_deploy')}
           </Btn>
-          <div className="text-[11.5px] text-muted" data-testid="deploy-action-hint">
-            {t('pages.membersPage.deploy_action_hint')}
-          </div>
         </div>
       )}
     </div>

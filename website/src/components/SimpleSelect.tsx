@@ -3,7 +3,9 @@ import { NativeSelect, NativeSelectOption } from './ui/native-select'
 import { useIsTouchDevice } from '../hooks/useIsTouchDevice'
 import { SourceBadge } from './ui'
 import { forwardRef, type ForwardedRef } from 'react'
+import { ChevronDown } from 'lucide-react'
 import { forwardUiLocation } from '../uiLocations/uiLocation'
+import { cn } from '../lib/utils'
 
 /**
  * Thin Radix Select wrapper with the retired StyledSelect's props shape.
@@ -47,6 +49,16 @@ export interface SimpleSelectProps {
   /** Decorative identity icons in option order. Text labels remain the accessible
    * names and typeahead values. Touch keeps the native list plus the selected icon. */
   optionIcons?: React.ReactNode[]
+  /** Muted text after a row's label in the open list (same order as `options`),
+   *  e.g. a key that tells two rows with the same label apart; leave an entry
+   *  undefined for a row with nothing to add. The native list appends it after
+   *  a space, since an `<option>` holds plain text only. */
+  optionNotes?: (string | undefined)[]
+  /** A second line under a row's label in the open list, in muted smaller text
+   *  (same order as `options`); undefined for a row with none. Rows with icons
+   *  only. The native list appends it after " — ". It joins the row's text, so
+   *  a screen reader reads it after the label, once. */
+  optionSublines?: (string | undefined)[]
   value: string
   onChange: (value: string) => void
   /** Optional action at top of dropdown (e.g. "+ New workspace…"). Fires onSelect instead of onChange. */
@@ -62,15 +74,44 @@ export interface SimpleSelectProps {
    *  Honoured on the Radix path only: on touch the trigger IS the selected
    *  `<option>`, so the label is unavoidably visible there. */
   labelsInListOnly?: boolean
+  /** What the closed trigger shows for the selected option, in place of its list
+   *  label (a short name where the list row spells out more). Pointer path only:
+   *  a native select always shows its option text. */
+  triggerContent?: React.ReactNode
+  /** `title`: a borderless control that reads as a page title. */
+  variant?: 'title'
+  /** Keep every plain-text row of the open list on one line: a label that does
+   *  not fit is cut with an ellipsis and shows in full on hover (`title`). The
+   *  full text stays in the DOM, so a screen reader still reads all of it. Radix
+   *  copies the selected row's text into the collapsed trigger, where it is cut
+   *  the same way; that copy takes no pointer events, so the trigger itself
+   *  carries the chosen label as its `title` unless the caller passes one. For a
+   *  list of free-form names (people, machines) whose length the caller cannot
+   *  bound. Radix path only: a native `<option>` already shows its whole text. */
+  truncateLabels?: boolean
   /** Per-option trailing badge in the open list (same order as `options`); leave
    *  an entry undefined for a row with nothing to say. `source` picks the colour,
    *  `label` is the already-translated text.
    *
+   *  `note` is plain text rendered between the VALUE and the badge, for a caller
+   *  that needs a word of its own on a badged row: this branch renders the bare
+   *  value rather than `optionLabels`, so a label-borne word reached the native
+   *  list and the typeahead only, never the open list where the choice is made.
+   *  An entry with a `note` and no `label` renders the note alone, with no pill.
+   *
    *  Radix path only. On touch the row IS a native `<option>`, which holds text
-   *  and nothing else, so the same fact is appended as `name — label` there. The
+   *  and nothing else, so the same facts are appended as `name — label` there. The
    *  divergence is deliberate: each path gets the best form it can render. */
-  optionBadges?: ({ label: string; source: string; hint?: string } | undefined)[]
+  optionBadges?: ({ label?: string; source?: string; hint?: string; note?: string } | undefined)[]
   disabled?: boolean
+  /** Opt-in: the control is writing its own change right now. It stays focusable
+   *  and in the tab order (not native `disabled`, which drops a keyboard user to
+   *  the page), renders `aria-disabled` + `aria-busy` with the disabled look, and
+   *  ignores picks while the write runs. Default (unset) keeps today's behaviour
+   *  exactly, so no other caller changes. Distinct from `disabled`, which is
+   *  "not this control's doing" (another control is busy, or it is not ready) and
+   *  stays natively disabled; `busy` wins when both are set. */
+  busy?: boolean
   style?: React.CSSProperties
   /** Forwarded to the trigger so a caption's `<label htmlFor>` can name it
    *  (SettingsField pairs this with its label association). Optional: the
@@ -101,8 +142,16 @@ export interface SimpleSelectProps {
   'data-ui-location'?: string
 }
 
-const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, optionIcons, value, onChange, action, clearLabel, triggerFallback, labelsInListOnly, optionBadges, disabled, style, id, className, contentClassName, 'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy, title, 'data-ui-location': uiLocationId }: SimpleSelectProps, forwardedRef: ForwardedRef<HTMLElement>) {
+const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, optionIcons, optionNotes, optionSublines, value, onChange, action, clearLabel, triggerFallback, labelsInListOnly, triggerContent, variant, truncateLabels, optionBadges, disabled, busy, style, id, className, contentClassName, 'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy, title, 'data-ui-location': uiLocationId }: SimpleSelectProps, forwardedRef: ForwardedRef<HTMLElement>) {
   const isTouch = useIsTouchDevice()
+  // While busy the control refuses picks but stays focusable, so native
+  // `disabled` is dropped; the refusal is carried by the `aria-*` attributes and
+  // a guard on the change handler. The disabled LOOK and pointer-inertness are
+  // owned by the primitive (its own `busy` prop), not restyled here, and the DOM
+  // tree is identical whether or not busy is set so flipping busy never unmounts
+  // the control and drops its focus. A non-busy `disabled` stays native.
+  const nativeDisabled = disabled && !busy
+  const busyAttrs = busy ? { 'aria-disabled': true, 'aria-busy': true } : {}
   // Spread, not a `data-ui-location={...}` attribute: the find_ui generator
   // reads every such attribute as a render site and needs a literal id there.
   const marker = forwardUiLocation(uiLocationId, forwardedRef)
@@ -114,11 +163,12 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
   const selectable = (v: string) => options.includes(v) || (v === '' && emptySelectable)
   const label = (opt: string, i: number) => {
     if (opt === '') return clearLabel ?? optionLabels?.[i] ?? '—'
-    if (optionLabels?.[i] !== undefined) return optionLabels[i]
+    const note = optionNotes?.[i]
+    const base = note ? `${optionLabels?.[i] ?? opt} ${note}` : optionLabels?.[i] ?? opt
     // A badge cannot render as text, so spell the same fact out for the paths
     // that only take a string: the native list and the collapsed trigger.
     const badge = optionBadges?.[i]
-    return badge ? `${opt} — ${badge.label}` : opt
+    return badge?.label ? `${base} — ${badge.label}` : base
   }
   const selectedIcon = optionIcons?.[options.indexOf(value)]
 
@@ -128,21 +178,28 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
     // the browser would silently display the FIRST option and the row would read
     // as if that were the saved setting.
     const unmatched = !selectable(value)
+    const overlay = triggerContent !== undefined && value !== '' && selectable(value)
     const control = (
       <NativeSelect
         id={id}
+        variant={variant}
         aria-label={ariaLabel}
         aria-describedby={ariaDescribedBy}
         title={title}
         {...marker}
-        disabled={disabled}
+        {...busyAttrs}
+        disabled={nativeDisabled}
         // `style` lands on the WRAPPER on both paths. It is layout intent (a flex
         // basis, a min-width), and on this path the `<select>` is `w-full` inside
         // the wrapper — a flex rule placed on it is simply inert.
-        wrapperStyle={selectedIcon ? { flex: '1 1 0', minWidth: 0 } : style}
-        className={className}
+        // Over a custom face the select fills the face's whole box, so every line
+        // of a face that wraps opens the list; a one-line face keeps the caller's height.
+        wrapperStyle={overlay ? { height: '100%' } : selectedIcon ? { flex: '1 1 0', minWidth: 0 } : style}
+        className={overlay ? cn(className, 'h-full') : className}
+        busy={busy}
         value={toRadix(value)}
         onChange={e => {
+          if (busy) return
           const v = e.target.value
           if (v === ACTION_SENTINEL) { action?.onSelect(); return }
           onChange(fromRadix(v))
@@ -165,10 +222,18 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
           <NativeSelectOption value={EMPTY_VALUE_SENTINEL}>{clearLabel}</NativeSelectOption>
         )}
         {options.map((opt, i) => (
-          <NativeSelectOption key={opt} value={toRadix(opt)}>{label(opt, i)}</NativeSelectOption>
+          <NativeSelectOption key={opt} value={toRadix(opt)}>{optionSublines?.[i] ? `${label(opt, i)} — ${optionSublines[i]}` : label(opt, i)}</NativeSelectOption>
         ))}
       </NativeSelect>
     )
+    // A native select can only show its option text, so the caller's trigger content
+    // is drawn under a transparent select that still takes the tap and opens the OS list.
+    if (overlay) {
+      return <div style={style} className="relative min-w-0">
+        <div aria-hidden="true" className="pointer-events-none flex min-w-0 items-center gap-1 px-1 text-[15px] font-semibold leading-5">{triggerContent}<ChevronDown className="lucide-inline shrink-0 text-muted" /></div>
+        <div data-testid="simple-select-overlay" className="absolute inset-0 opacity-0">{control}</div>
+      </div>
+    }
     return selectedIcon ? <div style={style} className="flex min-w-0 items-center gap-2"><span aria-hidden="true" className="shrink-0">{selectedIcon}</span>{control}</div> : control
   }
 
@@ -177,17 +242,18 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
       <Select
         value={selectable(value) ? toRadix(value) : ''}
         onValueChange={v => {
+          if (busy) return
           if (v === ACTION_SENTINEL) { action?.onSelect(); return }
           onChange(fromRadix(v))
         }}
-        disabled={disabled}
+        disabled={nativeDisabled}
       >
-        <SelectTrigger id={id} aria-label={ariaLabel} aria-describedby={ariaDescribedBy} title={title} {...marker} className={className}>
+        <SelectTrigger id={id} aria-label={ariaLabel} aria-describedby={ariaDescribedBy} title={title ?? (truncateLabels && value !== '' && selectable(value) ? label(value, options.indexOf(value)) : undefined)} {...marker} {...busyAttrs} busy={busy} variant={variant} className={className}>
           <SelectValue placeholder={triggerFallback ?? clearLabel ?? (value || '—')}>
             {/* Children override the selected item's text. Passed only when there
                 IS a selectable non-empty value, so an unset control still falls
                 through to the placeholder. */}
-            {labelsInListOnly && value !== '' && selectable(value) ? value : undefined}
+            {value !== '' && selectable(value) ? triggerContent ?? (labelsInListOnly ? value : undefined) : undefined}
           </SelectValue>
         </SelectTrigger>
         {/* eslint-disable-next-line shadcn/require-static-classes -- forwards the caller's
@@ -205,22 +271,48 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
             const badge = opt === '' ? undefined : optionBadges?.[i]
             const icon = optionIcons?.[i]
             return (
-              <SelectItem key={opt} value={toRadix(opt)} textValue={label(opt, i)}>
+              // `[&>span]:min-w-0` lets the item's text slot (Radix ItemText, which
+              // takes no className) shrink to the row, so the label can truncate.
+              <SelectItem key={opt} value={toRadix(opt)} textValue={label(opt, i)} className={truncateLabels ? '[&>span]:min-w-0' : undefined}>
                 {badge ? (
-                  <span className="inline-flex items-center gap-1.5">
-                    {opt}
+                  // `min-w-0 max-w-full` so the row can SHRINK inside a panel the
+                  // viewport clamped below the caller's floor: the note truncates and
+                  // the value and badge stay whole, rather than the row keeping its
+                  // natural width and pushing the badge out of an overflow-hidden panel.
+                  <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+                    <span className="shrink-0">{badge.note !== undefined ? opt : (optionLabels?.[i] ?? opt)}</span>
+                    {/* aria-hidden for the same reason the badge is: the option's
+                        accessible name stays the bare wire value, and the native
+                        path carries this word through `optionLabels` instead. */}
+                    {badge.note !== undefined && (
+                      <span aria-hidden="true" className="min-w-0 truncate text-[12px] text-text/80">
+                        {badge.note}
+                      </span>
+                    )}
                     {/* aria-hidden: the option's accessible name must stay the bare
                         template name — the badge text otherwise joins it and breaks
                         exact-name lookups (locators, SR "select kirocrew"). */}
-                    <span aria-hidden="true" className="contents">
-                      <SourceBadge source={badge.source} tone="neutral" title={badge.hint}>{badge.label}</SourceBadge>
-                    </span>
+                    {badge.label !== undefined && (
+                      <span aria-hidden="true" className="contents">
+                        <SourceBadge source={badge.source ?? ''} tone="neutral" title={badge.hint}>{badge.label}</SourceBadge>
+                      </span>
+                    )}
                   </span>
                 ) : icon ? (
                   <span className="flex min-w-0 items-center gap-2">
                     <span aria-hidden="true" className="shrink-0">{icon}</span>
-                    <span className="min-w-0 truncate">{label(opt, i)}</span>
+                    {optionSublines?.[i] ? (
+                      <span className="min-w-0">
+                        <span className="block truncate" title={label(opt, i)}>{optionNotes?.[i] ? <>{optionLabels?.[i] ?? opt} <span className="text-muted">{optionNotes[i]}</span></> : label(opt, i)}</span>
+                        {/* The space keeps the label and the line two words in the row's accessible name. */}
+                        {' '}<span data-option-subline className="block truncate text-[11px] leading-4 text-muted">{optionSublines[i]}</span>
+                      </span>
+                    ) : (
+                      <span className="min-w-0 truncate" title={label(opt, i)}>{optionNotes?.[i] ? <>{optionLabels?.[i] ?? opt} <span className="text-muted">{optionNotes[i]}</span></> : label(opt, i)}</span>
+                    )}
                   </span>
+                ) : truncateLabels ? (
+                  <span className="block truncate" title={label(opt, i)}>{label(opt, i)}</span>
                 ) : label(opt, i)}
               </SelectItem>
             )

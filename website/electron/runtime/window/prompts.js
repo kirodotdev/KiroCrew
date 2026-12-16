@@ -19,7 +19,10 @@ function createWindowPrompts({
   getMainWindow,
 }) {
   async function getDashboardThemeVars() {
-    const win = BaseWindow.getFocusedWindow() || getMainWindow();
+    // A dashboard window's own page only: a focused pop-out may hold another
+    // Crew's page, whose values must never reach a local form.
+    const focused = BaseWindow.getFocusedWindow();
+    const win = focused && focused._mcView ? focused : getMainWindow();
     if (!win || win.isDestroyed()) return null;
     try {
       return await win.webContents.executeJavaScript(`
@@ -107,7 +110,8 @@ function createWindowPrompts({
           window.close();
         }
         document.addEventListener('keydown', event => {
-          if (event.key === 'Enter') go();
+          // Enter on a focused button is that button's own press: Cancel must not connect.
+          if (event.key === 'Enter' && !(event.target instanceof HTMLButtonElement)) go();
           if (event.key === 'Escape') window.close();
         });
       </script>
@@ -179,7 +183,8 @@ function createWindowPrompts({
             window.close();
           }
           document.addEventListener('keydown', event => {
-            if (event.key === 'Enter') go();
+            // Enter on a focused button is that button's own press: Cancel must not rename.
+            if (event.key === 'Enter' && !(event.target instanceof HTMLButtonElement)) go();
             if (event.key === 'Escape') window.close();
           });
         </script>

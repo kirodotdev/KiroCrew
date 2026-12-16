@@ -13,8 +13,10 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-import time
 from dataclasses import dataclass, field, replace
+from datetime import datetime
+from datetime import time as dt_time
+from datetime import timedelta
 from typing import Any
 
 # ``SLACK_NAMESPACE`` and ``CHANNEL_SESSION_NAMESPACES`` are RE-EXPORTED from
@@ -130,6 +132,9 @@ _TELEMETRY_LOCAL_PREFIXES: tuple[tuple[str, str], ...] = (
     # ``channel:`` is a namespace of its own (reply-token-bound sends), distinct
     # from the per-transport namespaces above.
     ("channel", "channel"),
+    # A Bot's terminal chat runs under its own ``cli_chat:<run>`` key, bound to the
+    # Bot's memory store; the plain run keeps the exact ``cli_chat`` key below.
+    ("cli_chat", "cli"),
 )
 
 #: Exact keys for singleton sessions.
@@ -413,7 +418,8 @@ class ParsedSessionKey:
 
     ``{surface}:{agent}:{chat_type}:{scope…}[:genN]`` — the first segment is
     the surface and is the routing authority (``ChannelTurn.channel_type``
-    MUST equal it; the contract tests pin this). ``scope`` is one or more
+    MUST equal it; the contract tests pin that a built DM key parses back to its
+    channel type). ``scope`` is one or more
     segments carrying the transport's own topology; ``gen`` is the rotating
     generation (0 = bare bucket, no suffix).
     """
@@ -952,11 +958,15 @@ def should_rotate_generation(
     if idle_minutes > 0 and (now - last_active) >= idle_minutes * 60:
         return True
     if 0 <= daily_reset_hour <= 23:
-        lt = time.localtime(now)
-        midnight = now - (lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec)
-        boundary = midnight + daily_reset_hour * 3600
+        # A DST day is 23h or 25h long, so the boundary is built from the local
+        # wall-clock date and hour. A naive datetime's timestamp() resolves the
+        # offset for that date deterministically (fold=0): a repeated hour is
+        # its first occurrence, a skipped hour lands just after the gap.
+        today = datetime.fromtimestamp(now).date()
+        reset_at = dt_time(daily_reset_hour)
+        boundary = datetime.combine(today, reset_at).timestamp()
         if boundary > now:
-            boundary -= 86400
+            boundary = datetime.combine(today - timedelta(days=1), reset_at).timestamp()
         if last_active < boundary <= now:
             return True
     return False

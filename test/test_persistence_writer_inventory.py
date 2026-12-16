@@ -24,11 +24,18 @@ is asserted in ``test_memory_context_toggles.py``.
 from __future__ import annotations
 
 import ast
+import functools
 from pathlib import Path
 
 import pytest
+import source_corpus
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
+
+# A gate here parses a whole tree, so the module has its own ``tree_scan`` group
+# and takes that group's per-test timeout (``TREE_SCAN_TIMEOUT_SECS`` in conftest.py).
+pytestmark = pytest.mark.xdist_group(name="tree_scan_persistence_writer_inventory")
+
 
 #: Methods that commit something to a persistent memory store.
 _WRITE_PRIMITIVES = frozenset(
@@ -81,6 +88,12 @@ EXEMPT = {
     # An explicit semantic-memory write from the dashboard editor, like the
     # preference/project edits above.
     "dashboard/handlers/memory.py::api_memory_semantic_write": "explicit user edit",
+    # Crew's own memory through the provider contract: reached only from the owner's
+    # item routes, the owner's copy and import, and the conformance kit.
+    "memory_provider/builtin.py::blocking_put": "explicit user edit",
+    # Reached only from ``blocking_put``: an owner's move, import or item edit into
+    # Crew's own memory, never an automatic writer.
+    "memory_provider/builtin.py::_merge_lesson": "explicit user edit",
     # Internal helpers: they hold no policy and are reached through the callers
     # above, which are classified.
     "memory.py::add_preference": "internal helper, caller decides",
@@ -96,35 +109,33 @@ EXEMPT = {
     "vector_memory_member.py::seed_item_if_absent": "storage primitive",
     "vector_memory_runtime/bulk_ingest.py::import_memory": "explicit user-initiated import",
     "vector_memory_runtime/bulk_ingest.py::migrate_from_markdown": "explicit one-shot migration",
+    "vector_memory_runtime/bulk_ingest.py::write_once": "explicit one-shot migration",
     "vector_memory_runtime/bulk_ingest.py::promote_episodic_patterns": "explicit dashboard action",
     # A one-shot, user-initiated import (merge-only, never tombstones).
     "onboarding_import.py::_write_instruction": "user-initiated one-shot import",
     "onboarding_import.py::_write_memory": "user-initiated one-shot import",
+    "memory_import_text.py::_save": "user-initiated import, confirmed fact by fact",
     # Harnesses that seed their own isolated workspace, never the live store.
     "eval/runner.py::_seed_profile": "eval harness, isolated workspace",
     "eval/bench/ingest.py::ingest_instance": "bench harness, isolated workspace",
     "eval/bench/member_v2.py::_insert": "bench harness, isolated workspace",
     "eval/bench/member_v2.py::_edge_report": "bench harness, isolated workspace",
     "eval/bench/lesson_recall.py::_write_rules": "bench harness, isolated workspace",
-    # Ops-dispatch semantic-recall tests seed a VectorMemoryStore under their own
-    # tmp path (never the live store) to exercise the query-vector ranking and
-    # cold-model fallback paths.
-    "apps/builtins/ops_mission_control/tests/test_ledger_index.py::_real_store_with_semantic_pair": (
+    "eval/bench/lesson_budget.py::_write": "bench harness, isolated workspace",
+    # Auto-improvement's member test seeds each role's private memory store under its
+    # own tmp path (never the live store) to prove an assignment reads only its own.
+    "apps/builtins/auto_improvement/tests/test_auto_improvement_members.py"
+    "::test_assignments_build_real_context_from_only_their_private_store": (
         "test harness, isolated workspace"
     ),
     # The CLI's own explicit `kirocrew learn add`, which carries its own check
     # (a refusal message rather than a silent skip) — see cli_commands.
     "cli_commands_learn.py::_learn": "carries its own refusal",
-    # The app's nightly sweep gates its only caller, routes._index_ledger_safely,
-    # before constructing the vector store. This function stays policy-free so
-    # its isolated projection tests can inject a fake store directly.
-    "apps/builtins/ops_mission_control/backend/ledger_index.py::import_pending": (
-        "internal helper; automatic caller carries the persistence gate"
-    ),
 }
 
 
-def _writer_sites() -> set[str]:
+@functools.lru_cache(maxsize=1)
+def _writer_sites() -> frozenset[str]:
     """Every ``<module>::<function>`` in the package that reaches a write primitive.
 
     Matches an attribute *reference*, not only a call: the offloading writers
@@ -134,13 +145,12 @@ def _writer_sites() -> set[str]:
     the paths most likely to skip a gate.
     """
     found: set[str] = set()
-    for path in SRC.rglob("*.py"):
-        rel = path.relative_to(SRC).as_posix()
+    root = source_corpus.src_root()
+    # A write primitive is matched by attribute name, so a file whose text never
+    # spells one cannot hold a site; only the result set is cached, never a tree.
+    for path, _text, tree in source_corpus.parsed_candidates(require_any=sorted(_WRITE_PRIMITIVES)):
+        rel = path.relative_to(root).as_posix()
         if rel.startswith("_vendor/"):
-            continue
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (OSError, SyntaxError):  # pragma: no cover - unreadable source
             continue
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -148,7 +158,7 @@ def _writer_sites() -> set[str]:
             for inner in ast.walk(node):
                 if isinstance(inner, ast.Attribute) and inner.attr in _WRITE_PRIMITIVES:
                     found.add(f"{rel}::{node.name}")
-    return found
+    return frozenset(found)
 
 
 def test_every_persistent_writer_is_classified() -> None:

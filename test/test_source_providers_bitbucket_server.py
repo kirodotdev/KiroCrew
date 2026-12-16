@@ -24,6 +24,7 @@ from kiro_crew.dashboard.handlers import source_providers as source
 from kiro_crew.dashboard.source_providers import (
     bitbucket_server,
     chip_refresh,
+    chip_status,
     hosts,
     links,
     plugins,
@@ -254,7 +255,9 @@ class _Instance:
             async def __aexit__(self, *exc: object) -> bool:
                 return False
 
-            def get(self, url: str, *, allow_redirects: bool = True) -> _Response:
+            def get(
+                self, url: str, *, allow_redirects: bool = True, proxy: str | None = None
+            ) -> _Response:
                 instance.requests.append(
                     {"url": url, "headers": dict(headers or {}), "redirects": allow_redirects}
                 )
@@ -454,6 +457,8 @@ async def test_the_panel_reads_a_listed_instance_with_its_own_token(
     files = {row["path"]: row for row in payload["files"]}
     assert files["src/cache.py"]["status"] == "added"
     assert files["src/cache.py"]["patch"] == "@@ -0,0 +1,2 @@\n+CACHE = {}\n+"
+    # The changes page carries no file mode, so no row can be reported as a link.
+    assert [row.get("symlink") for row in files.values()] == [False] * len(files)
     assert files["src/app.py"]["patch"] == (
         "@@ -1,2 +1,2 @@\n import os\n-cache = None\n+from cache import CACHE"
     )
@@ -508,6 +513,74 @@ async def test_a_refused_token_names_the_secret_to_replace(
     assert f"Replace {bitbucket_server.GLOBAL_TOKEN_NAME} in Settings > Secrets" in error
 
 
+@pytest.fixture
+def two_hosts_config(tmp_path, monkeypatch):
+    """A real config.json listing the instance and a second one."""
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps({"dashboard": {"bitbucket_server_hosts": [HOST, "other.acme.example"]}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(hosts, "_gitlab_hosts_loaded_at", 0.0)
+    with patch("kiro_crew.config.loader.config_path", return_value=path):
+        yield path
+
+
+@pytest.mark.asyncio
+async def test_with_two_hosts_the_setup_error_ships_the_per_host_secret_name(
+    two_hosts_config, instance, vault
+) -> None:
+    instance.routes[PR_API] = (401, {"errors": []})
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.post("/api/source/pull-request", json={"url": PR_URL})
+        assert resp.status == 503
+        body = await resp.json()
+    name = bitbucket_server.host_token_name(HOST)
+    assert len(name) > 60
+    # Its own field, so the panel can offer it as copyable text, AND still in the
+    # sentence, for every reader that shows only the message.
+    assert body["secretName"] == name
+    assert name in body["error"]
+    assert "loginCommand" not in body
+
+
+@pytest.mark.asyncio
+async def test_with_one_host_the_setup_error_ships_the_shared_secret_name(
+    config_file, instance, vault
+) -> None:
+    instance.routes[PR_API] = (401, {"errors": []})
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.post("/api/source/pull-request", json={"url": PR_URL})
+        body = await resp.json()
+    assert body["secretName"] == bitbucket_server.GLOBAL_TOKEN_NAME
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403])
+async def test_a_refused_token_ships_the_secret_name_to_replace(
+    two_hosts_config, instance, vault, status
+) -> None:
+    vault[bitbucket_server.host_token_name(HOST)] = TOKEN_VALUE
+    instance.routes[PR_API] = (status, {"errors": []})
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.post("/api/source/pull-request", json={"url": PR_URL})
+        body = await resp.json()
+    assert body["secretName"] == bitbucket_server.host_token_name(HOST)
+    assert f"Replace {body['secretName']} in Settings > Secrets" in body["error"]
+
+
+@pytest.mark.asyncio
+async def test_the_checks_tab_setup_error_ships_the_secret_name(
+    two_hosts_config, instance, vault
+) -> None:
+    instance.routes[PR_API] = (401, {"errors": []})
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.post("/api/source/pull-request/checks", json={"url": PR_URL})
+        assert resp.status == 503
+        body = await resp.json()
+    assert body["secretName"] == bitbucket_server.host_token_name(HOST)
+
+
 @pytest.mark.asyncio
 async def test_a_redirect_is_reported_not_followed(config_file, instance, vault) -> None:
     instance.routes[PR_API] = (302, {})
@@ -545,6 +618,7 @@ async def test_a_failed_secondary_read_marks_its_section_partial(
     assert resp.status == 200
     assert payload["comments"] == []
     assert payload["partialSections"] == ["review discussions"]
+    assert payload["failedSections"] == ["review discussions"]
 
 
 @pytest.mark.asyncio
@@ -578,6 +652,186 @@ async def test_a_review_the_comment_cap_drops_marks_discussions_partial(
     assert len(payload["comments"]) == bitbucket_server._MAX_COMMENTS
     assert all(row["kind"] != "review" for row in payload["comments"])
     assert payload["partialSections"] == ["review discussions"]
+
+
+def _activity(activity_id: int, action: str, day: int, name: str, display: str) -> dict:
+    return {
+        "id": activity_id,
+        "action": action,
+        "createdDate": _ms(day),
+        "user": {"name": name, "displayName": display},
+    }
+
+
+# The live Bitbucket Data Center 9.4.26 answer for an approval that was then
+# withdrawn, newest first as the instance lists it; only the dates are added.
+_LIVE = [
+    _activity(323, "UNAPPROVED", 5, "ee-operator", "EE Operator"),
+    _activity(321, "UPDATED", 3, "ee-operator", "EE Operator"),
+    _activity(322, "APPROVED", 2, "ee-operator", "EE Operator"),
+    _activity(320, "OPENED", 1, "ee-crew-alpha", "EE Crew Alpha"),
+]
+# Added: a "needs work" by another account with the same display name, so only
+# the account name tells whose verdict was withdrawn.
+_WITHDRAWN = [_LIVE[0], _activity(900, "REVIEWED", 4, "ee-other", "EE Operator"), *_LIVE[1:]]
+_COMMENT = {
+    "id": 911,
+    "action": "COMMENTED",
+    "createdDate": _ms(3),
+    "comment": {"id": 31, "text": "Needs a test", "author": {"displayName": "EE Operator"}},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        pytest.param(_LIVE, [], id="live"),
+        pytest.param(_WITHDRAWN, [("900", "review", "CHANGES_REQUESTED")], id="withdrawn"),
+        pytest.param(
+            [_activity(901, "APPROVED", 6, "ee-operator", "EE Operator"), *_WITHDRAWN],
+            [("900", "review", "CHANGES_REQUESTED"), ("901", "review", "APPROVED")],
+            id="re-approved",
+        ),
+        pytest.param(
+            [
+                _activity(912, "UNAPPROVED", 4, "ee-operator", "EE Operator"),
+                _COMMENT,
+                _activity(910, "REVIEWED", 2, "ee-operator", "EE Operator"),
+            ],
+            [("31", "comment", "")],
+            id="needs-work-withdrawn",
+        ),
+    ],
+)
+async def test_a_withdrawn_approval_no_longer_reads_as_approved(
+    config_file, instance, vault, values, expected
+) -> None:
+    instance.routes[f"{PR_API}/activities?limit=100"] = (
+        200,
+        {"isLastPage": True, "values": values},
+    )
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.post("/api/source/pull-request", json={"url": PR_URL})
+        payload = await resp.json()
+    assert resp.status == 200
+    assert [(row["id"], row["kind"], row["state"]) for row in payload["comments"]] == expected
+
+
+def _member(name: str, display: str, status: str) -> dict:
+    return {"user": {"name": name, "displayName": display}, "status": status}
+
+
+# Clearing "needs work" writes no activity: the stream keeps the REVIEWED entry
+# and only the pull request's own reviewer or participant status says UNAPPROVED.
+_NEEDS_WORK = [
+    _activity(931, "REVIEWED", 3, "ee-operator", "EE Operator"),
+    _activity(930, "REVIEWED", 2, "ee-other", "EE Operator"),
+]
+_OPERATOR = {"name": "ee-operator", "displayName": "EE Operator"}
+# Comments by the cleared reviewer themself, one general and one inline.
+_OWN_COMMENT = {
+    "id": 951,
+    "action": "COMMENTED",
+    "createdDate": _ms(4),
+    "comment": {"id": 41, "text": "Fixed, thanks", "author": _OPERATOR},
+}
+_OWN_INLINE = {
+    "id": 952,
+    "action": "COMMENTED",
+    "createdDate": _ms(5),
+    "comment": {"id": 42, "text": "Nit here", "author": _OPERATOR},
+    "commentAnchor": {"path": "src/cache.py", "line": 1},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("members", "values", "expected"),
+    [
+        pytest.param(
+            {"reviewers": [_member("ee-operator", "EE Operator", "UNAPPROVED")]},
+            _NEEDS_WORK,
+            [("930", "review", "CHANGES_REQUESTED")],
+            id="cleared-reviewer",
+        ),
+        pytest.param(
+            {"participants": [_member("ee-operator", "EE Operator", "UNAPPROVED")]},
+            _NEEDS_WORK,
+            [("930", "review", "CHANGES_REQUESTED")],
+            id="cleared-participant",
+        ),
+        pytest.param(
+            {
+                "reviewers": [
+                    _member("ee-operator", "EE Operator", "NEEDS_WORK"),
+                    _member("ee-other", "EE Operator", "NEEDS_WORK"),
+                ]
+            },
+            _NEEDS_WORK,
+            [("930", "review", "CHANGES_REQUESTED"), ("931", "review", "CHANGES_REQUESTED")],
+            id="still-needs-work",
+        ),
+        pytest.param(
+            {"reviewers": [_member("ee-operator", "EE Operator", "NEEDS_WORK")]},
+            [
+                _activity(941, "REVIEWED", 3, "ee-operator", "EE Operator"),
+                _activity(940, "APPROVED", 2, "ee-operator", "EE Operator"),
+            ],
+            [("940", "review", "APPROVED"), ("941", "review", "CHANGES_REQUESTED")],
+            id="approved-then-needs-work-keeps-history",
+        ),
+        pytest.param(
+            {"reviewers": [_member("ee-operator", "EE Operator", "UNAPPROVED")]},
+            [_OWN_INLINE, _OWN_COMMENT, _COMMENT, *_NEEDS_WORK],
+            [
+                ("930", "review", "CHANGES_REQUESTED"),
+                ("31", "comment", ""),
+                ("41", "comment", ""),
+                ("42", "inline", ""),
+            ],
+            id="comments-kept",
+        ),
+        pytest.param(
+            {
+                "reviewers": [
+                    {
+                        "user": {"slug": "ee-operator", "displayName": "EE Operator"},
+                        "status": "UNAPPROVED",
+                    }
+                ]
+            },
+            [
+                {**_NEEDS_WORK[0], "user": {"slug": "ee-operator", "displayName": "EE Operator"}},
+                _NEEDS_WORK[1],
+            ],
+            [("930", "review", "CHANGES_REQUESTED")],
+            id="cleared-by-slug",
+        ),
+        pytest.param(
+            {
+                "reviewers": [_member("ee-operator", "EE Operator", "NEEDS_WORK")],
+                "participants": [_member("ee-operator", "EE Operator", "UNAPPROVED")],
+            },
+            _NEEDS_WORK,
+            [("930", "review", "CHANGES_REQUESTED"), ("931", "review", "CHANGES_REQUESTED")],
+            id="another-status-keeps-the-verdict",
+        ),
+    ],
+)
+async def test_a_cleared_needs_work_no_longer_reads_as_changes_requested(
+    config_file, instance, vault, members, values, expected
+) -> None:
+    instance.routes[PR_API] = (200, {**PR_DOC, **members})
+    instance.routes[f"{PR_API}/activities?limit=100"] = (
+        200,
+        {"isLastPage": True, "values": values},
+    )
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.post("/api/source/pull-request", json={"url": PR_URL})
+        payload = await resp.json()
+    assert resp.status == 200
+    assert [(row["id"], row["kind"], row["state"]) for row in payload["comments"]] == expected
 
 
 @pytest.mark.asyncio
@@ -666,3 +920,27 @@ async def test_the_chip_reads_lifecycle_and_build_rollup(
     monkeypatch.setattr(bitbucket_server, "ClientSession", stub.session)
     status = await chip_refresh._fetch_check_status(PR_URL)
     assert status == {"state": expected, "ci": "failed"}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_build_with_one_still_running_reads_the_same_on_chip_and_full(
+    config_file, listed, monkeypatch, vault
+) -> None:
+    builds = {
+        "isLastPage": True,
+        "values": [
+            {"state": "FAILED", "key": "lint", "name": "Lint", "dateAdded": _ms(2)},
+            {"state": "INPROGRESS", "key": "unit", "name": "Unit tests", "dateAdded": _ms(2)},
+        ],
+    }
+    routes = {**_routes(), f"{REST}/build-status/1.0/commits/{HEAD}?limit=100": (200, builds)}
+    stub = _Instance(routes)
+    monkeypatch.setattr(bitbucket_server, "ClientSession", stub.session)
+
+    chip = await chip_refresh._fetch_check_status(PR_URL)
+    assert chip == {"state": "open", "ci": "failed", "ciPending": "1"}
+
+    payload = await bitbucket_server.PROVIDER.fetch_full(links.parse_source_url(PR_URL))
+    full = chip_status.status_from_full_payload(dict(payload))
+    assert full is not None
+    assert {key: full[key] for key in ("ci", "ciPending")} == {"ci": "failed", "ciPending": "1"}

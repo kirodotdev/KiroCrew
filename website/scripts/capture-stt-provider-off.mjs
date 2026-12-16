@@ -39,16 +39,12 @@ const IDLE_DOWNLOAD = { step: 'idle', model: '', downloaded_bytes: 0, total_byte
 const VOICE_CONFIG_FIXTURE = {
   enabled: false,
   autoSpeak: false,
-  provider: 'piper',
+  provider: 'system',
   voice: 'Ruth',
   engine: 'generative',
   rate: '100%',
   aws_profile: '',
   region: 'us-east-1',
-  piper_binary: '',
-  piper_model: '~/piper/en_US-lessac-medium.onnx',
-  piper_model_config: '',
-  piper_length_scale: 1.0,
 }
 
 const STT_CONFIG = {
@@ -107,8 +103,7 @@ async function openVoiceSettings() {
     }
     return false
   }
-  await stubDashboardApi(page, { extra })
-  await page.addInitScript(() => localStorage.setItem('mc-lang', 'en'))
+  await stubDashboardApi(page, { extra, localStorageEntries: { 'mc-lang': 'en' } })
   await page.goto(`${base}/settings?tab=voice`, { waitUntil: 'domcontentloaded' })
   const heading = page.getByText('Speech-to-Text', { exact: true }).first()
   await heading.waitFor({ timeout: 15_000 })

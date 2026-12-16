@@ -14,6 +14,7 @@ import threading
 import time
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
@@ -21,6 +22,7 @@ import cron_reaper_helpers
 import pytest
 from test_update_provider import _UNALLOCATABLE_PID
 
+from kiro_crew import cron as cron_mod
 from kiro_crew import platform_compat
 from kiro_crew.cron import _JOB_TIMEOUT_SECS, CronJob, CronService, _RunClaim
 from kiro_crew.cron_history import CronHistoryStore
@@ -111,8 +113,7 @@ class TestCronReaper:
             with pytest.raises(asyncio.CancelledError):
                 await svc._reaper_loop()
 
-        # Should not have been reaped
-        assert not claim.reaped  # nothing reaped
+        assert not claim.reaped
         sessions.reset.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -222,7 +223,9 @@ class TestCronReaper:
         with patch("kiro_crew.sel.sel"), patch.object(svc, "_save"):
             await svc._force_reap("cancel1", _JOB_TIMEOUT_SECS + 10, claim=claim)
 
-        mock_task.cancel.assert_called_once()
+        mock_task.cancel.assert_called_once_with()
+        assert claim.reaped
+        assert "cancel1" not in svc._claims
 
     @pytest.mark.asyncio
     async def test_reaper_persists_state(self, tmp_path: object) -> None:
@@ -241,6 +244,9 @@ class TestCronReaper:
             await svc._force_reap("persist1", _JOB_TIMEOUT_SECS + 10, claim=claim)
 
         mock_save.assert_called_once()
+        # What the save persists: the reaped outcome on the job record.
+        assert job.last_status == "error"
+        assert "Reaped" in (job.last_error or "")
 
     @pytest.mark.asyncio
     async def test_reaped_runs_count_toward_auto_pause(self, tmp_path: object) -> None:
@@ -259,7 +265,7 @@ class TestCronReaper:
                 trigger="scheduled",
                 claimed_at=time.time() - _JOB_TIMEOUT_SECS - 10,
                 task=_live_task(),
-                started_monotonic=time.monotonic() - _JOB_TIMEOUT_SECS - 10,
+                started_monotonic=platform_compat.awake_now() - _JOB_TIMEOUT_SECS - 10,
             )
             with patch("kiro_crew.sel.sel"), patch.object(svc, "_save"):
                 await svc._force_reap("hang1", _JOB_TIMEOUT_SECS + 10, claim=claim)
@@ -298,7 +304,7 @@ class TestCronReaper:
             trigger="scheduled",
             claimed_at=time.time() - _JOB_TIMEOUT_SECS - 10,
             task=_live_task(),
-            started_monotonic=time.monotonic() - _JOB_TIMEOUT_SECS - 10,
+            started_monotonic=platform_compat.awake_now() - _JOB_TIMEOUT_SECS - 10,
         )
         with patch("kiro_crew.sel.sel"), patch.object(svc, "_save"):
             await svc._force_reap("gated1", _JOB_TIMEOUT_SECS + 10, claim=claim)
@@ -351,6 +357,8 @@ class TestCronReaper:
             await svc._run_job_isolated(job, claim)
 
         mock_merge.assert_not_called()
+        # Only a merge writes the run's generation, so the job keeps the old one.
+        assert job.run_generation == 0
 
     @pytest.mark.asyncio
     async def test_reaped_flag_prevents_merge_on_cancel(self) -> None:
@@ -405,7 +413,6 @@ class TestCronReaper:
         assert svc._reaper_task is not None
         assert svc._sessions is sessions
 
-        # Cleanup
         svc._reaper_task.cancel()
         try:
             await svc._reaper_task
@@ -622,12 +629,12 @@ def _one_sweep() -> Any:
 
 
 class TestReaperMonotonicDeadline:
-    """The backstop must measure elapsed runtime on the same clock as ``wait_for``.
+    """The backstop must measure elapsed runtime on the same clock as the deadline wait.
 
-    ``_execute_with_timeout`` arms ``asyncio.wait_for``, whose deadline runs on
-    the event loop's monotonic clock. If the reaper decides on the wall clock the
-    two deadlines disagree whenever the wall clock jumps (host suspend, NTP step)
-    and the backstop pre-empts a run the primary path considers healthy.
+    ``_execute_with_timeout`` ends a run on ``_wait_awake``, whose deadline counts
+    awake time (``platform_compat.awake_now()``). If the reaper decides on another
+    clock the two deadlines disagree whenever that clock jumps (host suspend, NTP
+    step) and the backstop pre-empts a run the primary path considers healthy.
     """
 
     @pytest.mark.asyncio
@@ -644,7 +651,7 @@ class TestReaperMonotonicDeadline:
         claim = svc._claims["slept1"] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - _JOB_TIMEOUT_SECS - 600,
-            started_monotonic=time.monotonic() - 60,
+            started_monotonic=platform_compat.awake_now() - 60,
             task=_live_task(),
         )
 
@@ -666,7 +673,7 @@ class TestReaperMonotonicDeadline:
         svc._claims["over1"] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - _JOB_TIMEOUT_SECS - 60,
-            started_monotonic=time.monotonic() - _JOB_TIMEOUT_SECS - 60,
+            started_monotonic=platform_compat.awake_now() - _JOB_TIMEOUT_SECS - 60,
             task=_live_task(),
         )
 
@@ -697,6 +704,38 @@ class TestReaperMonotonicDeadline:
         assert "mono1" not in svc._claims  # cleaned up after
 
     @pytest.mark.asyncio
+    async def test_a_host_sleep_mid_run_is_not_run_time(self, monkeypatch) -> None:
+        """The start ``_run_job_isolated`` stamps and the sweep's now are both read on
+        the awake clock, so a run whose host slept past its deadline is not reaped at
+        wake. ``time.monotonic()``, which counts the sleep on Windows, moves a week on
+        here; the awake clock does not."""
+        svc = CronService(base_dir=None, on_job=AsyncMock())
+        svc._sessions = _mock_sessions()
+        job = _make_job("slept2")
+        svc._jobs = [job]
+        claim = svc._claim_run("slept2", "scheduled")
+        slept = [0.0]
+        monkeypatch.setattr(
+            cron_mod,
+            "time",
+            SimpleNamespace(time=time.time, monotonic=lambda: time.monotonic() + slept[0]),
+        )
+        reaps: list[int] = []
+
+        async def _sleeps_then_sweeps(j: CronJob, claim_arg: object = None) -> None:
+            slept[0] += 7 * 24 * 3600.0
+            with patch.object(svc, "_force_reap", new_callable=AsyncMock) as reap, _one_sweep():
+                with pytest.raises(asyncio.CancelledError):
+                    await svc._reaper_loop()
+            reaps.append(reap.await_count)
+
+        with patch.object(svc, "_merge_job_result"):
+            with patch.object(svc, "_execute_with_timeout", side_effect=_sleeps_then_sweeps):
+                await svc._run_job_isolated(job, claim)
+
+        assert reaps == [0], "the sweep counted the host's sleep as run time"
+
+    @pytest.mark.asyncio
     async def test_force_reap_clears_monotonic_start(self, tmp_path: object) -> None:
         """_force_reap pops the claim, monotonic stamp and all, so a reap never repeats."""
         svc = CronService(base_dir=None, on_job=AsyncMock())
@@ -708,7 +747,7 @@ class TestReaperMonotonicDeadline:
         claim = svc._claims["reap1"] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - _JOB_TIMEOUT_SECS - 60,
-            started_monotonic=time.monotonic() - _JOB_TIMEOUT_SECS - 60,
+            started_monotonic=platform_compat.awake_now() - _JOB_TIMEOUT_SECS - 60,
             task=_live_task(),
         )
 
@@ -723,12 +762,9 @@ class TestReaperMonotonicDeadline:
     ) -> None:
         """A reaped run's jitter stamp is released by the reap itself.
 
-        ``_run_job_isolated`` stamps the jitter on its claim and its ``finally``
-        releases the claim only while the run still holds it (identity).
-        ``_force_reap`` takes that claim before the finalizer runs, so the fence
-        is False for a reaped run and the finalizer leaves it alone; the reap
-        has to release the claim itself, or a one-shot that is reaped and then
-        removed keeps its entry for the process lifetime.
+        ``_force_reap`` takes the claim before the ``finally`` runs, so the finalizer
+        leaves it alone. Without the reap's release, a reaped then removed one-shot
+        keeps its entry for the process lifetime.
         """
         svc = CronService(base_dir=None, on_job=AsyncMock())
         svc._history = CronHistoryStore(base_dir=tmp_path)
@@ -772,7 +808,7 @@ class TestReaperMonotonicDeadline:
         svc._claims["done2"] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - _JOB_TIMEOUT_SECS - 60,
-            started_monotonic=time.monotonic() - _JOB_TIMEOUT_SECS - 60,
+            started_monotonic=platform_compat.awake_now() - _JOB_TIMEOUT_SECS - 60,
             task=MagicMock(done=MagicMock(return_value=True)),
         )
 
@@ -809,16 +845,10 @@ class TestReaperMonotonicDeadline:
 class TestReaperReleasesFinishedTask:
     """A finished task the sweep meets never ran its ``finally``: release it.
 
-    ``_run_job_isolated``'s ``finally`` releases the run's claim before its task
-    ends, so a task that is ``done()`` while its claim is still stored exited
-    without reaching that ``finally``, and the claim -- the job's occupancy --
-    is still standing. The due-scan (``_on_timer``), ``_next_wake_secs`` and
-    ``run_job`` all skip a claimed job, so
-    until something releases it the job silently misses every scheduled fire.
-    The manual-run route releases it only when a user clicks Run; the sweep is
-    the consumer that runs on its own, so it must do the same release -- and
-    on the sweep that meets the finished task, not at the run's deadline,
-    which is at least ``_JOB_TIMEOUT_SECS`` and up to a day away.
+    A task that is ``done()`` with its claim still stored skipped the ``finally``.
+    ``_on_timer``, ``_next_wake_secs`` and ``run_job`` all skip a claimed job, so it
+    would miss every fire. The sweep releases it at once, not at the run's deadline
+    (``_JOB_TIMEOUT_SECS`` or more).
     """
 
     @pytest.mark.asyncio
@@ -851,7 +881,7 @@ class TestReaperReleasesFinishedTask:
             claim = svc._claims[job.id] = _RunClaim(
                 trigger="scheduled",
                 claimed_at=time.time() - 60,
-                started_monotonic=time.monotonic() - 60,
+                started_monotonic=platform_compat.awake_now() - 60,
                 jitter=0.0,
                 task=stale,
             )
@@ -886,12 +916,9 @@ class TestReaperReleasesFinishedTask:
 class TestTheScansLeaveTheLoop:
     """The per-child identity and liveness reads never run on the event loop.
 
-    ``process_survived`` walks every recorded child with a synchronous ``/proc``
-    or ``sysctl`` read, as do the post-sweep standing read and the group-member
-    vouch; a client can record thousands of descendants, and on the gateway loop
-    the walk would stall chat and heartbeat mid-reap. The loop-side entries run
-    them on the subprocess executor -- pinned here by the thread the platform
-    read observes.
+    ``process_survived`` and its siblings do a synchronous ``/proc`` or ``sysctl`` read
+    per child, and thousands of children would stall chat and heartbeat. Pinned by the
+    thread the platform read observes.
     """
 
     @staticmethod
@@ -1009,12 +1036,9 @@ class TestTheHandleOfATornDownSession:
 class TestTheHandleOfAnOwnedPopen:
     """A provider that runs its process through its own ``Popen`` still yields a handle.
 
-    The claude harness keeps the process on ``provider._proc`` / ``_active_proc``
-    and records no start id on an ACP client, so the handle would carry no pid
-    at all -- and a hung reset there would be audited ``reaped`` with nothing
-    verified. The pid is read off the live owned handle and its identity read
-    fresh: a ``Popen`` whose ``returncode`` is unset pins the pid for its parent,
-    so the read names the process the provider owns.
+    The claude harness keeps the process on ``provider._proc`` / ``_active_proc`` with
+    no start id, so a hung reset would be audited ``reaped`` unverified. A ``Popen``
+    with ``returncode`` unset pins its pid, so the fresh identity read is safe.
     """
 
     def _session_with_proc(self, pid: int | None, returncode: int | None) -> MagicMock:

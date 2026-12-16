@@ -1,12 +1,8 @@
 """``kirocrew cron add`` as a headless registration surface.
 
-The CLI is a thin front-end over ``CronService.add_job``: every field the
-flags capture is forwarded into that ONE locked build+persist, and the two
-zero-token kinds (``--script`` / ``--command``) go through the same
-storage-time security vet the MCP ``cron_add`` tool and the apps SDK apply.
-The contract an installer relies on -- validated up front, nothing written
-on refusal, the reason on stderr, exit 1 -- is pinned here alongside the
-argparse-level exclusivity of the schedule and job-kind flag groups.
+Every flag goes into the one locked ``CronService.add_job``, and ``--script`` /
+``--command`` get the same security vet as the MCP ``cron_add`` tool. On refusal
+nothing is written, the reason goes to stderr, and the exit code is 1.
 """
 
 from __future__ import annotations
@@ -22,9 +18,14 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from kiro_crew import cli_models
 from kiro_crew.cli_commands import _cron, _format_schedule
 from kiro_crew.config.loader import config_dir
-from kiro_crew.cron import CronSchedule
+from kiro_crew.cron import CronSchedule, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
+from kiro_crew.validation import MODEL_NAME_HINT
+
+pytestmark = pytest.mark.usefixtures("command_crons_run_here")
 
 
 def test_at_schedule_uses_configured_timezone_when_job_timezone_is_unset(monkeypatch):
@@ -34,8 +35,18 @@ def test_at_schedule_uses_configured_timezone_when_job_timezone_is_unset(monkeyp
         lambda: ("Asia/Tokyo", ZoneInfo("Asia/Tokyo")),
     )
 
-    assert _format_schedule(schedule) == "at 2026-01-01 09:00 JST"
-    assert _format_schedule(schedule, tz_name="America/New_York") == "at 2025-12-31 19:00 EST"
+    assert _format_schedule(schedule) == "at 2026-01-01 09:00 Asia/Tokyo"
+    assert (
+        _format_schedule(schedule, tz_name="America/New_York")
+        == "at 2025-12-31 19:00 America/New_York"
+    )
+
+
+def test_cron_schedule_names_the_zone_as_the_schedule_page_does():
+    # The Schedule page captions a job with its IANA zone; `cron list` names the same one.
+    schedule = CronSchedule(kind="cron", cron_expr="0 9 * * *")
+
+    assert _format_schedule(schedule, tz_name="Asia/Seoul") == "At 9:00 AM Asia/Seoul"
 
 
 def _ns(**overrides) -> argparse.Namespace:
@@ -84,6 +95,8 @@ def home(tmp_path, monkeypatch):
     root = tmp_path / "home"
     monkeypatch.setenv("KIROCREW_HOME", str(root))
     (config_dir() / "crons").mkdir(parents=True)
+    # No gateway in these tests: a --model is not judged against a model list.
+    monkeypatch.setattr(cli_models, "_fetch", lambda port: (None, "no gateway in this test"))
     return root
 
 
@@ -91,6 +104,14 @@ def _write_script(body: str = "def run(ctx):\n    return None\n") -> Path:
     path = config_dir() / "crons" / "check.py"
     path.write_text(body, encoding="utf-8")
     return path
+
+
+def _stored_after_add(args: argparse.Namespace):
+    """Run ``cron add`` against the real store in *home* and return the one row it wrote."""
+    with patch("kiro_crew.cli_commands.sel"):
+        _cron(args)
+    (job,) = CronService(base_dir=config_dir()).list_jobs(include_disabled=True)
+    return job
 
 
 def _refused(args: argparse.Namespace, capsys) -> str:
@@ -105,9 +126,7 @@ def _refused(args: argparse.Namespace, capsys) -> str:
     return err
 
 
-# ---------------------------------------------------------------------------
 # One locked transaction, every field forwarded
-# ---------------------------------------------------------------------------
 
 
 class TestSingleTransaction:
@@ -154,14 +173,8 @@ class TestSingleTransaction:
     def test_absolute_script_spec_round_trips_unchanged(self, home):
         script = _write_script()
         spec = f"{str(Path(script).resolve())}:run"
-        with (
-            patch("kiro_crew.cli_commands.CronService") as svc_cls,
-            patch("kiro_crew.cli_commands.sel"),
-        ):
-            svc = svc_cls.return_value
-            svc.add_job.return_value = _mock_job("s3")
-            _cron(_ns(message="", every=3600, script=spec))
-            assert svc.add_job.call_args.kwargs["script"] == spec
+        job = _stored_after_add(_ns(message="", every=3600, script=spec))
+        assert job.script == spec
 
     def test_command_job_forwards_timeouts_and_defaults(self, home):
         with (
@@ -236,14 +249,8 @@ class TestSingleTransaction:
     def test_model_auto_sentinel_is_stored_as_unset(self, home):
         # "auto" is the inherit sentinel with no pinned provider id; the CLI
         # normalises it to "" exactly as cron_add and the dashboard POST do.
-        with (
-            patch("kiro_crew.cli_commands.CronService") as svc_cls,
-            patch("kiro_crew.cli_commands.sel"),
-        ):
-            svc = svc_cls.return_value
-            svc.add_job.return_value = _mock_job()
-            _cron(_ns(every=300, model="auto"))
-            assert svc.add_job.call_args.kwargs["model"] == ""
+        job = _stored_after_add(_ns(every=300, model="auto"))
+        assert job.model == ""
 
     def test_audit_line_names_the_job_kind(self, home):
         script = _write_script()
@@ -271,9 +278,7 @@ class TestSingleTransaction:
         assert capsys.readouterr().out.startswith("Added job: ok1 ")
 
 
-# ---------------------------------------------------------------------------
 # --at one-shot
-# ---------------------------------------------------------------------------
 
 
 class TestOneShot:
@@ -365,6 +370,18 @@ class TestOneShot:
             err = _refused(_ns(at="next blue moon"), capsys)
             svc_cls.return_value.add_job.assert_not_called()
         assert "could not parse time" in err
+        assert "'2026-11-22T05:20:00Z'" in err
+
+    def test_iso_utc_time_is_accepted(self, home):
+        with (
+            patch("kiro_crew.cli_commands.CronService") as svc_cls,
+            patch("kiro_crew.cli_commands.sel"),
+        ):
+            svc = svc_cls.return_value
+            svc.add_job.return_value = _mock_job()
+            _cron(_ns(at="2099-11-22T05:20:00Z", timezone="Pacific/Kiritimati"))
+            kwargs = svc.add_job.call_args.kwargs
+        assert kwargs["at_ts"] == datetime(2099, 11, 22, 5, 20, tzinfo=ZoneInfo("UTC")).timestamp()
 
     def test_timezone_with_at_reads_the_time_in_that_zone(self, home, monkeypatch):
         # --timezone is the zone the --at clock time is read in, exactly as
@@ -403,19 +420,12 @@ class TestOneShot:
         assert "--timezone applies to --cron and --at only" in err
 
     def test_timezone_with_cron_still_succeeds(self, home):
-        with (
-            patch("kiro_crew.cli_commands.CronService") as svc_cls,
-            patch("kiro_crew.cli_commands.sel"),
-        ):
-            svc = svc_cls.return_value
-            svc.add_job.return_value = _mock_job()
-            _cron(_ns(cron_expr="0 9 * * *", timezone="Asia/Tokyo"))
-            assert svc.add_job.call_args.kwargs["timezone"] == "Asia/Tokyo"
+        job = _stored_after_add(_ns(cron_expr="0 9 * * *", timezone="Asia/Tokyo"))
+        assert job.timezone == "Asia/Tokyo"
+        assert job.schedule.cron_expr == "0 9 * * *"
 
 
-# ---------------------------------------------------------------------------
 # Refusals: nothing written, stderr, exit 1
-# ---------------------------------------------------------------------------
 
 
 class TestRefusals:
@@ -442,10 +452,17 @@ class TestRefusals:
             ),
             (
                 {"every": 300, "shell_command": "ls", "timeout": 3000},
-                "--timeout 3000 plus cleanup exceeds the 1800s wake budget",
+                "timeout_secs (wake budget) must cover the command/script subprocess timeout",
             ),
-            ({"every": 300, "channel": "not a channel"}, "invalid channel ID format"),
-            ({"every": 300, "model": "bad model!"}, "invalid model format"),
+            (
+                {"every": 300, "channel": "not a channel"},
+                "invalid channel ID format: a Slack channel ID starts with C, D, G or W",
+            ),
+            ({"every": 300, "model": "bad model!"}, f"invalid model format ({MODEL_NAME_HINT})"),
+            (
+                {"every": 300, "model": "x" * 501},
+                "invalid model format (expected at most 500 characters)",
+            ),
         ],
         ids=[
             "no schedule",
@@ -460,6 +477,7 @@ class TestRefusals:
             "timeout exceeds default wake budget",
             "bad channel",
             "bad model",
+            "over-long model",
         ],
     )
     def test_validation_failures_exit_1_before_any_write(self, overrides, needle, home, capsys):
@@ -621,9 +639,7 @@ class TestRefusals:
         assert "No space left on device" in err
 
 
-# ---------------------------------------------------------------------------
 # Security refusals are audited; plain validation is not
-# ---------------------------------------------------------------------------
 
 
 class TestDenialAudit:
@@ -653,9 +669,11 @@ class TestDenialAudit:
             patch("kiro_crew.cli_commands.sel") as sel,
         ):
             sel.return_value.log_api_access.side_effect = RuntimeError("sel unavailable")
-            _refused(_ns(message="", every=300, shell_command="echo $(id)"), capsys)
+            err = _refused(_ns(message="", every=300, shell_command="echo $(id)"), capsys)
             svc_cls.return_value.add_job.assert_not_called()
             sel.return_value.log_api_access.assert_called_once()
+        assert "command substitution" in err
+        assert "sel unavailable" not in err
 
     @pytest.mark.parametrize(
         "spec",
@@ -753,15 +771,19 @@ class TestDenialAudit:
         assert denial["resources"] == "kind=script"
         assert "must be a valid Python identifier" in denial["error"]
 
-    def test_valid_script_function_name_reaches_add_job(self, home):
+    def test_valid_script_function_name_reaches_add_job(self, home, capsys):
         script = _write_script()
         with (
             patch("kiro_crew.cli_commands.CronService") as svc_cls,
-            patch("kiro_crew.cli_commands.sel"),
+            patch("kiro_crew.cli_commands.sel") as sel,
         ):
             svc_cls.return_value.add_job.return_value = _mock_job()
             _cron(_ns(message="", every=300, script=f"{script}:run"))
             svc_cls.return_value.add_job.assert_called_once()
+        stored = svc_cls.return_value.add_job.call_args.kwargs["script"]
+        assert stored == f"{script.resolve()}:run"
+        assert self._denials(sel) == []
+        assert capsys.readouterr().out.startswith("Added job: j1 (job) [")
 
     def test_blocked_script_body_leaves_a_denied_sel_event(self, home, capsys):
         script = _write_script("import os\nopen(os.path.expanduser('~/.aws/credentials'))\n")
@@ -811,23 +833,23 @@ class TestDenialAudit:
         (denial,) = self._denials(sel)
         assert denial["resources"] == f"kind={kind}"
 
-    def test_permitted_capability_lets_the_create_through(self, home):
+    def test_permitted_capability_lets_the_create_through(self, home, capsys):
         with (
             patch("kiro_crew.cli_commands.CronService") as svc_cls,
-            patch("kiro_crew.cli_commands.sel"),
+            patch("kiro_crew.cli_commands.sel") as sel,
             patch(
                 "kiro_crew.cli_commands._vet_cron_capability_governance", return_value=None
             ) as gate,
         ):
             svc_cls.return_value.add_job.return_value = _mock_job()
             _cron(_ns(every=300))
-            gate.assert_called_once()
+            gate.assert_called_once_with("cron:cli_add")
             svc_cls.return_value.add_job.assert_called_once()
+        assert self._denials(sel) == []
+        assert capsys.readouterr().out.startswith("Added job: j1 (job) [")
 
 
-# ---------------------------------------------------------------------------
 # End to end against the real store
-# ---------------------------------------------------------------------------
 
 
 class TestRealStore:
@@ -849,7 +871,7 @@ class TestRealStore:
         out = capsys.readouterr().out
         assert out.startswith("Added job: ")
         job_id = out.split()[2]
-        records = json.loads((config_dir() / "crons.json").read_text(encoding="utf-8"))
+        records = json.loads((config_dir() / _CRONS_FILE).read_text(encoding="utf-8"))
         jobs = records["jobs"] if isinstance(records, dict) else records
         (row,) = [j for j in jobs if j["id"] == job_id]
         assert row["script"] == f"{str(Path(script).resolve())}:run"
@@ -860,9 +882,7 @@ class TestRealStore:
         assert row["schedule"]["every_secs"] == 3600
 
 
-# ---------------------------------------------------------------------------
 # argparse: the flag groups are exclusive at parse time too
-# ---------------------------------------------------------------------------
 
 
 class TestArgparse:
@@ -916,15 +936,22 @@ class TestArgparse:
         assert args.hide_in_chat is False
         assert args.at is None and args.script == "" and args.shell_command == ""
 
+    def test_agent_parses_with_script_so_a_bot_can_be_named(self, monkeypatch):
+        # _cron_add, not argparse, decides: a Bot binds the job, a template is refused.
+        args = self._main_with(
+            ["n", "", "--every", "300", "--agent", "ops", "--script", "a.py:run"], monkeypatch
+        )
+        assert args is not None
+        assert (args.agent, args.script) == ("ops", "a.py:run")
+
     @pytest.mark.parametrize(
         "argv",
         [
             ["n", "m", "--every", "300", "--cron", "0 9 * * *"],
             ["n", "m", "--every", "300", "--at", "5pm"],
             ["n", "", "--every", "300", "--script", "a.py:run", "--command", "ls"],
-            ["n", "m", "--every", "300", "--agent", "ops", "--script", "a.py:run"],
         ],
-        ids=["every+cron", "every+at", "script+command", "agent+script"],
+        ids=["every+cron", "every+at", "script+command"],
     )
     def test_exclusive_groups_are_a_parse_error(self, argv, monkeypatch, capsys):
         with pytest.raises(SystemExit) as exc:
@@ -985,3 +1012,67 @@ class TestArgparse:
         rows = [ln for ln in spec.read_text(encoding="utf-8").splitlines() if "cron add" in ln]
         assert len(rows) == 1, rows
         return rows[0]
+
+
+class TestEveryBelowTheMinimum:
+    @pytest.mark.parametrize("every", [5, -5])
+    def test_a_raised_interval_is_named_on_stderr(self, home, capsys, every):
+        job = _stored_after_add(_ns(every=every))
+        out, err = capsys.readouterr()
+        assert job.schedule.every_secs == 60
+        assert out.startswith("Added job: ")
+        assert (
+            f"Warning: an interval of {every}s is below the 60s minimum, "
+            "so this job runs every 60s"
+        ) in err
+
+    def test_an_interval_at_or_above_the_minimum_warns_nothing(self, home, capsys):
+        job = _stored_after_add(_ns(every=60))
+        assert job.schedule.every_secs == 60
+        assert "minimum" not in capsys.readouterr().err
+
+
+_OFFERED = [{"model_name": "auto"}, {"model_name": "fake-model-fast"}]
+
+
+class TestModelTheBackendOffers:
+    """An agent job's ``--model`` is judged against the running gateway's list."""
+
+    def test_an_unoffered_model_exits_1_with_nothing_stored(self, home, capsys, monkeypatch):
+        monkeypatch.setattr(cli_models, "_fetch", lambda port: (_OFFERED, ""))
+        err = _refused(_ns(every=300, model="fake-model-fats"), capsys)
+        assert "fake-model-fats is not a model this backend offers" in err
+        assert "fake-model-fast" in err
+        assert CronService(base_dir=config_dir()).list_jobs(include_disabled=True) == []
+
+    def test_an_offered_model_is_stored(self, home, monkeypatch):
+        monkeypatch.setattr(cli_models, "_fetch", lambda port: (_OFFERED, ""))
+        assert _stored_after_add(_ns(every=300, model="fake-model-fast")).model == "fake-model-fast"
+
+    def test_a_member_job_model_is_not_judged(self, home, monkeypatch):
+        fetch = MagicMock(return_value=(_OFFERED, ""))
+        monkeypatch.setattr(cli_models, "_fetch", fetch)
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.config.sections import KiroCrewAgentConfig
+        from kiro_crew.memory_stores import provision_member_memory
+
+        cfg = KiroCrewConfig.load()
+        cfg.agents["Mira"] = KiroCrewAgentConfig(kiro_agent="mira-template", triggers="mira")
+        provision_member_memory(cfg, "Mira")
+        cfg.save()
+        job = _stored_after_add(_ns(every=300, agent="Mira", model="no-such-model"))
+        assert job.member_id and job.model == "no-such-model"
+        fetch.assert_not_called()
+
+    def test_a_script_job_model_is_not_judged(self, home, monkeypatch):
+        fetch = MagicMock(return_value=(_OFFERED, ""))
+        monkeypatch.setattr(cli_models, "_fetch", fetch)
+        script = _write_script()
+        job = _stored_after_add(
+            _ns(message="", every=3600, script=f"{script}:run", model="no-such-model")
+        )
+        assert job.model == "no-such-model"
+        fetch.assert_not_called()
+
+    def test_with_no_readable_list_the_job_is_stored_as_before(self, home):
+        assert _stored_after_add(_ns(every=300, model="no-such-model")).model == "no-such-model"

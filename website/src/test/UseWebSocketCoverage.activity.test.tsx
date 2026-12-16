@@ -179,6 +179,18 @@ describe('useWebSocket frame router', () => {
     expect(chat().folderSuggestions[BACKGROUND]).toBeUndefined()
   })
 
+  it('marks a folder suggestion the backend already applied, and only on an explicit true', () => {
+    const { ws } = mount()
+    const frame = (slot: string, applied: unknown) => ({
+      type: 'slot_folder_suggestion',
+      data: { slot, folder_id: 'f1', folder_name: 'Reviews', ts: 12, applied },
+    })
+    act(() => { ws.simulateMessage(frame(ACTIVE, true)) })
+    act(() => { ws.simulateMessage(frame(BACKGROUND, 'yes')) })
+    expect(chat().folderSuggestions[ACTIVE]).toMatchObject({ folderId: 'f1', applied: true })
+    expect(chat().folderSuggestions[BACKGROUND]).not.toHaveProperty('applied')
+  })
+
   it('records a plain activity event without disturbing the model catalog', () => {
     const { ws } = mount()
     act(() => {
@@ -288,6 +300,25 @@ describe('useWebSocket frame router', () => {
     }
   })
 
+  it('re-reads the app list in every tab on an app_state frame (an app turned off elsewhere)', () => {
+    const { ws } = mount()
+    let changed = 0
+    const states: unknown[] = []
+    const listener = () => { changed += 1 }
+    const onState = (e: Event) => { states.push((e as CustomEvent).detail) }
+    window.addEventListener('mc:apps-changed', listener)
+    window.addEventListener('mc:app-state', onState)
+    try {
+      act(() => { ws.simulateMessage({ type: 'app_state', data: { app: 'bvtest', enabled: false, seq: 7, boot: '42' } }) })
+      expect(changed).toBe(1)
+      // The typed event a mounted BrowserView follows (its page does not re-read the list).
+      expect(states).toEqual([{ app: 'bvtest', enabled: false, seq: 7, boot: '42' }])
+    } finally {
+      window.removeEventListener('mc:apps-changed', listener)
+      window.removeEventListener('mc:app-state', onState)
+    }
+  })
+
   it('tracks a dynamic-workflow run and a side-conversation result', () => {
     const { ws } = mount()
     act(() => {
@@ -310,11 +341,14 @@ describe('useWebSocket frame router', () => {
       ws.simulateMessage({ type: 'context_usage', data: { slot: ACTIVE, pct: 42, used_tokens: 4200, window_tokens: 10000 } })
       ws.simulateMessage({ type: 'chat_status', data: { slot: ACTIVE, status: 'Compacting…' } })
     })
+    // The status line lands with the frame's stream flush.
+    act(() => { const pending = rafCbs; rafCbs = []; pending.forEach(cb => cb(0)) })
     expect(chat().slotContextPct[ACTIVE]).toBe(42)
     expect(chat().slotStatusDetail[ACTIVE]).toMatchObject({ kind: 'thinking', label: 'Compacting…' })
 
     // A status frame with no text is ignored rather than clearing the detail.
     act(() => { ws.simulateMessage({ type: 'chat_status', data: { slot: ACTIVE } }) })
+    act(() => { const pending = rafCbs; rafCbs = []; pending.forEach(cb => cb(0)) })
     expect(chat().slotStatusDetail[ACTIVE]).toMatchObject({ kind: 'thinking', label: 'Compacting…' })
   })
 
@@ -437,19 +471,50 @@ describe('useWebSocket frame router', () => {
     expect(testQueryClient.getQueryData(['session-automation', ACTIVE])).toBeNull()
   })
 
+  it('keeps a running loop the slot cold read landed while the seed was in flight', async () => {
+    // The chat page's cold read writes only the per-slot query, so a slot
+    // the seed protects because of that read must still reach the map the
+    // sidebar reads, or its row loses the loop chip the header still shows.
+    const loop = {
+      id: 'loop-1', slot_key: ACTIVE, message: 'go', idle_secs: 60,
+      active: true, cycle_count: 95, max_cycles: 400, last_fire_ts: 0,
+    }
+    let resolveList!: (value: { enabled: boolean; loops: unknown[] }) => void
+    vi.mocked(api.autonudgeList).mockImplementationOnce(() => new Promise(resolve => { resolveList = resolve }))
+    renderHook(() => useWebSocket(), { wrapper })
+    await act(async () => {
+      WS_INSTANCES[0].simulateOpen()
+      await Promise.resolve()
+    })
+
+    act(() => {
+      testQueryClient.setQueryData(['session-automation', ACTIVE], normalizeAutomationRecord(loop))
+    })
+    await act(async () => {
+      resolveList({ enabled: true, loops: [loop] })
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(chat().automations[ACTIVE]).toMatchObject({
+      kind: 'legacy_goal_loop', active: true, cycleCount: 95,
+    })
+  })
+
   it('ignores an autonudge frame with no slot', () => {
     const { ws } = mount()
     act(() => { ws.simulateMessage({ type: 'autonudge_state', data: { event: 'fired' } }) })
     expect(chat().automations).toEqual({})
   })
 
-  it('shows update progress and clears it on the done step', () => {
+  it('shows update progress and keeps the done step for the update flow', () => {
     const { ws } = mount()
     act(() => { ws.simulateMessage({ type: 'update_progress', data: { step: 'download', detail: '40%' } }) })
     expect(dash().updateProgress).toEqual({ step: 'download', detail: '40%' })
 
     act(() => { ws.simulateMessage({ type: 'update_progress', data: { step: 'done', detail: '' } }) })
-    expect(dash().updateProgress).toBeNull()
+    expect(dash().updateProgress).toEqual({ step: 'done', detail: '' })
   })
 
   it('bumps the refresh trigger for a session restart and a refine frame', () => {
@@ -460,19 +525,6 @@ describe('useWebSocket frame router', () => {
       ws.simulateMessage({ type: 'refine', data: {} })
     })
     expect(dash().refreshTrigger).toBe(before + 2)
-  })
-
-  it('tracks aggregate subagent status and per-agent text', () => {
-    const { ws } = mount()
-    act(() => {
-      ws.simulateMessage({ type: 'subagent_status', data: { slot: ACTIVE, running: 2, agents: [] } })
-      ws.simulateMessage({ type: 'subagent_text', data: { slot: ACTIVE, id: 'ag-1', text: 'progress' } })
-      // Neither arm dispatches without the identifying fields.
-      ws.simulateMessage({ type: 'subagent_status', data: { running: 5 } })
-      ws.simulateMessage({ type: 'subagent_text', data: { slot: ACTIVE, text: 'no id' } })
-    })
-    expect(dash().subagentRunning[ACTIVE]).toBe(2)
-    expect(dash().subagentText[ACTIVE]?.['ag-1']).toBe('progress')
   })
 
   it('re-broadcasts every channel frame on one window event', () => {
@@ -496,9 +548,9 @@ describe('useWebSocket frame router', () => {
     }
   })
 
-  it('re-broadcasts tool_call so the Browser panel can open on a browse', () => {
-    // ChatPage listens for this to auto-open the panel when a shell call turns out
-    // to be `playwright-cli`. Without the re-broadcast the listener is live code
+  it('re-broadcasts tool_call as a window event for page-level listeners', () => {
+    // Page-level listeners react to tool calls as they stream (the transcript's
+    // activity cues). Without the re-broadcast the listener is live code
     // that can never fire, which is exactly how the previous frame-based trigger
     // broke when its producer was removed.
     const { ws } = mount()
@@ -511,12 +563,12 @@ describe('useWebSocket frame router', () => {
           type: 'tool_call',
           data: {
             slot: ACTIVE, tool: 'execute_bash', kind: 'tool', purpose: 'open a page',
-            input_preview: 'playwright-cli open https://example.com', is_shell: true,
+            input_preview: 'curl -sS https://example.com', is_shell: true,
           },
         })
       })
       expect(seen).toHaveLength(1)
-      expect((seen[0] as { input_preview: string }).input_preview).toContain('playwright-cli')
+      expect((seen[0] as { input_preview: string }).input_preview).toContain('curl')
     } finally {
       window.removeEventListener('kirocrew-tool-call', onTool)
     }
@@ -580,7 +632,7 @@ describe('useWebSocket frame router', () => {
       const { ws } = mount()
       act(() => {
         ws.simulateMessage({ type: 'notification', data: { kind: 'info', title: 'Boom', ts: '1' } })
-        ws.simulateMessage({ type: 'approval', data: { id: 'ap-boom', slot: ACTIVE, tool: 'execute_bash', ts: 2 } })
+        ws.simulateMessage({ type: 'approval', data: { id: 'ap-boom', instance: 'inst-ap-boom', slot: ACTIVE, tool: 'execute_bash', ts: 2 } })
         ws.simulateMessage({ type: 'chat_done', data: { slot: ACTIVE } })
       })
       // Each arm swallowed the listener failure and completed its real work.
@@ -618,5 +670,16 @@ describe('useWebSocket frame router', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it("a peer's steer echo keeps its gateway-set sender (meta.relay), and drops a malformed one", () => {
+    const { ws } = mount()
+    act(() => {
+      ws.simulateMessage({ type: 'steer_push', data: { slot: ACTIVE, content: 'peer steer', ts: '30', steerState: 'consumed', meta: { relay: { senderKey: 'chat-1', via: 'session_send' } } } })
+      ws.simulateMessage({ type: 'steer_push', data: { slot: ACTIVE, content: 'bad relay', ts: '31', meta: { relay: { via: 'session_send' } } } })
+    })
+    const steers = chat().messages.filter(m => m.meta?.steer === true)
+    expect(steers[0]?.meta?.relay).toEqual({ senderKey: 'chat-1', via: 'session_send' })
+    expect(steers[1]?.meta?.relay).toBeUndefined()
   })
 })

@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest'
 import { keepInLibrary, libraryView } from '../pages/apps/useAppsData'
 import type { LibrarySlot } from '../pages/apps/useAppsData'
 import type { InstalledApp } from '../components/appstore/types'
+import { wheelCopyDrift } from './shippedWheelCopies'
 
 /**
  * Library tab filter -- the page's own `keepInLibrary` predicate, imported.
@@ -19,14 +20,14 @@ import type { InstalledApp } from '../components/appstore/types'
 type LibraryEntry = Pick<InstalledApp, 'origin' | 'enabled' | 'manifest'> & { name: string }
 
 const overlayApp = (enabled: boolean): LibraryEntry => ({
-  name: 'command-bar',
+  name: 'launcher',
   enabled,
   origin: 'builtin',
-  manifest: { ui: { overlays: [{ id: 'command-bar', replaces: 'quick-search' }] } },
+  manifest: { ui: { overlays: [{ id: 'launcher', replaces: 'quick-search' }] } },
 } as LibraryEntry)
 
 const plainBuiltin = (enabled: boolean): LibraryEntry => ({
-  name: 'papyrus',
+  name: 'mochi',
   enabled,
   origin: 'builtin',
 } as LibraryEntry)
@@ -156,79 +157,6 @@ describe('libraryView holds a row in place across a toggle', () => {
 })
 
 /**
- * The "enabled only" view control participates in `libraryView`'s `listed`
- * decision through the SAME `wasEnabled` latch the ordering reads — it is not a
- * filter layered on top. `showAll` on is the reachability the store depends on
- * (every admissible row); `showAll` off is the enabled group, which the latch
- * lets a just-disabled row stay in.
- */
-describe('libraryView composes the enabled-only view with the latch', () => {
-  const named = (name: string, enabled: boolean, over: Partial<LibraryEntry> = {}): LibraryEntry => ({
-    name, enabled, origin: 'builtin', ...over,
-  } as LibraryEntry)
-
-  it('off view hides a builtin that was never enabled this visit', () => {
-    // The ~20 default-off builtins are exactly this: admissible (keepInLibrary
-    // true) but never enabled, so the off view drops them — the clutter #9473
-    // is about.
-    const view = new Map<string, LibrarySlot>()
-    const out = libraryView([named('alpha', true), named('zeta', false)], view, false)
-    expect(out.map(a => a.name)).toEqual(['alpha'])
-  })
-
-  it('off view keeps a row the reader just disabled — the vanishing it prevents', () => {
-    // The sequence is the whole point: list with the row enabled, disable it,
-    // and it must still be listed. A plain filter over the enabled state would
-    // delete the row under the cursor mid-interaction.
-    const view = new Map<string, LibrarySlot>()
-    const first = libraryView([named('alpha', true), named('zeta', false)], view, false)
-    expect(first.map(a => a.name)).toEqual(['alpha'])
-    // The reader clicks Disable on alpha; the refetched list says enabled false.
-    const after = libraryView([named('alpha', false), named('zeta', false)], view, false)
-    expect(after.map(a => a.name)).toEqual(['alpha'])
-  })
-
-  it('off view still shows an app enabled out-of-band, then keeps it when disabled', () => {
-    // A builtin enabled from elsewhere (Discover, an agent) enters the enabled
-    // group on its first placement and stays through a later disable.
-    const view = new Map<string, LibrarySlot>()
-    expect(libraryView([named('alpha', false)], view, false)).toEqual([])
-    expect(libraryView([named('alpha', true)], view, false).map(a => a.name)).toEqual(['alpha'])
-    expect(libraryView([named('alpha', false)], view, false).map(a => a.name)).toEqual(['alpha'])
-  })
-
-  it('show-all reproduces today\'s list exactly — every keepInLibrary row', () => {
-    // The regression guard for the reachability the issue protects: with the
-    // toggle on, the output is identical to the default `libraryView` (showAll
-    // defaulting true), so a disabled builtin with no Discover row is still
-    // reachable here. Asserted against `keepInLibrary` directly so it cannot
-    // silently narrow.
-    const apps = [
-      named('enabled-builtin', true),
-      named('disabled-builtin', false),
-      named('third-party', false, { origin: 'registry' }),
-      named('hidden-disabled', false, { manifest: { hidden: true } }),
-    ]
-    const shown = libraryView(apps, new Map<string, LibrarySlot>(), true).map(a => a.name)
-    const admissible = apps.filter(keepInLibrary).map(a => a.name)
-    expect(new Set(shown)).toEqual(new Set(admissible))
-    // The hidden disabled builtin is the one keepInLibrary withholds, so it is
-    // absent from BOTH — show-all reveals disabled apps, not concealed ones.
-    expect(shown).not.toContain('hidden-disabled')
-    expect(shown).toContain('disabled-builtin')
-  })
-
-  it('the off view is a strict subset of show-all, never adding a row', () => {
-    const apps = [named('alpha', true), named('zeta', false), named('third', false, { origin: 'registry' })]
-    const all = libraryView(apps, new Map<string, LibrarySlot>(), true).map(a => a.name)
-    const enabledOnly = libraryView(apps, new Map<string, LibrarySlot>(), false).map(a => a.name)
-    expect(enabledOnly.every(name => all.includes(name))).toBe(true)
-    // And the count the "Show N disabled" label names is the difference.
-    expect(all.length - enabledOnly.length).toBe(2)
-  })
-})
-
-/**
  * The same predicate, fed the manifests we actually SHIP rather than fixtures.
  *
  * The cases above pin `keepInLibrary` itself, so they fail if someone rewrites the
@@ -242,7 +170,7 @@ describe('libraryView composes the enabled-only view with the latch', () => {
  */
 describe('every builtin we ship stays reachable while disabled', () => {
   /** Concealment is a product decision; this list is the record of it. */
-  const SANCTIONED_HIDDEN = ['channels', 'workflows']
+  const SANCTIONED_HIDDEN = ['workflows']
 
   const BUILTINS = resolve(__dirname, '../../../src/kiro_crew/apps/builtins')
 
@@ -260,8 +188,10 @@ describe('every builtin we ship stays reachable while disabled', () => {
 
   it('reads the real manifests', () => {
     // Guards the walk itself: a bad path yields an empty list, and every
-    // assertion below would then pass over nothing.
-    expect(shipped.length).toBeGreaterThan(10)
+    // assertion below would then pass over nothing. Compared by name with the
+    // shipped-copies list, so it holds through each wheel-copy deletion.
+    expect(wheelCopyDrift(shipped.map(m => m.name)), 'the walk reads every shipped app.json')
+      .toEqual({ added: [], dropped: [] })
   })
 
   it('lists every builtin that does not conceal itself, while disabled', () => {
@@ -280,13 +210,13 @@ describe('every builtin we ship stays reachable while disabled', () => {
     expect(keepInLibrary(asDisabled(awsControl!))).toBe(true)
   })
 
-  it('holds the set of self-concealing builtins to the sanctioned two', () => {
+  it('holds the set of self-concealing builtins to the sanctioned one', () => {
     // Not a style rule. A new name here is an app reachable from no tab, so it
     // has to be chosen deliberately and land in this list with it.
     expect(shipped.filter(m => m.hidden).map(m => m.name).sort()).toEqual(SANCTIONED_HIDDEN)
   })
 
-  it('withholds those two while they are disabled, from their real manifests', () => {
+  it('withholds that one while it is disabled, from its real manifest', () => {
     // The contrast case, asserted over shipped bytes rather than a fixture: if
     // `hidden` stopped being honoured, the assertions above would still pass
     // (the flag is present either way) while concealment silently stopped

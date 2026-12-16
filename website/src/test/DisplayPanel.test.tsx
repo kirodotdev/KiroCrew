@@ -1,14 +1,23 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor, within, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
+import { screen, waitFor, within, fireEvent, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DisplayPanel } from '../pages/settings/DisplayPanel'
+import { GeneralSettings } from '../pages/settings/GeneralSettings'
+import { SessionColorsSettings } from '../pages/settings/SessionColorsSettings'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
+import { experiencePack, readExperience, saveExperienceChoice } from '../utils/themeConsent'
+import { registerThemeBranding } from '../themeBranding'
+import type { ThemeSchedule } from '../utils/themeSchedule'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 // The rail mounts one item at a time; each describe sets the item it exercises
 // in its beforeEach and renders through this helper.
 let displaySub = 'view'
 const renderPanel = () => renderWithProviders(<DisplayPanel />, { route: `/settings?tab=display&sub=${displaySub}` })
+// The desktop-app rows moved to Settings > General (GeneralSettings.tsx); their
+// blocks below render that page instead of the Display panel.
+const renderGeneral = () => renderWithProviders(<GeneralSettings />, { route: '/settings/general' })
 
 // Mock useZoomCtx — DisplayPanel uses it for zoom/font controls. The object is
 // module-scoped and mutable so individual tests can flip zoomSupported to
@@ -302,6 +311,114 @@ describe('DisplayPanel – theme install', () => {
     spy.mockRestore()
   })
 
+  describe('Browse… for a local theme folder', () => {
+    const setBridge = (bridge: unknown) => {
+      ;(window as { folderPickAPI?: unknown }).folderPickAPI = bridge
+    }
+    afterEach(() => {
+      delete (window as { folderPickAPI?: unknown }).folderPickAPI
+    })
+    const chooseLocalFolder = async () => {
+      fireEvent.click(screen.getByRole('combobox', { name: 'Theme source' }))
+      fireEvent.click(await screen.findByRole('option', { name: 'Local folder' }))
+    }
+
+    it('is absent in a plain browser tab, where no native chooser exists', async () => {
+      renderPanel()
+      await chooseLocalFolder()
+      expect(screen.queryByRole('button', { name: 'Browse…' })).toBeNull()
+      await waitForMenuFocusRestore()
+    })
+
+    it('is absent for a GitHub source even when the shell can pick', async () => {
+      setBridge({ available: vi.fn().mockResolvedValue(true), pick: vi.fn() })
+      renderPanel()
+      expect(screen.queryByRole('button', { name: 'Browse…' })).toBeNull()
+    })
+
+    it('fills the location with the chosen folder and installs only on Install', async () => {
+      const pick = vi.fn().mockResolvedValue('/Users/me/themes/haunted')
+      setBridge({ available: vi.fn().mockResolvedValue(true), pick })
+      const spy = vi.spyOn(api, 'installTheme').mockResolvedValue({ ok: true, slug: 'haunted' })
+      renderPanel()
+      await chooseLocalFolder()
+      expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled()
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Browse…' }))
+      await waitFor(() => {
+        expect(screen.getByLabelText('Theme source location')).toHaveValue('/Users/me/themes/haunted')
+      })
+      // With a location in place, Install is the enabled next step.
+      expect(screen.getByRole('button', { name: 'Install' })).toBeEnabled()
+      expect(spy).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByText('Install'))
+      await waitFor(() => {
+        expect(spy).toHaveBeenCalledWith({ type: 'local', path: '/Users/me/themes/haunted' })
+      })
+      spy.mockRestore()
+    })
+
+    it('leaves the field alone on cancel and explains a chooser that could not open', async () => {
+      const pick = vi.fn().mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('dialog failed'))
+      setBridge({ available: vi.fn().mockResolvedValue(true), pick })
+      renderPanel()
+      await chooseLocalFolder()
+      const location = screen.getByLabelText('Theme source location')
+      fireEvent.change(location, { target: { value: '/typed/path' } })
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Browse…' }))
+      await waitFor(() => expect(pick).toHaveBeenCalledTimes(1))
+      // The chooser starts in the folder already typed in the field.
+      expect(pick).toHaveBeenCalledWith('/typed/path')
+      expect(location).toHaveValue('/typed/path')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Browse…' }))
+      expect(await screen.findByText('The folder chooser could not open. Type the path instead.')).toBeInTheDocument()
+      expect(location).toHaveValue('/typed/path')
+    })
+  })
+
+  it('picking "Zip file" installs the picked archive via api.installThemeZip', async () => {
+    // The folder-path source names a directory on the GATEWAY host, so a phone
+    // or a browser through a tunnel has nothing to type there. The zip source
+    // uploads the file the browser picked instead.
+    const setColorTheme = vi.fn()
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      setColorTheme,
+      loadCustomThemes: vi.fn().mockResolvedValue(true),
+    }))
+    const zipSpy = vi.spyOn(api, 'installThemeZip').mockResolvedValue({ ok: true, slug: 'haunted-crew' })
+    const pathSpy = vi.spyOn(api, 'installTheme')
+    renderPanel()
+
+    const trigger = screen.getByRole('combobox', { name: 'Theme source' })
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('option', { name: 'Zip file' }))
+    expect(trigger).toHaveTextContent('Zip file')
+    expect(screen.queryByLabelText('Theme source location')).not.toBeInTheDocument()
+
+    const install = screen.getByText('Install').closest('button')!
+    expect(install).toBeDisabled()
+
+    const file = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], 'haunted-crew.zip', {
+      type: 'application/zip',
+    })
+    fireEvent.change(screen.getByTestId('theme-zip-input'), { target: { files: [file] } })
+    expect(screen.getByRole('button', { name: 'haunted-crew.zip' })).toBeInTheDocument()
+    expect(install).toBeEnabled()
+
+    fireEvent.click(install)
+    await waitFor(() => expect(zipSpy).toHaveBeenCalledWith(file))
+    await waitFor(() => expect(setColorTheme).toHaveBeenCalledWith('custom-haunted-crew'))
+    expect(pathSpy).not.toHaveBeenCalled()
+    // A finished install clears the pick, so a second click cannot resend it.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Choose a .zip file' })).toBeInTheDocument())
+    zipSpy.mockRestore()
+    pathSpy.mockRestore()
+  })
+
   it('an install whose list refresh failed never selects the pack on its own', async () => {
     // Install lands, the list refresh fails: the notice under the picker says
     // so at once. When a catalog fetch later LANDS (Retry, a background refetch,
@@ -442,6 +559,236 @@ describe('DisplayPanel – plain diffs setting lives on the Chat tab', () => {
   })
 })
 
+// Settings > General > Desktop app (#12204). The row mounts only after
+// the main window's close-action read succeeds, so these drive it through the
+// real page: its late-mount highlight anchor and its save-failure notice are
+// composed here, not in the hook or the toggle primitive.
+describe('GeneralSettings – desktop app close-button row', () => {
+  const ROW_ID = 'display.keep-running-in-the-background-after-closing-the-window'
+  const LABEL = 'Keep running in the background after closing the window'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+  afterEach(() => {
+    delete (window as unknown as { closeActionAPI?: unknown }).closeActionAPI
+  })
+
+  it('stays absent without the bridge (browser, PWA)', () => {
+    renderGeneral()
+    expect(screen.queryByRole('switch', { name: LABEL })).toBeNull()
+  })
+
+  it('mounts after the read with its highlight anchor, and reports a failed save', async () => {
+    let answerGet: (v: string) => void = () => {}
+    let refuseSet: () => void = () => {}
+    const closeActionAPI = {
+      get: vi.fn(() => new Promise<string>(resolve => { answerGet = resolve })),
+      set: vi.fn(() => new Promise<string>((_resolve, reject) => {
+        refuseSet = () => reject(new Error("close-action:set is restricted to the main window's dashboard"))
+      })),
+    }
+    ;(window as unknown as { closeActionAPI?: unknown }).closeActionAPI = closeActionAPI
+    const { container } = renderGeneral()
+
+    // Not yet answered: no row, so a deep link must wait for its anchor.
+    expect(container.querySelector(`[data-setting-id="${ROW_ID}"]`)).toBeNull()
+    await act(async () => { answerGet('background') })
+    const row = await waitFor(() => {
+      const el = container.querySelector(`[data-setting-id="${ROW_ID}"]`)
+      expect(el).not.toBeNull()
+      return el as HTMLElement
+    })
+    const toggle = within(row).getByRole('switch', { name: LABEL })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+
+    fireEvent.click(toggle)
+    expect(closeActionAPI.set).toHaveBeenCalledWith('quit')
+    await act(async () => { refuseSet() })
+
+    expect(await screen.findByText("Couldn't save this setting. Nothing changed. Try again.")).toBeInTheDocument()
+    const after = within(container.querySelector(`[data-setting-id="${ROW_ID}"]`) as HTMLElement)
+      .getByRole('switch', { name: LABEL })
+    expect(after).toHaveAttribute('aria-checked', 'true')
+    expect(after).not.toBeDisabled()
+  })
+})
+
+// Settings > General > Desktop app > Show tray icon (#21924). Off macOS
+// the icon is the way back to a window the close button hid, so the main
+// process locks it on until the close button quits; the row reads its state
+// again whenever the close-button value changes.
+describe('GeneralSettings – desktop app tray icon row', () => {
+  const CLOSE_LABEL = 'Keep running in the background after closing the window'
+  const TRAY_LABEL = 'Show tray icon'
+
+  // A stand-in for the main process on Windows or Linux.
+  function fakeMain() {
+    const state = { close: 'background', show: true }
+    const tray = () => ({ show: state.close === 'quit' ? state.show : true, canHide: state.close === 'quit' })
+    const trayIconAPI = {
+      get: vi.fn(async () => tray()),
+      set: vi.fn(async (show: boolean) => {
+        if (show || state.close === 'quit') state.show = show
+        return tray()
+      }),
+    }
+    const w = window as unknown as { closeActionAPI?: unknown, trayIconAPI?: unknown }
+    w.closeActionAPI = {
+      get: vi.fn(async () => state.close),
+      set: vi.fn(async (value: string) => { state.close = value; return state.close }),
+    }
+    w.trayIconAPI = trayIconAPI
+    return trayIconAPI
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+  afterEach(() => {
+    const w = window as unknown as { closeActionAPI?: unknown, trayIconAPI?: unknown }
+    delete w.closeActionAPI
+    delete w.trayIconAPI
+  })
+
+  it('is locked on with its reason while the close button hides the window, and unlocks once it quits', async () => {
+    const trayIconAPI = fakeMain()
+    renderGeneral()
+
+    const tray = await screen.findByRole('switch', { name: TRAY_LABEL })
+    expect(tray).toHaveAttribute('aria-checked', 'true')
+    expect(tray).toHaveAttribute('aria-disabled', 'true')
+    const note = screen.getByText(/because it is how you open the window again/)
+    expect(tray.getAttribute('aria-describedby')).toContain(note.id)
+
+    fireEvent.click(screen.getByRole('switch', { name: CLOSE_LABEL }))
+    await waitFor(() => expect(screen.getByRole('switch', { name: TRAY_LABEL })).not.toHaveAttribute('aria-disabled', 'true'))
+    expect(screen.queryByText(/because it is how you open the window again/)).toBeNull()
+
+    fireEvent.click(screen.getByRole('switch', { name: TRAY_LABEL }))
+    expect(trayIconAPI.set).toHaveBeenCalledWith(false)
+    await waitFor(() => expect(screen.getByRole('switch', { name: TRAY_LABEL })).toHaveAttribute('aria-checked', 'false'))
+  })
+})
+
+// Settings > General > Desktop app > Minimize to tray (#21924). Offered
+// only where a tray can bring the window back, and locked off while the tray
+// icon is hidden; the row reads its state again whenever the icon changes.
+describe('GeneralSettings – desktop app minimize to tray row', () => {
+  const TRAY_LABEL = 'Show tray icon'
+  const MINIMIZE_LABEL = 'Minimize to tray'
+  const BRIDGES = ['closeActionAPI', 'trayIconAPI', 'minimizeToTrayAPI'] as const
+
+  // A stand-in for the main process whose close button quits, so the icon can be hidden.
+  function fakeMain(offered: boolean) {
+    const state = { show: true, on: false }
+    const minimize = () => ({ on: state.show && state.on, offered, canEnable: offered && state.show })
+    const minimizeToTrayAPI = {
+      get: vi.fn(async () => minimize()),
+      set: vi.fn(async (on: boolean) => {
+        if (!on || minimize().canEnable) state.on = on
+        return minimize()
+      }),
+    }
+    const w = window as unknown as Record<(typeof BRIDGES)[number], unknown>
+    w.closeActionAPI = { get: vi.fn(async () => 'quit'), set: vi.fn(async (value: string) => value) }
+    w.trayIconAPI = {
+      get: vi.fn(async () => ({ show: state.show, canHide: true })),
+      set: vi.fn(async (show: boolean) => { state.show = show; return { show, canHide: true } }),
+    }
+    w.minimizeToTrayAPI = minimizeToTrayAPI
+    return minimizeToTrayAPI
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+  afterEach(() => {
+    const w = window as unknown as Record<string, unknown>
+    for (const bridge of BRIDGES) delete w[bridge]
+  })
+
+  it('turns on, and is locked off with its reason while the tray icon is hidden', async () => {
+    const minimizeToTrayAPI = fakeMain(true)
+    renderGeneral()
+
+    fireEvent.click(await screen.findByRole('switch', { name: MINIMIZE_LABEL }))
+    expect(minimizeToTrayAPI.set).toHaveBeenCalledWith(true)
+    await waitFor(() => expect(screen.getByRole('switch', { name: MINIMIZE_LABEL })).toHaveAttribute('aria-checked', 'true'))
+
+    fireEvent.click(await screen.findByRole('switch', { name: TRAY_LABEL }))
+    await waitFor(() => expect(screen.getByRole('switch', { name: MINIMIZE_LABEL })).toHaveAttribute('aria-disabled', 'true'))
+    const minimize = screen.getByRole('switch', { name: MINIMIZE_LABEL })
+    expect(minimize).toHaveAttribute('aria-checked', 'false')
+    const note = screen.getByText(/Turn on Show tray icon to use this/)
+    expect(minimize.getAttribute('aria-describedby')).toContain(note.id)
+  })
+
+  it('is not offered where no tray can bring the window back', async () => {
+    const minimizeToTrayAPI = fakeMain(false)
+    renderGeneral()
+
+    await screen.findByRole('switch', { name: TRAY_LABEL })
+    await waitFor(() => expect(minimizeToTrayAPI.get).toHaveBeenCalled())
+    await act(async () => { await minimizeToTrayAPI.get.mock.results[0]?.value })
+    expect(screen.queryByRole('switch', { name: MINIMIZE_LABEL })).toBeNull()
+  })
+})
+
+// Settings > General > Desktop app > Hide pets from screen capture. On by
+// default, and offered only where the desktop app can refuse screen capture.
+describe('GeneralSettings – desktop app pet screen-capture row', () => {
+  const CLOSE_LABEL = 'Keep running in the background after closing the window'
+  const LABEL = 'Hide pets from screen capture'
+  const BRIDGES = ['kirocrew', 'closeActionAPI', 'petContentProtectionAPI'] as const
+
+  // A stand-in for the main process on `platform`.
+  function fakeMain(platform: string) {
+    let on = true
+    const petContentProtectionAPI = {
+      get: vi.fn(async () => on),
+      set: vi.fn(async (next: boolean) => { on = next; return on }),
+    }
+    const w = window as unknown as Record<(typeof BRIDGES)[number], unknown>
+    w.kirocrew = { platform }
+    w.closeActionAPI = { get: vi.fn(async () => 'background'), set: vi.fn(async (value: string) => value) }
+    w.petContentProtectionAPI = petContentProtectionAPI
+    return petContentProtectionAPI
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+  afterEach(() => {
+    const w = window as unknown as Record<string, unknown>
+    for (const bridge of BRIDGES) delete w[bridge]
+  })
+
+  it('is on by default on macOS, and turns off', async () => {
+    const petContentProtectionAPI = fakeMain('darwin')
+    renderGeneral()
+
+    const toggle = await screen.findByRole('switch', { name: LABEL })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(toggle)
+    expect(petContentProtectionAPI.set).toHaveBeenCalledWith(false)
+    await waitFor(() => expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'false'))
+  })
+
+  it('is not offered on Linux, where the desktop app cannot refuse screen capture', async () => {
+    const petContentProtectionAPI = fakeMain('linux')
+    renderGeneral()
+
+    await screen.findByRole('switch', { name: CLOSE_LABEL })
+    expect(petContentProtectionAPI.get).not.toHaveBeenCalled()
+    expect(screen.queryByRole('switch', { name: LABEL })).toBeNull()
+  })
+})
+
 describe('DisplayPanel – zoom setting', () => {
   beforeEach(() => {
     displaySub = 'zoom'
@@ -481,7 +828,7 @@ describe('DisplayPanel – zoom setting', () => {
     renderPanel()
 
     expect(screen.getByText('Zoom Level')).toBeInTheDocument()
-    expect(screen.getByText(/Use your browser's zoom/)).toBeInTheDocument()
+    expect(screen.getByTitle(/Use your browser's zoom/)).toBeInTheDocument()
     // No zoom % value button renders in browser mode (other steppers keep theirs).
     expect(screen.queryByText(/^\d+%$/)).not.toBeInTheDocument()
     expect(screen.queryByText('Font Size')).not.toBeInTheDocument()
@@ -538,6 +885,150 @@ describe('DisplayPanel – dropped overrides notice', () => {
     }))
     renderPanel()
     expect(screen.queryByText("Some of this theme's styles were ignored")).not.toBeInTheDocument()
+  })
+})
+
+describe('DisplayPanel – Experience parts of the active Level-2 pack', () => {
+  const RECORD_KEY = 'mc-theme-experience-bikini-bottom'
+  const GRANT_KEY = 'mc-theme-consent-bikini-bottom'
+  const THEMES = [
+    { value: 'default', label: 'Default', custom: false },
+    { value: 'custom-bikini-bottom', label: 'Bikini Bottom', custom: true, installed: true },
+  ]
+  const FULL_ASSETS = {
+    overlays: ['bubbles'],
+    hasAudio: true,
+    hasPersona: true,
+    personaInfo: { sha256: 'sha-abc', chars: 4, text: 'You are Karen.' },
+  }
+  const withTheme = (colorTheme: string, level: number, assets: Record<string, unknown> = FULL_ASSETS) =>
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      colorTheme,
+      allThemes: THEMES,
+      customThemeDataMap: new Map([['bikini-bottom', { slug: 'bikini-bottom', level, assets }]]),
+    }))
+  const part = (name: string) => screen.queryByRole('switch', { name })
+  const record = () => JSON.parse(localStorage.getItem(RECORD_KEY) ?? 'null')
+
+  beforeEach(() => {
+    displaySub = 'theme'
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  it('lists only the parts the active pack ships', () => {
+    withTheme('custom-bikini-bottom', 2, { overlays: ['bubbles'], hasAudio: true })
+    renderPanel()
+    expect(screen.getByRole('group', { name: 'Experience' })).toBeInTheDocument()
+    expect(part('Sounds')).toBeInTheDocument()
+    expect(part('Overlays')).toBeInTheDocument()
+    expect(part('Persona')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['the pack is not Level 2', 'custom-bikini-bottom', 1],
+    ['the pack is not the active theme', 'default', 2],
+  ])('is absent when %s', (_label, colorTheme, level) => {
+    withTheme(colorTheme, level)
+    renderPanel()
+    expect(screen.queryByRole('group', { name: 'Experience' })).not.toBeInTheDocument()
+  })
+
+  it('Sounds and Overlays apply as soon as they are toggled, without a grant', () => {
+    localStorage.setItem(RECORD_KEY, JSON.stringify({ sounds: false, overlays: false, persona: false }))
+    withTheme('custom-bikini-bottom', 2)
+    renderPanel()
+    fireEvent.click(part('Sounds') as HTMLElement)
+    expect(record()).toEqual({ sounds: true, overlays: false, persona: false })
+    expect(part('Sounds')).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(part('Overlays') as HTMLElement)
+    expect(record()).toEqual({ sounds: true, overlays: true, persona: false })
+    expect(localStorage.getItem(GRANT_KEY)).toBeNull()
+  })
+
+  it('Persona on stores the persona as wanted without a grant, so the consent dialog asks about it', () => {
+    localStorage.setItem(RECORD_KEY, JSON.stringify({ sounds: true, overlays: true, persona: false }))
+    withTheme('custom-bikini-bottom', 2)
+    renderPanel()
+    fireEvent.click(part('Persona') as HTMLElement)
+    expect(record()).toEqual({ sounds: true, overlays: true, persona: true })
+    expect(localStorage.getItem(GRANT_KEY)).toBeNull()
+    expect(readExperience('bikini-bottom', experiencePack(FULL_ASSETS)).ask).toEqual(['persona'])
+    // Settings has no confirm step of its own; the switch turns on once the dialog's Save writes the grant.
+    expect(screen.queryByLabelText('Persona text')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
+    expect(part('Persona')).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it('Persona off revokes the grant at once', () => {
+    localStorage.setItem(RECORD_KEY, JSON.stringify({ sounds: true, overlays: true, persona: true }))
+    localStorage.setItem(GRANT_KEY, 'sha-abc')
+    withTheme('custom-bikini-bottom', 2)
+    renderPanel()
+    expect(part('Persona')).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(part('Persona') as HTMLElement)
+    expect(localStorage.getItem(GRANT_KEY)).toBeNull()
+    expect(record()).toEqual({ sounds: true, overlays: true, persona: false })
+  })
+
+  it('Persona on a changed persona drops the old grant and leaves the persona asked about', () => {
+    localStorage.setItem(RECORD_KEY, JSON.stringify({ sounds: true, overlays: true, persona: true }))
+    localStorage.setItem(GRANT_KEY, 'sha-OLD')
+    withTheme('custom-bikini-bottom', 2)
+    renderPanel()
+    expect(part('Persona')).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(part('Persona') as HTMLElement)
+    expect(record()).toEqual({ sounds: true, overlays: true, persona: true })
+    expect(localStorage.getItem(GRANT_KEY)).toBeNull()
+    expect(readExperience('bikini-bottom', experiencePack(FULL_ASSETS)).ask).toEqual(['persona'])
+  })
+
+  it('follows a choice saved by the layer while the panel is open', () => {
+    withTheme('custom-bikini-bottom', 2)
+    renderPanel()
+    expect(part('Overlays')).toHaveAttribute('aria-checked', 'false')
+    act(() => saveExperienceChoice('bikini-bottom', { overlays: true }, null))
+    expect(part('Overlays')).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('a toggle storage refuses shows an error under the section until the next stored toggle', () => {
+    const SAVE_FAILED = "Couldn't save. Browser storage is full or turned off."
+    localStorage.setItem(RECORD_KEY, JSON.stringify({ sounds: false, overlays: false, persona: false }))
+    withTheme('custom-bikini-bottom', 2)
+    renderPanel()
+    expect(screen.queryByText(SAVE_FAILED)).not.toBeInTheDocument()
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    try {
+      fireEvent.click(part('Sounds') as HTMLElement)
+      // The choice is kept for this tab, so the switch moves and the error says it was not stored.
+      expect(part('Sounds')).toHaveAttribute('aria-checked', 'true')
+      expect(screen.getByText(SAVE_FAILED)).toBeInTheDocument()
+    } finally {
+      setItem.mockRestore()
+    }
+    fireEvent.click(part('Overlays') as HTMLElement)
+    expect(record()).toEqual({ sounds: true, overlays: true, persona: false })
+    expect(screen.queryByText(SAVE_FAILED)).not.toBeInTheDocument()
+  })
+
+  registerThemeBranding({ 'registered-overlay-panel': { overlays: [() => null] } })
+  it("lists a registered theme's branding overlays as Overlays alone, on until it is turned off", () => {
+    mockUseTheme.mockImplementation(() => ({ ...DEFAULT_THEME, colorTheme: 'registered-overlay-panel' }))
+    renderPanel()
+    expect(screen.getByRole('group', { name: 'Experience' })).toBeInTheDocument()
+    expect(part('Sounds')).not.toBeInTheDocument()
+    expect(part('Persona')).not.toBeInTheDocument()
+    expect(part('Overlays')).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(part('Overlays') as HTMLElement)
+    expect(JSON.parse(localStorage.getItem('mc-theme-experience-registered-overlay-panel') ?? 'null')).toEqual({
+      sounds: false,
+      overlays: false,
+      persona: false,
+    })
+    expect(part('Overlays')).toHaveAttribute('aria-checked', 'false')
   })
 })
 
@@ -629,16 +1120,17 @@ describe('DisplayPanel – Font Family picker (OpenDyslexic option)', () => {
   // tests.
   it('lists OpenDyslexic as a fourth font family option alongside Sans/Mono/System', () => {
     renderPanel()
-    expect(screen.getByRole('button', { name: 'Sans' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Mono' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'System' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'OpenDyslexic' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Sans' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Mono' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'System' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'OpenDyslexic' })).toBeInTheDocument()
   })
 })
 
-describe('DisplayPanel – sidebar session colors', () => {
+// Session colors now sit at the foot of Settings > Chat > Sessions
+// (SessionColorsSettings.tsx), so this block renders that section.
+describe('SessionColorsSettings – sidebar session colors', () => {
   beforeEach(() => {
-    displaySub = 'sidebar'
     vi.clearAllMocks()
   })
 
@@ -647,29 +1139,181 @@ describe('DisplayPanel – sidebar session colors', () => {
   // slice back proves the wiring end to end — the fixed-color swatches and the
   // No color / Auto choices are one exclusive group over the same field.
   it('dispatches palette, intensity, display mode and default color to the store', () => {
-    const { store } = renderPanel()
+    const { store } = renderWithProviders(<SessionColorsSettings />, { route: '/settings?tab=chat&sub=sessions' })
     const state = () => store.getState().dashboard
 
-    fireEvent.click(screen.getByRole('button', { name: 'Gradient' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Gradient' }))
     expect(state().sessionColorsMode).toBe('gradient')
-    fireEvent.click(screen.getByRole('button', { name: 'Solid Tint' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Solid Tint' }))
     expect(state().sessionColorsMode).toBe('tint')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Vivid' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Vivid' }))
     expect(state().sessionColorsIntensity).toBe('vivid')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Horizon' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Horizon' }))
     expect(state().sessionColorsPalette).toBe('horizon')
+
+    const band = screen.getByRole('switch', { name: 'Color the thread header' })
+    expect(band).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(band)
+    expect(state().sessionHeaderBand).toBe(false)
+    expect(localStorage.getItem('mc-session-header-band')).toBe('0')
+    fireEvent.click(band)
+    expect(state().sessionHeaderBand).toBe(true)
+    expect(localStorage.getItem('mc-session-header-band')).toBe('1')
 
     const defaults = within(
       screen.getByText('Default for New Sessions').parentElement as HTMLElement,
     )
-    fireEvent.click(defaults.getByRole('button', { name: 'Auto' }))
+    fireEvent.click(defaults.getByRole('radio', { name: 'Auto' }))
     expect(state().sessionDefaultColor).toBe('auto')
-    fireEvent.click(defaults.getByRole('button', { name: 'Color 2' }))
+    fireEvent.click(defaults.getByRole('radio', { name: 'Color 2' }))
     expect(state().sessionDefaultColor).toBe(1)
-    expect(defaults.getByRole('button', { name: 'Color 2' })).toHaveAttribute('aria-pressed', 'true')
-    fireEvent.click(defaults.getByRole('button', { name: 'No color' }))
+    expect(defaults.getByRole('radio', { name: 'Color 2' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(defaults.getByRole('radio', { name: 'No color' }))
     expect(state().sessionDefaultColor).toBeNull()
+  })
+})
+
+describe('DisplayPanel – Scheduled mode times', () => {
+  beforeEach(() => {
+    displaySub = 'theme'
+    vi.clearAllMocks()
+  })
+
+  // A time field reports each segment it edits, and '' while one is cleared:
+  // saving per edit would re-theme and write the workspace once per keystroke.
+  it('saves a time once on blur, and keeps the saved one when the field is cleared', () => {
+    const setSchedule = vi.fn()
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      preference: 'schedule',
+      schedule: { light: '07:00', dark: '19:00' },
+      setSchedule,
+    }))
+    renderPanel()
+    const light = screen.getByLabelText('Light from')
+    fireEvent.change(light, { target: { value: '02:00' } })
+    fireEvent.change(light, { target: { value: '21:00' } })
+    expect(setSchedule).not.toHaveBeenCalled()
+    fireEvent.blur(light)
+    expect(setSchedule).toHaveBeenCalledTimes(1)
+    expect(setSchedule).toHaveBeenCalledWith({ light: '21:00', dark: '19:00' })
+
+    const dark = screen.getByLabelText('Dark from')
+    fireEvent.change(dark, { target: { value: '' } })
+    fireEvent.blur(dark)
+    expect(setSchedule).toHaveBeenCalledTimes(1)
+    expect(dark).toHaveValue('19:00')
+  })
+
+  it('shows a refused save under the times, and leaving a field saves the same pair again', () => {
+    const setSchedule = vi.fn()
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      preference: 'schedule',
+      schedule: { light: '07:00', dark: '19:00' },
+      setSchedule,
+      scheduleSaveFailed: true,
+    }))
+    renderPanel()
+    expect(screen.getByText("Couldn't save these times. This device uses them; other devices keep the old ones. Try again.")).toBeInTheDocument()
+    fireEvent.blur(screen.getByLabelText('Light from'))
+    expect(setSchedule).toHaveBeenCalledWith({ light: '07:00', dark: '19:00' })
+  })
+
+  it('offers Fixed times by default, with the two time fields and no location', () => {
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      preference: 'schedule',
+      schedule: { light: '07:00', dark: '19:00' },
+    }))
+    renderPanel()
+    expect(screen.getByRole('radio', { name: 'Fixed times' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByLabelText('Light from')).toHaveValue('07:00')
+    expect(screen.getByLabelText('Dark from')).toHaveValue('19:00')
+    expect(screen.queryByLabelText('Latitude')).toBeNull()
+  })
+
+  it('choosing Sunrise and sunset keeps it in this browser and says the fixed times apply until a location is typed', () => {
+    const setSunSchedule = vi.fn()
+    const setSchedule = vi.fn()
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      preference: 'schedule',
+      schedule: { light: '07:00', dark: '19:00' },
+      setSunSchedule,
+      setSchedule,
+    }))
+    const { rerender } = renderPanel()
+    fireEvent.click(screen.getByRole('radio', { name: 'Sunrise and sunset' }))
+    expect(setSunSchedule).toHaveBeenCalledWith({ method: 'sun' })
+
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      preference: 'schedule',
+      schedule: { light: '07:00', dark: '19:00', method: 'sun' },
+      setSunSchedule,
+      setSchedule,
+    }))
+    rerender(<DisplayPanel />)
+    expect(screen.getByLabelText('Latitude')).toBeInTheDocument()
+    expect(screen.getByLabelText('Longitude')).toBeInTheDocument()
+    expect(screen.getByText('Your location and this choice stay in this browser or app, at this address. Other addresses use the fixed times.')).toBeInTheDocument()
+    expect(screen.getByTestId('theme-schedule-sun-status')).toHaveTextContent('Without a valid latitude and longitude, the Light from and Dark from times below apply.')
+
+    const latitude = screen.getByLabelText('Latitude')
+    fireEvent.change(latitude, { target: { value: '95' } })
+    fireEvent.blur(latitude)
+    expect(setSunSchedule).toHaveBeenCalledTimes(1)
+    expect(latitude).toHaveValue(null)
+    fireEvent.change(latitude, { target: { value: '47.61' } })
+    fireEvent.blur(latitude)
+    expect(setSunSchedule).toHaveBeenLastCalledWith({ latitude: 47.61 })
+    expect(setSchedule).not.toHaveBeenCalled()
+  })
+
+  it("names today's switch times for a valid location", () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(new Date('2026-06-21T12:00:00Z'))
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      preference: 'schedule',
+      schedule: { light: '07:00', dark: '19:00', method: 'sun', latitude: 51.5074, longitude: -0.1278 },
+      setSunSchedule: vi.fn(),
+    }))
+    renderPanel()
+    expect(screen.getByTestId('theme-schedule-sun-status')).toHaveTextContent(/^Today: light from 3:4\d AM, dark from 8:2\d PM\.$/)
+  })
+
+  // The row's info tip is its `title` while closed.
+  const FALLBACK_HINT = 'Sunrise and sunset decides here. This time applies where no location is set, such as other browsers, and here when Fixed times is chosen.'
+  const scheduledWith = (schedule: ThemeSchedule) => mockUseTheme.mockImplementation(() => ({
+    ...DEFAULT_THEME, preference: 'schedule', schedule, setSunSchedule: vi.fn(), setSchedule: vi.fn(),
+  }))
+
+  it('labels the two times as the fallback while the sun decides at a valid location', () => {
+    scheduledWith({ light: '07:00', dark: '19:00', method: 'sun', latitude: 47.61, longitude: -122.33 })
+    renderPanel()
+    expect(screen.getByLabelText('Light from (without a location)')).toHaveValue('07:00')
+    expect(screen.getByLabelText('Dark from (without a location)')).toHaveValue('19:00')
+    expect(screen.queryByLabelText('Light from')).toBeNull()
+    expect(screen.getAllByTitle(FALLBACK_HINT)).toHaveLength(2)
+    expect(screen.queryByTitle("Scheduled mode switches to light at this time, in this device's time zone.")).toBeNull()
+  })
+
+  it.each([
+    ['Sunrise and sunset without a location', { light: '07:00', dark: '19:00', method: 'sun' as const }],
+    ['Sunrise and sunset with only a latitude', { light: '07:00', dark: '19:00', method: 'sun' as const, latitude: 47.61 }],
+    ['Fixed times with a stored location', { light: '07:00', dark: '19:00', latitude: 47.61, longitude: -122.33 }],
+  ])('keeps the plain time labels and hints for %s', (_, schedule) => {
+    scheduledWith(schedule)
+    renderPanel()
+    expect(screen.getByLabelText('Light from')).toHaveValue('07:00')
+    expect(screen.getByLabelText('Dark from')).toHaveValue('19:00')
+    expect(screen.getByTitle("Scheduled mode switches to light at this time, in this device's time zone.")).toBeInTheDocument()
+    expect(screen.getByTitle("Scheduled mode switches to dark at this time, in this device's time zone.")).toBeInTheDocument()
+    expect(screen.queryByTitle(FALLBACK_HINT)).toBeNull()
   })
 })

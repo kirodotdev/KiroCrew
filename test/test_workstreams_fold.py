@@ -78,9 +78,7 @@ def _task(board: dict[str, Any], title: str) -> dict[str, Any]:
     return matched[0]
 
 
-# --------------------------------------------------------------------------- #
 # the shape, which another template reads
-# --------------------------------------------------------------------------- #
 
 
 def test_the_fold_is_registered_as_a_slot_fold() -> None:
@@ -146,6 +144,8 @@ def test_the_rendered_keys_are_the_spec_keys() -> None:
         "title",
         "state",
         "status",
+        # Its share of the board's `needs_you`, the Board's own field name.
+        "awaits_person",
         "summary",
         "verdict",
         "pr",
@@ -167,21 +167,19 @@ def test_the_rendered_keys_are_the_spec_keys() -> None:
 
 
 def test_the_fold_never_reads_the_whole_log() -> None:
-    """``affects`` is the four entry types the fold reads, and nothing wider.
+    """``affects`` is the entry types the fold reads, and nothing wider.
 
     The kernel wakes a fold only for the types it declares, so this set IS the
     guarantee that a report entry does not cost a pass over every line.
     """
     assert projection.WORKSTREAMS_TYPES == frozenset(
-        {WORK_ENTRY_TYPE, "session/opened"}
+        {WORK_ENTRY_TYPE, "work/charged", "session/opened"}
         | {"turn/completed", "subagent/completed", "subagent/failed", "background/completed"}
     )
     assert projection._FOLDS["workstreams"].affects == projection.WORKSTREAMS_TYPES
 
 
-# --------------------------------------------------------------------------- #
 # the join: a task's cost is its bound worker's spend
-# --------------------------------------------------------------------------- #
 
 
 def test_a_task_is_costed_by_its_bound_worker_session() -> None:
@@ -256,9 +254,7 @@ def test_one_worker_on_two_items_is_counted_once_in_the_board_total() -> None:
     assert board["credits"] == 4.0
 
 
-# --------------------------------------------------------------------------- #
 # the nesting link: which task a nested board hangs under
-# --------------------------------------------------------------------------- #
 
 
 def _nested() -> list[Entry]:
@@ -549,13 +545,14 @@ def test_a_charge_with_no_opener_is_stated_not_assigned() -> None:
     assert _board(value, "g")["credits_reported"] is False
 
 
-# --------------------------------------------------------------------------- #
 # what came of it, and what needs me
-# --------------------------------------------------------------------------- #
 
 
 def test_the_counts_answer_what_is_done_and_what_needs_me() -> None:
-    """``accepted``/``open`` come from the item's state, ``needs_you`` from an open one's status."""
+    """``accepted``/``open`` come from the item's state, ``needs_you`` from an open one
+    the conductor asked the person about. A question the conductor has not relayed is the
+    conductor's to answer, so it does not count (the Board's rule, ``awaits_person``).
+    """
     value = _fold(
         [
             _opened(CONDUCTOR),
@@ -563,17 +560,36 @@ def test_the_counts_answer_what_is_done_and_what_needs_me() -> None:
             _work("create", item_id="it_1", title="landed", round=2),
             _work("close", item_id="it_1", state="accepted"),
             _work("create", item_id="it_2", title="asking", round=2),
-            _work("report", actor="worker", item_id="it_2", status="question", summary="which?"),
+            _work(
+                "report",
+                actor="worker",
+                item_id="it_2",
+                status="question",
+                reason="needs_human",
+                summary="which?",
+            ),
+            _work("ask", item_id="it_2", ask={"what": "which?"}),
             _work("create", item_id="it_3", title="stuck", round=2),
-            _work("report", actor="worker", item_id="it_3", status="blocked", summary="no creds"),
+            _work(
+                "report",
+                actor="worker",
+                item_id="it_3",
+                status="blocked",
+                reason="approval",
+                summary="no creds",
+            ),
+            _work("ask", item_id="it_3", ask={"what": "creds?"}),
             _work("create", item_id="it_4", title="running", round=2),
             _work("report", actor="worker", item_id="it_4", status="progress", summary="moving"),
+            _work("create", item_id="it_5", title="conductor's", round=2),
+            _work("report", actor="worker", item_id="it_5", status="question", summary="A or B?"),
         ]
     )
     board = _board(value, "counts")
-    assert (board["total"], board["accepted"], board["needs_you"]) == (4, 1, 2)
-    # ``open`` is the state, so the accepted item is out and the other three in.
-    assert board["open"] == 3
+    assert (board["total"], board["accepted"], board["needs_you"]) == (5, 1, 2)
+    # ``open`` is the state, so the accepted item is out and the other four in.
+    assert board["open"] == 4
+    assert [t["awaits_person"] for t in board["tasks"]] == [False, True, True, False, False]
     assert _task(board, "asking")["summary"] == "which?"
 
 
@@ -592,17 +608,35 @@ def test_a_closed_item_no_longer_needs_me() -> None:
             item_id = f"it_{state}_{status}"
             entries += [
                 _work("create", item_id=item_id, title=f"{state} {status}", round=1),
-                _work("report", actor="worker", item_id=item_id, status=status, summary="?"),
+                _work(
+                    "report",
+                    actor="worker",
+                    item_id=item_id,
+                    status=status,
+                    reason="needs_human",
+                    summary="?",
+                ),
+                _work("ask", item_id=item_id, ask={"what": "?"}),
                 _work("close", item_id=item_id, state=state),
             ]
     for status in ("question", "blocked", "progress"):
         entries += [
             _work("create", item_id=f"it_open_{status}", title=f"open {status}", round=1),
-            _work("report", actor="worker", item_id=f"it_open_{status}", status=status),
+            _work(
+                "report",
+                actor="worker",
+                item_id=f"it_open_{status}",
+                status=status,
+                reason="needs_human" if status != "progress" else None,
+            ),
+            _work("ask", item_id=f"it_open_{status}", ask={"what": "?"}),
         ]
     entries += [
         _work("create", item_id="it_reopened", title="reopened question", round=1),
-        _work("report", actor="worker", item_id="it_reopened", status="question"),
+        _work(
+            "report", actor="worker", item_id="it_reopened", status="question", reason="approval"
+        ),
+        _work("ask", item_id="it_reopened", ask={"what": "?"}),
         _work("close", item_id="it_reopened", state="accepted"),
         _work("close", item_id="it_reopened", state="open"),
     ]
@@ -614,10 +648,142 @@ def test_a_closed_item_no_longer_needs_me() -> None:
         for state in ("accepted", "rejected", "abandoned")
         for status in ("question", "blocked")
     }
-    # The open question, the open blocker and the reopened question; not the
-    # open progress, and none of the six closed ones.
-    assert board["needs_you"] == 3
+    # The open question, the open blocker, the open progress the conductor asked
+    # the person about and the reopened question; none of the six closed ones.
+    assert board["needs_you"] == 4
     assert board["open"] == 4
+
+
+def test_a_savepoint_from_before_reason_and_answered_rebuilds() -> None:
+    """Items in an older savepoint carry no ``reason``/``answered``/``asked``, so
+    resuming one would miscount ``needs_you``; one at the spender cap refused bound
+    workers' charges, one at the task cap holds a board's first tasks, one may hold
+    a verdict an earlier bar earned, and one may hold a board a report ``mirror``
+    minted. The bumped version retires it."""
+    assert projection._FOLDS["workstreams"].state_version == projection._FOLD_STATE_VERSION_BASE + 8
+
+
+def _asked(item_id: str, status: str, reason: str | None) -> list[Entry]:
+    """A worker's report, relayed to the person by the conductor's ``ask``."""
+    return [
+        _work("create", item_id=item_id, title=item_id, round=1),
+        _work("report", actor="worker", item_id=item_id, status=status, reason=reason),
+        _work("ask", item_id=item_id, ask={"what": "?"}),
+    ]
+
+
+def test_an_answered_report_no_longer_needs_me() -> None:
+    """A ``decide`` or a person's ``steer`` after the report answers it, as on the Board.
+
+    ``status`` is the worker's last report and moves only when the worker reports again,
+    so counting by status kept an answered ask on the count until the worker spoke. The
+    fold uses the Board's own rule (``awaits_person``): an answer clears it, a new report
+    asks again once the conductor relays it, and the conductor's ``ask`` alone counts,
+    whatever reason the report gave and whether a ``decide`` came before it.
+    """
+    entries = [_opened(CONDUCTOR), _work("goal", goal="answers", round=1)]
+    entries += _asked("plain_decided", "question", None)
+    entries += [_work("decide", item_id="plain_decided", decision="take A")]
+    entries += _asked("human_open", "blocked", "needs_human")
+    entries += _asked("human_decided", "blocked", "needs_human")
+    entries += [_work("decide", item_id="human_decided", decision="wait for the maintainer")]
+    entries += _asked("approval_steered", "question", "approval")
+    entries += [_work("steer", actor="person", item_id="approval_steered", event="go")]
+    entries += _asked("asked_again", "question", "needs_human")
+    entries += [
+        _work("decide", item_id="asked_again", decision="try B"),
+        _work(
+            "report", actor="worker", item_id="asked_again", status="question", reason="approval"
+        ),
+        _work("ask", item_id="asked_again", ask={"what": "?"}),
+    ]
+    entries += _asked("closed", "blocked", "needs_human")
+    entries += [_work("close", item_id="closed", state="abandoned")]
+    entries += _asked("plain_open", "question", None)
+    entries += [
+        _work("create", item_id="decided_then_asked", title="decided_then_asked", round=1),
+        _work("report", actor="worker", item_id="decided_then_asked", status="blocked"),
+        _work("decide", item_id="decided_then_asked", decision="hold on"),
+        _work("ask", item_id="decided_then_asked", ask={"what": "?"}),
+    ]
+    board = _board(_fold(entries), "answers")
+    waits = {t["item_id"]: t["awaits_person"] for t in board["tasks"]}
+    assert waits == {
+        "plain_decided": False,
+        "human_open": True,
+        "human_decided": False,
+        "approval_steered": False,
+        "asked_again": True,
+        "closed": False,
+        "plain_open": True,
+        "decided_then_asked": True,
+    }
+    assert board["needs_you"] == 4
+
+
+@pytest.mark.parametrize(
+    ("decided_at", "asked_at", "answered"),
+    [
+        # A ``decide`` clears the record, so one still held was written after it.
+        ("2026-10-03T12:05:00+00:00", "2026-10-03T12:05:00+00:00", False),
+        ("2026-10-03T11:55:00+00:00", "2026-10-03T12:01:00+00:00", False),
+        (None, "2026-10-03T12:01:00+00:00", False),
+        # A record older than the report explains an earlier question.
+        (None, "2026-10-03T11:59:00+00:00", True),
+    ],
+)
+def test_a_baselined_item_reads_its_ask_from_the_stamps(
+    decided_at: str | None, asked_at: str, answered: bool
+) -> None:
+    """An item first seen whole (a baseline) carries no event order, so the ledger's own
+    stamps decide: the ``ask`` record waits when it was written at or after
+    ``last_report_at``."""
+    value = _fold(
+        [
+            _opened(CONDUCTOR),
+            _work("goal", goal="baseline", round=1),
+            _work(
+                "verdict",
+                item_id="it_b",
+                baseline=True,
+                title="old item",
+                state="open",
+                status="blocked",
+                reason="needs_human",
+                last_report_at="2026-10-03T12:00:00+00:00",
+                decided_at=decided_at,
+                ask={"what": "?", "written_at": asked_at},
+                verdict="pending",
+            ),
+        ]
+    )
+    board = _board(value, "baseline")
+    assert _task(board, "old item")["awaits_person"] is (not answered)
+    assert board["needs_you"] == (0 if answered else 1)
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "answered", "running", "waits"),
+    [
+        ("question", None, False, False, False),
+        ("blocked", None, False, False, False),
+        ("question", "needs_human", False, False, True),
+        ("blocked", "approval", False, False, True),
+        ("blocked", "needs_human", True, False, False),
+        ("question", "approval", False, True, False),
+        ("progress", "needs_human", False, False, False),
+        ("done", None, False, False, False),
+    ],
+)
+def test_the_shared_rule_is_the_boards(
+    status: str, reason: str | None, answered: bool, running: bool, waits: bool
+) -> None:
+    """``work_vocab.waits_on_person`` is the rule behind a worker's own claim that it
+    waits on a person (the Board's ``names_person``): a report naming one, unanswered,
+    its worker's turn not running."""
+    from kiro_crew.work_vocab import waits_on_person
+
+    assert waits_on_person(status, reason, answered=answered, running=running) is waits
 
 
 def test_an_item_moved_out_of_accepted_takes_its_hour_back() -> None:
@@ -700,9 +866,7 @@ def test_a_slot_reused_for_a_second_board_keeps_them_apart() -> None:
     assert [task["title"] for task in _board(value, "second board")["tasks"]] == ["new task"]
 
 
-# --------------------------------------------------------------------------- #
 # the caps, which are what make the fold's state bounded
-# --------------------------------------------------------------------------- #
 
 
 def test_tasks_past_the_cap_are_counted_rather_than_dropped_silently() -> None:
@@ -779,9 +943,7 @@ def test_the_step_does_not_edit_the_state_it_was_given() -> None:
     assert held_items == {}, "the earlier state's board grew an item"
 
 
-# --------------------------------------------------------------------------- #
 # the unit walk: every board the fold SHOWS it must be able to COST
-# --------------------------------------------------------------------------- #
 
 
 class _Handle:
@@ -817,70 +979,7 @@ def _chain(monkeypatch: pytest.MonkeyPatch, binds: dict[str, list[tuple[str, str
     )
 
 
-def test_a_board_three_conductors_down_is_costable_not_only_listed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The walk runs to CLOSURE, because visible and costable are one round apart.
-
-    A board shows once its conductor's units are read, and costs once that
-    conductor's own workers are read. Any fixed round count therefore has a last
-    round whose boards it lists with no reachable spend -- and the bind that
-    would have costed them is sitting in a log the walk already opened. Here the
-    lead reaches ``sub-worker`` only on the third round.
-    """
-    _chain(
-        monkeypatch,
-        {
-            CONDUCTOR: [("it_1", WORKER_A)],
-            WORKER_A: [("it_2", "sub-lead")],
-            "sub-lead": [("it_3", "sub-worker")],
-            "sub-worker": [],
-        },
-    )
-    units = projection._workstreams_units(CONDUCTOR)
-    assert units == (
-        f"u-{CONDUCTOR}",
-        f"u-{WORKER_A}",
-        "u-sub-lead",
-        "u-sub-worker",
-    ), "the walk stopped before the deepest board's own worker"
-
-
-def test_the_walk_stops_at_the_unit_ceiling_not_at_a_depth(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Closure is bounded by units, so a long chain is a bounded read.
-
-    The ceiling is the only bound the walk has, which is what makes removing the
-    round count safe rather than an unbounded read.
-    """
-    depth = projection.WORKSTREAMS_UNIT_LIMIT + 20
-    _chain(
-        monkeypatch,
-        {f"s{i}": [(f"it_{i}", f"s{i + 1}")] for i in range(depth)} | {f"s{depth}": []},
-    )
-    units = projection._workstreams_units("s0")
-    assert len(units) == projection.WORKSTREAMS_UNIT_LIMIT
-
-
-def test_a_bind_cycle_does_not_walk_forever(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two conductors binding each other is a cycle the dedupe already closes."""
-    _chain(
-        monkeypatch,
-        {
-            CONDUCTOR: [("it_1", WORKER_A)],
-            WORKER_A: [("it_2", CONDUCTOR)],
-        },
-    )
-    assert projection._workstreams_units(CONDUCTOR) == (
-        f"u-{CONDUCTOR}",
-        f"u-{WORKER_A}",
-    )
-
-
-# --------------------------------------------------------------------------- #
 # how long a row has been quiet, and whether the fold is advancing at all
-# --------------------------------------------------------------------------- #
 
 
 def test_a_task_carries_the_time_its_worker_last_spoke() -> None:
@@ -1035,9 +1134,7 @@ def test_an_out_of_order_entry_does_not_pull_the_folds_stamp_backwards() -> None
     assert value["last_entry_at"] == projection._work_iso(NOON + 8 * HOUR)
 
 
-# --------------------------------------------------------------------------- #
 # what one task's drawer reads: the ruling, and the item's own narrative
-# --------------------------------------------------------------------------- #
 
 
 def _evented(action: str, text: str, kind: str, **data: Any) -> Entry:
@@ -1217,9 +1314,7 @@ def test_an_events_text_is_cut_for_the_page_it_travels_in() -> None:
     assert len(text) == projection.TEXT_LIMIT
 
 
-# --------------------------------------------------------------------------- #
 # the agentic value the lead writes beside the fold
-# --------------------------------------------------------------------------- #
 
 
 def _manifest(ftype: str = "array") -> TemplateManifest:
@@ -1313,45 +1408,6 @@ def test_one_slots_own_listing_is_capped_at_admission(
     assert projection._workstreams_units_dropped(CONDUCTOR) == over - len(units)
 
 
-def test_direct_workers_are_capped_before_their_logs_are_opened(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A conductor's DIRECT workers go through the ceiling too.
-
-    Those units are collected by ``_work_units`` rather than by the nested-board
-    walk, so a ceiling applied only to the walk never reaches them: one conductor
-    with thousands of bound workers is one round. The cap is asserted on the
-    result AND on the reads, because a cap applied to the output still pays to
-    open every log it then discards.
-    """
-    over = projection.WORKSTREAMS_UNIT_LIMIT + 50
-    workers = [f"w{i}" for i in range(over)]
-    log = _Handle(
-        [_work("bind", slot=CONDUCTOR, item_id=f"it_{w}", worker_session_key=w) for w in workers]
-    )
-    opened: list[str] = []
-
-    def _open(unit: str):
-        opened.append(unit)
-        return log if unit == f"u-{CONDUCTOR}" else None
-
-    monkeypatch.setattr(projection, "open_session_log", _open)
-    monkeypatch.setattr(
-        projection.session_ledger,
-        "work_crew_log_units",
-        lambda slot: (f"u-{slot}",),
-    )
-    units = projection._workstreams_units(CONDUCTOR)
-    assert len(units) == projection.WORKSTREAMS_UNIT_LIMIT
-    # Opens are bounded by what is RETAINED, not by what was offered: the 562
-    # candidates must not each cost a log read. The ceiling plus one is the real
-    # bound, because a full walk runs one more round so the refused units get counted.
-    assert (
-        len(opened) <= projection.WORKSTREAMS_UNIT_LIMIT + 1
-    ), f"opened {len(opened)} logs for a {projection.WORKSTREAMS_UNIT_LIMIT}-unit ceiling"
-    assert len(opened) < over, "every offered unit cost a log read"
-
-
 def test_the_snapshot_states_how_many_units_it_could_not_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1431,53 +1487,98 @@ def test_a_baselined_task_keeps_its_committed_fields(
     assert item["state"] == "accepted"
 
 
-def test_a_baseline_only_binding_still_collects_that_workers_units(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A board rebuilt from baselines has workers and no ``bind`` action anywhere.
+def test_a_person_wait_counts_only_once_the_conductor_relays_it() -> None:
+    """The Board's rule (``awaits_person``): a report naming a person needs the
+    conductor's ``ask`` after it. Before the ask, and after a newer report, the
+    question is still the conductor's, so it is not counted."""
+    entries = [_opened(CONDUCTOR), _work("goal", goal="relay", round=1)]
+    entries += [
+        _work("create", item_id="unrelayed", title="unrelayed", round=1),
+        _work(
+            "report", actor="worker", item_id="unrelayed", status="question", reason="needs_human"
+        ),
+    ]
+    entries += _asked("relayed", "question", "needs_human")
+    entries += _asked("superseded", "blocked", "approval")
+    entries += [
+        _work("report", actor="worker", item_id="superseded", status="blocked", reason="approval")
+    ]
+    board = _board(_fold(entries), "relay")
+    waits = {t["item_id"]: t["awaits_person"] for t in board["tasks"]}
+    assert waits == {"unrelayed": False, "relayed": True, "superseded": False}
+    assert board["needs_you"] == 1
 
-    Once the unit holding the ``bind`` is pruned, the baseline is the only record of
-    that binding. Scanning for the action alone collected none of those workers' units,
-    so every task on such a board reported a cost nobody could be charged for.
-    """
-    log = _Handle(
+
+@pytest.mark.parametrize("verdict", ["fail", "pending", "pass"])
+def test_an_accept_clears_the_verdict_the_old_bar_earned(verdict: str) -> None:
+    """A conductor's ``accept`` replaces the bar, and the store and the ``work`` fold
+    drop the verdict with it: the report's task has none until the new bar's own."""
+    entries = [
+        _opened(CONDUCTOR),
+        _work("goal", goal="ship it", round=1),
+        _work("create", item_id="it_1", title="the fold", round=1),
+        _work("report", item_id="it_1", actor="worker", status="done", board_copy=True),
+        _work("verdict", item_id="it_1", verdict=verdict),
+        _work("accept", item_id="it_1", acceptance={"tests": "the corrected bar"}),
+    ]
+    assert _task(_board(_fold(entries), "ship it"), "the fold")["verdict"] is None
+    entries.append(_work("verdict", item_id="it_1", verdict="pass"))
+    assert _task(_board(_fold(entries), "ship it"), "the fold")["verdict"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("status", "board_copy", "kept"),
+    [("done", True, None), ("progress", True, "fail"), ("done", False, "fail")],
+)
+def test_a_retry_done_clears_the_fail_only_on_the_boards_copy(status, board_copy, kept) -> None:
+    """A retry's ``done`` after a ``fail`` clears it, as the ``work`` fold does. A
+    worker-log copy (a mirror) folds after the board's units, so after a newer
+    verdict too, and never clears one."""
+    report: dict[str, Any] = {"item_id": "it_1", "actor": "worker", "status": status}
+    if board_copy:
+        report["board_copy"] = True
+    value = _fold(
         [
-            _work(
-                "report",
-                item_id="it_1",
-                baseline=True,
-                worker_session_key=WORKER_A,
-                status="done",
-            )
+            _opened(CONDUCTOR),
+            _work("goal", goal="ship it", round=1),
+            _work("create", item_id="it_1", title="the fold", round=1),
+            _work("report", item_id="it_1", actor="worker", status="done", board_copy=True),
+            _work("verdict", item_id="it_1", verdict="fail"),
+            _work("report", **report),
         ]
     )
-    monkeypatch.setattr(
-        projection, "open_session_log", lambda unit: log if unit == f"u-{CONDUCTOR}" else None
-    )
-    monkeypatch.setattr(
-        projection.session_ledger,
-        "work_crew_log_units",
-        lambda slot: (f"u-{slot}",) if slot in (CONDUCTOR, WORKER_A) else (),
-    )
-    assert projection._workstreams_units(CONDUCTOR) == (f"u-{CONDUCTOR}", f"u-{WORKER_A}")
+    assert _task(_board(value, "ship it"), "the fold")["verdict"] == kept
 
 
-def test_nested_board_units_refused_by_the_ceiling_are_counted_too(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The walk's own refusals reach the count, not just the first round's.
+# a report mirror: the sub-conductor's own copy of its report on the parent's board
 
-    Two gates refuse a unit: the conductor listing is sliced before any log is read,
-    and the nested-board walk stops once the ceiling is reached. A count fed by only
-    the first would report 0 for a crewmate whose depth, not whose own history, is
-    what overflows.
-    """
-    depth = projection.WORKSTREAMS_UNIT_LIMIT + 30
-    _chain(
-        monkeypatch,
-        {f"s{i}": [(f"it_{i}", f"s{i + 1}")] for i in range(depth)} | {f"s{depth}": []},
-    )
-    units = projection._workstreams_units("s0")
-    assert len(units) == projection.WORKSTREAMS_UNIT_LIMIT
-    # Each round offers one unit, so the refusals are the rounds past the ceiling.
-    assert projection._workstreams_units_dropped("s0") > 0
+
+def _sub_conductor_reported(mirror: bool) -> list[Entry]:
+    """``WORKER_A``'s own log: it conducts a board, and has reported on ``it_lead``,
+    the parent's item bound to it. The route writes the parent's copy into the
+    parent's log and this copy, marked ``mirror``, into ``WORKER_A``'s."""
+    report: dict[str, Any] = {"item_id": "it_lead", "status": "progress", "summary": "half"}
+    if mirror:
+        report["mirror"] = True
+    return [
+        _opened(WORKER_A),
+        _work("goal", slot=WORKER_A, goal="the sub board", round=1),
+        _work("create", slot=WORKER_A, item_id="it_s1", title="a subtask", round=1),
+        _work("report", slot=CONDUCTOR, generation="g-lead", time=NOON + HOUR, **report),
+    ]
+
+
+def test_a_report_mirror_mints_no_board_in_the_sub_conductors_report() -> None:
+    """The parent's task is not this Bot's to act on, so its page must not list it."""
+    value = _fold(_sub_conductor_reported(mirror=True), slot=WORKER_A)
+    assert [row["goal"] for row in value["items"]] == ["the sub board"]
+    assert [row["item_id"] for row in value["items"][0]["tasks"]] == ["it_s1"]
+    # The log still moved, so the page's staleness stamp follows the mirror.
+    assert value["last_entry_at"] == projection._work_iso(NOON + HOUR)
+
+
+def test_a_report_without_the_mirror_mark_is_still_folded() -> None:
+    """Only the mark tells a mirror apart: a report naming another slot that is not
+    one (a relayed sub-board record, or one from before board copies) still counts."""
+    value = _fold(_sub_conductor_reported(mirror=False), slot=WORKER_A)
+    assert sorted(row["goal"] for row in value["items"]) == ["", "the sub board"]

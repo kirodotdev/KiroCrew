@@ -87,8 +87,9 @@ KIND_WORK = "work"
 #: wants a different answer.
 DEFAULT_OLDER_THAN_DAYS = 30
 
-#: Directory name under the work-ledger root that is NOT a conductor store.
-_BINDINGS_DIR_NAME = "bindings"
+#: Directory names under the work-ledger root that are NOT a conductor store
+#: (bindings, undelivered-call records), owned by the store itself.
+_RESERVED_ROOT_DIR_NAMES = wl.RESERVED_ROOT_DIRS
 
 #: Reason for a store directory that is a symbolic link or junction: it names
 #: somewhere else, and a delete aimed through it would land there.
@@ -225,15 +226,17 @@ def _parse_iso(value: Any) -> datetime | None:
 
     Both stores write ``datetime.now().astimezone().isoformat()``, so a stored
     stamp normally carries an offset; a naive one (hand-edited, or written by a
-    build that did not) is read as local time rather than discarded.
+    build that did not) is read as local time rather than discarded. A naive stamp
+    at the edge of the calendar has no local-time reading, so it is no stamp at all
+    and the caller falls back to the file's mtime.
     """
     if not isinstance(value, str) or not value:
         return None
     try:
         parsed = datetime.fromisoformat(value)
-    except ValueError:
+        return parsed.astimezone() if parsed.tzinfo is None else parsed
+    except (ValueError, OverflowError, OSError):
         return None
-    return parsed.astimezone() if parsed.tzinfo is None else parsed
 
 
 def _mtime(path: Path) -> datetime | None:
@@ -330,11 +333,12 @@ def _damaged_session_age(directory: Path, now: datetime) -> float:
     The record has no stamp to read. The directory's mtime sees every atomic
     replace; the state file's mtime sees an in-place write that damaged it. The
     smaller age wins, so a store touched either way inside the window is kept.
+    A state file that is missing has no mtime and adds no reading, so the
+    directory alone ages a store that has none.
     """
-    return min(
-        _age_days(None, directory, now),
-        _age_days(None, directory / sl._STATE_FILE, now),
-    )
+    readings = [_mtime(directory / sl._STATE_FILE), _mtime(directory)]
+    ages = [_age_of(moment, now) for moment in readings if moment is not None]
+    return min(ages) if ages else 0.0
 
 
 def _session_age_days(state: dict[str, Any], directory: Path, now: datetime) -> float:
@@ -358,7 +362,7 @@ def _session_age_days(state: dict[str, Any], directory: Path, now: datetime) -> 
 def _read_session_state(directory: Path) -> tuple[dict[str, Any] | None, str]:
     """(state, why it is unreadable). A readable record answers ``(state, "")``.
 
-    Deliberately NOT ``session_ledger._read_state_unlocked``: that folds every
+    Deliberately NOT ``session_ledger.read_state``: that folds every
     failure into an empty record, which is the right answer for a turn that must
     keep going and the wrong one here, where "empty" and "damaged" lead to
     opposite decisions.
@@ -496,7 +500,9 @@ def _scan_work_ledgers(*, older_than_days: float, now: datetime) -> tuple[list[C
     kept = 0
     root = wl._work_ledger_root()
     try:
-        children = sorted(p for p in root.iterdir() if p.is_dir() and p.name != _BINDINGS_DIR_NAME)
+        children = sorted(
+            p for p in root.iterdir() if p.is_dir() and p.name not in _RESERVED_ROOT_DIR_NAMES
+        )
     except FileNotFoundError:
         return candidates, kept
     # Same as the session scanner: an unreadable root is an error, not "empty".
@@ -728,7 +734,10 @@ def purge(report: SweepReport, *, include_unreadable: bool = False) -> PurgeResu
             logger.debug("ledger sweep: work ledger purge failed", exc_info=True)
             failed.append(candidate)
             continue
-        (removed if gone else failed).append(candidate)
+        # ``purge_conductor`` answers False for a store that is already gone (an
+        # overlapping sweep removed it). The session half counts a store by
+        # whether it still exists, and this half does the same.
+        (removed if gone or not candidate.path.exists() else failed).append(candidate)
 
     if session_targets:
         keys = {candidate.key for candidate in session_targets}
@@ -820,6 +829,11 @@ def render(report: SweepReport, *, purged: PurgeResult | None = None) -> list[st
     ]
     lines.append("  " + " · ".join(counts))
     if purged is not None:
+        # ``skipped_unaddressable`` also holds stores WITH a key: a copy whose key
+        # names another store, or a store that is a link. Only a store with no
+        # readable breadcrumb is "without a key"; the rest are report-only.
+        keyless = sum(1 for c in purged.skipped_unaddressable if not c.key)
+        keyed = len(purged.skipped_unaddressable) - keyless
         lines.append(
             f"  purged {len(purged.removed)}"
             + (f", failed {len(purged.failed)}" if purged.failed else "")
@@ -828,11 +842,8 @@ def render(report: SweepReport, *, purged: PurgeResult | None = None) -> list[st
                 if purged.skipped_unreadable
                 else ""
             )
-            + (
-                f", skipped {len(purged.skipped_unaddressable)} without a key"
-                if purged.skipped_unaddressable
-                else ""
-            )
+            + (f", skipped {keyless} without a key" if keyless else "")
+            + (f", skipped {keyed} report-only" if keyed else "")
             + (
                 f", stood down on {len(purged.stale)} that changed since the scan"
                 if purged.stale
@@ -879,14 +890,20 @@ def run_command(*, purge: bool, older_than_days: float | None, purge_unreadable:
     # once. Infinity is refused alongside it -- it is not a window, and taking it
     # as "collect nothing" would make a typo look like a working command.
     if not math.isfinite(window) or window < 0:
-        print("  ❌ --older-than-days must be a finite number of days, and not negative")
+        print("  Error: --older-than-days must be a finite number of days, and not negative")
+        sys.exit(2)
+    # ``--purge-unreadable`` is a modifier of ``--purge``. Run alone it would be
+    # the hazard this command exists to remove: a modifier parsed without its
+    # mode, a dry run that exits 0 and reads like a purge that found nothing.
+    if purge_unreadable and not purge:
+        print("  Error: --purge-unreadable only works with --purge", file=sys.stderr)
         sys.exit(2)
     header = "Ledger Sweep" + ("" if purge else " (dry run — nothing is deleted)")
     print(f"{header}\n")
     try:
         report = scan(older_than_days=window)
     except OSError as exc:
-        print(f"  ❌ could not read the ledger stores: {exc}")
+        print(f"  Error: could not read the ledger stores: {exc}")
         sys.exit(1)
     result = _purge(report, include_unreadable=purge_unreadable) if purge else None
     for line in render(report, purged=result):
@@ -900,3 +917,14 @@ def run_command(*, purge: bool, older_than_days: float | None, purge_unreadable:
         print(f"\n  Purge them with: kirocrew ledger-sweep --purge --older-than-days {window:g}")
     if not purge and report.unreadable:
         print("  Unreadable records need --purge-unreadable, and are worth reading first.")
+    if result is not None and result.failed:
+        # The sweep finishes every other delete first, then says which ones did
+        # not go: a script that runs the purge must not read a failed delete as
+        # a clean run. Stored text is sanitised like every other printed field.
+        for candidate in result.failed:
+            key = _safe(candidate.key) if candidate.key else "(no breadcrumb)"
+            print(
+                f"  Error: could not delete {candidate.kind} {_safe(candidate.store)}  key={key}",
+                file=sys.stderr,
+            )
+        sys.exit(1)
