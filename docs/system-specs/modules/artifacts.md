@@ -1238,8 +1238,8 @@ table and gallery badges say "Expired" (label, tooltip and a muted tone, over an
 or notice), and the row or card shows no stored sync error. The Publish panel treats an expired publication as not yet published:
 it opens on that publication's own destination, says the previous link expired, and offers a
 first publish's visibility and expiry choices, so its request carries `expires_in_days`.
-The dashboard has no Unpublish control; `DELETE /api/artifacts/{slug}/publish` still
-withdraws an expired record.
+The panel's Unpublish control (`DELETE /api/artifacts/{slug}/publish`) also withdraws an
+expired record, which is how the artifact moves to another destination.
 
 ## Widget auto-registration
 

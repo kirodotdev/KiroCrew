@@ -160,6 +160,34 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     expect(screen.queryByText(/destination is not reachable/)).toBeNull()
   })
 
+  it('offers the visibility choice again on a publish after Unpublish', async () => {
+    const sharing = {
+      ...coreDescriptor,
+      capabilities: ['sharing'],
+      sharing_model: { supports_private: true, supports_shared: false, supports_public: true },
+    }
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'DELETE') return new Response(JSON.stringify({ slug: 'test-doc', publication: null }), { status: 200 })
+      if (url.includes('/api/artifacts/publish-providers')) {
+        return new Response(JSON.stringify({ providers: [sharing], kind: 'markdown' }), { status: 200 })
+      }
+      if (url.includes('/api/publish-providers')) return new Response(JSON.stringify({ providers: [] }), { status: 200 })
+      return new Response('{}', { status: 200 })
+    })
+    // The prop keeps the old publication, as it does until the artifact refetch lands.
+    render(<PublishHub artifact={artifact(publication({ visibility: 'PRIVATE' }))} />, { wrapper })
+    fireEvent.click(await screen.findByRole('button', { name: /unpublish/i }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: /^unpublish$/i }))
+    await waitFor(() => expect(screen.queryByText('Published to MarkBin')).toBeNull())
+
+    fireEvent.click(await screen.findByText('MarkBin'))
+    // A first publish's choice, not the withdrawn copy's PRIVATE carried over.
+    expect(await screen.findByRole('radio', { name: /private/i })).toBeTruthy()
+    expect(screen.getByRole('radio', { name: /public/i })).toBeTruthy()
+  })
+
   it('offers Unpublish on an expired publication, whose record still blocks a switch', async () => {
     mockFetch(fetchSpy, () => new Response('{}', { status: 200 }))
     render(<PublishHub artifact={artifact(publication({ expired: true, expires_at: '2026-01-01T00:00:00Z' }))} />, { wrapper })

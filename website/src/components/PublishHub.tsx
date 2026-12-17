@@ -719,7 +719,12 @@ export function PublishHub({
             <div data-testid="publish-hub-publication" className="px-3 py-2.5 rounded-md border border-border space-y-2">
               <div className="flex items-center gap-2 text-sm font-medium text-text">
                 <Globe size={16} className="text-accent shrink-0" />
-                {i18nT('pages.artifactDetailPage.published_to_provider', { provider: publicationLabel })}
+                {publication.expired
+                  ? i18nT('pages.artifactDetailPage.published_to_provider_expired', {
+                    provider: publicationLabel,
+                    date: fmtDate(publication.expires_at),
+                  })
+                  : i18nT('pages.artifactDetailPage.published_to_provider', { provider: publicationLabel })}
               </div>
               {publicationUrl && (
                 <div className="text-[12px] font-mono text-text break-all">{publicationUrl}</div>
