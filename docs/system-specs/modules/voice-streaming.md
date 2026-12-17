@@ -564,6 +564,11 @@ speakable text. `strip_markdown()` replaces fenced code, diff blocks, widgets,
 tables, path-like inline code, and links with spoken placeholders or labels and
 removes option markers, emoji, formatting markers, and diff hunk headers. The
 thresholds and pattern details remain in `voice_reply.strip_markdown()`.
+`text_to_ssml()` speaks at most `MAX_CHARS` (2,900) characters, cut after a
+sentence end, and never returns more than `POLLY_MAX_REQUEST_CHARS` (6,000), the
+most Polly accepts in one request, tags included. A reply of short lines can pass
+that once each line break becomes a break tag; it is then cut at the latest
+earlier sentence end whose SSML fits.
 
 `_synthesize_polly()` calls `aws_consent.refuse_and_log()` before resolving or
 spawning the AWS CLI. It returns no audio when consent is absent, which lets its
