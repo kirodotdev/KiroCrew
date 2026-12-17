@@ -127,7 +127,11 @@ stop the child tree through `platform_compat.terminate_and_reap_sync` (a short T
 grace on POSIX, then KILL and reap; tree termination on Windows). The stop flag
 is checked before another stage or subprocess starts and before the marker is
 written. Chromium downloads check it at progress callbacks; an in-flight network
-read still has to return before the worker can settle.
+read still has to return before the worker can settle. The gateway cancels a
+running install on shutdown, before an in-place restart's exec, and before the
+hard exit of a graceful shutdown that ran out of time: the same cleanup hook and
+`pre_exec_stops` seam as the supervisor (below), under a registration of its own
+(`Browser Harness install`), so neither stop waits on the other's time limit.
 
 **Startup auto-install.** The owner never has to press Install: at every gateway
 start, in the background task that first reclaims a stray daemon
