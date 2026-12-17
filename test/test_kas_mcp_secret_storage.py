@@ -685,6 +685,9 @@ async def test_a_fabric_on_handshake_declares_no_secret_storage(monkeypatch, run
 
 @pytest.mark.asyncio
 async def test_a_fabric_off_handshake_declares_secret_storage(monkeypatch):
+    from kiro_crew import edition_locks
+
+    monkeypatch.setattr(edition_locks, "runtime_fabric_on", lambda: False)
     monkeypatch.setattr(kss, "persistence_enabled", lambda: True)
     runtime = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
     runtime._tool_search = None
