@@ -1407,7 +1407,7 @@ class TestPlatformLimitedStaleTurnWindow:
             return None
 
         client._read_message = _always_silent  # type: ignore[assignment]
-        with patch("kiro_crew.acp.client_turn._STALE_TURN_TIMEOUT", 90.0):
+        with patch("kiro_crew.acp.client._STALE_TURN_TIMEOUT", 90.0):
             with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
                 actions = await self._drain(client, req_id=1)
 
@@ -1478,7 +1478,7 @@ class TestPlatformLimitedStaleTurnWindow:
 
         client._read_message = _silent_until_cutoff  # type: ignore[assignment]
         resolve_window = AsyncMock(return_value=1800.0)
-        with patch("kiro_crew.acp.client_turn._STALE_TURN_TIMEOUT", 90.0):
+        with patch("kiro_crew.acp.client._STALE_TURN_TIMEOUT", 90.0):
             with patch("kiro_crew.acp.client_turn._model_silent_probe_secs_async", resolve_window):
                 with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
                     with pytest.raises(acp_client.AcpError) as raised:
@@ -1515,8 +1515,8 @@ class TestPlatformLimitedStaleTurnWindow:
         client._read_message = _silent_open_tool  # type: ignore[assignment]
         resolve_window = AsyncMock(return_value=1800.0)
         started = clock.monotonic()
-        with patch("kiro_crew.acp.client_turn._STALE_TURN_TIMEOUT", 90.0):
-            with patch("kiro_crew.acp.client_turn._TOOL_STALL_TIMEOUT", 50.0):
+        with patch("kiro_crew.acp.client._STALE_TURN_TIMEOUT", 90.0):
+            with patch("kiro_crew.acp.client._TOOL_STALL_TIMEOUT", 50.0):
                 with patch(
                     "kiro_crew.acp.client_turn._model_silent_probe_secs_async", resolve_window
                 ):
