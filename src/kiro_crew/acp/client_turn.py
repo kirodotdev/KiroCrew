@@ -1433,6 +1433,7 @@ async def _dispatch_events(
                     yield AcpEvent(
                         kind=EVENT_COMPLETE,
                         usage=self.last_prompt_stats.to_turn_usage(),
+                        tool_interrupted=True,
                     )
                     return
             tool_event = self._extract_tool_event(msg)
