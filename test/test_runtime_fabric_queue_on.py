@@ -12,7 +12,6 @@ the helpers of main's own tests.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -53,6 +52,7 @@ from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
 from kiro_crew.dashboard.handlers import messaging
 from kiro_crew.subagent import SubagentManager
 from kiro_crew.taskq import model
+from kiro_crew.testing.wait import await_until
 
 pytestmark = [
     pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers"),
@@ -241,7 +241,7 @@ async def test_a_row_the_floor_holds_starts_when_memory_returns_inside_the_bound
 
         h.free["gb"] = _STORED_FLOOR_GB + 20.0
         await _recheck(h, 1)
-        await asyncio.wait_for(h.started.wait(), 10)
+        await await_until(h.started, what="the released row to start")
         assert h.state(info.id) != taskq.QUEUED and h.delivered == []
 
 
