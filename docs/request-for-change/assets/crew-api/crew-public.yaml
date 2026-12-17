@@ -32,7 +32,8 @@ info:
     - Extensions: x-crew-tier, x-crew-scope, x-crew-entitlement, x-crew-phase (1a / 1b / 2 / 3),
       x-crew-status (available: the gateway serves the operation; an operation without it is
       planned), x-crew-available-to (on an available operation: the callers the gateway serves
-      it to, owner alone or owner and app; both are used in crew-owner.yaml too),
+      it to, owner alone or owner and app; both are used in crew-owner.yaml too; embed alone on
+      the one operation that takes only the embed credential),
       x-crew-not-served-yet (on an available operation: the request-body fields, by path, the
       request-headers, the response-headers and the event types described here that the gateway
       does not serve yet), x-crew-stability (preview: a phase 1b operation whose shape may still change, with notice for
@@ -1954,7 +1955,6 @@ paths:
       tags:
       - approvals
       security:
-      - embedCredential: []
       - embedCredentialHeader: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -1997,13 +1997,27 @@ paths:
       x-crew-tier: public
       x-crew-scope: embed
       x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-stability: preview
+      x-crew-available-to:
+      - embed
+      x-crew-not-served-yet:
+        request-headers:
+        - Idempotency-Key
       x-crew-reuses:
       - src/kiro_crew/shared_crew/decisions.py:592 (resolve_approval_by_id, first answer wins)
       x-crew-coverage: done
       description: 'Public, embed credential only: accepts only the embed credential, and only for the connector
         conversation it is bound to. A delegated credential gets 403 approval_requires_first_party. Spends no quota
         and returns no quota headers. The first answer wins; later ones get 409 approval_already_resolved. The owner
-        answers (including allow_always) through the Owner approval endpoint.'
+        answers (including allow_always) through the Owner approval endpoint. Proposed amendment, 2026-12-16:
+        the owner''s or a teammate''s session and an internal caller get 403 approval_requires_first_party too;
+        an approval of another conversation is 404 not_found, as one nobody raised is; a grant that no longer
+        works is 401 token_revoked; an allow on an approval whose arguments were cut (arguments.truncated in the
+        Owner read) is 403 approval_requires_dashboard, and deny still works. The gateway takes the credential only in the X-Crew-Embed-Credential header,
+        only from a page on its own origin, on the same machine, and records the answer as the owner''s with via
+        embed. It sets no cookie: a cookie of a loopback host is sent to every port of that host, so an app''s own
+        server on this machine would receive it.'
       requestBody:
         required: true
         content:
@@ -7095,12 +7109,13 @@ components:
       name: crew_embed
       description: 'The embed credential: a partitioned cookie inside the embedded frame (Partitioned; Secure; SameSite=None;
         HttpOnly). It represents the user and can only answer approvals in the connector conversation it is bound
-        to. The cookie name is a placeholder.'
+        to. The cookie name is a placeholder. The gateway does not read this cookie yet: it takes the embed credential
+        only in the X-Crew-Embed-Credential header.'
     embedCredentialHeader:
       type: apiKey
       in: header
       name: X-Crew-Embed-Credential
-      description: Fallback when the browser refuses the partitioned cookie; the gateway accepts this header only
+      description: The embed credential. The gateway reads it only from this header today, and accepts it only
         on the approval endpoint.
 x-crew-scopes:
   responses:write: Open conversations, run a turn, cancel its own turns, delete the conversations it opened; read
