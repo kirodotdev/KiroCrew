@@ -339,6 +339,7 @@ class TestFenceGrammarIsTheSharedOne:
         assert out.count("```") == 2
 
     def test_a_paired_inline_triple_backtick_span_is_kept(self):
+        """Guard: passes on base too; it pins behaviour the fix must keep."""
         assert to_whatsapp_text("a ```x``` b") == "a ```x``` b"
 
     def test_a_tilde_fence_is_code_not_prose(self):
