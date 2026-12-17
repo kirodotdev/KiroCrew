@@ -7,6 +7,7 @@ import { errMessage } from '../../utils/thunkError'
 import { knowledgeApi } from './api'
 import { usePagerFocus } from '../../hooks/usePagerFocus'
 import { ItemCard, FileSubGroup } from './ItemCard'
+import { sourceLocation } from './helpers'
 import type { KnowledgeItem, Source } from './types'
 
 import { i18nT } from '../../i18n/t'
@@ -56,7 +57,9 @@ export function SourceGroup({
 
   const isNoSource = sourceId === NO_SOURCE
   const name = isNoSource ? i18nT('pages.knowledge.sourceGroup.no_source') : (source?.name || i18nT('pages.knowledge.sourceGroup.unknown_source'))
-  const subtitle = isNoSource ? i18nT('pages.knowledge.sourceGroup.items_added_directly') : (source?.uri || '')
+  // Only a path or web address: an internal handle such as `artifact://` says
+  // nothing the source's name does not.
+  const subtitle = isNoSource ? i18nT('pages.knowledge.sourceGroup.items_added_directly') : sourceLocation(source?.uri)
   const isFolder = source?.source_type === 'local_folder' || source?.source_type === 'obsidian_vault'
   const isArtifact = source?.source_type === 'artifact'
   // Sub-group items: folder/vault sources group by file path; the aggregate
@@ -129,10 +132,11 @@ export function SourceGroup({
       >
         {open ? <ChevronDown size={14} className="text-muted shrink-0" /> : <ChevronRight size={14} className="text-muted shrink-0" />}
         <Icon size={14} className={isFolder ? 'text-warn shrink-0' : 'text-accent shrink-0'} />
-        <span className="text-[13px] font-medium text-text-strong truncate">{name}</span>
+        {/* The name gives way last: a phone row cut it to "Artif…" to keep the topic. */}
+        <span className="text-[13px] font-medium text-text-strong truncate shrink-0 max-w-[60%]">{name}</span>
         <Badge variant="ok">{count}</Badge>
-        {source?.summary_topic && <span className="text-[11px] text-muted truncate max-w-[300px]">{source.summary_topic}</span>}
-        {subtitle && <span className="text-[11px] text-muted truncate ml-auto max-w-[200px]">{subtitle}</span>}
+        {source?.summary_topic && <span className="min-w-0 text-[11px] text-muted truncate max-w-[300px]">{source.summary_topic}</span>}
+        {subtitle && <span className="min-w-0 text-[11px] text-muted truncate ml-auto max-w-[200px]">{subtitle}</span>}
       </button>
       {open && (
         <div className="space-y-1.5 p-2 pt-1">

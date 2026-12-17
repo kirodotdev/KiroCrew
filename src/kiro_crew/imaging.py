@@ -167,6 +167,39 @@ def pil_available() -> bool:
     return _pil() is not None
 
 
+#: How many chunks of an extended WebP file the peek reads for its image data. A
+#: still names it after at most an ICCP and an ALPH chunk.
+_WEBP_PEEK_CHUNKS = 8
+
+
+def _webp_holds_lossy_still(raw_bytes: bytes) -> bool:
+    """Whether a WebP file is one still image whose data is lossy (``VP8 ``).
+
+    A simple file's first chunk, at offset 12, is the image data its decoder reads.
+    An extended (``VP8X``) file flags animation in its header and holds a
+    still's image data among its first chunks. A lossless or an animated file
+    answers False, and so does one whose image data the peek does not reach.
+    It reads chunk headers only and is asked about a file that has decoded, so
+    it does not check that the image chunk is whole.
+    """
+    if raw_bytes[:4] != b"RIFF" or raw_bytes[8:12] != b"WEBP":
+        return False
+    tag = raw_bytes[12:16]
+    if tag != b"VP8X":
+        return tag == b"VP8 "
+    flags = raw_bytes[20:21]
+    if not flags or flags[0] & 0x02:  # the VP8X animation flag
+        return False
+    offset = 12
+    for _ in range(_WEBP_PEEK_CHUNKS):
+        tag = raw_bytes[offset : offset + 4]
+        if tag in (b"VP8 ", b"VP8L", b"ANIM", b"ANMF"):
+            return tag == b"VP8 "
+        size = int.from_bytes(raw_bytes[offset + 4 : offset + 8], "little")
+        offset += 8 + size + (size & 1)
+    return False
+
+
 def _downscale_within_limits(raw_bytes: bytes, mime: str, max_edge: int) -> tuple[bytes, str] | None:
     """Downscale *raw_bytes* so its longest edge is <= *max_edge*, keeping aspect.
 
@@ -247,9 +280,16 @@ def _downscale_within_limits(raw_bytes: bytes, mime: str, max_edge: int) -> tupl
             buf = io.BytesIO()
             if fmt == "JPEG":
                 resized.save(buf, format="JPEG", quality=90)
+            elif fmt == "WEBP" and _webp_holds_lossy_still(raw_bytes):
+                # A lossy photo re-encodes lossy at the JPEG branch's quality:
+                # coded lossless it comes out several times its source's size,
+                # which spends the prompt's image budget. Neither WEBP save
+                # passes the source's EXIF, ICC or XMP on.
+                resized.save(buf, format="WEBP", quality=90)
             elif fmt == "WEBP":
                 # A source WEBP may be lossless; PIL defaults to lossy q80, so
                 # stay lossless to avoid re-encode artifacts on the downscale.
+                # So do an animated source and one the peek cannot classify.
                 resized.save(buf, format="WEBP", lossless=True)
             else:
                 resized.save(buf, format=fmt)

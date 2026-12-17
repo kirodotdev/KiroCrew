@@ -24,7 +24,11 @@ The file is one object with a ``replies`` list. Each entry is an object::
 * ``text`` -- the reply, streamed as one message chunk.
 * ``tools`` -- tool calls streamed before the reply: ``title`` (required),
   ``kind`` (default ``other``), ``input`` (an object, default empty) and
-  ``status`` (``completed`` or ``failed``, default ``completed``).
+  ``status`` (``completed`` or ``failed``, default ``completed``). Optional:
+  ``name``, the tool's own name as kiro-cli stamps it in ``_meta`` (``todo_list``
+  makes the result the agent's plan); ``output``, an object sent as the result's
+  ``rawOutput``; ``ask``, ``true`` to ask the host's approval first and wait for it
+  (bounded by the fake's permission wait), a refusal failing the call.
 * ``stop`` -- ``end_turn`` (default), ``max_tokens`` or ``refusal``.
 * ``error`` -- fail the turn with a JSON-RPC error instead of replying: a
   string is its message; an object is the error itself, a string ``message``
@@ -61,7 +65,7 @@ TOOL_STATUSES = ("completed", "failed")
 #: these frames discard a line past 10 MiB, so this stays well under it.
 MAX_FRAME_CHARS = 1024 * 1024
 _ENTRY_KEYS = frozenset({"when", "text", "tools", "stop", "error"})
-_TOOL_KEYS = frozenset({"title", "kind", "input", "status"})
+_TOOL_KEYS = frozenset({"title", "kind", "input", "status", "name", "output", "ask"})
 _ERROR_KEYS = frozenset({"code", "message", "data"})
 
 
@@ -71,6 +75,9 @@ class ScriptedTool:
     kind: str = "other"
     input: dict[str, Any] = field(default_factory=dict)
     status: str = "completed"
+    name: str = ""
+    output: dict[str, Any] | None = None
+    ask: bool = False
 
 
 @dataclass(frozen=True)
@@ -129,10 +136,30 @@ def _parse_tool(raw: Any, where: str, warnings: list[str]) -> ScriptedTool | Non
     if status not in TOOL_STATUSES:
         warnings.append(f"{where}: 'status' is not one of {TOOL_STATUSES}, used 'completed'")
         status = "completed"
-    if _oversized(raw["title"], kind, tool_input):
+    name = raw.get("name", "")
+    if not isinstance(name, str):
+        warnings.append(f"{where}: 'name' is not a string, sent none")
+        name = ""
+    output = raw.get("output")
+    if output is not None and not isinstance(output, dict):
+        warnings.append(f"{where}: 'output' is not an object, sent none")
+        output = None
+    ask = raw.get("ask", False)
+    if not isinstance(ask, bool):
+        warnings.append(f"{where}: 'ask' is not true or false, asked nothing")
+        ask = False
+    if _oversized(raw["title"], kind, tool_input, name, output):
         warnings.append(f"{where}: dropped, its frame would pass {MAX_FRAME_CHARS} characters")
         return None
-    return ScriptedTool(title=raw["title"], kind=kind, input=tool_input, status=status)
+    return ScriptedTool(
+        title=raw["title"],
+        kind=kind,
+        input=tool_input,
+        status=status,
+        name=name,
+        output=output,
+        ask=ask,
+    )
 
 
 def _parse_error(error: Any) -> ScriptedReply | None:

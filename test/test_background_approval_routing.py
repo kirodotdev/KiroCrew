@@ -68,6 +68,22 @@ def _requested_slot(gateway) -> str:
     return gateway.dashboard_state.request_approval.await_args.kwargs["slot"]
 
 
+class TestTheApprovalNamesWhatAsked:
+    """The dashboard request carries the callback's ``requester``: which job asked."""
+
+    @pytest.mark.asyncio
+    async def test_a_cron_jobs_name_reaches_the_dashboard_request(self) -> None:
+        gateway = _make_gateway()
+        with patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False):
+            approve_fn = gateway._interactive_approval("cron", requester="cron job j1: nightly")
+            await approve_fn(_event(), "")
+        gateway.dashboard_state.request_approval.assert_awaited_once()
+        assert (
+            gateway.dashboard_state.request_approval.await_args.kwargs["requester"]
+            == "cron job j1: nightly"
+        )
+
+
 class TestUnownedBackgroundApprovalHasNoSlot:
     """An approval with no owning conversation must not adopt one."""
 

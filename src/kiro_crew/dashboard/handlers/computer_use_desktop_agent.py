@@ -1,0 +1,713 @@
+"""``/api/computer-use/desktop-agent``: the owner's desktop agent panel, on macOS.
+
+The desktop agent is a chat the owner starts from a small panel over the app they are
+using. The panel reads and moves its state through seven routes:
+
+* ``GET  /api/computer-use/desktop-agent`` (``desktop_agent.read``): the ``State``;
+* ``POST .../summon`` (``desktop_agent.summon``): read the frontmost app that is not
+  Kiro Crew and keep it as the next ask's target hint, unless a newer summon arrived
+  during the read. The panel posts an ask only once its newest summon answered;
+* ``POST .../ask`` (``desktop_agent.ask``): ensure the desktop chat (a slot of origin
+  ``desktop_agent``), seat the ``[Desktop agent request]`` context entry on it, and
+  set the hold running before it answers, unless a stop landed meanwhile. The panel
+  then sends the person's words with the same ``POST /api/chat`` the composer uses,
+  so streaming, approvals and History work as for any chat. This is the one place a
+  run starts: a desktop session's mutating verb runs only inside one;
+* ``POST .../stop``, ``.../pause``, ``.../resume``: move the hold
+  (:mod:`kiro_crew.computer_use.desktop_agent.hold`). Stop also stops the chat's turn
+  through the slot stop path;
+* ``POST .../panel-input`` (``desktop_agent.panel_input``): a click or key down on the
+  panel, so the hold's takeover check does not read it as the person taking the
+  target app back. It takes no body and answers ``{"ok": true}``.
+
+Every route answers only the machine owner's own dashboard session: the Computer Use
+shim's internal credential is refused, then an app token, then anyone the owner gate
+refuses (a Shared Crew teammate is refused by path in
+``shared_crew.teammate_access``). Off macOS each answers 404.
+
+:func:`bind_desktop_agent` runs at gateway start. It installs the two lookups the
+Computer Use identity check reads (a slot's origin, a sub-agent's parent), so
+``computer_use`` imports nothing from the dashboard, and it pushes a
+``{"type": "desktop_agent_state", "data": State}`` frame to the host owner's sockets
+(``deliver_ws_host_owners``) on every change of the run or the slot. The frame never
+carries pixels or window text beyond the app name.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping
+
+from aiohttp import web
+
+from kiro_crew import platform_compat
+from kiro_crew.dashboard.handlers._shared import (
+    read_bounded_json,
+    require_owner_for_dashboard_caller,
+)
+
+logger = logging.getLogger(__name__)
+
+PATH = "/api/computer-use/desktop-agent"
+OP_READ = "desktop_agent.read"
+OP_SUMMON = "desktop_agent.summon"
+OP_ASK = "desktop_agent.ask"
+OP_STOP = "desktop_agent.stop"
+OP_PAUSE = "desktop_agent.pause"
+OP_RESUME = "desktop_agent.resume"
+OP_PANEL_INPUT = "desktop_agent.panel_input"
+
+STATE_EVENT = "desktop_agent_state"
+REASON_NOT_MACOS = "not_macos"
+REASON_COMPUTER_USE_OFF = "computer_use_off"
+ERR_BUSY = "desktop_agent_busy"
+ERR_COMPUTER_USE_OFF = "computer_use_off"
+#: A stop landed while the ask was being answered: the run is not set going over it.
+ERR_STOPPED = "desktop_agent_stopped"
+
+#: Opens the pending-context entry ask seats on the desktop chat: the app the
+#: person had in front, its window title, and whether screenshots are on.
+#: Context for the person's next message, never a turn or a transcript row.
+DESKTOP_AGENT_REQUEST_PREFIX = "[Desktop agent request]"
+#: The pending-context source the request entry is seated under.
+CONTEXT_SOURCE = "desktop agent"
+#: How long the request entry stays seatable: one ask, answered soon after.
+CONTEXT_MAX_AGE_SECS = 600
+#: The longest window title the request entry carries.
+TITLE_MAX_CHARS = 120
+SCREEN_TEXT_ONLY = "on-screen text only"
+SCREEN_SCREENSHOTS_ON = "screenshots on"
+
+#: The ask body is ``{"new": bool}`` at most.
+MAX_BODY_BYTES = 4 * 1024
+
+SUBAGENT_PREFIX = "subagent:"
+DASHBOARD_PREFIX = "dashboard:"
+
+
+@dataclass(frozen=True)
+class FrontApp:
+    """The app the newest summon found in front, kept for the next ask."""
+
+    name: str
+    bundle_id: str
+    window_title: str = ""
+    pid: int = 0
+
+    def as_payload(self) -> dict[str, str]:
+        return {"name": self.name, "bundle_id": self.bundle_id}
+
+
+@dataclass(frozen=True)
+class Facts:
+    """What the ``State`` reads from disk: the keystone and ``computer_use.desktop_agent``."""
+
+    computer_use_on: bool = False
+    screenshots: bool = False
+    speak_replies: bool = False
+
+
+def read_facts() -> Facts:
+    """BLOCKING. The keystone's two switches and the panel's settings. Never raises.
+
+    Computer Use reads as off and screenshots as withheld when the keystone cannot be
+    read.
+    """
+    on = shots = False
+    try:
+        from kiro_crew.computer_use import enable_state
+
+        state = enable_state.load_state()
+        on = enable_state.is_enabled(state)
+        shots = enable_state.desktop_agent_screenshots(state)
+    except Exception:
+        logger.debug("desktop agent keystone read failed", exc_info=True)
+    return Facts(computer_use_on=on, screenshots=shots, speak_replies=_speak_replies())
+
+
+def _on_macos() -> bool:
+    return bool(platform_compat.IS_MACOS)
+
+
+class DesktopAgent:
+    """One gateway's desktop agent: the newest summon's app, the current chat, the pusher."""
+
+    def __init__(
+        self,
+        state: Any,
+        *,
+        is_macos: Callable[[], bool] = _on_macos,
+        hold: Any = None,
+    ) -> None:
+        from kiro_crew.computer_use.desktop_agent import hold as hold_mod
+
+        self.state = state
+        self.is_macos = is_macos
+        self.read_facts: Callable[[], Facts] = read_facts
+        self.hold = hold if hold is not None else hold_mod.get_hold()
+        # The newest summon's app, and the count of summons that reached the
+        # gateway, so a read keeps its app only while its own summon is the newest.
+        # The routes read and write both on the event loop only.
+        self.front: "FrontApp | None" = None
+        self.summons = 0
+        self.slot_name = ""
+        self.loop: "asyncio.AbstractEventLoop | None" = None
+        self._pushes: set[asyncio.Task[Any]] = set()
+
+    # ── the current chat ──
+
+    def current_slot(self) -> Any:
+        """The current desktop chat: the one the last ask used, else the newest one."""
+        slots = getattr(self.state, "_slots", None) or {}
+        named = slots.get(self.slot_name) if self.slot_name else None
+        if named is not None and _is_desktop_slot(named):
+            return named
+        newest = None
+        for slot in list(slots.values()):
+            if not _is_desktop_slot(slot):
+                continue
+            if newest is None or _created_at(slot) > _created_at(newest):
+                newest = slot
+        return newest
+
+    async def payload(self) -> dict[str, Any]:
+        """The ``State`` the routes and the frame carry, its disk reads off the loop."""
+        return self.payload_from(await asyncio.to_thread(self.read_facts))
+
+    def payload_from(self, facts: Facts) -> dict[str, Any]:
+        """The ``State`` for *facts*. Never raises."""
+        available, reason = True, ""
+        if not self.is_macos():
+            available, reason = False, REASON_NOT_MACOS
+        elif not facts.computer_use_on:
+            available, reason = False, REASON_COMPUTER_USE_OFF
+        slot = self.current_slot()
+        return {
+            "available": available,
+            "reason": reason,
+            "screenshots": facts.screenshots,
+            "speak_replies": facts.speak_replies,
+            "slot": str(getattr(slot, "key", "") or "") if slot is not None else "",
+            "session_key": _session_key(slot) if slot is not None else "",
+            "run": self.hold.snapshot().as_payload(),
+        }
+
+    # ── the frame ──
+
+    def schedule_push(self, _run: Any = None) -> None:
+        """Push a state frame from any thread. The hold's listener."""
+        loop = self.loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        try:
+            if running is loop:
+                self._start_push()
+            else:
+                loop.call_soon_threadsafe(self._start_push)
+        except RuntimeError:
+            logger.debug("desktop agent state frame not scheduled", exc_info=True)
+
+    def _start_push(self) -> None:
+        task = asyncio.ensure_future(self.push())
+        self._pushes.add(task)
+        task.add_done_callback(self._pushes.discard)
+
+    async def push(self) -> int:
+        """Send the state frame to the host owner's sockets. Never raises."""
+        deliver = getattr(self.state, "deliver_ws_host_owners", None)
+        if deliver is None:
+            return 0
+        try:
+            return int(await deliver(STATE_EVENT, await self.payload()))
+        except Exception:
+            logger.debug("desktop agent state frame failed", exc_info=True)
+            return 0
+
+
+_AGENT_KEY: "web.AppKey[DesktopAgent]" = web.AppKey("desktop_agent", DesktopAgent)
+
+
+def _is_desktop_slot(slot: Any) -> bool:
+    from kiro_crew.dashboard.state import SlotOrigin
+
+    return getattr(slot, "_origin", "") == SlotOrigin.DESKTOP_AGENT
+
+
+def _created_at(slot: Any) -> str:
+    """The slot's ISO creation stamp; ISO stamps of one zone sort as text."""
+    value = getattr(slot, "created_at", "")
+    return value if isinstance(value, str) else ""
+
+
+def _session_key(slot: Any) -> str:
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    try:
+        return str(effective_session_key(slot) or "")
+    except Exception:
+        return ""
+
+
+def _speak_replies() -> bool:
+    """``computer_use.desktop_agent.speak_replies``, off when unreadable."""
+    from kiro_crew.config.sections_computer_use import ComputerUseDesktopAgentConfig
+
+    try:
+        from kiro_crew.config import live as config_live
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = config_live.snapshot() or KiroCrewConfig.load()
+        section = getattr(getattr(cfg, "computer_use", None), "desktop_agent", None)
+        if isinstance(section, ComputerUseDesktopAgentConfig):
+            return section.speak_replies is True
+    except Exception:
+        logger.debug("desktop agent settings read failed", exc_info=True)
+    return False
+
+
+# ── the identity lookups ──
+
+
+def slot_origin_lookup(state: Any) -> Callable[[str], "str | None"]:
+    """Session key -> its dashboard slot's origin (``""`` for none, ``None`` unknown)."""
+    from kiro_crew.dashboard.state import _normalize_slot_key
+
+    def lookup(session_key: str) -> "str | None":
+        try:
+            # ``dashboard:<slot>`` or the bare slot key: the shim may name either.
+            # Another transport's key (``subagent:``, a channel) is not a slot.
+            if not session_key.startswith(DASHBOARD_PREFIX) and ":" in session_key:
+                return ""
+            slots = getattr(state, "_slots", None)
+            if slots is None:
+                return None
+            slot = slots.get(_normalize_slot_key(session_key))
+            return str(getattr(slot, "_origin", "") or "") if slot is not None else ""
+        except Exception:
+            return None
+
+    return lookup
+
+
+def parent_lookup(state: Any) -> Callable[[str], "str | None"]:
+    """Session key -> the session that spawned it (``""`` for none, ``None`` unknown)."""
+
+    def lookup(session_key: str) -> "str | None":
+        try:
+            if not session_key.startswith(SUBAGENT_PREFIX):
+                return ""
+            manager = getattr(state, "subagents", None)
+            if manager is None:
+                return None
+            info = manager.get(session_key[len(SUBAGENT_PREFIX) :])
+            if info is None:
+                # A run whose conversation was continued under another key.
+                info = next(
+                    (
+                        run
+                        for run in list(getattr(manager, "all_agents", ()) or ())
+                        if getattr(run, "conversation_key", "") == session_key
+                    ),
+                    None,
+                )
+            if info is None:
+                return None
+            return str(getattr(info, "parent_session_key", "") or "")
+        except Exception:
+            return None
+
+    return lookup
+
+
+def bind_desktop_agent(app: web.Application, *, is_macos: Callable[[], bool] = _on_macos) -> None:
+    """Create *app*'s desktop agent, install the identity lookups and the frame pusher."""
+    from kiro_crew.computer_use.desktop_agent import identity
+
+    state = app.get("state")
+    if state is None:
+        return
+    agent = DesktopAgent(state, is_macos=is_macos)
+    app[_AGENT_KEY] = agent
+    identity.install_lookups(slot_origin=slot_origin_lookup(state), parent_of=parent_lookup(state))
+    agent.hold.set_listener(agent.schedule_push)
+
+    async def _capture_loop(_app: web.Application) -> None:
+        agent.loop = asyncio.get_running_loop()
+
+    async def _unbind(_app: web.Application) -> None:
+        agent.loop = None
+        agent.hold.set_listener(None)
+        identity.clear_lookups()
+
+    app.on_startup.append(_capture_loop)
+    app.on_cleanup.append(_unbind)
+
+
+def computer_use_turned_off() -> None:
+    """Computer Use was turned off: a running or paused run is stopped. Never raises."""
+    try:
+        from kiro_crew.computer_use.desktop_agent import hold
+
+        hold.get_hold().computer_use_off()
+    except Exception:
+        logger.debug("desktop agent stop on Computer Use off failed", exc_info=True)
+
+
+# ── the gate ──
+
+
+def _error(code: str, status: int) -> web.Response:
+    """A refusal: ``code`` is the lower_snake id the panel switches on; ``error`` repeats it."""
+    return web.json_response({"error": code, "code": code}, status=status)
+
+
+def _audit(request: web.Request, operation: str, outcome: str, error: str = "") -> None:
+    try:
+        import kiro_crew.dashboard.handlers as _pkg
+
+        _pkg.sel().log_api_access(
+            caller=str(request.get("user") or "dashboard"),
+            operation=operation,
+            outcome=outcome,
+            source="dashboard",
+            resources=PATH,
+            error=error,
+        )
+    except Exception:
+        logger.debug("SEL audit for %s failed", operation, exc_info=True)
+
+
+async def _gate(
+    request: web.Request, operation: str
+) -> "tuple[DesktopAgent | None, web.Response | None]":
+    """The owner's own dashboard session on macOS, or the refusal."""
+    if request.get("internal_auth") is True:
+        _audit(request, operation, "denied", "internal secret refused")
+        return None, _error("internal_secret_required", 403)
+    if request.get("app") != "":
+        _audit(request, operation, "denied", "dashboard user required")
+        return None, _error("dashboard_user_required", 403)
+    denied = await require_owner_for_dashboard_caller(request, operation)
+    if denied is not None:
+        return None, denied
+    agent = request.app.get(_AGENT_KEY)
+    if agent is None or not agent.is_macos():
+        return None, _error("not_found", 404)
+    return agent, None
+
+
+# ── the routes ──
+
+
+async def api_desktop_agent_read(request: web.Request) -> web.Response:
+    """GET /api/computer-use/desktop-agent: the ``State``."""
+    agent, refused = await _gate(request, OP_READ)
+    if refused is not None or agent is None:
+        return refused or _error("not_found", 404)
+    return web.json_response(await agent.payload())
+
+
+async def api_desktop_agent_summon(request: web.Request) -> web.Response:
+    """POST .../summon: the frontmost app that is not Kiro Crew, kept for the next ask.
+
+    Two summons can read at once, and the older read can finish last. A summon drops
+    the app it replaces before its read, and keeps its own app only while no newer
+    summon has arrived, so an ask never seats an app older than the newest summon.
+    """
+    agent, refused = await _gate(request, OP_SUMMON)
+    if refused is not None or agent is None:
+        return refused or _error("not_found", 404)
+    agent.summons += 1
+    mine = agent.summons
+    agent.front = None
+    front = await _read_front_app()
+    if agent.summons == mine:
+        agent.front = front
+    _audit(request, OP_SUMMON, "ok")
+    return web.json_response({"front_app": front.as_payload() if front is not None else None})
+
+
+async def api_desktop_agent_ask(request: web.Request) -> web.Response:
+    """POST .../ask: ensure the desktop chat, seat the request entry, set the run going.
+
+    The hold's stop count is read before the first await: a stop that lands while this
+    ask is answered (the person's, from the panel or the shell, or Computer Use turned
+    off) wins, and the ask answers 409 ``desktop_agent_stopped`` with nothing started.
+    """
+    stops_seen = _stops_now(request)
+    agent, refused = await _gate(request, OP_ASK)
+    if refused is not None or agent is None:
+        return refused or _error("not_found", 404)
+    body, err = await read_bounded_json(request, max_bytes=MAX_BODY_BYTES, allow_absent=True)
+    if err is not None or body is None:
+        return err if err is not None else _error("invalid_json", 400)
+    fresh = body.get("new", False)
+    if not isinstance(fresh, bool):
+        return _error("invalid_new", 400)
+    facts = await asyncio.to_thread(agent.read_facts)
+    if not facts.computer_use_on:
+        return _error(ERR_COMPUTER_USE_OFF, 409)
+    current = agent.current_slot()
+    if current is not None and bool(getattr(current, "turn_running", False)):
+        return _error(ERR_BUSY, 409)
+    slot = current
+    created = False
+    if slot is None or fresh:
+        try:
+            slot = _new_desktop_slot(request)
+        except ValueError:
+            return _error(ERR_BUSY, 409)
+        created = True
+    agent.slot_name = str(slot.key)
+    session_key = _session_key(slot)
+    if not _seat_request(slot, agent.front, screenshots=facts.screenshots):
+        logger.info("desktop agent request context was not seated")
+    if created:
+        _push_slots(agent.state)
+    from kiro_crew.computer_use.desktop_agent import hold
+
+    # The hold pushes the state frame: the run, or its session, changed.
+    run = agent.hold.start_run(session_key, stops_seen=stops_seen)
+    if run.state != hold.RUN_RUNNING or run.session_key != session_key:
+        return _error(ERR_STOPPED, 409)
+    _audit(request, OP_ASK, "ok")
+    return web.json_response({"slot": str(slot.key), "session_key": session_key})
+
+
+async def api_desktop_agent_stop(request: web.Request) -> web.Response:
+    """POST .../stop: set the latch, then stop the chat's turn through the slot stop path."""
+    agent, refused = await _gate(request, OP_STOP)
+    if refused is not None or agent is None:
+        return refused or _error("not_found", 404)
+    from kiro_crew.computer_use.desktop_agent import hold
+
+    agent.hold.stop(hold.REASON_PERSON)
+    slot = agent.current_slot()
+    if slot is not None:
+        await _stop_turn(agent.state, slot)
+        if not bool(getattr(slot, "turn_running", False)):
+            agent.hold.turn_ended(_session_key(slot))
+    _audit(request, OP_STOP, "ok")
+    return web.json_response(await agent.payload())
+
+
+async def api_desktop_agent_pause(request: web.Request) -> web.Response:
+    """POST .../pause: pause a running run."""
+    agent, refused = await _gate(request, OP_PAUSE)
+    if refused is not None or agent is None:
+        return refused or _error("not_found", 404)
+    from kiro_crew.computer_use.desktop_agent import hold
+
+    agent.hold.pause(hold.REASON_PERSON)
+    _audit(request, OP_PAUSE, "ok")
+    return web.json_response(await agent.payload())
+
+
+async def api_desktop_agent_resume(request: web.Request) -> web.Response:
+    """POST .../resume: resume a paused run."""
+    agent, refused = await _gate(request, OP_RESUME)
+    if refused is not None or agent is None:
+        return refused or _error("not_found", 404)
+    agent.hold.resume()
+    _audit(request, OP_RESUME, "ok")
+    return web.json_response(await agent.payload())
+
+
+async def api_desktop_agent_panel_input(request: web.Request) -> web.Response:
+    """POST .../panel-input: mark a click or key down on the panel as the panel's own.
+
+    The panel posts one per event and ignores the answer. It is not audited when it
+    succeeds: it moves nothing, and a refusal is audited by the gate.
+    """
+    agent, refused = await _gate(request, OP_PANEL_INPUT)
+    if refused is not None or agent is None:
+        return refused or _error("not_found", 404)
+    agent.hold.note_panel_input()
+    return web.json_response({"ok": True})
+
+
+# ── helpers ──
+
+
+def _stops_now(request: web.Request) -> "int | None":
+    """The hold's stop count now, or ``None`` before the desktop agent is bound."""
+    agent = request.app.get(_AGENT_KEY)
+    if not isinstance(agent, DesktopAgent):
+        return None
+    try:
+        return int(agent.hold.snapshot().stops)
+    except Exception:
+        return None
+
+
+def _new_desktop_slot(request: web.Request) -> Any:
+    """A new chat of origin ``desktop_agent``, stamped with the owner as its creator."""
+    from kiro_crew.dashboard.state import SlotOrigin
+
+    state = request.app["state"]
+    slot = state.get_or_create_slot(None, origin=SlotOrigin.DESKTOP_AGENT)
+    try:
+        from kiro_crew.shared_crew.attribution import stamp_creator
+        from kiro_crew.shared_crew.identity import actor_of
+
+        stamp_creator(slot, actor_of(request))
+    except Exception:
+        logger.debug("desktop agent chat creator stamp failed", exc_info=True)
+    return slot
+
+
+def _push_slots(state: Any) -> None:
+    try:
+        state.push_slots_update()
+    except Exception:
+        logger.debug("desktop agent slots push failed", exc_info=True)
+
+
+def request_entry_text(front: "FrontApp | None", *, screenshots: bool) -> str:
+    """The ``[Desktop agent request]`` entry: the front app, its window, the screen mode."""
+    from kiro_crew.computer_use import policy
+
+    name = _one_line(front.name if front is not None else "") or "unknown"
+    title = _one_line(front.window_title if front is not None else "")
+    if len(title) > TITLE_MAX_CHARS:
+        title = title[: TITLE_MAX_CHARS - 1] + "…"
+    lines = [
+        DESKTOP_AGENT_REQUEST_PREFIX,
+        "The person's next message is a request to act on their desktop, sent from the "
+        "desktop agent panel. Act on the front app below unless they name another.",
+        f"Front app: {policy.redact_result(name)}",
+        f"Front window: {policy.redact_result(title) if title else 'unknown'}",
+        f"Screen: {SCREEN_SCREENSHOTS_ON if screenshots else SCREEN_TEXT_ONLY}",
+    ]
+    return "\n".join(lines)
+
+
+def _one_line(text: str) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _seat_request(slot: Any, front: "FrontApp | None", *, screenshots: bool) -> bool:
+    """Seat the request entry on *slot*; ``False`` when it was not seated."""
+    try:
+        from kiro_crew.dashboard.chat_handlers import _build_pending_context_entry
+
+        # An earlier ask's entry the person never sent names an app that may no
+        # longer be in front; the newest ask's entry is the one that counts.
+        queue = slot._pending_context
+        queue[:] = [entry for entry in queue if entry.get("source") != CONTEXT_SOURCE]
+        text = request_entry_text(front, screenshots=screenshots)
+        entry, refused = _build_pending_context_entry(
+            slot, text, CONTEXT_SOURCE, True, CONTEXT_MAX_AGE_SECS
+        )
+        if entry is None or refused is not None:
+            # A window title the credential screen refused: seat the entry without it.
+            bare = FrontApp(front.name, front.bundle_id) if front is not None else None
+            text = request_entry_text(bare, screenshots=screenshots)
+            entry, refused = _build_pending_context_entry(
+                slot, text, CONTEXT_SOURCE, True, CONTEXT_MAX_AGE_SECS
+            )
+        if entry is None or refused is not None:
+            return False
+        return bool(slot.append_pending_context(entry))
+    except Exception:
+        logger.debug("desktop agent request entry failed", exc_info=True)
+        return False
+
+
+async def _stop_turn(state: Any, slot: Any) -> None:
+    """The slot stop path for the desktop chat's turn. Never raises."""
+    try:
+        from kiro_crew.dashboard.chat_handlers import _cancel_target, stop_slot_turn
+
+        if not bool(getattr(slot, "turn_running", False)):
+            return
+        await stop_slot_turn(state, slot, cancel_key=_cancel_target(slot), source="desktop_agent")
+    except Exception:
+        logger.debug("desktop agent turn stop failed", exc_info=True)
+
+
+async def _read_front_app() -> "FrontApp | None":
+    """The frontmost app that is not Kiro Crew, read off the event loop. Never raises."""
+    try:
+        from kiro_crew.computer_use.dispatch_pool import run_dispatch
+
+        return await run_dispatch(read_front_app, lambda: None)
+    except Exception:
+        logger.debug("desktop agent front app read failed", exc_info=True)
+        return None
+
+
+def read_front_app() -> "FrontApp | None":
+    """BLOCKING. The frontmost app that is not Kiro Crew, or ``None``. Never raises.
+
+    The app the window list puts first among those whose frontmost probe answers
+    ``True``; when Kiro Crew is the frontmost one, the first other app in window order.
+    ``None`` while Computer Use is off, without a desktop session, when nothing is
+    listed, or when the target policy refuses the app found.
+    """
+    try:
+        from kiro_crew.computer_use import enable_state, policy, service
+
+        state = enable_state.load_state()
+        if not enable_state.is_enabled(state):
+            return None
+        svc = service.get_shared_service()
+        if svc.session_refusal() is not None:
+            return None
+        cfg = enable_state.load_policy_config(state)
+        listed = [ref for ref in svc.list_apps() if not _is_kiro_crew(policy, ref, cfg.bot_name)]
+        chosen = next((ref for ref in listed if svc.frontmost(ref) is True), None)
+        if chosen is None and listed:
+            chosen = listed[0]
+        if chosen is None:
+            return None
+        if policy.check_app(chosen, cfg, verify_anchor=svc.anchor_verifier()) is not None:
+            return None
+        return FrontApp(
+            name=str(chosen.name or ""),
+            bundle_id=str(chosen.bundle_id or ""),
+            window_title=str(chosen.window_title or ""),
+            pid=int(chosen.pid or 0),
+        )
+    except Exception:
+        logger.debug("desktop agent front app read failed", exc_info=True)
+        return None
+
+
+def _is_kiro_crew(policy: Any, ref: Any, bot_name: str) -> bool:
+    rule = policy.denied_rule_for(ref, bot_name)
+    return rule is not None and getattr(rule, "category", "") == policy.CATEGORY_KIROCREW_SELF
+
+
+def desktop_agent_for(app: Mapping[Any, Any]) -> "DesktopAgent | None":
+    """*app*'s desktop agent, or ``None`` before :func:`bind_desktop_agent` ran."""
+    agent = app.get(_AGENT_KEY)
+    return agent if isinstance(agent, DesktopAgent) else None
+
+
+__all__ = [
+    "DesktopAgent",
+    "Facts",
+    "FrontApp",
+    "api_desktop_agent_ask",
+    "api_desktop_agent_panel_input",
+    "api_desktop_agent_pause",
+    "api_desktop_agent_read",
+    "api_desktop_agent_resume",
+    "api_desktop_agent_stop",
+    "api_desktop_agent_summon",
+    "bind_desktop_agent",
+    "computer_use_turned_off",
+    "desktop_agent_for",
+    "parent_lookup",
+    "read_facts",
+    "read_front_app",
+    "request_entry_text",
+    "slot_origin_lookup",
+]

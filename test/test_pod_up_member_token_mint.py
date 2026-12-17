@@ -10,10 +10,11 @@ child, and that child is spawned through the sandbox (``sandboxed_spawn_argv``),
 so on Linux it runs in its OWN user namespace -- a namespace the pod gateway (a
 host-namespace ``systemd --user`` unit) cannot certify as the local owner.
 
-The fix moves the mint into the gateway process, which shares the pod gateway's
-host namespace and IS accepted -- the shape ``agent_pod_api`` documents as
-"minting happens here, in the gateway". The `pod up` child is booted with
-``--no-token`` so it never dials the pod's token route at all.
+The fix moved the mint out of the `pod up` child: the child is booted with
+``--no-token`` so it never dials the pod's token route at all. A pod start now mints
+in no process, and the owner's sign-in is the pods seam's (``ctx.pods.mint_token``),
+minted in the gateway, which shares the pod gateway's host namespace and IS accepted,
+for the owner's own dashboard request.
 
 No process here detaches, enters a namespace, starts a gateway or mints a real
 token: every process tree and kernel response is synthetic.
@@ -22,17 +23,12 @@ token: every process tree and kernel response is synthetic.
 from __future__ import annotations
 
 import os
-import threading
-from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
 
 import pytest
-from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 
 from kiro_crew import member_memory_auth as auth
 from kiro_crew import platform_compat as pc
-from kiro_crew.apps.builtins.dev_fleet import worktree_ops
 
 
 # Step 1 -- the differentiator, at the gate that actually refused.
@@ -77,277 +73,6 @@ def test_a_sandboxed_member_child_is_refused_as_the_local_owner(linux_owner_gate
     for a foreign-namespace process is unchanged.
     """
     assert auth.local_owner_bootstrap_allowed(linux_owner_gate.request_for(300)) is False
-
-
-# Step 2 -- the fix: _pod_up mints in the gateway and boots the child --no-token.
-@pytest.fixture
-def pod_up_stubs(monkeypatch):
-    monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
-    monkeypatch.setattr(worktree_ops.runtime, "_warm_build_path", AsyncMock(return_value=None))
-    monkeypatch.setattr(worktree_ops.runtime, "_find_cli", lambda: ["kirocrew"])
-    monkeypatch.setattr(worktree_ops.runtime, "_load_cfg", lambda: object())
-    monkeypatch.setattr(worktree_ops.runtime, "_POD_AVAILABLE", True)
-    monkeypatch.setattr(worktree_ops, "_pod_env", lambda: {})
-    monkeypatch.setattr(worktree_ops.repository, "_repo", lambda: "/repo")
-    monkeypatch.setattr(
-        worktree_ops.repository,
-        "_find_worktree",
-        AsyncMock(return_value=({"path": "/repo/kc-wt-x"}, None)),
-    )
-    state = SimpleNamespace(pin=(True, "/repo/kc-wt-x"), locked=False, thread=None, audit=Mock())
-
-    @contextmanager
-    def _mutex(cfg, name):
-        assert not state.locked
-        state.locked = True
-        state.thread = threading.get_ident()
-        try:
-            yield
-        finally:
-            state.locked = False
-
-    def _read_pin(cfg, name):
-        assert state.locked
-        assert state.thread == threading.get_ident()
-        if isinstance(state.pin, Exception):
-            raise state.pin
-        return state.pin
-
-    monkeypatch.setattr(worktree_ops.runtime.rt, "pod_name_mutex", _mutex)
-    monkeypatch.setattr(worktree_ops, "_read_pin_strict", _read_pin)
-    monkeypatch.setattr(worktree_ops.runtime.rt, "derive_port", lambda cfg, name: 7100)
-    monkeypatch.setattr(worktree_ops.runtime, "_sel", lambda: state.audit)
-    return state
-
-
-@pytest.mark.asyncio
-async def test_pod_up_mints_the_token_in_the_gateway(monkeypatch, pod_up_stubs):
-    """The member-session path yields a token: the gateway mints it in-process.
-
-    The child is booted with --no-token (empty token in its --json), and the
-    handle's token is the gateway's own mint -- so the sandboxed child never
-    dials the pod's token route and the member_owner_token_refused path is gone.
-    """
-    run_cmd = AsyncMock(
-        return_value=(0, '{"port": 7100, "base_url": "http://127.0.0.1:7100", "token": ""}', "")
-    )
-    monkeypatch.setattr(worktree_ops.runtime, "_run_cmd", run_cmd)
-    monkeypatch.setattr(worktree_ops.runtime.rt, "active_names", lambda cfg: {"kc-wt-x"})
-    minted = SimpleNamespace(calls=[])
-
-    def _mint(cfg, name, ttl):
-        assert pod_up_stubs.locked
-        assert pod_up_stubs.thread == threading.get_ident() != caller_thread
-        minted.calls.append((name, ttl))
-        return "tok-gateway"
-
-    caller_thread = threading.get_ident()
-    monkeypatch.setattr(worktree_ops.runtime.rt, "mint_token", _mint)
-
-    result = await worktree_ops._pod_up("kc-wt-x")
-
-    assert result["ok"] is True
-    assert result["token"] == "tok-gateway"
-    assert result["port"] == 7100
-    # The child is told --no-token, so it never touches the pod's token route.
-    assert "--no-token" in run_cmd.await_args.args[0]
-    # The gateway is the process that minted.
-    assert minted.calls == [("kc-wt-x", "2h")]
-    assert pod_up_stubs.locked is False
-    pod_up_stubs.audit.log_api_access.assert_called_once_with(
-        caller="dev_fleet",
-        operation="pod.token",
-        outcome="allowed",
-        source="app",
-        resources="name=kc-wt-x port=7100 ttl=2h",
-        error="",
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("pin", "code", "error"),
-    [
-        ((True, "/other/kc-wt-x"), "pod_checkout_mismatch", "different checkout"),
-        ((False, None), "pod_checkout_mismatch", "checkout pin"),
-        ((True, None), "pod_checkout_mismatch", "checkout pin"),
-        (OSError("unreadable pin"), "pod_token_mint_failed", "unreadable pin"),
-    ],
-)
-async def test_pod_up_rechecks_pin_after_boot(monkeypatch, pod_up_stubs, pin, code, error):
-    """A name replaced or unattributable after boot never supplies a credential."""
-
-    async def _boot(*args, **kwargs):
-        pod_up_stubs.pin = pin
-        return 0, '{"port": 7100, "token": ""}', ""
-
-    monkeypatch.setattr(worktree_ops.runtime, "_run_cmd", _boot)
-    monkeypatch.setattr(worktree_ops.runtime.rt, "active_names", lambda cfg: {"kc-wt-x"})
-    mint = Mock(return_value="foreign-token")
-    monkeypatch.setattr(worktree_ops.runtime.rt, "mint_token", mint)
-
-    result = await worktree_ops._pod_up("kc-wt-x")
-
-    assert result["ok"] is False
-    assert result["code"] == code
-    assert error in result["error"]
-    assert "token" not in result
-    mint.assert_not_called()
-    row = pod_up_stubs.audit.log_api_access.call_args.kwargs
-    assert row["operation"] == "pod.token"
-    assert row["outcome"] == ("failure" if isinstance(pin, Exception) else "denied")
-    assert "foreign-token" not in str(row)
-
-
-@pytest.mark.asyncio
-async def test_pod_up_audit_failure_preserves_mint_result(monkeypatch, pod_up_stubs, caplog):
-    """Best-effort audit failures are visible without losing a valid handle."""
-    monkeypatch.setattr(
-        worktree_ops.runtime, "_run_cmd", AsyncMock(return_value=(0, '{"port": 7100}', ""))
-    )
-    monkeypatch.setattr(worktree_ops.runtime.rt, "active_names", lambda cfg: {"kc-wt-x"})
-    monkeypatch.setattr(worktree_ops.runtime.rt, "mint_token", lambda *args: "tok-gateway")
-    pod_up_stubs.audit.log_api_access.side_effect = RuntimeError("audit unavailable")
-
-    result = await worktree_ops._pod_up("kc-wt-x")
-
-    assert result["ok"] is True
-    assert result["token"] == "tok-gateway"
-    assert "SEL audit failed for pod.token" in caplog.text
-    assert "tok-gateway" not in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_pod_up_reports_a_mint_failure_without_claiming_success(monkeypatch, pod_up_stubs):
-    """A pod that booted but whose token could not be minted is not a success.
-
-    The mint failure is surfaced as an error rather than returning a handle with
-    no usable credential.
-    """
-    monkeypatch.setattr(
-        worktree_ops.runtime, "_run_cmd", AsyncMock(return_value=(0, '{"port": 7100}', ""))
-    )
-    monkeypatch.setattr(worktree_ops.runtime.rt, "active_names", lambda cfg: {"kc-wt-x"})
-
-    def _boom(cfg, name, ttl):
-        raise RuntimeError("socket gone")
-
-    monkeypatch.setattr(worktree_ops.runtime.rt, "mint_token", _boom)
-
-    result = await worktree_ops._pod_up("kc-wt-x")
-
-    assert result["ok"] is False
-    assert "token mint failed" in result["error"]
-    row = pod_up_stubs.audit.log_api_access.call_args.kwargs
-    assert row["outcome"] == "failure"
-    assert row["resources"] == "name=kc-wt-x port=7100 ttl=2h"
-    assert row["error"] == "mint failed"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("pod_available", [False, True])
-async def test_pod_up_without_cfg_keeps_cli_minting(monkeypatch, pod_up_stubs, pod_available):
-    """No gateway config leaves token minting with the CLI, including Windows."""
-    monkeypatch.setattr(worktree_ops.runtime, "_load_cfg", lambda: None)
-    monkeypatch.setattr(worktree_ops.runtime, "_POD_AVAILABLE", pod_available)
-    run_cmd = AsyncMock(return_value=(0, '{"port": 7100, "token": "tok-cli"}', ""))
-    monkeypatch.setattr(worktree_ops.runtime, "_run_cmd", run_cmd)
-
-    def _no_gateway_mint(*args):
-        pytest.fail("a missing gateway config must leave minting to the CLI")
-
-    monkeypatch.setattr(worktree_ops.runtime.rt, "mint_token", _no_gateway_mint)
-    result = await worktree_ops._pod_up("kc-wt-x")
-
-    assert result == {"ok": True, "port": 7100, "token": "tok-cli"}
-    assert "--no-token" not in run_cmd.await_args.args[0]
-
-
-@pytest.mark.asyncio
-async def test_pod_up_withholds_token_when_ownership_is_unproven(monkeypatch, pod_up_stubs):
-    """Unproven ownership withholds the credential, not the successful boot."""
-    monkeypatch.setattr(
-        worktree_ops.runtime,
-        "_run_cmd",
-        AsyncMock(
-            return_value=(0, '{"port": 7100, "base_url": "http://127.0.0.1:7100", "token": ""}', "")
-        ),
-    )
-    monkeypatch.setattr(worktree_ops.runtime.rt, "active_names", lambda cfg: {"kc-wt-x"})
-
-    def _unproven(cfg, name, ttl):
-        raise worktree_ops.runtime.rt.PodOwnershipUnproven("could not prove port ownership")
-
-    monkeypatch.setattr(worktree_ops.runtime.rt, "mint_token", _unproven)
-    result = await worktree_ops._pod_up("kc-wt-x")
-
-    assert result["ok"] is True
-    assert result["token"] == ""
-    assert result["port"] == 7100
-    assert result["base_url"] == "http://127.0.0.1:7100"
-    assert "token withheld" in result["warning"]
-    assert "could not prove port ownership" in result["warning"]
-    assert "error" not in result
-    row = pod_up_stubs.audit.log_api_access.call_args.kwargs
-    assert row["outcome"] == "denied"
-    assert row["resources"] == "name=kc-wt-x port=7100 ttl=2h"
-    assert row["error"] == "ownership unprovable; credential withheld"
-
-
-# The dashboard's buttons run these helpers in the SANDBOXED backend, which the
-# pod refuses exactly as it refuses a member child. There they must not mint.
-@pytest.fixture
-def in_backend(monkeypatch):
-    """Mark this process as the backend the way ``server.main`` does."""
-
-    async def _provider(fresh):  # pragma: no cover - never read by these tests
-        raise AssertionError("pointer state is not read here")
-
-    monkeypatch.setattr(worktree_ops.live, "_POINTER_PROVIDER", _provider)
-
-
-@pytest.mark.asyncio
-async def test_pod_up_in_the_backend_is_refused_without_a_spawn_or_a_mint(
-    monkeypatch, pod_up_stubs, in_backend
-):
-    """The sandboxed backend neither boots a pod nor mints for one.
-
-    It cannot reach the user service manager a pod runs under, so the Up button calls
-    the gateway's owner-only ``pod-up`` route, and the token comes from its
-    ``pod-token`` route. A stale caller of the backend's own route gets a named refusal.
-    """
-    run_cmd = AsyncMock(return_value=(0, '{"port": 7100, "token": ""}', ""))
-    monkeypatch.setattr(worktree_ops.runtime, "_run_cmd", run_cmd)
-
-    def _no_backend_mint(*args):
-        pytest.fail("the sandboxed backend must never mint a pod token")
-
-    monkeypatch.setattr(worktree_ops.runtime.rt, "mint_token", _no_backend_mint)
-
-    result = await worktree_ops._pod_up("kc-wt-x")
-
-    assert result["ok"] is False and result["code"] == "wrong_process"
-    run_cmd.assert_not_awaited()
-    pod_up_stubs.audit.log_api_access.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_pod_token_in_the_backend_refuses_without_minting(monkeypatch, in_backend):
-    """A stale page still calling the backend's /api/pod/token gets a named refusal."""
-
-    def _no_backend_mint(*args):
-        pytest.fail("the sandboxed backend must never mint a pod token")
-
-    monkeypatch.setattr(worktree_ops.runtime.rt, "mint_token", _no_backend_mint)
-    guard = AsyncMock(return_value=None)
-    monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", guard)
-
-    result = await worktree_ops._pod_token("kc-wt-x")
-
-    assert result["ok"] is False
-    assert result["code"] == "wrong_process"
-    assert "/api/apps/dev-fleet/pod-token" in result["error"]
-    guard.assert_not_awaited()
 
 
 # The `pod up --no-token` CLI switch the gateway relies on.

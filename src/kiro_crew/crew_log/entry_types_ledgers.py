@@ -384,6 +384,16 @@ TYPES: tuple[EntryType, ...] = (
                     "the item's discussion."
                 ),
             ),
+            Field(
+                "deliverables",
+                JSON_ARRAY,
+                item_type=JSON_OBJECT,
+                note=(
+                    "The item's whole list of reported files and links, newest first, "
+                    "set by report: seq, ref and at, checked for shape by the fold. A "
+                    "report without it keeps the item's list."
+                ),
+            ),
             Field("summary", JSON_STRING, note="The worker's summary, set by report."),
             Field(
                 "artifacts",

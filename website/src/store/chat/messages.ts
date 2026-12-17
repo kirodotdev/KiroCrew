@@ -11,7 +11,7 @@ import { permissionRowTarget, sameApprovalTarget } from '../../types/approvalTar
 import { SEND_ATTEMPTS_PER_SLOT_MAX, type ChatState, type SendAttempt } from './state'
 import { isUnsafeKey, normalizeQueueEntries, safeKey } from './wire'
 import { hydrateQueuedBubbles } from './queue'
-import { ensureMsgId, finalizeTrailingStreaming, floorForGen, mintMsgId, raiseChunkSeq, rowIdentities, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, withoutFinalizedFold } from './transcript'
+import { ensureMsgId, finalizeTrailingStreaming, floorForGen, isRedeliveredMessage, mintMsgId, raiseChunkSeq, rowIdentities, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, withoutFinalizedFold } from './transcript'
 import { isOutOfBandRow, isTurnBoundaryUser, mergePreservedThinking, reinsertThinkingOrphans } from './thinking'
 import { retainServerTotal, setPagingCursor, writeSlotPage } from './slotCache'
 import { evictMcpApps } from './mcpApps'
@@ -84,6 +84,11 @@ export const messageReducers = {
     // server-side redaction can alter the echoed content, so an exact match
     // isn't guaranteed).
     if (message.role === 'user' && message.meta?.steer && !message.meta?.optimistic) {
+      // An echo whose row this list already holds (`meta.mid`, the one row
+      // identity; see `isRedeliveredMessage`) is a redelivery: a frame the
+      // gateway held behind a new socket's snapshot while the re-read already
+      // brought the row. An echo with no `sendId` has no other identity.
+      if (isRedeliveredMessage(msgs, message.meta)) return
       const echoSid = typeof message.meta?.sendId === 'string' && message.meta.sendId ? message.meta.sendId : ''
       // An id-bearing echo scans the whole transcript, like every sendId
       // reconcile: any number of rows can land before it. Only the id-less

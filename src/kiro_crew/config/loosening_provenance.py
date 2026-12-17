@@ -92,7 +92,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import pinned_fs, sandbox_launch_mark
-from kiro_crew.atomic_write import atomic_write, atomic_write_at
+from kiro_crew.atomic_write import atomic_write, atomic_write_at, on_event_loop
 from kiro_crew.config.paths import config_dir, peek_data_home
 from kiro_crew.user_json import strict_json_equal, strip_utf8_bom
 
@@ -318,6 +318,10 @@ def record(leaf: str, content: bytes, *, strict: bool = False) -> None:
     half-written): removing it would hand the next load the on-disk bytes, i.e. drop
     the content check exactly when a disk is full. *strict* re-raises the failure, for a
     writer that must not publish what it could not endorse (:func:`endorsing`).
+    The copy's contents are synced to disk before its rename, except on a thread that
+    runs an asyncio event loop (:func:`kiro_crew.atomic_write.on_event_loop`): a config
+    load can reach here from an async handler, and a disk sync there would stall every
+    other request.
     """
     if leaf not in PROTECTED_LEAVES:
         return
@@ -326,7 +330,11 @@ def record(leaf: str, content: bytes, *, strict: bool = False) -> None:
         # the umask default, which test_owner_only_boot refuses.
         (config_dir() / RECORD_DIR_LEAF).mkdir(mode=_DIR_MODE, exist_ok=True)
         _endorsed_dir().mkdir(mode=_DIR_MODE, exist_ok=True)
-        atomic_write(_endorsed_path(leaf), content, mode=_FILE_MODE)
+        # Contents synced: after a crash an empty copy would be served over the intact leaf.
+        # The folder is not, so this rename is never forced to the disk ahead of the leaf's own.
+        # shortcut: left unsynced on the loop thread until every load reaching here is off it.
+        durable = not on_event_loop()
+        atomic_write(_endorsed_path(leaf), content, fsync=durable, mode=_FILE_MODE)
         _unrestored.pop(str(_endorsed_path(leaf)), None)
     except Exception:
         if strict:
@@ -1176,7 +1184,8 @@ _SECURITY_KEYS: dict[str, tuple[str, ...]] = {
         "soft_confirm_on_ids",
         "soft_confirm_allows",
     ),
-    LEAF_COMPUTER_USE: ("enabled",),
+    # ``virtual_desktop`` runs apps outside the sandbox on a gateway with no screen.
+    LEAF_COMPUTER_USE: ("enabled", "virtual_desktop"),
 }
 _MAX_SHOWN_STR = 200
 _MAX_SHOWN_LIST = 50

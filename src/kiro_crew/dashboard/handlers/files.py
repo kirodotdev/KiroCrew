@@ -94,6 +94,7 @@ from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches  # noqa: F401
 from kiro_crew.dashboard import part_stream, upload_destination  # noqa: F401
 from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
+from kiro_crew.dashboard.chat_folders_paths import _drive_spelling  # noqa: F401 - owner: path_probe
 from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     dashboard_slot_key,
@@ -196,6 +197,8 @@ from kiro_crew.dashboard.file_api.grep import (  # noqa: F401
 )
 from kiro_crew.dashboard.file_api.office_preview import (  # noqa: F401
     _cap_slides,
+    _groups,
+    _lay_out,
     _PreviewUnsupported,
     _redact_block,
     _redact_blocks,
@@ -384,11 +387,12 @@ from kiro_crew.dashboard.upload_limits import (  # noqa: F401
     knowledge_ceiling_bytes,
     upload_max_bytes,
 )
-from kiro_crew.doc_blocks import extract_blocks  # noqa: F401
+from kiro_crew.doc_blocks import extract_blocks, join_laid  # noqa: F401
 from kiro_crew.doc_parser import extract_slides, extract_text, join_slides  # noqa: F401
 from kiro_crew.git_config_hooks import (  # noqa: F401
     ConfigHookScanError,
     config_hook_disable_args_sandboxed,
+    run_sandboxed_git,
 )
 from kiro_crew.git_dubious_ownership import (  # noqa: F401 - owner: git_panel
     GIT_DUBIOUS_OWNERSHIP_CODE,
@@ -432,8 +436,9 @@ from kiro_crew.platform.context import (  # noqa: F401
     redact_log_via_context,
     redact_owner_view_via_context,
 )
-from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
+from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor, git_panel
     git_command_env,
+    nested_repo_config_keys,
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
@@ -1320,8 +1325,9 @@ _BRANCH_DIFF_MAX_BLOB_BYTES = 4 * 1024 * 1024
 # refuses under its own ``"unreadable"`` cause rather than borrowing this one.
 # Refusing both is correct, since neither can be proven safe, but telling the
 # reader a program ran is not, and neither is handing them both causes at once.
+# The name may be empty: git binds an empty ``filter=`` attribute to ``[filter ""]``.
 _GIT_FILTER_KEY_RE = re.compile(
-    r"^filter\..+\.(process|smudge|clean)$", re.IGNORECASE
+    r"^filter\..*\.(process|smudge|clean)$", re.IGNORECASE
 )
 
 

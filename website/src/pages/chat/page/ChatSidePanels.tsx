@@ -11,7 +11,7 @@ import type { ChatSlot } from '../../../types'
 import type { PullRequestLink } from '../../../utils/pullRequestLinks'
 import { shouldMountSidePanel, isSidePanelHidden, SIDE_PANEL_DOCK_TRANSITION, type SidePanelDockMotion } from '../sidePanelMount'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
-import type { PreviewActions } from '../../../components/chatHistorySearch/ChatHistoryPreview'
+import type { ChatHistoryHostActions } from '../../../components/chatHistorySearch/ChatHistorySearch'
 import type { SidePanelLeadingTab, SideTerminalAsk } from '../SidePanel'
 import SidePanel from '../LazySidePanel'
 import { lazyRetry } from '../../../components/lazyRetry'
@@ -73,8 +73,9 @@ interface ChatSidePanelsProps {
   /** Absent where this chat's composer cannot take it (a remote relay archive, Split View, a crew window): no Put in composer button. */
   handlePutPinInComposer?: (messageTs: string, mid?: string) => boolean
   handleUnpinById: (id: string) => void
-  /** Quote and fork for the messages the history search previews. */
-  historyActions: PreviewActions
+  /** Quote and fork for the messages the history search previews, the
+   *  transcript's marks for its query, and its "Show in chat". */
+  historyActions: ChatHistoryHostActions
   activeSlotTitle: string | undefined
   activitySlot: HTMLElement | null
   /** Look the shell's `#activity-bar-slot` up again (sessionsDrawer). */

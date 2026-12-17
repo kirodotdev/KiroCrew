@@ -17,10 +17,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Optional
 
 from kiro_crew import platform_compat
-from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_caller import CallerContext, new_tenant_nonce
 from kiro_crew.mcp_gateway import socketsec
 from kiro_crew.mcp_gateway.claim import MAX_SESSION_BINDINGS
+from kiro_crew.mcp_gateway.claim_pool import warm_claim_pool
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.daemon.audit import (
     _audit_caller_rekey,
@@ -789,13 +789,14 @@ async def _resolve_register_identity(
                 )
         else:
             try:
-                # subprocess_executor: a /proc read can block indefinitely on
-                # a D-state target; isolate it from the default pools.
+                # A /proc read can block indefinitely on a D-state target, so it
+                # runs on the claim pool: the teardown pool's workers can all be
+                # held by backend kills, and a Register must not wait for them.
                 (
                     resolved_session_key,
                     peer_host_pids,
                 ) = await asyncio.get_running_loop().run_in_executor(
-                    subprocess_executor(), facade._resolve_peer_identity, peer_pid
+                    await warm_claim_pool(), facade._resolve_peer_identity, peer_pid
                 )
             except Exception:  # graceful degradation: identity stays empty
                 logger.exception("peer identity resolution failed for peer_pid=%d", peer_pid)
@@ -818,12 +819,11 @@ async def _resolve_register_identity(
     # the claimed runtime's own token; a different or unreadable token here
     # means the PID may have been recycled to a different process, and the
     # claim must not land here. Computed server-side so old stubs are covered with no wire
-    # change. subprocess_executor: a /proc read can wedge on a D-state
-    # target, so keep it off the event loop, matching the
-    # _resolve_peer_identity walk above.
+    # change. A /proc read can wedge on a D-state target, so keep it off the
+    # event loop, on the claim pool like the _resolve_peer_identity walk above.
     try:
         pid_start_ids: dict[int, Optional[str]] = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(),
+            await warm_claim_pool(),
             lambda: {p: facade._get_process_start_id(p) for p in indexed_pids},
         )
     except Exception:  # degrade to no snapshot: only tokenless claims then land
@@ -940,7 +940,7 @@ async def _attested_session_key(writer: asyncio.StreamWriter, stub_uuid: str) ->
         return ""
     try:
         key, _chain = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), facade._resolve_peer_identity, peer_pid
+            await warm_claim_pool(), facade._resolve_peer_identity, peer_pid
         )
     except Exception:  # graceful degradation: nothing attested
         logger.exception("peer identity resolution failed for stub %s", stub_uuid)

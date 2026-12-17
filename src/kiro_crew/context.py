@@ -769,6 +769,7 @@ async def _open_store_vectors(name: str, generation: int) -> "VectorMemoryStore 
     from kiro_crew.embeddings import (
         make_sync_embed_fn,
         model_file_present,
+        ollama_backend_selected,
         reconcile_store_embedding_space,
     )
     from kiro_crew.memory_stores import UnknownMemoryStore, require_memory_store, resolve_store_path
@@ -801,7 +802,7 @@ async def _open_store_vectors(name: str, generation: int) -> "VectorMemoryStore 
             if cancelled.is_set():
                 return None
             store.embed_fn_factory = make_sync_embed_fn
-            if model_file_present():
+            if model_file_present() or ollama_backend_selected():
                 store.embed_fn = _shared_embed_fn()
             if declaration.memory_version != 2:
                 try:
@@ -1759,6 +1760,11 @@ class ContextBuilder:
         # the turn that built them landed. In memory and bounded.
         self._worker_mcp_told: OrderedDict[str, tuple[str, bool]] = OrderedDict()
         self._worker_mcp_lock = threading.Lock()
+        # A digest of the `[SLACK SENDER]` block each Slack sender was sent in each
+        # session's current context window (`delivery_records.slack_sender_due`),
+        # with whether the turn that built it landed. In memory and bounded.
+        self._slack_sender_told: OrderedDict[str, dict[str, tuple[str, bool]]] = OrderedDict()
+        self._slack_sender_lock = threading.Lock()
         # Lessons each session has already been shown, keyed by the fixed-size
         # digest of its session key: its session-start block plus every per-message
         # block since, so `memory.inject_lessons_per_turn` skips them. In memory

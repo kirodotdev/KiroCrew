@@ -208,6 +208,14 @@ describe('ThreadPanel', () => {
     expect(screen.queryByTestId('thread-too-long')).toBeNull()
   })
 
+  it('says up front that a thread cannot make changes, and where to ask instead', async () => {
+    renderPanel()
+    await screen.findByTestId('thread-parent')
+    expect(screen.getByTestId('thread-read-only-note')).toHaveTextContent(
+      "Radar can't make changes in a thread, because a thread has no approval prompt. This isn't a setting. Ask in the main chat to have a change made.",
+    )
+  })
+
   it('close hands the panel back', async () => {
     const onClose = vi.fn()
     renderPanel(onClose)

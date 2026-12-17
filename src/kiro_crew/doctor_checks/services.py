@@ -14,7 +14,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew import cli_doctor
 from kiro_crew.doctor_checks import render
@@ -645,8 +645,11 @@ def _doctor_remote_access_hint(port: int) -> None:
         return
     server = urls.ssh_server_address()
     placeholder = "<the host you ssh to>" if is_ssh else "<the host you reach this box on>"
+    # The forward's target is resolved on this host: the literal the gateway holds
+    # while it holds one loopback family only (``urls.ssh_forward_spec``).
+    forward = urls.ssh_forward_spec(port)
     print("\n  💡 Remote access: Run on your LOCAL machine:")
-    print(f"     ssh -NL {port}:localhost:{port} {server or placeholder}")
+    print(f"     ssh -NL {forward} {server or placeholder}")
     if server is None and (mh := cli_doctor.machine_hostname()):
         print(f"     (this machine calls itself {mh})")
     if not is_ssh:
@@ -657,6 +660,13 @@ def _doctor_remote_access_hint(port: int) -> None:
             f"(localPortNumber={port}, portNumber={port})"
         )
     print("     Then run: kirocrew token")
+
+
+def _direct_urlopen(req: urllib.request.Request, timeout: float) -> Any:
+    """Open *req* straight to its host, never through ``http_proxy``: a proxy's 403 is
+    not the dashboard's. ``loopback_urlopen`` refuses a host off loopback."""
+    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- reaching the operator's OWN configured dashboard host is the test: this asserts token auth is enforced off loopback. The scheme is a literal and the host comes from dashboard.url, not from input  # noqa: E501
+    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout)
 
 
 def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str]) -> None:
@@ -714,8 +724,7 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
             try:
                 ext_req = urllib.request.Request(f"http://{_host}:{_port}/api/status")
                 try:
-                    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- reaching the operator's OWN configured dashboard host is the test: this asserts token auth is enforced off loopback. The scheme is a literal and the host comes from dashboard.url, not from input  # noqa: E501
-                    with urllib.request.urlopen(ext_req, timeout=2) as resp:
+                    with _direct_urlopen(ext_req, timeout=2) as resp:
                         # 200 without token = auth is NOT enforced
                         print("  auth check:  ❌ external access allowed without token!")
                         issues.append("dashboard auth: no token required on external interface")

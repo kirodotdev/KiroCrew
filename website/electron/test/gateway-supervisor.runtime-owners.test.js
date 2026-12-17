@@ -55,7 +55,7 @@ test("fetchRemoteToken runs one bounded ssh against the port's crew and parses i
   );
   assert.strictEqual(calls[0].args.length, 9);
   assert.match(calls[0].args[8], /KIROCREW_PORT=7000/, "the crew's own port, not the local end");
-  assert.deepStrictEqual(calls[0].options, { timeout: 5000 }, "the SSH budget never drops below 5s");
+  assert.deepStrictEqual(calls[0].options, { timeout: 5000, windowsHide: true }, "the SSH budget never drops below 5s");
   assert.ok(logs.includes("SSH token fetch: /usr/bin/ssh myhost.example.com for port 7000"));
 });
 
@@ -76,7 +76,7 @@ test("fetchRemoteToken defaults the SSH budget and the remote port to the tab's 
   });
 
   assert.deepStrictEqual(await supervisor.fetchRemoteToken(7778), { token: "", error: null });
-  assert.deepStrictEqual(calls[0].options, { timeout: 20000 });
+  assert.deepStrictEqual(calls[0].options, { timeout: 20000, windowsHide: true });
   assert.ok(calls[0].args.includes("ConnectTimeout=18"));
   assert.match(calls[0].args[8], /KIROCREW_PORT=7778/);
 });

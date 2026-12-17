@@ -250,14 +250,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "{\"kiro-crew-steer\":1,\"nonce\":\"73bda51c95804f32a918d6c8147fa343\",\"seq\":1}"
+        "text": "{\"kiro-crew-steer\":1,\"nonce\":\"98f6ebc8aae747989d22b7bfd1152374\",\"seq\":1}"
       }
     ],
     "frame": "session/update",
     "pi_steer_consumed": 1,
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "{\"kiro-crew-steer\":1,\"nonce\":\"73bda51c95804f32a918d6c8147fa343\",\"seq\":1}",
+      "text": "{\"kiro-crew-steer\":1,\"nonce\":\"98f6ebc8aae747989d22b7bfd1152374\",\"seq\":1}",
       "thinking": false
     }
   },
@@ -282,7 +282,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      42003,
+      43224,
       128000
     ],
     "usage_cost": null

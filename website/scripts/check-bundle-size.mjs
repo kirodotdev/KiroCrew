@@ -210,7 +210,11 @@ export const CHUNK_BUDGETS = {
   //
   // Lowered again, same 5% rule, when the side panel, the app host, the command
   // palette and the guide engine moved to their first use: 1,527,550 B.
-  'first-load-shared': 1567 * KB, // measured 1,527,550 B
+  //
+  // Re-measured on an analyze build of main @ 688661ebe4, same 5% rule: 1,603,772 B,
+  // 836 B under the 1567 KB ceiling, its headroom spent by first-load growth
+  // across many features since the last cut.
+  'first-load-shared': 1645 * KB, // measured 1,603,772 B
   // The dashboard's own first-load code, cut by import depth into four parts of
   // near-equal size; `main` is the top part, holding the entry. Because the cut
   // is by size, growth anywhere in it raises all four by about a quarter each.
@@ -266,6 +270,13 @@ export const CHUNK_BUDGETS = {
   // no native HEIC decoder, so it is never on the first load. The size is the
   // vendor's decoder; no app code reaches this chunk. Re-measure on an upgrade.
   'heic-to': 3231 * KB, // measured 3,150,907 B (heic-to 1.6.6)
+
+  // The chunk the Mochi app's windows (pet, panel, avatar, settings, snip) share
+  // through `apps/mochi/mochiLanguage.tsx`; it is not on the dashboard's first load.
+  // Most of it is the dashboard's compiled stylesheet as one string
+  // (`apps/mochi/src/shared/themes.ts` imports `index.css?inline`), so it grows with
+  // every Tailwind utility class the dashboard uses for the first time.
+  mochiLanguage: 525 * KB, // measured 511,949 B
 }
 
 const REPORT_PATH = path.resolve('dist', 'bundle-report.json')

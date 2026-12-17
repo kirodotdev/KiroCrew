@@ -602,12 +602,13 @@ export const subagentReducers = {
       }
     }
   },
-  sseSubagentPending(state: ChatState, action: PayloadAction<{ slot: string; id: string; task: string; approval_id: string; approval_target?: CoordinatorApprovalTarget }>) {
+  sseSubagentPending(state: ChatState, action: PayloadAction<{ slot: string; id: string; task: string; reason?: string; approval_id: string; approval_target?: CoordinatorApprovalTarget }>) {
     if (isUnsafeKey(action.payload.slot) || isUnsafeKey(action.payload.id)) return
     const entry: SubagentActivity = {
       id: action.payload.id, task: action.payload.task, agent: '',
       status: 'pending', streaming: '', lastTool: '', startedAt: Date.now(), elapsed: 0,
       approval_id: action.payload.approval_id,
+      ...(action.payload.reason ? { approvalReason: action.payload.reason } : {}),
       ...(action.payload.approval_target ? { approval_target: action.payload.approval_target } : {}),
     }
     if (action.payload.slot !== state.activeSlot) {

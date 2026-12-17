@@ -257,8 +257,8 @@ export interface ChatState {
    *  from it (`forkMayOpen`): the click made later wins. */
   activatedRequestSeq?: number
   /** The resume that opened its session last, and the session that was
-   *  active when it did, so the swap in `handleResumeSession` retires only
-   *  the tab that resume replaced. `leaveSplit` marks a resume whose caller
+   *  active when it did, so a caller can tell whether its own resume took
+   *  the view. `leaveSplit` marks a resume whose caller
    *  asked the chat page to leave Split View once it takes the view. */
   lastResumeActivation?: { requestId: string; replaced: string | null; leaveSplit?: boolean } | null
   /** The last session the user OPENED by a gesture, set when that open starts
@@ -270,6 +270,11 @@ export interface ChatState {
    *  sets it. Read by `useAckCronNotesInView`: opening a cron run's chat is
    *  what marks its bell note read (#23564). */
   userOpen?: { key: string; seq: number; landed: boolean }
+  /** The last open that asked for its own session tab (`opensTab` on a switch
+   *  or a resume) and that request's id, set when the open takes the view. The
+   *  chat page honours it only while "Open Sessions in Their Own Tab" is on
+   *  (`useSessionTabs`). */
+  lastOwnTabOpen?: { slot: string; requestId: string } | null
   /** Bumped when a slot switch asks the chat page to leave Split View. */
   leaveSplitSeq?: number
   /** Forks started in this window that will open their child when they
@@ -439,8 +444,9 @@ export interface ChatState {
    *  pending create or fork. Ordering stays with `lastResumeRequestId`.
    *  `origin` is where the user stood at the last click that asked for this
    *  resume, re-taken when a repeat is dropped; the fulfilled reducer asks
-   *  `forkMayOpen` against it. */
-  pendingResumes?: Record<string, { key: string; startedAt: number; origin: { activeSlot: string | null; moves: number; autoMoves: number; requestMoves: number; seq: number; burst: number } }>
+   *  `forkMayOpen` against it. `opensTab` is that same click's tab ask, read
+   *  by the fulfilled reducer in place of the first request's arg. */
+  pendingResumes?: Record<string, { key: string; startedAt: number; opensTab?: boolean; origin: { activeSlot: string | null; moves: number; autoMoves: number; requestMoves: number; seq: number; burst: number } }>
   /** A history delete the gateway REFUSED (409 with a `code`), sibling of
    *  `unresumableResume` above and rendered at the same site. The row is still
    *  in `history` -- nothing was deleted -- so without this the click looked

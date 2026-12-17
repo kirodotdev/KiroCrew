@@ -10,8 +10,6 @@ boot re-registration of a builtin) can never produce one.
 
 from __future__ import annotations
 
-import asyncio
-
 import pytest
 
 from kiro_crew.apps import host_exec_grants as heg
@@ -180,28 +178,3 @@ def test_filesystem_errors_are_contained(crew_home, monkeypatch):
     heg.grant_host_exec("dev-fleet")  # must not raise
     heg.revoke_host_exec("dev-fleet")  # must not raise
     assert heg.host_exec_granted("dev-fleet") is False
-
-
-def test_pod_gate_denies_without_a_grant_and_allows_with_one(crew_home, monkeypatch):
-    from kiro_crew.apps.builtins.dev_fleet import agent_pod_api
-
-    monkeypatch.setattr(agent_pod_api, "host_exec_granted", heg.host_exec_granted)
-
-    calls: list[str] = []
-
-    @agent_pod_api._require_enabled
-    async def _handler(_request):
-        calls.append("ran")
-        return "OK"
-
-    class _Req:
-        pass
-
-    denied = asyncio.run(_handler(_Req()))
-    assert getattr(denied, "status", None) == 403
-    assert calls == []
-
-    heg.grant_host_exec("dev-fleet")
-    allowed = asyncio.run(_handler(_Req()))
-    assert allowed == "OK"
-    assert calls == ["ran"]

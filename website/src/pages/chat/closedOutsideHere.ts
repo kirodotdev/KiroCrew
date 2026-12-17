@@ -3,6 +3,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import type { CrewModeResponse } from '../../api/sharedCrewMode'
 import { sharedCrewKeys } from '../../hooks/sharedCrew/sharedCrewSocket'
 import type { ChatSlot } from '../../types'
+import { creatorParent } from '../../lib/creatorParent'
 
 /**
  * Whether the chat a page last showed was closed outside this page: no longer
@@ -29,7 +30,7 @@ export function closedOutsideHere(
 /** The chats `slot` was dispatched from, nearest first, without blanks or repeats. */
 export function slotLineage(slot: Pick<ChatSlot, 'key' | 'created_by' | 'crew_root' | 'parent'> | undefined): string[] {
   if (!slot) return []
-  const keys = [slot.parent?.slot, slot.created_by, slot.crew_root].filter((k): k is string => !!k && k !== slot.key)
+  const keys = [creatorParent(slot.parent)?.slot, slot.created_by, slot.crew_root].filter((k): k is string => !!k && k !== slot.key)
   return [...new Set(keys)]
 }
 

@@ -119,9 +119,12 @@ def _terms(text: str) -> set[str]:
     from kiro_crew import memory_v2
     from kiro_crew.vector_memory_runtime.text_scoring import _is_selective_keyword
 
+    # shortcut: a label is cut as lesson recall cuts its query, the alphanumeric split, so
+    # a Hindi topic is labelled by letter runs; cut both whole once lesson ranking reads
+    # whole Indic words.
     return {
         t
-        for t in memory_v2.terms(text)
+        for t in memory_v2.terms(text, marked_words=False)
         if _is_selective_keyword(t) and t not in _RULE_WORDS and not any(c.isdigit() for c in t)
     }
 

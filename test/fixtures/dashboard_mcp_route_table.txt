@@ -307,6 +307,7 @@ HEAD /api/workflows/definitions/{workflow_ref} api_workflow_definition_get
 GET /api/workflows/definitions/{workflow_ref} api_workflow_definition_get
 PATCH /api/workflows/definitions/{workflow_ref} api_workflow_definition_update
 DELETE /api/workflows/definitions/{workflow_ref} api_workflow_definition_remove
+PUT /api/workflows/definitions/{workflow_ref}/apps api_workflow_definition_apps
 HEAD /api/workflows/engine api_workflow_engine
 GET /api/workflows/engine api_workflow_engine
 HEAD /api/workflows/runs api_workflow_runs

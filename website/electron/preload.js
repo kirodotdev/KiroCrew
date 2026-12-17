@@ -74,6 +74,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
   ...(REMOTE_GATEWAY ? {} : {
     clearPaneHttpCache: (origin) =>
       ipcRenderer.invoke("pane:clear-http-cache", String(origin || "")),
+    // A remote-crew pane failed to load a document; `cb` gets its URL.
+    onPaneLoadFailed: (cb) => {
+      const handler = (_e, url) => { if (typeof url === "string") cb(url); };
+      ipcRenderer.on("pane:load-failed", handler);
+      return () => ipcRenderer.removeListener("pane:load-failed", handler);
+    },
     // Memory and CPU of the remote Crews loaded in this window (Settings -> Remote Crew).
     remoteCrewUsage: (origins) =>
       ipcRenderer.invoke("remote-crew:usage", Array.isArray(origins) ? origins.map(String) : []),
@@ -342,6 +348,70 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") contextBridge.exposeInMain
   ask: (grant) => ipcRenderer.invoke("computer-use:ask-grant", grant),
 });
 
+// The desktop agent (runtime/desktop-agent/): its settings, the panel's
+// shortcut and tray Stop, the panel's state, mic claim and size, and the stop
+// every other dashboard document hears when the panel starts listening.
+// The main process decides from the sender and the gateway's owner; `offered`
+// in `getConfig()` is false where it cannot work. A shortcut press that lands
+// before the page subscribes is kept, once, for its first subscriber. macOS
+// only; absent in plain browsers and in windows on another machine's gateway.
+if (!REMOTE_GATEWAY && process.platform === "darwin") {
+  const subscribe = (channel, cb) => {
+    const handler = () => cb();
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.removeListener(channel, handler);
+  };
+  const shortcutListeners = new Set();
+  let shortcutPending = false;
+  ipcRenderer.on("desktop-agent:shortcut", () => {
+    if (shortcutListeners.size === 0) {
+      shortcutPending = true;
+      return;
+    }
+    for (const cb of [...shortcutListeners]) cb();
+  });
+  contextBridge.exposeInMainWorld("desktopAgentAPI", {
+    getConfig: () => ipcRenderer.invoke("desktop-agent:get-config"),
+    setConfig: (cfg) => {
+      const request = {};
+      if (cfg && typeof cfg === "object") {
+        if ("enabled" in cfg) request.enabled = cfg.enabled;
+        if ("hotkey" in cfg) request.hotkey = cfg.hotkey;
+      }
+      return ipcRenderer.invoke("desktop-agent:set-config", cfg && typeof cfg === "object" ? request : null);
+    },
+    onShortcut: (cb) => {
+      const listener = () => cb();
+      shortcutListeners.add(listener);
+      if (shortcutPending) {
+        shortcutPending = false;
+        queueMicrotask(listener);
+      }
+      return () => shortcutListeners.delete(listener);
+    },
+    // What the panel is doing; the main process answers true once it has
+    // applied it. The panel asks for a run only after that answer.
+    reportState: (s) => ipcRenderer.invoke("desktop-agent:state", {
+      live: s?.live === true,
+      listening: s?.listening === true,
+    }),
+    hidePanel: () => ipcRenderer.send("desktop-agent:hide"),
+    getMicStatus: () => ipcRenderer.invoke("desktop-agent:mic-status"),
+    askMic: () => ipcRenderer.invoke("desktop-agent:ask-mic"),
+    onShellStop: (cb) => subscribe("desktop-agent:shell-stop", cb),
+    onStopOtherVoice: (cb) => subscribe("desktop-agent:stop-other-voice", cb),
+    claimMic: () => ipcRenderer.send("desktop-agent:claim-mic"),
+    // The panel page's measured size; the main process clamps it and answers
+    // once the window has taken it.
+    setPanelSize: (size) => {
+      if (!size || typeof size !== "object") return Promise.resolve(false);
+      const { width, height } = size;
+      if (!Number.isFinite(width) || !Number.isFinite(height)) return Promise.resolve(false);
+      return ipcRenderer.invoke("desktop-agent:panel-size", { width, height });
+    },
+  });
+}
+
 // Remote Crew panes reached through the app's managed SSH forward. Each pane
 // loads a port the crew's gateway opened on its own machine, so in client-only
 // mode the app's keeper must carry that port too. `forwardPorts` names the
@@ -406,6 +476,13 @@ contextBridge.exposeInMainWorld("trayIconAPI", {
 contextBridge.exposeInMainWorld("minimizeToTrayAPI", {
   get: () => ipcRenderer.invoke("minimize-to-tray:get"),
   set: (on) => ipcRenderer.invoke("minimize-to-tray:set", on === true),
+});
+
+// Whether the desktop pets are hidden from screen capture, as a boolean.
+// Answered only to the main window's own dashboard, like closeActionAPI.
+contextBridge.exposeInMainWorld("petContentProtectionAPI", {
+  get: () => ipcRenderer.invoke("pet-content-protection:get"),
+  set: (on) => ipcRenderer.invoke("pet-content-protection:set", on !== false),
 });
 
 // File-open bridge for the chat path chip's "Open in editor" affordance. Hands

@@ -166,6 +166,19 @@ The inputs:
   surface's acquire) stamps a later moment, which can only read warmer. R5's
   replay of the real sequences used the same clock, the gap from the previous
   turn's end.
+- **With no live session** (amended 2026-12-16). A session that expired at
+  `session.timeout_secs` or was lost to a gateway restart has no meter and no
+  `last_used`, yet the turn's claim reloads it through `session/load`, history
+  and all. So when the map still resumes a KAS session for the chat
+  (`resumable_sid`), the check reads the chat's stored reading instead: the
+  last `context_usage` reading `broadcast_context_usage` kept in
+  `context_snapshots.json`, its percentage times its window, and `at`, the
+  wall-clock time that reading was first recorded, as the clock. `at` comes
+  after the start of the request it measured, so it too can only read warmer.
+  A chat with no stored reading, or one with no `at` (recorded before readings
+  carried it), is left on its session. The chat's slot names a Bot, so with
+  nothing live the agent is the one the turn resolved and starts. Rules,
+  damping and holds are the same.
 - **Damping:** a session that a trim started is not trimmed again until its
   reading has grown 50K past its own first reading. A trim that lands higher
   than planned cannot then repeat on every cold turn.
@@ -279,7 +292,7 @@ checks again.
 | Check | Why |
 |---|---|
 | the session is out of scope (3.1), or the cap is off | phase 1 is goal conductors on KAS |
-| no live session, or its reading is unknown | a session that has not reported cannot be measured |
+| no live session and none the map resumes, or the reading (live, or stored when nothing is live, 3.2) is unknown | a session that has not reported cannot be measured; one the claim does not reload has nothing to trim |
 | the turn is a slash command (`/compact`, `/clear` and the like) | those manage the session themselves |
 | a `reset_conversation` is already queued on the slot | it lands at this turn's end and drops more |
 | a question card or tool approval is pending in the slot (`_slot_has_pending_interaction`) | the answer would reach a chat that no longer holds the question |
@@ -289,6 +302,11 @@ checks again.
 
 A trim never fires mid-turn: the check runs only before a turn acquires the
 session.
+
+Every check logs one line (amended 2026-12-16), a trim and each of the stops
+above alike: `Context cap: slot <key>: <answer>`, followed, once read, by the
+agent, the reading's source (`live` or `stored`) and size, the idle gap and the
+rule.
 
 ### 3.5 What the person sees
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import subprocess
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
@@ -197,7 +198,7 @@ async def test_remote_crew_turn_refusal_answers_the_coded_envelope(monkeypatch):
     async def inner(_request):
         reached.append("x")
 
-    monkeypatch.setattr(handlers_instances, "_guard", lambda _r, _op: None)
+    monkeypatch.setattr(handlers_instances, "_guard", AsyncMock(return_value=None))
     monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: True)
     monkeypatch.setattr(handlers_crew_turn, "_crew_turn", inner)
     request = make_mocked_request("POST", "/api/instances/i-1/crew-turn", match_info={"id": "i-1"})

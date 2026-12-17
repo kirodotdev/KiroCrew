@@ -224,6 +224,13 @@ describe('code channel crew: workers fold under the conductor row', () => {
     expect(rowOf('cond title')!.querySelector('textarea')).toBeNull()
   })
 
+  it('a tab the owner nested under the conductor stays in the list and is not counted as a worker', () => {
+    renderSidebar([conductorRow(), workerRow('w1'), workerRow('h1', { parent: { slot: 'cond', key: 'cond', via: 'nest' } })])
+    expect(rowOf('h1 title')).not.toBeNull()
+    expect(rowOf('w1 title')).toBeNull()
+    expect(within(rowOf('cond title')!).getByTestId('code-channel-crew-toggle')).toHaveAccessibleName('Show 1 worker session')
+  })
+
   it('an ordinary parent keeps its children in the list, with no fold', () => {
     renderSidebar([slot('cond'), workerRow('w1')])
     expect(rowOf('w1 title')).not.toBeNull()

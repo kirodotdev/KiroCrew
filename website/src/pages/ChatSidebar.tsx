@@ -28,6 +28,7 @@ import { useDndSensors } from '../hooks/useDndSensors'
 import { useSessionPalette } from '../hooks/useSessionPalette'
 import { setCrewEnabled } from '../lib/crewEnabled'
 import { crewModeView, crewRootOf, slackRowHidden } from '../lib/crewMode'
+import { creatorParent } from '../lib/creatorParent'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { useSessionActions } from '../hooks/useSessionActions'
 import { useChatPopouts } from '../hooks/useChatPopouts'
@@ -70,6 +71,7 @@ import { useSidebarLane, useLaneCycle, renderedLane } from './chat-sidebar/lanes
 import { useHistoryPane } from './chat-sidebar/history'
 import { usePinnedSessionOrder, usePinnedOrderAuthority, usePinnedKeyboardReorder } from './chat-sidebar/pinnedOrder'
 import { useManualSessionOrder, useManualKeyboardReorder } from './chat-sidebar/manualOrder'
+import { useUnreadFirst } from './chat-sidebar/unreadSort'
 import { useRowAnimSettled } from './chat-sidebar/rowAnimSettle'
 import { useStaleCollapse, useStaleMoveWatcher, useStaleNarrowBridge } from './chat-sidebar/stale'
 import { useFolderSort, useFolderVisibility, useFolderFilterReveal, useFolderFilterRows, useFolderMutations, useFolderTree, useRootFolderLanes, useUnfiledAboveFolders } from './chat-sidebar/folders'
@@ -384,12 +386,53 @@ function ChatSidebarBody({
   // While a drag is in flight the row model keeps the filtered list it had when the
   // drag started, so the lanes hold still under the pointer.
   const [dragFrozen, setDragFrozen] = useState(false)
+  // The native counterpart of `dragFrozen`: the board card in flight, which no DndContext sees.
+  const { nativeSessionDrag, startNativeSessionDrag, endNativeSessionDrag } = useNativeSessionDrag()
+  const holdUnreadOrder = foldersUnreadFirst || sortKey === 'unread-then-date'
+  // Whether the pointer is over the sessions list (set by the list root below).
+  // Only the unread holds read it (unread folders first, and the "Unread, then
+  // newest" sort), so it is set only while one is on: with both off a hover
+  // re-renders nothing. The ref tracks the pointer either
+  // way, so turning the option on from the menu (inside the list) holds at once.
+  const [listHovered, setListHovered] = useState(false)
+  const pointerInListRef = useRef(false)
+  useEffect(() => { if (holdUnreadOrder) setListHovered(pointerInListRef.current) }, [holdUnreadOrder])
+  // A touch press or a key press inside the list while the option is on holds the
+  // order; a mouse or pen press, any press outside the list, or a mouse or pen
+  // leaving it ends the hold. The root records the native event so the document
+  // listener skips it.
+  const [listPressed, setListPressed] = useState(false)
+  const insidePressRef = useRef<Event | null>(null)
+  const pressListInside = (e: SyntheticEvent) => {
+    if (!holdUnreadOrder) return
+    insidePressRef.current = e.nativeEvent
+    setListPressed(true)
+  }
+  useEffect(() => {
+    if (!listPressed) return
+    const release = (e: Event) => { if (e !== insidePressRef.current) setListPressed(false) }
+    document.addEventListener('pointerdown', release)
+    document.addEventListener('keydown', release)
+    return () => {
+      document.removeEventListener('pointerdown', release)
+      document.removeEventListener('keydown', release)
+    }
+  }, [listPressed])
+  // "Unread, then newest": the unread rows first, with the opened chat held in
+  // their part until another chat opens, and no re-sort under the pointer or a
+  // key press inside the list (`unreadSort.ts`).
+  const unreadSortOpenSlot = useRowStatusSelect(sortKey === 'unread-then-date' ? selectActiveSlot : selectNoSlot)
+  const unreadFirst = useUnreadFirst({
+    unread: unreadSet,
+    openKey: unreadSortOpenSlot ?? null,
+    frozen: sortKey === 'unread-then-date' && (listHovered || listPressed || dragFrozen || nativeSessionDrag !== null),
+  })
   // The manual order (sort "Manual"): the unpinned rows' places, the drop that
   // writes them in any sort, and the "Sorted by hand" undo it offers.
   const {
     manualRank, drawnIndex, drawnOrder, reorderManual, pickSort, manualOrderError, setManualOrderError,
     offer: manualSortOffer, undo: undoManualSort, dismiss: dismissManualSort, bar: manualSortBar,
-  } = useManualSessionOrder({ localSlots, pinned, running: runningSet, sortKey, setSortKey, frozen: dragFrozen })
+  } = useManualSessionOrder({ localSlots, pinned, running: runningSet, unreadFirst, sortKey, setSortKey, frozen: dragFrozen })
 
   const {
     staleCollapseMs, setStaleCollapseMs, staleExpanded, setStaleExpanded, setStaleRecentlyMoved,
@@ -496,39 +539,9 @@ function ChatSidebarBody({
   // The drawn folder order: the mode's order, with unread folders first when the
   // person turned that on. While it is on, a sibling drag would be judged against
   // an order that is not the stored one, so reordering (and its hint) is off.
-  // The native counterpart of `dragFrozen`: the board card in flight, which no DndContext sees.
-  const { nativeSessionDrag, startNativeSessionDrag, endNativeSessionDrag } = useNativeSessionDrag()
   const liveUnreadLatest = useMemo(
     () => (foldersUnreadFirst ? unreadFolderLatest(folders, localSlots, slotFolders, unreadSet) : null),
     [foldersUnreadFirst, folders, localSlots, slotFolders, unreadSet])
-  // Whether the pointer is over the sessions list (set by the list root below).
-  // Only the hold below reads it, so it is set only while the option is on: with
-  // the option off a hover re-renders nothing. The ref tracks the pointer either
-  // way, so turning the option on from the menu (inside the list) holds at once.
-  const [listHovered, setListHovered] = useState(false)
-  const pointerInListRef = useRef(false)
-  useEffect(() => { if (foldersUnreadFirst) setListHovered(pointerInListRef.current) }, [foldersUnreadFirst])
-  // A touch press or a key press inside the list while the option is on holds the
-  // order; a mouse or pen press, any press outside the list, or a mouse or pen
-  // leaving it ends the hold. The root records the native event so the document
-  // listener skips it.
-  const [listPressed, setListPressed] = useState(false)
-  const insidePressRef = useRef<Event | null>(null)
-  const pressListInside = (e: SyntheticEvent) => {
-    if (!foldersUnreadFirst) return
-    insidePressRef.current = e.nativeEvent
-    setListPressed(true)
-  }
-  useEffect(() => {
-    if (!listPressed) return
-    const release = (e: Event) => { if (e !== insidePressRef.current) setListPressed(false) }
-    document.addEventListener('pointerdown', release)
-    document.addEventListener('keydown', release)
-    return () => {
-      document.removeEventListener('pointerdown', release)
-      document.removeEventListener('keydown', release)
-    }
-  }, [listPressed])
   // A chat turning unread must not re-sort the folders under the pointer, while
   // the pointer is over the list, a press inside it holds, or a dnd-kit / native
   // board-card drag runs: keep the snapshot taken when that began and pick up the
@@ -601,7 +614,7 @@ function ChatSidebarBody({
     rows: allRows,
     local: {
       folderOf: slotFolders, pinned, pinnedRank, unread: unreadSet, running: runningSet, recent: recentSet,
-      searchRanks: searchRanked, manualRank, drawnIndex, openKey: chipOpenSlot ?? null,
+      searchRanks: searchRanked, manualRank, drawnIndex, openKey: chipOpenSlot ?? null, unreadFirst, unreadOpenKey: unreadSortOpenSlot ?? null,
     },
     filters: {
       tags: { resolved: activeTagIds, raw: filterTagIds },
@@ -775,7 +788,7 @@ function ChatSidebarBody({
     expandConductorAncestors(identity)
     // The folder view folds a Slack code channel conductor's workers under its
     // row: a reveal aimed at one of them opens that fold (codeChannelCrew.ts).
-    const cited = row && !isPeerRow(row) ? row.parent?.key : undefined
+    const cited = row && !isPeerRow(row) ? creatorParent(row.parent)?.key : undefined
     const creator = cited ? allRows.find(s => !isPeerRow(s) && s.key === cited && s.code_channel
       // The fold only holds workers filed beside their conductor, as the fold
       // itself resolves folders.
@@ -981,13 +994,13 @@ function ChatSidebarBody({
   const guideView = useGuide()?.view
   const guideOnRowControl = guideStepOnRowControl(guideView?.ownedHere && !guideView.needsEnter ? guideView.step : null, compactSessionCards)
   const rowShell: RowShell = useMemo(() => ({
-    connected, mode, defaultAgent, installedAgents: tintAgents, memoryRows, tagById, paletteColors, boost, boostFor, colorMode, recentTintCount, showUnreadDot, expandLinkedItems, compactSessionCards,
+    connected, gatewayConnecting, mode, defaultAgent, installedAgents: tintAgents, memoryRows, tagById, paletteColors, boost, boostFor, colorMode, recentTintCount, showUnreadDot, expandLinkedItems, compactSessionCards,
     // A session row on any touch screen (an iPad too) gets the single ⋯ menu,
     // not the overlay cluster.
     isMobile: isMobile || isTouchDevice,
     dragInFlight, activeDraggedKey, activeDraggedPinnedIndex, activeDraggedDrawnIndex, manualSort, manualReorderOff, guideOnRowControl,
   }), [
-    connected, mode, defaultAgent, tintAgents, memoryRows, tagById, paletteColors, boost, boostFor, colorMode, recentTintCount, showUnreadDot, expandLinkedItems, compactSessionCards,
+    connected, gatewayConnecting, mode, defaultAgent, tintAgents, memoryRows, tagById, paletteColors, boost, boostFor, colorMode, recentTintCount, showUnreadDot, expandLinkedItems, compactSessionCards,
     isMobile, isTouchDevice, dragInFlight, activeDraggedKey, activeDraggedPinnedIndex, activeDraggedDrawnIndex,
     manualSort, manualReorderOff, guideOnRowControl,
   ])
@@ -1144,7 +1157,7 @@ function ChatSidebarBody({
     <>
       <span className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="slot-rename-status">{renameAnnouncement}</span>
       <span className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="folder-rename-status">{folderRenameAnnouncement}</span>
-      <div role="region" aria-label={i18nT('pages.chatSidebar.sessions')} {...uiLocation('sessions.list', sidebarRootRef)} data-row-anim={rowAnimSettled ? 'settled' : 'holding'} onPointerOver={onRootPointerOver} onPointerEnter={() => { pointerInListRef.current = true; if (foldersUnreadFirst) setListHovered(true) }} onPointerLeave={e => { pointerInListRef.current = false; releaseHoverPin(); if (foldersUnreadFirst || listHovered) setListHovered(false); if (listPressed && e.pointerType !== 'touch') setListPressed(false) }} onPointerDownCapture={e => { if (e.pointerType === 'touch') pressListInside(e) }} onKeyDownCapture={pressListInside} className={`${LIST_SHELL_CLS} flex flex-col shrink-0 relative h-full`} style={rootStyle}>
+      <div role="region" aria-label={i18nT('pages.chatSidebar.sessions')} {...uiLocation('sessions.list', sidebarRootRef)} data-row-anim={rowAnimSettled ? 'settled' : 'holding'} onPointerOver={onRootPointerOver} onPointerEnter={() => { pointerInListRef.current = true; if (holdUnreadOrder) setListHovered(true) }} onPointerLeave={e => { pointerInListRef.current = false; releaseHoverPin(); if (holdUnreadOrder || listHovered) setListHovered(false); if (listPressed && e.pointerType !== 'touch') setListPressed(false) }} onPointerDownCapture={e => { if (e.pointerType === 'touch') pressListInside(e) }} onKeyDownCapture={pressListInside} className={`${LIST_SHELL_CLS} flex flex-col shrink-0 relative h-full`} style={rootStyle}>
       {/* Scroll peek: full titles in a floating, click-through layer. The
           card itself keeps `sidebarWidth`. */}
       <ScrollPeekLayer titles={peekTitles} />

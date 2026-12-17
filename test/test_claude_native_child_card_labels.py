@@ -4,7 +4,7 @@ claude-agent-acp's ``subagent_update`` carries a ``title`` and a ``description``
 0.99.0 (``test/fixtures/claude_native_subagents/agent-task-0.94.0.jsonl``) the title is
 the agent type and the description is the Agent call's task. From 0.99.1 the adapter's
 ``rfdLabels`` sends the child's name or task as the title and its agent type as the
-description, only when the two differ: the pinned 0.113.0 recording
+description, only when the two differ: the pinned 0.115.0 recording
 (``test/fixtures/acp_frames/claude/worker-native-tool-limits-live.jsonl``) announces the
 child with ``"title": "Tool availability check", "description": "general-purpose"``.
 
@@ -121,7 +121,7 @@ def _cards(events: list) -> list[dict]:
 @pytest.mark.asyncio
 async def test_the_pinned_adapters_child_card_shows_its_task_not_its_agent_type() -> None:
     version, parent, frames = _recording()
-    assert version == "0.113.0"
+    assert version == "0.115.0"
     client = _client(version)
     client._session_id = parent
 

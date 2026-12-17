@@ -98,8 +98,6 @@ def offerable_key(key: str) -> bool:
 def _job_work(job: Any) -> str:
     """What *job* runs, which the pin binds: a changed prompt, agent or program
     is not the job the owner allowed the rule for."""
-    import json
-
     return json.dumps(
         [
             getattr(job, "message", "") or "",

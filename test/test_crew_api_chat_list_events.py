@@ -402,6 +402,31 @@ def test_an_unreadable_grant_record_still_tells_the_owner(log, store, clock, mon
     assert [kind for kind, _d in _brief(_lines(log))] == ["chat.created"]
 
 
+@pytest.mark.parametrize("revoked", ["before_its_marker", "before_its_line"])
+def test_a_line_written_after_a_revoke_leaves_no_file_of_the_grant(
+    log, store, clock, monkeypatch, revoked
+) -> None:
+    store._instance_events = log
+    grant = _grant(store, clock)["grant_id"]
+    if revoked == "before_its_marker":
+        read = store.chat_list_readers
+
+        def read_then_revoke() -> list[str]:
+            found = read()
+            assert store.revoke_grant(grant, caller=OWNER_ID)
+            return found
+
+        monkeypatch.setattr(store, "chat_list_readers", read_then_revoke)
+    readers = list_events._readers()
+    if revoked == "before_its_line":
+        assert store.revoke_grant(grant, caller=OWNER_ID)
+    assert grant in readers.keys
+    assert list(log._dir().glob(f"{grant}.*")) == []
+    list_events._write(list_events.CHAT_CREATED, readers.keys, chat=_chat("c1"), status="idle")
+    assert list(log._dir().glob(f"{grant}.*")) == []
+    assert _brief(_lines(log))[-1] == ("chat.created", {"chat": _chat("c1"), "status": "idle"})
+
+
 # -- the sources that write a chat event -----------------------------------------------
 
 _SRC = Path(inspect.getfile(list_events)).parent

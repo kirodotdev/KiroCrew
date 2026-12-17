@@ -316,6 +316,44 @@ async def test_the_url_goes_to_the_session_that_started_the_sign_in(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_a_url_the_banner_gate_refuses_still_reaches_the_chat_and_ends_the_attempt(
+    monkeypatch,
+):
+    """The chat draws the rejected banner; the engine is told nobody opened the link.
+
+    The error ends the engine's attempt at once, so a retry in the same chat after the
+    user trusts the endpoint can start a fresh sign-in.
+    """
+    from kiro_crew import mcp_oauth_discovery
+
+    approvals: list[tuple[str, str]] = []
+
+    async def approve(server_name, oauth_url):
+        approvals.append((server_name, oauth_url))
+        return False
+
+    monkeypatch.setattr(mcp_oauth_discovery, "approve_discovered_oauth_endpoint", approve)
+    url = (
+        "https://idp.kc-repro.example/oauth2/authorize?response_type=code"
+        "&client_id=3f9c2a7b1e4d4c8a9b0e6f5d2c1a7b3e"
+        "&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth%2Fcallback"
+        "&code_challenge=Qm9rR2xZcVd4TjNmVjhjS3pUeUFwR2hMdUVvSWJNc0Q"
+        "&code_challenge_method=S256&state=Zk3pQ8vLm2Xc9RtYw4NbHs7JdG1aE6uKfTq0VyCo5iB&scope=openid"
+    )
+    runtime = _runtime()
+    replies = _capture_answers(runtime, monkeypatch)
+    runtime._mcp_sign_in = ("s2", "remote")
+
+    await runtime._answer_open_external_url(8, {"url": url})
+
+    assert replies == [("error", 8, -32000)]
+    assert approvals == [("remote", url)]
+    frame = runtime._session_queues["s2"].get_nowait()
+    assert frame.method == METHOD_MCP_OAUTH_REQUEST
+    assert frame.params == {"sessionId": "s2", "serverName": "remote", "oauthUrl": url}
+
+
+@pytest.mark.asyncio
 async def test_the_consent_request_is_in_the_sessions_report_before_anyone_reads_it(monkeypatch):
     """The runtime makes this frame itself, so the reader's fold never sees it."""
     runtime = _runtime()
@@ -1405,7 +1443,13 @@ def _sign_in_provider(seen: list):
             yield None
 
     async def deliver(
-        message, send, _incarnation, *, requests_model=True, cancel_keeps_history=False
+        message,
+        send,
+        _incarnation,
+        *,
+        requests_model=True,
+        cancel_keeps_history=False,
+        unanswered_failure_keeps_history=False,
     ):
         async for event in send(message):
             yield event

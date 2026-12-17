@@ -20,6 +20,15 @@ def _run_body() -> list[ast.stmt]:
 
 
 def _printed_literal(stmt: ast.stmt) -> str | None:
+    # A best-effort status line is one print under `with contextlib.suppress(...)`:
+    # a closed terminal must not end the boot, and the line is still the one shown.
+    if (
+        isinstance(stmt, ast.With)
+        and len(stmt.items) == 1
+        and ast.unparse(stmt.items[0].context_expr).startswith("contextlib.suppress(")
+        and len(stmt.body) == 1
+    ):
+        return _printed_literal(stmt.body[0])
     if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
         return None
     call = stmt.value

@@ -87,6 +87,7 @@ from kiro_crew.mcp_gateway.session_servers import (
     attach_stub_session_token,
     injection_server_names,
     pooled_session_servers,
+    whole_server_stubs,
 )
 from kiro_crew.providers.mirrors.registry import has_mirror, mirror_for
 from kiro_crew.sandbox import BoundWorkspaceMismatch, resolve_bound_session_workspace
@@ -190,21 +191,22 @@ def _pooled_session_servers_and_ref_spec(
     overlay name, and the lookup is user-level: kiro-cli reads no checkout spec for a
     launch copy, so a checkout's file of that name says nothing about this session.
 
-    *session_key* reaches the lookup on KAS only (a positive ``backend == kas``
-    check), the one non-mirrored host a crewmate's worker runs on: its stubs are
-    the session's crewmate's (``mcp_gateway.mate_overlays``). KAS subtracts the
-    names of the entries returned here (:func:`_kas_worker_stub_names`), so the
-    subtraction and the injection come from this one lookup. The mirrored hosts
-    pass theirs in :func:`_mirrored_session_mcp`; every other host passes no key,
-    and its lookup is unchanged.
+    *session_key* reaches the lookup on KAS only (a positive ``backend == kas`` check), the one
+    non-mirrored host a crewmate's worker runs on: its stubs are the session's crewmate's
+    (``mcp_gateway.mate_overlays``). KAS subtracts the names of the entries returned here
+    (:func:`_kas_worker_stub_names`), so the subtraction and the injection come from this one
+    lookup. The mirrored hosts pass theirs in :func:`_mirrored_session_mcp`; every other host
+    passes no key, and its lookup is unchanged. KAS also takes its stubs without the per-tool
+    grant (:func:`whole_server_stubs`): every agent of a KAS chat reaches the session's one stub,
+    and KAS narrows each agent to its own ``tools`` itself.
     """
     scope_dir = None if ref_spec is not None else work_dir
-    worker: dict[str, Any] = (
-        {"worker_session_key": session_key} if session_key and backend == ACP_BACKEND_KAS else {}
-    )
+    kas = backend == ACP_BACKEND_KAS
+    worker: dict[str, Any] = {"worker_session_key": session_key} if session_key and kas else {}
     servers = pooled_session_servers(
         overlay, agent, **overlay_project_scope(backend, scope_dir), **worker
     )
+    servers = whole_server_stubs(servers) if kas else servers
     if ref_spec is None and backend in ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY:
         ref_spec = user_level_ref_spec(agent, work_dir)
     spec = ref_spec if ref_spec is not None else _ref_spec_snapshot(agent, work_dir)
@@ -820,24 +822,21 @@ async def _mirrored_session_mcp(
 ) -> _MirroredSessionMcp | None:
     """This session's ``mcpServers``, built by the host's agent-config MIRROR.
 
-    **Only called when the host HAS a mirror.** The decision is a synchronous
-    in-memory registry read at the call site
-    (:func:`~kiro_crew.providers.mirrors.registry.has_mirror`), not an await that
-    returns ``None``, because H13 asks the shared construction path to stay a
-    synchronous read: kiro and KAS reach their servers natively and must not gain
-    an awaited step, a new call frame or a new failure mode in service of an
-    adapter. ``load_session`` states the same requirement for its own resume path
-    in as many words. The guard below is therefore a second line of defence rather
-    than the gate, and it reads the registry rather than naming a backend, so a
-    host joining ``providers.mirrors`` inherits the projection.
+    **Only called when the host HAS a mirror.** The decision is a synchronous in-memory
+    registry read at the call site (:func:`~kiro_crew.providers.mirrors.registry.has_mirror`),
+    not an await that returns ``None``, because H13 asks the shared construction path to stay
+    a synchronous read: kiro and KAS reach their servers natively and must not gain an awaited
+    step, a new call frame or a new failure mode in service of an adapter. ``load_session``
+    states the same requirement for its own resume path in as many words. The guard below is
+    therefore a second line of defence rather than the gate, and it reads the registry rather
+    than naming a backend, so a host joining ``providers.mirrors`` inherits the projection.
 
-    A MIRRORED host cannot take the pooled array directly. The projection does two
-    things the pooled resolution does not: it WITHHOLDS a broker stub for a server
-    the agent's ``tools`` never references, and it returns the per-tool deny set
-    the driver enforces at the approval request. Handing the raw array to the
-    harness applies neither -- the harness narrows transports and nothing else --
-    and a mirrored host approves its own tools internally, so an unprojected stub
-    is a live tool surface Crew never granted.
+    A MIRRORED host cannot take the pooled array directly. The projection does two things
+    the pooled resolution does not: it WITHHOLDS a broker stub for a server the agent's
+    ``tools`` never references, and it returns the per-tool deny set the driver enforces at
+    the approval request. Handing the raw array to the harness applies neither -- the
+    harness narrows transports and nothing else -- and a mirrored host approves its own
+    tools internally, so an unprojected stub is a live tool surface Crew never granted.
 
     Both halves of the array go through ONE owner. The stubs are handed down as
     ``stub_elements`` rather than appended afterwards, because a stub carries the
@@ -930,7 +929,7 @@ async def _mirrored_session_mcp(
         projection = mirror.session_projection(  # type: ignore[union-attr]
             active_agent,
             stub_server_names=stubbed,
-            stub_elements=stubs,
+            stub_elements=whole_server_stubs(stubs),  # a mirror mounts a server whole
             permission_surface_owned=permission_surface_owned,
             work_dir=work_dir,
             session_key=session_key,

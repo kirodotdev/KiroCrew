@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api/client'
+import { ApiError, apiErrorCode } from '../api/apiError'
 import { withoutPaneBase } from '../lib/basePath'
 import type { SandboxDocMcpAppPolicy } from '../api/client/artifacts'
 
@@ -45,6 +46,10 @@ export function useSandboxDoc(srcdoc: string | null | undefined, mcpApp?: Sandbo
   url: string | null
   /** The last mint attempt failed. `url` may still hold a working document. */
   failed: boolean
+  /** The last mint was refused as too large (413 `too_large`). Set only with
+   *  `failed`; a retry of the same document cannot succeed, so a caller offers
+   *  another way to the content instead of Retry. */
+  tooLarge: boolean
   /** A mint is in flight. Callers use this to disable their recovery action:
    *  a re-mint can resolve with the SAME url string (a React no-op that fires
    *  no new `load`), so a caller that hides its notice at click time can end up
@@ -60,6 +65,7 @@ export function useSandboxDoc(srcdoc: string | null | undefined, mcpApp?: Sandbo
 } {
   const [url, setUrl] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
+  const [tooLarge, setTooLarge] = useState(false)
   const [pending, setPending] = useState(false)
   const [stalled, setStalled] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -70,6 +76,7 @@ export function useSandboxDoc(srcdoc: string | null | undefined, mcpApp?: Sandbo
     if (!srcdoc) {
       setUrl(null)
       setFailed(false)
+      setTooLarge(false)
       setPending(false)
       setStalled(false)
       return
@@ -97,14 +104,16 @@ export function useSandboxDoc(srcdoc: string | null | undefined, mcpApp?: Sandbo
         clearTimeout(ceiling)
         setUrl(r.url)
         setFailed(false)
+        setTooLarge(false)
         setPending(false)
         setStalled(false)
       })
-      .catch(() => {
+      .catch((e: unknown) => {
         if (!alive) return
         clearTimeout(ceiling)
         // The previous url is deliberately left in place — see the contract above.
         setFailed(true)
+        setTooLarge(e instanceof ApiError && e.status === 413 && apiErrorCode(e) === 'too_large')
         setPending(false)
       })
     return () => {
@@ -114,5 +123,5 @@ export function useSandboxDoc(srcdoc: string | null | undefined, mcpApp?: Sandbo
   }, [srcdoc, appKey, attempt])
 
   const retry = useCallback(() => setAttempt((n) => n + 1), [])
-  return { url, failed, pending, stalled, retry }
+  return { url, failed, tooLarge, pending, stalled, retry }
 }

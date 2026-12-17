@@ -90,6 +90,7 @@ from kiro_crew.config.sections import (
     AgentConfig,
     BrowserConfig,
     ChannelConfig,
+    ChannelServersConfig,
     ComputerUseConfig,
     CronConfig,
     CronHistoryConfig,
@@ -214,6 +215,13 @@ class KiroCrewConfig:
         metadata=_meta(
             "Telemetry",
             "Metrics telemetry (local-first JSONL sink). Off by default.",
+        ),
+    )
+    channel_servers: ChannelServersConfig = field(
+        default_factory=ChannelServersConfig,
+        metadata=_meta(
+            "Channel Servers",
+            "Chat apps served as channel MCP servers for bots. Off by default.",
         ),
     )
     stt: SttConfig = field(
@@ -456,6 +464,21 @@ class KiroCrewConfig:
                         ),
                     },
                 },
+                "fail_closed_unattended": {
+                    "type": "boolean",
+                    "default": False,
+                    "x-meta": {
+                        "label": "Fail closed on unattended workflow and report turns",
+                        "help": (
+                            "Off by default. When true, a workflow step and a sub-agent "
+                            "report delivered to a parent no open dashboard tab shows are "
+                            "judged as unattended turns, as cron and heartbeat turns are: when the "
+                            "governance check itself fails, their tool call is refused "
+                            "instead of allowed. A call governance can judge is unchanged. "
+                            "Read on each turn; no restart."
+                        ),
+                    },
+                },
             },
         ),
     )
@@ -625,7 +648,7 @@ class KiroCrewConfig:
         metadata=_meta(
             "Snapshot Directory",
             "Directory for kirocrew snapshot output. "
-            "Defaults to ~/.kiro/crew/snapshots if empty.",
+            "Empty = snapshots in the data directory (~/.kiro/crew/snapshots by default).",
         ),
     )
     registries: list[ExternalRegistryConfig] = field(
@@ -859,6 +882,7 @@ class KiroCrewConfig:
             "session_summary": asdict(self.session_summary),
             "session_environments": asdict(self.session_environments),
             "telemetry": asdict(self.telemetry),
+            "channel_servers": asdict(self.channel_servers),
             "snapshot_dir": self.snapshot_dir,
             "timezone": self.timezone,
             "auto_update": self.auto_update,

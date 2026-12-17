@@ -13,7 +13,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_audit_tasks``, ``_host_refusals_dropped``, ``_permission_gate_events``,
 ``_permission_options``, ``_permission_state_issue``.
 
-Instance fields read: ``_config_options``, ``_runtime``,
+Instance fields read: ``_bound_cwd``, ``_config_options``, ``_runtime``,
 ``_session_id``, ``_session_key``,
 ``_tool_call_cache_overflow``, ``_tool_call_diff_path``,
 ``_tool_call_harness_tool_name``, ``_tool_call_input_redacted``, ``_tool_call_inputs``,
@@ -90,6 +90,7 @@ from kiro_crew.constants import (
 )
 from kiro_crew.deny_notice import host_reject_kwargs, unreadable_identity_clause
 from kiro_crew.metrics.events import CHILD_PERMISSION_DENIED, emit_counter
+from kiro_crew.platform.guest_paths import runs_in_session_shell
 from kiro_crew.platform.spec_denied_grant import SpecDeniedGrant, as_spec_denied_grant
 from kiro_crew.security.deny_waiver import child_calls_marked
 from kiro_crew.session_environment import WORKSPACE_SERVER_NAME
@@ -180,7 +181,11 @@ async def approve_tool(
             permission_floor.loggable_reason(reason),
         )
         await asyncio.to_thread(
-            permission_floor.audit_refusal, gate_event, reason, request_id=request_id
+            permission_floor.audit_refusal,
+            gate_event,
+            reason,
+            request_id=request_id,
+            session_key=self._session_key or "",
         )
         # Redacted and clipped: the reason can quote the agent's own path or command,
         # and a consumer that never takes it leaves it held for the transport's life.
@@ -975,6 +980,7 @@ def stamp_session_agent_rules(handle: Any, event: AcpEvent, params: object) -> N
     _stamp_session_limits(handle, event)
     _stamp_parent_grants(handle, event)
     event.spec_denied_grant = with_kas_verdict(event.spec_denied_grant, params)
+    event.session_cwd = str(getattr(handle, "_bound_cwd", "") or "")
 
 
 def _stamp_parent_grants(handle: AcpSessionHandle, event: AcpEvent) -> None:
@@ -1133,6 +1139,11 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
     event.child_calls_marked = child_calls_marked(
         getattr(self._runtime, "acp_backend", None), ACP_BACKENDS_SHARED_RUNTIME_CHILD_CALLS_MARKED
     )
+    # The ``KIROCREW_SCRATCH`` the runtime's process was launched with (``launch.py``
+    # exports exactly ``work_scratch_dir``), for the self-kill floor; ``""`` when none, and
+    # for a call another process runs (an MCP server's, a remote workspace's).
+    if runs_in_session_shell(event.is_shell, event.mcp_server_name, event.raw_tool_params):
+        event.scratch_binding = str(getattr(self._runtime, "work_scratch_dir", None) or "")
     if self._runtime.acp_backend == ACP_BACKEND_KAS:
         # Display only: the card names the sub-agent that asked, when the engine says so.
         event.requesting_subagent = kas_requesting_subagent(_perm_params)
@@ -1184,7 +1195,9 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
             _stamp_parent_grants(self, event)
         # KAS's own verdict on this one request, which a scoped shell ask's grant
         # waits on (``kas_spec_denies.with_kas_verdict``).
-        event.spec_denied_grant = with_kas_verdict(event.spec_denied_grant, _perm_params)
+        event.spec_denied_grant = with_kas_verdict(
+            event.spec_denied_grant, _perm_params, own_request=not event.native_child_call
+        )
     if self._runtime.acp_backend in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS:
         # A harness that never reads ``toolsSettings`` (claude): the shell and write
         # allowlists its own setup stamped on this handle
@@ -1194,6 +1207,9 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
         event.spec_shell_allowlist = self.spec_shell_allowlist
         event.spec_write_allowlist = self.spec_write_allowlist
         event.spec_write_cwd = self.spec_write_cwd
+    # The folder this session was created or loaded in: a Windows read of a share at
+    # or under it keeps the read-only auto-approval (``hooks.share_read_needs_card``).
+    event.session_cwd = str(getattr(self, "_bound_cwd", "") or "")
     return event
 
 

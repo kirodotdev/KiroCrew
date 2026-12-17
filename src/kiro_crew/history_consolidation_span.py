@@ -177,12 +177,13 @@ def _persistence_disabled() -> bool:
     ``memory.writes_enabled`` the writes-only one; either off answers True. Consolidation
     is the largest automatic writer (lessons, semantic, episodic, preferences,
     projects, history, auto-skills all flow from one pass), so a disabled
-    system must not schedule it — pausing entirely rather than run-and-discard,
+    system must not start it — pausing entirely rather than run-and-discard,
     so no LLM turn is ever billed for output that would be thrown away.
     Read through ``KiroCrewConfig.load()`` (fingerprint-cached, so per-turn
     checks cost a stat) rather than a constructor flag, so flipping the key
-    takes effect without a gateway restart. Imported lazily to keep this
-    module's import graph light (same rationale as the facade seams above).
+    takes effect without a gateway restart. That stat can block on a slow disk,
+    so a caller on the event loop reads this in a worker thread. Imported lazily
+    to keep this module's import graph light (same rationale as the facade seams above).
     """
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.config.memory_sections import memory_writes_off_key
