@@ -200,6 +200,59 @@ async def test_an_equal_earlier_frame_does_not_move_the_scan_to_a_left_request()
 
 
 @pytest.mark.asyncio
+async def test_a_left_frame_before_a_new_request_starts_the_turn_at_the_new_one():
+    _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
+    install_reshow(handle)
+    handle._turn_done.clear()
+    left_call, left, new = _tool_call("a"), _parent_request(61), _parent_request(62)
+    queue._queue.extend([left_call, left, new])  # type: ignore[attr-defined]
+    queue.note_left([left_call, left])
+    handle._turn_done.set()
+    await _settle()
+    assert calls == ["turn"] and handle._agent_turn_start is new
+
+
+@pytest.mark.asyncio
+async def test_a_left_request_before_only_tool_calls_hands_off_nothing():
+    _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
+    install_reshow(handle)
+    handle._turn_done.clear()
+    left, call = _parent_request(61), _tool_call()
+    queue._queue.extend([left, call])  # type: ignore[attr-defined]
+    queue.note_left([left])
+    handle._turn_done.set()
+    await _settle()
+    assert calls == [] and not handle.agent_turn_pending()
+
+
+@pytest.mark.asyncio
+async def test_a_none_sentinel_between_a_call_and_a_request_is_skipped_in_the_scan():
+    _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
+    call = _tool_call()
+    _end_turn_over(handle, call, None, _parent_request(71))
+    await _settle()
+    assert calls == ["turn"] and handle._agent_turn_start is call
+
+
+@pytest.mark.parametrize("queue_class", [AgentTurnQueue, KasJobsFrameQueue])
+def test_a_claude_or_a_jobs_queue_gets_no_wrapper(queue_class):
+    rt, _reader, _proc, _queue, _handle, _calls = _kas_parent(watched=False)
+    handle = AcpSessionHandle("other", queue_class(), rt)
+    install_reshow(handle)
+    assert "set" not in vars(handle._turn_done) and "_rearm_agent_turn" not in vars(handle)
+
+
+@pytest.mark.asyncio
+async def test_many_turns_leave_one_wrapper_layer():
+    _rt, _reader, _proc, _queue, handle, _calls = _kas_parent(watched=True)
+    install_reshow(handle)
+    wrapped, rearm = handle._turn_done.set, handle._rearm_agent_turn
+    for _ in range(3):
+        install_reshow(handle)
+    assert handle._turn_done.set is wrapped and handle._rearm_agent_turn is rearm
+
+
+@pytest.mark.asyncio
 async def test_the_hand_off_waits_until_the_old_turn_has_unwound():
     """A request in the terminal's step: the set comes first, the consumer is slow to
     leave, and the next turn must not start under the old one's ``finally``."""
