@@ -5018,7 +5018,11 @@ which folds a finished turn's reasoning rows away while it is off. With it
 off, the default, the thinking line is "Thinking…" and the count, with no
 reasoning text, although the main chat's live reasoning row keeps its
 one-line tail either way. The text is masked as the status line masks a tool's
-purpose (`sanitizeLlmOutput`, before the cut), whatever the owner's
+purpose (`sanitizeLlmOutput`, before the cut, together with the two paragraphs
+before the shown one, or with every paragraph before it when a masked span
+crosses a blank line), with the masked newest paragraph's
+unfinished last run of non-space characters left out until it is complete
+unless it is a plain word, whatever the owner's
 credential-redaction setting is. That setting is off by default
 (`DEFAULT_REDACTION_ENABLED` in `security/redaction_switch.py`) and decides
 what redacts the reasoning on its way to the tab. With it on, the turn's own

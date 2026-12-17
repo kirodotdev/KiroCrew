@@ -21,7 +21,8 @@
  * `dashboard/redaction_audience.py` (`for_socket`, `_streamed_frame`), which
  * runs only while the setting is off. Once the setting is on, a stream that
  * began while it was off stays on that redactor until the slot's `chat_done`.
- * Whatever the setting, `thoughtLine` masks credential values before the cut.
+ * Whatever the setting, `thoughtLine` masks credential values before the cut,
+ * and leaves out a run of text that may be a credential still arriving.
  */
 import type { ChatMessage } from '../../types'
 import { isTurnEnd, opensRunTurn } from '../../pages/chat/groupDisplayItems'
@@ -59,19 +60,105 @@ function paragraphBefore(text: string, end: number): { start: number; body: stri
   return cut < 0 ? { start: 0, body: head } : { start: cut, body: head.slice(cut + 2) }
 }
 
+const SPACE = /\s/u
+
+/** A plain word: letters with nothing between them and no capital after the
+ *  first, with brackets, quotes or sentence marks at either end. Letters with
+ *  no case (CJK, Thai), modifier letters and combining marks count as
+ *  lowercase, so a language written without spaces still streams. The ends
+ *  take no '#', '%', '&', '*', '/', '@' or '\', which URLs, paths and tokens
+ *  use, so a run with '://' after its letters is never plain. A dash, an
+ *  underscore or a symbol such as '|' or '=' is never part of one. */
+const PLAIN_WORD = /^(?:(?![#%&*/@\\])[\p{Ps}\p{Pi}\p{Po}])*\p{L}\p{M}*(?:[\p{Ll}\p{Lo}\p{Lm}]\p{M}*)*(?:(?![#%&*/@\\])[\p{Pe}\p{Pf}\p{Po}])*$/u
+
+/** *line*, the masked newest paragraph, without the run of non-space
+ *  characters it ends in, unless that run is a plain word (`PLAIN_WORD`).
+ *  While a trace streams, that run can be the start of a credential the mask
+ *  cannot recognise yet: a URL before its `@`, a key before its last
+ *  character. The mask has read the run first, so a run that completes a
+ *  credential (an `@`, the `KEY` of a key header) has masked all of it, and a
+ *  `[REDACTED]` the line ends in is left out like any other run until a space
+ *  follows. Every credential the mask knows has a digit, a symbol, a
+ *  punctuation mark or a capital after the first letter ahead of its secret
+ *  (`AKIA`, `xoxb-`, `eyJ`, `https://`), and so does its base64 encoding, so a
+ *  plain word is at most a head such as "xoxb", "ey" or "https:". A key
+ *  assignment's value can be a plain word, but the mask hides it from its
+ *  first character, since it reads the value with its name
+ *  (`maskedParagraph`).
+ *
+ *  shortcut: a run in a script written without spaces that has a capital, a
+ *  digit or a punctuation mark between its letters (a Chinese sentence with
+ *  "AWS" or "，" inside it) is left out whole until a space or line break
+ *  follows it. Split the run at script boundaries and at that script's own
+ *  punctuation if that is reported. */
+function withoutUnfinishedRun(line: string): string {
+  let start = line.length
+  while (start > 0 && !SPACE.test(line[start - 1])) start--
+  return PLAIN_WORD.test(line.slice(start)) ? line : line.slice(0, start)
+}
+
+/** The bodies of *shown* and of at most *count* - 1 paragraphs of *text*
+ *  before it, in order. */
+function bodiesThrough(text: string, shown: { start: number; body: string }, count: number): string[] {
+  const bodies = [shown.body]
+  for (let end = shown.start; bodies.length < count && end > 0; ) {
+    const before = paragraphBefore(text, end)
+    if (!before.body) break
+    bodies.push(before.body)
+    end = before.start
+  }
+  return bodies.reverse()
+}
+
+/** *shown*'s body with credential values masked, read together with the two
+ *  paragraphs of *text* before it. A key assignment's pattern spans blank
+ *  lines, so its name, its ':' or '=' and its value can sit in three paragraphs
+ *  in a row, and a value that opens the shown paragraph is masked only when
+ *  the mask sees the name. No paragraph body holds a blank line and no
+ *  placeholder the mask writes holds a line break, so the blank lines in the
+ *  masked text are exactly the joins no masked span swallowed, and counting
+ *  them is exact. When none was swallowed, the part after the last one is the
+ *  shown paragraph. When a span swallowed one, the part after the last join
+ *  left starts in an earlier paragraph, whose own key name can sit outside
+ *  the three, so the whole trace through the shown paragraph is masked
+ *  instead, joined the same way, and the part after its last join left is
+ *  used. That part shows nothing unmasked either. The part is masked once more
+ *  on its own, because the base64 check masks the first copy of a chunk's
+ *  text, which can sit inside a longer run in a paragraph before, and would
+ *  then leave the shown copy as written. */
+function maskedParagraph(text: string, shown: { start: number; body: string }): string {
+  const near = bodiesThrough(text, shown, 3)
+  let masked = sanitizeLlmOutput(near.join('\n\n'))
+  if (masked.split('\n\n').length < near.length) {
+    masked = sanitizeLlmOutput(bodiesThrough(text, shown, Infinity).join('\n\n'))
+  }
+  const join = masked.lastIndexOf('\n\n')
+  return sanitizeLlmOutput(join < 0 ? masked : masked.slice(join + 2))
+}
+
 /** One line for a reasoning trace: its newest paragraph (each paragraph of a
  *  summarised trace is one step of the model's thinking), with credential
  *  values masked, whitespace collapsed and clamped. '' for an empty trace.
  *
  *  The mask is the one the status line gives a tool's purpose
- *  (`sanitizeLlmOutput`), whatever the redaction setting is. It runs before the
- *  clamp, so a cut can never leave part of a credential the mask no longer
- *  recognises. A URL stays as written, as plain text: nothing here is a link. */
+ *  (`sanitizeLlmOutput`), whatever the redaction setting is. It reads the
+ *  shown paragraph with the paragraphs before it (`maskedParagraph`), so a key
+ *  named in one paragraph masks a value that opens the next. It runs before
+ *  the clamp, so a cut can never leave part of a credential the mask no longer
+ *  recognises. While the trace does not end in a space or line break, its
+ *  newest paragraph is still streaming: after the mask, the run it ends in is
+ *  left out unless it is a plain word (`withoutUnfinishedRun`). When what is
+ *  left is short, the line falls back to the paragraph before, which is
+ *  complete and never cut. So neither the line nor the caption's tooltip,
+ *  which shows it whole, holds that run. A URL stays as written, as plain
+ *  text: nothing here is a link. */
 export function thoughtLine(text: string): string {
   const last = paragraphBefore(text, text.length)
-  let body = last.body
-  if (body.trim().length < MIN_PARAGRAPH_CHARS && last.start > 0) {
-    body = paragraphBefore(text, last.start).body || body
+  let line = maskedParagraph(text, last)
+  if (!SPACE.test(text.slice(-1))) line = withoutUnfinishedRun(line)
+  if (line.trim().length < MIN_PARAGRAPH_CHARS && last.start > 0) {
+    const before = paragraphBefore(text, last.start)
+    if (before.body) line = maskedParagraph(text, before)
   }
-  return clampActivityText(sanitizeLlmOutput(body), THOUGHT_MAX_CHARS)
+  return clampActivityText(line, THOUGHT_MAX_CHARS)
 }
