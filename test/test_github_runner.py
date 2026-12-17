@@ -84,7 +84,7 @@ class TestResolveGh:
         monkeypatch.setattr(
             runner,
             "check_provider_path_component_windows",
-            lambda path, *, label, me_sid, strict: None,
+            lambda path, *, label, me_sid, strict, volume_root=False: None,
         )
 
     def test_caller_override_wins_over_generic_and_candidates(self, monkeypatch, tmp_path):
