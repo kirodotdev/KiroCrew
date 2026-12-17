@@ -89,6 +89,7 @@ __all__ = [
     "memory_preparation_executor",
     "governance_executor",
     "identity_executor",
+    "guard_executor",
     "cron_gate_executor",
     "tool_gate_executor",
     "run_in_tool_gate_pool",
@@ -199,6 +200,11 @@ _MAX_GOVERNANCE_WORKERS = 4
 # The cleanup sweeps can hold every mc-maint worker for minutes, so these writes
 # get their own pool and never queue behind housekeeping.
 _MAX_IDENTITY_WORKERS = 2
+
+# The host memory guard's pass (its process-tree scans and its stop) runs while memory
+# is critical, so it never queues behind the cleanup sweeps on mc-maint either.  The
+# pass is single-flight and runs its steps one after another, so one worker is enough.
+_MAX_GUARD_WORKERS = 1
 
 # Cron FIRE-TIME gates get their OWN pool, not the governance one above, because
 # that pool is paced by REMOTE senders (one submit per inbound message, plus the
@@ -413,6 +419,7 @@ _temp_copy_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, 
 _stt_pool: ThreadPoolExecutor | None = None
 _governance_pool: ThreadPoolExecutor | None = None
 _identity_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
+_guard_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _cron_gate_pool: ThreadPoolExecutor | None = None
 _tool_gate_pool: ThreadPoolExecutor | None = None
 _path_resolve_pool: SubprocessPoolExecutor | None = None
@@ -942,6 +949,24 @@ def identity_executor() -> ThreadPoolExecutor:
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _identity_pool
+
+
+def guard_executor() -> ThreadPoolExecutor:
+    """Return the process-wide memory-guard pool, creating it on first use.
+
+    Threads are named ``mc-guard``.  Runs the guard pass's ``/proc`` walks and its
+    stop, apart from :func:`maintenance_executor`.
+    """
+    global _guard_pool
+    if _guard_pool is None:
+        with _lock:
+            if _guard_pool is None:
+                _guard_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_GUARD_WORKERS,
+                    thread_name_prefix="mc-guard",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _guard_pool
 
 
 def cron_gate_executor() -> ThreadPoolExecutor:
@@ -1609,7 +1634,7 @@ def shutdown_maintenance_executor() -> None:
     global _memory_background_pool
     global _static_asset_pool, _local_auth_pool, _system_metrics_pool, _relay_viewer_pool
     global _governance_pool, _identity_pool, _image_pool, _cron_gate_pool, _tool_gate_pool, _stt_pool
-    global _temp_copy_pool
+    global _temp_copy_pool, _guard_pool
     global _path_resolve_pool
     global _path_probe_pool, _path_transfer_pool
     global _crew_log_pool, _kiro_spawn_pool, _mcp_probe_pool, _update_pool
@@ -1629,6 +1654,7 @@ def shutdown_maintenance_executor() -> None:
         recall_pool, _recall_pool = _recall_pool, None
         governance_pool, _governance_pool = _governance_pool, None
         identity_pool, _identity_pool = _identity_pool, None
+        guard_pool, _guard_pool = _guard_pool, None
         image_pool, _image_pool = _image_pool, None
         temp_copy_pool, _temp_copy_pool = _temp_copy_pool, None
         cron_gate_pool, _cron_gate_pool = _cron_gate_pool, None
@@ -1669,6 +1695,8 @@ def shutdown_maintenance_executor() -> None:
         governance_pool.shutdown(wait=False, cancel_futures=True)
     if identity_pool is not None:
         identity_pool.shutdown(wait=False, cancel_futures=True)
+    if guard_pool is not None:
+        guard_pool.shutdown(wait=False, cancel_futures=True)
     if image_pool is not None:
         image_pool.shutdown(wait=False, cancel_futures=True)
     if temp_copy_pool is not None:
