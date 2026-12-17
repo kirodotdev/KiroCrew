@@ -364,6 +364,9 @@ async def _spawn(self: AcpClient) -> None:
             )
             missing.kiro_cli_missing = True
             raise missing
+        from kiro_crew.crewmate_harness import note_kiro_cli_session_started
+
+        note_kiro_cli_session_started()
         # Self-heal (B): ensure the managed default agent file exists before
         # this --agent spawn, so kiro-cli registers the mode and step 4's
         # set_mode succeeds instead of faulting "Mode not found". Best-effort,
