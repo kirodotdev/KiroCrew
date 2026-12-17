@@ -136,21 +136,18 @@ async def test_a_window_left_open_frees_itself_at_the_last_capture(monkeypatch, 
     await async_wait_until(lambda: turn_timing_probe._state["window"] is None)
 
 
-def _awaits_without_a_lap(path, func: str, group: str, end: str = "", begin: str = "") -> list[int]:
+def _awaits_without_a_lap(path, func: str, group: str, begin: str = "") -> list[int]:
     """Lines of await statements in *func* not followed by a ``turn_timing.lap(group, ...)``.
 
-    With *end*, only the statements before the first line whose source holds it; with
-    *begin*, only those after the first line that holds it. Nested functions are skipped.
+    With *begin*, only the statements after the first line that holds it. Nested
+    functions are skipped.
     """
     import ast
 
     tree = ast.parse(open(path, encoding="utf-8").read())
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == func)
     source = open(path, encoding="utf-8").read().splitlines()
-    stop = next(
-        (i + 1 for i in range(fn.lineno, fn.end_lineno or 0) if end and end in source[i]),
-        (fn.end_lineno or 0) + 1,
-    )
+    stop = (fn.end_lineno or 0) + 1
     start = next(
         (i + 1 for i in range(fn.lineno, fn.end_lineno or 0) if begin and begin in source[i]),
         0,
@@ -189,18 +186,6 @@ def _awaits_without_a_lap(path, func: str, group: str, end: str = "", begin: str
                 if not text.startswith(f"turn_timing.lap('{group}'"):
                     missing.append(stmt.lineno)
     return missing
-
-
-def test_every_await_of_the_session_preparation_is_named():
-    from kiro_crew.acp import runtime_session_create
-
-    lines = _awaits_without_a_lap(
-        runtime_session_create.__file__,
-        "create_session",
-        "prep",
-        end='turn_timing.phase("session_prep"',
-    )
-    assert lines == []
 
 
 def test_every_await_of_the_placement_is_named():

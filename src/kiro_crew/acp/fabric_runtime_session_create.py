@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import turn_timing
 from kiro_crew.call_origin import stamp_session_origin
 from kiro_crew.mcp_gateway.crew_placement import crew_spec_side_of, drop_crew_spec_side
 from kiro_crew.start_priority import StartPriority
@@ -32,7 +31,6 @@ async def placed_pooled_servers(
     conductor origin (``call_origin``).
     """
     spec_side = await asyncio.to_thread(crew_spec_side_of, runtime)
-    turn_timing.lap("prep", "to_thread_crew_spec_side_of")
     pooled = drop_crew_spec_side(pooled, spec_side)
     pooled = await stamp_session_origin(pooled, agent, start_priority, session_key)
     return spec_side, pooled

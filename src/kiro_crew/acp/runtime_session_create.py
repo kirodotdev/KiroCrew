@@ -328,10 +328,8 @@ async def create_session(
     server that reports its caller's channel can only learn it from the
     element. Empty — and unread — for a host with no mirror.
 
-    ``session/new`` runs under a :class:`SessionStartGate`: the loop's one gate
-    (``runtime_start.session_start_gate``) with the runtime fabric off, this
-    runtime's own (``runtime_start.runtime_session_start_gate``) with it on.
-    ``on_gate_queued(queue)`` fires
+    ``session/new`` runs under the loop's :class:`SessionStartGate`
+    (``agent.session_start_concurrency``). ``on_gate_queued(queue)`` fires
     immediately before the wait for a permit begins and
     ``on_gate_acquired(queue_wait_ms, queue)`` at gate EXIT, so the caller can
     PAUSE its own clock for exactly the span spent queued and resume it at
@@ -373,7 +371,6 @@ async def create_session(
     keeps the steps it entered.
     """
     _t_prep = time.monotonic()
-    turn_timing.lap_start("prep")
     _prep_window = turn_timing.prep_window_open()
     if memory_mode not in {"persistent", "incognito", "temporary"}:
         raise ValueError("Invalid session memory mode")
@@ -404,7 +401,6 @@ async def create_session(
         )
     compose_t0 = time.monotonic()
     agent = await self._source_agent(agent)
-    turn_timing.lap("prep", "_source_agent")
     if memory_mode != "persistent":
         # A mixed runtime cannot attribute every raw diagnostic frame to a
         # session. Latch recording off before session/new can emit a payload.
@@ -416,7 +412,6 @@ async def create_session(
     # no agent inherits the spawn agent, whose spec the spawn check saw only as it
     # stood then.
     await self._refuse_over_ceiling_start(agent or self._agent)
-    turn_timing.lap("prep", "_refuse_over_ceiling_start")
 
     # Inject the shared gateway's broker stubs unless the caller supplied an
     # explicit list. A session-injected server outranks the same-named entry
@@ -427,7 +422,6 @@ async def create_session(
     # resolving a narrower spec set silently drops the ``tools`` allowlist that
     # spec declared. One call either way -- no path resolves it twice.
     session_work_dir = await self._session_work_dir(cwd)
-    turn_timing.lap("prep", "_session_work_dir")
     denied_tools: frozenset[tuple[str, str]] = frozenset()
     zero_tools = False
     builtin_tools: tuple[str, ...] | None = None
@@ -469,7 +463,6 @@ async def create_session(
             work_dir=_disable_check_scope(self.acp_backend, session_work_dir),
             session_key=session_key or "",
         )
-        turn_timing.lap("prep", "to_thread_session_mcp_server_is_disabled")
     if mcp_servers is None:
         # A mirrored host takes its whole array from the mirror; every other host
         # takes the pooled stubs it always took. Which one is a synchronous
@@ -490,7 +483,6 @@ async def create_session(
                 session_control_mounted=bool(member_session_key) and not member_withheld,
                 harness_state=harness_state,
             )
-            turn_timing.lap("prep", "_mirrored_session_mcp")
         if mirrored is not None:
             mcp_servers = mirrored.servers
             # Its Connection bridges go with this handle's other snapshots.
@@ -514,7 +506,6 @@ async def create_session(
                 launch_spec,
                 session_key or "",
             )
-            turn_timing.lap("prep", "to_thread__pooled_session_servers_and_ref_spec")
             # A start a person is waiting on: its stubs' server spawns go first
             # at the gateway daemon's spawn gate (``kiro_crew.start_priority``).
             # shortcut: a mirrored host's stubs are not stamped and stay background
@@ -527,25 +518,21 @@ async def create_session(
                 spec_side, pooled = await fabric.placed_pooled_servers(
                     self, pooled, agent or self._agent, start_priority, session_key or ""
                 )
-                turn_timing.lap("prep", "stamp_session_origin")
             else:
                 pooled = attach_stub_start_priority(pooled, start_priority)
             mcp_servers = await self._unpooled_control_planes(
                 pooled, agent or self._agent, session_work_dir
             )
-            turn_timing.lap("prep", "_unpooled_control_planes")
             worker_stubs = _kas_worker_stub_names(
                 self.acp_backend, pool_agent, session_key or "", pooled, spec_side
             )
             mcp_servers, stub_token = await self._own_stub_session(
                 mcp_servers, session_key, session_work_dir
             )
-            turn_timing.lap("prep", "_own_stub_session")
             # After the token stamp, so a label element never carries the token.
             mcp_servers = await self._session_label_elements(
                 mcp_servers, agent or self._agent, session_work_dir, session_key
             )
-            turn_timing.lap("prep", "_session_label_elements")
     else:
         # An explicit array is the caller's own composition (a mirror's
         # projection, a test double); it is not this method's to re-key, and it
@@ -569,7 +556,6 @@ async def create_session(
                 member_dispatch_session_server, member_session_key, stub_token
             )
         )
-        turn_timing.lap("prep", "to_thread_member_dispatch_session_server")
         member_mounted = member_entry is not None
         if member_entry is not None:
             # Session-level entries outrank same-named spec entries, so drop
@@ -602,7 +588,6 @@ async def create_session(
             session_work_dir=session_work_dir,
             stub_token=stub_token,
         )
-        turn_timing.lap("prep", "_mount_member_panel")
         mcp_servers = await mount_member_goal_tools(
             self,
             mcp_servers,
@@ -611,7 +596,6 @@ async def create_session(
             session_work_dir=session_work_dir,
             stub_token=stub_token,
         )
-        turn_timing.lap("prep", "mount_member_goal_tools")
     mirror_used = mirrored is not None
     if mirror_used:
         # Once, on the array as it will be sent: the member entries above replace
@@ -640,7 +624,6 @@ async def create_session(
         session_cwd=session_work_dir,
         **({} if worker_stubs is None else {"worker_stub_names": worker_stubs}),
     )
-    turn_timing.lap("prep", "_kas_custom_agents")
     kas_agents = kas_extras.custom_agents
     # The generation the wire payload was built from, or None when this host takes its
     # agent at spawn time. Consumed by the activation bracket below.
@@ -668,7 +651,6 @@ async def create_session(
     mcp_servers = await self._hold_project_servers(
         mcp_servers, active_agent, session_work_dir, kas_agents
     )
-    turn_timing.lap("prep", "_hold_project_servers")
     mcp_servers = without_excluded_stubs(mcp_servers, kas_agents)
     kas_agents, mcp_servers = hoist_servers_for_session(
         kas_agents,
@@ -684,7 +666,6 @@ async def create_session(
         from kiro_crew.acp import fabric_runtime_session_create as fabric  # noqa: PLC0415
 
         kas_agents, mcp_servers = await fabric.scoped_kas(kas_agents, mcp_servers, session_key)
-        turn_timing.lap("prep", "scoped_current")
     # The host's last word on its own tool surface. A host that reads an
     # agent spec passes the list straight back; one that has nothing else
     # describing its tools narrows it to the transports it advertised at
@@ -696,14 +677,12 @@ async def create_session(
     # narrows its array would otherwise be reported as having been sent servers
     # the wire never carried, and the guard would judge refs against them.
     await self._write_remote_token()
-    turn_timing.lap("prep", "_write_remote_token")
     # A host that fails or silently loses a server whose command cannot start
     # gets the array without it (the ``AcpClient`` prune, one routine); every
     # other host makes no call.
     pruned = None
     if self.acp_backend in ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP:
         pruned = await prune_session_servers(self.acp_backend, mcp_servers)
-        turn_timing.lap("prep", "prune_session_servers")
         mcp_servers = pruned.kept
     wire_servers = self._remote_session_servers(
         self._harness.session_mcp_servers(mcp_servers, agent_capabilities=self._agent_capabilities)
@@ -744,7 +723,6 @@ async def create_session(
     from kiro_crew.acp import kas_memory
 
     kas_memory_mode = kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
-    turn_timing.lap("prep", "runtime_memory_mode")
     # KAS's own workflow surface, for a dashboard chat the operator opted in
     # (kiro_crew.kas_workflows.chat). Only a runtime with a workflow sink can
     # route the runs it would start, so no sink means the setting stays off.
@@ -754,7 +732,6 @@ async def create_session(
     # harness's start is the one it was without workflows (harness-parity H13).
     native_workflows = self._acp_backend in ACP_BACKENDS_NATIVE_WORKFLOWS
     kas_wants = native_workflows and await kas_chat_wants_workflows(session_key)
-    turn_timing.lap("prep", "kas_workflows")
     kas_workflows_on = self._workflow_sink is not None and kas_wants
     params = build_session_new_params(
         session_work_dir,
@@ -791,7 +768,6 @@ async def create_session(
             consumed_spec if isinstance(consumed_spec, dict) else None,
             crew_wrapped=self._sandbox_wrapped_by_crew,
         )
-        turn_timing.lap("prep", "adopt_session_spec")
         # This session's own envelope, built after the array it travels with.
         meta = self._harness.session_meta(
             harness_state,
@@ -806,7 +782,6 @@ async def create_session(
         from kiro_crew.agent_sdk.project_mcp_holds import hold_session_params
 
         params = await hold_session_params(self.acp_backend, active_agent, params)
-        turn_timing.lap("prep", "hold_session_params")
     # The policy the session was actually asked for, which KAS must acknowledge.
     kas_memory_mode = kas_memory.sent_memory_mode(params)
 
@@ -825,7 +800,6 @@ async def create_session(
                         projected_resource_documents, definition, str(session_work_dir)
                     )
                 )
-                turn_timing.lap("prep", "to_thread_projected_resource_documents")
                 # The KAS engine that registered the agent also loads the global
                 # steering tree, the workspace AGENTS.md and the workspace
                 # steering tree itself, whatever the inheritance setting says
@@ -835,14 +809,11 @@ async def create_session(
                     projected_sources.update(
                         await asyncio.to_thread(global_always_steering_documents)
                     )
-                    turn_timing.lap("prep", "to_thread_global_always_steering_documents")
                     projected_sources.update(
                         await asyncio.to_thread(workspace_native_documents, str(session_work_dir))
                     )
-                    turn_timing.lap("prep", "to_thread_workspace_native_documents")
 
     budget = await self._session_start_budget()
-    turn_timing.lap("prep", "_session_start_budget")
     turn_timing.phase("session_prep", (time.monotonic() - _t_prep) * 1000.0)
     turn_timing.prep_window_close(_prep_window)
     # KAS itself holds session/new while a server the array asks it to wait for
