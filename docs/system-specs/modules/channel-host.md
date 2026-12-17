@@ -41,8 +41,9 @@ off, the workspace check on each envelope, the `users.info` bot check, the
 sender and conversation names (`names.rs`: the message's own `user_profile` or
 `bot_profile`, learned for that id so its later reactions and profile-less posts
 are named too, else `users.info`; `conversations.info`, a DM named by its person;
-cached an hour, a failure for a minute, which the bot check does not reuse; a
-message waits at most 1.5 s, then goes out with ids alone; `util::display_name`
+cached an hour, a failure for a minute, which the bot check does not reuse; a live
+Socket Mode event takes cached names only, so its ack never waits, and a backfilled
+message waits at most 1.5 s; `util::display_name`
 strips control and format characters and `[]()<>:#@` and backtick, collapses
 whitespace and cuts at 64 characters, with no NFKC fold), the
 mention-only backfill rule, the state-directory lock, the exit with its host and

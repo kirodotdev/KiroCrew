@@ -9,9 +9,11 @@
 //!
 //! Both lookups are cached with a TTL; the bot check reads the same `users.info`
 //! answer when it is a success, and asks Slack again past a cached failure (that
-//! backoff is for names only). A learned name never answers the bot check. A lookup never holds delivery up: it runs as its own task, and a message
-//! whose name is not back within `LOOKUP_WAIT` goes out with the id alone (the
-//! cache fills for the next one). Any error, a missing scope included, answers no
+//! backoff is for names only). A learned name never answers the bot check. A
+//! lookup never holds delivery up: it runs as its own task. A live Socket Mode
+//! event takes only the names already cached (its ack must not wait), and a
+//! backfilled message waits at most `LOOKUP_WAIT`; a missing name leaves the id
+//! alone, and the cache fills for the next one. Any error, a missing scope included, answers no
 //! name.
 
 use std::collections::HashMap;
@@ -169,8 +171,14 @@ impl Names {
             }
         };
         let name = if ch.get("is_im").and_then(Value::as_bool) == Some(true) {
+            // The person's name as a sender would get it: cached or learned first,
+            // and a failed lookup's backoff holds here too.
             let user = ch.get("user").and_then(Value::as_str).unwrap_or("");
-            self.user_name(user).await
+            match self.known(Kind::User, user).filter(|n| !n.is_empty()) {
+                Some(name) => name,
+                None if user.is_empty() => String::new(),
+                None => self.user_name(user).await,
+            }
         } else {
             ch.get("name")
                 .and_then(Value::as_str)
@@ -351,6 +359,24 @@ mod tests {
             names.names("", "D1", Duration::from_secs(5)).await.1,
             "bolin"
         );
+    }
+
+    #[tokio::test]
+    async fn a_dm_is_named_from_the_name_its_person_was_learned_by() {
+        // No users:read: the DM's person is named from the name a message carried.
+        let (web, calls) = api(
+            vec![(
+                "conversations.info",
+                json!({"ok": true, "channel": {"id": "D1", "is_im": true, "user": "W1"}}),
+            )],
+            Duration::ZERO,
+        )
+        .await;
+        let names = Names::new(web);
+        names.learn("W1", "Bolin Chen");
+        let got = names.names("W1", "D1", Duration::from_secs(5)).await;
+        assert_eq!(got, ("Bolin Chen".into(), "Bolin Chen".into()));
+        assert_eq!(*calls.lock().unwrap(), ["conversations.info"]);
     }
 
     #[tokio::test]

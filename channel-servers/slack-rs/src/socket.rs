@@ -658,7 +658,7 @@ impl SocketFeed {
     /// *msg* with the sender's and the conversation's names, when known in time.
     ///
     /// For memory and addressing only: every check reads the ids.
-    async fn with_names(&self, mut msg: Value) -> Value {
+    async fn with_names(&self, mut msg: Value, wait: Duration) -> Value {
         let named = msg.get("user_name").is_some();
         if named {
             // Learned for this id's later events that carry no profile (a
@@ -673,7 +673,7 @@ impl SocketFeed {
         };
         let (who, place) = self
             .names
-            .names(&user, &s(msg.get("conversation")), LOOKUP_WAIT)
+            .names(&user, &s(msg.get("conversation")), wait)
             .await;
         if let Some(o) = msg.as_object_mut() {
             if !who.is_empty() {
@@ -714,7 +714,8 @@ impl SocketFeed {
         }
         for (key, msg) in rows {
             let k = msg["kind"].clone();
-            let msg = self.with_names(msg).await;
+            // Cached names only: the ack after the journal write must not wait.
+            let msg = self.with_names(msg, Duration::ZERO).await;
             match self.take(&key, msg, "socket") {
                 Ok(new) => log(
                     "socket_event",
@@ -909,7 +910,7 @@ impl SocketFeed {
             if !self.subscribed(conv, &m) {
                 continue; // the live subscription would not have brought it
             }
-            let m = self.with_names(m).await;
+            let m = self.with_names(m, LOOKUP_WAIT).await;
             match self.take(&k, m, "backfill") {
                 Ok(true) => added += 1,
                 Ok(false) => {}
@@ -1528,6 +1529,50 @@ mod tests {
                 ("W2".to_string(), String::new()),
             ]
         );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A live event is journaled (and acked) with cached names only; its lookups
+    /// fill the cache for the next event.
+    #[tokio::test]
+    async fn a_live_event_never_waits_and_the_next_one_is_named() {
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let router = axum::Router::new()
+            .route(
+                "/api/users.info",
+                axum::routing::post(|| async {
+                    (
+                        [("content-type", "application/json")],
+                        r#"{"ok":true,"user":{"id":"W1","real_name":"Bolin Chen"}}"#,
+                    )
+                }),
+            )
+            .route(
+                "/api/conversations.info",
+                axum::routing::post(|| async {
+                    (
+                        [("content-type", "application/json")],
+                        r#"{"ok":true,"channel":{"id":"C1","name":"general"}}"#,
+                    )
+                }),
+            );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let d = tmp("live-names");
+        let feed = feed_at(&d, &base, "T1");
+        let said = |ts: &str| {
+            json!({"type": "events_api", "payload": {"team_id": "T1", "event":
+                {"type": "message", "channel": "C1", "ts": ts, "user": "W1", "text": "hi"}}})
+        };
+        assert!(feed.on_request(&said("1.0")).await);
+        // The lookups the first event started, waited out here (not by the feed).
+        feed.names.names("W1", "C1", Duration::from_secs(5)).await;
+        assert!(feed.on_request(&said("2.0")).await);
+        let rows = feed.rows_from(1);
+        assert!(rows[0]["message"].get("user_name").is_none());
+        assert!(rows[0]["message"].get("conversation_name").is_none());
+        assert_eq!(rows[1]["message"]["user_name"], "Bolin Chen");
+        assert_eq!(rows[1]["message"]["conversation_name"], "general");
         let _ = std::fs::remove_dir_all(d);
     }
 
