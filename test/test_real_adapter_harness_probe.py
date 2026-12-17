@@ -115,7 +115,7 @@ _ADAPTERS: dict[str, list[tuple[str, Path | None, str, str]]] = {
 #: refuse a turn without a provider key: their session runs, their turn does not.
 _NO_TURN = {"deepseek", "strands"}
 
-_RUNS: dict[tuple[str, bool], dict] = {}
+_RUNS: dict[tuple[str, bool, str], dict] = {}
 
 
 def _run(
@@ -125,12 +125,16 @@ def _run(
     git_s: float = 60.0,
     run_s: float = 600.0,
     toolless: bool = False,
+    script: str = "drive.py",
 ) -> dict:
     """The one probe run for *backend*, shared by its four checks.
 
-    *toolless* is a second run whose spec mounts nothing (``PROBE_TOOLLESS``)."""
-    if (backend, toolless) in _RUNS:
-        return _RUNS[(backend, toolless)]
+    *toolless* is a second run whose spec mounts nothing (``PROBE_TOOLLESS``).
+    *script* is the file in ``harness_probe/`` that runs, ``drive.py`` unless a
+    check needs its own scenario; each writes ``<root>/out.json``."""
+    key = (backend, toolless, script)
+    if key in _RUNS:
+        return _RUNS[key]
     entries = {}
     for env, default, what, install in _ADAPTERS[backend]:
         resolved = _entry(env, default)
@@ -138,7 +142,9 @@ def _run(
         entries[env] = resolved
     node = shutil.which("node")
     require_real_adapter(node, what="node", install="install Node 22 or newer")
-    root = tmp_path_factory.mktemp(f"probe-{backend}{'-toolless' if toolless else ''}")
+    root = tmp_path_factory.mktemp(
+        f"probe-{backend}{'-toolless' if toolless else ''}-{Path(script).stem}"
+    )
     home, crew, work = root / "home", root / "crew", root / "work"
     for path in (home, crew, work, root / "tmp"):
         path.mkdir()
@@ -192,7 +198,7 @@ def _run(
         **entries,
     }
     completed = subprocess.run(
-        [sys.executable, str(PROBE_DIR / "drive.py"), backend, str(root)],
+        [sys.executable, str(PROBE_DIR / script), backend, str(root)],
         env=env,
         cwd=str(work),
         capture_output=True,
@@ -206,7 +212,7 @@ def _run(
     ), f"{backend}: no out.json\n{completed.stdout[-3000:]}\n{completed.stderr[-3000:]}"
     result = json.loads(out_file.read_text(encoding="utf-8"))
     assert result.get("ok"), f"{backend}: {result.get('error')}\n{result.get('traceback')}"
-    _RUNS[(backend, toolless)] = result
+    _RUNS[key] = result
     return result
 
 
@@ -297,6 +303,27 @@ def test_crew_tool_specs_on_a_request_stay_under_the_ceiling(backend, tmp_path_f
             f"crew_tool_bytes_ceiling in expectations.json to {CREW_TOOL_BYTES_TARGET}"
         )
         pytest.xfail(f"{backend} sends {measured} bytes of Crew tool specs: {ISSUES['tool_specs']}")
+
+
+@pytest.mark.real_adapter
+def test_a_claude_session_that_asked_no_mode_asks_crew_before_an_mcp_call(tmp_path_factory):
+    """With no mode asked and no settings tier naming one, a call of a tool no seeded
+    ask rule names (a mounted MCP server's) reaches ``session/request_permission``.
+
+    claude-agent-acp 0.101.0 and later start such a session in ``auto``, where
+    Claude's own classifier decides that call and Crew is never asked; Crew's seed
+    names ``default`` to prevent that. The shell call before it asks in either mode
+    (the seeded ``Bash`` ask rule), and a reject means it does not run.
+    """
+    run = _run("claude", tmp_path_factory, script="permission_probe.py")
+    assert run["bash_requests"] >= 1, f"claude: the stub model never sent the Bash call: {run}"
+    assert run["permissions"] >= 1, f"claude: the shell call never asked: {run}"
+    assert run["ran"] is False, f"claude: the rejected shell call ran: {run}"
+    assert run["stop_reason"] == "end_turn", run
+    assert run["mcp_requests"] >= 1, f"claude: the stub model never sent the MCP call: {run}"
+    assert (run["mode"], run["seed_mode"]) == ("default", "default"), run
+    assert run["mcp_permissions"] >= 1, f"claude: the MCP call never asked Crew: {run}"
+    assert run["mcp_stop_reason"] == "end_turn", run
 
 
 def test_the_codex_session_waits_for_every_mcp_server_before_its_turn(monkeypatch, tmp_path):

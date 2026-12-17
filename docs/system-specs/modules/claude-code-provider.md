@@ -626,10 +626,19 @@ asking rules or one of Claude's own rules let the call run, and neither the clas
 nor a mode that approves on its own did. That row is an after-the-fact
 record, not a gate. Only the literal value
 `auto` resolves, a backend that seeds no settings file resolves to nothing, and with
-no opt-in no `defaultMode` is written at all. Such a session starts in the mode the
-user's own settings name or, when none names one, in the adapter's own default, which
-on claude-agent-acp 0.115.0 is `auto` when the session's model offers it and `default`
-otherwise (a resumed one in the mode its transcript was left in), and
+no opt-in the seed names `defaultMode: default` unless another settings file picks the
+starting mode (`claude_settings_sources.a_source_chooses_default_mode`): the user's
+`~/.claude/settings.json`, the managed file or one of its drop-ins naming any
+`defaultMode`, or the project's checked-in `settings.json` naming one known not to
+escalate (`plan`, `dontAsk`, `default`, any case; the SDK drops `auto`, `acceptEdits` and
+`bypassPermissions` from that tier, `filterEscalatingDefaultMode`). Any other project
+value, misspelled, `null` or not a string, still gets the seed's `default`. Without that `default`, a
+session no file names a mode for starts in the adapter's own default, which since
+claude-agent-acp 0.101.0 is `auto` when the session's model offers it
+(the adapter's `resolveInitialPermissionMode`). There Claude's own classifier decides
+every call no seeded ask rule names (an MCP tool's, for one) without asking Crew's
+gate; the `Bash`, file-write and `WebFetch` asks above still reach it. A session whose settings do
+pick a mode starts in it (a resumed one in the mode its transcript was left in), and
 by default keeps it unless it takes the exclusion path or is a Side Chat.
 `KIROCREW_CC_PIN_INHERITED_MODE` (`resolve_cc_pin_inherited_mode`, off by default)
 turns on the broader pin: `_pin_claude_starting_mode` then moves a session that
@@ -1346,8 +1355,14 @@ What still loads is the `user` tier. A session whose file Crew authored loads
 `user`, `project` and `local`, so this path is narrower than the normal one. The user
 tier is the inherited-config gap below.
 
-The project file is never read for its mode or allows, only for its deny rules,
-because it can change between a read and `session/new`. One thing a file still decides: claude-agent-acp picks the
+The project file is never read for its allows, only for its deny rules, because it can
+change between a read and `session/new`. It is read for its mode once, only to keep
+Crew's inline settings from outranking it: a session that asked for no mode carries
+Crew's `defaultMode: default` inline unless the file names a mode that does not
+escalate (`plan`, `dontAsk`, `default`), and the pin below reads back the mode the
+session really started in either way. claude-agent-acp 0.113.0 leaves the inline
+(flag-tier) settings out of its starting-mode read, so that inline `default` changes
+nothing on it; the pin is what holds this path. One thing a file still decides: claude-agent-acp picks the
 STARTING permission mode itself, from every settings file, whatever `settingSources`
 says. In 0.84.0 its `SettingsManager` resolves all tiers, the project's
 `settings.local.json` included (its `settings.js` module), and `newSession` passes the
@@ -1389,10 +1404,9 @@ every other claude session that carries Crew's MCP array, after `session/new` an
 `session/load`; a session without that array is left as it started. Which session
 carries it is read from the array its start sent (`_mcp_mount_servers`), not projected
 again, so the pin reads no spec or settings file on the event loop. A session that
-requested no mode has a seed that names no `defaultMode`, so a new one starts in the
-mode the user's own settings name (a `~/.claude` `defaultMode: auto`, for example) or,
-when none names one, in the adapter's own default (`auto` when the session's model
-offers it, on claude-agent-acp 0.115.0). A
+requested no mode has a seed that names `defaultMode: default` unless another settings
+file picks the mode (above), so a new one starts in `default` or in the mode the user's
+own settings name (a `~/.claude` `defaultMode: auto`, for example). A
 loaded one starts in the mode its transcript was left in, whatever was requested. The
 same read-back moves `auto`, `bypassPermissions` or an unreported mode to `default` and
 keeps every other mode, except that a reported mode that is the one Crew requested (the
@@ -2344,12 +2358,16 @@ the prompt path. Pinned by `test/test_slash_command_no_channel.py`.
 
 With no `CLAUDE_CONFIG_DIR` set by the core, the adapter and the SDK read the
 user's real `~/.claude`. Project-scope `settings.local.json` outranks it for
-`defaultMode`, but Crew's seed names one only when the session requested a mode, so
-with no request a `defaultMode` there that approves on its own (`auto`,
-`bypassPermissions`) is the mode the session starts in and, by default, keeps. With no
-`defaultMode` in any of them, the session starts in the adapter's own default, which on
-claude-agent-acp 0.115.0 is `auto` when the session's model offers it.
-`KIROCREW_CC_PIN_INHERITED_MODE` closes that mode half of the gap: with it on, a
+`defaultMode`, but with no request Crew's seed names one only when no other settings file
+picks the mode, so a `defaultMode` there that approves on its own (`auto`,
+`bypassPermissions`) is the mode the session starts in and, by default, keeps. That is
+the user's own choice, and the seed leaves it alone. With no `defaultMode` in any of
+them, the seed names `default`, so the session no longer starts in the adapter's own
+`auto` default (claude-agent-acp 0.101.0 and later); `test_real_adapter_harness_probe.py`
+(`test_a_claude_session_that_asked_no_mode_asks_crew_before_an_mcp_call`) checks that
+an MCP call there reaches `session/request_permission`, and that a shell call does
+and a reject stops it.
+`KIROCREW_CC_PIN_INHERITED_MODE` closes the rest of that mode half of the gap: with it on, a
 session that carries Crew's tools and requested no mode is moved to `default` before
 its first prompt, on an adapter at or above `CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION`
 (the pin above); below it, with no version reported, or on a session without Crew's
@@ -2479,8 +2497,8 @@ switch that reads on is never blocked.
 ### The Auto mode switch
 
 A claude session confirmed in `auto` (`_claude_confirmed_mode`: a requested `auto`
-Crew applied, or one the session started in from the user's own Claude settings or the
-adapter's own default; a
+Crew applied, or one the session started in from the user's own Claude settings or
+resumed in from its transcript; a
 session on the shared runtime keeps no confirmed mode and gets none) gets an Auto
 mode switch in the model picker, below the Fast mode switch, that reads on and only
 turns off. `AcpProvider.auto_mode_enabled` answers `True` for such a session,
