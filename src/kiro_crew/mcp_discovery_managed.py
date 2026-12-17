@@ -237,8 +237,11 @@ def managed_tool_names_for_policy(name: str) -> list[str] | None:
             tools = definitions()
             if isinstance(tools, list):
                 names = [n for t in tools if isinstance(t, dict) and (n := t.get("name"))]
-                # The live listing adds what the table lacks (``work_grant_mcp``, fabric on).
-                return names + [n for n in _managed_tools_in_process(name) or [] if n not in names]
+                from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- on only
+
+                if runtime_fabric_on():
+                    names += [n for n in _managed_tools_in_process(name) or [] if n not in names]
+                return names
             return None
     except Exception:
         logger.debug("unconditional tool read failed for %s", name, exc_info=True)
