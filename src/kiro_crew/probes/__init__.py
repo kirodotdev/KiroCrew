@@ -72,6 +72,7 @@ def build(
     worker_looping: Callable[[str], bool] | None = None,
     worker_loop_held: Callable[[str], bool] | None = None,
     worker_background: Callable[[str], float | None] | None = None,
+    worker_silent_secs: Callable[[str], float | None] | None = None,
 ) -> "Probe | None":
     """Return a fresh probe for *kind*, or ``None`` when nothing observes it.
 
@@ -87,8 +88,8 @@ def build(
     only effect is to move this mapping somewhere a reader has to search for.
     Revisit at the third kind, or at the first one shipped from elsewhere.
 
-    ``worker_running``, ``worker_closed``, ``worker_looping``, ``worker_loop_held`` and
-    ``worker_background`` are consumed only by the work-ledger probe (see :mod:`kiro_crew.probes.work_ledger`
+    ``worker_running``, ``worker_closed``, ``worker_looping``, ``worker_loop_held``,
+    ``worker_background`` and ``worker_silent_secs`` are consumed only by the work-ledger probe (see :mod:`kiro_crew.probes.work_ledger`
     for why it takes them as values).
     They are accepted here rather than at the call site so the kind-to-probe mapping
     stays in ONE place: a driver that constructed one probe itself and asked this
@@ -108,5 +109,6 @@ def build(
             worker_looping=worker_looping,
             worker_loop_held=worker_loop_held,
             worker_background=worker_background,
+            worker_silent_secs=worker_silent_secs,
         )
     return None

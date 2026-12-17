@@ -192,6 +192,10 @@ class WorkLedgerProbe(irq.Probe):
         worker_background: ``session_key -> seconds since its harness last launched
             background work, or None``. Read only for the stall wake's text, never to
             decide whether it fires. Defaults to none.
+        worker_silent_secs: ``session_key -> seconds since its running turn last
+            added a transcript row, or None``. Past the silent window a running
+            worker counts as stalled (``work_ledger.is_silent``). Defaults to none,
+            which never flags a running worker.
     """
 
     def __init__(
@@ -202,9 +206,11 @@ class WorkLedgerProbe(irq.Probe):
         worker_looping: Callable[[str], bool] | None = None,
         worker_loop_held: Callable[[str], bool] | None = None,
         worker_background: Callable[[str], float | None] | None = None,
+        worker_silent_secs: Callable[[str], float | None] | None = None,
     ) -> None:
         self._worker_running = worker_running or _always_idle
         self._worker_background = worker_background
+        self._worker_silent_secs = worker_silent_secs
         self._worker_closed = worker_closed or _always_open
         self._worker_looping = worker_looping or _never_looping
         self._worker_loop_held = worker_loop_held or _never_looping
@@ -582,12 +588,14 @@ class WorkLedgerProbe(irq.Probe):
         # item, so its silence is not the worker's to explain. The board's own
         # ``stale`` flag is left alone, and a closed worker session still raises.
         waits_on_person = bool(item.ask) and not closed
+        silent = running and not closed and self._silent(item)
         if not waits_on_person and work_ledger.is_stale(
             item,
             worker_running=running,
             worker_closed=closed,
             worker_looping=looping,
             worker_loop_held=held,
+            worker_silent=silent,
         ):
             # The whole liveness conjunction is ``is_stale``'s, not this module's:
             # quiet past the window -- or the worker's session gone, which needs no
@@ -614,12 +622,28 @@ class WorkLedgerProbe(irq.Probe):
                             item_id=item.item_id,
                             status=item.status,
                             closed=closed,
+                            silent=silent,
                             background_launch_secs=self._background_secs(item, closed),
                         ),
                         irq.ResetsOn.NEVER,
                     )
                 )
         return found
+
+    def _silent(self, item: work_ledger.WorkItem) -> bool:
+        """Whether a local worker's running turn has gone without a transcript row too long.
+
+        A remote item's session lives on another crew, so it never reads as silent here.
+        """
+        key = item.worker_session_key or ""
+        if self._worker_silent_secs is None or item.worker_instance_id or not key:
+            return False
+        try:
+            secs = self._worker_silent_secs(key)
+        except Exception:  # noqa: BLE001 - a session read must not fail a tick
+            logger.debug("work-ledger probe: silence read failed for %s", key)
+            return False
+        return work_ledger.is_silent(secs)
 
     def _background_secs(self, item: work_ledger.WorkItem, closed: bool) -> float | None:
         """The stall text's background-launch age for a local, open worker, or None.

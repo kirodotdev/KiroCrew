@@ -460,6 +460,7 @@ class AutoNudgeService:
         worker_closed: Callable[[str], bool] | None = None,
         pull_remote_reports: Callable[[str], Awaitable[Any]] | None = None,
         worker_background: Callable[[str], float | None] | None = None,
+        worker_silent_secs: Callable[[str], float | None] | None = None,
     ) -> None:
         self._base_dir = base_dir or config_dir()
         # The durable store's state and file protocol (see autonudge_service.store).
@@ -496,6 +497,11 @@ class AutoNudgeService:
         #: Injected for the same reason; read only for a stall wake's text, so it
         #: never changes whether that wake fires. ``None`` leaves the text without it.
         self._worker_background_resolver = worker_background
+        #: ``session_key -> seconds since its running turn last added a transcript
+        #: row``. Injected for the same reason; the work-ledger probe reads it so a
+        #: turn stuck without output counts as stalled (``work_ledger.is_silent``).
+        #: ``None`` keeps every running worker unflagged, as before.
+        self._worker_silent_secs_resolver = worker_silent_secs
         #: ``conductor key -> pull that board's remote worker reports``, awaited at the
         #: start of each work-ledger tick so the hold and the probe read them on that
         #: tick. Injected because the pull needs ``DashboardState``. ``None`` pulls
@@ -1404,6 +1410,21 @@ class AutoNudgeService:
             return resolver(session_key)
         except Exception:  # pragma: no cover - a session read must not fail a tick
             logger.debug("AutoNudge: worker background read failed for %s", session_key)
+            return None
+
+    def _worker_silent_secs(self, session_key: str) -> float | None:
+        """Seconds since *session_key*'s running turn last added a transcript row, or None.
+
+        None when no resolver was injected or it raises, which reads as not silent:
+        an unreadable session must not invent a stall.
+        """
+        resolver = self._worker_silent_secs_resolver
+        if resolver is None or not session_key:
+            return None
+        try:
+            return resolver(session_key)
+        except Exception:  # pragma: no cover - a session read must not fail a tick
+            logger.debug("AutoNudge: worker silence read failed for %s", session_key)
             return None
 
     # ── Owner methods ──

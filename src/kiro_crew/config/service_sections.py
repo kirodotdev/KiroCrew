@@ -553,6 +553,18 @@ class WorkLedgerConfig:
             "Used only with remote_dispatch on.",
         ),
     )
+    silent_worker_minutes: float = field(
+        default=15.0,
+        metadata=_meta(
+            "Silent worker window (minutes)",
+            "How long a work item's worker may run a turn that adds no transcript row "
+            "(no tool call, no message) before the item reads stale and its conductor "
+            "is woken once, as for a worker that stopped. Catches a turn stuck in a "
+            "shell loop; a single command that legitimately runs longer is flagged "
+            "too. 0 turns the check off; a value that is not a number of 0 or more "
+            "uses the default.",
+        ),
+    )
 
 
 #: ``power.on_battery`` values. ``normal`` ignores the power source.

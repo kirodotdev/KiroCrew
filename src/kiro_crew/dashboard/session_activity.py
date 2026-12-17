@@ -9,6 +9,7 @@ between execution rather than current execution.
 
 from __future__ import annotations
 
+import time
 from typing import Any, Literal
 
 from kiro_crew import crew_pause
@@ -171,6 +172,43 @@ def session_background_launch_secs(state: Any, session_key: str) -> float | None
         except Exception:
             return None
         return launch[0] if launch is not None else None
+    return None
+
+
+#: The activity a silent transcript can stand for. Sub-agents, a workflow, synthesis,
+#: preparation and compaction run without adding rows to this session's transcript,
+#: so a quiet transcript says nothing about them; ``unknown`` proves nothing either.
+_SILENCE_READABLE = frozenset({"turn", "admission", "automation"})
+
+
+def session_silent_secs(state: Any, session_key: str, *, now: float | None = None) -> float | None:
+    """Seconds since *session_key*'s newest transcript row while only its own turn runs.
+
+    The work ledger's silent-worker input (``work_ledger.is_silent``): a turn stuck in
+    a shell loop is "running" forever, and only its transcript shows it stopped. None
+    when the session runs no turn, runs work that keeps no rows here (see
+    :data:`_SILENCE_READABLE`), or is unreadable, so this can never invent a stall.
+    """
+    activity = session_activity_for_key(state, session_key)
+    if "turn" not in activity and "admission" not in activity:
+        return None
+    if any(kind not in _SILENCE_READABLE for kind in activity):
+        return None
+    getter = getattr(state, "get_slot", None)
+    # deferred: slot_retention reaches the handlers package.
+    from kiro_crew.dashboard.slot_retention import slot_last_activity
+
+    for candidate in (session_key, f"dashboard_{session_key}"):
+        try:
+            slot = getter(candidate) if callable(getter) else None
+            if slot is None:
+                continue
+            last = slot_last_activity(slot)
+        except Exception:
+            return None
+        if last <= 0:
+            return None
+        return max((time.time() if now is None else now) - last, 0.0)
     return None
 
 
