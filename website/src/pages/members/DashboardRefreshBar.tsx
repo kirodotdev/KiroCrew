@@ -64,7 +64,7 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
   if (state.isError) {
     return (
       <div className="px-3 py-1.5 border-b border-[var(--border)]">
-        <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} testId="dashboard-refresh-read-failed" />
+        <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} askAgent testId="dashboard-refresh-read-failed" />
       </div>
     )
   }
@@ -99,6 +99,7 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
           message={pressCode === 'refresh_not_started'
             ? t('pages.membersPage.dashboardRefresh.not_started')
             : t('pages.membersPage.dashboardRefresh.press_failed')}
+          askAgent
           testId="dashboard-refresh-press-failed"
         />
       )}

@@ -87,8 +87,12 @@ def test_two_entries_for_one_type_and_too_many_entries_are_refused():
     with pytest.raises(ArtifactValidationError, match="already refreshed"):
         _canon([one, {**one, "type": "CI"}])
     # A refresh with defaulted extras is still callable as refresh(ctx).
-    ok = "def refresh(ctx, retries=2, *, verbose=False):\n    pass\n"
-    assert _canon([{**one, "script": ok}])["refresh"][0]["script"] == ok
+    for ok in (
+        "def refresh(ctx, retries=2, *, verbose=False):\n    pass\n",
+        "def refresh(ctx=None):\n    pass\n",
+        "def refresh(*args):\n    pass\n",
+    ):
+        assert _canon([{**one, "script": ok}])["refresh"][0]["script"] == ok
     many = [{**one, "type": f"t{i}"} for i in range(5)]
     with pytest.raises(ArtifactValidationError, match="limit"):
         _canon(many)

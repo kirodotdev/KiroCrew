@@ -29,6 +29,11 @@ def _wire(monkeypatch) -> list[tuple]:
 
     monkeypatch.setattr(route, "_resolve", resolve)
     monkeypatch.setattr(route, "require_owner_dashboard_request", owner_ok)
+
+    async def not_teammate(*_a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(route, "_teammate_reader", not_teammate)
     monkeypatch.setattr(route, "_refuse_agent_caller", lambda *_a: None)
     monkeypatch.setattr(page_refresh, "run_page_refresh", run)
     monkeypatch.setattr(route, "_sources", lambda _slug, _types=None: [{"type": "ci", "at": None}])
@@ -105,3 +110,26 @@ def test_a_press_that_starts_nothing_says_so_and_keeps_the_window(monkeypatch) -
     assert status == 409 and body["code"] == "refresh_not_started"
     status, body = _press(app)  # not rate-limited: the first press was not spent
     assert status == 409 and body["code"] == "refresh_not_started"
+
+
+def test_the_state_read_is_the_owners_or_a_teammates(monkeypatch) -> None:
+    from aiohttp import web
+
+    _wire(monkeypatch)
+
+    async def refuse(_request: Any, _op: str) -> web.Response:
+        return web.json_response({"code": "owner_only"}, status=403)
+
+    monkeypatch.setattr(route, "require_owner_dashboard_request", refuse)
+    request = make_mocked_request(
+        "GET", "/api/members/ada-bot/dashboard/refresh?member=ada", app={"state": SimpleNamespace()}
+    )
+    response = asyncio.run(route.api_member_dashboard_refresh_read(request))
+    assert response.status == 403
+
+    async def teammate(*_a: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(route, "_teammate_reader", teammate)
+    response = asyncio.run(route.api_member_dashboard_refresh_read(request))
+    assert response.status == 200

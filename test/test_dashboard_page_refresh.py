@@ -99,6 +99,12 @@ class _Store:
         self.jobs = [j for j in self.jobs if j.id != job_id]
         return True
 
+    async def enable_job_async(self, job_id: str, enabled: bool = True) -> bool:
+        for job in self.jobs:
+            if job.id == job_id:
+                job.enabled = enabled
+        return True
+
     async def add_managed_job_async(self, managed_by: str, **kw: Any) -> _StoredJob:
         assert not any(j.managed_by == managed_by for j in self.jobs), "duplicate key"
         self.n += 1
@@ -135,7 +141,7 @@ def test_sync_adds_one_job_per_entry_and_a_second_sync_adds_nothing(monkeypatch,
     assert job.managed_by == page_refresh.managed_key("ada-bot", "ci")
     assert job.schedule.every_secs == 600
     path = job.script.rsplit(":", 1)[0]
-    assert path.endswith("v3_ci.py") and open(path).read() == _SRC
+    assert path.rsplit("/", 1)[-1].startswith("ci_") and open(path).read() == _SRC
     # A restart (or a second apply of the same version) changes nothing.
     assert asyncio.run(page_refresh.sync(store, "ada-bot", "ada")) == {
         "kept": 1,
@@ -145,20 +151,45 @@ def test_sync_adds_one_job_per_entry_and_a_second_sync_adds_nothing(monkeypatch,
     assert [j.id for j in store.jobs] == ["j1"]
 
 
-def test_a_new_version_replaces_the_job_and_its_file(monkeypatch, tmp_path) -> None:
+def test_a_new_version_keeps_an_unchanged_script_and_replaces_a_changed_one(
+    monkeypatch, tmp_path
+) -> None:
     store = _Store()
     _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
-    _applied(monkeypatch, tmp_path, 4, [{"type": "ci", "every_min": 30, "script": _SRC + "# v4\n"}])
+    # A layout-only edit: same script, new page version -> the same job, id and history.
+    _applied(monkeypatch, tmp_path, 4, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    assert asyncio.run(page_refresh.sync(store, "ada-bot", "ada")) == {
+        "kept": 1,
+        "added": 0,
+        "removed": 0,
+    }
+    assert [j.id for j in store.jobs] == ["j1"]
+    # A changed script and interval: a new job and file, the old file gone.
+    _applied(monkeypatch, tmp_path, 5, [{"type": "ci", "every_min": 30, "script": _SRC + "# v5\n"}])
     assert asyncio.run(page_refresh.sync(store, "ada-bot", "ada")) == {
         "kept": 0,
         "added": 1,
         "removed": 1,
     }
     (job,) = store.jobs
-    assert job.script.rsplit(":", 1)[0].endswith("v4_ci.py") and job.schedule.every_secs == 1800
-    left = sorted(p.name for p in (tmp_path / "crons" / "dashboard-refresh" / "ada-bot").iterdir())
-    assert left == ["v4_ci.py"]
+    assert job.schedule.every_secs == 1800
+    left = list((tmp_path / "crons" / "dashboard-refresh" / "ada-bot").iterdir())
+    assert [p.name for p in left] == [job.script.rsplit(":", 1)[0].rsplit("/", 1)[-1]]
+    assert left[0].read_text() == _SRC + "# v5\n"
+
+
+def test_a_paused_source_stays_paused_when_its_script_changes(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    store.jobs[0].enabled = False
+    _applied(
+        monkeypatch, tmp_path, 4, [{"type": "ci", "every_min": 10, "script": _SRC + "# fix\n"}]
+    )
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    assert job.id == "j2" and job.enabled is False
 
 
 def test_a_page_without_refresh_leaves_no_job_and_no_file(monkeypatch, tmp_path) -> None:

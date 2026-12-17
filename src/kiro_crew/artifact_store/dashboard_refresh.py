@@ -42,6 +42,9 @@ MAX_SCRIPT_BYTES: Final = 16 * 1024
 def _defines_refresh(source: str) -> bool:
     """Whether *source* parses and defines a top-level ``def refresh(ctx)``."""
     try:
+        # Compiled, not only parsed: a module-level ``return`` parses but does not
+        # compile, and the cron runner compiles the file. Nothing is executed here.
+        compile(source, "<refresh>", "exec")
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return False
@@ -56,15 +59,15 @@ def _defines_refresh(source: str) -> bool:
 def _takes_ctx_alone(args: ast.arguments) -> bool:
     """Whether a function with *args* can be called as ``refresh(ctx)``.
 
-    Exactly one positional parameter has no default (or a ``*args`` takes it), and
-    every keyword-only parameter has a default.
+    At most one positional parameter has no default, one positional parameter or a
+    ``*args`` takes ``ctx``, and every keyword-only parameter has a default.
     """
     positional = [*args.posonlyargs, *args.args]
     required = len(positional) - len(args.defaults)
     if required > 1:
         return False
-    if required < 1 and args.vararg is None:
-        return False
+    if not positional and args.vararg is None:
+        return False  # nothing would take ctx
     return all(default is not None for default in args.kw_defaults)
 
 

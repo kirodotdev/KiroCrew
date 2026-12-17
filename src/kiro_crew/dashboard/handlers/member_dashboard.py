@@ -1098,12 +1098,23 @@ async def api_member_dashboard_preview_apply(request: web.Request) -> web.Respon
     # template carries none, and the released package's jobs go.
     from kiro_crew.dashboard import page_refresh
 
+    refresh: dict[str, Any] = {}
     try:
-        await page_refresh.sync(getattr(state, "crons", None), slug, member, member)
-    except Exception:
+        refresh = await page_refresh.sync(getattr(state, "crons", None), slug, member, member)
+    except Exception as exc:
+        # The kept page stands; the cleanup failure is said apart from it, and the
+        # next sync (the scheduler's start, the next apply) finishes it.
         logger.warning("dashboard: %s's refresh jobs could not be synced", slug, exc_info=True)
+        refresh = {
+            "error": f"the page is kept, but its old refresh scripts were not removed: {exc}"
+        }
     return web.json_response(
-        {"ok": True, "instance_version": record.instance_version, "template_id": record.template_id}
+        {
+            "ok": True,
+            "instance_version": record.instance_version,
+            "template_id": record.template_id,
+            "refresh": refresh,
+        }
     )
 
 

@@ -93,12 +93,18 @@ kept, as `widgets` is) and runs the same body scan a `cron_add` script gets.
 Only the applied version runs. After `dashboard_apply` (a package or a template),
 `dashboard_rollback` and the person's Keep of a previewed page,
 `dashboard/page_refresh.sync` writes each entry of the version in
-force to `crons/dashboard-refresh/<slug>/v<version>_<type>.py`, keeps one script cron
+force to `crons/dashboard-refresh/<slug>/<type>_<sha12>.py` (named by its source's hash, so an
+unchanged script keeps its file and job across versions), keeps one script cron
 per entry under installer key `dashboard-refresh:<slug>:<type>` bound to the Bot,
 running every `every_min` minutes, and removes every other job and file of that Bot.
 A template page or a released package has no list, so it leaves no job. Jobs are
 matched by their key, script and interval: their stored `member_id` is the cron store's
-resolved id for the Bot, and a paused or auto-paused job stays paused with its history.
+resolved id for the Bot, and a paused or auto-paused job stays paused with its history;
+when its script changes, the replacement is added paused too, and a run of a retired job
+is stopped (`end_removed_runs`). Files no entry names are deleted last, so a sync that
+fails part-way leaves each remaining job its file; Keep's reply names such a failure
+under `refresh`. The state read is gated like the page read (owner or relay teammate),
+and a record written by a retired job keeps its data but not its failure.
 Syncs of one Bot run one at a time, each reading the version in force inside its lock,
 so the later of two transitions installs the newer version. Types that differ only in
 case are refused, since their files would collide on a case-insensitive disk. The sync is

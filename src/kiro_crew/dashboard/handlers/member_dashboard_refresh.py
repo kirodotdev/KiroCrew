@@ -24,7 +24,11 @@ from aiohttp import web
 from kiro_crew import members as members_mod
 from kiro_crew.dashboard import page_refresh
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-from kiro_crew.dashboard.handlers.member_dashboard import _refuse_agent_caller, _resolve
+from kiro_crew.dashboard.handlers.member_dashboard import (
+    _refuse_agent_caller,
+    _resolve,
+    _teammate_reader,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +97,12 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
     out = []
     for entry in entries:
         row = dict(latest.get(entry["type"]) or {})
+        writer = str(row.get("writer") or "").removeprefix("cron:")
+        if job_types is not None and writer and writer not in job_types:
+            # Written by a retired job (an older script): its data stands, but its
+            # failure is not the current script's.
+            row.pop("failed_at", None)
+            row.pop("last_error", None)
         failure = failed_by_type.get(entry["type"])
         if (
             failure
@@ -135,6 +145,14 @@ async def api_member_dashboard_refresh_read(request: web.Request) -> web.Respons
     if isinstance(resolved, web.Response):
         return resolved
     slug, _member = resolved
+    # Crew-log data (record times, a script's error text): the owner, or a relay
+    # teammate who already reads this Bot's page, as the page read gates it.
+    if not await _teammate_reader(request, slug, "members.dashboard_refresh.read"):
+        owner_denied = await require_owner_dashboard_request(
+            request, "members.dashboard_refresh.read"
+        )
+        if owner_denied is not None:
+            return owner_denied
     sources = await asyncio.to_thread(_sources, slug, await _job_types(request, slug))
     wait = _wait_s(_presses(request), slug, time.monotonic())
     return web.json_response({"sources": sources, "wait_s": wait})

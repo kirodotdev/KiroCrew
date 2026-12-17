@@ -9,8 +9,8 @@ job is one such cron the gateway owns for the page, keyed by
 The scripts live in the page's package (its ``refresh`` list,
 ``artifact_store.dashboard_refresh``), so they are versioned with the page.
 :func:`sync` makes the cron store match the APPLIED version: each entry's source is
-written to its own file, named by the instance version
-(``crons/dashboard-refresh/<slug>/v<version>_<type>.py``), and one job per entry
+written to its own file, named by the hash of its source
+(``crons/dashboard-refresh/<slug>/<type>_<sha12>.py``), and one job per entry
 runs that file every ``every_min`` minutes. Apply, rollback and a template adopt
 call it, so a saved draft runs nothing, a rollback runs the older version's script,
 and a page that leaves the Bot leaves no job behind.
@@ -31,6 +31,7 @@ through its own ``DashboardFeed(on_change=...)``, with no change here.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import weakref
 from collections.abc import Mapping
@@ -102,16 +103,22 @@ def scripts_dir(slug: str) -> Path:
     return config_dir() / "crons" / SCRIPTS_DIR / slug
 
 
-def script_path(slug: str, version: int, type_name: str) -> Path:
-    """The file instance version *version*'s ``type_name`` script is written to."""
-    return scripts_dir(slug) / f"v{int(version)}_{type_name}.py"
+def script_path(slug: str, type_name: str, script: str) -> Path:
+    """The file a ``type_name`` entry with source *script* is written to.
+
+    Named by the source's own hash, not the page version: a new page version that
+    keeps a script unchanged keeps its file, so its job (with its id, run history and
+    any pause) is kept too, and a changed script gets a new file.
+    """
+    digest = hashlib.sha256(script.encode("utf-8")).hexdigest()[:12]
+    return scripts_dir(slug) / f"{type_name}_{digest}.py"
 
 
 def remove_scripts(slug: str) -> None:
     """Delete Bot *slug*'s applied-script files, the gateway's own copies. Blocking IO."""
     folder = scripts_dir(slug)
     if folder.is_dir():
-        for old in folder.glob("v*_*.py"):
+        for old in folder.glob("*_*.py"):
             old.unlink(missing_ok=True)
         try:
             folder.rmdir()
@@ -166,21 +173,27 @@ def applied_refresh(slug: str) -> tuple[int, list[dict[str, Any]]]:
     return record_version, [dict(e) for e in entries if isinstance(e, Mapping)]
 
 
-def _write_scripts(slug: str, version: int, entries: list[dict[str, Any]]) -> set[Path]:
-    """Write each entry's source to its version's file; drop the files no entry names."""
+def _write_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
+    """Write each entry's source to its file. Blocking IO."""
     from kiro_crew.atomic_write import atomic_write
 
-    keep = {script_path(slug, version, e["type"]) for e in entries}
-    folder = scripts_dir(slug)
-    if entries:
-        folder.mkdir(parents=True, exist_ok=True)
+    if not entries:
+        return
+    scripts_dir(slug).mkdir(parents=True, exist_ok=True)
     for entry in entries:
-        atomic_write(script_path(slug, version, entry["type"]), entry["script"])
+        path = script_path(slug, entry["type"], entry["script"])
+        if not path.exists():
+            atomic_write(path, entry["script"])
+
+
+def _drop_unused_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
+    """Delete the script files no entry names, once their jobs are gone. Blocking IO."""
+    keep = {script_path(slug, e["type"], e["script"]) for e in entries}
+    folder = scripts_dir(slug)
     if folder.is_dir():
-        for old in folder.glob("v*_*.py"):
+        for old in folder.glob("*_*.py"):
             if old not in keep:
                 old.unlink(missing_ok=True)
-    return keep
 
 
 def _matches(job: Any, script: str, every_secs: int) -> bool:
@@ -227,7 +240,7 @@ async def sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str,
 async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str, int]:
     """Make the cron store hold exactly the applied page's refresh jobs for Bot *slug*.
 
-    One job per ``refresh`` entry of the version in force, running that version's
+    One job per ``refresh`` entry of the version in force, running that entry's
     file every ``every_min`` minutes as *member*. A job that already matches is left
     as it is (run history included); a changed one is removed and added again under
     the same key, the installer contract (``goal_reminder.sync_schedule``); a job no
@@ -237,15 +250,20 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     counts = {"kept": 0, "added": 0, "removed": 0}
     if crons is None:
         return counts
-    version, entries = await asyncio.to_thread(applied_refresh, slug)
-    await asyncio.to_thread(_write_scripts, slug, version, entries)
+    _version, entries = await asyncio.to_thread(applied_refresh, slug)
+    await asyncio.to_thread(_write_scripts, slug, entries)
     wanted = {
-        e["type"]: (f"{script_path(slug, version, e['type'])}:refresh", int(e["every_min"]) * 60)
+        e["type"]: (
+            f"{script_path(slug, e['type'], e['script'])}:refresh",
+            int(e["every_min"]) * 60,
+        )
         for e in entries
     }
     prefix = f"{MANAGED_PREFIX}{slug}:"
     jobs = await refresh_jobs(crons, slug)
     kept: set[str] = set()
+    paused: set[str] = set()
+    removed: list[str] = []
     for job in jobs:
         type_name = job.managed_by[len(prefix) :]
         want = wanted.get(type_name)
@@ -253,12 +271,23 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
             kept.add(type_name)
             counts["kept"] += 1
             continue
+        if getattr(job, "enabled", True) is False:
+            # The person's pause, or the cron service's auto-pause, outlives a new
+            # definition of the same source: the replacement is added paused.
+            paused.add(type_name)
         await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
+        removed.append(job.id)
         counts["removed"] += 1
+    if removed:
+        # A run of a retired job is stopped, as a Schedule delete stops it, so the old
+        # script never runs beside its replacement.
+        from kiro_crew.cron_service.removed_runs import end_removed_runs
+
+        await end_removed_runs(crons, removed)
     for type_name, (script, every_secs) in sorted(wanted.items()):
         if type_name in kept:
             continue
-        await crons.add_managed_job_async(
+        job = await crons.add_managed_job_async(
             managed_key(slug, type_name),
             name=f"Dashboard refresh: {label or slug} {type_name}"[:200],
             message=f"Refresh the {type_name} data on {label or slug}'s Dashboard page.",
@@ -270,7 +299,11 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
             persistent_session=False,
             minimal_context=True,
         )
+        if type_name in paused:
+            await crons.enable_job_async(job.id, False)
         counts["added"] += 1
+    # Last, so a sync that fails above leaves every file a remaining job still runs.
+    await asyncio.to_thread(_drop_unused_scripts, slug, entries)
     return counts
 
 
