@@ -1066,7 +1066,7 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
         env=env,
         timeout=FALLBACK_TIMEOUT_SECS,
     )
-    verdict = tasks._synced_check(case, dirs)
+    verdict, _ = tasks._synced_check(case, dirs)
     assert verdict["pass"] is False and "could not be synced" in verdict["notes"][0]
 
 
