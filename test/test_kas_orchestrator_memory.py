@@ -301,6 +301,44 @@ class TestCrewReachableByOthers:
         # When/Then: only a Crew whose start settings could lease as a team reads shared.
         assert kas_memory.crew_reachable_by_others() is shared
 
+    @pytest.mark.parametrize(
+        "no_tunnel, shared", [(False, True), (True, False)], ids=["tunnel", "no-tunnel"]
+    )
+    def test_a_gateway_booted_with_no_tunnel_is_not_reachable_by_a_relay_team(
+        self, monkeypatch, no_tunnel, shared
+    ):
+        # Given: a team-capable relay ingress, on and not bound yet; nobody but the
+        # operator seen; the gateway booted with or without --no-tunnel.
+        import sys
+        from types import SimpleNamespace
+
+        from kiro_crew import tunnel
+        from kiro_crew.dashboard.kiro_relay.ingress import RelayIngress
+
+        ingress = RelayIngress(enabled=True, team_capable=True)
+        fake = SimpleNamespace(gateway_ingress=lambda: ingress)
+        monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
+        monkeypatch.setattr(tunnel, "_publish_disabled", no_tunnel)
+        monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
+        # When/Then: with --no-tunnel no relay can bind, so the Crew stays private.
+        assert kas_memory.crew_reachable_by_others() is shared
+
+    def test_a_team_binding_answers_shared_even_with_no_tunnel(self, monkeypatch):
+        # Given: a --no-tunnel gateway whose relay ingress somehow holds a team binding.
+        import sys
+        from types import SimpleNamespace
+
+        from kiro_crew import tunnel
+        from kiro_crew.dashboard.kiro_relay.caller import CrewKind
+
+        ingress = SimpleNamespace(enabled=True, binding=SimpleNamespace(crew_kind=CrewKind.TEAM))
+        fake = SimpleNamespace(gateway_ingress=lambda: ingress)
+        monkeypatch.setitem(sys.modules, "kiro_crew.relay_client.provider", fake)
+        monkeypatch.setattr(tunnel, "_publish_disabled", True)
+        monkeypatch.setattr("kiro_crew.shared_crew.people.registry", lambda: ObservedPeople())
+        # When/Then: the live binding wins over the boot flag.
+        assert kas_memory.crew_reachable_by_others() is True
+
 
 class TestWhatReachesTheWire:
     def test_a_reading_session_states_the_mode_and_mounts_the_memory_tool(self):
