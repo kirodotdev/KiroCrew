@@ -30,7 +30,7 @@ def _wire(monkeypatch) -> list[tuple]:
     monkeypatch.setattr(route, "require_owner_dashboard_request", owner_ok)
     monkeypatch.setattr(route, "_refuse_agent_caller", lambda *_a: None)
     monkeypatch.setattr(page_refresh, "run_page_refresh", run)
-    monkeypatch.setattr(route, "_sources", lambda _slug: [{"type": "ci", "at": None}])
+    monkeypatch.setattr(route, "_sources", lambda _slug, _types=None: [{"type": "ci", "at": None}])
     return ran
 
 
@@ -59,3 +59,28 @@ def test_a_press_runs_the_scripts_and_a_second_press_inside_30s_is_refused(monke
     clock[0] += 25
     status, _body = _press(app)
     assert status == 200 and len(ran) == 2
+
+
+def test_a_script_that_never_landed_a_record_reads_as_failed(monkeypatch) -> None:
+    from kiro_crew import members as members_mod
+    from kiro_crew.crew_log import projection
+
+    monkeypatch.setattr(
+        page_refresh,
+        "applied_refresh",
+        lambda _slug: (2, [{"type": "ci", "every_min": 10}, {"type": "boom", "every_min": 10}]),
+    )
+    monkeypatch.setattr(members_mod, "read_dm_binding", lambda _slug: {"slot_key": "s1"})
+    value = {
+        "latest": {"ci": {"data": {}, "at": "2026-12-17T18:00:00+00:00", "writer": "cron:j1"}},
+        "failures": [
+            {"writer": "cron:j2", "at": "2026-12-17T18:01:00+00:00", "error": "upstream 503"}
+        ],
+    }
+    monkeypatch.setattr(
+        projection, "read_slot_projection", lambda *_a, **_k: SimpleNamespace(value=value)
+    )
+    rows = {r["type"]: r for r in route._sources("ada-bot", {"j1": "ci", "j2": "boom"})}
+    assert rows["ci"]["at"] and rows["ci"]["failed_at"] is None
+    assert rows["boom"]["failed_at"] == "2026-12-17T18:01:00+00:00"
+    assert rows["boom"]["last_error"] == "upstream 503"

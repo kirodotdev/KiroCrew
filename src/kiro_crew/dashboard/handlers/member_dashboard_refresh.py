@@ -53,25 +53,46 @@ def _wait_s(presses: dict[str, float], slug: str, now: float) -> int:
     return max(0, int(PRESS_FLOOR_S - (now - last) + 0.999))
 
 
-def _sources(slug: str) -> list[dict[str, Any]]:
-    """Each refresh entry of the page in force, with its latest record's times."""
+def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Each refresh entry of the page in force, with its latest record's times.
+
+    *job_types* maps each refresh job's id to its type, so a script whose run failed
+    before it ever landed a record (``custom.failures``, keyed by ``cron:<job id>``)
+    still reads as failed rather than as "no data yet".
+    """
     from kiro_crew.crew_log import projection
 
     _version, entries = page_refresh.applied_refresh(slug)
     if not entries:
         return []
     latest: dict[str, Any] = {}
+    failures: list[Any] = []
     binding = members_mod.read_dm_binding(slug) or {}
     slot = binding.get("slot_key", "") if isinstance(binding, dict) else ""
     if slot:
         try:
             value = projection.read_slot_projection(slot, "custom", cold=False).value
             latest = dict((value or {}).get("latest") or {})
+            failures = list((value or {}).get("failures") or [])
         except Exception:
             logger.debug("dashboard refresh: %r's custom fold is not readable", slug, exc_info=True)
+    failed_by_type: dict[str, dict[str, Any]] = {}
+    for failure in failures:
+        writer = str(failure.get("writer") or "") if isinstance(failure, dict) else ""
+        type_name = (job_types or {}).get(writer.removeprefix("cron:"))
+        if type_name and type_name not in failed_by_type:
+            failed_by_type[type_name] = failure  # newest first
     out = []
     for entry in entries:
-        row = latest.get(entry["type"]) or {}
+        row = dict(latest.get(entry["type"]) or {})
+        failure = failed_by_type.get(entry["type"])
+        if (
+            failure
+            and not row.get("failed_at")
+            and str(failure.get("at") or "") > str(row.get("at") or "")
+        ):
+            row["failed_at"] = failure.get("at")
+            row["last_error"] = failure.get("error")
         out.append(
             {
                 "type": entry["type"],
@@ -85,13 +106,27 @@ def _sources(slug: str) -> list[dict[str, Any]]:
     return out
 
 
+async def _job_types(request: web.Request, slug: str) -> dict[str, str]:
+    """``{job id: type}`` for Bot *slug*'s refresh jobs; ``{}`` when unreadable."""
+    crons = getattr(request.app.get("state"), "crons", None)
+    if crons is None:
+        return {}
+    prefix = f"{page_refresh.MANAGED_PREFIX}{slug}:"
+    try:
+        return {
+            j.id: j.managed_by[len(prefix) :] for j in await page_refresh.refresh_jobs(crons, slug)
+        }
+    except Exception:
+        return {}
+
+
 async def api_member_dashboard_refresh_read(request: web.Request) -> web.Response:
     """GET /api/members/{slug}/dashboard/refresh?member=<name> -- the button's state."""
     resolved = await _resolve(request)
     if isinstance(resolved, web.Response):
         return resolved
     slug, _member = resolved
-    sources = await asyncio.to_thread(_sources, slug)
+    sources = await asyncio.to_thread(_sources, slug, await _job_types(request, slug))
     wait = _wait_s(_presses(request), slug, time.monotonic())
     return web.json_response({"sources": sources, "wait_s": wait})
 
@@ -127,7 +162,7 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
     presses[slug] = now
     state = request.app.get("state")
     started = await page_refresh.run_page_refresh(getattr(state, "crons", None), slug, member)
-    sources = await asyncio.to_thread(_sources, slug)
+    sources = await asyncio.to_thread(_sources, slug, await _job_types(request, slug))
     return web.json_response(
         {"ok": True, "started": started, "sources": sources, "wait_s": int(PRESS_FLOOR_S)}
     )
