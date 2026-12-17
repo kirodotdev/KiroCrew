@@ -271,7 +271,8 @@ reported again under a newer `seq`, or rows past the 10-row cap. A
 report adds rows and never clears them; a path reported again moves to the front
 under a new `seq`. More than 10 entries, an empty one, or one that is neither an
 absolute path nor a URL is refused whole (`field_too_long` or `invalid_value`),
-with `field` naming it.
+with `field` naming it. A remote-dispatch report does not carry it to the hub's
+board yet.
 
 **A report is the only thing that wakes a conductor.** `blocked`, `question`
 and `done` (and `reply`, while `work_ledger.remote_dispatch` is on) pull its

@@ -243,7 +243,8 @@ def _require_discussion(value: Any) -> dict[str, Any] | None:
 
 #: A deliverable is a link a person can open, or a path on this computer.
 _DELIVERABLE_URL = re.compile(r"^https?://\S+$", re.IGNORECASE)
-_WINDOWS_ABSOLUTE = re.compile(r"^[A-Za-z]:[\\/]")
+#: A Windows drive path or a UNC share path (two backslashes, a server, a separator).
+_WINDOWS_ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/])")
 
 
 def _require_deliverables(value: Any) -> list[str]:

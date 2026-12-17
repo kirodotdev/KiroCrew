@@ -228,3 +228,11 @@ def test_a_waking_report_that_adds_a_deliverable_pushes_once_through_the_window(
     asyncio.run(conductor_wake._observe_board(None, "b", items, None, None, {"it_1": 1}))
     conductor_wake.reset_for_tests()
     assert fired == [("it_1", True)]
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [r"\\fileserver\share\shots\a.png", r"C:\shots\a.png", "/tmp/a.png", "https://x.test/v"],
+)
+def test_absolute_paths_of_each_platform_and_urls_are_accepted(ref):
+    assert work_ledger._require_deliverables([ref]) == [ref]
