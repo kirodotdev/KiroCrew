@@ -98,7 +98,6 @@ _DICTS_AT_IMPORT = (
         "_STATE",
         {"port": 0, "runner": None, "serve": None, "calls": 0},
     ),
-    ("kiro_crew.runtime_spare", "_state", {"closing": False}),
 )
 
 #: ``(module, name, class)``: an instance replaced by a fresh one of its class; the
