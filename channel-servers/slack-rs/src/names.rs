@@ -242,6 +242,11 @@ impl Names {
         if let Some(name) = self.known(kind, key) {
             return name;
         }
+        if until <= Instant::now() {
+            // No wait allowed: answer now, before the lookup task can run, rather
+            // than through a timer that may first yield to it.
+            return String::new();
+        }
         let _ = tokio::time::timeout_at(until, woke).await;
         self.known(kind, key).unwrap_or_default()
     }
