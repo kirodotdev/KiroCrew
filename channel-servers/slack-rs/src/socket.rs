@@ -660,6 +660,12 @@ impl SocketFeed {
     /// For memory and addressing only: every check reads the ids.
     async fn with_names(&self, mut msg: Value) -> Value {
         let named = msg.get("user_name").is_some();
+        if named {
+            // Learned for this id's later events that carry no profile (a
+            // reaction, a click, a post through the API).
+            let name = crate::util::display_name(msg.get("user_name"));
+            self.names.learn(&s(msg.get("user")), &name);
+        }
         let user = if named {
             String::new()
         } else {
@@ -1471,6 +1477,57 @@ mod tests {
         let rows = feed.rows_from(1);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["message"]["is_bot"], true);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A reaction carries no profile: a person seen earlier with one is named
+    /// from it, and one never seen keeps the id alone (the test app has no
+    /// users:read, so users.info fails).
+    #[tokio::test]
+    async fn a_reaction_is_named_only_from_a_person_seen_before() {
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let router = axum::Router::new().route(
+            "/api/{method}",
+            axum::routing::post(|| async {
+                (
+                    [("content-type", "application/json")],
+                    r#"{"ok":false,"error":"missing_scope"}"#,
+                )
+            }),
+        );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let d = tmp("learned");
+        let feed = feed_at(&d, &base, "T1");
+        let said = json!({"type": "events_api", "payload": {"team_id": "T1", "event":
+            {"type": "message", "channel": "C1", "ts": "1.0", "user": "W1", "text": "hi",
+             "user_profile": {"real_name": "Bolin Chen"}}}});
+        assert!(feed.on_request(&said).await);
+        for (n, who) in [(2, "W1"), (3, "W2")] {
+            let react = json!({"type": "events_api", "payload": {"team_id": "T1", "event":
+                {"type": "reaction_added", "user": who, "reaction": "eyes",
+                 "event_ts": format!("{n}.0"),
+                 "item": {"type": "message", "channel": "C1", "ts": "1.0"}}}});
+            assert!(feed.on_request(&react).await);
+        }
+        let rows = feed.rows_from(1);
+        let names: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    s(r["message"].get("user")),
+                    s(r["message"].get("user_name")),
+                )
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("W1".to_string(), "Bolin Chen".to_string()),
+                ("W1".to_string(), "Bolin Chen".to_string()),
+                ("W2".to_string(), String::new()),
+            ]
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 

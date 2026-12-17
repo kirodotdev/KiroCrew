@@ -31,8 +31,8 @@ pub const NAME_MAX: usize = 64;
 /// A name is text its owner can change: control and format characters and the
 /// marks the host's line is framed with (`[]()<>:#@` and backtick) are removed,
 /// whitespace (line separators included) collapsed to one space, and the rest cut
-/// to `NAME_MAX`. The host's `deliver.display_name` also folds it to NFKC before
-/// a line shows it, which needs Unicode tables this build does not carry.
+/// to `NAME_MAX`. It is not folded to NFKC (that needs Unicode tables this build
+/// does not carry), so whoever shows a name treats it as untrusted text.
 pub fn display_name(v: Option<&Value>) -> String {
     let format_char = |c: char| {
         matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'

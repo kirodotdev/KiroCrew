@@ -1,13 +1,15 @@
-//! Names for the ids a message carries: `users.info` and `conversations.info`,
-//! as the Python `names.py` looks them up.
+//! Names for the ids a message carries: `users.info` and `conversations.info`.
 //!
 //! A name is for the model's memory and for addressing a person; the id stays the
 //! source of truth, and no check (owner, approver, sender list) reads a name. A
 //! person's message that carries its author's `user_profile` (a bot's, its
-//! `bot_profile`) is named from it in `socket::message_update`, with no lookup.
+//! `bot_profile`) is named from it in `socket::message_update`, with no lookup,
+//! and that name is learned for the id (`Names::learn`), so the same person's
+//! reactions, clicks and profile-less posts are named without `users:read` too.
 //!
 //! Both lookups are cached with a TTL; the bot check reads the same `users.info`
-//! answer. A lookup never holds delivery up: it runs as its own task, and a message
+//! answer when it is a success, and asks Slack again past a cached failure (that
+//! backoff is for names only). A learned name never answers the bot check. A lookup never holds delivery up: it runs as its own task, and a message
 //! whose name is not back within `LOOKUP_WAIT` goes out with the id alone (the
 //! cache fills for the next one). Any error, a missing scope included, answers no
 //! name.
@@ -37,6 +39,8 @@ const CACHE_MAX: usize = 5_000;
 pub fn user_label(info: &Value) -> String {
     [
         info.get("real_name"),
+        // A message's own `user_profile` holds `display_name` at its top level.
+        info.get("display_name"),
         info.pointer("/profile/real_name"),
         info.pointer("/profile/display_name"),
         info.get("name"),
@@ -85,6 +89,9 @@ pub struct Names {
     users: Cache<Option<Value>>,
     /// conversation id -> its name ("" when it could not be read).
     convs: Cache<String>,
+    /// user id -> the name a message of theirs carried (already through
+    /// `display_name`), for their later events that carry none.
+    learned: Cache<String>,
     /// Lookups running, so one id is never asked twice at once.
     flight: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
 }
@@ -95,14 +102,24 @@ impl Names {
             web,
             users: Arc::default(),
             convs: Arc::default(),
+            learned: Arc::default(),
             flight: Arc::default(),
         }
     }
 
-    /// `users.info`'s user object (cached), or None when the lookup failed.
+    /// Remember *name* (from a message's own profile) for *user*'s later events.
+    pub fn learn(&self, user: &str, name: &str) {
+        if !user.is_empty() && !name.is_empty() {
+            put(&self.learned, user, name.to_string(), NAME_TTL);
+        }
+    }
+
+    /// `users.info`'s user object, or None when the lookup failed. A cached
+    /// success is reused; a cached failure is not, so a person whose earlier
+    /// lookup failed is asked about again rather than taken for a bot.
     pub async fn user_info(&self, user: &str) -> Option<Value> {
-        if let Some(info) = cached(&self.users, user) {
-            return info;
+        if let Some(Some(info)) = cached(&self.users, user) {
+            return Some(info);
         }
         match self.web.call("users.info", obj! {"user" => user}).await {
             Ok(r) => {
@@ -119,6 +136,10 @@ impl Names {
     }
 
     async fn user_name(&self, user: &str) -> String {
+        if let Some(info) = cached(&self.users, user) {
+            // A cached failure waits out its backoff: no name until it ends.
+            return info.map(|i| user_label(&i)).unwrap_or_default();
+        }
         self.user_info(user)
             .await
             .map(|i| user_label(&i))
@@ -164,7 +185,14 @@ impl Names {
     fn known(&self, kind: Kind, key: &str) -> Option<String> {
         match kind {
             Kind::User => {
-                cached(&self.users, key).map(|i| i.map(|v| user_label(&v)).unwrap_or_default())
+                let looked = cached(&self.users, key).flatten().map(|v| user_label(&v));
+                match looked.filter(|n| !n.is_empty()) {
+                    Some(name) => Some(name),
+                    // A learned name answers with no lookup, and so does a failure
+                    // still in its backoff (as "").
+                    None => cached(&self.learned, key)
+                        .or_else(|| cached(&self.users, key).map(|_| String::new())),
+                }
             }
             Kind::Conversation => cached(&self.convs, key),
         }
@@ -297,10 +325,9 @@ mod tests {
             2,
             "a failure is not asked again at once"
         );
-        assert!(
-            names.user_info("W1").await.is_none(),
-            "the bot check sees the failure"
-        );
+        // The bot check asks again past a cached failure, and fails closed on its own.
+        assert!(names.user_info("W1").await.is_none());
+        assert_eq!(calls.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]
