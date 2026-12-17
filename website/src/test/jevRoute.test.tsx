@@ -1,16 +1,11 @@
 /**
  * When the picker offers `Auto (decision model)`, and when it reads as selected.
  *
- * Both gates are asserted as FAIL-CLOSED, which is the whole point of the module:
- * the fleet's `decisions_enabled` and the owner's `permits` are different answers,
- * and offering the row on either alone puts a paid third-party call one click away
- * from someone who did not agree to one. Neither read is an enforcement point — the
- * gate re-checks both — so these tests pin presentation, not security.
- *
- * The owner's side is `permits`, never the keystone's bare `enabled`: `permits` is
- * the answer the GATE will give, because it also holds the consented endpoint
- * against the one config names now and folds in the governance denial. A surface
- * reading `enabled` offers a control that routes nothing whenever those differ.
+ * Both authorization paths are asserted as fail-closed. The endpoint lane uses the
+ * owner's `permits`; the small-model lane uses the server's effective `model.route`
+ * point status. The fleet's `decisions_enabled` answer and a live slot still bind
+ * both. These reads are presentation, not enforcement; the gate and runner re-check
+ * authorization before routing.
  *
  * The selected-state half matters just as much: a routed slot stores `model: 'auto'`,
  * so a picker highlighting on the model alone would tick the Auto row and name a
@@ -36,22 +31,58 @@ const LIST = [{ name: 'auto', description: '' }, { name: 'claude-opus-5', descri
 const LABEL = 'let Jev judge each turn'
 
 describe('jevRouteOffered', () => {
-  it('needs the fleet answer AND the owner consent', () => {
+  const llmPoint = (status: string, lane: string) => ({
+    id: 'model.route',
+    status,
+    lane,
+  })
+
+  it('offers the endpoint lane when the fleet and endpoint permit it', () => {
     expect(jevRouteOffered({ decisions_enabled: true }, { permits: true }, true)).toBe(true)
   })
 
-  it('is refused when either one is missing, false, or not yet read', () => {
-    // An absent field is an older gateway or a read that has not landed; neither
-    // is permission.
-    for (const cfg of [undefined, {}, { decisions_enabled: false }]) {
-      expect(jevRouteOffered(cfg, { permits: true }, true)).toBe(false)
-    }
-    for (const consent of [undefined, {}, { permits: false }]) {
-      expect(jevRouteOffered({ decisions_enabled: true }, consent, true)).toBe(false)
+  it('offers an active small-model lane without endpoint consent', () => {
+    expect(
+      jevRouteOffered(
+        { decisions_enabled: true },
+        { permits: false, points: [llmPoint('active', 'llm')] },
+        true,
+      ),
+    ).toBe(true)
+  })
+
+  it('refuses an off, endpoint-lane, or absent model.route row without endpoint consent', () => {
+    for (const points of [
+      [llmPoint('off', 'llm')],
+      [llmPoint('active', 'jev')],
+      [{ id: 'skills.select', status: 'active', lane: 'llm' }],
+      [],
+    ]) {
+      expect(
+        jevRouteOffered({ decisions_enabled: true }, { permits: false, points }, true),
+      ).toBe(false)
     }
   })
 
-  it('is refused for a keystone consented to a DIFFERENT provider endpoint', () => {
+  it('is refused when either answer is missing, false, or not yet read', () => {
+    // An absent field is an older gateway or a read that has not landed; neither
+    // is permission.
+    for (const consent of [undefined, {}, { permits: false }]) {
+      expect(jevRouteOffered({ decisions_enabled: true }, consent, true)).toBe(false)
+    }
+    for (const cfg of [undefined, {}, { decisions_enabled: false }]) {
+      expect(jevRouteOffered(cfg, { permits: true }, true)).toBe(false)
+      expect(
+        jevRouteOffered(
+          cfg,
+          { permits: false, points: [llmPoint('active', 'llm')] },
+          true,
+        ),
+      ).toBe(false)
+    }
+  })
+
+  it('is refused for a keystone consented to a different provider endpoint', () => {
     // The redirected-config state: the owner did consent, so `enabled` is true, but
     // the address recorded is not the one config names now and the gate refuses. A
     // surface reading `enabled` would offer the row and let the chip claim a routed
@@ -65,7 +96,7 @@ describe('jevRouteOffered', () => {
     ).toBe(false)
   })
 
-  it('reads only an exact `true` on either side', () => {
+  it('reads only an exact `true` for the boolean answers', () => {
     // The gateway emits a real boolean and the gate accepts nothing else, so a
     // hand-edited "true" must not read as consent here either.
     expect(jevRouteOffered({ decisions_enabled: 1 as never }, { permits: true }, true)).toBe(

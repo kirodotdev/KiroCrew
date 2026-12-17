@@ -82,6 +82,8 @@ describe('readModelRecord', () => {
       truncated: 0,
       applied: true,
       modelUsed: '',
+      // The wire carries no lane, so the reader names none rather than guessing one.
+      lane: null,
       error: null,
     })
   })
@@ -269,6 +271,59 @@ describe('the model row', () => {
     render(<DecisionStrip record={record} />)
     expect(screen.getByTestId('decision-strip-right-jev')).toBeInTheDocument()
     expect(screen.queryByTestId('decision-strip-right-baseline')).toBeNull()
+    expect(screen.queryByTestId('decision-strip-right-llm')).toBeNull()
+    expect(screen.getByTestId('decision-strip-rate-label-jev')).toHaveTextContent('Decision model')
+  })
+
+  it('files the verdict under the small model when that lane rated the turn', () => {
+    // The thumbs rate the judge that answered. A record the small-model lane wrote
+    // sends its verdict as side `llm`, and every label names the small model: a
+    // verdict on it recorded against the decision model would score that model for a
+    // tier it never picked, which is the one thing the feedback fold must never do.
+    const onLlm = readModelRecord({ ...MODEL_WIRE, lane: 'llm' })!
+    render(<DecisionStrip record={onLlm} />)
+    expect(screen.getByTestId('decision-strip-right-llm')).toBeInTheDocument()
+    expect(screen.queryByTestId('decision-strip-right-jev')).toBeNull()
+    expect(screen.getByTestId('decision-strip-rate-label-llm')).toHaveTextContent('The small model')
+    expect(screen.getByTestId('decision-strip-right-llm'))
+      .toHaveAttribute('aria-label', 'The small model picked the right model')
+    expect(screen.getByTestId('decision-strip-wrong-llm'))
+      .toHaveAttribute('aria-label', 'The small model picked the wrong model')
+    // And the collapsed line opens with the judge that answered, not with the decision model.
+    const pick = screen.getByTestId('decision-strip-model-pick').textContent ?? ''
+    expect(pick).toContain('The small model: complex')
+    expect(pick).not.toContain('Decision model')
+  })
+
+  it('names the judge in the expanded panel only when the row carries a lane', () => {
+    // A row with no lane predates the field; printing a guessed judge over it would be
+    // a claim the record does not make. A lane this build does not know prints raw.
+    const cases: Array<[Record<string, unknown>, string | null]> = [
+      [{ ...MODEL_WIRE, lane: 'llm' }, 'The small model'],
+      [{ ...MODEL_WIRE, lane: 'jev' }, 'Decision model'],
+      [{ ...MODEL_WIRE, lane: 'other' }, 'other'],
+      [MODEL_WIRE, null],
+    ]
+    for (const [wire, judge] of cases) {
+      render(<DecisionStrip record={readModelRecord(wire)!} />)
+      fireEvent.click(screen.getByTestId('decision-strip-model-toggle'))
+      const row = screen.queryByText('Judged by')
+      if (judge === null) expect(row).toBeNull()
+      else expect(row!.closest('div')!).toHaveTextContent(judge)
+      cleanup()
+    }
+  })
+
+  it('keeps the decision-model side for a row that names it, and for one that names no lane', () => {
+    // An older row carries no lane and was answered on the endpoint lane, the only lane
+    // there was; a row naming `jev` says so outright. Neither may be read as the small model.
+    for (const wire of [{ ...MODEL_WIRE, lane: 'jev' }, MODEL_WIRE]) {
+      render(<DecisionStrip record={readModelRecord(wire)!} />)
+      expect(screen.getByTestId('decision-strip-right-jev')).toBeInTheDocument()
+      expect(screen.queryByTestId('decision-strip-right-llm')).toBeNull()
+      expect(screen.getByTestId('decision-strip-model-pick').textContent).toContain('Decision model: complex')
+      cleanup()
+    }
   })
 
   it('prints no score when the answer carried none', () => {

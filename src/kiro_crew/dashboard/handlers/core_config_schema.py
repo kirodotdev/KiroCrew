@@ -909,6 +909,19 @@ _EDITABLE_CONFIG["decisions.nudge_wake.llm_model"] = {
     "validate_fn": _validate_role_model,
 }
 
+# The routing judge's two settings, on the wake judge's terms. Neither widens what
+# a turn can be routed TO: that is the ``decisions.model_route.<tier>`` map.
+_EDITABLE_CONFIG["decisions.model_route_judge.provider"] = {
+    "type": "enum",
+    "values": list(JUDGE_PROVIDERS),
+}
+_EDITABLE_CONFIG["decisions.model_route_judge.llm_model"] = {
+    "type": "str",
+    "max_len": 64,
+    "pattern": r"^[A-Za-z0-9._\-\[\]]*$",
+    "validate_fn": _validate_role_model,
+}
+
 
 def judge_pin_takes(model_id: object) -> bool:
     """Whether Settings saves *model_id* as the ``decisions.nudge_wake.llm_model`` pin.

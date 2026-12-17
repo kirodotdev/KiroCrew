@@ -243,7 +243,9 @@ class TestRegistrySelection:
         endpoint_double, llm_models = object(), []
         monkeypatch.setattr(impl_systemone, "SystemOneProvider", lambda provider: endpoint_double)
         monkeypatch.setattr(
-            impl_llm, "LlmProvider", lambda model="": llm_models.append(model) or _Answering()
+            impl_llm,
+            "LlmProvider",
+            lambda model="", source=None: llm_models.append(model) or _Answering(),
         )
         cfg = DecisionProviderConfig()
         assert gate_mod._oracle(gate_mod.LANE_ENDPOINT, cfg, "jev-latest") is endpoint_double
@@ -417,7 +419,7 @@ class TestUnconsentedEndpointFallsToTheSessionModel:
         keystone(None)
         monkeypatch.setattr(gate_mod, "_capability_denied", lambda *_a, **_k: False)
         answering = _Answering()
-        monkeypatch.setattr(impl_llm, "LlmProvider", lambda model="": answering)
+        monkeypatch.setattr(impl_llm, "LlmProvider", lambda model="", source=None: answering)
         monkeypatch.setattr(
             impl_systemone,
             "SystemOneProvider",

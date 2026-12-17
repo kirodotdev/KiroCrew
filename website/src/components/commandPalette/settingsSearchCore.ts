@@ -115,6 +115,8 @@ export const DECISIONS_SETTING_IDS: ReadonlySet<string> = new Set([
   // `settingsSearchGovernance.test.ts` asserts the extractor finds them in that file.
   'developer.which-judge-answers',
   'developer.model-for-the-small-model-judge',
+  'developer.which-judge-rates-the-turn',
+  'developer.model-for-rating-turns',
   // The browser point's screenshot switch, also in `DecisionsPointPanel.tsx`.
   'developer.also-send-screenshots-of-the-agent-s-browser-tab',
 ])

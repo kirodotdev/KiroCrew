@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from kiro_crew.llm_helpers import (
     ROUTE_BASELINE_ATTR,
     TURN_FALLBACK_ATTR,
+    known_backend,
     latch_route_baseline,
     pick_epoch_host,
     provider_advertised_ids,
@@ -163,9 +164,10 @@ def _jev_route_armed(slot: Any) -> bool:
 
 
 def _jev_preview_on(session_key: str) -> bool:
-    """Whether the Jev preview's two switches are both on for *session_key*. Blocking.
+    """Whether ``model.route`` would answer for *session_key*. Blocking.
 
-    The OWNER's keystone and the FLEET's ``capabilities.decisions`` ceiling, plus the
+    The OWNER's keystone (consent for the endpoint lane; the switch, for a pinned
+    small-model lane) and the FLEET's ``capabilities.decisions`` ceiling, plus the
     sampling bucket -- i.e. every refusal ``decide`` re-runs on its first line, asked
     through the helper the gate exposes for exactly this ("a hook whose state is
     expensive to build"). It grants nothing: ``decide`` checks all of it again, so a
@@ -501,6 +503,7 @@ async def _route_model_for_turn(
             history_source=_route_history_source(state, session_key),
             retried=retried,
             rate_of=model_route.rate_lookup(client),
+            backend=known_backend(client),
         )
     except asyncio.CancelledError:
         raise
@@ -549,6 +552,7 @@ async def _route_model_for_turn(
             latency_ms=int(routed.get("latency_ms") or 0),
             error=model_route.ERROR_WINDOW_REFUSED,
             p=routed.get("p"),
+            lane=str(routed.get("lane") or ""),
         )
 
     # The window rules apply to a TIER's model only. An unpinned tier's restore goes
@@ -595,6 +599,7 @@ async def _route_model_for_turn(
             tier=str(routed.get("tier") or ""),
             latency_ms=int(routed.get("latency_ms") or 0),
             error=model_route.ERROR_NO_SWITCH,
+            lane=str(routed.get("lane") or ""),
         )
         return
     _pick_lock = getattr(slot, "_model_pick_lock", None)
@@ -720,6 +725,7 @@ async def _route_model_for_turn(
             tier=str(routed.get("tier") or ""),
             latency_ms=int(routed.get("latency_ms") or 0),
             error=model_route.ERROR_SWITCH_FAILED,
+            lane=str(routed.get("lane") or ""),
         )
         return
     if _refused:
