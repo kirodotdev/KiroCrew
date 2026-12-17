@@ -468,9 +468,10 @@ kiro-cli version alone does not count, and an engine version that cannot be read
 **Each harness has its own switch under the preview.** The table is
 `agent_sdk.backends_sessions.CHAT_RUNTIME_SHARING_HARNESSES`: one row per harness
 that may share chats, with the default of its switch (KAS: on). The switch is
-`agent.chat_runtime_sharing_harnesses.<harness>`, shown under the preview's row in
-Settings > Developer > Feature previews only while the preview is on. A chat may
-share only when the preview is on AND its harness's switch is on AND every rule
+`agent.chat_runtime_sharing_harnesses.<harness>`, shown in Settings > Developer > Feature previews only while a sharing preview is on:
+under the ACP runtime sharing row when that preview is on, else under the Runtime Fabric
+row when Runtime Fabric is on. A chat may share only when Runtime Fabric is on, or with it
+off the ACP runtime sharing preview is on, AND its harness's switch is on AND every rule
 above holds; a harness switched off keeps one process per chat
 (`harness_switched_off`, checked before the KAS engine is read). Letting another
 harness share chats is one row in that table. Both harness refusals
@@ -1319,8 +1320,8 @@ recover.
   reader ratchet still counts; each needs classifying as a session-level question,
   a runtime handle, or a reading whose owner is the module that holds the pid.
 - **Chat sharing follows the runtime fabric, or main's preview with it off.** With the `runtime_fabric`
-  preview on, a gateway shares KAS chats of one trust scope on an engine at the
-  floor. With it off, the `chat_runtime_sharing` preview (ACP runtime sharing)
+  preview on, a gateway shares chats of one trust scope on a harness whose switch is on
+  (KAS on an engine at the floor). With it off, the `chat_runtime_sharing` preview (ACP runtime sharing)
   works as on main, and with only Runtime Fabric on the per-harness switches sit
   under the Runtime Fabric row. The members
   are KAS (its switch on by default), codex (off by default), claude (off by
