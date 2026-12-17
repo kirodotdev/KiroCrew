@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "c8d4a927e5a5"
+MAIN_BASE = "08a9e063961c"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -429,6 +429,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_caller", "build_caller_meta"),
         ("kiro_crew.mcp_crew_log", "run_mcp_server"),
         ("kiro_crew.mcp_debug", "run_mcp_server"),
+        ("kiro_crew.mcp_discovery_managed", "managed_tool_names_for_policy"),
         ("kiro_crew.mcp_secrets", "run_mcp_server"),
         ("kiro_crew.mcp_shared_dispatch", "_run_stdio_dispatch_loop"),
         ("kiro_crew.mcp_shared_listing", "StdioServer.inflight"),

@@ -340,8 +340,8 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
 # Each value is sha256 of `git show <rev>:src/kiro_crew/<path>`. docs/agent-spec-fields.md and
-# docs/configuration.md are main 8daeda3b83e5's (their last main commits are 4cc2a9351e3 and
-# 1c0685a14c7); docs/work-ledger.md and goal-conductor/references/patrol-statuses.md are
+# docs/configuration.md are main 08a9e063961c's (their last main commits are 4cc2a9351e3 and
+# 7c34131a1e1); docs/work-ledger.md and goal-conductor/references/patrol-statuses.md are
 # bbada8bc9ac0's (main 50336802860); config/prompt.md is 3b5a03a20bf's; docs/subagents.md is
 # 41bd444e32e's; docs/session-control.md and builtin_skills/goal-conductor/SKILL.md are a3ac3685ab4's;
 # the other files are a0c32180523's.
@@ -355,7 +355,7 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "5b838dee1f92d56237f9f7f180e24cd392491dd2e2d1c394c7cdda6b17561587",
-    "docs/configuration.md": "aded2d4737b110554ebd6c8a96a1b1a19f2c8bfd03da684d2b5ad304aa4c29b4",
+    "docs/configuration.md": "f541fd39b46d9968115867536199c2a3ca465b44d9fa7b0d7ad8dbfeaa314580",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "9cd068fe5d9de241a7a5f63b51ac87922d211dd21ed61530beae264d9fd23304",
     "docs/session-control.md": "8a01c8b03082670eaf545ebf9dc89ad65bf4cc265cee83d6430d744e56174792",

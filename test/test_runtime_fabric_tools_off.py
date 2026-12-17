@@ -146,13 +146,14 @@ def test_an_on_list_after_an_off_one_in_one_process_still_carries_the_arguments(
 #: as a fresh process on a fresh home lists it (this suite's own floor changes a list).
 #: The person's home is a fresh one too: the core list names the agents under
 #: ``~/.kiro/agents``, so the real ``HOME`` would make the digest this host's.
-# main fc7d4e9b58a value (the core list; the others 6a53730cb95's): sha256(json.dumps(
+# main 08a9e063961c value (the dashboard and work lists, last changed by main 0865e318a50;
+# the core list is fc7d4e9b58a's): sha256(json.dumps(
 # <module>._list_tools(), sort_keys=True)) with
 # KIROCREW_HOME and HOME both empty folders and KIRO_HOME / XDG_* unset
 MAINS_LIST_SHAS = {
     "mcp_core_tool_list": "d28bfa0ca5675fc335e18ccd4555dd6885a8b36eea3e785b581595257f558ab0",
-    "mcp_dashboard_tool_list": "bd66b6c5da17c182a28bdc784457e36c35ec78652a0aa2a74ac4dda992b03032",
-    "mcp_work_tool_list": "1f1659bf0fb98386a535a731394a9493c013e4570ed1b56781051491a98564e2",
+    "mcp_dashboard_tool_list": "1b953785fbfc8568605f28713866f4e229aa384b7a832fa38767817446245f0f",
+    "mcp_work_tool_list": "fce280a36fae7877b6afb00a0578da95389d131a2b58f672b6dc1553eed7108c",
 }
 #: Main's ``propose_hook`` names this platform's hook shell (``server_request._hook_shell``,
 #: cmd.exe on Windows), so its sentences are put back to the POSIX ones the digest was
