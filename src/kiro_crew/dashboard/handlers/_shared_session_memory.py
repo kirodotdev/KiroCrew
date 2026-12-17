@@ -455,6 +455,10 @@ def _probe_full_key_transcript(session_key: str) -> tuple[bool, str | None]:
     if not stem or stem.startswith("."):
         return False, None
     path = config_dir() / "sessions" / f"{stem}.jsonl"
-    if not path.exists():
+    try:
+        exists = path.exists()
+    except OSError:  # a name past the filesystem's limit names no session
+        return False, None
+    if not exists:
         return False, None
     return True, _read_memory_mode(path)

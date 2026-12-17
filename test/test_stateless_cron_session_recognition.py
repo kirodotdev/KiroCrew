@@ -199,6 +199,19 @@ async def test_path_characters_in_the_run_segment_never_leave_sessions(home):
             assert resp.status == 400, key
 
 
+def test_a_name_past_the_filesystem_limit_is_no_session(home, monkeypatch):
+    """A file system error on the existence check answers "no session", never a 500."""
+    from pathlib import Path
+
+    from kiro_crew.dashboard.handlers._shared import _probe_full_key_transcript
+
+    def too_long(self):
+        raise OSError(36, "File name too long")
+
+    monkeypatch.setattr(Path, "exists", too_long)
+    assert _probe_full_key_transcript("cron:ab12cd34:" + "a" * 300) == (False, None)
+
+
 @pytest.mark.asyncio
 async def test_only_cron_keys_get_the_full_key_probe(home):
     """A hook or channel key with the same shape stays refused (not in scope)."""
