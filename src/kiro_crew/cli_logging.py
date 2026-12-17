@@ -241,9 +241,16 @@ def _redirect_fds_to(path: Path, fds: tuple[int, ...] = (1, 2)) -> None:
     except OSError:
         pass  # a broken std stream must not abort gateway boot
     try:
-        # 0o600: this is gateway.log, which is owner-only like the rest of the data
-        # home (kiro_crew.owner_only_files). Only applies when this creates it.
-        raw_fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        # Windows: append-only access, so these raw writes and every other
+        # process's records on gateway.log never land on each other. Text mode,
+        # as the os.open below gives, so the raw writes keep their line endings.
+        from kiro_crew.owner_only_files import open_append_only_fd
+
+        raw_fd = open_append_only_fd(path, text=True)
+        if raw_fd is None:
+            # 0o600: this is gateway.log, which is owner-only like the rest of the data
+            # home (kiro_crew.owner_only_files). Only applies when this creates it.
+            raw_fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     except OSError:
         return
     try:
