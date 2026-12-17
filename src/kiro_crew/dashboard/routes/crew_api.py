@@ -50,6 +50,9 @@ user's knowledge library for the machine owner and for an app credential that ho
 ``knowledge.read`` and ``knowledge:read`` (``crew_api_knowledge``). ``/v1/crew/notifications``
 puts a note in the user's bell for the machine owner and for an app credential that holds
 ``notifications.send`` and ``notifications:send`` (``crew_api_notifications``).
+``/v1/files`` keeps a file for its uploader's own turns, the machine owner's or an app
+credential's that holds ``responses:write``, and ``/v1/files/{file_id}`` deletes it
+(``crew_api_files``).
 """
 
 from __future__ import annotations
@@ -60,6 +63,7 @@ from kiro_crew.dashboard import (
     crew_api_approvals,
     crew_api_conversations,
     crew_api_entry_grants,
+    crew_api_files,
     crew_api_grant_changes,
     crew_api_grant_requests,
     crew_api_idempotency,
@@ -232,3 +236,5 @@ def register(app: web.Application) -> None:
     app.router.add_post(GITHUB_COMMAND_ROUTE, api_github_command)
     app.router.add_post("/v1/crew/knowledge/search", api_knowledge_search)
     app.router.add_post("/v1/crew/notifications", api_notification_send)
+    # POST /v1/files and DELETE /v1/files/{file_id}, their store and its hourly sweep.
+    crew_api_files.register(app)

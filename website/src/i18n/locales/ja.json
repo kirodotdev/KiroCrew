@@ -8163,6 +8163,7 @@
       "default_colour": "デフォルトの色",
       "delete": "削除",
       "delete_connector": "コネクターを削除",
+      "delete_stroke": "ストロークを削除",
       "dismiss": "閉じる",
       "edge_white": "白（デフォルト）",
       "shadow": "影",
@@ -8272,6 +8273,7 @@
       "tool_diamond": "ひし形",
       "tool_ellipse": "楕円",
       "tool_hand": "手のひら",
+      "tool_pen": "ペン",
       "tool_rect": "長方形",
       "tool_section": "セクション",
       "tool_select": "選択",
@@ -10392,13 +10394,6 @@
         "untracked": "一部のサーバーは追跡されていません",
         "list_label": "このセッションの MCP サーバー"
       },
-      "turnClock": {
-        "running_for": "{{elapsed}} 実行中",
-        "notify_offer": "完了したら通知",
-        "notify_offer_hint": "このウィンドウから離れている間にチャットが完了すると、デスクトップ通知を表示します。",
-        "dismiss_offer": "今後表示しない",
-        "load_failed": "実行時間を読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。"
-      },
       "taskProgressBar": {
         "all_tasks_complete": "すべてのタスクが完了しました",
         "aria_collapse_task_list": "{{total}} 件中 {{done}} 件のタスクが完了。タスク一覧を折りたたむ",
@@ -11683,7 +11678,11 @@
       "fork_point_forked_into": "フォーク先",
       "fork_point_continued_in": "以降のメッセージのフォーク先",
       "fork_point_show_all": "すべて表示",
-      "fork_point_open": "{{name}} を開く"
+      "fork_point_open": "{{name}} を開く",
+      "external_prefill_body": "このプロンプトは外部リンクから入力されました。送信する前に内容を確認したことを確かめてください。",
+      "external_prefill_close": "閉じる",
+      "external_prefill_submit": "送信",
+      "external_prefill_title": "このプロンプトを確認"
     },
     "chatSidebar": {
       "sessions_settings": "セッション設定…",

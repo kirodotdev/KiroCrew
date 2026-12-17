@@ -2016,6 +2016,22 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   leaves an end where it is dropped on empty canvas (an attached end dragged off
   its shape included), attaches an end dropped on a shape, and snaps free ends
   to the grid unless Ctrl is held. A line with both ends free moves by its body.
+- A **pen stroke** (`canvasStrokes.ts`) is drawn with the pen tool (P): a press
+  and drag makes one stroke, drawn smoothed through the points the pointer
+  passed; a press that does not travel draws nothing, and the pen stays the tool
+  until another is picked. JSON Canvas has no object for a stroke, so strokes go
+  in an added top-level `strokes` list, back to front, each entry `{id, points,
+  swatch, weight}`: `points` is one string of `x,y` pairs in canvas units to one
+  decimal, separated by spaces; `swatch` and `weight` (unset is medium) are
+  written only when set. A canvas with no stroke has no `strokes` field, so
+  every existing board saves as before, and deleting the last stroke removes the
+  field. An entry with an id but without at least two valid pairs is kept and
+  written back unchanged, an untouched entry keeps its unknown fields, and a
+  `strokes` value that is not a list is not Kiro's and stays with the other
+  top-level fields; such a board offers no pen, so no stroke overwrites it. A
+  stroke connects to nothing and is selected on its own, as a line is: the
+  select tool picks it with a click and moves it with a drag, Delete removes it,
+  and its toolbar sets its colour and thickness. There is no eraser.
 - A line can carry a text label, written as the standard JSON Canvas edge
   `label` field (on `edges` and `freeLines` alike); a blank label is dropped on
   read, and an untouched label is written back as the file has it. The editor
@@ -2052,7 +2068,7 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
 - Source order supplies slots: foreign nodes (`file`, `link`) stay in their
   slots, surviving drawable slots take the current drawable sequence, deleted
   slots disappear, and new ids append after the last source slot. Edges use
-  the same rule, and so do `freeLines` entries; a deleted node also removes its
+  the same rule, and so do `freeLines` and `strokes` entries; a deleted node also removes its
   edges and free lines, including foreign ones.
   Duplicate ids are the exception to exact preservation: each repeat gets a
   fresh id. Pasted shapes and connectors also receive fresh ids and are written

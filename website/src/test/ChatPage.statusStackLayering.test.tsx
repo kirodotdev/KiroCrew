@@ -52,7 +52,6 @@ const STACK = /<div ref=\{composerBandRef\} className="([^"]*)" data-testid="com
 const CHILDREN: Record<string, RegExp> = {
   McpLoadingBar: /<div className="px-4 mx-auto w-full relative z-\[(\d+)\]" style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\}>/,
   TaskProgressBar: /<div className="px-4 mx-auto w-full relative z-\[(\d+)\]" style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\}>/,
-  TurnClock: /<div className="px-4 mx-auto w-full relative z-\[(\d+)\]" style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\}>/,
   // The merged sub-agent and background-task pane; with no task it renders the
   // sub-agent chip alone, whose own layer is pinned below.
   ActivityDock: /<div className=\{`px-4 mx-auto w-full relative z-\[(\d+)\]\$\{shown \? '' : ' hidden'\}`\} style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\} data-testid=\{ours \? 'activity-dock' : undefined\}>/,
@@ -64,7 +63,6 @@ const CHILDREN: Record<string, RegExp> = {
 const FILES: Record<keyof typeof CHILDREN | string, string> = {
   McpLoadingBar: 'pages/chat/McpLoadingBar.tsx',
   TaskProgressBar: 'pages/chat/TaskProgressBar.tsx',
-  TurnClock: 'pages/chat/TurnClock.tsx',
   ActivityDock: 'pages/chat/backgroundTasks/ActivityDock.tsx',
   WorkflowProgressBar: 'pages/chat/WorkflowProgressBar.tsx',
   SubagentDeliveryProgress: 'components/QueueStack.tsx',

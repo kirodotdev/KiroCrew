@@ -2826,6 +2826,7 @@
       "default_colour": "Varsayılan renk",
       "delete": "Sil",
       "delete_connector": "Bağlayıcıyı sil",
+      "delete_stroke": "Çizgiyi sil",
       "dismiss": "Kapat",
       "edge_white": "Beyaz (varsayılan)",
       "empty_hint": "Bir yapışkan not eklemek için dock'tan birini seçin veya S tuşuna basın, ardından tuvale tıklayın.",
@@ -2934,6 +2935,7 @@
       "tool_diamond": "Eşkenar dörtgen",
       "tool_ellipse": "Elips",
       "tool_hand": "El",
+      "tool_pen": "Kalem",
       "tool_rect": "Dikdörtgen",
       "tool_section": "Bölüm",
       "tool_select": "Seç",
@@ -12321,13 +12323,6 @@
         "worked_through_step_with_messages_one": "{{count}} adım tamamlandı ({{messages}} dahil)",
         "worked_through_step_with_messages_other": "{{count}} adım tamamlandı ({{messages}} dahil)"
       },
-      "turnClock": {
-        "dismiss_offer": "Bir daha önerme",
-        "load_failed": "Çalışma süresi yüklenemedi. Ağ geçidi bağlantısını denetleyip yeniden deneyin.",
-        "notify_offer": "Bitince bana bildir",
-        "notify_offer_hint": "Siz bu pencereden uzaktayken bir sohbet bittiğinde masaüstü bildirimi gösterir.",
-        "running_for": "Çalışma süresi: {{elapsed}}"
-      },
       "userMessage": {
         "cancel": "İptal",
         "cancel_esc": "İptal (Esc)",
@@ -12538,6 +12533,10 @@
       "effort_options_unavailable": "Bu oturumun akıl yürütme eforu seçenekleri doğrulanamadı. Bağlantı düzelene kadar efor denetimi kullanılamaz.",
       "enter_split_view": "Bölünmüş görünüme geç",
       "expand_knowledge_context": "Bilgi bağlamını genişlet",
+      "external_prefill_body": "Bu istem harici bir bağlantıdan önceden dolduruldu. Lütfen göndermeden önce içeriğini incelediğinizi onaylayın.",
+      "external_prefill_close": "Kapat",
+      "external_prefill_submit": "Gönder",
+      "external_prefill_title": "Bu istemi inceleyin",
       "failed_to_apply_plan": "Plan uygulanamadı",
       "file_not_found_on_disk_it_may_have_been_moved_or": "_Dosya diskte bulunamadı. Taşınmış veya silinmiş olabilir._",
       "file_too_large": "Dosya çok büyük: {{name}} (en fazla {{max}} MB). Yine de paylaşmak için @ yazıp ardından dosyanın {{productName}} çalıştıran bilgisayardaki konumunu girin, örneğin @~/Downloads/{{name}}.",
