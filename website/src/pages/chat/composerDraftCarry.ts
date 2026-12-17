@@ -3,6 +3,8 @@
  * (a memory-mode switch). Its own module so the page imports it statically
  * without pulling the lazily loaded switch into the first load.
  */
+import { copyExternalPrefill } from '../../utils/externalPrefill'
+
 type Ref<T> = { current: T }
 
 /** ChatPage's composer: the live one, and the drafts it parks per session. */
@@ -31,7 +33,7 @@ export function carryComposerDraft(c: DraftCarryStores, from: string, next: stri
   const files = (live ? c.pendingFilesRef.current : c.fileDrafts.current[from] ?? []).slice()
   const pastes = live ? c.pasteBlocksRef.current : c.pasteDrafts.current[from] ?? []
   const sessions = live ? c.pendingSessionsRef.current : c.sessionRefDrafts.current[from] ?? []
-  if (text) c.drafts.current[next] = text
+  if (text) { c.drafts.current[next] = text; copyExternalPrefill(from, next) }
   if (files.length) c.fileDrafts.current[next] = files.slice()
   if (pastes.length) c.pasteDrafts.current[next] = pastes.map(b => ({ ...b }))
   if (sessions.length) c.sessionRefDrafts.current[next] = sessions.map(r => ({ ...r }))

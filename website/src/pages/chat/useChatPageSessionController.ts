@@ -30,6 +30,7 @@ import type { PasteBlock } from '../../utils/pasteTokens'
 import { isSafeReload } from '../../lib/safeReload'
 import { useFeaturePreviewLockSettled } from '../../utils/editionLocks'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
+import { stageExternalPendingInput } from '../../utils/externalPrefill'
 import { PANE_SLOT_HINT_PARAM, relayActiveSlotToParent } from '../../lib/paneLastSlot'
 import { withoutSpentCrewLink } from '../../lib/crewDeepLink'
 import { shouldReplaceSessionUrl, popMaySwitchSession } from '../../utils/sessionUrlHistory'
@@ -534,7 +535,7 @@ export function useChatPageSessionController({
       const linkAgent = bot
         ? { agent: bot, agent_kind: 'member' as const }
         : { agent: appDraftAgentRef.current, ...(linkConductorRef.current ? { conductor: true } : {}) }
-      const action = await dispatch(createSlot({ mode, ...linkAgent, ...appDraftSlotOptionsRef.current, prefill: prompt || undefined }))
+      const action = await dispatch(createSlot({ mode, ...linkAgent, ...appDraftSlotOptionsRef.current, prefill: prompt || undefined, prefillExternal: !appDraftLaunch }))
       // A rejected create throws here and keeps the prompt for the retry.
       const slot = unwrapResult(action)
       conductorFailedRef.current = createSlot.fulfilled.match(action) && action.meta.conductorFailed === true
@@ -551,7 +552,10 @@ export function useChatPageSessionController({
         // That is the new slot unless the user switched chats during the create:
         // the fulfilled reducer then leaves their choice active, and the prompt
         // seeds that chat instead.
-        if (!(createSlot.fulfilled.match(action) && action.meta.prefillStaged)) dispatch(setPendingInput(prompt))
+        if (!(createSlot.fulfilled.match(action) && action.meta.prefillStaged)) {
+          if (!appDraftLaunch) stageExternalPendingInput(prompt)
+          dispatch(setPendingInput(prompt))
+        }
         // Cleared only after the prompt is staged SOMEWHERE, so neither branch can
         // drop it: this is what makes the seed spent-once rather than lost-once.
         initialPrefillRef.current = ''
