@@ -243,6 +243,60 @@ class TestKasSession:
         extras = await _kas_extras(agents_dir, tmp_path, monkeypatch, frozenset(_CREW))
         assert extras.withdrawn_stub_names == {"kirocrew-core"}
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["create", "load"])
+    async def test_session_start_and_resume_hand_the_stubs_sent_to_kas(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+    ) -> None:
+        """``create_session`` / ``load_session`` pass the Crew stubs the array carries."""
+        from unittest.mock import AsyncMock
+
+        from kiro_crew.acp import runtime_session_create, runtime_session_load
+        from kiro_crew.acp.runtime import AcpRuntime
+
+        class _Stop(Exception):
+            pass
+
+        class _Array(list):  # type: ignore[type-arg]
+            """The array, with the names it was asked for as Crew's added ones."""
+
+            crew_added = ("kirocrew-core", "kirocrew-cron")
+
+        runtime = AcpRuntime(work_dir=tmp_path, expect_mcp_reports=False, acp_backend="kas")
+        runtime._initialized = True
+        runtime._can_load_session = True
+        seen: dict[str, Any] = {}
+
+        def _pooled(
+            overlay: Any, agent: Any, backend: Any, work_dir: Any, ref_spec: Any = None, key=""
+        ) -> tuple[Any, ...]:
+            # Only core arrived as a stub; cron's overlay entry is missing.
+            return _Array([{"name": "kirocrew-core"}, {"name": "own-mcp"}]), None, (), ()
+
+        async def _same(agent: str) -> str:
+            return agent
+
+        async def _kas(agent: str, **kw: Any) -> Any:
+            seen.update(kw)
+            raise _Stop
+
+        for module in (runtime_session_create, runtime_session_load):
+            monkeypatch.setattr(module, "_pooled_session_servers_and_ref_spec", _pooled)
+        monkeypatch.setattr(runtime, "_source_agent", _same)
+        monkeypatch.setattr(runtime, "_refuse_over_ceiling_start", AsyncMock())
+        monkeypatch.setattr(runtime, "_session_work_dir", AsyncMock(return_value=tmp_path))
+        monkeypatch.setattr(runtime, "_unpooled_control_planes", AsyncMock(return_value=[]))
+        monkeypatch.setattr(runtime, "_own_stub_session", AsyncMock(return_value=([], "")))
+        monkeypatch.setattr(runtime, "_write_remote_token", AsyncMock())
+        monkeypatch.setattr(runtime, "_remote_session_servers", lambda servers: servers)
+        monkeypatch.setattr(runtime, "_kas_custom_agents", _kas)
+        with pytest.raises(_Stop):
+            if path == "create":
+                await runtime.create_session(agent="mine", session_key="chat-1")
+            else:
+                await runtime.load_session("", "acp-1", agent="mine", session_key="chat-1")
+        assert seen.get("crew_stub_names") == frozenset({"kirocrew-core"})
+
     def test_another_host_mounts_no_added_stub(self, agents_dir: Path, tmp_path: Path) -> None:
         _rewrite(agents_dir, tmp_path, _custom())
         work = tmp_path / "work"
