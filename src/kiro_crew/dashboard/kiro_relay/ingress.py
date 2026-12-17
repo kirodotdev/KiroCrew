@@ -199,6 +199,33 @@ class RelayIngress:
         )
 
 
+def install_relay_ingress(app: Any, cfg: Any) -> RelayIngress:
+    """Build the app's relay ingress from *cfg* and publish it before any request.
+
+    Built off unless the relay is selected (``edition_locks.relay_selected``), and
+    ``team_capable`` from the lease settings the relay client starts with. When the
+    relay is selected the ingress is published for the relay client here, at app
+    build, so a chat or route that runs before the tunnel starts already sees the
+    relay on and unbound (``caller.relay_team_may_reach``), never "no relay".
+    """
+    from kiro_crew.edition_locks import relay_selected
+    from kiro_crew.remote_control.hosting import personal_sign_in
+
+    selected = relay_selected(cfg)
+    ingress = RelayIngress(
+        enabled=selected,
+        handle_email_domains=cfg.tunnel.relay_handle_email_domains,
+        team_capable=not personal_sign_in(cfg.tunnel),
+    )
+    app[RELAY_INGRESS_APP_KEY] = ingress
+    if selected:
+        # Import only when selected; non-relay boots load no client.
+        from kiro_crew.relay_client.provider import publish_gateway_ingress
+
+        publish_gateway_ingress(ingress)
+    return ingress
+
+
 def _clone(request: web.Request, **changes: Any) -> web.Request | None:
     """*request* with every relay header dropped, plus *changes*.
 

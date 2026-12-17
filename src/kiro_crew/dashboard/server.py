@@ -156,6 +156,7 @@ from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller  # noqa
 from kiro_crew.dashboard.kiro_relay.ingress import (  # noqa: F401
     RELAY_INGRESS_APP_KEY,
     RelayIngress,
+    install_relay_ingress,
     relay_ingress_middleware,
 )
 from kiro_crew.dashboard.listener_guard import (  # noqa: F401
@@ -1209,14 +1210,7 @@ async def start_dashboard(
         # which ignores that local switch with the rest of the tunnel control. Either
         # way the ingress middleware hands every request that is not a verified
         # handover on to the client-sent relay-header strip.
-        from kiro_crew.edition_locks import relay_selected
-        from kiro_crew.remote_control.hosting import personal_sign_in
-
-        app[RELAY_INGRESS_APP_KEY] = RelayIngress(
-            enabled=relay_selected(_cfg),
-            handle_email_domains=_cfg.tunnel.relay_handle_email_domains,
-            team_capable=not personal_sign_in(_cfg.tunnel),
-        )
+        install_relay_ingress(app, _cfg)
         app["allowed_origins"] = build_allowed_origins(
             port,
             local_only,

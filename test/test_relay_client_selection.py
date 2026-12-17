@@ -572,6 +572,36 @@ class TestThroughTheTunnelWrapper:
         assert "relay ingress" in snapshot["error"]
         await provider.stop()
 
+    @pytest.mark.parametrize(
+        ("tunnel", "published", "team_may_reach"),
+        [
+            ({"relay_enabled": True, "relay_lease_credential": "/run/team.key"}, True, True),
+            ({"relay_enabled": True}, True, False),
+            ({"relay_enabled": False}, False, False),
+        ],
+        ids=["team-key", "own-sign-in", "relay-off"],
+    )
+    async def test_the_app_build_publishes_the_ingress_before_any_request(
+        self, monkeypatch, tunnel, published, team_may_reach
+    ) -> None:
+        """At app build, before the listener and the tunnel start, a selected relay's
+        ingress is already published, so the sharing gate sees it on and unbound."""
+        from kiro_crew.dashboard.kiro_relay.caller import relay_team_may_reach
+        from kiro_crew.dashboard.kiro_relay.ingress import (
+            RELAY_INGRESS_APP_KEY,
+            install_relay_ingress,
+        )
+        from kiro_crew.relay_client import provider as provider_mod
+
+        monkeypatch.setattr(provider_mod, "_gateway_ingress", None)
+        # A workload identity named in the environment would make any lease a team one.
+        monkeypatch.delenv("KIROCREW_WORKLOAD_IDENTITY", raising=False)
+        app: dict[str, Any] = {}
+        ingress = install_relay_ingress(app, _cfg(**tunnel))
+        assert app[RELAY_INGRESS_APP_KEY] is ingress
+        assert (provider_mod.gateway_ingress() is ingress) is published
+        assert relay_team_may_reach() is team_may_reach
+
     async def test_the_gateway_publishes_its_relay_ingress_before_the_tunnel(
         self, monkeypatch
     ) -> None:
