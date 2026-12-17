@@ -1456,9 +1456,11 @@ def _stored_lesson_applies(value_json: str) -> str:
 
 
 #: Request words in ``lesson_keywords``' stop list and words of two letters or
-#: fewer are ignored; a word holding CJK text adds its pieces under the same rule
-#: and its two-character pairs. Each remaining request word is matched once
-#: through its stem. A follow-up message earns a lesson only when they share at least
+#: fewer are ignored, except a two-character dense-script word such as a
+#: two-syllable Hangul word (``text_scoring._is_selective_keyword``); a word
+#: holding CJK text adds its pieces under the same rule and its two-character
+#: pairs. Each remaining request word is matched once through its stem. A
+#: follow-up message earns a lesson only when they share at least
 #: ``_TURN_LESSON_TERMS`` distinct stems that are each rare: found in at most
 #: ``_TURN_LESSON_RARITY`` of the N stored lessons, and never fewer than one, so
 #: a small store still admits a lesson through words no other lesson carries.
@@ -1485,9 +1487,11 @@ def turn_lessons(
 
     Every eligible, in-scope lesson is a candidate, rules and findings alike,
     except those *shown* reports as already in the session. Request words in
-    ``lesson_keywords``' stop list and words of two letters or fewer are ignored;
-    a word holding CJK text adds its pieces under the same rule and every
-    two-character pair (``split_cjk_word``), as the lesson side does.
+    ``lesson_keywords``' stop list and words of two letters or fewer are ignored,
+    except a two-character dense-script word such as a two-syllable Hangul word
+    (``text_scoring._is_selective_keyword``); a word holding CJK text adds its
+    pieces under the same rule and every two-character pair (``split_cjk_word``),
+    as the lesson side does.
     Each remaining request word is matched once, through its stem. A lesson is
     admitted only when it shares at least ``_TURN_LESSON_TERMS`` distinct stems
     with the message, each found in at most ``_TURN_LESSON_RARITY`` of the stored
@@ -1512,6 +1516,11 @@ def turn_lessons(
     for word in re.split(r"\W+", lowered):
         pieces, pairs = split_cjk_word(word)
         query_words |= store._lesson_keywords(" ".join(pieces)) | pairs
+        query_words |= {
+            piece
+            for piece in pieces
+            if len(piece) == 2 and _text_scoring._is_selective_keyword(piece)
+        }
     query_stems = {_stem_one(word) for word in query_words}
     row_tokens = _text_scoring._row_stem_tokens_for_scan(len(entries))
     shared_by_row, sizes, document_frequency = _shared_lesson_stems(
