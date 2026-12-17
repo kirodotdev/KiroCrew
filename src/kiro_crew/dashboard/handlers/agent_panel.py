@@ -268,6 +268,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.handlers.cron import _recognize_session  # noqa: F401
     from kiro_crew.dashboard.handlers.dashboard_page_checks import (  # noqa: F401
         MANUAL_FIELDS_NOTE,
+        fold_shadow_warnings,
         page_rendering,
         shape_warnings,
         skipped_note,
