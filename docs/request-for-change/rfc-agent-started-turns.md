@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Agent-started turns — show a turn the agent starts between user turns as its own reply
 
-- Status: partial (Phases 1 and 2 on main; Phase 3 blocked). Accepted: the product owner chose option A on all four [decisions](#decisions-needed) on 2026-10-08: an agent-started turn is its own assistant message with a notification, claude only, a user message queues behind it, and every other backend keeps today's behaviour. Phases 0 to 2 are unlocked; Phase 3 stays blocked. Phase 0's verdicts are recorded under [Phase 0](#phase-0--probe-no-product-code). Phase 1 (the transport) is implemented, and so is Phase 2 (the dashboard wiring): the dashboard chat registers `on_agent_turn`, and how it is built is recorded in `docs/system-specs/modules/claude-code-provider.md` ("A turn Claude Code starts on its own"). Two Phase 2 points differ from the design below: the assistant row's `meta.origin` carries `kind` only, because the closing origin's kind is read by the transport and not handed to the dashboard, so no `reason` is stored; and the "started by the agent" label and its browser-harness frame are not built yet, so the reply renders as an ordinary assistant row.
+- Status: partial (Phases 1 and 2 on main; Phase 3 done for KAS behind a Feature Preview, see [Phase 3](#phase-3--other-backends), blocked for every other backend). Accepted: the product owner chose option A on all four [decisions](#decisions-needed) on 2026-10-08: an agent-started turn is its own assistant message with a notification, claude only, a user message queues behind it, and every other backend keeps today's behaviour. Phases 0 to 2 are unlocked; Phase 3 was blocked until KAS marked the end of a turn it starts (done 2026-12-16). Phase 0's verdicts are recorded under [Phase 0](#phase-0--probe-no-product-code). Phase 1 (the transport) is implemented, and so is Phase 2 (the dashboard wiring): the dashboard chat registers `on_agent_turn`, and how it is built is recorded in `docs/system-specs/modules/claude-code-provider.md` ("A turn Claude Code starts on its own"). Two Phase 2 points differ from the design below: the assistant row's `meta.origin` carries `kind` only, because the closing origin's kind is read by the transport and not handed to the dashboard, so no `reason` is stored; and the "started by the agent" label and its browser-harness frame are not built yet, so the reply renders as an ordinary assistant row.
 - Author: iamwhatever
 - Design credit: the reader hand-off, the prompt-less turn through `_run_chat` and the end-of-turn signal are rinbn's [design note on #17566](https://github.com/kirodotdev/KiroCrew/issues/17566). This document writes that note up and adds what review of [#17884](https://github.com/kirodotdev/KiroCrew/pull/17884) found a new path must keep.
 - Related: `docs/system-specs/modules/acp-client.md` (stdout, the replay buffer, cancellation), `docs/system-specs/modules/app-notifications.md` (unread badge, turn sound)
@@ -190,9 +190,16 @@ Idle reader, `_claim_stdout()` at all five read sites, `stream_unsolicited()`. W
 - Stop ends the turn within the cancel grace window;
 - the turn does not count as an autonudge or monitor cycle.
 
-### Phase 3 — other backends (blocked on decision 4)
+### Phase 3 — other backends
 
 Each further backend joins the agent-started set only once its adapter marks the end of a turn it started, with its own Phase 0 probe.
+
+**KAS (2026-12-16).** KAS now marks both ends of a turn it starts on its own: a `session_info_update` whose `_meta.kiro.kind` is `turn_start`, and one whose kind is `turn_end` with its `stopReason`. Each chunk of such a turn carries `_meta.kiro.agentInitiated: true` and `agentInitiatedReason` (`job-end-wake` when a background job ended). The probe is a live KAS 0.66.168 run (a tool call moved to a job; when it ended, KAS posted its notification row and started a turn with no prompt). So KAS joins `ACP_BACKENDS_AGENT_STARTED_TURNS` (`agent_sdk/backends_turns.py`), with two KAS-specific rules:
+
+- **Start.** A KAS session's queue is watched only while its chat has background jobs on (the `kas_background_jobs` Feature Preview, a person's own plain dashboard chat, an engine that lists the job methods). Its queue is then a `KasJobsFrameQueue` (`acp/session_handle_agent_turns.py`): the KAS session queue that also tells the handle about each frame. Only KAS's own `turn_start` with no `userMessageTag` opens a turn (`kas_background_jobs.starts_wake_turn`). A job's card closing, its `_kiro/job/update` and its notification row arrive between turns too, and a job the model stopped with `job_cancel` sends them with no turn behind it, so none of them opens one.
+- **End.** The turn ends on KAS's own `turn_end` for this session, the same boundary an observed workflow turn ends on (`_observed_turn_boundary` in `acp/session_handle_dispatch.py`).
+
+The wake turn reuses this RFC's path whole: `AgentTurnQueue` hand-off, `stream_unsolicited`, `_run_chat(agent_started=True)`. The existing KAS observe path (`observe_turn`, `kas_workflows.observe_turn_starter`) was not reused: it starts from a workflow router token the gateway sends itself, and a job's wake comes from no Crew-side event. A permission request inside the wake turn reaches the turn's reader and shows the normal card, so it waits for the person instead of being answered by the next prompt's pre-turn drain. The wake row's `meta.origin` adds `reason` (`job_end` or `check_in`) and `task_id`. The background-job side of this (the job record, its routes, limits and holds) is in [`rfc-crew-background-jobs`](rfc-crew-background-jobs.md), Revision 2.
 
 ## Test plan
 
@@ -262,6 +269,8 @@ Recommendation: **A**. It is how the dashboard treats every running turn, and th
 Recommendation: **A**. No other adapter is known to start turns today, and none marks the end of one.
 
 **Decided: A.** Other backends keep today's behaviour; Phase 3 stays blocked.
+
+**Updated 2026-12-16 (owner ruling):** KAS joins, gated on its background-jobs Feature Preview (Phase 3). Every other backend keeps today's behaviour.
 
 ## Acceptance
 
