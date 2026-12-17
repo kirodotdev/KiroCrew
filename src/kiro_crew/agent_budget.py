@@ -122,7 +122,6 @@ import sys as _sys
 import threading
 import time
 import weakref
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew import _facade_mirror
@@ -134,6 +133,7 @@ from kiro_crew.agent_budget_price import (
     _MainPrice,
     _priced,
 )
+from kiro_crew.agent_budget_records import _Held, _Waiter
 from kiro_crew.messaging.link import canonical_key
 
 if TYPE_CHECKING:
@@ -277,57 +277,6 @@ def _memory_lifted() -> bool:
     from kiro_crew import limits_off
 
     return limits_off.gateway_lifted(limits_off.HOST_MEMORY)
-
-
-@dataclass(order=True)
-class _Waiter:
-    priority: int
-    seq: int
-    key: str = field(compare=False)
-    slots: int = field(compare=False)
-    parent: str | None = field(compare=False)
-    future: "asyncio.Future[None]" = field(compare=False)
-    queued_at: float = field(default=0.0, compare=False)
-    #: The conductor whose work this is (``turn_class``): within a class, the share
-    #: holding the fewest slots goes first.
-    share: str | None = field(default=None, compare=False)
-    #: Whether the claim read lean (``acquire``'s *lean*); its weight is decided
-    #: when it is granted.
-    lean: bool = field(default=False, compare=False)
-    #: Whether the claim's session runs on an engine of its own (``acquire``'s *own_engine*).
-    own_engine: "OwnEngine" = field(default=False, compare=False)
-
-
-@dataclass
-class _Held:
-    slots: int
-    claims: int = 1
-    #: What each of its slots weighs: 1, :data:`LEAN_WEIGHT`, :data:`EVERY_SERVER_WEIGHT`
-    #: or :data:`OWN_ENGINE_WEIGHT`.
-    weight: float = 1.0
-    #: The parent whose slot this key borrows, if any: ``slots == 0``, or one slot
-    #: weighing the rest of a price main sets past that seat (:meth:`AgentBudget._lend`).
-    lender: str | None = None
-    #: A person's turn admitted past a full budget (:data:`PERSON_OVERDRAFT`).
-    overdraft: bool = False
-    #: An agent turn (a child's or background work's): what the learned cap may count.
-    agent: bool = False
-    #: Asleep before its own retry (:meth:`AgentBudget.off_cap`).
-    retrying: bool = False
-    #: In a tool call past :data:`PARK_SECS` (:meth:`AgentBudget.note_in_tool`).
-    parked: bool = False
-    #: Its last report took it out of a park: a hold may take it (:meth:`AgentBudget.takes_return`).
-    returned: bool = False
-    held_kind: bool = False  # takes_return took its return: a kind the return gate holds
-    #: The price asked at grant that gave it an engine's weight, asked again until it
-    #: says shared (:meth:`AgentBudget._reprice`).
-    price: "OwnEngine" = False
-
-    @property
-    def counts(self) -> bool:
-        """Whether the learned cap counts this turn now: an agent turn with a model
-        call possibly in flight."""
-        return self.agent and not self.retrying and not self.parked
 
 
 class AgentBudget:
@@ -1607,7 +1556,7 @@ def priority_of(start_priority: Any) -> int:
 # module (``monkeypatch.setattr``, ``mock.patch``) reaches every member holding the name
 # (:mod:`kiro_crew._facade_mirror`); the owner never imports this module at run time.
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
-_OWNERS = ("kiro_crew.agent_budget_price",)
+_OWNERS = ("kiro_crew.agent_budget_records", "kiro_crew.agent_budget_price")
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
 #: Name the facade serves but does not bind -> the owner that answers a read of it.
