@@ -721,7 +721,7 @@ rules, the scope notice, memory index, skills index, lessons, steering resources
 member section and work ledger stay withheld
 (`post_compaction_parts(minimal_context=True)`).
 
-### The `[work ledger]` snapshot
+### The `[session ledger]` snapshot
 
 `session_ledger.py` → `render_snapshot` renders a
 compact block (`goal`, `phase`, `next`, the last three `tried`, artifacts, bounded

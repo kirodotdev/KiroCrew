@@ -48,7 +48,7 @@ Publishing never changes permissions. See [artifacts](artifacts.md).
 | `.../pipeline-conductor/scripts/credit_spend.py` | Per-item credit rollup and budget verdict |
 | `.../pipeline-conductor/scripts/spec_check.py` | The spec's closed-value fields, checked once before the run arms |
 | `src/kiro_crew/dashboard/session_control.py` (facade over `src/kiro_crew/dashboard/session_control_parts/`) | Worker-session stand-up and control: `create_session` (`session_create.py`), `send_to_target` (`session_messaging.py`), `read_messages` (`session_status.py`), `stop_target` (`turn_control.py`), `authorize_target` (`target_authorization.py`) |
-| `src/kiro_crew/session_ledger.py` | The conductor's durable item table and the `[work ledger]` snapshot it must not mistake for the record |
+| `src/kiro_crew/session_ledger.py` | The conductor's durable item table and the `[session ledger]` snapshot it must not mistake for the record |
 
 ## The generated agent
 
@@ -336,7 +336,7 @@ interval, and arms the loop with both the full cycle instructions and the exit
 condition. Two cycle-order rules are structural rather than stylistic:
 
 **The ledger is read at the top of every cycle, before the probe.** The
-`[work ledger]` block prefixed onto a nudge turn is a teaser: `render_snapshot`
+`[session ledger]` block prefixed onto a nudge turn is a teaser: `render_snapshot`
 caps the whole block at 1600 characters, every field at 300, and the `tried` list
 at its last 3 entries. A fleet's item table does not fit in that, and every row
 of the action table is a comparison against recorded state, so acting first means

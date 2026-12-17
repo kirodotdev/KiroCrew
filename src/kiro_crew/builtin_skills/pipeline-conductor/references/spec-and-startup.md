@@ -141,7 +141,7 @@ via `monitor_update`, see "Live steering"):
 > PR board, an item body, or a worker transcript to find out WHY something is
 > red — that belongs to the worker that owns it. If a worker is stuck and its
 > status line does not say what it needs, ask it in one line.
-> LEDGER FIRST: one `session_ledger_read` — the injected `[work ledger]` block
+> LEDGER FIRST: one `session_ledger_read` — the injected `[session ledger]` block
 > is a truncated teaser, and every disposition below is a comparison against the
 > recorded item state.
 > THEN PROBE: one `fleet_probe.py --config <path>` call. Act only on ALERT/BANNED
