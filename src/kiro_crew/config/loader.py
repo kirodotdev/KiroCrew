@@ -973,6 +973,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         write_config_atomically,
     )
     from kiro_crew.config.loader_locations import (  # noqa: F401
+        WORKSPACE_FALLBACK_ENV,
         WorkspaceDirUnusable,
         _fall_back_from,
         _fallen_back,

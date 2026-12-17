@@ -1497,6 +1497,7 @@ class TestRestart:
         fallback = fallback_workspace_root()
         fallback.mkdir()
         monkeypatch.setenv("KIROCREW_WORKSPACE", str(fallback))
+        monkeypatch.setenv("KIROCREW_WORKSPACE_IS_FALLBACK", "1")
         with (
             patch("shutil.which", return_value="/usr/local/bin/kirocrew"),
             patch("kiro_crew.cli_server.subprocess.Popen", return_value=MagicMock()) as mock_popen,

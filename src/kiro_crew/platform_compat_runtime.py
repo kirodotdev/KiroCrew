@@ -282,6 +282,7 @@ def _drop_workspace_fallback_for_successor() -> str | None:
     if os.environ.get("KIROCREW_WORKSPACE") != exported:
         return None
     del os.environ["KIROCREW_WORKSPACE"]
+    os.environ.pop("KIROCREW_WORKSPACE_IS_FALLBACK", None)
     return exported
 
 
@@ -289,6 +290,7 @@ def _restore_workspace_fallback(exported: str | None) -> None:
     """Put the export back after an exec that failed: this image keeps running on it."""
     if exported is not None:
         os.environ["KIROCREW_WORKSPACE"] = exported
+        os.environ["KIROCREW_WORKSPACE_IS_FALLBACK"] = "1"
 
 
 def reexec_launcher(launcher: str, args: Sequence[str]) -> None:

@@ -44,6 +44,7 @@ def _forget_workspace_fallback():
     _forget()
     yield
     exported = _switched_to()
+    os.environ.pop("KIROCREW_WORKSPACE_IS_FALLBACK", None)
     if exported is not None and os.environ.get(_ENV) == exported:
         if before is None:
             os.environ.pop(_ENV, None)

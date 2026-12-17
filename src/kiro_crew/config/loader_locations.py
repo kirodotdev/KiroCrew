@@ -203,16 +203,24 @@ def fallback_workspace_root() -> Path:
     return home.with_name(f"{home.name}-workspace")
 
 
+#: Set beside ``KIROCREW_WORKSPACE`` when :func:`_fall_back_from` exported it, so a
+#: value the person set to the same folder is never mistaken for the export.
+WORKSPACE_FALLBACK_ENV = "KIROCREW_WORKSPACE_IS_FALLBACK"
+
+
 def env_without_workspace_fallback(env: Mapping[str, str]) -> dict[str, str]:
     """A copy of *env* for a NEW gateway, without an inherited fallback root.
 
     A gateway on its fallback exports it as ``KIROCREW_WORKSPACE`` to everything it
     starts, an agent's shell included. A gateway started from there (``kirocrew
     restart``) must not read that as a root the person chose, or it would skip the
-    saved root, the default and the saved-root boot wait for good. A value naming
-    another folder is kept.
+    saved root, the default and the saved-root boot wait for good. Only a value
+    carrying :data:`WORKSPACE_FALLBACK_ENV` is the export; any other is kept, even one
+    naming the same folder.
     """
     out = dict(env)
+    if out.pop(WORKSPACE_FALLBACK_ENV, None) is None:
+        return out
     value = out.get("KIROCREW_WORKSPACE")
     if value and os.path.realpath(value) == os.path.realpath(fallback_workspace_root()):
         del out["KIROCREW_WORKSPACE"]
@@ -243,6 +251,7 @@ def _fall_back_from(default: Path | str, default_error: OSError) -> Path:
         # the same root: a volume that mounts later must not give a child its own
         # default, or files it writes land outside this process's outbox.
         os.environ["KIROCREW_WORKSPACE"] = str(root)
+        os.environ[WORKSPACE_FALLBACK_ENV] = "1"
         logger.warning(
             "Kiro Crew could not create the workspace folder %s (%s) and is using %s. "
             "To choose the folder, run `kirocrew setup` or set KIROCREW_WORKSPACE.",

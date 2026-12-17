@@ -215,6 +215,7 @@ def test_a_child_started_after_the_volume_mounts_uses_the_same_root(
     _dead_default(tmp_path, monkeypatch)
     root = loader.workspace_root()
     assert os.environ["KIROCREW_WORKSPACE"] == str(root)
+    assert os.environ[loader.WORKSPACE_FALLBACK_ENV] == "1"
 
     (tmp_path / "gone").mkdir()
     monkeypatch.setattr(loader_locations, "_fallen_back", None)
@@ -258,8 +259,10 @@ def test_an_in_app_restart_does_not_inherit_the_fallback_as_a_choice(
     # An exec that fails keeps this image on its fallback.
     dropped = runtime._drop_workspace_fallback_for_successor()
     assert "KIROCREW_WORKSPACE" not in os.environ
+    assert loader.WORKSPACE_FALLBACK_ENV not in os.environ
     runtime._restore_workspace_fallback(dropped)
     assert os.environ["KIROCREW_WORKSPACE"] == str(root)
+    assert os.environ[loader.WORKSPACE_FALLBACK_ENV] == "1"
 
     # `kirocrew setup` saved a root on a volume that is not mounted yet.
     volume = tmp_path / "saved-volume"
@@ -280,11 +283,17 @@ def test_a_gateway_started_from_an_agent_shell_drops_the_inherited_fallback(
     """`kirocrew restart` run in a shell the fallen-back gateway started."""
     fallback = no_choice.with_name(f"{no_choice.name}-workspace")
     fallback.mkdir()
-    env = {"KIROCREW_WORKSPACE": str(fallback), "PATH": "/bin"}
+    marker = loader.WORKSPACE_FALLBACK_ENV
+    env = {"KIROCREW_WORKSPACE": str(fallback), marker: "1", "PATH": "/bin"}
 
     assert loader.env_without_workspace_fallback(env) == {"PATH": "/bin"}
-    chosen = {"KIROCREW_WORKSPACE": str(tmp_path / "chosen")}
-    assert loader.env_without_workspace_fallback(chosen) == chosen
+    chosen = {"KIROCREW_WORKSPACE": str(tmp_path / "chosen"), marker: "1"}
+    assert loader.env_without_workspace_fallback(chosen) == {
+        "KIROCREW_WORKSPACE": str(tmp_path / "chosen")
+    }
+    # The person set the same folder the warning names: no marker, so it is kept.
+    same = {"KIROCREW_WORKSPACE": str(fallback)}
+    assert loader.env_without_workspace_fallback(same) == same
 
 
 def test_a_value_that_is_not_the_export_survives_an_in_app_restart(
