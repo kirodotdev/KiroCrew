@@ -464,6 +464,10 @@ interface MembersPageRosterColumnProps {
   scrollActiveRowIntoView: (el: HTMLButtonElement | null) => void
   gone: GoneNotice | null
   createOpen: boolean
+  /** The open Bot's thread failed to open (a failed POST, or a slug collision):
+   *  a click on its row retries the open instead of showing or hiding the side
+   *  panel, as on the session row. */
+  threadFailed: boolean
   openAdvanced: () => void
   openQuick: () => void
   postCreateError: PostCreateFailure | null
@@ -482,7 +486,7 @@ interface MembersPageRosterColumnProps {
 export function MembersPageRosterColumn({
   rosterRead, teamsRead, layout, drawers, rosterView, rosterSignals, profileFlight, navigation, teamView,
   activeName, scrollActiveRowIntoView, gone, createOpen, openAdvanced, openQuick, postCreateError, createHeld,
-  importHeld, ownerCheckFailed, slotKeyOf, faceOnStageFor,
+  importHeld, ownerCheckFailed, slotKeyOf, faceOnStageFor, threadFailed,
 }: MembersPageRosterColumnProps) {
   const { t } = useTranslation()
   const [importing, setImporting] = useState(false)
@@ -1060,6 +1064,7 @@ export function MembersPageRosterColumn({
                           faceOnStage={faceOnStageFor === m.name}
                           place={(groupStarts.get(group.id) ?? 0) + i}
                           reorderable={!isMobile && !!m.starred}
+                          reclickPanel={!isMobile && !createOpen && !threadFailed}
                           onStarMove={m.starred ? moveStar : undefined}
                         />
                       ))}
