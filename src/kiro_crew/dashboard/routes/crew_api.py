@@ -4,7 +4,8 @@ Each route but ``/v1/crew/grant`` is served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 The Bot roster wraps the handler of an existing ``/api/*`` route, whose twin stays
 registered for the clients that still call it. So do the artifact library, an artifact's
-version list and its comments, for the machine owner alone (``crew_api_owner_artifacts``).
+version list and its comments, for the machine owner alone (``crew_api_owner_artifacts``),
+and a Bot's goals and their writes (``crew_api_owner_goals``).
 The grant-request and grant routes have
 no twin: they are the owner's side of local authorization (``crew_api_grant_requests``). Nor
 have the approval routes: they name a tool approval by an ``apr_`` id the dashboard's
@@ -109,6 +110,7 @@ from kiro_crew.dashboard.crew_api_knowledge import api_knowledge_search
 from kiro_crew.dashboard.crew_api_models import api_models
 from kiro_crew.dashboard.crew_api_notifications import api_notification_send
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.crew_api_owner_goals import owner_goals_route
 from kiro_crew.dashboard.crew_api_public_approvals import api_approval_list, api_approval_read
 from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
 from kiro_crew.dashboard.crew_api_response_reads import api_response_input_items, api_response_read
@@ -183,6 +185,40 @@ def register(app: web.Application) -> None:
     app.router.add_get(
         "/v1/crew/owner/artifacts/{artifact_id}/comments",
         crew_api_owner_artifacts.api_owner_artifact_comments,
+    )
+    # Twins of the Goals tab's /api/members/{slug}/goals routes, for the machine owner
+    # alone (crew_api_owner_goals).
+    app.router.add_get(
+        "/v1/crew/owner/bots/{slug}/goals",
+        owner_goals_route("crew_api.owner_bots.goals.read", "api_member_goals_get"),
+    )
+    app.router.add_put(
+        "/v1/crew/owner/bots/{slug}/goals/long-term",
+        owner_goals_route("crew_api.owner_bots.goals.write", "api_member_goals_long_term"),
+    )
+    app.router.add_delete(
+        "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}",
+        owner_goals_route("crew_api.owner_bots.goals.remove", "api_member_goals_goal_delete"),
+    )
+    app.router.add_post(
+        "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore",
+        owner_goals_route("crew_api.owner_bots.goals.restore", "api_member_goals_goal_restore"),
+    )
+    app.router.add_put(
+        "/v1/crew/owner/bots/{slug}/goals/key-results",
+        owner_goals_route("crew_api.owner_bots.key_results.write", "api_member_goals_key_results"),
+    )
+    app.router.add_delete(
+        "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}",
+        owner_goals_route(
+            "crew_api.owner_bots.key_results.remove", "api_member_goals_key_result_delete"
+        ),
+    )
+    app.router.add_post(
+        "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore",
+        owner_goals_route(
+            "crew_api.owner_bots.key_results.restore", "api_member_goals_key_result_restore"
+        ),
     )
     app.router.add_get("/v1/models", api_models)
     # One store for the Idempotency-Key of every Public POST that reads it.
