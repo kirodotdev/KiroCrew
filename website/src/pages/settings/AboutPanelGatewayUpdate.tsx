@@ -434,6 +434,11 @@ export function AboutPanelGatewayUpdates({
   const installedWaiting = offerWaiting === 'installed'
   const restartReadyVersion = installedWaiting ? gwTarget : ''
   const installing = useAppSelector(selectUpdateInstalling)
+  // A headless Windows desktop install checks the desktop app's own feed, whose
+  // answer carries no changelog lines, as a policy provider's does: an empty
+  // answer there says nothing about the update.
+  const desktopFeedCheck = useAppSelector(s => s.dashboard.status?.update_managed_by) === 'electron'
+  const checkCarriesNoChanges = gwManagedByCommand || desktopFeedCheck
   // The version the In-app Update button names, and whether the step's one
   // button names a version at all: when it does, the button is the step's
   // whole statement and no "is available" line repeats it.
@@ -628,12 +633,13 @@ export function AboutPanelGatewayUpdates({
             <AboutPanelUpdateChanges
               notes={newestIsLocal ? gwChanges : ''}
               sinceBuild
-              checked={!showManualUpdate && !gwManagedByCommand && newestIsLocal && gwCheck.isSuccess}
+              checked={!showManualUpdate && !checkCarriesNoChanges && newestIsLocal && gwCheck.isSuccess}
               version={gwTargetDisplay || gwStatusLatestDisplay || namedTarget || gwStatusLatest}
               // A checkout that applies its own update: its check carries the
               // changelog lines, and this tab has not run the newest one yet.
-              // A command-managed install's provider check carries none.
-              onLoad={!showManualUpdate && !gwManagedByCommand && (!newestIsLocal || !gwCheck.isSuccess) ? () => gwCheck.mutate() : undefined}
+              // A command-managed install's provider check carries none, nor
+              // does a headless desktop install's feed check.
+              onLoad={!showManualUpdate && !checkCarriesNoChanges && (!newestIsLocal || !gwCheck.isSuccess) ? () => gwCheck.mutate() : undefined}
               loading={gwCheck.isPending}
             />
           )}

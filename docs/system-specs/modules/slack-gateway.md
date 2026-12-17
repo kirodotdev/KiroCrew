@@ -1273,7 +1273,10 @@ take the hold in `cli.main` after argument parsing.
   unless the installer outlived its 900 s bound, when the gateway is left stopped.
   An insider feed may name stable's installer, which the publish lane mirrors there. The next start clears
   the arm once the armed version runs, or turns the helper's failure into
-  `pending_apply_error`. `kirocrew update` there verifies now and arms (gateway
+  `pending_apply_error`. `kirocrew update` there repeats the helper's last failure
+  unless it names a version this install runs or has passed, no arm for it is left,
+  and it is not the 900 s timeout (a start the desktop app hosts on that version
+  clears the arm, not the record), verifies now and arms (gateway
   running) or hands off at once (none running), and exits 1 on any refusal; a
   person's `kirocrew stop` installs an armed update and leaves the gateway stopped.
   None of these three (boot hand-off, `kirocrew update`, `kirocrew stop`) runs while
