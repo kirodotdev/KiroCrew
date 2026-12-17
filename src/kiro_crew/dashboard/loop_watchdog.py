@@ -885,8 +885,8 @@ class LoopStallWatchdog:
             if unless_beat_since is not None and unless_beat_since != self._beat_generation:
                 return False
             if (
-                runtime_fabric_on()
-                and unless_beat_since is not None
+                unless_beat_since is not None
+                and runtime_fabric_on()
                 and self._alarm_due_at is not None
                 and self._now() + seconds < self._alarm_due_at
             ):
