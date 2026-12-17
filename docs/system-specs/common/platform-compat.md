@@ -706,7 +706,10 @@ host refuses to start (thread or commit exhaustion) raises its error to the buil
 so from the getter where the caller submits, as the stdlib's first `submit` raised it
 to the same caller, and nothing of the pool is kept; the next getter call builds it
 again. A refused growth start leaves the queue to the running workers, and the next
-`submit` asks again. It subclasses `ThreadPoolExecutor` because
+`submit` asks again. A worker finds the queue empty and marks itself idle (one
+`_idle_semaphore` token) in one step under `submit`'s lock, the lock `submit` queues a call
+and takes a token under, so a call that takes a token always has an idle worker to run it,
+and one that finds none asks the grower. It subclasses `ThreadPoolExecutor` because
 `loop.set_default_executor` accepts nothing else, and keeps `_work_queue` because
 `turn_timing` and `cron_queue_depth()` read its depth. Its threads are daemons:
 `shutdown()` stops them with one sentinel (and `cancel_futures` cancels queued work),
@@ -771,8 +774,9 @@ worker) and `test/test_enqueue_only_pool.py` (`submit` returns while a growth st
 held; a refused first start raises where the pool is built; a refused growth start
 leaves the call to the running worker; a spawn whose pool cannot be built raises the
 start error; cap, results and errors; cancel and shutdown; a worker counts as idle
-once; a dropped pool's threads stop; a call that waited 2 s logs its wait, run and
-name and no argument, an `asyncio.to_thread` call logs the function it ran, one under
+once; a call queued while the worker turns idle leaves one token per idle worker; a
+dropped pool's threads stop; a call that waited 2 s logs its wait, run and name and no
+argument, an `asyncio.to_thread` call logs the function it ran, one under
 1 s logs nothing, and ten slow calls in a minute log
 once with the next line's `suppressed=9`; at a normal interpreter exit a running call and a
 queued call on a live pool, and a running call on a pool shut down without `wait` and
