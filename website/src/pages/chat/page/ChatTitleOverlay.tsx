@@ -43,7 +43,9 @@ interface ChatTitleOverlayProps {
   pinFoldRef: MutableRefObject<HTMLDivElement | null>
   pinned: PinnedPromptState | null
   scrollToPinnedPrompt: (target: number) => void
-  scrollTranscriptBy: (dy: number) => void
+  scrollTranscriptBy: (dy: number) => boolean | void
+  /** Counts a gesture the pinned card forwards as the reader's own input. */
+  noteReaderInput?: () => void
   setPinExpanded: Dispatch<SetStateAction<boolean>>
   activePoppedOut: boolean
   focusActivePopout: (id: string) => void
@@ -106,7 +108,7 @@ const TipClickable = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<typeof 
  */
 export default function ChatTitleOverlay({
   embedMode, popout, activeSlot, dispatch, filteredSlots, isMobile, titleInTopbar, activityOpen, setActionError, showActionError, onPinCollapsedHeight, pinCardRef, pinExpanded, pinFoldRef, pinned,
-  scrollToPinnedPrompt, scrollTranscriptBy, setPinExpanded, activePoppedOut, focusActivePopout, openActivePopout, returnSelfToMain, splitFeatureEnabled, currentSlot, headerColorStyle, headerBand = true, effectiveMode, title,
+  scrollToPinnedPrompt, scrollTranscriptBy, noteReaderInput, setPinExpanded, activePoppedOut, focusActivePopout, openActivePopout, returnSelfToMain, splitFeatureEnabled, currentSlot, headerColorStyle, headerBand = true, effectiveMode, title,
   activeIsSplitAnchor, editingTitle, enterSplit, setEditingTitleSlot, setSidebarPinned, sidebarAutoHidden, sidebarPinned, sidePanelDock, splitAnchorForActive, toggleAct, openSidebar, sidebarOnScreen,
   sidebarOpen, sidePanelWantsMount, mobileNewSessionItem, mobileSessionsToggle, onPromote, promoting, onOpenSearch,
 }: ChatTitleOverlayProps) {
@@ -341,6 +343,7 @@ export default function ChatTitleOverlay({
             onCollapsedHeight={onPinCollapsedHeight}
             promptKey={pinCandidateKey(pinned.idx, pinned.ts)}
             scrollTranscriptBy={scrollTranscriptBy}
+            onReaderInput={noteReaderInput}
           />
         )}
       </div>
