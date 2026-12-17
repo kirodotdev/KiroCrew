@@ -331,6 +331,37 @@ class TestTheUserStopMark:
         disable.assert_not_called()
         assert not _record_path(home, kept_grants.USER_STOP_FILE).exists()
 
+    @pytest.mark.parametrize("holder_pid", [None, 4242])
+    @pytest.mark.parametrize("earlier", [False, True])
+    def test_service_disable_withdraws_its_mark_when_a_hand_started_gateway_holds_the_lock(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, holder_pid: int | None, earlier: bool
+    ) -> None:
+        # The unit sits in ``activating (auto-restart)``: the stop "ran", but a
+        # gateway started by hand holds gateway.lock and runs on. It must not
+        # read the mark and drop its kept grants at its next restart.
+        from kiro_crew import cli_server, cli_server_stop
+        from kiro_crew.gateway_lock import LockHolder
+        from kiro_crew.service import controller
+
+        mark = _record_path(home, kept_grants.USER_STOP_FILE)
+        if earlier:
+            assert kept_grants.mark_user_stop("cli")
+        holder = LockHolder(pid=holder_pid, alive=holder_pid is not None, source="flock_owner")
+        monkeypatch.setattr(cli_server_stop, "lock_holder", lambda _home: holder)
+        monkeypatch.setattr(controller, "current_platform", lambda: controller.Platform.SYSTEMD)
+        monkeypatch.setattr(cli_server.service_controller, "disable_service", lambda cb: (0, True))
+        monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: False)
+        monkeypatch.setattr(cli_server.service_controller, "unit_home_refusal", lambda h: None)
+        monkeypatch.setattr(cli_server, "sel", MagicMock())
+        if holder_pid is None:
+            assert cli_server._service_cmd(SimpleNamespace(service_action="disable")) == 0
+            assert mark.exists()
+            return
+        with pytest.raises(SystemExit) as exc:
+            cli_server._service_cmd(SimpleNamespace(service_action="disable"))
+        assert exc.value.code == 1
+        assert mark.exists() == earlier  # a mark from before this call is not ours to remove
+
     def test_a_gateway_without_a_dashboard_keeps_and_records_yolo_too(self) -> None:
         # The headless server boot runs the same restore, which arms the recorder.
         import inspect

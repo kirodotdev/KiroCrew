@@ -133,6 +133,19 @@ def _service_cmd(args: argparse.Namespace) -> int:
             # already stopped, leaves the gateway as it was.
             if marked and not earlier and not stop_ran:
                 kept_grants.withdraw_user_stop()
+            elif stop_ran:
+                # A gateway started by hand can hold this home's lock while the
+                # unit crash-loops in ``activating``: the stop "ran" but ended
+                # nothing the mark is for. Take back a mark this call wrote and
+                # exit 1 naming the holder, as ``kirocrew stop`` does.
+                from kiro_crew.cli_server_stop import _refuse_if_gateway_outlived_service_stop
+
+                try:
+                    _refuse_if_gateway_outlived_service_stop()
+                except SystemExit:
+                    if marked and not earlier:
+                        kept_grants.withdraw_user_stop()
+                    raise
         else:
             rc = service_controller.enable_service()
         sel().log_api_access(
