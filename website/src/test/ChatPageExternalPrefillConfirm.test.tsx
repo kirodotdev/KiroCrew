@@ -476,6 +476,21 @@ describe('useExternalPrefillReviewDialog', () => {
     expect(run).not.toHaveBeenCalled()
     expect(within(screen.getByRole('dialog')).getByText('held text')).toBeInTheDocument()
   })
+
+  it.each([
+    ['the other page mounted first', ['other', 'chat']],
+    ['the other page mounted last', ['chat', 'other']],
+  ])('opens the dialog of the page showing the marked slot while a page showing another slot stays mounted (%s)', (_name, order) => {
+    markExternalPrefill('slot-1')
+    function Dialog({ slot }: { slot: string }) { return <>{useExternalPrefillReviewDialog(slot)}</> }
+    for (const name of order) render(<Dialog slot={name === 'chat' ? 'slot-1' : 'slot-9'} />)
+    const run = vi.fn()
+    let passed = true
+    act(() => { passed = passExternalPrefillReview(['slot-1'], run, 'held text') })
+    expect(passed).toBe(false)
+    expect(run).not.toHaveBeenCalled()
+    expect(within(screen.getByRole('dialog')).getByText('held text')).toBeInTheDocument()
+  })
 })
 
 describe('useExternalPrefillReviewDialog: Submit is not ready right after the dialog comes up', () => {
