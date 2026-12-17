@@ -10,8 +10,13 @@ with its companion (``living-ui`` with ``living-ui-blocks``) or not at all.
 
 The same rule also reaches a skill of a trusted workspace's ``.kiro/skills``. A scope
 read walks no ``skill://`` entry inside the ``.kiro`` folder of a trusted or an
-untrusted workspace. It also walks no entry with a part that starts with "." at or
-after the first part that holds a wildcard. The skills of such an entry hold no name.
+untrusted workspace. Where ``skill_trust.project_skill_traversal_supported()`` is
+false, as on Windows, an entry counts as inside that folder only when it spells the
+folder as the session's project path does. A scope read also walks no entry with a
+part at or after the first part that holds a wildcard that the catalog's walk of a
+mapping skips: a name that starts with ".", ``node_modules``, ``__pycache__`` or
+``site-packages``. The skills of such an entry hold no name. Neither does a file
+that a wildcard matches through such a folder below the entry's literal prefix.
 
 The tests resolve a session's scope as the ``skill_search`` route does, with
 ``agent_discovery.session_skill_globs``. A test that searches or reads goes through the
@@ -763,6 +768,16 @@ def test_a_mapping_whose_folder_the_fence_refuses_is_not_walked(
     assert not [path for path in reads if refused.resolve() in path.parents]
 
 
+_NO_CANONICAL_KEY = pytest.mark.skipif(
+    not skill_trust.project_skill_traversal_supported(),
+    reason="without project_skill_traversal_supported() there is no canonical trust key, "
+    "so only the given spelling of the project's .kiro folder counts. "
+    "test_a_workspace_relative_mapping_is_not_walked_through_a_link[untrusted-*] pins "
+    "that spelling on every host",
+)
+
+
+@_NO_CANONICAL_KEY
 @pytest.mark.parametrize("provider", _PROVIDERS)
 def test_a_mapping_of_a_checkouts_kiro_folder_by_its_real_path_is_not_walked(
     rig: _Rig, provider: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -822,6 +837,148 @@ def test_a_mapped_skill_in_a_dot_folder_past_a_wildcard_holds_no_name(
     rows = _rows(rig, only, "stacked")
     wanted = (rig.kiro / "skills" / "gh-stack" / "SKILL.md").resolve()
     assert [Path(row["path"]).resolve() for row in rows] == [wanted]
+
+
+#: The names of ``skills_discovery._VENDORED_DIR_NAMES``. The catalog's walk of a
+#: mapping does not descend a folder of one of these names.
+_VENDORED = ("node_modules", "__pycache__", "site-packages")
+
+
+def _pruned_walks(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """A list that collects the globs of each ``kas_skill_scope._skill_files`` call
+    with a ``prune`` argument after this call.
+
+    ``with_named_skill_allows`` makes such a call to read the names the scope holds.
+    """
+    walks: list[list[str]] = []
+    files = kas_skill_scope._skill_files
+
+    def recorded(globs: list[str], **kwargs: Any) -> tuple[dict[str, str | None], bool]:
+        if kwargs.get("prune") is not None:
+            walks.append(list(globs))
+        return files(globs, **kwargs)
+
+    monkeypatch.setattr(kas_skill_scope, "_skill_files", recorded)
+    return walks
+
+
+@pytest.mark.parametrize("provider", _PROVIDERS)
+@pytest.mark.parametrize("vendored", _VENDORED)
+def test_a_mapped_skill_in_a_vendored_folder_a_wildcard_matches_holds_no_name(
+    rig: _Rig, provider: str, vendored: str, tmp_path: Path
+) -> None:
+    root = tmp_path / "vendored"
+    _skill(root, "gh-stack", "Manages stacked pull requests.", "Vendored.", folder=vendored)
+    spec = _spec(rig, allows=("gh-stack",))
+    spec["resources"].append(f"skill://{root}/*/SKILL.md")
+    _agent("named", spec)
+    only = _scope(rig, "named", provider)
+
+    assert _global_glob(rig, "gh-stack") in (only or [])
+    rows = _rows(rig, only, "stacked")
+    wanted = (rig.kiro / "skills" / "gh-stack" / "SKILL.md").resolve()
+    assert [Path(row["path"]).resolve() for row in rows] == [wanted]
+
+
+@pytest.mark.parametrize("provider", _PROVIDERS)
+@pytest.mark.parametrize("vendored", _VENDORED)
+def test_a_mapping_with_a_vendored_part_past_its_first_wildcard_is_not_read(
+    rig: _Rig, provider: str, vendored: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "vendored"
+    _skill(root / "one", "gh-stack", "Manages stacked pull requests.", "Vendored.", folder=vendored)
+    entry = f"{root}/*/{vendored}/SKILL.md"
+    spec = _spec(rig, allows=("gh-stack",))
+    spec["resources"].append(f"skill://{entry}")
+    _agent("named", spec)
+    reads = _name_reads(monkeypatch)
+    walked = _pruned_walks(monkeypatch)
+
+    assert _global_glob(rig, "gh-stack") in (_scope(rig, "named", provider) or [])
+    assert not [path for path in reads if root.resolve() in path.parents]
+    assert walked and not [globs for globs in walked if entry in globs]
+
+
+@pytest.mark.parametrize("provider", _PROVIDERS)
+@pytest.mark.parametrize("vendored", _VENDORED)
+def test_a_mapping_whose_literal_prefix_ends_in_a_vendored_folder_keeps_its_names(
+    rig: _Rig, provider: str, vendored: str, tmp_path: Path
+) -> None:
+    root = tmp_path / "vendored" / vendored
+    copy = _skill(root, "gh-stack", "Manages stacked pull requests.", "Vendored.", folder="copy")
+    entry = f"{root}/*/SKILL.md"
+    spec = _spec(rig, allows=("gh-stack",))
+    spec["resources"].append(f"skill://{entry}")
+    _agent("named", spec)
+    only = _scope(rig, "named", provider)
+
+    assert only == [_mapped_glob(rig), entry]
+    [row] = _rows(rig, only, "stacked")
+    assert Path(row["path"]).resolve() == copy.resolve()
+    page = _read(rig, row["key"], only)
+    assert isinstance(page, SkillBodyPage), page
+    assert "Vendored." in page.content
+
+
+@pytest.mark.parametrize("provider", _PROVIDERS)
+@pytest.mark.parametrize("bound, added", [(3, False), (4, True)], ids=["past-bound", "at-bound"])
+def test_a_file_a_vendored_folder_prunes_counts_toward_the_file_bound(
+    rig: _Rig,
+    provider: str,
+    bound: int,
+    added: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    root = tmp_path / "vendored"
+    for vendored in _VENDORED:
+        _skill(
+            root / vendored,
+            "gh-stack",
+            "Manages stacked pull requests.",
+            "Vendored.",
+            folder="copy",
+        )
+    spec = _spec(rig, allows=("gh-stack",))
+    spec["resources"].append(f"skill://{root}/**/SKILL.md")
+    _agent("named", spec)
+    monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", bound)
+    reads = _name_reads(monkeypatch)
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew"):
+        only = _scope(rig, "named", provider)
+    assert (_global_glob(rig, "gh-stack") in (only or [])) is added
+    warned = [
+        logger
+        for logger, _text in _bound_warnings(caplog)
+        if logger == "kiro_crew.agent_sdk.named_skill_allows"
+    ]
+    assert bool(warned) is not added
+    assert not [path for path in reads if root.resolve() in path.parents]
+
+
+@pytest.mark.parametrize("provider", _PROVIDERS)
+@pytest.mark.parametrize("pruning_first", [True, False], ids=["pruning-first", "reading-first"])
+def test_a_file_one_mapping_prunes_holds_the_name_another_mapping_reads(
+    rig: _Rig, provider: str, pruning_first: bool, tmp_path: Path
+) -> None:
+    root = tmp_path / "vendored"
+    _skill(
+        root / "node_modules",
+        "gh-stack",
+        "Manages stacked pull requests.",
+        "Vendored.",
+        folder="copy",
+    )
+    pruning = f"{root}/**/SKILL.md"
+    reading = f"{root}/node_modules/*/SKILL.md"
+    entries = [pruning, reading] if pruning_first else [reading, pruning]
+    spec = _spec(rig, allows=("gh-stack",))
+    spec["resources"].extend(f"skill://{entry}" for entry in entries)
+    _agent("named", spec)
+
+    assert _scope(rig, "named", provider) == [_mapped_glob(rig), *entries]
 
 
 @pytest.mark.parametrize("provider", _PROVIDERS)

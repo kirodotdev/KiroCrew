@@ -9176,11 +9176,20 @@ or companion whose file resolves outside its tree, and outside the roots
 `skills_discovery._trusted_skill_roots` trusts (the installed `kiro_crew` package
 and the data home's `apps` folder), is left out, as the catalog's walk of that tree
 leaves out such a link. A `skill://` entry inside the workspace's `.kiro` folder is
-not read for the names the scope holds. An entry with a part that starts with `.` at
-or after its first wildcard, such as `skill://~/src/*/.kiro/skills/*/SKILL.md`, is
-not read for them either, as the catalog's walk of a mapping skips every folder
-whose name starts with `.` (`skills_discovery._skippable_skill_dir`). The catalog
-still matches either kind of entry against the rows its other roots list, such as
+not read for the names the scope holds. On Windows, which gives no canonical trust
+key, an entry counts as inside that folder only when it spells the folder as the
+session's project path does. The catalog's walk of a mapping does not descend a
+folder whose name starts with `.`, or a `node_modules`, `__pycache__` or
+`site-packages` folder (`skills_discovery._skippable_skill_dir`). An entry with such
+a part at or after its first wildcard, such as
+`skill://~/src/*/.kiro/skills/*/SKILL.md` or
+`skill://~/src/*/node_modules/SKILL.md`, is not read for those names either. A file
+that a wildcard matches through such a folder below the entry's literal prefix holds
+no name, because the catalog does not serve it. The file still counts toward
+`kas_skill_scope._MAX_SKILL_FILES`, the most skill files one read covers. An entry whose literal
+prefix itself ends inside such a folder, such as
+`skill://~/src/node_modules/*/SKILL.md`, still holds the names of its files. The
+catalog still matches either kind of entry against the rows its other roots list, such as
 the trusted workspace's `.kiro/skills`, so a skill it selects that way holds no
 name, and a named skill of that name can join beside it. An entry that
 reaches the `.kiro` folder by another path, such as through a link outside it, is

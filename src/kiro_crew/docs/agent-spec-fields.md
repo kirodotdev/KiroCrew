@@ -1136,8 +1136,15 @@ which lists such a skill only when the agent inherits its tree. A skill the spec
 also denies or asks for is left out. A skill whose name, or whose folder name
 in any case, the agent's scope already holds is left out too, so a mapped copy keeps
 its key and a `$` token of its folder name still loads it. The skills of a
-`skill://` entry inside the workspace's `.kiro` folder, or of one with a part that
-starts with `.` at or after its first wildcard, hold no name for this check. A skill with a
+`skill://` entry inside the workspace's `.kiro` folder hold no name for this check,
+when the entry spells that folder as the session's project path does or by its real
+path. On Windows only the first spelling counts, because Kiro Crew resolves no
+project path there. The skills of an entry with a part at or after its first
+wildcard that starts with `.` or is `node_modules`, `__pycache__` or
+`site-packages` hold no name either. A file that
+a wildcard matches through such a folder holds no name either, unless the folder is
+part of the entry's path before its first wildcard, because Crew's skill catalog
+does not serve such a file. A skill with a
 companion (`living-ui` with `living-ui-blocks`) joins the scope with it or not at
 all. Both checks also apply to the companion, unless the agent's scope already
 holds that same file. A skill whose folder, or whose companion's folder, links to a

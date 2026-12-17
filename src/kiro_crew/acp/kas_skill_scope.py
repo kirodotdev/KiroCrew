@@ -59,7 +59,7 @@ import os
 import stat
 import time
 import weakref
-from collections.abc import Collection, Generator
+from collections.abc import Callable, Collection, Generator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -111,14 +111,21 @@ def _literal(name: str) -> bool:
 
 
 def _skill_files(
-    globs: list[str], *, ordered: bool = True, skip: Collection[str] = ()
+    globs: list[str],
+    *,
+    ordered: bool = True,
+    skip: Collection[str] = (),
+    prune: Callable[[str], Callable[[str], bool] | None] | None = None,
 ) -> tuple[dict[str, str | None], bool]:
     """Each skill file *globs* match, as its path mapped to its :func:`_skill_name`,
     and whether the walk read every match.
 
     A file two globs match is read and counted once. A path in *skip* counts
     without being read or listed. A match whose ``stat`` fails, such as one behind
-    a folder the process may not search, counts as no file. The walk stops past
+    a folder the process may not search, counts as no file. *prune* maps each
+    pattern to ``None`` or to a predicate of the pattern's matches. A file that the
+    predicate is true for counts, but only a pattern whose predicate is not true
+    for the file reads and lists it. The walk stops past
     :data:`_MAX_SKILL_FILES` files and then answers ``False``. With *ordered*, each
     pattern's matches are listed whole and read in sorted order. Without it, they
     are read in the order the file system lists them, so the listing also stops at
@@ -126,14 +133,23 @@ def _skill_files(
     """
     names: dict[str, str | None] = {}
     counted: set[str] = set()
+    pruned: set[str] = set()
     for pattern in globs:
+        skips = prune(pattern) if prune is not None else None
         matches = glob.iglob(pattern, recursive=True)
         for match in sorted(matches) if ordered else matches:
-            if match in counted or not os.path.isfile(match):
+            if match in counted and match not in pruned:
                 continue
-            counted.add(match)
-            if len(counted) > _MAX_SKILL_FILES:
-                return names, False
+            if match not in counted:
+                if not os.path.isfile(match):
+                    continue
+                counted.add(match)
+                if len(counted) > _MAX_SKILL_FILES:
+                    return names, False
+            if skips is not None and skips(match):
+                pruned.add(match)
+                continue
+            pruned.discard(match)
             if match not in skip:
                 names[match] = _skill_name(Path(match))
     return names, True
