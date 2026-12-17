@@ -1049,7 +1049,7 @@ describe('CommandBarOverlay rows', () => {
     // so the mock answers with the thunk's shape.
     resolvingDispatch()
     await pressAndSettle(rows[0], onClose)
-    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'slot-a', announceOnMissing: true, gesture: true })
+    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'slot-a', announceOnMissing: true, gesture: true, opensTab: true })
   })
 
   it('never drops a blocked session: past the cap a final row counts the rest and reveals them', () => {
@@ -1123,6 +1123,7 @@ describe('CommandBarOverlay rows', () => {
       key: 'slot-new',
       announceOnMissing: true,
       gesture: true,
+      opensTab: true,
     })
   })
 
@@ -1186,7 +1187,7 @@ describe('CommandBarOverlay rows', () => {
     // Activation still targets the session's own key.
     resolvingDispatch()
     await pressAndSettle(untitled, onClose)
-    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'chat-4-1785440411', announceOnMissing: true, gesture: true })
+    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'chat-4-1785440411', announceOnMissing: true, gesture: true, opensTab: true })
   })
 
   it('labels an untitled recent row "Untitled session", not its key (#20910)', async () => {
@@ -1202,7 +1203,7 @@ describe('CommandBarOverlay rows', () => {
     expect(rows[1].textContent).toContain('Named thread')
     resolvingDispatch()
     await pressAndSettle(rows[0], onClose)
-    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'chat-5-1785440411', announceOnMissing: true, gesture: true })
+    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'chat-5-1785440411', announceOnMissing: true, gesture: true, opensTab: true })
   })
 
   it('still finds an untitled session row by its key once the key is no longer shown', async () => {
@@ -1216,7 +1217,7 @@ describe('CommandBarOverlay rows', () => {
     expect(hit).toBeTruthy()
     resolvingDispatch()
     await pressAndSettle(hit!, onClose)
-    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'chat-5-1785440411', announceOnMissing: true, gesture: true })
+    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'chat-5-1785440411', announceOnMissing: true, gesture: true, opensTab: true })
   })
 
   it('names an open slot the backend titles "New Session…" as "Untitled session", found by its key (#29748)', () => {
