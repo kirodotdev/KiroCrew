@@ -541,6 +541,14 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # ~/.ssh and credential helpers, which the sandbox hides.
         "apps/git_install.py::_run_clone",
         "apps/git_install.py::_cloned_head",
+        # Reads the owner's own TLS and credential-helper keys from their global
+        # and system git config, for an owner-designated registry transfer only.
+        # Fixed list argv (`git config --get <constant key>` and one constant
+        # `--get-regexp`), the validated absolute git, a neutral temp cwd, and no
+        # repository in scope, so nothing an agent or a repository supplies
+        # reaches the spawn. NOT sandbox-routed because it reads the owner's
+        # config, which the sandbox hides.
+        "apps/registry_pipeline/checkout.py::_config",
         # The SINGLE shared gh spawn chokepoint (github_runner.run_gh), serving
         # the app registry's private fetch (`gh_credential`), an app's
         # `ctx.github_cli` (`github_cli_sdk`), and any future gh caller.
