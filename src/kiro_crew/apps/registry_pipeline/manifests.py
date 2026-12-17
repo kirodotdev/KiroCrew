@@ -288,9 +288,10 @@ async def _fetch_app_manifest(
         # The owner's ssh agent is one of those credentials: the pinned fetch and
         # the plain clone below pass owner_designated as the socket request, and
         # wrap_argv re-judges it against the tier. The credentialed branch is an
-        # HTTP fetch and needs no agent.
+        # HTTP fetch and needs no agent. Git LFS downloads nothing before an
+        # install: only app.json is read.
         if owner_designated:
-            clone_env = minimal_env()
+            clone_env = minimal_env(GIT_LFS_SKIP_SMUDGE="1")
             sandbox_mode = await asyncio.to_thread(_context_clone_sandbox_mode, git_url)
             _sel_credential_grant("fetch_app_manifest", git_url)
         else:
@@ -366,7 +367,7 @@ async def _fetch_app_manifest(
             # TRANSFER only (``--no-checkout``): fetch the objects under the
             # isolated transfer env (plus the owner subset when owner-designated);
             # the working tree is populated by a LOCAL checkout under the normal env
-            # so LFS and filter drivers resolve. No LFS pin on the transfer.
+            # so filter drivers resolve. No LFS pin on the transfer.
             clone_cmd = [
                 git_bin,
                 *_HOOKS_NEUTRALIZER_ARGV,
