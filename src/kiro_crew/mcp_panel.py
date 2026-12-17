@@ -244,6 +244,15 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                     "keep the stored ones, or pass [] to remove them"
                 )
             page["widgets"] = widgets
+        # Optional too, with the same keep-when-absent rule: the page's refresh scripts.
+        refresh = args.get("refresh")
+        if refresh is not None:
+            if not isinstance(refresh, list):
+                return (
+                    "Error: `refresh` must be a list of refresh scripts -- leave it out "
+                    "to keep the stored ones, or pass [] to remove them"
+                )
+            page["refresh"] = refresh
         sk, err = _strict_session_key()
         if err:
             return err

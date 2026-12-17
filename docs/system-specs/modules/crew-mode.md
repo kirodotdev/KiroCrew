@@ -4261,7 +4261,7 @@ view: a stage opened for another of its sessions closes the older one.
   "not now" (a reversible step goes ahead on the safe default and is noted on
   the Dashboard tab; an irreversible one is left and recorded there as waiting).
   Before any thread check, right after the pause check, a Heartbeat wake starts
-  the Bot page's own refresh jobs (`dashboard/page_refresh.run_for_heartbeat`):
+  the Bot page's own refresh jobs (`dashboard/page_refresh.run_page_refresh`):
   each enabled script cron whose installer key is
   `dashboard-refresh:<slug>:<type>` and whose `member_id` is the Bot's, through
   `CronService.trigger_run` (a job with a run in flight is left to it). Their

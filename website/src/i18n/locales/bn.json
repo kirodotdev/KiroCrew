@@ -21145,7 +21145,14 @@
       "bots_pause_result_finishing": "থামানো হয়েছে, টার্ন এখনো শেষ হচ্ছে: {{names}}",
       "bots_pause_result_failed": "থামানো গেল না: {{names}}",
       "bots_resume_result_done": "আবার চালু হয়েছে: {{names}}",
-      "bots_resume_result_failed": "আবার চালু করা গেল না: {{names}}"
+      "bots_resume_result_failed": "আবার চালু করা গেল না: {{names}}",
+      "dashboardRefresh": {
+        "button": "রিফ্রেশ করুন",
+        "updated": "{{source}} · {{ago}} আপডেট হয়েছে",
+        "never": "{{source}} · এখনও কোনো ডেটা নেই",
+        "failed": "{{source}} · শেষ রান ব্যর্থ হয়েছে",
+        "too_soon": "{{seconds}} সেকেন্ড পরে আবার"
+      }
     },
     "tasksCapacityCard": {
       "title": "কাজ ও সামর্থ্য",

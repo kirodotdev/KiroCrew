@@ -22145,7 +22145,14 @@
       "bots_resume_action_one": "Возобновить {{count}} Bot",
       "bots_resume_action_few": "Возобновить {{count}} Bot",
       "bots_resume_action_many": "Возобновить {{count}} Bot",
-      "bots_resume_action_other": "Возобновить {{count}} Bot"
+      "bots_resume_action_other": "Возобновить {{count}} Bot",
+      "dashboardRefresh": {
+        "button": "Обновить",
+        "updated": "{{source}} · обновлено {{ago}}",
+        "never": "{{source}} · данных пока нет",
+        "failed": "{{source}} · последний запуск не удался",
+        "too_soon": "Снова через {{seconds}} с"
+      }
     },
     "tasksCapacityCard": {
       "title": "Задачи и ёмкость",

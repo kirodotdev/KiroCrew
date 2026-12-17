@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import CrewDashboardLoading from './CrewDashboardLoading'
+import DashboardRefreshBar from './DashboardRefreshBar'
 import DashboardPreviewLabel from '../chat/DashboardPreviewLabel'
 import DashboardPreviewActions, { DashboardPreviewOutcomeNote, usePreviewHandover } from '../chat/DashboardPreviewActions'
 import { MEMBER_DASHBOARD_QUERY_PREFIX } from '../../hooks/useWebSocket'
@@ -61,6 +62,7 @@ export default function CrewDashboardTab({ slug, member, displayName, avatar, on
         <DashboardPreviewActions slug={slug} member={member} stagedMs={stagedMs} onDone={leave} />
       )}
       {!showPreview && outcome && <DashboardPreviewOutcomeNote outcome={outcome} name={name} />}
+      {!showPreview && <DashboardRefreshBar slug={slug} member={member} />}
       <ErrorBoundary>
         {/* The same loading treatment the dashboard draws for its read and mint
             steps (CrewDashboardLoading): the chunk download is the first of the

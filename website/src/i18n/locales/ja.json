@@ -20645,7 +20645,14 @@
       "bots_pause_result_finishing": "一時停止しました（ターンは終了処理中）：{{names}}",
       "bots_pause_result_failed": "一時停止できませんでした：{{names}}",
       "bots_resume_result_done": "再開しました：{{names}}",
-      "bots_resume_result_failed": "再開できませんでした：{{names}}"
+      "bots_resume_result_failed": "再開できませんでした：{{names}}",
+      "dashboardRefresh": {
+        "button": "更新",
+        "updated": "{{source}} · {{ago}}に更新",
+        "never": "{{source}} · まだデータがありません",
+        "failed": "{{source}} · 前回の実行は失敗しました",
+        "too_soon": "{{seconds}} 秒後に再度可能"
+      }
     },
     "tasksCapacityCard": {
       "title": "タスクと処理能力",

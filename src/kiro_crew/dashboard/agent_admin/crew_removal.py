@@ -156,7 +156,7 @@ def _reclaim_deleted_member_crew_log(name: str, cfg: KiroCrewConfig) -> None:
 async def _remove_goal_check_ins(
     crons: Any, name: str, cfg: KiroCrewConfig, actor: str
 ) -> list[str] | None:
-    """Remove a deleted crewmate's goal check-in schedules. Never raises.
+    """Remove a deleted crewmate's goal check-ins and page refresh jobs. Never raises.
 
     Each check-in is a gateway-owned job keyed ``goal-<cadence>:<slug>``
     (``goal_reminder.MANAGED_PREFIXES``) and switched nowhere but its Schedules tab,
@@ -175,7 +175,11 @@ async def _remove_goal_check_ins(
         slug = member_slug(name, cfg)
         if await asyncio.to_thread(_member_slug_is_claimed, slug):
             return removed
+        from kiro_crew.dashboard import page_refresh
+
         jobs = await goal_reminder.reminder_jobs(crons, slug)
+        # The page's refresh scripts go with it: nothing else would remove them.
+        jobs += await page_refresh.refresh_jobs(crons, slug)
         # An unreadable store lists as empty; that is a failure, not "none".
         crons.raise_if_store_unreadable()
         for job in jobs:
@@ -187,6 +191,8 @@ async def _remove_goal_check_ins(
                 crons.remove_job, job.id, actor=actor, source="agent.delete"
             ):
                 removed.append(job.name or job.id)
+        # The files those jobs ran are the gateway's own copies of the page's scripts.
+        await asyncio.to_thread(page_refresh.remove_scripts, slug)
         return removed
     except Exception:
         logger.warning(

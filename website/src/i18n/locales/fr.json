@@ -21645,7 +21645,14 @@
       "bots_pause_result_finishing": "En pause, tour encore en cours : {{names}}",
       "bots_pause_result_failed": "Impossible de mettre en pause : {{names}}",
       "bots_resume_result_done": "Repris : {{names}}",
-      "bots_resume_result_failed": "Impossible de reprendre : {{names}}"
+      "bots_resume_result_failed": "Impossible de reprendre : {{names}}",
+      "dashboardRefresh": {
+        "button": "Actualiser",
+        "updated": "{{source}} · mis à jour {{ago}}",
+        "never": "{{source}} · pas encore de données",
+        "failed": "{{source}} · la dernière exécution a échoué",
+        "too_soon": "À nouveau dans {{seconds}} s"
+      }
     },
     "tasksCapacityCard": {
       "title": "Tâches et capacité",

@@ -1,0 +1,133 @@
+"""The Dashboard tab's Refresh button: run a Bot page's refresh scripts now, once.
+
+``GET /api/members/{slug}/dashboard/refresh?member=<name>`` answers what the button
+shows: each refresh script of the page in force, with when its data last landed
+(``custom.latest.<type>.at``), when it goes stale and whether its last run failed,
+plus ``wait_s``, how long until the button may be pressed again.
+
+``POST`` (the person's press, owner only) starts each of the page's refresh jobs
+(``page_refresh.run_page_refresh``) with no model turn. Presses are held to one per
+:data:`PRESS_FLOOR_S` per page: a press inside that window answers 429 with the
+seconds left and starts nothing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any, Final
+
+from aiohttp import web
+
+from kiro_crew import members as members_mod
+from kiro_crew.dashboard import page_refresh
+from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+from kiro_crew.dashboard.handlers.member_dashboard import _refuse_agent_caller, _resolve
+
+logger = logging.getLogger(__name__)
+
+#: The shortest gap between two presses of one page's Refresh button.
+PRESS_FLOOR_S: Final[float] = 30.0
+
+#: The attribute on the gateway state that holds when each page's button was last
+#: pressed, by slug. On the state, not a module global, so it is the running
+#: gateway's own and a test's state starts empty.
+_PRESSES_ATTR: Final[str] = "dashboard_refresh_presses"
+
+
+def _presses(request: web.Request) -> dict[str, float]:
+    state = request.app.get("state")
+    table = getattr(state, _PRESSES_ATTR, None)
+    if not isinstance(table, dict):
+        table = {}
+        if state is not None:
+            setattr(state, _PRESSES_ATTR, table)
+    return table
+
+
+def _wait_s(presses: dict[str, float], slug: str, now: float) -> int:
+    last = presses.get(slug)
+    if last is None:
+        return 0
+    return max(0, int(PRESS_FLOOR_S - (now - last) + 0.999))
+
+
+def _sources(slug: str) -> list[dict[str, Any]]:
+    """Each refresh entry of the page in force, with its latest record's times."""
+    from kiro_crew.crew_log import projection
+
+    _version, entries = page_refresh.applied_refresh(slug)
+    if not entries:
+        return []
+    latest: dict[str, Any] = {}
+    binding = members_mod.read_dm_binding(slug) or {}
+    slot = binding.get("slot_key", "") if isinstance(binding, dict) else ""
+    if slot:
+        try:
+            value = projection.read_slot_projection(slot, "custom", cold=False).value
+            latest = dict((value or {}).get("latest") or {})
+        except Exception:
+            logger.debug("dashboard refresh: %r's custom fold is not readable", slug, exc_info=True)
+    out = []
+    for entry in entries:
+        row = latest.get(entry["type"]) or {}
+        out.append(
+            {
+                "type": entry["type"],
+                "every_min": entry["every_min"],
+                "at": row.get("at") or None,
+                "stale_after": row.get("stale_after") or None,
+                "failed_at": row.get("failed_at") or None,
+                "last_error": row.get("last_error") or None,
+            }
+        )
+    return out
+
+
+async def api_member_dashboard_refresh_read(request: web.Request) -> web.Response:
+    """GET /api/members/{slug}/dashboard/refresh?member=<name> -- the button's state."""
+    resolved = await _resolve(request)
+    if isinstance(resolved, web.Response):
+        return resolved
+    slug, _member = resolved
+    sources = await asyncio.to_thread(_sources, slug)
+    wait = _wait_s(_presses(request), slug, time.monotonic())
+    return web.json_response({"sources": sources, "wait_s": wait})
+
+
+async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
+    """POST /api/members/{slug}/dashboard/refresh?member=<name> -- the person's press."""
+    agent = _refuse_agent_caller(
+        request,
+        "members.dashboard_refresh",
+        "only the person presses Refresh; your own refresh scripts run on their schedule",
+    )
+    if agent is not None:
+        return agent
+    resolved = await _resolve(request)
+    if isinstance(resolved, web.Response):
+        return resolved
+    owner_denied = await require_owner_dashboard_request(request, "members.dashboard_refresh")
+    if owner_denied is not None:
+        return owner_denied
+    slug, member = resolved
+    presses = _presses(request)
+    now = time.monotonic()
+    wait = _wait_s(presses, slug, now)
+    if wait:
+        return web.json_response(
+            {
+                "error": f"Refresh was pressed moments ago; try again in {wait}s",
+                "code": "refresh_too_soon",
+                "wait_s": wait,
+            },
+            status=429,
+        )
+    presses[slug] = now
+    state = request.app.get("state")
+    started = await page_refresh.run_page_refresh(getattr(state, "crons", None), slug, member)
+    sources = await asyncio.to_thread(_sources, slug)
+    return web.json_response(
+        {"ok": True, "started": started, "sources": sources, "wait_s": int(PRESS_FLOOR_S)}
+    )

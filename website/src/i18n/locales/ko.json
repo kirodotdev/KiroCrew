@@ -20645,7 +20645,14 @@
       "bots_pause_result_finishing": "일시 중지됨, 턴 마무리 중: {{names}}",
       "bots_pause_result_failed": "일시 중지하지 못함: {{names}}",
       "bots_resume_result_done": "재개됨: {{names}}",
-      "bots_resume_result_failed": "재개하지 못함: {{names}}"
+      "bots_resume_result_failed": "재개하지 못함: {{names}}",
+      "dashboardRefresh": {
+        "button": "새로 고침",
+        "updated": "{{source}} · {{ago}} 업데이트됨",
+        "never": "{{source}} · 아직 데이터 없음",
+        "failed": "{{source}} · 마지막 실행 실패",
+        "too_soon": "{{seconds}}초 후 다시 가능"
+      }
     },
     "tasksCapacityCard": {
       "title": "작업 및 용량",

@@ -15966,7 +15966,14 @@
       "unread_message": "Okunmamış mesaj",
       "unstar": "Yıldızı kaldır: {{name}}",
       "webview_retry": "Tekrar dene",
-      "your_schedules": "Zamanlamalarınız"
+      "your_schedules": "Zamanlamalarınız",
+      "dashboardRefresh": {
+        "button": "Yenile",
+        "updated": "{{source}} · {{ago}} güncellendi",
+        "never": "{{source}} · henüz veri yok",
+        "failed": "{{source}} · son çalıştırma başarısız oldu",
+        "too_soon": "{{seconds}} sn sonra tekrar"
+      }
     },
     "migrationPage": {
       "app_migration": "Uygulama Taşıma",

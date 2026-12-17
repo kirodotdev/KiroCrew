@@ -428,7 +428,7 @@ def test_a_wake_runs_the_pages_refresh_scripts_even_when_the_bot_is_busy(
         ran.append((crons, s, m))
         return 1
 
-    _floor_monkeypatch.setattr(page_refresh, "run_for_heartbeat", run)
+    _floor_monkeypatch.setattr(page_refresh, "run_page_refresh", run)
     _floor_monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", lambda *a, **k: None)
     _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: True)
     slot.task = DashboardTurn()  # type: ignore[assignment]

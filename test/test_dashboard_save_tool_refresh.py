@@ -1,0 +1,60 @@
+"""``dashboard_save`` and a package's ``refresh``: stored, kept when left out, replaced when sent.
+
+The helpers and the ``store`` fixture are ``test_dashboard_save_tool.py``'s.
+"""
+
+from __future__ import annotations
+
+import pytest
+from test_dashboard_save_tool import _client, _flip, _package_body, _save, store
+
+from kiro_crew.artifact_store.dashboard_package import parse_package
+
+__all__ = ["store"]  # the fixture, imported so pytest finds it here
+
+_SRC = "def refresh(ctx):\n    ctx.crew_log_append('ci', {'state': 'green'}, max_age_s=1200)\n"
+_ENTRY = {"type": "ci", "every_min": 10, "script": _SRC}
+
+
+@pytest.mark.asyncio
+async def test_a_save_stores_the_scripts_and_a_later_save_without_them_keeps_them(
+    monkeypatch, store
+):
+    first = {**_package_body(), "refresh": [_ENTRY]}
+    second = _package_body()
+    _flip(second)
+    async with _client(monkeypatch) as client:
+        assert (await _save(client, first)).status == 200
+        [slug] = store.records
+        assert parse_package(store.records[slug].content)["refresh"] == [_ENTRY]
+        assert (await _save(client, second)).status == 200
+    stored = parse_package(store.records[slug].content)
+    assert stored["view"]["html"] == second["view"]["html"]
+    assert stored["refresh"] == [_ENTRY]
+
+
+@pytest.mark.asyncio
+async def test_sent_scripts_replace_the_stored_ones_and_an_empty_list_removes_them(
+    monkeypatch, store
+):
+    async with _client(monkeypatch) as client:
+        assert (await _save(client, {**_package_body(), "refresh": [_ENTRY]})).status == 200
+        [slug] = store.records
+        changed = {**_ENTRY, "every_min": 30}
+        assert (await _save(client, {**_package_body(), "refresh": [changed]})).status == 200
+        assert parse_package(store.records[slug].content)["refresh"] == [changed]
+        assert (await _save(client, {**_package_body(), "refresh": []})).status == 200
+    assert "refresh" not in parse_package(store.records[slug].content)
+
+
+@pytest.mark.asyncio
+async def test_a_script_that_reads_a_credential_file_is_refused_and_nothing_is_written(
+    monkeypatch, store
+):
+    bad = {**_ENTRY, "script": "def refresh(ctx):\n    open('~/.aws/credentials').read()\n"}
+    async with _client(monkeypatch) as client:
+        resp = await _save(client, {**_package_body(), "refresh": [bad]})
+        body = await resp.json()
+    assert resp.status == 400 and body["code"] == "invalid_package"
+    assert "refresh[0].script" in body["error"]
+    assert store.records == {}

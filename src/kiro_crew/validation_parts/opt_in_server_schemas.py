@@ -553,6 +553,9 @@ DASHBOARD_SAVE_SCHEMA = ToolSchema(
         # behaves as it did before widgets existed. Typed only as a list for the same
         # reason as above; ``dashboard_widgets`` owns the shape and its refusals.
         FieldSpec("widgets", list),
+        # Optional, with the same keep-when-absent rule as ``widgets``: the page's own
+        # refresh scripts. ``artifact_store.dashboard_refresh`` owns the shape.
+        FieldSpec("refresh", list),
     ],
 )
 

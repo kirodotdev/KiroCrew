@@ -49,15 +49,144 @@ def test_only_the_pages_own_enabled_refresh_scripts_run() -> None:
         ],
         busy=frozenset({"busy"}),
     )
-    assert asyncio.run(page_refresh.run_for_heartbeat(crons, "ada-bot", "ada")) == 2
+    assert asyncio.run(page_refresh.run_page_refresh(crons, "ada-bot", "ada")) == 2
     assert crons.started == ["a1", "a2"]
 
 
 def test_no_cron_service_or_an_unreadable_list_starts_nothing() -> None:
-    assert asyncio.run(page_refresh.run_for_heartbeat(None, "ada-bot", "ada")) == 0
+    assert asyncio.run(page_refresh.run_page_refresh(None, "ada-bot", "ada")) == 0
 
     class _Broken:
         async def list_jobs_async(self) -> Any:
             raise OSError("store unreadable")
 
-    assert asyncio.run(page_refresh.run_for_heartbeat(_Broken(), "ada-bot", "ada")) == 0
+    assert asyncio.run(page_refresh.run_page_refresh(_Broken(), "ada-bot", "ada")) == 0
+
+
+# ── sync: the cron store follows the applied version ──
+
+
+@dataclass
+class _Schedule:
+    kind: str = "every"
+    every_secs: int | None = None
+
+
+@dataclass
+class _StoredJob:
+    id: str
+    managed_by: str
+    script: str
+    member_id: str
+    schedule: _Schedule
+    enabled: bool = True
+
+
+class _Store:
+    """The slice of CronService ``sync`` uses, over a list."""
+
+    def __init__(self) -> None:
+        self.jobs: list[_StoredJob] = []
+        self.n = 0
+        self.removed: list[str] = []
+
+    async def list_jobs_async(self, include_disabled: bool = False) -> list[_StoredJob]:
+        return list(self.jobs)
+
+    async def remove_job_async(self, job_id: str, **_kw: Any) -> bool:
+        self.removed.append(job_id)
+        self.jobs = [j for j in self.jobs if j.id != job_id]
+        return True
+
+    async def add_managed_job_async(self, managed_by: str, **kw: Any) -> _StoredJob:
+        assert not any(j.managed_by == managed_by for j in self.jobs), "duplicate key"
+        self.n += 1
+        job = _StoredJob(
+            f"j{self.n}",
+            managed_by,
+            kw["script"],
+            kw["member_id"],
+            _Schedule(every_secs=kw["every_secs"]),
+        )
+        self.jobs.append(job)
+        return job
+
+
+_SRC = "def refresh(ctx):\n    ctx.crew_log_append('ci', {'ok': True})\n"
+
+
+def _applied(monkeypatch, tmp_path, version: int, entries: list[dict[str, Any]]) -> None:
+    monkeypatch.setattr(page_refresh, "applied_refresh", lambda _slug: (version, entries))
+    monkeypatch.setattr(
+        page_refresh, "scripts_dir", lambda slug: tmp_path / "crons" / "dashboard-refresh" / slug
+    )
+
+
+def test_sync_adds_one_job_per_entry_and_a_second_sync_adds_nothing(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    assert asyncio.run(page_refresh.sync(store, "ada-bot", "ada")) == {
+        "kept": 0,
+        "added": 1,
+        "removed": 0,
+    }
+    (job,) = store.jobs
+    assert job.managed_by == page_refresh.managed_key("ada-bot", "ci")
+    assert job.member_id == "ada" and job.schedule.every_secs == 600
+    path = job.script.rsplit(":", 1)[0]
+    assert path.endswith("v3_ci.py") and open(path).read() == _SRC
+    # A restart (or a second apply of the same version) changes nothing.
+    assert asyncio.run(page_refresh.sync(store, "ada-bot", "ada")) == {
+        "kept": 1,
+        "added": 0,
+        "removed": 0,
+    }
+    assert [j.id for j in store.jobs] == ["j1"]
+
+
+def test_a_new_version_replaces_the_job_and_its_file(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    _applied(monkeypatch, tmp_path, 4, [{"type": "ci", "every_min": 30, "script": _SRC + "# v4\n"}])
+    assert asyncio.run(page_refresh.sync(store, "ada-bot", "ada")) == {
+        "kept": 0,
+        "added": 1,
+        "removed": 1,
+    }
+    (job,) = store.jobs
+    assert job.script.rsplit(":", 1)[0].endswith("v4_ci.py") and job.schedule.every_secs == 1800
+    left = sorted(p.name for p in (tmp_path / "crons" / "dashboard-refresh" / "ada-bot").iterdir())
+    assert left == ["v4_ci.py"]
+
+
+def test_a_page_without_refresh_leaves_no_job_and_no_file(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    _applied(monkeypatch, tmp_path, 5, [])  # a template adopted, or the page released
+    assert asyncio.run(page_refresh.sync(store, "ada-bot", "ada")) == {
+        "kept": 0,
+        "added": 0,
+        "removed": 1,
+    }
+    assert store.jobs == []
+    assert list((tmp_path / "crons" / "dashboard-refresh" / "ada-bot").iterdir()) == []
+
+
+def test_the_start_up_sync_removes_jobs_of_a_bot_that_is_gone(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    store.jobs.append(
+        _StoredJob(
+            "old",
+            page_refresh.managed_key("gone-bot", "ci"),
+            "x:refresh",
+            "gone",
+            _Schedule(every_secs=600),
+        )
+    )
+    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: {"ada-bot": "ada"})
+    _applied(monkeypatch, tmp_path, 1, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync_all(store))
+    assert store.removed == ["old"]
+    assert [j.managed_by for j in store.jobs] == [page_refresh.managed_key("ada-bot", "ci")]

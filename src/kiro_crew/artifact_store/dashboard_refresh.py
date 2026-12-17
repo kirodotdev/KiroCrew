@@ -1,0 +1,102 @@
+"""The optional ``refresh`` list of a dashboard package: the page's own refresh scripts.
+
+A refresh entry is a small Python script that fetches outside data (CI, tickets) and
+writes it with ``ctx.crew_log_append(<type>, data)``, so the page's
+``custom.latest.<type>`` fields stay current with no model turn. The script lives IN
+the package, beside the page and its field list, so it is versioned with them: a
+save stores it, a script change is a new version that shows in the version diff, and
+a rollback restores the script with the page. The gateway runs only the APPLIED
+version's script (``dashboard/page_refresh.sync``); a saved draft runs nothing.
+
+The rules enforced here, every one a refusal in :func:`_refuse`'s shape:
+
+* at most :data:`MAX_REFRESH` entries, each with a unique ``type`` that is a
+  ``custom`` record type (``custom_type_name_ok``);
+* ``every_min`` is an integer from :data:`MIN_EVERY_MIN` to :data:`MAX_EVERY_MIN`;
+* ``script`` is Python source of at most :data:`MAX_SCRIPT_BYTES` bytes that defines
+  ``def refresh(ctx)``, and passes the same body scan a ``cron_add`` script gets
+  (``mcp_cron_vet._vet_script_contents``).
+
+A package with no ``refresh`` (or an empty list) is stored without the key, so it
+canonicalizes to exactly the bytes it did before refresh scripts existed.
+"""
+
+from __future__ import annotations
+
+import ast
+from typing import Any, Final
+
+from kiro_crew.artifact_store.dashboard_package import _an_object, _check_keys, _refuse
+
+#: The package key this module owns.
+REFRESH_KEY: Final = "refresh"
+#: The function a refresh script defines; the cron runs ``<file>:refresh``.
+REFRESH_FUNC: Final = "refresh"
+
+MAX_REFRESH: Final = 4
+MIN_EVERY_MIN: Final = 5
+MAX_EVERY_MIN: Final = 24 * 60
+MAX_SCRIPT_BYTES: Final = 16 * 1024
+
+
+def _defines_refresh(source: str) -> bool:
+    """Whether *source* parses and defines a top-level ``def refresh(ctx)``."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return False
+    return any(
+        isinstance(node, ast.FunctionDef) and node.name == REFRESH_FUNC and len(node.args.args) == 1
+        for node in tree.body
+    )
+
+
+def validate_refresh(raw: Any) -> list[dict[str, Any]]:
+    """The canonical ``refresh`` list (sorted by ``type``), or raise saying why not."""
+    from kiro_crew.crew_log.projection_dashboard import custom_type_name_ok
+    from kiro_crew.mcp_cron_vet import _vet_script_contents
+
+    if not isinstance(raw, list):
+        raise _refuse(REFRESH_KEY, f"must be a list, got {type(raw).__name__}")
+    if len(raw) > MAX_REFRESH:
+        raise _refuse(REFRESH_KEY, f"has {len(raw)} entries, over the limit of {MAX_REFRESH}")
+    out: dict[str, dict[str, Any]] = {}
+    for i, item in enumerate(raw):
+        path = f"{REFRESH_KEY}[{i}]"
+        entry = _an_object(item, path)
+        _check_keys(entry, path, ("type", "every_min", "script"))
+        type_name = entry.get("type")
+        if not custom_type_name_ok(type_name):
+            raise _refuse(
+                f"{path}.type",
+                "must be a custom record type: letters, digits and _ only, as "
+                "ctx.crew_log_append(type, ...) takes",
+            )
+        if type_name in out:
+            raise _refuse(f"{path}.type", f"{type_name!r} is already refreshed by another entry")
+        every = entry.get("every_min")
+        if (
+            not isinstance(every, int)
+            or isinstance(every, bool)
+            or not MIN_EVERY_MIN <= every <= MAX_EVERY_MIN
+        ):
+            raise _refuse(
+                f"{path}.every_min",
+                f"must be a whole number of minutes from {MIN_EVERY_MIN} to {MAX_EVERY_MIN}",
+            )
+        script = entry.get("script")
+        if not isinstance(script, str) or not script.strip():
+            raise _refuse(f"{path}.script", "must be the script's Python source")
+        if len(script.encode("utf-8")) > MAX_SCRIPT_BYTES:
+            raise _refuse(f"{path}.script", f"is over the {MAX_SCRIPT_BYTES}-byte limit")
+        if not _defines_refresh(script):
+            raise _refuse(
+                f"{path}.script",
+                "must be valid Python that defines def refresh(ctx); the gateway runs "
+                "it and the script writes with ctx.crew_log_append",
+            )
+        vetted = _vet_script_contents(script)
+        if vetted:
+            raise _refuse(f"{path}.script", vetted)
+        out[type_name] = {"type": type_name, "every_min": every, "script": script}
+    return [out[name] for name in sorted(out)]

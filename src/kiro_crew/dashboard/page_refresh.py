@@ -6,9 +6,18 @@ job is one such cron the gateway owns for the page, keyed by
 :func:`managed_key` (``dashboard-refresh:<slug>:<type>``) and bound to the Bot
 (``member_id``).
 
-:func:`run_for_heartbeat` runs a Bot's refresh jobs when its Heartbeat fires
-(``goal_reminder.fire``), so the page is current on every heartbeat with no job the
-user set up and no model turn: a heartbeat that ends quietly still leaves fresh data.
+The scripts live in the page's package (its ``refresh`` list,
+``artifact_store.dashboard_refresh``), so they are versioned with the page.
+:func:`sync` makes the cron store match the APPLIED version: each entry's source is
+written to its own file, named by the instance version
+(``crons/dashboard-refresh/<slug>/v<version>_<type>.py``), and one job per entry
+runs that file every ``every_min`` minutes. Apply, rollback and a template adopt
+call it, so a saved draft runs nothing, a rollback runs the older version's script,
+and a page that leaves the Bot leaves no job behind.
+
+:func:`run_page_refresh` runs a Bot's refresh jobs now: on each Heartbeat
+(``goal_reminder.fire``) and on the Dashboard tab's Refresh button
+(``handlers.member_dashboard_refresh``), so the page is current with no model turn.
 Only the page's own refresh jobs run; another script cron bound to the Bot keeps its
 own schedule, so a poll the user wrote is never run twice.
 
@@ -21,13 +30,21 @@ through its own ``DashboardFeed(on_change=...)``, with no change here.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Final
 
 logger = logging.getLogger(__name__)
 
 #: The installer key prefix of a page refresh job.
 MANAGED_PREFIX: Final[str] = "dashboard-refresh:"
+#: The folder under ``<data home>/crons`` that holds the applied versions' scripts.
+SCRIPTS_DIR: Final[str] = "dashboard-refresh"
+#: Who removes a refresh job, for the cron store's audit.
+_ACTOR: Final[str] = "dashboard"
+_SOURCE: Final[str] = "dashboard_refresh_sync"
 
 
 def managed_key(slug: str, type_name: str) -> str:
@@ -47,7 +64,7 @@ def is_refresh_job(job: Any, slug: str, member: str) -> bool:
     )
 
 
-async def run_for_heartbeat(crons: Any, slug: str, member: str) -> int:
+async def run_page_refresh(crons: Any, slug: str, member: str) -> int:
     """Start each refresh job of Bot *slug* now; returns how many started.
 
     *crons* is the gateway's cron service (``state.crons``), ``None`` when there is
@@ -71,3 +88,200 @@ async def run_for_heartbeat(crons: Any, slug: str, member: str) -> int:
         except Exception:
             logger.warning("page refresh for %s: job %s did not start", slug, job.id, exc_info=True)
     return started
+
+
+def scripts_dir(slug: str) -> Path:
+    """The folder of Bot *slug*'s applied refresh scripts."""
+    from kiro_crew.config.paths import config_dir
+
+    return config_dir() / "crons" / SCRIPTS_DIR / slug
+
+
+def script_path(slug: str, version: int, type_name: str) -> Path:
+    """The file instance version *version*'s ``type_name`` script is written to."""
+    return scripts_dir(slug) / f"v{int(version)}_{type_name}.py"
+
+
+def remove_scripts(slug: str) -> None:
+    """Delete Bot *slug*'s applied-script files, the gateway's own copies. Blocking IO."""
+    folder = scripts_dir(slug)
+    if folder.is_dir():
+        for old in folder.glob("v*_*.py"):
+            old.unlink(missing_ok=True)
+        try:
+            folder.rmdir()
+        except OSError:
+            pass  # something else was put there: leave the folder
+
+
+def applied_refresh(slug: str) -> tuple[int, list[dict[str, Any]]]:
+    """``(instance version, refresh entries)`` of the page in force for Bot *slug*.
+
+    ``(version, [])`` for a template page, a page with no ``refresh`` and a pin that
+    cannot be read: none of them runs a script. Blocking file IO.
+    """
+    from kiro_crew.artifact_store.dashboard_package import parse_package
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    record = instance_store.read(slug)
+    pinned = instance_store.pinned_package(record)
+    if pinned is None:
+        return record.instance_version, []
+    try:
+        package = parse_package(pinned.content)
+    except Exception:
+        logger.warning("page refresh for %s: the pinned page does not parse", slug)
+        return record.instance_version, []
+    entries = package.get("refresh") or []
+    return record.instance_version, [e for e in entries if isinstance(e, Mapping)]
+
+
+def _write_scripts(slug: str, version: int, entries: list[dict[str, Any]]) -> set[Path]:
+    """Write each entry's source to its version's file; drop the files no entry names."""
+    from kiro_crew.atomic_write import atomic_write
+
+    keep = {script_path(slug, version, e["type"]) for e in entries}
+    folder = scripts_dir(slug)
+    if entries:
+        folder.mkdir(parents=True, exist_ok=True)
+    for entry in entries:
+        atomic_write(script_path(slug, version, entry["type"]), entry["script"])
+    if folder.is_dir():
+        for old in folder.glob("v*_*.py"):
+            if old not in keep:
+                old.unlink(missing_ok=True)
+    return keep
+
+
+def _matches(job: Any, script: str, every_secs: int, member: str) -> bool:
+    schedule = getattr(job, "schedule", None)
+    return (
+        getattr(job, "script", "") == script
+        and getattr(schedule, "kind", "") == "every"
+        and getattr(schedule, "every_secs", None) == every_secs
+        and getattr(job, "member_id", "") == member
+        and getattr(job, "enabled", False) is True
+    )
+
+
+async def refresh_jobs(crons: Any, slug: str) -> list[Any]:
+    """Every refresh job keyed to Bot *slug*, enabled or not."""
+    prefix = f"{MANAGED_PREFIX}{slug}:"
+    return [
+        j
+        for j in await crons.list_jobs_async(include_disabled=True)
+        if isinstance(getattr(j, "managed_by", ""), str) and j.managed_by.startswith(prefix)
+    ]
+
+
+async def sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str, int]:
+    """Make the cron store hold exactly the applied page's refresh jobs for Bot *slug*.
+
+    One job per ``refresh`` entry of the version in force, running that version's
+    file every ``every_min`` minutes as *member*. A job that already matches is left
+    as it is (run history included); a changed one is removed and added again under
+    the same key, the installer contract (``goal_reminder.sync_schedule``); a job no
+    entry names is removed, and so is its file. Idempotent, so a restart or a second
+    call adds nothing. Returns ``{"kept", "added", "removed"}``.
+    """
+    counts = {"kept": 0, "added": 0, "removed": 0}
+    if crons is None:
+        return counts
+    version, entries = await asyncio.to_thread(applied_refresh, slug)
+    await asyncio.to_thread(_write_scripts, slug, version, entries)
+    wanted = {
+        e["type"]: (f"{script_path(slug, version, e['type'])}:refresh", int(e["every_min"]) * 60)
+        for e in entries
+    }
+    prefix = f"{MANAGED_PREFIX}{slug}:"
+    jobs = await refresh_jobs(crons, slug)
+    kept: set[str] = set()
+    for job in jobs:
+        type_name = job.managed_by[len(prefix) :]
+        want = wanted.get(type_name)
+        if want is not None and type_name not in kept and _matches(job, *want, member):
+            kept.add(type_name)
+            counts["kept"] += 1
+            continue
+        await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
+        counts["removed"] += 1
+    for type_name, (script, every_secs) in sorted(wanted.items()):
+        if type_name in kept:
+            continue
+        await crons.add_managed_job_async(
+            managed_key(slug, type_name),
+            name=f"Dashboard refresh: {label or slug} {type_name}"[:200],
+            message=f"Refresh the {type_name} data on {label or slug}'s Dashboard page.",
+            every_secs=every_secs,
+            script=script,
+            member_id=member,
+            silent=True,
+            hide_in_chat=True,
+            persistent_session=False,
+            minimal_context=True,
+        )
+        counts["added"] += 1
+    return counts
+
+
+def _bot_slugs() -> dict[str, str]:
+    """``{slug: member}`` for every Bot with a DM binding. Blocking file IO."""
+    from kiro_crew import member_records
+    from kiro_crew import members as members_mod
+    from kiro_crew.members_parts.member_space import DM_BINDINGS_DIR_NAME
+
+    out: dict[str, str] = {}
+    root = member_records.records_dir(DM_BINDINGS_DIR_NAME)
+    if not root.is_dir():
+        return out
+    for entry in sorted(root.glob("*.json")):
+        try:
+            binding = members_mod.read_dm_binding(entry.stem)
+        except Exception:
+            continue
+        member = binding.get("member") if isinstance(binding, dict) else None
+        if isinstance(member, str) and member:
+            out[entry.stem] = member
+    return out
+
+
+async def sync_all(crons: Any) -> None:
+    """:func:`sync` for every Bot, and removal of refresh jobs whose Bot is gone.
+
+    Run once when the scheduler starts, so the store matches the pages in force
+    whatever happened while the gateway was down. Each Bot's failure is logged and
+    the rest go on.
+    """
+    if crons is None:
+        return
+    bots = await asyncio.to_thread(_bot_slugs)
+    for job in await crons.list_jobs_async(include_disabled=True):
+        managed = getattr(job, "managed_by", "")
+        if not isinstance(managed, str) or not managed.startswith(MANAGED_PREFIX):
+            continue
+        slug = managed[len(MANAGED_PREFIX) :].split(":", 1)[0]
+        if slug not in bots:
+            await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
+    for slug, member in bots.items():
+        try:
+            await sync(crons, slug, member, member)
+        except Exception:
+            logger.warning("page refresh: syncing %s's refresh jobs failed", slug, exc_info=True)
+
+
+#: The start-up syncs in flight, held so a task is not collected before it runs.
+_SYNC_TASKS: set[asyncio.Task[None]] = set()
+
+
+def schedule_sync_all(crons: Any) -> None:
+    """Run :func:`sync_all` once in the background, off the scheduler's start path."""
+
+    async def _run() -> None:
+        try:
+            await sync_all(crons)
+        except Exception:
+            logger.warning("page refresh: the start-up sync failed", exc_info=True)
+
+    task = asyncio.get_running_loop().create_task(_run())
+    _SYNC_TASKS.add(task)
+    task.add_done_callback(_SYNC_TASKS.discard)

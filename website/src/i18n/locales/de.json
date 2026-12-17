@@ -21145,7 +21145,14 @@
       "bots_pause_result_finishing": "Pausiert, Schritt läuft noch: {{names}}",
       "bots_pause_result_failed": "Konnte nicht pausiert werden: {{names}}",
       "bots_resume_result_done": "Fortgesetzt: {{names}}",
-      "bots_resume_result_failed": "Konnte nicht fortgesetzt werden: {{names}}"
+      "bots_resume_result_failed": "Konnte nicht fortgesetzt werden: {{names}}",
+      "dashboardRefresh": {
+        "button": "Aktualisieren",
+        "updated": "{{source}} · aktualisiert {{ago}}",
+        "never": "{{source}} · noch keine Daten",
+        "failed": "{{source}} · letzter Lauf fehlgeschlagen",
+        "too_soon": "Wieder in {{seconds}} s"
+      }
     },
     "tasksCapacityCard": {
       "title": "Aufgaben & Kapazität",

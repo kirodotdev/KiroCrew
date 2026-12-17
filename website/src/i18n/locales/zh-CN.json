@@ -20645,7 +20645,14 @@
       "bots_pause_result_finishing": "已暂停，仍在完成当前一轮：{{names}}",
       "bots_pause_result_failed": "无法暂停：{{names}}",
       "bots_resume_result_done": "已继续：{{names}}",
-      "bots_resume_result_failed": "无法继续：{{names}}"
+      "bots_resume_result_failed": "无法继续：{{names}}",
+      "dashboardRefresh": {
+        "button": "刷新",
+        "updated": "{{source}} · 更新于{{ago}}",
+        "never": "{{source}} · 暂无数据",
+        "failed": "{{source}} · 上次运行失败",
+        "too_soon": "{{seconds}} 秒后可再次刷新"
+      }
     },
     "tasksCapacityCard": {
       "title": "任务与容量",

@@ -21645,7 +21645,14 @@
       "bots_pause_result_finishing": "En pausa, aún terminando: {{names}}",
       "bots_pause_result_failed": "No se pudo pausar: {{names}}",
       "bots_resume_result_done": "Reanudados: {{names}}",
-      "bots_resume_result_failed": "No se pudo reanudar: {{names}}"
+      "bots_resume_result_failed": "No se pudo reanudar: {{names}}",
+      "dashboardRefresh": {
+        "button": "Actualizar",
+        "updated": "{{source}} · actualizado {{ago}}",
+        "never": "{{source}} · aún sin datos",
+        "failed": "{{source}} · la última ejecución falló",
+        "too_soon": "De nuevo en {{seconds}} s"
+      }
     },
     "tasksCapacityCard": {
       "title": "Tareas y capacidad",

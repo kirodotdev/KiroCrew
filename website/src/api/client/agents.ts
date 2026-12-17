@@ -430,6 +430,23 @@ export interface DashboardFieldSpec {
  *  module -- a crewmate's by slug, a root session's by slot -- so two spellings of it
  *  would be two things to keep in step, and a reader comparing them would have to work
  *  out whether a field missing from one is absent or merely unwritten. */
+/** One refresh script of a Bot page, as the Dashboard tab's Refresh button shows it. */
+export interface DashboardRefreshSource {
+  type: string
+  every_min: number
+  /** When its data last landed (ISO), or null when it never has. */
+  at: string | null
+  stale_after: string | null
+  failed_at: string | null
+  last_error: string | null
+}
+
+export interface DashboardRefreshState {
+  sources: DashboardRefreshSource[]
+  /** Seconds until a press is accepted again; 0 when it is now. */
+  wait_s: number
+}
+
 export interface DashboardRead {
   instance_version: number
   template: { id: string; version: number }
@@ -689,6 +706,17 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
           + encodeURIComponent(member) + '&dashboard=' + encodeURIComponent(dashboard),
         { method: 'POST' },
       ).then(j) as Promise<{ dashboard?: string; read: { [key: string]: unknown } } | null>,
+    /** The Refresh button's state: each refresh script of the page in force, with
+     *  when its data last landed, and `wait_s` until a press is accepted again. */
+    memberDashboardRefreshState: (slug: string, member: string) =>
+      fetch(
+        '/api/members/' + encodeURIComponent(slug) + '/dashboard/refresh?member=' + encodeURIComponent(member),
+      ).then(j) as Promise<DashboardRefreshState | null>,
+    /** The person's Refresh press: run the page's refresh scripts now, no model turn.
+     *  429 `refresh_too_soon` inside 30 s of the last press. */
+    memberDashboardRefresh: (slug: string, member: string) =>
+      post('/api/members/' + encodeURIComponent(slug) + '/dashboard/refresh?member=' + encodeURIComponent(member), {})
+        .then(j) as Promise<DashboardRefreshState & { started: number }>,
     // The crewmate's self-maintained briefing markdown. Read-only from the UI
     // (no editor: the file is agent-written and edited where the crewmate keeps
     // it). `member` is the exact crew name (slugs are lossy).

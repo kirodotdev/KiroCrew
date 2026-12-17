@@ -81,6 +81,31 @@ rollback a read rather than a reconstruction. `MAX_RETAINED_VERSIONS` bounds the
 rollback to one that has aged out says which versions are still kept instead of silently
 restoring the oldest it has.
 
+## Refresh scripts follow the version in force
+
+A package may carry a `refresh` list (`artifact_store/dashboard_refresh.py`): up to four
+`{type, every_min, script}` entries, each Python source defining `def refresh(ctx)` that
+writes `custom.latest.<type>` with `ctx.crew_log_append`. The list is part of the
+layout fingerprint, so a script change is a new version and a rollback restores the
+older script with its page. `dashboard_save` stores it (left out, the stored list is
+kept, as `widgets` is) and runs the same body scan a `cron_add` script gets.
+
+Only the applied version runs. After `dashboard_apply` (a package or a template) and
+`dashboard_rollback`, `dashboard/page_refresh.sync` writes each entry of the version in
+force to `crons/dashboard-refresh/<slug>/v<version>_<type>.py`, keeps one script cron
+per entry under installer key `dashboard-refresh:<slug>:<type>` bound to the Bot,
+running every `every_min` minutes, and removes every other job and file of that Bot.
+A template page or a released package has no list, so it leaves no job. The sync is
+idempotent; the scheduler's start runs it for every Bot (`sync_all`) and removes the
+jobs of a Bot that is gone, and deleting a Bot removes its jobs with its goal
+check-ins. A failed sync does not undo the apply: the reply's `refresh` names it.
+
+The jobs run on their schedule, on each Heartbeat (`run_page_refresh`), and when the
+person presses the Dashboard tab's Refresh button (`POST
+/api/members/{slug}/dashboard/refresh`, owner only, one press per 30 s per page;
+`GET` returns each script's latest `at`, `stale_after` and `failed_at` and the seconds
+left before the next press).
+
 ## Four states, derived
 
 `empty | live | stale | error`, and the state is DERIVED at read time rather than

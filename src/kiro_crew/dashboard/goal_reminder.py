@@ -831,7 +831,7 @@ async def fire(state: Any, job: Any) -> str:
         # current even when the Bot is busy or the wake below ends quietly.
         from kiro_crew.dashboard import page_refresh
 
-        await page_refresh.run_for_heartbeat(getattr(state, "crons", None), slug, member)
+        await page_refresh.run_page_refresh(getattr(state, "crons", None), slug, member)
     skip = await _load_thread(state, slot_key)
     if skip:
         return skip

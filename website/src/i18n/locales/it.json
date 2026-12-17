@@ -21645,7 +21645,14 @@
       "bots_pause_action_other": "Metti in pausa {{count}} Bot",
       "bots_resume_action_one": "Riprendi {{count}} Bot",
       "bots_resume_action_many": "Riprendi {{count}} Bot",
-      "bots_resume_action_other": "Riprendi {{count}} Bot"
+      "bots_resume_action_other": "Riprendi {{count}} Bot",
+      "dashboardRefresh": {
+        "button": "Aggiorna",
+        "updated": "{{source}} · aggiornato {{ago}}",
+        "never": "{{source}} · ancora nessun dato",
+        "failed": "{{source}} · l'ultima esecuzione non è riuscita",
+        "too_soon": "Di nuovo tra {{seconds}} s"
+      }
     },
     "tasksCapacityCard": {
       "title": "Attività e capacità",
