@@ -212,6 +212,23 @@ def check_deps() -> dict[str, Any]:
     return {"deps": deps, "ok": not blocking, "blocking": blocking}
 
 
+def _pip_failure_line(stderr: str) -> str:
+    """The line of pip's *stderr* that says why the install failed, or ``""``.
+
+    It is pip's last ``ERROR:`` line, its verdict, when it printed one, and
+    otherwise its last line. pip's ``[notice]`` lines (a newer pip exists) are
+    never the reason: pip checks for a newer pip after a failed install too, so
+    they can be its last lines.
+    """
+    lines = [
+        line.strip()
+        for line in stderr.splitlines()
+        if line.strip() and not line.lstrip().startswith("[notice]")
+    ]
+    errors = [line for line in lines if line.startswith("ERROR:")]
+    return (errors or lines)[-1] if lines else ""
+
+
 def install_deps() -> dict[str, Any]:
     """Install the optional dependencies that can be installed safely.
 
@@ -226,7 +243,7 @@ def install_deps() -> dict[str, Any]:
     except (OSError, subprocess.SubprocessError) as exc:
         return {"ok": False, "installed": [], "error": f"install failed: {exc}"}
     if proc.returncode != 0:
-        tail = (proc.stderr or "").strip().splitlines()[-1:] or [""]
+        reason = _pip_failure_line(proc.stderr or "")
         # pip inherits the gateway environment, so an authenticated private
         # index echoes its request URL — token and all — to stderr on an auth
         # failure. The dashboard route that serves this payload redacts what
@@ -235,6 +252,6 @@ def install_deps() -> dict[str, Any]:
         # downstream pass can recognise. redact_and_truncate scrubs the whole
         # line BEFORE its bound, so a recognised credential straddling the
         # 200-char boundary cannot leak as an unredacted partial.
-        safe_tail = redact_and_truncate(tail[0], 200)
-        return {"ok": False, "installed": [], "error": f"pip failed: {safe_tail}"}
+        safe_reason = redact_and_truncate(reason, 200)
+        return {"ok": False, "installed": [], "error": f"pip failed: {safe_reason}"}
     return {"ok": True, "installed": ["ruff"], "detail": "ruff installed"}
