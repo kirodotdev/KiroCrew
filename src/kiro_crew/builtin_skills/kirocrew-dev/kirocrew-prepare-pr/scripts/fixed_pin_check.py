@@ -13,20 +13,25 @@ shortcut: "reaches the module" is a name and import match, not a call graph; a t
 that exercises the module through another entry point is reported unpinned and the
 disposition says why. Upgrade when a coverage map per test exists.
 
-Usage:  python3 fixed_pin_check.py --disposition-file FILE
-Git runs in the current directory, which must hold the judged head and the fix sha.
-Nothing is read from GitHub.
+Usage:  python3 fixed_pin_check.py --disposition-file FILE [--github OWNER/REPO]
+Without --github, git runs in the current directory, which must hold the judged head
+and the fix sha. With it, the two commits are read through the GitHub API with gh
+(compare, tree and contents), so the disposition workflow never fetches PR code.
 Exit:   0 pinned, or nothing to check | 3 fixed but not pinned | 2 environment error
 """
 
 from __future__ import annotations
 
+import base64
 import importlib.machinery
 import importlib.util
+import json
 import os
 import re
 import subprocess
 import sys
+from pathlib import PurePosixPath
+from urllib.parse import quote
 
 NOT_PINNED = 3
 
@@ -54,8 +59,9 @@ def _load_sibling(filename):
 
 def is_test(path):
     """A Python or frontend test file by this repo's layout and naming."""
-    name = path.rsplit("/", 1)[-1]
-    dirs = path.split("/")[:-1]
+    # Paths come from git or the GitHub API, so they are always POSIX.
+    parts = PurePosixPath(path).parts
+    name, dirs = parts[-1], parts[:-1]
     return (
         bool(dirs and dirs[0] in ("test", "tests"))
         or any(d in ("test", "tests", "__tests__") for d in dirs)
@@ -68,22 +74,23 @@ def is_test(path):
 
 def module_names(path):
     """(stem, dotted module or "") for a flagged file."""
-    name = path.rsplit("/", 1)[-1]
-    stem = name.split(".", 1)[0]
+    pure = PurePosixPath(path)
+    stem = pure.name.split(".", 1)[0]
+    if stem in ("__init__", "index") and len(pure.parts) > 1:
+        stem = pure.parts[-2]
     dotted = ""
-    if path.startswith("src/") and path.endswith(".py"):
-        dotted = path[len("src/") : -len(".py")].replace("/", ".")
-        if dotted.endswith(".__init__"):
-            dotted = dotted[: -len(".__init__")]
+    if pure.parts[:1] == ("src",) and pure.suffix == ".py":
+        mod = list(pure.with_suffix("").parts[1:])
+        if mod and mod[-1] == "__init__":
+            mod.pop()
+        dotted = ".".join(mod)
     return stem, dotted
 
 
 def reaches(flagged, test_path, test_text):
     """Whether a test file (path and text at the fix sha) reaches ``flagged``'s module."""
     stem, dotted = module_names(flagged)
-    if stem in ("__init__", "index", ""):
-        stem = flagged.rsplit("/", 2)[-2] if "/" in flagged else stem
-    if stem and stem.lower() in test_path.rsplit("/", 1)[-1].lower():
+    if stem and stem.lower() in PurePosixPath(test_path).name.lower():
         return True
     if dotted and dotted in test_text:
         return True
@@ -120,37 +127,77 @@ def fixed_findings(body, contract, candidates):
     return record["head"], m.group(1), paths
 
 
-def _git(*args):
-    done = subprocess.run(
-        ["git", "-c", "core.quotePath=false", *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+def _run(args):
+    done = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace")
     return done.returncode, done.stdout
 
 
-def unpinned(head, fix, paths):
-    """The flagged paths no test changed in ``head..fix`` reaches; raises on a git failure."""
-    # shortcut: a tree diff, so a rebase between head and fix also counts main's
-    # test changes; upgrade to the PR's own commits if that admits false passes.
-    rc, out = _git("diff", "--name-only", "-z", "--no-renames", head, fix)
-    if rc != 0:
-        raise RuntimeError("git diff {}..{} failed; fetch both commits first".format(head, fix))
-    tests = [p for p in out.split("\0") if p and is_test(p)]
-    texts = {}
-    for t in tests:
-        rc, text = _git("show", "{}:{}".format(fix, t))
-        texts[t] = text if rc == 0 else ""
+class GitRepo:
+    """The two commits, read from the git repository in the current directory."""
+
+    def _git(self, *args):
+        return _run(["git", "-c", "core.quotePath=false", *args])
+
+    def tree(self, sha):
+        rc, out = self._git("ls-tree", "-r", "-z", "--name-only", sha)
+        if rc != 0:
+            raise RuntimeError("git ls-tree {} failed; fetch the fix commit first".format(sha))
+        return [p for p in out.split("\0") if p]
+
+    def added_or_modified(self, head, fix):
+        rc, out = self._git(
+            "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM", head, fix
+        )
+        if rc != 0:
+            raise RuntimeError("git diff {}..{} failed; fetch both commits first".format(head, fix))
+        return [p for p in out.split("\0") if p]
+
+    def text(self, sha, path):
+        rc, out = self._git("show", "{}:{}".format(sha, path))
+        return out if rc == 0 else ""
+
+
+class GitHubRepo:
+    """The two commits, read through the GitHub API, so no PR code is fetched."""
+
+    def __init__(self, repo):
+        self.repo = repo
+
+    def _api(self, route):
+        rc, out = _run(["gh", "api", "repos/{}/{}".format(self.repo, route)])
+        if rc != 0:
+            raise RuntimeError("gh api {} failed".format(route))
+        return json.loads(out)
+
+    def tree(self, sha):
+        data = self._api("git/trees/{}?recursive=1".format(sha))
+        return [e["path"] for e in data.get("tree", []) if e.get("type") == "blob"]
+
+    def added_or_modified(self, head, fix):
+        # shortcut: compare lists at most 300 files; a larger fix range reads as unpinned.
+        data = self._api("compare/{}...{}".format(head, fix))
+        return [
+            f["filename"] for f in data.get("files", []) if f.get("status") in ("added", "modified")
+        ]
+
+    def text(self, sha, path):
+        try:
+            data = self._api("contents/{}?ref={}".format(quote(path), sha))
+        except RuntimeError:
+            return ""
+        return base64.b64decode(data.get("content", "")).decode("utf-8", "replace")
+
+
+def unpinned(repo, head, fix, paths):
+    """The flagged paths no test added or edited in ``head..fix`` reaches.
+
+    A deleted test pins nothing, so only added and modified files count.
+    shortcut: a tree diff, so a rebase between head and fix also counts main's test
+    changes; upgrade to the PR's own commits if that admits false passes.
+    """
+    tests = [p for p in repo.added_or_modified(head, fix) if is_test(p)]
+    texts = {t: repo.text(fix, t) for t in tests}
     return [p for p in paths if not any(reaches(p, t, texts[t]) for t in tests)]
-
-
-def tree_paths(sha):
-    rc, out = _git("ls-tree", "-r", "-z", "--name-only", sha)
-    if rc != 0:
-        raise RuntimeError("git ls-tree {} failed; fetch the fix commit first".format(sha))
-    return [p for p in out.split("\0") if p]
 
 
 def main(argv):
@@ -161,14 +208,15 @@ def main(argv):
     with open(args["--disposition-file"], encoding="utf-8") as fh:
         body = fh.read()
     contract = _load_sibling("_review_contract.py")
+    repo = GitHubRepo(args["--github"]) if "--github" in args else GitRepo()
     try:
-        found = fixed_findings(body, contract, tree_paths)
+        found = fixed_findings(body, contract, repo.tree)
         if not found or not found[2]:
             print("No file-level BLOCKING finding marked fixed: nothing to check.")
             return 0
         head, fix, paths = found
-        missing = unpinned(head, fix, paths)
-    except RuntimeError as exc:
+        missing = unpinned(repo, head, fix, paths)
+    except (RuntimeError, ValueError) as exc:
         print("fixed_pin_check: {}".format(exc), file=sys.stderr)
         return 2
     if not missing:

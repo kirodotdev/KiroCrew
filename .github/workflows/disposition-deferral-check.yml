@@ -211,7 +211,8 @@ jobs:
   #
   # The comment body is read back from the API by id into a file, never through
   # an expression, so it reaches no shell line. The script runs from the
-  # default branch this workflow runs on, not from the PR.
+  # default branch this workflow runs on, and reads the PR's commits through
+  # the API; nothing from the PR is checked out or executed.
   validate-fixed-pin:
     if: >
       github.event.issue.pull_request &&
@@ -243,17 +244,12 @@ jobs:
             echo "::notice::Could not read the disposition comment; nothing checked."
             exit 0
           fi
-          # The PR's commits, then the judged head by sha in case a rebase
-          # dropped it from the branch. Blobs arrive on demand.
-          export GIT_TERMINAL_PROMPT=0
-          git fetch --no-tags --quiet --filter=blob:none --depth=300 origin "refs/pull/$PR_NUMBER/head" || true
-          judged="$(sed -n '1s/.*head=\([0-9a-f]\{7,40\}\).*/\1/p' "$body")"
-          if [ -n "$judged" ]; then
-            git fetch --no-tags --quiet --filter=blob:none --depth=300 origin "$judged" 2>/dev/null || true
-          fi
+          # The two commits are read through the API (--github), so no PR code
+          # is fetched into this privileged job. The runner's shell is `bash -e`:
+          # exit 3 is the finding, so it is captured, never left to abort the step.
           script=src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/fixed_pin_check.py
-          out="$(python3 "$script" --disposition-file "$body")"
-          rc=$?
+          rc=0
+          out="$(python3 "$script" --disposition-file "$body" --github "$REPO")" || rc=$?
           printf '%s\n' "$out"
           if [ "$rc" -eq 2 ]; then
             echo "::notice::The pin check could not run (see above); this is a read failure, not a finding."

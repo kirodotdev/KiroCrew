@@ -9,6 +9,8 @@ that runs it on every fixed disposition.
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import subprocess
 import sys
@@ -159,14 +161,18 @@ def _commit(repo: Path, files: dict[str, str], msg: str) -> str:
     return _git(repo, "rev-parse", "HEAD")
 
 
-def _run(tmp_path: Path, with_test: bool) -> tuple[int, str]:
+def _run(tmp_path: Path, with_test: bool, delete_test: bool = False) -> tuple[int, str]:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
-    head = _commit(repo, {FLAGGED: "x = 1\n"}, "judged head")
+    head = _commit(
+        repo, {FLAGGED: "x = 1\n", "test/test_watch_loop.py": "def test(): pass\n"}, "judged head"
+    )
     files = {FLAGGED: "x = 2\n"}
     if with_test:
         files["test/test_monitor_stop.py"] = "from kiro_crew.monitoring.watch_loop import x\n"
+    if delete_test:
+        _git(repo, "rm", "-q", "test/test_watch_loop.py")
     fix = _commit(repo, files, "fix")
     disposition = tmp_path / "disposition.md"
     disposition.write_text(
@@ -196,10 +202,46 @@ def test_a_code_only_fix_is_fixed_but_not_pinned(tmp_path: Path) -> None:
     assert f"FIXED BUT NOT PINNED: {FLAGGED}" in out
 
 
+def test_deleting_the_modules_test_does_not_pin_it(tmp_path: Path) -> None:
+    rc, out = _run(tmp_path, with_test=False, delete_test=True)
+    assert rc == mod.NOT_PINNED, out
+
+
 def test_a_fix_with_a_test_of_the_module_is_pinned(tmp_path: Path) -> None:
     rc, out = _run(tmp_path, with_test=True)
     assert rc == 0, out
     assert "Pinned:" in out
+
+
+# ------------------------------------------------------------ GitHub API backend
+
+
+def test_the_api_backend_counts_only_added_and_modified_tests(monkeypatch) -> None:
+    calls: list[list[str]] = []
+    compare = {
+        "files": [
+            {"filename": "test/test_watch_loop.py", "status": "removed"},
+            {"filename": "test/test_monitor_stop.py", "status": "added"},
+            {"filename": FLAGGED, "status": "modified"},
+        ]
+    }
+    text = base64.b64encode(b"from kiro_crew.monitoring.watch_loop import x\n").decode()
+
+    def fake_run(args: list[str]) -> tuple[int, str]:
+        calls.append(args)
+        route = args[-1]
+        if "/compare/" in route:
+            return 0, json.dumps(compare)
+        if "/contents/" in route:
+            return 0, json.dumps({"content": text})
+        return 1, ""
+
+    monkeypatch.setattr(mod, "_run", fake_run)
+    repo = mod.GitHubRepo("o/r")
+    assert repo.added_or_modified("h", "f") == ["test/test_monitor_stop.py", FLAGGED]
+    assert mod.unpinned(repo, "h", "f", [FLAGGED]) == []
+    assert all(c[:2] == ["gh", "api"] for c in calls)
+    assert "repos/o/r/contents/test/test_monitor_stop.py?ref=f" in calls[-1][-1]
 
 
 # ------------------------------------------------------------ wiring
@@ -211,6 +253,10 @@ def test_the_workflow_runs_the_check_on_fixed_dispositions_without_an_expression
     assert "contains(github.event.comment.body, 'fixed')" in job["if"]
     run = "\n".join(s.get("run", "") for s in job["steps"])
     assert "fixed_pin_check.py" in run and "issues/comments/$COMMENT_ID" in run
+    # The PR's commits are read through the API, never fetched into this job.
+    assert '--github "$REPO"' in run and "git fetch" not in run
+    # Exit 3 is the finding: the runner's `bash -e` must not abort before the reply.
+    assert "|| rc=$?" in run
     assert "<!-- fixed-pin-check -->" in run
     # The body expression stays in the deferral job's env only (shell-injection guard).
     assert text.count("${{ github.event.comment.body }}") == 1
