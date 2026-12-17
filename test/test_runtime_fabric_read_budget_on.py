@@ -1,8 +1,9 @@
 """With the runtime fabric on, ``accept_eval`` and the summary read are fitted to the
-``read_budget`` the read names, as main fits every other ledger read (main #54360).
+``read_budget`` the read names, as main fits every other ledger read.
 
-The fabric's two reads used to return before main's fitting, so a caller on KAS (whose
-engine cuts a tool result near 30,000 characters) got the 90,000 character reply. The
+Each of the fabric's two reads is fitted after its own answer is built, so a caller on
+KAS (whose engine cuts a tool result near 30,000 characters) never gets a reply past
+that budget. The
 reference for ``accept_eval`` is main's own ``mcp_work._accept_eval`` given the same
 board and budget: the fabric's reply must be that text, byte for byte. The summary read
 is checked end to end, from the route's reply to the tool's text.

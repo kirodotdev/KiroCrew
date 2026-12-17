@@ -3,7 +3,7 @@
 The reader folds the provider's ``dashboard:`` key to its slot name before the walk
 and maps the root slot back to the session key its turns run on: the key itself
 when it is its own root, a live root slot's effective key, or the history key of
-a root that is no longer open. Each answer is held equal to the one the gateway
+a root that is closed. Each answer is held equal to the one the gateway
 wires today (``state_parts.slot_directory._share_tree_placement``), so the two
 readers cannot drift apart.
 """
