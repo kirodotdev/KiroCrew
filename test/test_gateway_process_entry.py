@@ -28,6 +28,7 @@ from kiro_crew import agent_scratch, staging
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.dashboard import side_readonly_spec
 from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
+from kiro_crew.service import linger_keep
 from kiro_crew.slack import gateway as gw
 
 _TASK_GLOBALS = (
@@ -109,6 +110,8 @@ def _seams(monkeypatch: pytest.MonkeyPatch, *, fail: bool) -> SimpleNamespace:
     monkeypatch.setattr(gw, "boot_platform", MagicMock())
     monkeypatch.setattr(gw, "apply_kas_cli_floor", seams.kas_floor)
     monkeypatch.setattr(gw, "ensure_agents_slice_limits", seams.slice_limits)
+    # The gateway's one-time linger catch-up would run the real `loginctl enable-linger`.
+    monkeypatch.setattr(linger_keep, "catch_up_once", MagicMock(name="catch_up_once"))
     monkeypatch.setattr(gw, "sweep_agents_dir", seams.sweep_agents)
     monkeypatch.setattr(gw, "kiro_agents_dir", MagicMock(return_value="agents-dir"))
     monkeypatch.setattr(side_readonly_spec, "reap_orphaned_readonly_specs", seams.reap)
