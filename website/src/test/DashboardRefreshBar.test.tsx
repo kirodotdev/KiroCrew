@@ -17,6 +17,21 @@ const source = (type: string, extra: Record<string, unknown> = {}) => ({
 describe('DashboardRefreshBar', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+  })
+
+  it('a teammate sees the ages with no button and no owner-only step', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('ci'), source('alarms', { off: true })],
+      wait_s: 0,
+    })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-source').map((l) => l.textContent)).toEqual([
+      'ci · no data yet',
+      "alarms · off until the Crew's owner turns it on",
+    ]))
+    expect(screen.queryByTestId('dashboard-refresh-button')).toBeNull()
   })
 
   it('draws nothing for a page with no refresh scripts', async () => {

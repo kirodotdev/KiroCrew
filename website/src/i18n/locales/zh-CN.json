@@ -20656,7 +20656,8 @@
         "read_failed": "无法读取刷新状态，稍后会重试。",
         "press_failed": "无法运行刷新脚本，请重试。",
         "not_started": "没有可启动的刷新脚本：每个都已暂停或正在运行。",
-        "off": "{{source}} · 已关闭，请在“计划”中开启"
+        "off": "{{source}} · 已关闭，请在“计划”中开启",
+        "off_teammate": "{{source}} · 已关闭，等待 Crew 所有者开启"
       }
     },
     "tasksCapacityCard": {

@@ -193,12 +193,21 @@ def _write_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
 
 def _drop_unused_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
     """Delete the script files no entry names, once their jobs are gone. Blocking IO."""
-    keep = {script_path(slug, e["type"], e["script"]) for e in entries}
+    keep = [script_path(slug, e["type"], e["script"]) for e in entries]
     folder = scripts_dir(slug)
     if folder.is_dir():
         for old in folder.glob("*_*.py"):
-            if old not in keep:
+            # By file identity, not spelling: on a case-insensitive disk ``ci_…`` and
+            # ``CI_…`` are one file, which a job still runs.
+            if old not in keep and not any(_same_file(old, p) for p in keep):
                 old.unlink(missing_ok=True)
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a.samefile(b)
+    except OSError:
+        return False
 
 
 def _matches(job: Any, script: str, every_secs: int) -> bool:
@@ -247,7 +256,8 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
 
     One job per ``refresh`` entry of the version in force, running that entry's
     file every ``every_min`` minutes as *member*. A job that already matches is left
-    as it is (run history included); a changed one is removed and added again under
+    as it is (run history included), and one whose interval alone changed is
+    rescheduled in place; a changed script is removed and added again under
     the same key, the installer contract (``goal_reminder.sync_schedule``); a job no
     entry names is removed, and so is its file. Idempotent, so a restart or a second
     call adds nothing. Returns ``{"kept", "added", "removed"}``.
@@ -274,7 +284,11 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     for job in jobs:
         type_name = job.managed_by[len(prefix) :]
         want = wanted.get(type_name)
-        if want is not None and type_name not in kept and _matches(job, *want):
+        if want is not None and type_name not in kept and getattr(job, "script", "") == want[0]:
+            if not _matches(job, *want):
+                # Same script, new interval: rescheduled in place, so the job keeps
+                # its id, run history and the owner's on/off state.
+                await crons.update_job_async(job.id, every_secs=want[1])
             kept.add(type_name)
             counts["kept"] += 1
             continue

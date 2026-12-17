@@ -21656,7 +21656,8 @@
         "read_failed": "Impossible de lire l'état d'actualisation. Nouvel essai bientôt.",
         "press_failed": "Impossible d'exécuter les scripts d'actualisation. Réessaie.",
         "not_started": "Aucun script d'actualisation n'a pu démarrer : chacun est en pause ou déjà en cours.",
-        "off": "{{source}} · désactivé : active-le dans Planification"
+        "off": "{{source}} · désactivé : active-le dans Planification",
+        "off_teammate": "{{source}} · désactivé jusqu’à ce que le propriétaire de la Crew l’active"
       }
     },
     "tasksCapacityCard": {

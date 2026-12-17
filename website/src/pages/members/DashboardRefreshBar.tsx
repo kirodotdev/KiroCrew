@@ -8,13 +8,14 @@ import { api } from '../../api/client'
 import type { DashboardRefreshSource } from '../../api/client/agents'
 import { apiErrorCode } from '../../api/apiError'
 import { timeAgo } from '../../utils/timeAgo'
+import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 
 /** How often the bar re-reads when each source last landed, so its ages move. */
 const POLL_MS = 60_000
 
-function sourceLine(source: DashboardRefreshSource, t: (key: string, values?: Record<string, unknown>) => string): string {
+function sourceLine(source: DashboardRefreshSource, owner: boolean, t: (key: string, values?: Record<string, unknown>) => string): string {
   const name = source.label || source.type
-  if (source.off) return t('pages.membersPage.dashboardRefresh.off', { source: name })
+  if (source.off) return t(owner ? 'pages.membersPage.dashboardRefresh.off' : 'pages.membersPage.dashboardRefresh.off_teammate', { source: name })
   const at = source.at ? Date.parse(source.at) : NaN
   if (!Number.isFinite(at)) return t('pages.membersPage.dashboardRefresh.never', { source: name })
   return t('pages.membersPage.dashboardRefresh.updated', { source: name, ago: timeAgo(at / 1000) })
@@ -26,9 +27,12 @@ function sourceLine(source: DashboardRefreshSource, t: (key: string, values?: Re
  * Drawn by the HOST, above the sandboxed page, and only for a page that declares
  * refresh scripts. A press runs those scripts once, now, with no model turn; the
  * gateway holds presses to one per 30 s per page and the button waits that long.
+ * A press and Schedule are the owner's, so a teammate (or a viewer not yet known
+ * to be the owner) sees the ages with no button.
  */
 export default function DashboardRefreshBar({ slug, member }: { slug: string; member: string }) {
   const { t } = useTranslation()
+  const { owner } = useViewerIsNotOwner()
   const queryClient = useQueryClient()
   // Under the page's own key, so a page change (`dashboard_instance_changed`) re-reads it.
   const key = [MEMBER_DASHBOARD_QUERY_PREFIX, slug, member, 'refresh-state']
@@ -79,13 +83,15 @@ export default function DashboardRefreshBar({ slug, member }: { slug: string; me
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs text-[var(--muted)] border-b border-[var(--border)]" data-testid="dashboard-refresh-bar">
       {sources.filter((source) => !source.failed_at).map((source) => (
-        <span key={source.type} data-testid="dashboard-refresh-source">{sourceLine(source, t)}</span>
+        <span key={source.type} data-testid="dashboard-refresh-source">{sourceLine(source, owner, t)}</span>
       ))}
       <span className="ml-auto" />
-      {waitS > 0 && <span aria-live="polite">{t('pages.membersPage.dashboardRefresh.too_soon', { seconds: waitS })}</span>}
-      <Btn type="button" disabled={waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
-        {t('pages.membersPage.dashboardRefresh.button')}
-      </Btn>
+      {owner && waitS > 0 && <span aria-live="polite">{t('pages.membersPage.dashboardRefresh.too_soon', { seconds: waitS })}</span>}
+      {owner && (
+        <Btn type="button" disabled={waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
+          {t('pages.membersPage.dashboardRefresh.button')}
+        </Btn>
+      )}
       {failed.map((source) => (
         <ErrorNotice
           key={'failed-' + source.type}

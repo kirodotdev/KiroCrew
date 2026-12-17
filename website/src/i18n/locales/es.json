@@ -21656,7 +21656,8 @@
         "read_failed": "No se pudo leer el estado de actualización. Se volverá a intentar.",
         "press_failed": "No se pudieron ejecutar los scripts de actualización. Inténtalo de nuevo.",
         "not_started": "Ningún script de actualización pudo iniciarse: todos están en pausa o ya en ejecución.",
-        "off": "{{source}} · apagado hasta que lo actives en Programación"
+        "off": "{{source}} · apagado hasta que lo actives en Programación",
+        "off_teammate": "{{source}} · apagado hasta que el propietario de la Crew lo active"
       }
     },
     "tasksCapacityCard": {

@@ -6930,7 +6930,8 @@
         "read_failed": "Couldn't read the refresh state. It will try again.",
         "press_failed": "Couldn't run the refresh scripts. Try again.",
         "not_started": "No refresh script could start: each one is paused or already running.",
-        "off": "{{source}} · off until you turn it on in Schedule"
+        "off": "{{source}} · off until you turn it on in Schedule",
+        "off_teammate": "{{source}} · off until the Crew's owner turns it on"
       }
     },
     "migrationPage": {

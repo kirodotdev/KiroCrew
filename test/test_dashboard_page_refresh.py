@@ -111,6 +111,13 @@ class _Store:
                 job.enabled = enabled
         return True
 
+    async def update_job_async(self, job_id: str, **kw: Any) -> _StoredJob | None:
+        for job in self.jobs:
+            if job.id == job_id:
+                job.schedule = _Schedule(every_secs=kw["every_secs"])
+                return job
+        return None
+
     async def add_managed_job_async(self, managed_by: str, **kw: Any) -> _StoredJob:
         assert not any(j.managed_by == managed_by for j in self.jobs), "duplicate key"
         self.n += 1
@@ -204,6 +211,39 @@ def test_a_new_or_changed_script_waits_for_the_owner_and_an_unchanged_one_keeps_
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     (job,) = store.jobs
     assert job.id == "j2" and job.enabled is False  # changed: asked again
+
+
+def test_a_new_interval_alone_reschedules_the_job_in_place(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    store.jobs[0].enabled = True  # the owner's yes
+    _applied(monkeypatch, tmp_path, 4, [{"type": "ci", "every_min": 30, "script": _SRC}])
+    assert asyncio.run(page_refresh.sync(store, "ada-bot", "ada")) == {
+        "kept": 1,
+        "added": 0,
+        "removed": 0,
+    }
+    (job,) = store.jobs
+    assert job.id == "j1" and job.enabled is True and job.schedule.every_secs == 1800
+
+
+def test_cleanup_keeps_a_file_a_job_runs_under_another_spelling(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    old = Path(store.jobs[0].script.rsplit(":", 1)[0])
+    real_samefile = Path.samefile
+
+    # A case-insensitive disk: ``CI_…`` and ``ci_…`` name one file.
+    def samefile(self: Path, other: Any) -> bool:
+        return self.name.casefold() == Path(other).name.casefold() or real_samefile(self, other)
+
+    monkeypatch.setattr(Path, "samefile", samefile)
+    _applied(monkeypatch, tmp_path, 4, [{"type": "CI", "every_min": 10, "script": _SRC}])
+    monkeypatch.setattr(page_refresh, "_write_scripts", lambda *_a: None)  # "already there"
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert old.exists()
 
 
 def test_a_page_without_refresh_leaves_no_job_and_no_file(monkeypatch, tmp_path) -> None:

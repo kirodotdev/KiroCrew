@@ -21656,7 +21656,8 @@
         "read_failed": "Impossibile leggere lo stato dell'aggiornamento. Riproverà.",
         "press_failed": "Impossibile eseguire gli script di aggiornamento. Riprova.",
         "not_started": "Nessuno script di aggiornamento è partito: ognuno è in pausa o già in esecuzione.",
-        "off": "{{source}} · spento finché non lo attivi in Pianificazione"
+        "off": "{{source}} · spento finché non lo attivi in Pianificazione",
+        "off_teammate": "{{source}} · spento finché il proprietario della Crew non lo attiva"
       }
     },
     "tasksCapacityCard": {

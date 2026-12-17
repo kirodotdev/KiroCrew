@@ -21156,7 +21156,8 @@
         "read_failed": "Der Aktualisierungsstatus konnte nicht gelesen werden. Es wird erneut versucht.",
         "press_failed": "Die Aktualisierungsskripte konnten nicht ausgeführt werden. Erneut versuchen.",
         "not_started": "Kein Aktualisierungsskript konnte starten: Jedes ist pausiert oder läuft bereits.",
-        "off": "{{source}} · aus, bis du es unter Zeitplan einschaltest"
+        "off": "{{source}} · aus, bis du es unter Zeitplan einschaltest",
+        "off_teammate": "{{source}} · aus, bis der Besitzer der Crew es einschaltet"
       }
     },
     "tasksCapacityCard": {
