@@ -777,7 +777,7 @@ def delivered_seq(conductor_key: str, item_id: str, *, watcher: str = "") -> int
     deliverable token out of it and re-announce files already handed over. A missing
     or damaged value reads as ``0``.
     """
-    return _delivered(_read_rate(conductor_key).get(item_id), watcher)
+    return _delivered(_read_shared(conductor_key).get(item_id), watcher)
 
 
 def forget_items(conductor_key: str, item_ids: list[str]) -> bool:
