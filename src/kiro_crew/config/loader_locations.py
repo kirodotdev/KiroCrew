@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import stat as _stat
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -202,6 +203,22 @@ def fallback_workspace_root() -> Path:
     return home.with_name(f"{home.name}-workspace")
 
 
+def env_without_workspace_fallback(env: Mapping[str, str]) -> dict[str, str]:
+    """A copy of *env* for a NEW gateway, without an inherited fallback root.
+
+    A gateway on its fallback exports it as ``KIROCREW_WORKSPACE`` to everything it
+    starts, an agent's shell included. A gateway started from there (``kirocrew
+    restart``) must not read that as a root the person chose, or it would skip the
+    saved root, the default and the saved-root boot wait for good. A value naming
+    another folder is kept.
+    """
+    out = dict(env)
+    value = out.get("KIROCREW_WORKSPACE")
+    if value and os.path.realpath(value) == os.path.realpath(fallback_workspace_root()):
+        del out["KIROCREW_WORKSPACE"]
+    return out
+
+
 def _fall_back_from(default: Path | str, default_error: OSError) -> Path:
     """Switch this process to :func:`fallback_workspace_root` and log it once.
 
@@ -222,6 +239,10 @@ def _fall_back_from(default: Path | str, default_error: OSError) -> Path:
     global _fallen_back
     if _fallen_back is None:
         _fallen_back = fallback
+        # Every process this one starts from now on (MCP backends, helpers) inherits
+        # the same root: a volume that mounts later must not give a child its own
+        # default, or files it writes land outside this process's outbox.
+        os.environ["KIROCREW_WORKSPACE"] = str(root)
         logger.warning(
             "Kiro Crew could not create the workspace folder %s (%s) and is using %s. "
             "To choose the folder, run `kirocrew setup` or set KIROCREW_WORKSPACE.",

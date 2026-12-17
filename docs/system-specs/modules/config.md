@@ -606,9 +606,17 @@ root, so the callers that match paths against it agree. A process that has not
 switched answers `create=False` with the default and creates nothing. Nothing is
 saved, so the next start uses the default again once it can be created; task runs
 started on a fallback start are then listed only on starts that use the fallback, as
-runs under a saved root are only on starts that use it. The switch belongs to one
-process: a process started after the volume mounts (a CLI command, an MCP backend
-started without the gateway's work dir) resolves the default. Choosing the default
+runs under a saved root are only on starts that use it. The switch also sets
+`KIROCREW_WORKSPACE` to the fallback in the switching process, so every process it
+starts afterwards (MCP backends, helpers) resolves the same root and writes to the
+same outbox even when the volume mounts later; a process started some other way (a
+CLI command in the person's own terminal) resolves the default. An in-app restart
+(`reexec_python_module`, `reexec_launcher`) unsets that export before the exec, so
+the successor resolves a saved root and the default again and runs the saved-root
+boot wait, like any start; a value the person set is kept. A gateway that
+`kirocrew restart` spawns (`_spawn_detached_gateway`) drops an inherited value that
+names this data home's fallback (`env_without_workspace_fallback`), since a shell
+the fallen-back gateway started carries it. Choosing the default
 can fail too (the macOS probe of `/Volumes/workplace` raises when `/Volumes` cannot
 be searched); that error falls back the same way. When the
 fallback cannot be created either, `workspace_root()` raises an `OSError` of the

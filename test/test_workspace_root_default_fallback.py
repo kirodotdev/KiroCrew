@@ -198,8 +198,29 @@ def test_the_switch_holds_for_the_process_and_logs_once(
     assert len(_warnings(caplog)) == 1
     assert not (no_choice / "workspace_dir").exists()
 
+    # The next start is a new process whose launcher never saw the switch.
     monkeypatch.setattr(loader_locations, "_fallen_back", None)
+    monkeypatch.delenv("KIROCREW_WORKSPACE")
     assert loader.workspace_root() == Path(os.path.realpath(link / loader._WORKSPACE_DIR_NAME))
+
+
+@requires_symlinks
+def test_a_child_started_after_the_volume_mounts_uses_the_same_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_choice: Path
+) -> None:
+    """An MCP backend started after the mount writes to the same outbox as its gateway.
+
+    The child has no switch of its own; it inherits the root through the environment.
+    """
+    _dead_default(tmp_path, monkeypatch)
+    root = loader.workspace_root()
+    assert os.environ["KIROCREW_WORKSPACE"] == str(root)
+
+    (tmp_path / "gone").mkdir()
+    monkeypatch.setattr(loader_locations, "_fallen_back", None)
+
+    assert loader.workspace_root() == root
+    assert loader.outbox_dir().parent == root
 
 
 @requires_symlinks
@@ -221,6 +242,73 @@ def test_the_switch_holds_when_the_default_path_itself_changes(
     assert loader.workspace_root() == _fallback(no_choice)
     assert loader.workspace_root(create=False) == _fallback(no_choice)
     assert not (volume / loader._WORKSPACE_DIR_NAME).exists()
+
+
+@requires_symlinks
+def test_an_in_app_restart_does_not_inherit_the_fallback_as_a_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_choice: Path
+) -> None:
+    """The exec successor reads a root saved since, and waits for one not mounted yet."""
+    from kiro_crew import platform_compat_runtime as runtime
+
+    _dead_default(tmp_path, monkeypatch)
+    root = loader.workspace_root()
+    assert os.environ["KIROCREW_WORKSPACE"] == str(root)
+
+    # An exec that fails keeps this image on its fallback.
+    dropped = runtime._drop_workspace_fallback_for_successor()
+    assert "KIROCREW_WORKSPACE" not in os.environ
+    runtime._restore_workspace_fallback(dropped)
+    assert os.environ["KIROCREW_WORKSPACE"] == str(root)
+
+    # `kirocrew setup` saved a root on a volume that is not mounted yet.
+    volume = tmp_path / "saved-volume"
+    saved_link = tmp_path / "saved"
+    saved_link.symlink_to(volume)
+    (no_choice / "workspace_dir").write_text(f"{saved_link / 'ws'}\n", encoding="utf-8")
+    runtime._drop_workspace_fallback_for_successor()
+    monkeypatch.setattr(loader_locations, "_fallen_back", None)  # the successor image
+
+    assert loader.pending_saved_workspace_root() == saved_link / "ws"
+    volume.mkdir()
+    assert loader.workspace_root() == Path(os.path.realpath(saved_link / "ws"))
+
+
+def test_a_gateway_started_from_an_agent_shell_drops_the_inherited_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_choice: Path
+) -> None:
+    """`kirocrew restart` run in a shell the fallen-back gateway started."""
+    fallback = no_choice.with_name(f"{no_choice.name}-workspace")
+    fallback.mkdir()
+    env = {"KIROCREW_WORKSPACE": str(fallback), "PATH": "/bin"}
+
+    assert loader.env_without_workspace_fallback(env) == {"PATH": "/bin"}
+    chosen = {"KIROCREW_WORKSPACE": str(tmp_path / "chosen")}
+    assert loader.env_without_workspace_fallback(chosen) == chosen
+
+
+def test_a_value_that_is_not_the_export_survives_an_in_app_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_choice: Path
+) -> None:
+    from kiro_crew import platform_compat_runtime as runtime
+
+    monkeypatch.setattr(loader_locations, "_fallen_back", tmp_path / "fallback")
+    monkeypatch.setenv("KIROCREW_WORKSPACE", str(tmp_path / "other"))
+
+    assert runtime._drop_workspace_fallback_for_successor() is None
+    assert os.environ["KIROCREW_WORKSPACE"] == str(tmp_path / "other")
+
+
+def test_a_workspace_the_person_set_survives_an_in_app_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import platform_compat_runtime as runtime
+
+    monkeypatch.setenv("KIROCREW_WORKSPACE", str(tmp_path / "chosen"))
+    monkeypatch.setattr(loader_locations, "_fallen_back", None)
+
+    assert runtime._drop_workspace_fallback_for_successor() is None
+    assert os.environ["KIROCREW_WORKSPACE"] == str(tmp_path / "chosen")
 
 
 @requires_symlinks
