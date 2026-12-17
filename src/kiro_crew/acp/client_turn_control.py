@@ -28,7 +28,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Collection
 
-from kiro_crew import mediated_request_capability
+from kiro_crew import mediated_request_capability, platform_compat
 from kiro_crew import sel as sel_module
 from kiro_crew.acp import batch_guard, launch_tuning, pi_steer_turn, transport_framing
 from kiro_crew.acp.client_claude_session import (  # noqa: F401 -- CLAUDE_ACP_TESTED_VERSION
@@ -581,7 +581,7 @@ async def cancel_session(self: AcpClient, grace_secs: float = 0.0) -> None:
         # append or a stall must not refresh the activity clock the
         # wedged-turn probes read.
         if outcome == "drained":
-            self._last_activity = time.monotonic()
+            self._last_activity = platform_compat.awake_now()
         logger.debug("cancel_session: wrote session/cancel notification (%s)", outcome)
     except Exception:
         logger.debug("Cancel notification failed", exc_info=True)

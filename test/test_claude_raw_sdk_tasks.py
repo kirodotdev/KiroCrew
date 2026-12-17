@@ -31,6 +31,7 @@ from acp_frame_replay_harness import CORPUS, read_fixture
 from turn_harness import Do, Raise, ScriptedProvider, TurnScript, run_turn
 
 import kiro_crew.acp.client as acp_client
+from kiro_crew import platform_compat
 from kiro_crew.acp import raw_sdk_tasks
 from kiro_crew.acp import raw_sdk_workflow_cards as cards
 from kiro_crew.acp.client import AcpClient, AcpProcessDied
@@ -1204,6 +1205,7 @@ async def test_a_stalled_tool_trips_the_watchdog_while_a_workflow_reports(monkey
     at its timeout as a silent read."""
     clock = ManualClock()
     clock.install(monkeypatch, acp_client)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     monkeypatch.setattr(acp_client, "_TOOL_STALL_TIMEOUT", 60.0)
     client = _client()
     client._tool_dispatched = True

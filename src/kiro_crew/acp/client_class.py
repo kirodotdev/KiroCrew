@@ -16,6 +16,7 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, ClassVar
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard
 from kiro_crew.acp import client_antigravity as _client_antigravity
 from kiro_crew.acp import client_copilot as _client_copilot
@@ -728,7 +729,8 @@ class AcpClient:
         self._child_env_names: frozenset[str] = frozenset()  # set by the launch tail
         self._jsonl_pos: int = 0  # track read position in session JSONL for tool results
         self._stderr_task: asyncio.Task | None = None  # type: ignore[type-arg]
-        self._last_activity: float = time.monotonic()
+        # On platform_compat.awake_now(), the clock of every idle window that reads it.
+        self._last_activity: float = platform_compat.awake_now()
         # Set when a request write stalls (``_write_request_bounded``): the child
         # stopped reading stdin and may still read a buffered frame. The client
         # then reads as neither responsive nor mid-turn, and the next
