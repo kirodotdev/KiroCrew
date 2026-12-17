@@ -208,7 +208,7 @@ describe('McpLoadingBar: the list', () => {
     update(report({ ready: ['a', 'b'], states: {} }))
     expect(screen.queryByTestId('mcp-loading-list')).toBeNull()
     expect(pill()).toHaveAttribute('aria-expanded', 'false')
-    expect(pill()).toBeDisabled()
+    expect(pill()).toHaveAttribute('aria-disabled', 'true')
     act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
     expect(pill()).toBeNull()
   })
@@ -252,6 +252,40 @@ describe('McpLoadingBar: the list', () => {
     update(report({ ready: ['a', 'b'], states: {} }))
     show('slot-2')
     expect(pill()).toBeNull()
+    // Back in the first session the finish is over: no ring is left stuck on screen.
+    show('slot-1')
+    act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
+    expect(pill()).toBeNull()
+  })
+
+  it('still goes away on time when another report frame arrives during the finish', () => {
+    vi.useFakeTimers()
+    const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+    update(report({ ready: ['a', 'b'], states: {} }))
+    act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS / 2) })
+    update(report({ ready: ['a'], failed: ['b'], states: { failed: ['b'] } }))
+    expect(finishing()).toBe('true')
+    act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
+    expect(pill()).toBeNull()
+  })
+
+  it('goes away at once when the session is reset during the finish', () => {
+    vi.useFakeTimers()
+    const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+    update(report({ ready: ['a', 'b'], states: {} }))
+    expect(pill()).not.toBeNull()
+    update(null)
+    expect(pill()).toBeNull()
+  })
+
+  it('keeps the same button, and its focus, from loading into the finish', () => {
+    vi.useFakeTimers()
+    const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+    const before = pill()!
+    before.focus()
+    update(report({ ready: ['a', 'b'], states: {} }))
+    expect(pill()).toBe(before)
+    expect(before).toHaveFocus()
   })
 })
 

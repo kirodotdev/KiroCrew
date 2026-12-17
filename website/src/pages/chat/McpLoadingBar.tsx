@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useState } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useAppSelector } from '../../store'
@@ -89,33 +89,40 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
   const { connecting, ready } = useMemo(() => mcpSessionLoading(report), [report])
   // Keyed by the slot it was opened in, so another session's pill starts closed.
   const [openSlot, setOpenSlot] = useState<string | null>(null)
+  // The slot whose ring was last on screen while loading.
+  const [shownSlot, setShownSlot] = useState<string | null>(null)
   // The total of a ring that just finished, keyed by its slot; cleared by a timer.
   const [finished, setFinished] = useState<{ slot: string; total: number } | null>(null)
-  const shown = useRef<{ slot: string; total: number } | null>(null)
   const listId = useId()
   const [attachList, listEdges, , attachListRows] = useScrollEdgesY<HTMLDivElement>()
 
   const loading = slot !== null && connecting.length > 0
-  const total = connecting.length + ready.length
 
-  useEffect(() => {
-    const last = shown.current
-    if (loading) {
-      shown.current = { slot: slot!, total }
-      setFinished(null)
-      return
-    }
-    shown.current = null
+  // Worked out during render, not in an effect, so the pill never paints an
+  // empty frame between loading and finishing and its button keeps focus.
+  if (loading) {
+    if (shownSlot !== slot) setShownSlot(slot)
+    if (finished !== null) setFinished(null)
+  } else if (shownSlot !== null) {
+    setShownSlot(null)
     // Only a ring that was on screen for this slot finishes; a cleared report
     // (a reset) or a switch to another slot just ends it.
-    if (!last || last.slot !== slot || report === null || ready.length === 0) return
-    setOpenSlot(null)
-    setFinished({ slot: last.slot, total: ready.length })
+    if (shownSlot === slot && report !== null && ready.length > 0) {
+      setFinished({ slot, total: ready.length })
+      setOpenSlot(null)
+    }
+  }
+  if (finished !== null && (finished.slot !== slot || report === null)) setFinished(null)
+
+  // Keyed by the finish itself, so later report frames do not restart or cancel it.
+  useEffect(() => {
+    if (finished === null) return
     const timer = setTimeout(() => setFinished(null), MCP_RING_FINISH_MS)
     return () => clearTimeout(timer)
-  }, [loading, slot, total, report, ready.length])
+  }, [finished])
 
-  const finishing = !loading && finished !== null && finished.slot === slot
+  const total = connecting.length + ready.length
+  const finishing = !loading && finished !== null && finished.slot === slot && report !== null
   // Reduced motion: no shrink and no fade; the full ring shows, then is gone.
   const still = useReducedMotion() === true
   if (!slot || (!loading && !finishing)) return null
@@ -145,12 +152,13 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
           <button
             type="button"
             data-testid="mcp-loading-pill"
-            onClick={() => setOpenSlot(expanded ? null : slot)}
-            disabled={finishing}
+            onClick={() => { if (!finishing) setOpenSlot(expanded ? null : slot) }}
+            // aria-disabled, not disabled: a disabled button drops keyboard focus.
+            aria-disabled={finishing || undefined}
             aria-expanded={expanded}
             aria-controls={expanded ? listId : undefined}
             aria-label={i18nT('pages.chat.mcpLoadingBar.ready_of_total', nums)}
-            className={`flex items-center gap-2 py-1 text-[12px] font-mono text-muted bg-transparent border-none cursor-pointer disabled:cursor-default hover:bg-accent/5 transition-colors focus-ring-accent-inset ${
+            className={`flex items-center gap-2 py-1 text-[12px] font-mono text-muted bg-transparent border-none cursor-pointer aria-disabled:cursor-default hover:bg-accent/5 transition-colors focus-ring-accent-inset ${
               expanded ? 'w-full pl-2.5 pr-3' : 'pl-2.5 pr-3 min-w-0'
             }`}
           >
