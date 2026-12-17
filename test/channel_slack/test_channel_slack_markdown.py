@@ -23,6 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "channe
 from fake_slack import FakeSlack, serve  # noqa: E402
 
 TABLE = "## Moves\n\n| Team | Day |\n| ---- | --- |\n| Design | Monday |"
+#: TABLE as the mrkdwn ``text`` fallback: the heading is a bold line, rows stay rows.
+TABLE_TEXT = "*Moves*\n\n| Team | Day |\n| ---- | --- |\n| Design | Monday |"
 
 
 @pytest.fixture
@@ -60,7 +62,7 @@ def test_a_table_is_posted_as_a_markdown_block_with_the_text_as_fallback(slack) 
     top, reply = _posted(fake)
     for m in (top, reply):
         assert m["blocks"] == [{"type": "markdown", "text": TABLE}]
-        assert m["text"] == TABLE
+        assert m["text"] == TABLE_TEXT
     assert reply["thread_ts"] == "1.0"
 
 
@@ -106,7 +108,7 @@ def test_an_edit_keeps_the_markdown_block_and_mrkdwn_drops_it(slack) -> None:
     mid = _call(mcp, "send_message", conversation="C1", text="draft")["message_id"]
     _call(mcp, "update_message", conversation="C1", message_id=mid, text=TABLE)
     assert _posted(fake)[0]["blocks"] == [{"type": "markdown", "text": TABLE}]
-    assert _posted(fake)[0]["text"] == TABLE
+    assert _posted(fake)[0]["text"] == TABLE_TEXT
     _call(mcp, "update_message", conversation="C1", message_id=mid, text="*x*", format="mrkdwn")
     assert _posted(fake)[0]["blocks"] is None and _posted(fake)[0]["text"] == "*x*"
 
@@ -129,7 +131,7 @@ def test_a_block_slack_refuses_is_posted_as_its_text(
 
     monkeypatch.setattr(fake, "api", refuse_blocks)
     _call(mcp, "send_message", conversation="C1", text=TABLE)
-    assert _posted(fake)[0]["text"] == TABLE and _posted(fake)[0]["blocks"] is None
+    assert _posted(fake)[0]["text"] == TABLE_TEXT and _posted(fake)[0]["blocks"] is None
 
 
 def test_a_cut_falls_between_paragraphs() -> None:
@@ -186,3 +188,21 @@ def test_a_table_past_the_cap_is_posted_as_text_cut_at_rows(slack) -> None:
 def test_a_fence_whose_opening_line_alone_passes_the_cap_is_kept() -> None:
     text = "```" + "x" * 150
     assert "".join(p for p, _ in slack_md.split(text, limit=100)) == text + "\n"
+
+
+def test_the_text_fallback_is_readable_mrkdwn(slack) -> None:
+    fake, mcp = slack
+    md = "**Done**: see <https://docs.slack.dev|Slack docs>\n\n| a | b |\n| - | - |\n| ~~x~~ | `**y**` |"
+    _call(mcp, "send_message", conversation="C1", text=md)
+    m = _posted(fake)[0]
+    assert m["blocks"][0]["text"].startswith("**Done**: see [Slack docs](https://docs.slack.dev)")
+    assert m["text"] == (
+        "*Done*: see <https://docs.slack.dev|Slack docs>\n\n| a | b |\n| - | - |\n| ~x~ | `**y**` |"
+    )
+
+
+def test_a_fence_cut_in_parts_keeps_its_blank_lines() -> None:
+    body = "x" * 11978 + "\n" * 10 + "y" * 30 + "\n"
+    parts = slack_md.split("```text\n" + body + "```\n")
+    assert len(parts) == 2
+    assert "".join(p[len("```text\n") : -len("```\n")] for p, _ in parts) == body

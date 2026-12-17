@@ -11,6 +11,7 @@ notifications, search and clients without blocks read.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 #: Slack's cap on the summed ``text`` of every ``markdown`` block in one payload.
@@ -26,6 +27,9 @@ _CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 # mrkdwn's ``<url|label>`` link. Mentions (``<@U…>``), channels (``<#C…>``) and
 # ``<!here>`` are Slack entities the block keeps as they are.
 _SLACK_LINK = re.compile(r"<((?:https?|mailto):[^|<>\s]+)\|([^<>]+)>")
+# A Markdown ``[label](url)`` link and a heading line, for the mrkdwn fallback.
+_MD_LINK = re.compile(r"\[((?:\\.|[^\]\\\n])+)\]\(((?:https?|mailto):[^()\s]+)\)")
+_HEADING = re.compile(r"^#{1,6}[ \t]+(.+)$", re.MULTILINE)
 
 
 def check_format(fmt: str) -> str:
@@ -34,23 +38,47 @@ def check_format(fmt: str) -> str:
     return fmt
 
 
-def to_markdown(text: str) -> str:
-    """*text* with mrkdwn ``<url|label>`` links rewritten as ``[label](url)``."""
-
-    def links(span: str) -> str:
-        return _SLACK_LINK.sub(
-            lambda m: "[{}]({})".format(re.sub(r"([\[\]])", r"\\\1", m.group(2)), m.group(1)),
-            span,
-        )
-
+def _outside_code(text: str, prose: Callable[[str], str]) -> str:
+    """*text* with *prose* applied to every span outside code."""
     out: list[str] = []
     last = 0
     for code in _CODE.finditer(text):
-        out.append(links(text[last : code.start()]))
+        out.append(prose(text[last : code.start()]))
         out.append(code.group(0))
         last = code.end()
-    out.append(links(text[last:]))
+    out.append(prose(text[last:]))
     return "".join(out)
+
+
+def _markdown_prose(span: str) -> str:
+    return _SLACK_LINK.sub(
+        lambda m: "[{}]({})".format(re.sub(r"([\[\]])", r"\\\1", m.group(2)), m.group(1)),
+        span,
+    )
+
+
+def to_markdown(text: str) -> str:
+    """*text* with mrkdwn ``<url|label>`` links rewritten as ``[label](url)``."""
+    return _outside_code(text, _markdown_prose)
+
+
+def _mrkdwn_prose(span: str) -> str:
+    span = _MD_LINK.sub(
+        lambda m: "<{}|{}>".format(m.group(2), re.sub(r"\\([\[\]])", r"\1", m.group(1))), span
+    )
+    span = span.replace("**", "*").replace("~~", "~")
+    # A heading is one bold line, so emphasis inside it would close the bold early.
+    return _HEADING.sub(lambda m: "*" + m.group(1).replace("*", "") + "*", span)
+
+
+def to_mrkdwn(md: str) -> str:
+    """The mrkdwn reading of Markdown *md*, for the ``text`` fallback.
+
+    Notifications and clients without blocks show ``text`` as mrkdwn, so links go
+    back to ``<url|label>``, ``**bold**`` and ``~~strike~~`` to ``*bold*`` and
+    ``~strike~``, and a heading to a bold line. Table rows stay one per line.
+    """
+    return _outside_code(md, _mrkdwn_prose)
 
 
 #: A fence's opening line: three or more backticks or tildes, then an info string.
@@ -126,7 +154,10 @@ def _refence(fence: str, limit: int) -> list[str]:
         lines.pop()
     budget = max(1, limit - len(opener) - len(closer) - 1)
     inner = "".join(lines)
-    pieces = [opener + piece.rstrip("\n") + "\n" + closer for piece in _cut(inner, budget)]
+    pieces = [
+        opener + piece + ("" if piece.endswith("\n") else "\n") + closer
+        for piece in _cut(inner, budget)
+    ]
     # A fence with no body (its opening line alone past the cap) is cut as plain text.
     return pieces or _cut(fence, limit)
 
@@ -170,9 +201,9 @@ def bodies(text: str, fmt: str) -> list[dict[str, Any]]:
         return [{"text": text}]
     return [
         (
-            {"text": part, "blocks": [{"type": "markdown", "text": part}]}
+            {"text": to_mrkdwn(part), "blocks": [{"type": "markdown", "text": part}]}
             if as_block
-            else {"text": part}
+            else {"text": to_mrkdwn(part)}
         )
         for part, as_block in split(to_markdown(text))
     ]
@@ -188,4 +219,4 @@ def update_body(text: str, fmt: str) -> dict[str, Any]:
     md = to_markdown(text)
     if check_format(fmt) == FORMAT_MRKDWN or len(md) > MARKDOWN_MAX:
         return {"text": text}
-    return {"text": md, "blocks": [{"type": "markdown", "text": md}]}
+    return {"text": to_mrkdwn(md), "blocks": [{"type": "markdown", "text": md}]}
