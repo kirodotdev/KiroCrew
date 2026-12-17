@@ -1611,6 +1611,13 @@ async def ensure_ready(self: AcpClient) -> None:
                     if _hint and isinstance(exc, AcpError) and exc.args:
                         if not isinstance(exc, AcpAuthRequired):
                             exc.args = (f"{_hint}\n\nDetails: {exc.args[0]}", *exc.args[1:])
+                    if exc.args and any(
+                        getattr(e, "scope_start_refused", False) for e in (exc, exc.__cause__)
+                    ):
+                        # The retry was refused too: name the fix, as the runtime does.
+                        from kiro_crew.sandbox_cgroup import _CGROUP_LINGER_REMEDY
+
+                        exc.args = (f"{exc.args[0]}; {_CGROUP_LINGER_REMEDY}", *exc.args[1:])
                     raise
     except asyncio.CancelledError as exc:
         # Stop, a closed chat or a reset is "cancelled", a caller's expired

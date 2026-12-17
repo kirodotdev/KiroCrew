@@ -441,6 +441,28 @@ async def test_ensure_ready_retries_a_refused_scope_after_the_manager_settles(
     assert settle.await_count == settles
 
 
+@pytest.mark.asyncio
+async def test_a_second_refused_scope_names_the_linger_remedy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.acp import user_manager_exit
+    from kiro_crew.sandbox_cgroup import _CGROUP_LINGER_REMEDY
+
+    client = AcpClient(work_dir=tmp_path)
+    seen = _counted_start(client, lambda proc: _reaped_with(proc, 1))
+    _patch_wait(monkeypatch, seen["read"], ManualClock(monotonic_start=1000.0))
+    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: "stopping")
+    monkeypatch.setattr(
+        user_manager_exit, "settle", AsyncMock(return_value=user_manager_exit.SETTLED)
+    )
+
+    with pytest.raises(AcpError) as raised:
+        await finished(client.ensure_ready(), "the start")
+
+    assert seen["spawns"] == 2
+    assert _CGROUP_LINGER_REMEDY in str(raised.value)
+
+
 # The scope's name.
 
 
