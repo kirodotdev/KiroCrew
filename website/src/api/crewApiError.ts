@@ -34,3 +34,16 @@ export async function isOwnerOnlyRefusal(r: Response): Promise<boolean> {
     return false
   }
 }
+
+/**
+ * Whether *r* is the Crew API's 401: the request's credential was refused.
+ *
+ * A Crew API route judges an `Authorization: Bearer` header in place of the session
+ * cookie and never falls back to the cookie. The dashboard never sends that header,
+ * but a proxy or browser extension in front of it can add one for its own sign-in,
+ * and every `/v1/` read then answers 401 while the `/api/*` routes, which read only
+ * the cookie, keep working.
+ */
+export function isCrewApiCredentialRefusal(r: Response): boolean {
+  return r.status === 401
+}
