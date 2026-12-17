@@ -2809,7 +2809,12 @@ one hop above a venv's `python.exe` redirector) from a daemon thread and ends it
 gone; a parent already gone when the launcher looks ends the launcher before
 any server starts. A server may still detach a process by
 asking for `CREATE_BREAKAWAY_FROM_JOB`, and a host that cannot make the job
-starts the server without it. Pinned by `test/test_kas_env_shim.py`.
+starts the server without it. Each launcher then exits with its server's
+status read as signed 32-bit (`kas_env_shim._child_exit_status`): Windows reads
+the low 32 bits back, so a crash code such as `0xC0000005` reaches the parent as
+itself, not as the KAS launcher's parent-gone status 1. Pinned by
+`test/test_kas_env_shim.py` and, for the mapping itself,
+`test/test_mcp_gateway_stub_windows_degrade.py`.
 
 Each of the two records the lookup before it starts anything, with
 `kas_env_shim.windows_child_resolution` (the same scan, plus which entry

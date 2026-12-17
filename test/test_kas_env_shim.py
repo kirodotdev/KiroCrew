@@ -289,8 +289,22 @@ def _exit_raises(code):
     raise SystemExit(code)
 
 
-@pytest.mark.parametrize(("rc", "code"), [(3, 3), (-9, 1)])
+@pytest.mark.parametrize(
+    ("rc", "code"),
+    [
+        (0, 0),
+        (3, 3),
+        (-9, -9),
+        (0xC0000005, -0x3FFFFFFB),  # access violation
+        (0xC00000FD, -0x3FFFFF03),  # stack overflow
+    ],
+)
 def test_the_windows_child_exits_with_the_servers_status(monkeypatch, tmp_path, rc, code):
+    """A crash code reaches the engine as itself, not as the parent-gone 1.
+
+    Windows reads the low 32 bits of the launcher's exit status back as its exit
+    code, so the signed value ``os._exit`` accepts is the server's own code.
+    """
     started: list[list[str]] = []
 
     def _popen(argv, **kwargs):
@@ -304,6 +318,7 @@ def test_the_windows_child_exits_with_the_servers_status(monkeypatch, tmp_path, 
     with pytest.raises(SystemExit) as exc:
         kas_env_shim._spawn_child(["server-bin", "--flag"], {"PATH": str(tmp_path)})
     assert exc.value.code == code
+    assert exc.value.code & 0xFFFFFFFF == rc & 0xFFFFFFFF
     assert started == [[str(tmp_path / "server-bin"), "--flag"]]
 
 
