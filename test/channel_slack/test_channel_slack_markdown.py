@@ -478,3 +478,22 @@ def test_a_rate_limited_post_is_retried_only_while_posting_is_allowed(still_allo
         with pytest.raises(Exception, match="does not let this bot use this channel now"):
             anyio.run(call)
         assert len(sent) == 1
+
+
+def test_a_post_whose_connection_drops_is_not_resent_once_posting_is_revoked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kirocrew_channel_slack import server as slack_server
+    from kirocrew_channel_slack.server import SlackApi
+
+    monkeypatch.setattr(slack_server.anyio, "sleep", lambda s: anyio.lowlevel.checkpoint())
+    sent: list[str] = []
+    api = SlackApi(SimpleNamespace())  # type: ignore[arg-type]
+    api._post = lambda m, b: sent.append(m) or {"ok": False, "error": "URLError"}  # type: ignore[method-assign]
+
+    async def may() -> bool:
+        return False
+
+    with pytest.raises(Exception, match="does not let this bot use this channel now"):
+        anyio.run(lambda: api.web_call("chat.postMessage", may, channel="C1", text="x"))
+    assert sent == ["chat.postMessage"]

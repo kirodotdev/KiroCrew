@@ -51,8 +51,10 @@ split post whose later part fails, or whose posting Kiro Crew revokes between pa
 (the grant is checked again before each part), raises an error that names the parts
 already posted and their `message_ids`, so a retry sends only the rest. The same
 check runs before every retry of one write: a refused block's text retry, and a post
-or edit Slack rate-limits (HTTP 429), which the server, not the Slack client, waits
-out and resends.
+or edit Slack rate-limits (HTTP 429) or whose connection drops, which the server, not
+the Slack client, waits out and resends. The Rust build below does not have this
+markdown posting yet: it sends `text` only, and its 429 and connection resends do
+not ask the policy again.
 
 `channel-servers/slack-rs/` is a Rust build of the same server: the same
 environment, tools, schemas, error texts, `inbox.json` queue and Socket Mode journal

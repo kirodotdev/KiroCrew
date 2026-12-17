@@ -108,21 +108,29 @@ _FORM_METHODS = frozenset({"conversations.history", "conversations.replies", "se
 _POST_METHODS = frozenset({"chat.postMessage", "chat.update"})
 #: How often a rate-limited (HTTP 429) call is retried after its ``Retry-After``.
 _RATE_RETRIES = 3
+#: How often a call whose connection dropped is retried, half a second apart.
+_CONNECT_RETRIES = 2
+#: The errors ``_post`` names for a dropped connection, as slack_sdk's handler retries.
+_CONNECTION_ERRORS = frozenset({"URLError", "ConnectionResetError", "RemoteDisconnected"})
 #: Why a further write in one call is refused: the grant or the conversation is gone.
 _REVOKED = "Kiro Crew's policy does not let this bot use this channel now"
 #: Token names read from ``SLACK_ENV_FILE``; any other line is ignored.
 _TOKEN_NAMES = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN")
 
 
-def web_client(base: str, token: str, rate_limit_retries: bool = True) -> WebClient:
-    """The official client: it waits out an HTTP 429's ``Retry-After`` and retries.
+def web_client(base: str, token: str, retries: bool = True) -> WebClient:
+    """The official client: it waits out an HTTP 429's ``Retry-After`` and retries,
+    and retries a dropped connection twice.
 
-    *rate_limit_retries* False leaves a 429 to the caller, which posts and edits
-    need: they ask Kiro Crew's policy again before each retry.
+    *retries* False leaves both to the caller, which posts and edits need: they ask
+    Kiro Crew's policy again before each resend (``SlackApi.web_call``).
     """
-    handlers: list[Any] = [ConnectionErrorRetryHandler(max_retry_count=2)]
-    if rate_limit_retries:
-        handlers.append(RateLimitErrorRetryHandler(max_retry_count=_RATE_RETRIES))
+    handlers: list[Any] = []
+    if retries:
+        handlers = [
+            ConnectionErrorRetryHandler(max_retry_count=_CONNECT_RETRIES),
+            RateLimitErrorRetryHandler(max_retry_count=_RATE_RETRIES),
+        ]
     return WebClient(
         token=token, base_url=base.rstrip("/") + "/", timeout=45, retry_handlers=handlers
     )
@@ -161,15 +169,23 @@ class SlackApi:
         may: Callable[[], Awaitable[bool]] | None = None,
         **body: Any,
     ) -> dict[str, Any]:
-        """One Web API call. A post or edit Slack rate-limits is retried here, after
-        its ``Retry-After``, and only while *may* (Kiro Crew's policy) still says yes."""
-        for attempt in range(_RATE_RETRIES + 1):
+        """One Web API call. A post or edit that Slack rate-limits, or whose connection
+        drops, is resent here, and only while *may* (Kiro Crew's policy) still says yes."""
+        rate, conn = 0, 0
+        while True:
             r = await anyio.to_thread.run_sync(lambda: self._post(method, body))
-            limited = r.get("error") == "ratelimited" and method in _POST_METHODS
-            if not limited or attempt == _RATE_RETRIES:
+            error = r.get("error")
+            if method not in _POST_METHODS or r.get("ok"):
                 break
-            wait = r.get("retry_after", "1")
-            await anyio.sleep(min(int(wait) if wait.isdigit() else 1, 120))
+            if error == "ratelimited" and rate < _RATE_RETRIES:
+                rate += 1
+                wait = r.get("retry_after", "1")
+                await anyio.sleep(min(int(wait) if wait.isdigit() else 1, 120))
+            elif error in _CONNECTION_ERRORS and conn < _CONNECT_RETRIES:
+                conn += 1
+                await anyio.sleep(0.5)
+            else:
+                break
             if may is not None and not await may():
                 raise ToolError(_REVOKED)
         if not r.get("ok"):
@@ -297,7 +313,7 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         raise SystemExit("CHANNEL_REAL=1 needs SLACK_APP_TOKEN (xapp-, connections:write)")
     base = _vet_base(env.get("SLACK_API_BASE", ""), real)
     client = web_client(base, token)
-    api = SlackApi(client, web_client(base, token, rate_limit_retries=False))
+    api = SlackApi(client, web_client(base, token, retries=False))
     try:
         auth = client.auth_test()
     except SlackApiError as exc:
