@@ -4695,7 +4695,10 @@ in `api_chat`. Resolution is id-first everywhere text used to be the key: the
 `steer_push` reconcile matches the bubble by id (an id-mismatched bubble is
 never consumed; a non-optimistic row already carrying the echo's id means the
 `chat_done` refresh installed it first and the echo is a redelivery that
-inserts nothing), and `mergePreservedThinking` resolves an optimistic STEER
+inserts nothing; an echo whose `meta.mid` a row already carries is a redelivery
+too, whatever its `sendId`: a frame the gateway held behind a new socket's connect
+snapshot while the reconnect's re-read already brought the row), and
+`mergePreservedThinking` resolves an optimistic STEER
 bubble's accepted-vs-new-turn ambiguity from the covered page's row with that
 id (steer flag = acceptance, scan continues; non-steer = new-turn boundary,
 recorded so the finished turn's chip drops with coverage). Text identity never
